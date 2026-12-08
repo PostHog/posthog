@@ -16,8 +16,12 @@ from django.test import SimpleTestCase, override_settings
 import psycopg
 import requests
 from parameterized import parameterized
+from prometheus_client import REGISTRY
 
-from products.warehouse_sources.backend.connector_gateway import client as client_module
+from products.warehouse_sources.backend.connector_gateway import (
+    client as client_module,
+    remote_executor as remote_executor_module,
+)
 from products.warehouse_sources.backend.connector_gateway.codecs import encode_schemas
 from products.warehouse_sources.backend.connector_gateway.contract import (
     ACTIONS,
@@ -112,10 +116,7 @@ def _gateway(handlers: dict[ConnectorAction, Handler]) -> Iterator[_RecordingSer
     state.mark_ready()
     try:
         with override_settings(
-            # A plain grpc:// URL needs DEBUG, which the Django test runner turns off.
-            CONNECTOR_GATEWAY_URL=f"grpc://127.0.0.1:{server.port}",
-            CONNECTOR_GATEWAY_JWT_SECRETS=JWT_KEY,
-            DEBUG=True,
+            CONNECTOR_GATEWAY_URL=f"grpc://127.0.0.1:{server.port}", CONNECTOR_GATEWAY_JWT_SECRETS=JWT_KEY
         ):
             yield server
     finally:
@@ -157,27 +158,47 @@ def _schemas(*names: str) -> list[SourceSchema]:
 class TestExecutorChoice(SimpleTestCase):
     @parameterized.expand(
         [
-            ("no_url_no_keys", "", "", True, LocalExecutor),
-            ("url_without_keys", "grpc://router:8815", "", True, LocalExecutor),
-            ("keys_without_url", "", JWT_KEY, True, LocalExecutor),
-            ("flag_off", "grpc://router:8815", JWT_KEY, False, LocalExecutor),
-            ("flag_check_raises", "grpc://router:8815", JWT_KEY, RuntimeError("flag service down"), LocalExecutor),
-            ("plain_grpc_without_debug", "grpc://router:8815", JWT_KEY, True, LocalExecutor),
-            ("configured_and_flag_on", "grpc+tls://router:8815", JWT_KEY, True, RemoteExecutor),
+            ("no_url_no_keys", "", "", "", True, LocalExecutor, False),
+            ("url_without_keys", "grpc://router:8815", "", "", True, LocalExecutor, True),
+            ("keys_without_url", "", JWT_KEY, "", True, LocalExecutor, True),
+            ("ca_with_plaintext_url", "grpc://router:8815", JWT_KEY, "/etc/ca.crt", True, LocalExecutor, True),
+            ("flag_off", "grpc://router:8815", JWT_KEY, "", False, LocalExecutor, False),
+            (
+                "flag_check_raises",
+                "grpc://router:8815",
+                JWT_KEY,
+                "",
+                RuntimeError("flag service down"),
+                LocalExecutor,
+                False,
+            ),
+            ("plaintext", "grpc://router:8815", JWT_KEY, "", True, RemoteExecutor, False),
+            ("tls_with_ca", "grpc+tls://router:8815", JWT_KEY, "/etc/ca.crt", True, RemoteExecutor, False),
+            ("tls_with_system_roots", "grpc+tls://router:8815", JWT_KEY, "", True, RemoteExecutor, False),
         ]
     )
     def test_the_gateway_runs_calls_only_when_configured_and_flagged(
-        self, _name: str, url: str, keys: str, flag: bool | Exception, expected: type
+        self, _name: str, url: str, keys: str, ca_file: str, flag: bool | Exception, expected: type, warns: bool
     ) -> None:
         flag_check = {"side_effect": flag} if isinstance(flag, Exception) else {"return_value": flag}
+        remote_executor_module._warn_half_configured.cache_clear()
 
         with (
-            override_settings(CONNECTOR_GATEWAY_URL=url, CONNECTOR_GATEWAY_JWT_SECRETS=keys, DEBUG=False),
+            override_settings(
+                CONNECTOR_GATEWAY_URL=url, CONNECTOR_GATEWAY_JWT_SECRETS=keys, CONNECTOR_GATEWAY_TLS_CA_FILE=ca_file
+            ),
             patch(FLAG_CHECK, **flag_check),
+            patch.object(remote_executor_module.logger, "warning") as warning,
         ):
             executor = get_executor(7, "org-1")
 
         assert type(executor) is expected
+        half_configured = [
+            call
+            for call in warning.call_args_list
+            if call.args[:1] == ("connector_gateway_half_configured_running_locally",)
+        ]
+        assert bool(half_configured) is warns
 
 
 class TestErrorParity(SimpleTestCase):
@@ -261,12 +282,14 @@ class TestClientCache(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("tls_with_ca", "grpc+tls://router:8815", True, True),
-            ("tls_without_ca", "grpc+tls://router:8815", False, False),
-            ("plain_grpc_ignores_the_ca", "grpc://router:8815", True, False),
+            ("plaintext", "grpc://router:8815", False, None, 0),
+            ("tls_with_ca", "grpc+tls://router:8815", True, _CA_PEM, 1),
+            ("tls_with_system_roots", "grpc+tls://router:8815", False, None, 1),
         ]
     )
-    def test_the_client_trusts_the_configured_ca(self, _name: str, url: str, with_ca: bool, passes_ca: bool) -> None:
+    def test_the_url_scheme_picks_the_channel_and_the_proxy_is_always_off(
+        self, _name: str, url: str, with_ca: bool, root_certs: bytes | None, tls_gauge: int
+    ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             ca_file = Path(directory) / "ca.crt"
             ca_file.write_bytes(_CA_PEM)
@@ -278,7 +301,9 @@ class TestClientCache(SimpleTestCase):
             ):
                 client_module.get_client()
 
-        assert flight_client.call_args.kwargs.get("tls_root_certs") == (_CA_PEM if passes_ca else None)
+        assert flight_client.call_args.kwargs.get("tls_root_certs") == root_certs
+        assert ("grpc.enable_http_proxy", 0) in flight_client.call_args.kwargs["generic_options"]
+        assert REGISTRY.get_sample_value("posthog_connector_gateway_client_tls") == tls_gauge
 
     def test_an_unreadable_ca_fails_the_call_and_never_trusts_the_system_roots(self) -> None:
         with (

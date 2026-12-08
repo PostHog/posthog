@@ -148,15 +148,11 @@ class TestRemoteExecutorParity(APIBaseTest):
 
     @contextmanager
     def _gateway(self, *, remote: bool) -> Iterator[None]:
-        # Both paths run with DEBUG on, because the plain grpc:// URL of the test worker needs it.
         if not remote:
-            with override_settings(DEBUG=True):
-                yield
+            yield
             return
         with (
-            override_settings(
-                CONNECTOR_GATEWAY_URL=self.gateway_url, CONNECTOR_GATEWAY_JWT_SECRETS=JWT_KEY, DEBUG=True
-            ),
+            override_settings(CONNECTOR_GATEWAY_URL=self.gateway_url, CONNECTOR_GATEWAY_JWT_SECRETS=JWT_KEY),
             patch(FLAG_CHECK, return_value=True),
         ):
             yield

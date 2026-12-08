@@ -28,7 +28,7 @@ from posthog.models.team import Team
 from posthog.ph_client import feature_enabled_or_false
 
 from products.batch_exports.backend.facade.contracts import DestinationTestStep
-from products.warehouse_sources.backend.connector_gateway.client import get_client
+from products.warehouse_sources.backend.connector_gateway.client import TLS_SCHEME, get_client
 from products.warehouse_sources.backend.connector_gateway.codecs import (
     decode_accounts,
     decode_connection_metadata,
@@ -173,10 +173,11 @@ def _not_configured_reason() -> str | None:
     if has_url != has_keys:
         _warn_half_configured("CONNECTOR_GATEWAY_JWT_SECRETS" if has_url else "CONNECTOR_GATEWAY_URL")
         return "half_configured"
-    # The request holds credentials, so it crosses the network in plain text only in a local run.
-    if not settings.CONNECTOR_GATEWAY_URL.startswith("grpc+tls://") and not settings.DEBUG:
-        _warn_half_configured("a grpc+tls:// CONNECTOR_GATEWAY_URL")
-        return "insecure_url"
+    # The URL scheme picks TLS. A CA file with a plaintext URL asks for TLS that the URL does not give, so the calls
+    # stay in process instead of going out in plaintext.
+    if settings.CONNECTOR_GATEWAY_TLS_CA_FILE and not settings.CONNECTOR_GATEWAY_URL.startswith(TLS_SCHEME):
+        _warn_half_configured(f"a {TLS_SCHEME} CONNECTOR_GATEWAY_URL for CONNECTOR_GATEWAY_TLS_CA_FILE")
+        return "half_configured"
     return None
 
 

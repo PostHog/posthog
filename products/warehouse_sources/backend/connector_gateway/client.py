@@ -17,7 +17,7 @@ from django.conf import settings
 
 import pyarrow as pa
 import structlog
-from prometheus_client import Counter, Histogram
+from prometheus_client import Counter, Gauge, Histogram
 from pyarrow import flight
 
 from products.warehouse_sources.backend.connector_gateway.contract import (
@@ -47,7 +47,7 @@ logger = structlog.get_logger(__name__)
 
 # Time for the call to reach the router and for the answer to come back, after the action's own timeout.
 TRANSPORT_MARGIN_SECONDS = 5
-_TLS_SCHEME = "grpc+tls://"
+TLS_SCHEME = "grpc+tls://"
 # Room for the Flight and gRPC framing around the body.
 _FRAME_MARGIN_BYTES = 64 * 1024
 
@@ -55,6 +55,10 @@ CONNECTOR_GATEWAY_CLIENT_CALLS = Counter(
     "posthog_connector_gateway_client_calls_total",
     "Connector gateway calls from Django, by action and outcome",
     labelnames=["action", "outcome"],
+)
+CONNECTOR_GATEWAY_CLIENT_TLS = Gauge(
+    "posthog_connector_gateway_client_tls",
+    "1 when this process reaches the connector gateway router over TLS, 0 for plaintext gRPC",
 )
 CONNECTOR_GATEWAY_CLIENT_DURATION = Histogram(
     "posthog_connector_gateway_client_duration_seconds",
@@ -68,14 +72,16 @@ class ConnectorGatewayClient:
     """One Flight connection to the router. Use `get_client()`, which keeps one for each process."""
 
     def __init__(self, url: str, *, tls_ca_file: str = "") -> None:
-        # A `grpc+tls://` URL verifies the router's certificate against the CA in `tls_ca_file`, or against the
-        # system roots when it is empty. There is no certificate pinning and no option to skip the check.
+        # The URL scheme picks the channel: `grpc://` is plaintext, the default inside the cluster, and `grpc+tls://`
+        # verifies the router's certificate against the CA in `tls_ca_file`, or the system roots when it is empty.
+        # There is no certificate pinning and no option to skip the check.
         # The web pods set HTTP(S)_PROXY to the egress proxy, and gRPC honours it by default, but the router is an
         # in-cluster service that the call must reach directly.
         self.url = url
         self.tls_ca_file = tls_ca_file
+        self.tls = url.startswith(TLS_SCHEME)
         options: dict[str, Any] = {}
-        if tls_ca_file and url.startswith(_TLS_SCHEME):
+        if tls_ca_file and self.tls:
             options["tls_root_certs"] = _read_ca(tls_ca_file)
         self._client = flight.FlightClient(
             url,
@@ -208,4 +214,8 @@ def get_client() -> ConnectorGatewayClient:
             if _client is not None and _client_pid == pid:
                 _client.close()
             _client, _client_pid = replacement, pid
+            CONNECTOR_GATEWAY_CLIENT_TLS.set(1 if replacement.tls else 0)
+            logger.info(
+                "connector_gateway_client_created", tls=replacement.tls, custom_ca=bool(replacement.tls_ca_file)
+            )
         return _client

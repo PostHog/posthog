@@ -124,14 +124,14 @@ Other exceptions are `source_error`, and `expected` is true when the text matche
 `get_executor(team_id)` in `connector_gateway/executor.py` picks the executor once for each HTTP request:
 
 - `RemoteExecutor` (`connector_gateway/remote_executor.py`) when the Django settings `CONNECTOR_GATEWAY_URL` and `CONNECTOR_GATEWAY_JWT_SECRETS` are both set and the `connector-gateway-web` flag is on for the team (organization and project groups, local evaluation only).
-- `LocalExecutor` in every other case: a self-hosted deployment, one setting without the other (a warning names the missing one), a plain `grpc://` URL with DEBUG off, the flag off, or a flag check that raised.
+- `LocalExecutor` in every other case: a self-hosted deployment, one setting without the other (a warning names the missing one), `CONNECTOR_GATEWAY_TLS_CA_FILE` with a `grpc://` URL (a warning too), the flag off, or a flag check that raised.
 
 With `RemoteExecutor`, a call whose action is not idempotent runs in process unless `connector-gateway-web-mutations` is also on.
 Two other kinds of call always run in process, because the worker cannot serve them: a config whose `aws_auth` uses an IAM role (the source calls AWS STS, and the worker has no AWS role), and `source.validate_credentials` or `source.preview_resource` for a Custom source with OAuth2 credentials.
 A gateway that is down, busy, draining, over a limit or out of time is an error for the user. The call never falls back to the web process.
 
 `connector_gateway/client.py` keeps one Flight client for each process id, because Granian forks its workers after it loads the app.
-A `grpc+tls://` URL verifies the router's certificate against the CA in the PEM file that `CONNECTOR_GATEWAY_TLS_CA_FILE` names, or against the system roots when that setting is empty. An unreadable CA file fails the call; the client never falls back to the system roots. There is no certificate pinning. A plain `grpc://` URL is for a local run with DEBUG on, as the worker's `CONNECTOR_GATEWAY_INSECURE_DEV` is.
+The URL scheme picks the channel. `grpc://` is plaintext gRPC, the default deployment inside the cluster. `grpc+tls://` is optional and needs only config: it verifies the router's certificate against the CA in the PEM file that `CONNECTOR_GATEWAY_TLS_CA_FILE` names, or against the system roots when that setting is empty. An unreadable CA file fails the call, and the client never falls back to the system roots. There is no certificate pinning. The client ignores `HTTP(S)_PROXY` in both modes, because the router is an in-cluster service. The `posthog_connector_gateway_client_tls` gauge and a log line on client creation say which mode a process uses.
 Each call gets a new token and the headers `x-connector-action`, `x-connector-idempotent` (from `ACTIONS`), `x-request-id` and `x-connector-deadline-ms`, with a gRPC timeout of the action's timeout plus 5 seconds.
 Django sends a call again only after `token_refresh_required`: it refreshes the integration that the message names (`refresh_integrations`) and sends the call one more time. The router owns every other retry.
 
