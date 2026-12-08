@@ -88,6 +88,14 @@ class TestEmailDocumentRenderer(SimpleTestCase):
 
         assert "EMAIL_DOCUMENT_TEST_SECRET" not in rendered.html.split(",")
 
+    def test_a_render_error_leaves_out_what_the_renderer_printed(self) -> None:
+        code = 'sys.stderr.write("draft text from the document"); sys.exit(3)'
+        with patch("products.messaging.backend.email_document.RENDERER_COMMAND", _renderer_printing(code)):
+            with self.assertRaises(EmailDocumentRenderError) as raised:
+                render_email_document(DOC)
+
+        assert "draft text" not in str(raised.exception) and "3" in str(raised.exception)
+
     def test_a_missing_renderer_is_a_render_error(self) -> None:
         with patch("products.messaging.backend.email_document.RENDERER_COMMAND", ["/nonexistent/node"]):
             with self.assertRaises(EmailDocumentRenderError):
