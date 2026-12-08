@@ -292,7 +292,7 @@ class TestDashboardImportAPI(APIBaseTest):
         body = self.client.get(f"{self.url}{started['id']}/").json()
 
         insight = DashboardTile.objects.get(dashboard_id=body["dashboard_id"], insight__isnull=False).insight
-        assert insight is not None and insight.query["promql"] == saved_promql
+        assert insight is not None and insight.query is not None and insight.query["promql"] == saved_promql
         assert ("keeps the saved values" in body["panels"][1]["reason"]) == says_so
 
     @parameterized.expand(

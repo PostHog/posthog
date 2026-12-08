@@ -269,7 +269,6 @@ def carry_variable_references(unchanged: str, templated: str, edited: str) -> st
     if edited == unchanged:
         return templated
     original, with_references, changed = (_significant(tokenize(expr)) for expr in (unchanged, templated, edited))
-    # SequenceMatcher is quadratic in the worst case, and a panel can have many targets.
     if max(len(original), len(with_references), len(changed)) > MAX_CARRIED_TOKENS:
         return None
     original_texts = [token.text for token in original]
