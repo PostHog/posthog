@@ -17,6 +17,7 @@ from posthog.constants import AvailableFeature
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.project import Project
 from posthog.models.tagged_item_registry import content_type_for
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -91,6 +92,49 @@ class TestAccessControlProjectLevelAPI(BaseAccessControlTest):
         self._org_membership(OrganizationMembership.Level.MEMBER)
         res = self._put_project_access_control()
         assert res.status_code == status.HTTP_403_FORBIDDEN, res.json()
+
+    @parameterized.expand(
+        [
+            ("retrieve", "get", ""),
+            ("update", "patch", ""),
+            ("destroy", "delete", ""),
+            ("access_controls", "put", "access_controls"),
+        ]
+    )
+    def test_org_nested_current_project_resolves_only_within_the_url_organization(
+        self, name: str, method: str, action_path: str
+    ) -> None:
+        self._org_membership(OrganizationMembership.Level.MEMBER)
+        other_org, _, _ = Organization.objects.bootstrap(self.user)
+        self.user.current_organization = self.organization
+        self.user.current_team = self.team
+        self.user.save(update_fields=["current_organization", "current_team"])
+        payloads = {
+            "update": {"name": "Renamed"},
+            "access_controls": {"access_level": "admin", "organization_member": str(self.organization_membership.id)},
+        }
+
+        res = getattr(self.client, method)(
+            f"/api/organizations/{other_org.id}/projects/@current/{action_path}", payloads.get(name), format="json"
+        )
+        assert res.status_code == status.HTTP_404_NOT_FOUND, res.content
+
+        self.team.refresh_from_db()
+        assert self.team.name != "Renamed"
+        assert not AccessControl.objects.filter(team=self.team).exists()
+
+        res = self.client.get(f"/api/organizations/{self.organization.id}/projects/@current/{action_path}")
+        assert res.status_code == status.HTTP_200_OK, res.content
+
+    def test_org_nested_current_project_404s_when_its_team_is_in_another_organization(self) -> None:
+        other_org, _, _ = Organization.objects.bootstrap(self.user)
+        self.user.current_organization = self.organization
+        self.user.current_team = self.team
+        self.user.save(update_fields=["current_organization", "current_team"])
+        Project.objects.filter(id=self.project.id).update(organization=other_org)
+
+        res = self.client.get(f"/api/organizations/{other_org.id}/projects/@current/")
+        assert res.status_code == status.HTTP_404_NOT_FOUND, res.content
 
     def test_project_change_accepted_if_org_admin(self):
         self._org_membership(OrganizationMembership.Level.ADMIN)
