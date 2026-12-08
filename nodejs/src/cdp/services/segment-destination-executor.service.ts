@@ -1,8 +1,7 @@
-import { Counter, Histogram } from 'prom-client'
+import { Histogram } from 'prom-client'
 import { ReadableStream } from 'stream/web'
 
 import { parseJSON } from '~/common/utils/json-parse'
-import { logger } from '~/common/utils/logger'
 import { FetchOptions, FetchResponse, Response } from '~/common/utils/request'
 
 import { LegacyPluginLogger } from '../legacy-plugins/types'
@@ -33,82 +32,6 @@ const pluginExecutionDuration = new Histogram({
     // We have a timeout so we don't need to worry about much more than that
     buckets: [0, 10, 20, 50, 100, 200],
 })
-
-const segmentUnlistedPartnerActionTotal = new Counter({
-    name: 'cdp_segment_unlisted_partner_action_total',
-    help: 'Number of Segment destination executions referencing an action outside template presets',
-    labelNames: ['mode'],
-})
-
-type SegmentPresetActionMode = 'off' | 'warn' | 'enforce'
-
-const UNLISTED_ACTION_WARN_WINDOW_MS = 60_000
-const UNLISTED_ACTION_WARN_MAX_KEYS = 1_024
-const warnedInvalidPresetModes = new Set<string>()
-const unlistedActionWarnedAt = new Map<string, number>()
-let earliestUnlistedActionWarnAt = Number.POSITIVE_INFINITY
-
-const shouldLogUnlistedActionWarning = (key: string, now: number = Date.now()): boolean => {
-    const previous = unlistedActionWarnedAt.get(key)
-    if (previous !== undefined && now - previous < UNLISTED_ACTION_WARN_WINDOW_MS) {
-        return false
-    }
-    if (unlistedActionWarnedAt.size >= UNLISTED_ACTION_WARN_MAX_KEYS && !unlistedActionWarnedAt.has(key)) {
-        if (now - earliestUnlistedActionWarnAt < UNLISTED_ACTION_WARN_WINDOW_MS) {
-            return false
-        }
-        let nextEarliest = Number.POSITIVE_INFINITY
-        for (const [entryKey, timestamp] of unlistedActionWarnedAt) {
-            if (now - timestamp >= UNLISTED_ACTION_WARN_WINDOW_MS) {
-                unlistedActionWarnedAt.delete(entryKey)
-            } else if (timestamp < nextEarliest) {
-                nextEarliest = timestamp
-            }
-        }
-        earliestUnlistedActionWarnAt = nextEarliest
-        if (unlistedActionWarnedAt.size >= UNLISTED_ACTION_WARN_MAX_KEYS) {
-            return false
-        }
-    }
-    unlistedActionWarnedAt.set(key, now)
-    if (now < earliestUnlistedActionWarnAt) {
-        earliestUnlistedActionWarnAt = now
-    }
-    return true
-}
-
-const resolveSegmentPresetActionMode = (): SegmentPresetActionMode => {
-    const raw = process.env.CDP_SEGMENT_PRESET_ACTION_MODE
-    const normalized = raw?.trim().toLowerCase()
-    if (!normalized) {
-        return 'warn'
-    }
-    if (normalized === 'off' || normalized === 'warn' || normalized === 'enforce') {
-        return normalized
-    }
-    if (warnedInvalidPresetModes.size < 32 && !warnedInvalidPresetModes.has(raw!)) {
-        warnedInvalidPresetModes.add(raw!)
-        logger.warn('Unrecognized CDP_SEGMENT_PRESET_ACTION_MODE; falling back to warn', {
-            rawValue: raw,
-            fallbackMode: 'warn',
-        })
-    }
-    return 'warn'
-}
-
-const SEGMENT_PRESET_ACTIONS_BY_TEMPLATE_ID = new Map<string, ReadonlySet<string>>(
-    Object.entries(SEGMENT_DESTINATIONS_BY_ID).map(([templateId, plugin]) => [
-        templateId,
-        new Set(
-            (plugin.template.mapping_templates ?? [])
-                .map(
-                    (mapping) =>
-                        mapping.inputs_schema?.find((input) => input.key === 'internal_partner_action')?.default
-                )
-                .filter((value): value is string => typeof value === 'string')
-        ),
-    ])
-)
 
 class SegmentFetchError extends Error {
     constructor(message?: string) {
@@ -230,9 +153,7 @@ const convertFetchResponse = <Data = unknown>(response: FetchResponse, text: str
  */
 
 export class SegmentDestinationExecutorService {
-    constructor(private serverConfig: CdpFetchConfig) {
-        segmentUnlistedPartnerActionTotal.labels({ mode: resolveSegmentPresetActionMode() }).inc(0)
-    }
+    constructor(private serverConfig: CdpFetchConfig) {}
 
     public async execute(
         invocation: CyclotronJobInvocationHogFunction
@@ -257,10 +178,7 @@ export class SegmentDestinationExecutorService {
             : null
 
         try {
-            const segmentDestination =
-                segmentDestinationId && Object.hasOwn(SEGMENT_DESTINATIONS_BY_ID, segmentDestinationId)
-                    ? SEGMENT_DESTINATIONS_BY_ID[segmentDestinationId]
-                    : null
+            const segmentDestination = segmentDestinationId ? SEGMENT_DESTINATIONS_BY_ID[segmentDestinationId] : null
 
             if (!segmentDestination) {
                 throw new Error(`Segment destination ${segmentDestinationId} not found`)
@@ -283,32 +201,7 @@ export class SegmentDestinationExecutorService {
                     : undefined
 
             if (!action) {
-                throw new Error(typeof actionName === 'string' ? `Action ${actionName} not found` : 'Action not found')
-            }
-
-            const presetMode = resolveSegmentPresetActionMode()
-            const allowedPresetActions = SEGMENT_PRESET_ACTIONS_BY_TEMPLATE_ID.get(segmentDestination.template.id)
-            if (presetMode !== 'off' && allowedPresetActions && !allowedPresetActions.has(actionName)) {
-                segmentUnlistedPartnerActionTotal.inc({ mode: presetMode })
-                const warnKey = `${presetMode}:${invocation.teamId}:${invocation.functionId}:${segmentDestination.template.id}:${actionName}`
-                if (shouldLogUnlistedActionWarning(warnKey)) {
-                    const warnMessage =
-                        presetMode === 'enforce'
-                            ? 'Segment destination blocked action outside template presets'
-                            : 'Segment destination executed action outside template presets'
-                    logger.warn(warnMessage, {
-                        mode: presetMode,
-                        teamId: invocation.teamId,
-                        hogFunctionId: invocation.functionId,
-                        templateId: segmentDestination.template.id,
-                        actionName,
-                    })
-                }
-                if (presetMode === 'enforce') {
-                    throw new Error(
-                        `Action ${actionName} is not allowed for template ${segmentDestination.template.id}`
-                    )
-                }
+                throw new Error(`Action ${config.internal_partner_action} not found`)
             }
 
             await action.perform(

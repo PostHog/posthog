@@ -1,12 +1,9 @@
 import { mockFetch } from '~/tests/helpers/mocks/request.mock'
 
 import { DateTime, Settings } from 'luxon'
-import pino from 'pino'
-import { register } from 'prom-client'
 
 import { defaultConfig } from '~/common/config/config'
 import { parseJSON } from '~/common/utils/json-parse'
-import { logger } from '~/common/utils/logger'
 
 import { createHogFunction } from '../_tests/fixtures'
 import {
@@ -407,185 +404,21 @@ describe('SegmentDestinationExecutorService', () => {
             expect('company' in requestBody.dataFields).toBe(expectEmptyValues)
             expect('phoneNumber' in requestBody.dataFields).toBe(expectEmptyValues)
         })
-        it.each([
-            ['inherited key constructor', 'constructor', 'Action constructor not found'],
-            ['inherited key toString', 'toString', 'Action toString not found'],
-            ['inherited key __proto__', '__proto__', 'Action __proto__ not found'],
-            ['non-string action name', 123, 'Action not found'],
-            ['null action name', null, 'Action not found'],
-        ])('rejects %s as internal_partner_action without invoking fetch', async (_label, badAction, message) => {
-            const fn = createHogFunction({
-                name: 'Plugin test',
-                template_id: 'segment-actions-amplitude',
-            })
-            const invocation = createExampleSegmentInvocation(fn, {
-                ...amplitudeInputs,
-                internal_partner_action: badAction,
-            })
 
-            const result = await service.execute(invocation)
-
-            expect(String(result.error)).toBe(`Error: ${message}`)
-            expect(mockFetch).not.toHaveBeenCalled()
-        })
-
-        describe('preset action modes', () => {
-            const nonPresetAmplitudeAction = (): string => {
-                const presetActions = new Set(
-                    (amplitudePlugin.template.mapping_templates ?? []).map(
-                        (mapping) =>
-                            mapping.inputs_schema?.find((input) => input.key === 'internal_partner_action')?.default
-                    )
-                )
-                const action = Object.keys(amplitudePlugin.destination.actions).find((key) => !presetActions.has(key))
-                if (!action) {
-                    throw new Error('amplitude has no action outside its presets')
-                }
-                return action
-            }
-
-            const executeNonPresetAction = (fn: ReturnType<typeof createHogFunction>, action: string) =>
-                service.execute(
-                    createExampleSegmentInvocation(fn, {
-                        ...amplitudeInputs,
-                        internal_partner_action: action,
-                    })
-                )
-
-            let emittedRecords: Array<Record<string, unknown>>
-            let previousMode: string | undefined
-            let controlledNow = Date.UTC(2026, 0, 1)
-            let sinkSpy: jest.SpyInstance
-            let nowSpy: jest.SpyInstance
-            let previousLogLevel: string
-            let pinoInstance: { level: string } & Record<symbol, { write: (chunk: string) => void }>
-
-            beforeEach(() => {
-                previousMode = process.env.CDP_SEGMENT_PRESET_ACTION_MODE
-                controlledNow += 120_000
-                nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => controlledNow)
-                emittedRecords = []
-                pinoInstance = (
-                    logger as unknown as {
-                        pino: { level: string } & Record<symbol, { write: (chunk: string) => void }>
-                    }
-                ).pino
-                previousLogLevel = pinoInstance.level
-                pinoInstance.level = 'warn'
-                const sink = pinoInstance[pino.symbols.streamSym]
-                sinkSpy = jest.spyOn(sink, 'write').mockImplementation((chunk: string) => {
-                    for (const line of String(chunk).split('\n')) {
-                        const trimmed = line.trim()
-                        if (trimmed.startsWith('{')) {
-                            emittedRecords.push(parseJSON(trimmed))
-                        }
-                    }
-                    return true
-                })
-            })
-
-            afterEach(() => {
-                sinkSpy.mockRestore()
-                pinoInstance.level = previousLogLevel
-                nowSpy.mockRestore()
-                if (previousMode === undefined) {
-                    delete process.env.CDP_SEGMENT_PRESET_ACTION_MODE
-                } else {
-                    process.env.CDP_SEGMENT_PRESET_ACTION_MODE = previousMode
-                }
-            })
-
-            it('blocks a non-preset action under a padded uppercase enforce and emits one attributed warning per function', async () => {
-                process.env.CDP_SEGMENT_PRESET_ACTION_MODE = ' ENFORCE '
-                const action = nonPresetAmplitudeAction()
+        it.each(['constructor', '__proto__'])(
+            'rejects the inherited key %s as internal_partner_action without sending a request',
+            async (inheritedKey) => {
                 const fn = createHogFunction({ name: 'Plugin test', template_id: 'segment-actions-amplitude' })
+                const invocation = createExampleSegmentInvocation(fn, {
+                    ...amplitudeInputs,
+                    internal_partner_action: inheritedKey,
+                })
 
-                const first = await executeNonPresetAction(fn, action)
-                const second = await executeNonPresetAction(fn, action)
+                const result = await service.execute(invocation)
 
-                for (const result of [first, second]) {
-                    expect(String(result.error)).toBe(
-                        `Error: Action ${action} is not allowed for template segment-actions-amplitude`
-                    )
-                }
+                expect(String(result.error)).toBe(`Error: Action ${inheritedKey} not found`)
                 expect(mockFetch).not.toHaveBeenCalled()
-                const blockedWarnings = emittedRecords.filter((record) =>
-                    String(record.msg).includes('Segment destination blocked action outside template presets')
-                )
-                expect(blockedWarnings).toHaveLength(1)
-                expect(blockedWarnings[0]).toMatchObject({
-                    level: 40,
-                    mode: 'enforce',
-                    teamId: first.invocation.teamId,
-                    hogFunctionId: first.invocation.functionId,
-                    templateId: 'segment-actions-amplitude',
-                    actionName: action,
-                })
-            })
-
-            it('delivers a non-preset action under an unrecognized mode and emits one warning about the mode', async () => {
-                process.env.CDP_SEGMENT_PRESET_ACTION_MODE = 'enforc'
-                const requests = fakeDestinationServer(200, { code: 200 })
-                const action = nonPresetAmplitudeAction()
-                const fn = createHogFunction({ name: 'Plugin test', template_id: 'segment-actions-amplitude' })
-
-                const first = await executeNonPresetAction(fn, action)
-                const second = await executeNonPresetAction(fn, action)
-
-                expect(first.error).toBeUndefined()
-                expect(second.error).toBeUndefined()
-                expect(requests).toHaveLength(2)
-                const modeWarnings = emittedRecords.filter((record) =>
-                    String(record.msg).includes('Unrecognized CDP_SEGMENT_PRESET_ACTION_MODE; falling back to warn')
-                )
-                expect(modeWarnings).toHaveLength(1)
-                expect(modeWarnings[0]).toMatchObject({
-                    level: 40,
-                    rawValue: 'enforc',
-                    fallbackMode: 'warn',
-                })
-            })
-
-            it('stops emitting warnings within the window once more functions than it tracks have warned', async () => {
-                process.env.CDP_SEGMENT_PRESET_ACTION_MODE = 'enforce'
-                const action = nonPresetAmplitudeAction()
-                const fns = Array.from({ length: 1_100 }, () =>
-                    createHogFunction({ name: 'Plugin test', template_id: 'segment-actions-amplitude' })
-                )
-
-                for (const fn of fns) {
-                    await executeNonPresetAction(fn, action)
-                }
-                const firstPassWarnings = emittedRecords.length
-                for (const fn of fns) {
-                    await executeNonPresetAction(fn, action)
-                }
-
-                expect(firstPassWarnings).toBeGreaterThan(0)
-                expect(firstPassWarnings).toBeLessThan(fns.length)
-                expect(emittedRecords).toHaveLength(firstPassWarnings)
-            })
-
-            it('exposes the default warn mode counter at zero on startup and increments it on delivery', async () => {
-                delete process.env.CDP_SEGMENT_PRESET_ACTION_MODE
-                register.resetMetrics()
-                const requests = fakeDestinationServer(200, { code: 200 })
-                const action = nonPresetAmplitudeAction()
-                const fn = createHogFunction({ name: 'Plugin test', template_id: 'segment-actions-amplitude' })
-
-                const freshService = new SegmentDestinationExecutorService(defaultConfig)
-                expect(await register.metrics()).toContain('cdp_segment_unlisted_partner_action_total{mode="warn"} 0')
-
-                const result = await freshService.execute(
-                    createExampleSegmentInvocation(fn, {
-                        ...amplitudeInputs,
-                        internal_partner_action: action,
-                    })
-                )
-                expect(result.error).toBeUndefined()
-                expect(requests).toHaveLength(1)
-                expect(await register.metrics()).toContain('cdp_segment_unlisted_partner_action_total{mode="warn"} 1')
-            })
-        })
+            }
+        )
     })
 })
