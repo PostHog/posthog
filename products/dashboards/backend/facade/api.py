@@ -821,14 +821,22 @@ def plan_insight_tile_placement(
     when one belongs to another team, and the shared-dashboard publish gate's own ValidationError
     when the query would reach further through a dashboard's public link than the requester can.
     An id that matches no live dashboard is left out of the plan.
+
+    Run inside the transaction that then calls `create_planned_insight_tiles`: the publish gate locks
+    each dashboard until the tiles are written.
     """
+    from posthog.api.sharing_publish_gate import lock_dashboards_against_share_changes
+
     # nosemgrep: idor-lookup-without-team (team check below)
     found = {dashboard.id: dashboard for dashboard in Dashboard.objects.filter(id__in=dashboard_ids)}
     dashboards = [found[dashboard_id] for dashboard_id in dict.fromkeys(dashboard_ids) if dashboard_id in found]
+    if any(dashboard.team_id != team_id for dashboard in dashboards):
+        raise DashboardNotFound
+    # The gate below locks one dashboard at a time in request order. Two requests that name the same
+    # dashboards in a different order would deadlock, so lock them all in id order first.
+    lock_dashboards_against_share_changes(found.keys())
     access_by_team = _dashboard_edit_access_by_team(dashboards, user_access_control)
     for dashboard in dashboards:
-        if dashboard.team_id != team_id:
-            raise DashboardNotFound
         # Adding a tile is an edit of the dashboard.
         if user_access_control is not None and not access_by_team[dashboard.team_id].check_access_level_for_object(
             dashboard, "editor"
@@ -967,6 +975,13 @@ def update_insight_dashboard_membership(
     added_dashboard_ids: list[int] = []
     # nosemgrep: idor-lookup-without-team (team check after lookup)
     add_dashboards = list(Dashboard.objects.filter(id__in=ids_to_add))
+    if any(dashboard.team_id != insight_team_id for dashboard in add_dashboards):
+        raise DashboardNotFound
+    from posthog.api.sharing_publish_gate import lock_dashboards_against_share_changes
+
+    # The publish gate locks one dashboard at a time. Lock them all in id order first, so that two
+    # writes to the same dashboards can't deadlock.
+    lock_dashboards_against_share_changes(dashboard.id for dashboard in add_dashboards)
     add_access_by_team = _dashboard_edit_access_by_team(add_dashboards, user_access_control)
     for dashboard in add_dashboards:
         _place_insight_tile(

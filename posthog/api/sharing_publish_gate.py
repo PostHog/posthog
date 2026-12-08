@@ -9,10 +9,10 @@ read it through the public link.
 
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 from uuid import UUID
 
-from django.db.models import Q
+from django.db.models import ForeignKey, Model, Q
 
 from rest_framework import serializers
 
@@ -138,12 +138,18 @@ def check_can_add_insight_to_dashboard(
     dashboard's public link or a subscription that delivers it in full, a query the editor can't
     run themselves, or an existing `insight` the editor can't view. No-op when the
     dashboard reaches no such reader, the org lacks the access control entitlement, or the editor
-    is an org admin."""
+    is an org admin.
+
+    Call it inside the transaction that writes the tile: it locks the dashboard row against a share
+    being enabled at the same time (see `lock_dashboards_against_share_changes`)."""
     if not isinstance(query, dict) and insight is None:
         return
     team = _dashboard_team(dashboard)
     if not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
         return
+    # The lock comes before the org admin check, because an admin's add must also be visible to a
+    # member's concurrent enable, which checks the member's own access.
+    lock_dashboards_against_share_changes([dashboard.id])
     with _checks_reusing(user_access_control):
         # org admins have full access, so skip the gate for a faster write
         if _is_organization_admin(user, team.organization_id):
@@ -159,6 +165,33 @@ def check_can_add_insight_to_dashboard(
             f"Can't add this insight: you don't have access to {denied}, and this dashboard is {exposure}. "
             "Ask an admin for access."
         )
+
+
+def lock_dashboards_against_share_changes(dashboard_ids: Iterable[int]) -> None:
+    """Lock these dashboards' rows until the caller's transaction ends.
+
+    Enabling a dashboard's share locks its row (`SharingConfiguration.lock_resource`) and then checks
+    its tiles again. A write that adds a tile takes this lock before it reads whether the dashboard is
+    shared, and holds it until the tile is committed, so one of the two always sees the other: the
+    enable sees the new tile, or the add sees the share. Run inside the transaction that writes the tile.
+
+    Rows are locked in id order, so writes that each lock several dashboards can't deadlock.
+    """
+    ids = sorted(set(dashboard_ids))
+    if not ids:
+        return
+    # Resolved through the share's foreign key, like `lock_resource`, so core imports no dashboards model.
+    dashboard_model = cast(
+        type[Model], cast(ForeignKey, SharingConfiguration._meta.get_field("dashboard")).related_model
+    )
+    # A no-key lock still waits for the enable's lock, and it doesn't block inserts of tiles that
+    # reference the dashboard.
+    list(
+        dashboard_model._base_manager.select_for_update(no_key=True)
+        .filter(pk__in=ids)
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
 
 
 def share_access_error(

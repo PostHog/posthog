@@ -75,6 +75,7 @@ from posthog.api.sharing_publish_gate import (
     dashboard_shared_or_subscribed,
     insights_denied_to,
     is_publicly_shared,
+    lock_dashboards_against_share_changes,
 )
 from posthog.api.streaming import sse_streaming_response
 from posthog.api.tagged_item import TaggedItemSerializerMixin, TaggedItemViewSetMixin
@@ -2512,6 +2513,10 @@ class DashboardSerializer(DashboardMetadataSerializer):
         tracks_groups = any("group_key" in tile_data for tile_data in tiles)
         group_keys_before = instance.tile_group_keys if tracks_groups else set()
         with transaction.atomic():
+            if any("deleted" in tile for tile in tiles):
+                # A restore locks the dashboard in the publish gate. Taking it before the tile rows
+                # keeps the dashboard-then-tiles order every other tile write uses.
+                lock_dashboards_against_share_changes([instance.id])
             tile_ids = [tile["id"] for tile in tiles if tile.get("id") is not None]
             list(
                 DashboardTile.objects_including_soft_deleted.select_for_update(of=("self",))
@@ -3902,17 +3907,17 @@ class DashboardsViewSet(
             if tile.widget is None:
                 raise exceptions.ValidationError("Widget tile is missing its widget.")
             DashboardSerializer._check_widget_tile_product_access(tile.widget, user_access_control)
-        if tile.insight is not None:
-            # The destination's public link must not expose a query the editor can't run.
-            check_can_add_insight_to_dashboard(
-                cast(User, request.user),
-                to_dashboard_obj,
-                tile.insight.query,
-                self.user_access_control,
-                insight=tile.insight,
-            )
         try:
             with transaction.atomic():
+                if tile.insight is not None:
+                    # The destination's public link must not expose a query the editor can't run.
+                    check_can_add_insight_to_dashboard(
+                        cast(User, request.user),
+                        to_dashboard_obj,
+                        tile.insight.query,
+                        self.user_access_control,
+                        insight=tile.insight,
+                    )
                 tile.prepare_move_to_dashboard(to_dashboard)
                 tile.dashboard_id = to_dashboard
                 # Destination is scoped to the current project; align team_id when moving within it.
@@ -3986,21 +3991,21 @@ class DashboardsViewSet(
 
             if DashboardTile.objects.filter(dashboard=destination, insight=tile.insight).exists():
                 raise exceptions.ValidationError("This insight is already on the destination dashboard.")
-
-            # The destination's public link must not expose a query the editor can't run.
-            check_can_add_insight_to_dashboard(
-                cast(User, request.user),
-                destination,
-                tile.insight.query,
-                user_access_control,
-                insight=tile.insight,
-            )
         elif tile.text is not None:
             if DashboardTile.objects.filter(dashboard=destination, text=tile.text).exists():
                 raise exceptions.ValidationError("This text card is already on the destination dashboard.")
 
         try:
             with transaction.atomic():
+                if tile.insight is not None:
+                    # The destination's public link must not expose a query the editor can't run.
+                    check_can_add_insight_to_dashboard(
+                        cast(User, request.user),
+                        destination,
+                        tile.insight.query,
+                        user_access_control,
+                        insight=tile.insight,
+                    )
                 tile.copy_to_dashboard(destination, keep_group_key=False)
         except DjangoValidationError:
             logger.warning("validation_error_while_copying_dashboard_tile", exc_info=True)
@@ -4049,9 +4054,6 @@ class DashboardsViewSet(
                     raise exceptions.ValidationError(
                         "An insight in this group is already on the destination dashboard."
                     )
-                check_can_add_insight_to_dashboard(
-                    cast(User, request.user), destination, insight.query, access, insight=insight
-                )
             elif tile.text_id:
                 if DashboardTile.objects.filter(dashboard=destination, text_id=tile.text_id).exists():
                     raise exceptions.ValidationError(
@@ -4077,6 +4079,11 @@ class DashboardsViewSet(
                     )
                 except Dashboard.DoesNotExist:
                     raise exceptions.NotFound()
+                for tile in tiles:
+                    if tile.insight is not None:
+                        check_can_add_insight_to_dashboard(
+                            cast(User, request.user), destination, tile.insight.query, access, insight=tile.insight
+                        )
                 groups = stored_groups(destination.customization)
                 if len(groups) >= MAX_GROUPS:
                     raise exceptions.ValidationError({"groups": f"A dashboard can have at most {MAX_GROUPS} groups."})

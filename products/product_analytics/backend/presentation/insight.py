@@ -907,6 +907,9 @@ class InsightSerializer(InsightBasicSerializer):
             return None
         return sql_insight_for_metrics_sql(get_team(), value)
 
+    # The dashboard publish gate locks each dashboard until its tile is written, so planning, the
+    # insight and its tiles share one transaction.
+    @transaction.atomic()
     @monitor(feature=Feature.INSIGHT, endpoint="insight", method="POST")
     def create(self, validated_data: dict, *args: Any, **kwargs: Any) -> Insight:
         request = self.context["request"]
@@ -916,9 +919,8 @@ class InsightSerializer(InsightBasicSerializer):
         created_by = validated_data.pop("created_by", request.user)
         dashboard_ids = validated_data.pop("dashboards", None)
 
-        # Validate dashboard access before creating anything: create() runs in autocommit,
-        # so raising mid-way would otherwise leave an orphaned insight (and emit user actions
-        # for tiles that never persist on multi-dashboard requests).
+        # Validate dashboard access before creating anything, so a refusal emits no user actions
+        # for tiles that never persist on multi-dashboard requests.
         placement: InsightTilePlacement | None = None
         if dashboard_ids is not None:
             # Per-dashboard limit (analytics.max_insights_per_dashboard) is enforced

@@ -6,7 +6,7 @@ facade, which maps them to framework-free contracts. Nothing outside the product
 should import this module — cross-product callers go through ``facade.api``.
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -55,6 +55,20 @@ def _validate_shared_notebook_edit(user: "User", notebook: Notebook, content: di
         return
     if message := notebook_edit_access_error(user, notebook, content):
         raise NotebookContentEditNotAllowed(message)
+
+
+def _write_checked_against_public_share(
+    user: "User", notebook_pk: UUID, content: dict[str, Any], write: Callable[[], object]
+) -> None:
+    """Lock the notebook row, check the edit against a public share, then run `write` under the lock.
+
+    Enabling the notebook's share locks the same row and then checks the content again, so either
+    the enable sees this content or this check sees the share.
+    """
+    with transaction.atomic():
+        locked = Notebook.objects.select_for_update().get(pk=notebook_pk)
+        _validate_shared_notebook_edit(user, locked, content)
+        write()
 
 
 def _base_queryset(team_id: int, *, include_deleted: bool = False) -> Any:
@@ -120,14 +134,18 @@ async def aupdate_notebook_content(
     # entirely (it is a queryset update, so no save() hook or signal fires either), and it is
     # how Max saves a notebook. A ceiling only the API respects is not a ceiling.
     validate_cell_count(notebook.content, content)
-    await sync_to_async(_validate_shared_notebook_edit)(user, notebook, content)
-    await Notebook.objects.filter(pk=notebook.pk).aupdate(
-        content=content,
-        title=title,
-        text_content=text_content,
-        version=F("version") + 1,
-        last_modified_by_id=user.id,
-        last_modified_at=timezone.now(),
+    await sync_to_async(_write_checked_against_public_share)(
+        user,
+        notebook.pk,
+        content,
+        lambda: Notebook.objects.filter(pk=notebook.pk).update(
+            content=content,
+            title=title,
+            text_content=text_content,
+            version=F("version") + 1,
+            last_modified_by_id=user.id,
+            last_modified_at=timezone.now(),
+        ),
     )
     await notebook.arefresh_from_db()
     return notebook
@@ -160,7 +178,6 @@ async def aupsert_notebook(
         },
     )
     if not created:
-        await sync_to_async(_validate_shared_notebook_edit)(user, notebook, content)
         notebook.content = content
         notebook.title = title
         notebook.version += 1
@@ -169,7 +186,9 @@ async def aupsert_notebook(
         if text_content is not None:
             notebook.text_content = text_content
             update_fields.append("text_content")
-        await notebook.asave(update_fields=update_fields)
+        await sync_to_async(_write_checked_against_public_share)(
+            user, notebook.pk, content, lambda: notebook.save(update_fields=update_fields)
+        )
     return notebook, created
 
 

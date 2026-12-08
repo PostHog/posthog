@@ -1,23 +1,28 @@
 import json
+import threading
+from collections.abc import Callable
 from datetime import timedelta
 from functools import wraps
 from typing import Any
 from urllib.parse import quote
 
 import time_machine
-from posthog.test.base import APIBaseTest
+from posthog.test.base import APIBaseTest, NonAtomicAPIBaseTest
 from unittest.mock import MagicMock, Mock, patch
 
 from django.core.exceptions import ImproperlyConfigured
+from django.db import connection
 from django.http import HttpResponse
 from django.utils import timezone
 from django.utils.timezone import now
 
+from asgiref.sync import async_to_sync
 from parameterized import param, parameterized
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.test import APIClient
 
+from posthog.api import sharing_publish_gate
 from posthog.api.sharing import (
     SHARING_RESOURCE_ACCESS_CHECKS,
     _assert_every_shareable_resource_is_gated,
@@ -37,6 +42,7 @@ from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.user import User
 from posthog.test.authentication_checks import covers_authentication
 from posthog.test.insight_queries import browser_filtered_pageview_query
+from posthog.test.waiting import wait_until
 from posthog.test.warehouse_access import WAREHOUSE_ACCESS_CONTROL_FLAG, deny_warehouse_table_to_member
 
 from products.access_control.backend.models.access_control import AccessControl
@@ -49,6 +55,7 @@ from products.dashboards.backend.models.dashboard_widget import DashboardWidget
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.event_definitions.backend.models import PropertyDefinition
 from products.exports.backend.models.exported_asset import ExportedAsset, get_render_access_token
+from products.notebooks.backend.facade import api as notebooks_api
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.facade.testing import create_subscription
@@ -2574,6 +2581,200 @@ class TestSharingBlockedForInsightsWithoutViewAccess(APIBaseTest):
         assert response.json()["detail"] == expected_detail
         notebook.refresh_from_db()
         assert notebook.deleted is deleted
+
+
+@patch("posthoganalytics.feature_enabled", new=Mock(return_value=True))
+@patch("posthog.api.sharing.export_asset_for_opengraph", new=Mock())
+class TestSharingEnabledWhileContentIsAdded(NonAtomicAPIBaseTest):
+    CLASS_DATA_LEVEL_SETUP = False
+
+    _DENIED_QUERY = {"kind": "DataTableNode", "source": {"kind": "HogQLQuery", "query": "SELECT id FROM governed_view"}}
+
+    def setUp(self):
+        super().setUp()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
+        ]
+        self.organization.save()
+        OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
+            level=OrganizationMembership.Level.MEMBER
+        )
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="governed_view",
+            query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"},
+            columns={"id": "String"},
+        )
+        AccessControl.objects.create(team=self.team, resource="warehouse_objects", access_level="none")
+        self.insight = Insight.objects.create(team=self.team, query=self._DENIED_QUERY, created_by=self.user)
+
+    def _denied_notebook_content(self, markdown: bool) -> dict:
+        if markdown:
+            node = {
+                "type": "ph-markdown-notebook",
+                "attrs": {
+                    "nodeId": "markdown-notebook-v2",
+                    "markdown": '<Query nodeId="q1" query={' + json.dumps(self._DENIED_QUERY) + "} />",
+                },
+            }
+        else:
+            node = {"type": "ph-query", "attrs": {"nodeId": "n1", "query": self._DENIED_QUERY}}
+        return {"type": "doc", "content": [node]}
+
+    def _add(self, path: str) -> tuple[str, Callable[[], Any]]:
+        """The sharing URL of the target, and the request that adds the denied query to it."""
+        projects = f"/api/projects/{self.team.id}"
+        if path.startswith("notebook"):
+            notebook = Notebook.objects.create(
+                team=self.team, created_by=self.user, content={"type": "doc", "content": []}, version=1
+            )
+            if path == "notebook_max_update":
+
+                def update_as_max() -> HttpResponse:
+                    async_to_sync(notebooks_api.aupdate_notebook_content)(
+                        self.team.id,
+                        notebook.short_id,
+                        content=self._denied_notebook_content(markdown=False),
+                        title="",
+                        text_content=None,
+                        user=self.user,
+                    )
+                    return HttpResponse(status=status.HTTP_200_OK)
+
+                return f"{projects}/notebooks/{notebook.short_id}/sharing", update_as_max
+            markdown = path == "notebook_markdown_save"
+            url = f"{projects}/notebooks/{notebook.short_id}/collab/{'markdown_save' if markdown else 'save'}/"
+            body: dict[str, Any] = {"client_id": "c1", "version": 1, "content": self._denied_notebook_content(markdown)}
+            if markdown:
+                body["text_content"] = ""
+            else:
+                body["steps"] = []
+            return f"{projects}/notebooks/{notebook.short_id}/sharing", lambda: self.client.post(
+                url, body, format="json"
+            )
+
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        sharing_url = f"{projects}/dashboards/{dashboard.id}/sharing"
+        if path == "restore_tile":
+            tile = DashboardTile.objects.create(dashboard=dashboard, insight=self.insight, deleted=True)
+            return sharing_url, lambda: self.client.patch(
+                f"{projects}/dashboards/{dashboard.id}/", {"tiles": [{"id": tile.id, "deleted": False}]}, format="json"
+            )
+        if path in ("move_tile", "copy_tile", "copy_group"):
+            source = Dashboard.objects.create(team=self.team, created_by=self.user)
+            tile = DashboardTile.objects.create(dashboard=source, insight=self.insight, group_key="plans")
+            if path == "copy_group":
+                return sharing_url, lambda: self.client.post(
+                    f"{projects}/dashboards/{dashboard.id}/copy_group",
+                    {"fromDashboardId": source.id, "groupKey": "plans"},
+                    format="json",
+                )
+            if path == "move_tile":
+                return sharing_url, lambda: self.client.patch(
+                    f"{projects}/dashboards/{source.id}/move_tile/",
+                    {"tile": {"id": tile.id}, "to_dashboard": dashboard.id},
+                    format="json",
+                )
+            return sharing_url, lambda: self.client.post(
+                f"{projects}/dashboards/{dashboard.id}/copy_tile/",
+                {"fromDashboardId": source.id, "tileId": tile.id},
+                format="json",
+            )
+        if path == "insight_dashboards_patch":
+            return sharing_url, lambda: self.client.patch(
+                f"{projects}/insights/{self.insight.id}/", {"dashboards": [dashboard.id]}, format="json"
+            )
+        return sharing_url, lambda: self.client.post(
+            f"{projects}/insights/", {"query": self._DENIED_QUERY, "dashboards": [dashboard.id]}, format="json"
+        )
+
+    @parameterized.expand(
+        [
+            ("restore_tile",),
+            ("move_tile",),
+            ("copy_tile",),
+            ("copy_group",),
+            ("insight_dashboards_patch",),
+            ("insight_create",),
+            ("notebook_collab_save",),
+            ("notebook_markdown_save",),
+            ("notebook_max_update",),
+        ]
+    )
+    def test_enabling_sharing_while_denied_content_is_added_refuses_one_of_them(self, path: str):
+        sharing_url, add = self._add(path)
+        enable_client = APIClient()
+        enable_client.force_login(self.user)
+        enable = _RequestOnItsOwnConnection(lambda: enable_client.patch(sharing_url, {"enabled": True}, format="json"))
+        real_is_publicly_shared = sharing_publish_gate.is_publicly_shared
+
+        def let_the_enable_run_after_reading_the_share(artifact: Any) -> bool:
+            shared = real_is_publicly_shared(artifact)
+            if not enable.started:
+                enable.start_and_wait_until_it_finishes_or_waits_on_this_connection()
+            return shared
+
+        with (
+            patch.object(sharing_publish_gate, "is_publicly_shared", let_the_enable_run_after_reading_the_share),
+            patch(
+                "products.notebooks.backend.presentation.views.notebook.is_publicly_shared",
+                let_the_enable_run_after_reading_the_share,
+            ),
+        ):
+            add_response = add()
+        enable_response = enable.response()
+
+        assert enable.started
+        assert add_response.status_code < 300, add_response.content
+        assert enable_response.status_code == status.HTTP_400_BAD_REQUEST, enable_response.content
+        assert "Can't enable sharing: you don't have access to `governed_view`" in enable_response.json()["detail"]
+        assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
+
+
+class _RequestOnItsOwnConnection:
+    def __init__(self, send: Callable[[], Any]) -> None:
+        self._send = send
+        self._response: Any = None
+        self._error: BaseException | None = None
+        self._finished = threading.Event()
+        self._thread = threading.Thread(target=self._run)
+
+    @property
+    def started(self) -> bool:
+        return self._thread.ident is not None
+
+    def _run(self) -> None:
+        try:
+            self._response = self._send()
+        except BaseException as error:
+            self._error = error
+        finally:
+            connection.close()
+            self._finished.set()
+
+    def start_and_wait_until_it_finishes_or_waits_on_this_connection(self) -> None:
+        self._thread.start()
+        wait_until(
+            lambda: self._finished.is_set() or _another_connection_waits_on_this_one(),
+            timeout=10,
+            message="the request neither finished nor waited on this connection",
+        )
+
+    def response(self) -> Any:
+        self._thread.join(timeout=10)
+        assert not self._thread.is_alive(), "the request never finished"
+        if self._error is not None:
+            raise self._error
+        return self._response
+
+
+def _another_connection_waits_on_this_one() -> bool:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+        )
+        return cursor.fetchone()[0]
 
 
 @patch("posthoganalytics.feature_enabled", new=Mock(return_value=True))

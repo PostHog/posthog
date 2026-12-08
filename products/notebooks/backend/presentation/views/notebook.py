@@ -2817,6 +2817,29 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
             )
         return Response({"status": run.status}, status=202)
 
+    def _check_shared_notebook_edit(self, request: Request, notebook_pk: UUID, content: Any) -> Notebook:
+        """Lock the notebook row, then refuse the edit when the notebook is publicly shared and the
+        content adds something the editor can't access. Returns the locked row.
+
+        Enabling the notebook's share locks the same row (`SharingConfiguration.lock_resource`) and then
+        checks the content again, so the share is read under the lock: either the enable sees this
+        save's content, or this save sees the share. Run inside the transaction that writes the content.
+        """
+        locked_notebook = Notebook.objects.select_for_update().get(pk=notebook_pk)
+        if (
+            locked_notebook.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL)
+            # org admins have full access, so skip the gate for a faster save
+            and not authorization.check(
+                resource=Resource.organization(self.team.organization_id),
+                action=Action.EDIT,
+                subject=request_subject(request),
+            )
+            and is_publicly_shared(locked_notebook)
+        ):
+            if message := notebook_edit_access_error(cast(User, request.user), locked_notebook, content):
+                raise serializers.ValidationError(message)
+        return locked_notebook
+
     @extend_schema(request=NotebookCollabSaveSerializer)
     @action(methods=["POST"], url_path="collab/save", detail=True, required_scopes=["notebook:write"])
     def collab_save(self, request: Request, **kwargs) -> Response:
@@ -2828,47 +2851,38 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
 
         user = cast(User, request.user)
         user_name = _collab_user_name(user)
-
-        # Same guard as NotebookSerializer.update - collab saves write content directly, so
-        # without it the collab path would bypass the shared-notebook access block entirely.
-        # Must run before submit_steps: once steps are accepted, peers have already applied them.
-        if (
-            notebook.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL)
-            # org admins have full access, so skip the gate for a faster save
-            and not authorization.check(
-                resource=Resource.organization(self.team.organization_id),
-                action=Action.EDIT,
-                subject=request_subject(request),
-            )
-            and is_publicly_shared(notebook)
-        ):
-            if message := notebook_edit_access_error(user, notebook, data.get("content")):
-                raise serializers.ValidationError(message)
-
-        result = submit_steps(
-            team_id=notebook.team_id,
-            notebook_id=str(notebook.short_id),
-            client_id=data["client_id"],
-            steps_json=data["steps"],
-            last_seen_version=data["version"],
-            last_saved_version=notebook.version,
-            user_id=user.pk,
-            user_name=user_name,
-            cursor_head=data.get("cursor_head"),
-        )
-
         content = data["content"]
 
-        if result.status == "accepted":
-            notebook_before = Notebook.objects.get(pk=notebook.pk)
-            Notebook.objects.filter(pk=notebook.pk).update(
-                content=content,
-                text_content=data.get("text_content", ""),
-                title=data.get("title", notebook.title),
-                version=result.version,
-                last_modified_at=now(),
-                last_modified_by=request.user,
+        with transaction.atomic():
+            # Same guard as NotebookSerializer.update - collab saves write content directly, so
+            # without it the collab path would bypass the shared-notebook access block entirely.
+            # Must run before submit_steps: once steps are accepted, peers have already applied them.
+            self._check_shared_notebook_edit(request, notebook.pk, data.get("content"))
+
+            result = submit_steps(
+                team_id=notebook.team_id,
+                notebook_id=str(notebook.short_id),
+                client_id=data["client_id"],
+                steps_json=data["steps"],
+                last_seen_version=data["version"],
+                last_saved_version=notebook.version,
+                user_id=user.pk,
+                user_name=user_name,
+                cursor_head=data.get("cursor_head"),
             )
+
+            if result.status == "accepted":
+                notebook_before = Notebook.objects.get(pk=notebook.pk)
+                Notebook.objects.filter(pk=notebook.pk).update(
+                    content=content,
+                    text_content=data.get("text_content", ""),
+                    title=data.get("title", notebook.title),
+                    version=result.version,
+                    last_modified_at=now(),
+                    last_modified_by=request.user,
+                )
+
+        if result.status == "accepted":
             notebook.refresh_from_db()
 
             # Snapshot diffs into the activity logs for history
@@ -2932,26 +2946,13 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         user = cast(User, request.user)
         submitted_content = data["content"]
 
-        # Same guard as NotebookSerializer.update and collab_save - markdown saves also write
-        # content directly, so without it this path would bypass the shared-notebook access block.
-        if (
-            notebook.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL)
-            # org admins have full access, so skip the gate for a faster save
-            and not authorization.check(
-                resource=Resource.organization(self.team.organization_id),
-                action=Action.EDIT,
-                subject=request_subject(request),
-            )
-            and is_publicly_shared(notebook)
-        ):
-            if message := notebook_edit_access_error(user, notebook, submitted_content):
-                raise serializers.ValidationError(message)
-
         notebook_before: Notebook | None = None
         with transaction.atomic():
-            # The row lock serializes the Postgres version check with the Redis stream append, so
-            # stream entry N is always the transition from the persisted version N-1.
-            locked_notebook = Notebook.objects.select_for_update().get(pk=notebook.pk)
+            # Same guard as NotebookSerializer.update and collab_save - markdown saves also write
+            # content directly, so without it this path would bypass the shared-notebook access block.
+            # The row lock it takes also serializes the Postgres version check with the Redis stream
+            # append, so stream entry N is always the transition from the persisted version N-1.
+            locked_notebook = self._check_shared_notebook_edit(request, notebook.pk, submitted_content)
 
             if locked_notebook.version != data["version"]:
                 result = markdown_collab.fetch_missed_markdown_updates(
