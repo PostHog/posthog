@@ -5938,6 +5938,38 @@ class TestGitHubTeamIntegrationComplete:
         assert linked.status_code == status.HTTP_400_BAD_REQUEST
         mock_from_install.assert_not_called()
 
+    @patch("posthog.models.integration.github.GitHubIntegration.verify_user_installation_access", return_value=True)
+    @patch("posthog.models.integration.github.GitHubIntegration.integration_from_installation_id")
+    def test_scoped_key_of_non_admin_cannot_link_sibling_installation_with_personal_github(
+        self, mock_from_install, mock_verify, client: HttpClient
+    ):
+        # A non-admin can link a sibling's installation with personal GitHub proof in a session, but a
+        # restricted key has no personal GitHub access to lend.
+        member = User.objects.create_and_join(
+            self.organization, "member-linker@posthog.com", "test", level=OrganizationMembership.Level.MEMBER
+        )
+        self._personal_github_integration(member)
+        self._sibling_github_integration("Other Project", "777")
+        key_value = "phx_member_org_key"
+        PersonalAPIKey.objects.create(
+            label="Scoped",
+            user=member,
+            secure_value=hash_key_value(key_value),
+            scopes=["integration:write"],
+            scoped_organizations=[str(self.organization.id)],
+        )
+
+        response = client.post(
+            f"/api/environments/{self.team.pk}/integrations/github/link_existing/",
+            {"installation_id": "777"},
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {key_value}",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        mock_verify.assert_not_called()
+        mock_from_install.assert_not_called()
+
     @pytest.mark.parametrize("action", ["prepare_callback", "oauth_authorize"])
     @pytest.mark.parametrize("linked_to_own_project", [True, False])
     @override_settings(GITHUB_APP_CLIENT_ID="test-client-id")

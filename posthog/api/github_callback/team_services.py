@@ -176,6 +176,7 @@ def authorize_link_existing_installation(
     user: User,
     team: Team,
     source_installation_id: str,
+    allow_personal_github: bool = True,
 ) -> None:
     """Confirm ``user`` may link an installation already present in their org to ``team``.
 
@@ -191,6 +192,11 @@ def authorize_link_existing_installation(
     """
     if github_callback_state.has_team_management_access(user, team):
         return
+    if not allow_personal_github:
+        raise ValidationError(
+            "Linking a GitHub installation with this token requires admin access to this project.",
+            code=GITHUB_LINK_EXISTING_ERROR_PERSONAL_GITHUB_REQUIRED,
+        )
 
     user_access_token = usable_personal_github_token(user)
     if not user_access_token:
@@ -607,7 +613,12 @@ def link_existing_team_github_integration(
     GitHubAudit(
         organization_id=organization.id, team_id=team_id, user=user, installation_id=str(installation_id)
     ).record("link_path", path="sibling", source_team_id=source.team_id, discovery_id=discovery_id)
-    authorize_link_existing_installation(user=user, team=target_team, source_installation_id=str(installation_id))
+    authorize_link_existing_installation(
+        user=user,
+        team=target_team,
+        source_installation_id=str(installation_id),
+        allow_personal_github=allow_personal_github,
+    )
 
     instance: IntegrationRecord = GitHubIntegration.integration_from_installation_id(
         str(installation_id), team_id, user
