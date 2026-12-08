@@ -1097,7 +1097,7 @@ class ExperimentSerializer(ExperimentBaseSerializer):
         # The `health` action serves the findings, so the experiment read stays fast as checks are added.
         return None
 
-    def validate_saved_metrics_ids(self, value):
+    def validate_saved_metrics_ids(self, value: list | None) -> list | None:
         experiment_validation.validate_saved_metrics_ids_shape(value)
         return value
 
