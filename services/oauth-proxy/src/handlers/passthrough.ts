@@ -197,9 +197,9 @@ async function revokeInBothRegions(request: Request, kv: KVNamespace, path: stri
     return pickRevokeResponse(us, eu)
 }
 
-// A 5xx region may still hold the token, so it wins over a 200 and the client retries.
+// A region that answers 429 or 5xx may still hold the token, so its error wins over a 200 and the client retries.
 function pickRevokeResponse(us: Response, eu: Response): Response {
-    const unavailable = [us, eu].find((response) => response.status >= 500)
+    const unavailable = [us, eu].find((response) => response.status === 429 || response.status >= 500)
     if (unavailable) {
         return unavailable
     }

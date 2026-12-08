@@ -303,4 +303,27 @@ describe('a client shared by users in both regions', () => {
         expect(response.status).toBe(200)
         expect(revoked).toEqual(['rt_eu'])
     })
+
+    it.each([429, 503])("returns a %d from one region instead of the other region's 200", async (status) => {
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (input: RequestInfo | URL) =>
+                new URL(String(input)).hostname.startsWith('eu.')
+                    ? new Response(null, { status, headers: { 'Retry-After': '30' } })
+                    : new Response(null, { status: 200 })
+            )
+        )
+
+        const response = await handleRevoke(
+            new Request('https://oauth.posthog.com/oauth/revoke/', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({ client_id: PROXY_CLIENT_ID, token: 'rt_eu' }).toString(),
+            }),
+            kv
+        )
+
+        expect(response.status).toBe(status)
+        expect(response.headers.get('Retry-After')).toBe('30')
+    })
 })
