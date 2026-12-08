@@ -120,6 +120,10 @@ static CREDENTIAL_NAME_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the credential name suffix pattern is valid")
 });
 
+static NAME_AT_LINE_END: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)([A-Za-z0-9_.%-]{1,48}?)["']?[ \t]{0,4}(?:(?:[:=]|%3d)[ \t]{0,4}["']?)?$"#)
+        .expect("the name at line end pattern is valid")
+});
 // On-call needs the replay UUID to find a recording. A Django session key is never a UUID.
 static REPLAY_SESSION_ID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$")
@@ -291,6 +295,45 @@ fn header_end(text: &str, mut from: usize) -> usize {
     text.len()
 }
 
+fn next_line(text: &str, line_end: usize) -> usize {
+    line_end
+        + if text[line_end..].starts_with("\r\n") {
+            2
+        } else {
+            1
+        }
+}
+
+fn cookie_end(text: &str, name_end: usize, value_start: usize) -> Option<usize> {
+    let mut end = header_end(text, name_end);
+    if end <= value_start {
+        if end == text.len() {
+            return None;
+        }
+        end = header_end(text, next_line(text, end));
+        if end <= value_start {
+            return None;
+        }
+    }
+    while end < text.len() {
+        let tail = value_start + text[value_start..end].trim_end_matches([' ', '\t']).len();
+        let mut window = tail.saturating_sub(64).max(value_start);
+        while !text.is_char_boundary(window) {
+            window += 1;
+        }
+        match NAME_AT_LINE_END.captures(&text[window..tail]) {
+            Some(name)
+                if is_credential_name(&name[1])
+                    || AUTH_SCHEMES.iter().any(|s| name[1].eq_ignore_ascii_case(s)) =>
+            {
+                end = header_end(text, next_line(text, end))
+            }
+            _ => break,
+        }
+    }
+    Some(end)
+}
+
 fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     let name = found.name("name").expect("the name group is set");
     let separator = found.name("separator").expect("the separator group is set");
@@ -305,16 +348,12 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     } else {
         credential_suffix(name.as_str()).ok_or(name.end())?
     };
-    if matches!(decoded.as_str(), "cookie" | "set-cookie")
-        && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len)
+    let cookie = matches!(decoded.as_str(), "cookie" | "set-cookie")
+        && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len);
+    if let Some(end) = cookie
+        .then(|| cookie_end(text, name.end(), separator.end()))
+        .flatten()
     {
-        let mut end = header_end(text, name.end());
-        if end <= separator.end() {
-            if value_end(text, separator.end()) == separator.end() {
-                return Err(name.end());
-            }
-            end = header_end(text, separator.end());
-        }
         let kept = &text[name.start()..separator.end()];
         return Ok((end, format!("{lead}{kept}{REDACTED}")));
     }

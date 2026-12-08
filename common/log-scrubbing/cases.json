@@ -24,6 +24,17 @@
         ["Set-Cookie: ;sid=fake-session", "Set-Cookie: [REDACTED]"],
         ["Cookie:\nsid=fake-session", "Cookie:\n[REDACTED]"],
         ["Cookie\n: sid=fake-session", "Cookie\n: [REDACTED]"],
+        ["{\"cookie\":\"sid=fake-session\",\"password\":\n\"fake-secret\"}", "{\"cookie\":\"[REDACTED]"],
+        [
+            "Cookie:\r\n\r\n{\"password\":\r\n\"fake-secret\"}",
+            "Cookie:\r\n\r\n[REDACTED]\"password\":\r\n\"[REDACTED]\"}"
+        ],
+        ["Cookie:\n#theme=dark; sid=fake-session\nHost: example.com", "Cookie:\n[REDACTED]\nHost: example.com"],
+        ["Set-Cookie:\n;sid=fake-session", "Set-Cookie:\n[REDACTED]"],
+        ["Cookie:\r\n\r\nfake-session", "Cookie:\r\n\r\n[REDACTED]"],
+        ["Cookie: sid=fake-session; password\n=fake-secret", "Cookie: [REDACTED]"],
+        ["Set-Cookie: sid=fake-session; auth=Basic \nfake-secret", "Set-Cookie: [REDACTED]"],
+        ["Cookie: sid=fake-session; password%3D\nfake-secret", "Cookie: [REDACTED]"],
         ["Cookie:\nsid=fake-1; JSESSIONID=fake-2\nHost: example.com", "Cookie:\n[REDACTED]\nHost: example.com"],
         [
             "Cookie:\r\n\r\n<credentials password=\r\n\"fake-secret\"/>",

@@ -43,6 +43,7 @@ _REPLAY_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-
 _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 # A quote can hide where a cookie header ends, so the rest of the header goes too, folded lines included.
 _LINE_END = re.compile(r"\r?\n(?![ \t])|\r(?![\n \t])")
+_NAME_AT_LINE_END = re.compile(r"([A-Za-z0-9_.%-]{1,48}?)[\"']?[ \t]{0,4}(?:(?:[:=]|%3[Dd])[ \t]{0,4}[\"']?)?\Z")
 _URL_PARAMETER_START = re.compile(r"(?:[?&#;]|%3[Ff]|%2[36])\Z")
 _URL_SEPARATOR = re.compile(r"=|%3[Dd]")
 _VALUE = r"[^\s&#\"'<>\\,;]+"
@@ -104,14 +105,10 @@ def _redact_assignments(text: str) -> str:
         name = unquote(match["name"]).lower()
         if not is_credential_name(name):
             continue
-        if name in _COOKIE_NAMES and not _is_url_parameter(text, match):
-            end = _header_end(text, match.end("name"))
-            if end <= position:
-                if _CREDENTIAL_VALUE.match(text, position) is None:
-                    continue
-                end = _header_end(text, position)
+        cookie_end = _cookie_end(text, match.end("name"), position) if name in _COOKIE_NAMES else None
+        if cookie_end is not None and not _is_url_parameter(text, match):
             parts.append(REDACTED)
-            position = end
+            position = cookie_end
             continue
         if (value := _CREDENTIAL_VALUE.match(text, position)) is None:
             continue
@@ -136,6 +133,29 @@ def _redact_assignments(text: str) -> str:
 def _header_end(text: str, start: int) -> int:
     line_end = _LINE_END.search(text, start)
     return line_end.start() if line_end else len(text)
+
+
+def _next_line(text: str, line_end: int) -> int:
+    return line_end + (2 if text.startswith("\r\n", line_end) else 1)
+
+
+def _cookie_end(text: str, name_end: int, value_start: int) -> int | None:
+    end = _header_end(text, name_end)
+    if end <= value_start:
+        if end == len(text):
+            return None
+        end = _header_end(text, _next_line(text, end))
+        if end <= value_start:
+            return None
+    while end < len(text):
+        tail = end
+        while tail > value_start and text[tail - 1] in " \t":
+            tail -= 1
+        name = _NAME_AT_LINE_END.search(text, max(value_start, tail - 64), tail)
+        if name is None or not (is_credential_name(name[1]) or _SCHEME_WORD.match(name[1])):
+            break
+        end = _header_end(text, _next_line(text, end))
+    return end
 
 
 def _starts_credential_field(value: str) -> bool:

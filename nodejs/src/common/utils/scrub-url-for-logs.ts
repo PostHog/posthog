@@ -76,6 +76,7 @@ const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
 // A quote can hide where a cookie header ends, so the rest of the header goes too, folded lines included.
 const LINE_END = /\r?\n(?![ \t])|\r(?![\n \t])/g
+const NAME_AT_LINE_END = /([A-Za-z0-9_.%-]{1,48}?)["']?[ \t]{0,4}(?:(?:[:=]|%3D)[ \t]{0,4}["']?)?$/i
 const URL_PARAMETER_START = /(?:[?&#;]|%3F|%26|%23)$/i
 const URL_SEPARATOR = /=|%3D/i
 // A session replay id is a UUID, which on-call needs to find the recording. A Django session key never is.
@@ -169,6 +170,33 @@ const headerEnd = (text: string, from: number): number => {
     return LINE_END.exec(text)?.index ?? text.length
 }
 
+const nextLine = (text: string, lineEnd: number): number => lineEnd + (text.startsWith('\r\n', lineEnd) ? 2 : 1)
+
+const cookieEnd = (text: string, nameEnd: number, valueStart: number): number => {
+    let end = headerEnd(text, nameEnd)
+    if (end <= valueStart) {
+        if (end === text.length) {
+            return -1
+        }
+        end = headerEnd(text, nextLine(text, end))
+        if (end <= valueStart) {
+            return -1
+        }
+    }
+    while (end < text.length) {
+        let tail = end
+        while (tail > valueStart && (text[tail - 1] === ' ' || text[tail - 1] === '\t')) {
+            tail--
+        }
+        const name = NAME_AT_LINE_END.exec(text.slice(Math.max(valueStart, tail - 64), tail))
+        if (!name || !(isCredentialName(name[1]) || SCHEME_WORD.test(name[1]))) {
+            break
+        }
+        end = headerEnd(text, nextLine(text, end))
+    }
+    return end
+}
+
 const redactAssignments = (text: string): string => {
     let output = ''
     let last = 0
@@ -188,15 +216,8 @@ const redactAssignments = (text: string): string => {
             continue
         }
         const name = decodeOnce(text.slice(start, runEnd)).toLowerCase()
-        if (COOKIE_NAME.test(name) && !isUrlParameter(text, start, runEnd, end)) {
-            let lineEnd = headerEnd(text, runEnd)
-            if (lineEnd <= end) {
-                VALUE.lastIndex = end
-                if (!VALUE.test(text)) {
-                    continue
-                }
-                lineEnd = headerEnd(text, end)
-            }
+        const lineEnd = COOKIE_NAME.test(name) ? cookieEnd(text, runEnd, end) : -1
+        if (lineEnd >= 0 && !isUrlParameter(text, start, runEnd, end)) {
             output += text.slice(last, end) + REDACTED
             last = NAME_RUN.lastIndex = lineEnd
             continue
