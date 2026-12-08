@@ -93,7 +93,9 @@ def _footer_row_bytes(fragment: ds.FileFragment) -> float:
 
 
 def _sampled_row_bytes(fragment: ds.FileFragment) -> float:
-    sample = fragment.head(DELTA_SAMPLE_ROWS)
+    # head() uses the scanner defaults (131,072-row batches, 16 batches of read-ahead, threads), which
+    # can decode several row groups to return a few rows.
+    sample = fragment.head(DELTA_SAMPLE_ROWS, batch_size=DELTA_SAMPLE_ROWS, batch_readahead=0, use_threads=False)
     return sample.nbytes / sample.num_rows if sample.num_rows else 0.0
 
 
