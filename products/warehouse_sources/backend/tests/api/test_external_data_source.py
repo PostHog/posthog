@@ -8246,6 +8246,27 @@ class TestExternalDataSource(APIBaseTest):
                 },
                 {"api_url": "https://attacker.example.net/graphql"},
             ),
+            (
+                "zendesk_subdomain",
+                "products.warehouse_sources.sources.zendesk.source.ZendeskSource",
+                "Zendesk",
+                {"subdomain": "acme", "api_key": "stored_api_key", "email_address": "admin@example.com"},
+                {"subdomain": "other-tenant"},
+            ),
+            (
+                "zendesk_sunshine_subdomain",
+                "products.warehouse_sources.sources.zendesk_sunshine.source.ZendeskSunshineSource",
+                "ZendeskSunshine",
+                {"subdomain": "acme", "api_key": "stored_api_key", "email_address": "admin@example.com"},
+                {"subdomain": "other-tenant"},
+            ),
+            (
+                "gorgias_domain",
+                "products.warehouse_sources.sources.gorgias.source.GorgiasSource",
+                "Gorgias",
+                {"gorgias_domain": "acme", "email": "admin@example.com", "api_key": "stored_api_key"},
+                {"gorgias_domain": "other-tenant"},
+            ),
         ]
     )
     def test_update_with_connection_target_change_without_credentials_is_rejected(
