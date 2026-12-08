@@ -2257,11 +2257,11 @@ Re-audited 2026-11-19 against: <https://bloomerang-api-documentation.s3.us-west-
 
 - [x] `Users (GET /v2/users)` — resolve the UserId on tasks we sync and the staff behind fundraisers and audit trails (high)
 - [x] `Tributes (GET /v2/tributes)` — resolve the TributeId on transaction designations to report tribute and memorial giving (medium)
-- [ ] `Groups (GET /v2/groups)` — list constituent groups for segmenting donors (low)
+- [x] `Groups (GET /v2/groups)` — list constituent groups for segmenting donors (low)
 - [x] `Relationship roles (GET /v2/relationshiproles)` — role lookup for the relationship roles used by the relationships table (low)
 - [x] `Processors (GET /v2/processors)` — payment processor lookup for wallet items and recurring gifts (low)
-- [ ] `Wallet items (GET /v2/walletitems)` — stored payment methods per constituent, linked to a processor account (low)
-- [ ] `Email interests (GET /v2/emailInterests)` — lookup for email interest categories used in constituent communication settings (low)
+- [x] `Wallet items (GET /v2/walletitems)` — stored payment methods per constituent, linked to a processor account (low)
+- [x] `Email interests (GET /v2/emailInterests)` — lookup for email interest categories used in constituent communication settings (low)
 
 Note (2026-11-19): Parsed the OpenAPI file and listed every collection GET. Users, tributes, processors, relationship roles, wallet items, email interests and groups use skip/take paging and are not synced. Roles are already embedded in the relationships table, so that lookup is low value. Custom fields, designations and pledge payments are embedded or reachable through tables we sync, so I left them out. Walletitems may need a constituent filter.
 

@@ -206,6 +206,21 @@ class TestBloomerangSourceTransport:
         assert result.rows[0]["LastModifiedDate"] == "2026-01-02T00:00:00Z"
         assert "AuditTrail" not in result.rows[0]
 
+    @parameterized.expand(
+        [
+            ("token_present", {"PaymentMethodToken": "tok_fake_0001"}),
+            ("token_null", {"PaymentMethodToken": None}),
+            ("token_absent", {}),
+        ]
+    )
+    def test_wallet_items_never_carry_the_payment_method_token(self, _name: str, token: dict[str, Any]) -> None:
+        row = {"Id": 1, "AccountId": 42, "Type": "CreditCard", "CreditCardLastFour": "4242", **token}
+        result = self._driver().run("WalletItems", [_response([row], total_filtered=1)])
+
+        assert result.raised is None
+        assert result.paths == ["/v2/walletitems"]
+        assert result.rows == [{"Id": 1, "AccountId": 42, "Type": "CreditCard", "CreditCardLastFour": "4242"}]
+
     def test_relationships_fan_out_reads_every_child_page_and_skips_missing_parents(self) -> None:
         child_first_page = [{"Id": i, "AccountId1": 102} for i in range(1, 51)]
         result = self._driver().run(
