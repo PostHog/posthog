@@ -197,7 +197,13 @@ const openPairStart = (text: string, valueStart: number, end: number): number | 
     const value = text.slice(equals + 1, end)
     const name = decodeOnce(text.slice(nameStart, equals)).toLowerCase()
     const openQuote = /^["'\\]/.test(value) && !value.endsWith('"')
-    if (value && value !== REDACTED && !openQuote && !(SCHEME_WORD.test(value) && !FIELD_START.test(text.slice(end, end + 256))) && !SCHEMED_NAME.test(name)) {
+    if (
+        value &&
+        value !== REDACTED &&
+        !openQuote &&
+        !(SCHEME_WORD.test(value) && !FIELD_START.test(text.slice(end, end + 256))) &&
+        !SCHEMED_NAME.test(name)
+    ) {
         return null
     }
     if (separator < valueStart) {
