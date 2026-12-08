@@ -41,7 +41,7 @@ from products.tasks.backend.facade.agents import (
     TurnPollTimeout,
 )
 from products.tasks.backend.facade.contracts import AgentTaskRunDTO
-from products.tasks.backend.facade.sandbox import ExecutionResult
+from products.tasks.backend.facade.sandbox import ExecutionResult, SandboxOutputTooLarge
 from products.tasks.backend.logic.services import custom_prompt_internals
 from products.tasks.backend.temporal.process_task.activities.get_task_processing_context import TaskProcessingContext
 from products.tasks.backend.temporal.process_task.utils import mcp_exec_skills_env_vars
@@ -612,6 +612,9 @@ class TestSandboxChanges:
         resolve.assert_called_once_with("sb-1")
         command = sandbox.execute_in_task_filesystem.call_args.args[0]
         assert command.startswith("cd /tmp/workspace/repos/posthog/hedgebox && git add --all --intent-to-add")
+        assert (
+            sandbox.execute_in_task_filesystem.call_args.kwargs["max_output_bytes"] == runner.SANDBOX_OUTPUT_BYTE_LIMIT
+        )
 
     @parameterized.expand(
         [
@@ -701,7 +704,26 @@ class TestSandboxChanges:
         command = runner._sandbox_changes_command("posthog/hedgebox")
 
         assert f"| head -n {runner.SANDBOX_FILES_CHANGED_LIMIT + 1}" in command
+        assert f"| head -c {runner.SANDBOX_FILES_CHANGED_BYTE_LIMIT}" in command
         assert f"| head -n {runner.SANDBOX_DIFF_LINE_LIMIT + 1}" in command
+        assert f"| head -c {runner.SANDBOX_DIFF_BYTE_LIMIT}" in command
+        assert (
+            runner.SANDBOX_FILES_CHANGED_BYTE_LIMIT + runner.SANDBOX_DIFF_BYTE_LIMIT < runner.SANDBOX_OUTPUT_BYTE_LIMIT
+        )
+
+    def test_output_over_the_byte_limit_keeps_the_log_parsed_artifacts(self) -> None:
+        artifacts = AgentArtifacts(exit_code=0, files_changed=["from-the-log.py"], git_diff="log diff")
+        sandbox_class, sandbox = _sandbox_returning(ExecutionResult(stdout="", stderr="", exit_code=0))
+        sandbox.execute_in_task_filesystem.side_effect = SandboxOutputTooLarge("The calculation output is too large.")
+        context = CustomPromptSandboxContext(team_id=1, user_id=1, repository="posthog/hedgebox")
+
+        with (
+            patch.object(runner, "get_task_run", return_value=SimpleNamespace(state={"sandbox_id": "sb-1"})),
+            patch.object(runner, "get_sandbox_class_for_sandbox_id", return_value=sandbox_class),
+        ):
+            updated = asyncio.run(runner._with_sandbox_changes(artifacts, _RUN_ID, context))
+
+        assert updated == artifacts
 
     @parameterized.expand([("on the cloned branch", False), ("on a new branch", True)])
     def test_the_read_keeps_changes_the_agent_committed(self, _name: str, new_branch: bool) -> None:

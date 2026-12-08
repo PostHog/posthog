@@ -52,6 +52,9 @@ SANDBOX_CHANGES_TIMEOUT_SECONDS = 30
 SANDBOX_FILES_CHANGED_LIMIT = 500
 SANDBOX_DIFF_LINE_LIMIT = 5000
 SANDBOX_DIFF_CHAR_LIMIT = 50000
+SANDBOX_FILES_CHANGED_BYTE_LIMIT = 128 * 1024
+SANDBOX_DIFF_BYTE_LIMIT = 256 * 1024
+SANDBOX_OUTPUT_BYTE_LIMIT = 512 * 1024
 _SANDBOX_DIFF_MARKER = "__POSTHOG_EVAL_GIT_DIFF__"
 
 
@@ -390,10 +393,12 @@ def _read_sandbox_changes(run_id: uuid.UUID, team_id: int, repository: str) -> t
         return None
     sandbox = get_sandbox_class_for_sandbox_id(str(sandbox_id)).get_by_id(str(sandbox_id))
     result = sandbox.execute_in_task_filesystem(
-        _sandbox_changes_command(repository), timeout_seconds=SANDBOX_CHANGES_TIMEOUT_SECONDS
+        _sandbox_changes_command(repository),
+        timeout_seconds=SANDBOX_CHANGES_TIMEOUT_SECONDS,
+        max_output_bytes=SANDBOX_OUTPUT_BYTE_LIMIT,
     )
     if result.exit_code != 0:
-        logger.warning("Reading the sandbox's git changes exited %s: %.500s", result.exit_code, result.stderr)
+        logger.warning("Reading the sandbox's git changes exited %s", result.exit_code)
         return None
     return _parse_sandbox_changes(result.stdout)
 
@@ -410,9 +415,10 @@ def _sandbox_changes_command(repository: str) -> str:
         f"cd {shlex.quote(sandbox_repo_path(repository))}"
         " && git add --all --intent-to-add"
         f" && {_SANDBOX_DIFF_BASE}"
-        f' && git diff --name-only "$base" | head -n {SANDBOX_FILES_CHANGED_LIMIT + 1}'
+        f' && git diff --name-only "$base"'
+        f" | head -n {SANDBOX_FILES_CHANGED_LIMIT + 1} | head -c {SANDBOX_FILES_CHANGED_BYTE_LIMIT}"
         f" && echo {_SANDBOX_DIFF_MARKER}"
-        f' && git diff "$base" | head -n {SANDBOX_DIFF_LINE_LIMIT + 1}'
+        f' && git diff "$base" | head -n {SANDBOX_DIFF_LINE_LIMIT + 1} | head -c {SANDBOX_DIFF_BYTE_LIMIT}'
     )
 
 
