@@ -279,7 +279,7 @@ class TestGroundedEventFallback(_VisionAPITestCase):
 
 
 class TestDraftGrounding(_VisionAPITestCase):
-    def test_existing_scanners_respect_object_rbac(self):
+    def test_existing_scanners_respect_object_rbac(self) -> None:
         scanner = self._create_scanner(
             name="Checkout drop-off",
             scanner_type=ScannerType.MONITOR,
@@ -295,7 +295,7 @@ class TestDraftGrounding(_VisionAPITestCase):
         self._restrict_scanner(scanner, "none")
         assert _existing_scanners(self.team, self.user) == []
 
-    def test_existing_classifier_carries_its_tag_vocabulary(self):
+    def test_existing_classifier_carries_its_tag_vocabulary(self) -> None:
         self._create_scanner(
             name="Session outcome",
             scanner_type=ScannerType.CLASSIFIER,
@@ -307,7 +307,7 @@ class TestDraftGrounding(_VisionAPITestCase):
         assert scanner.tags == ("task_completed", "abandoned")
         assert "[tags: task_completed, abandoned]" in _build_user_content("goal", [], [], scanners=[scanner])
 
-    def test_existing_scanner_gist_falls_back_to_prompt(self):
+    def test_existing_scanner_gist_falls_back_to_prompt(self) -> None:
         self._create_scanner(
             name="Rage clicks",
             scanner_type=ScannerType.MONITOR,
