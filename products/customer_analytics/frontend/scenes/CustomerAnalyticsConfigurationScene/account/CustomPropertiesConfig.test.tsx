@@ -1,10 +1,11 @@
 import '@testing-library/jest-dom'
 
 import { cleanup, fireEvent, render } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { useActions, useValues } from 'kea'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import type { CustomPropertyDefinitionApi } from 'products/customer_analytics/frontend/generated/api.schemas'
 
@@ -12,6 +13,7 @@ import { CustomPropertiesConfig } from './CustomPropertiesConfig'
 import { customPropertyDefinitionsLogic } from './customPropertyDefinitionsLogic'
 
 jest.mock('kea', () => ({ ...jest.requireActual('kea'), useActions: jest.fn(), useValues: jest.fn() }))
+jest.mock('lib/hooks/useFeatureFlag', () => ({ useFeatureFlag: jest.fn() }))
 jest.mock('lib/lemon-ui/LemonDialog', () => ({ LemonDialog: { open: jest.fn() } }))
 jest.mock('lib/components/RestrictedArea', () => ({
     RestrictionScope: { Project: 'project' },
@@ -22,6 +24,7 @@ jest.mock('./CustomPropertyModal', () => ({ CustomPropertyModal: () => null }))
 describe('CustomPropertiesConfig', () => {
     const open = LemonDialog.open as jest.Mock
     const deleteDefinition = jest.fn()
+    let description: string | null
     const propertyDefinition: CustomPropertyDefinitionApi = {
         id: 'definition-1',
         name: 'ARR',
@@ -44,13 +47,12 @@ describe('CustomPropertiesConfig', () => {
     beforeEach(() => {
         open.mockClear()
         deleteDefinition.mockClear()
+        ;(useFeatureFlag as jest.Mock).mockReturnValue(false)
+        description = null
         ;(useValues as jest.Mock).mockImplementation((logic) => {
-            if (logic === featureFlagLogic) {
-                return { featureFlags: {} }
-            }
             if (logic === customPropertyDefinitionsLogic) {
                 return {
-                    filteredDefinitions: [propertyDefinition],
+                    filteredDefinitions: [{ ...propertyDefinition, description }],
                     definitionsLoading: false,
                     searchTerm: '',
                     targetTypeFilter: 'all',
@@ -77,11 +79,24 @@ describe('CustomPropertiesConfig', () => {
 
     afterEach(cleanup)
 
+    it.each([false, true])('clamps descriptions and shows the full tooltip (todayRailNav: %s)', async (railEnabled) => {
+        ;(useFeatureFlag as jest.Mock).mockReturnValue(railEnabled)
+        const longDescription = 'This custom property tracks the recurring revenue reported for the account. '
+            .repeat(8)
+            .trim()
+        description = longDescription
+        const { getByText, findByText } = render(<CustomPropertiesConfig />)
+        const preview = getByText(longDescription)
+
+        expect(preview).toHaveClass('line-clamp-2')
+        expect(preview).toHaveAttribute('tabindex', '0')
+        expect(preview.closest('table')?.getAttribute('data-slot')).toBe(railEnabled ? 'table' : null)
+        await userEvent.hover(preview)
+        expect(await findByText(longDescription, { selector: '[data-base-ui-portal] div' })).toBeInTheDocument()
+    })
+
     it('shows workflow as the source without exposing a redacted workflow', () => {
         ;(useValues as jest.Mock).mockImplementation((logic) => {
-            if (logic === featureFlagLogic) {
-                return { featureFlags: {} }
-            }
             if (logic === customPropertyDefinitionsLogic) {
                 return {
                     filteredDefinitions: [{ ...propertyDefinition, has_workflow_reference: true }],

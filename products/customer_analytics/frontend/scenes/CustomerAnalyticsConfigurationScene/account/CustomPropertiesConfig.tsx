@@ -192,7 +192,22 @@ export function CustomPropertiesConfig(): JSX.Element {
             title: 'Description',
             dataIndex: 'description',
             render: (_, definition) =>
-                definition.description ? definition.description : <span className="text-secondary">—</span>,
+                definition.description ? (
+                    <Tooltip
+                        interactive
+                        title={
+                            <div className="max-h-64 overflow-y-auto whitespace-pre-wrap wrap-anywhere">
+                                {definition.description}
+                            </div>
+                        }
+                    >
+                        <span className="line-clamp-2 wrap-anywhere" tabIndex={0}>
+                            {definition.description}
+                        </span>
+                    </Tooltip>
+                ) : (
+                    <span className="text-secondary">—</span>
+                ),
         },
         {
             title: (

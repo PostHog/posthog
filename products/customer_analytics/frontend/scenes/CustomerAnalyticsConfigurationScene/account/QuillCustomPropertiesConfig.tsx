@@ -340,7 +340,20 @@ export function QuillCustomPropertiesConfig({
                                             </TableCell>
                                             <TableCell>
                                                 {definition.description ? (
-                                                    definition.description
+                                                    <Tooltip>
+                                                        <TooltipTrigger
+                                                            render={<span />}
+                                                            className="line-clamp-2 wrap-anywhere"
+                                                            tabIndex={0}
+                                                        >
+                                                            {definition.description}
+                                                        </TooltipTrigger>
+                                                        <TooltipContent>
+                                                            <div className="max-h-64 overflow-y-auto whitespace-pre-wrap wrap-anywhere">
+                                                                {definition.description}
+                                                            </div>
+                                                        </TooltipContent>
+                                                    </Tooltip>
                                                 ) : (
                                                     <MutedText>-</MutedText>
                                                 )}
