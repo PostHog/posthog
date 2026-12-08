@@ -1,6 +1,7 @@
 import { Message } from 'node-rdkafka'
 
 import { KafkaConsumerInterface, createKafkaConsumer } from '~/common/kafka/consumer'
+import { isDependencyError } from '~/common/kafka/error-handling'
 import { instrumentFn, instrumented } from '~/common/tracing/tracing-utils'
 import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
@@ -34,6 +35,7 @@ import {
     counterUnmatchedEventNameInvoked,
 } from './metrics'
 import { PUSH_NOTIFICATION_OPENED_EVENT, buildPushOpenedMetric } from './push-open-tracking'
+import { MIN_RETRY_BUDGET_MS, queueRetryingRefusals } from './queue-retrying-refusals'
 
 const isEventObject = (value: unknown): value is RawClickHouseEvent =>
     typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -68,6 +70,8 @@ export class CdpEventsConsumer<
     private messageByGlobals = new WeakMap<HogFunctionInvocationGlobals, Message>()
     // Shadow scaffolding while the skip is off: a rejected event that still gets invoked is one the skip would drop.
     private rejectedByName = new WeakSet<HogFunctionInvocationGlobals>()
+    private readonly retryFence = new AbortController()
+    private stopping = false
 
     constructor(
         config: TConfig,
@@ -79,13 +83,14 @@ export class CdpEventsConsumer<
         super(config, deps)
         this.hogQueue = jobQueues.hogQueue
         this.hogflowQueue = jobQueues.hogflowQueue
-        this.kafkaConsumer = createKafkaConsumer({ groupId, topic })
+        this.kafkaConsumer = createKafkaConsumer({ groupId, topic, holdOnDependencyError: true })
         this.deadLetterService = new CdpDeadLetterService(config, {
             outputs: this.outputs,
             output: CDP_EVENTS_DLQ_OUTPUT,
             consumerGroup: groupId,
             resolveMessage: (globals) => this.messageByGlobals.get(globals),
         })
+        this.assertEnqueueRetryBudgetFits()
         this.hogFunctionPipeline = this.createHogFunctionInvocationPipeline(config, this.deadLetterService)
         this.hogFlowPipeline = this.createHogFlowInvocationPipeline(config, this.deadLetterService)
     }
@@ -104,7 +109,7 @@ export class CdpEventsConsumer<
         // TODO: Add a helper to hog functions to determine if they require groups or not and then only load those
         await this.groupsManager.addGroupsToGlobalsList(invocationGlobals)
 
-        const [hogBuild, hogflowBuild] = await Promise.all([
+        const [hogBuild, hogflowBuild] = await this.buildAllOrRelease([
             this.hogFunctionPipeline.buildInvocationsWithRelease(invocationGlobals, {
                 hogTypes: this.hogTypes,
                 filterFn: runsOnEvents,
@@ -170,21 +175,90 @@ export class CdpEventsConsumer<
         // here (synchronously) so the monitoring flush in the background task below picks them up.
         await this.trackPushNotificationOpens(invocationGlobals)
 
+        const queueHogFlows = this.failsTheBatch(
+            instrumentFn({ key: 'cdp.background_task.queue_hogflow_invocations', sendException: false }, () =>
+                this.queueHogFlowInvocations(hogflowInvocations, hogflowBuild.release)
+            )
+        )
+
         return {
             // This is all IO so we can set them off in the background and start processing the next batch
             backgroundTask: Promise.all([
-                instrumentFn({ key: 'cdp.background_task.queue_hog_invocations', sendException: false }, () =>
-                    this.hogQueue.queueInvocations(hogInvocations)
+                this.failsTheBatch(
+                    instrumentFn({ key: 'cdp.background_task.queue_hog_invocations', sendException: false }, () =>
+                        this.hogQueue.queueInvocations(hogInvocations)
+                    )
                 ),
-                instrumentFn({ key: 'cdp.background_task.queue_hogflow_invocations', sendException: false }, () =>
-                    this.hogflowQueue.queueInvocations(hogflowInvocations)
-                ),
+                queueHogFlows,
                 this.flushMonitoring(),
-                instrumentFn({ key: 'cdp.background_task.lifecycle_running_flush', sendException: false }, () =>
-                    this.invocationResultsService.invocationResultsRowsService.flush()
+                this.failsTheBatch(
+                    instrumentFn({ key: 'cdp.background_task.lifecycle_running_flush', sendException: false }, () =>
+                        this.invocationResultsService.invocationResultsRowsService.flush()
+                    )
                 ),
-            ]),
+            ]).catch((error: unknown) => this.failAfterReleasingRefusedClaims(error, queueHogFlows)),
             invocations: [...hogInvocations, ...hogflowInvocations],
+        }
+    }
+
+    private async failAfterReleasingRefusedClaims(error: unknown, queueHogFlows: Promise<void>): Promise<never> {
+        if (this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS > 0) {
+            await queueHogFlows.catch(() => {})
+        }
+        throw error
+    }
+
+    private failsTheBatch<T>(task: Promise<T>): Promise<T> {
+        return task.catch((error: unknown) => {
+            this.retryFence.abort(error)
+            throw error
+        })
+    }
+
+    private async queueHogFlowInvocations(
+        invocations: CyclotronJobInvocation[],
+        releaseMaskingClaims: (persisted: CyclotronJobInvocation[]) => Promise<void>
+    ): Promise<void> {
+        const budgetMs = this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS
+        if (budgetMs <= 0) {
+            return await this.hogflowQueue.queueInvocations(invocations)
+        }
+        const failure = await queueRetryingRefusals(invocations, {
+            queue: (invocationChunk) => this.hogflowQueue.queueInvocations(invocationChunk),
+            chunkSize: this.config.CDP_CYCLOTRON_INSERT_MAX_BATCH_SIZE,
+            parallel: this.config.CDP_CYCLOTRON_INSERT_PARALLEL_BATCHES,
+            budgetMs,
+            fence: this.retryFence.signal,
+            consumerEnding: () => this.stopping || this.kafkaConsumer.hasFailed(),
+            onFailure: (error) => this.retryFence.abort(error),
+        })
+        if (!failure) {
+            return
+        }
+        await releaseMaskingClaims(failure.mayBeQueued)
+        throw failure.error
+    }
+
+    private assertEnqueueRetryBudgetFits(): void {
+        const budgetMs = this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS
+        if (budgetMs === 0) {
+            return
+        }
+        if (budgetMs < MIN_RETRY_BUDGET_MS) {
+            throw new Error(
+                `CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS (${budgetMs}) must be 0 or at least ${MIN_RETRY_BUDGET_MS}: a shorter budget leaves no room for a retry`
+            )
+        }
+        const limits = {
+            CONSUMER_REBALANCE_TIMEOUT_MS: this.config.CONSUMER_REBALANCE_TIMEOUT_MS,
+            CONSUMER_BACKGROUND_TASK_TIMEOUT_MS: this.config.CONSUMER_BACKGROUND_TASK_TIMEOUT_MS,
+        }
+        for (const [name, limitMs] of Object.entries(limits)) {
+            if (budgetMs > limitMs / 2) {
+                throw new Error(
+                    `CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS (${budgetMs}) must be at most half of ${name} (${limitMs}): the last attempt and the claim release must finish before a rebalance or the batch timeout`
+                )
+            }
         }
     }
 
@@ -370,20 +444,36 @@ export class CdpEventsConsumer<
             })
 
             return await instrumentFn('cdpConsumer.handleEachBatch', async () => {
-                const invocationGlobals = await this._parseKafkaBatch(messages)
-                // Awaited, not backgrounded: the offsets for these messages are stored once this
-                // handler resolves, so a record has to exist by then or the event is gone.
-                const { backgroundTask } = await this.processBatch(invocationGlobals, () =>
-                    this.deadLetterService.produceForBatch(messages)
-                )
+                try {
+                    const invocationGlobals = await this._parseKafkaBatch(messages)
+                    // Awaited, not backgrounded: the offsets for these messages are stored once this
+                    // handler resolves, so a record has to exist by then or the event is gone.
+                    const { backgroundTask } = await this.processBatch(invocationGlobals, () =>
+                        this.deadLetterService.produceForBatch(messages)
+                    )
 
-                return { backgroundTask }
+                    return { backgroundTask }
+                } catch (error) {
+                    // The consumer can read this batch again in the same process, which records its
+                    // failures, logs and app metrics again, so the ones recorded now would be produced
+                    // twice, and a billable invocation would be billed twice.
+                    this.deadLetterService.discardPending()
+                    this.hogFunctionMonitoringService.discardQueued()
+                    // A consumer that holds a batch on a dependency error keeps running, so the fence
+                    // stops the enqueue retries only for an error that ends the consumer. The fence
+                    // never resets, and one aborted on a hold would stop every later retry.
+                    if (!isDependencyError(error) || !this.kafkaConsumer.holdsBatchOnDependencyError()) {
+                        this.retryFence.abort(error)
+                    }
+                    throw error
+                }
             })
         })
     }
 
     public override async stop(): Promise<void> {
         logger.info('💤', 'Stopping consumer...')
+        this.stopping = true
         await this.kafkaConsumer.disconnect()
         logger.info('💤', 'Stopping job queues...')
         await this.stopQueueProducers()

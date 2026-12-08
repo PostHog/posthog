@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from typing import Any
 
 from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField
 
@@ -17,6 +18,10 @@ class HuntrEndpointConfig:
     paginated: bool = True
     fanout: DependentEndpointConfig | None = None
     page_size: int = PAGE_SIZE
+    # False for endpoints that document no `limit`: the cursor paginator still follows a `next` if one
+    # comes back, but a limit the endpoint honours without returning `next` would silently truncate.
+    send_limit: bool = True
+    params: dict[str, Any] = field(default_factory=dict)
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     default_incremental_field: str | None = None
 
@@ -36,6 +41,11 @@ HUNTR_ENDPOINTS: dict[str, HuntrEndpointConfig] = {
     "actions": HuntrEndpointConfig(name="actions", path="/actions"),
     "activity_categories": HuntrEndpointConfig(name="activity_categories", path="/activity-categories"),
     "tags": HuntrEndpointConfig(name="tags", path="/tags", paginated=False),
+    "member_groups": HuntrEndpointConfig(name="member_groups", path="/member-groups", send_limit=False),
+    "member_fields": HuntrEndpointConfig(name="member_fields", path="/member-fields", send_limit=False),
+    # The endpoint returns only active goals unless asked; `status` on each row tells them apart.
+    "goals": HuntrEndpointConfig(name="goals", path="/goals", send_limit=False, params={"includeInactive": "true"}),
+    "member_notes": HuntrEndpointConfig(name="member_notes", path="/notes/members"),
     # One request per candidate. The response is an object keyed by action type, which huntr.py
     # explodes into one row per (candidate, action type).
     "candidate_action_metrics": HuntrEndpointConfig(

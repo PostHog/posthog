@@ -68,6 +68,7 @@ export function LogsRetentionPeriodPicker({
     const presetDays = pickerPresetDays(value, allowCustom)
     const valueIsPreset = presetDays.includes(value)
     const [customSelected, setCustomSelected] = useState(allowCustom && !valueIsPreset)
+    // oxlint-disable-next-line react-doctor/rerender-lazy-state-init
     const [customMonths, setCustomMonths] = useState<number | undefined>(logsRetentionDaysToMonths(value))
     // The last value the custom input committed, so a whole-month count that equals a preset keeps the input open.
     const committedCustomDays = useRef<number | undefined>(undefined)

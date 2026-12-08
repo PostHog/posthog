@@ -364,13 +364,6 @@ from posthog.models.usage_ingestion.billing_usage_records import (
 )
 from posthog.models.web_preaggregated.sql import WEB_BOUNCES_SQL, WEB_STATS_SQL
 from posthog.models.web_preaggregated.team_selection import WEB_PRE_AGGREGATED_TEAM_SELECTION_TABLE_SQL
-from posthog.session_recordings.sql.session_replay_event_sql import (
-    DISTRIBUTED_SESSION_REPLAY_EVENTS_TABLE_SQL,
-    KAFKA_SESSION_REPLAY_EVENTS_TABLE_SQL,
-    SESSION_REPLAY_EVENTS_TABLE_MV_SQL,
-    SESSION_REPLAY_EVENTS_TABLE_SQL,
-    WRITABLE_SESSION_REPLAY_EVENTS_TABLE_SQL,
-)
 
 from products.alerts_platform.backend.facade.clickhouse import (
     DISTRIBUTED_PLATFORM_ALERT_EVENTS_TABLE_SQL,
@@ -422,6 +415,13 @@ from products.messaging.backend.facade.clickhouse import (
     EMAIL_STATUS_MV_SQL,
     KAFKA_EMAIL_STATUS_EVENTS_TABLE_SQL,
     KAFKA_EMAIL_STATUS_TABLE_SQL,
+)
+from products.session_replay.backend.facade.clickhouse import (
+    DISTRIBUTED_SESSION_REPLAY_EVENTS_TABLE_SQL,
+    KAFKA_SESSION_REPLAY_EVENTS_TABLE_SQL,
+    SESSION_REPLAY_EVENTS_TABLE_MV_SQL,
+    SESSION_REPLAY_EVENTS_TABLE_SQL,
+    WRITABLE_SESSION_REPLAY_EVENTS_TABLE_SQL,
 )
 from products.workflows.backend.facade.clickhouse import (
     DISTRIBUTED_MESSAGE_ASSETS_TABLE_SQL,

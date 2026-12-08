@@ -1,7 +1,11 @@
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
-from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType
+from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
+
+# List endpoints default to 50 rows per page; 100 keeps round trips down without risking
+# undocumented per-endpoint caps.
+PAGE_SIZE = 100
 
 
 @dataclass(frozen=False)
@@ -22,6 +26,13 @@ class TempoEndpointConfig:
     partition_key: Optional[str] = None
     # The plans endpoint requires `from`/`to` query params; we send a wide fixed window.
     requires_date_window: bool = False
+    # Some collections are only listable through a POST search endpoint that takes a filter body.
+    method: Literal["GET", "POST"] = "GET"
+    # A GET path that needs the same token scope, for endpoints the credential probe cannot GET.
+    probe_path: Optional[str] = None
+    fanout: Optional[DependentEndpointConfig] = None
+    page_size: int = PAGE_SIZE
+    default_incremental_field: Optional[str] = None
 
 
 # Tempo REST API v4 list endpoints (https://apidocs.tempo.io). Only worklogs expose a documented
@@ -55,6 +66,30 @@ TEMPO_ENDPOINTS: dict[str, TempoEndpointConfig] = {
     "plans": TempoEndpointConfig(name="plans", path="/plans", requires_date_window=True),
     "workload_schemes": TempoEndpointConfig(name="workload_schemes", path="/workload-schemes"),
     "holiday_schemes": TempoEndpointConfig(name="holiday_schemes", path="/holiday-schemes", paginated=False),
+    "work_attributes": TempoEndpointConfig(name="work_attributes", path="/work-attributes", primary_keys=["key"]),
+    "team_memberships": TempoEndpointConfig(
+        name="team_memberships",
+        # An empty filter body matches every membership, inactive ones included.
+        path="/team-memberships/search",
+        method="POST",
+        probe_path="/teams",
+    ),
+    "account_links": TempoEndpointConfig(
+        name="account_links",
+        # There is no listing of every link, so the links are read per account. Link ids are global:
+        # `/account-links/{id}` reads a link by its id alone.
+        path="/accounts/{key}/links",
+        probe_path="/accounts",
+        fanout=DependentEndpointConfig(
+            parent_name="accounts",
+            resolve_param="key",
+            resolve_field="key",
+            include_from_parent=["key"],
+            parent_field_renames={"key": "account_key"},
+        ),
+    ),
+    # The saved cost and revenue reports (Financial Manager license, `projects:view` scope).
+    "cost_revenue_reports": TempoEndpointConfig(name="cost_revenue_reports", path="/reports/costs-and-revenues"),
 }
 
 ENDPOINTS = tuple(TEMPO_ENDPOINTS.keys())

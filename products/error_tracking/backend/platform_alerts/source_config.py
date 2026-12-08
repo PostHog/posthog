@@ -7,9 +7,10 @@ destinations are `AlertDestination` rows that go with it.
 Loaded on first use, never from `ready()`, because checking filters compiles HogQL.
 """
 
+import json
 from typing import Any, Final
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from posthog.enums import LabeledStrEnum
 
@@ -28,6 +29,8 @@ CHECK_INTERVAL_MINUTES: Final = 1
 # Every due alert is loaded each minute, so the count per team bounds that read. Error tracking's
 # own alerts allow the same number.
 MAX_ALERTS_PER_TEAM: Final = 50
+MAX_ALERT_PROPERTY_FILTERS: Final = 20
+MAX_ALERT_SOURCE_CONFIG_BYTES: Final = 32 * 1024
 # Issue fields the native filters read but a change's snapshot does not carry. A filter on one would
 # read it as unset, so a positive filter never matches and a negated one always does.
 UNSUPPORTED_FILTER_KEYS: Final = frozenset({"description", "issue_description", "fingerprint"})
@@ -57,7 +60,8 @@ class ErrorTrackingPlatformAlertFilters(BaseModel):
 
     properties: list[dict[str, Any]] = Field(
         default_factory=list,
-        description="Property filters on the exception event. Every filter must match.",
+        max_length=MAX_ALERT_PROPERTY_FILTERS,
+        description=f"Property filters on the exception event. Every filter must match. At most {MAX_ALERT_PROPERTY_FILTERS} filters.",
     )
 
 
@@ -68,6 +72,21 @@ class ErrorTrackingPlatformAlertConfig(BaseModel):
         default_factory=ErrorTrackingPlatformAlertFilters, description="The issues and exceptions the alert announces."
     )
     condition: ErrorTrackingPlatformAlertCondition = Field(description="The issue changes the alert announces.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def limit_source_config_size(cls, value: object) -> object:
+        if isinstance(value, dict):
+            try:
+                size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            except (TypeError, ValueError) as error:
+                raise ValueError("Alert configuration must contain valid JSON values.") from error
+            if size > MAX_ALERT_SOURCE_CONFIG_BYTES:
+                raise ValueError(
+                    f"Alert configuration must be at most {MAX_ALERT_SOURCE_CONFIG_BYTES} bytes. "
+                    "Use fewer filters or shorter values."
+                )
+        return value
 
 
 def validate_error_tracking_edit(edit: PlatformAlertConfigurationEdit) -> None:

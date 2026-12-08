@@ -123,6 +123,30 @@ function invalidMetricsReading(values: HealthCheckValues | undefined): HealthRea
     return reading("Metrics whose query doesn't compile", `${formatCount(invalidCount)} of ${formatCount(metricCount)}`)
 }
 
+function confidenceLevelReading(values: HealthCheckValues | undefined): HealthReading | null {
+    const level = numberValue(values, 'confidence_level_percentage')
+    const method = values?.stats_method
+    if (level === null) {
+        return null
+    }
+    const levelText = formatHealthPercentage(level)
+    return reading(
+        'Confidence level',
+        typeof method === 'string' ? `${levelText}, ${capitalizeFirstLetter(method)}` : levelText
+    )
+}
+
+function secondaryMetricsReading(values: HealthCheckValues | undefined): HealthReading | null {
+    const count = numberValue(values, 'secondary_metric_count')
+    const significant = numberValue(values, 'significant_secondary_metric_count')
+    if (count === null) {
+        return null
+    }
+    return significant === null
+        ? reading('Secondary metrics', formatCount(count))
+        : reading('Significant secondary metrics', `${formatCount(significant)} of ${formatCount(count)}`)
+}
+
 function textReading(label: string, values: HealthCheckValues | undefined, key: string): HealthReading | null {
     const value = values?.[key]
     return reading(label, typeof value === 'string' ? value : null)
@@ -244,7 +268,8 @@ export function healthCheckReadings(values: HealthCheckValues | undefined, units
             'Primary metrics',
             primaryMetrics === null || waitingMetrics !== null ? null : formatCount(primaryMetrics)
         ),
-        numberReading('Secondary metrics', values, 'secondary_metric_count', formatCount),
+        confidenceLevelReading(values),
+        secondaryMetricsReading(values),
         calculatedMetricsReading(values),
         numberReading('Metrics whose calculation failed', values, 'failed_metric_count', formatCount),
         invalidMetricsReading(values),

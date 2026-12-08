@@ -9,11 +9,13 @@ from zoneinfo import ZoneInfo
 
 from django.contrib.postgres.fields import ArrayField
 from django.db import IntegrityError, models, transaction
-from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.db.models import Count, Exists, F, Func, IntegerField, Max, OuterRef, Q, QuerySet, Sum, Value
+from django.db.models.functions import Length
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.utils import timezone
 
+from posthog.dataclasses import frozen
 from posthog.models.file_system.constants import DEFAULT_SURFACE, surface_q
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.file_system.file_system_representation import FileSystemRepresentation
@@ -24,6 +26,8 @@ if TYPE_CHECKING:
     from posthog.models.user import User
 
 VIEW_DAYS_KEPT = 35
+# Members write `href` and nothing caps it, so the ranking skips a row whose link is longer than any app link.
+MAX_RANKED_HREF_LENGTH = 2048
 FRECENCY_HALF_LIFE_DAYS = 14
 
 
@@ -238,6 +242,105 @@ def get_recent_file_system_items(
             row.last_viewed_at = viewed_at  # type: ignore[attr-defined]
             ordered.append(row)
     return ordered
+
+
+# nosemgrep: python.django.security.audit.extends-custom-expression.extends-custom-expression
+class _DaysSince(Func):
+    """Postgres count of the dates in an array that fall on or after a date.
+
+    The template is a literal, and both expressions are a column and a bound date value, so no
+    caller-supplied text reaches the SQL.
+    """
+
+    arity = 2
+    template = "cardinality(ARRAY(SELECT day FROM unnest(%(expressions)s))"
+    arg_joiner = ") AS day WHERE day >= "
+    output_field = IntegerField()
+
+
+@frozen
+class MostViewedItem:
+    entry: FileSystem
+    viewers: int
+    repeat_viewers: int
+    view_days: int
+    last_viewed_at: datetime
+
+
+def most_viewed_file_system_items(
+    *,
+    team_id: int,
+    file_system_queryset: QuerySet[FileSystem],
+    since: datetime,
+    day_timezone: str = "UTC",
+    surface: str = DEFAULT_SURFACE,
+    type: Optional[str] = None,
+    exclude_types: Collection[str] = (),
+    limit: int = 20,
+    order_by: str = "repeat_viewers",
+) -> list[MostViewedItem]:
+    """The items that the most people in the team opened since ``since``.
+
+    Each person has one view-log row per item, and ``viewed_at`` holds their latest view. So the rows with
+    ``viewed_at >= since`` count the people who opened the item in the window. A repeat viewer opened it on
+    at least two days of the window. By default the ranking puts repeat viewers first, because a report that
+    many people open once outranks the work that a team returns to on reach alone.
+    ``order_by="viewers"`` ranks by reach. Ranking only counts the items in ``file_system_queryset``, so a
+    caller that applies access control there never ranks an item it cannot return.
+    """
+    entries = file_system_queryset.filter(type=OuterRef("type"), ref=OuterRef("ref")).exclude(shortcut=True)
+    logs = FileSystemViewLog.objects.filter(surface_q(surface), team_id=team_id, viewed_at__gte=since).filter(
+        Exists(entries)
+    )
+    if type is not None:
+        logs = logs.filter(type=type)
+    if exclude_types:
+        logs = logs.exclude(type__in=list(exclude_types))
+    # `log_file_system_view` stores view days in the project's timezone, so the first day of the window must too.
+    days_in_window = _DaysSince(F("view_days"), Value(since.astimezone(ZoneInfo(day_timezone)).date()))
+    ordering = ["-viewer_count", "-view_day_count", "-latest_view", "type", "ref"]
+    if order_by == "repeat_viewers":
+        ordering.insert(0, "-repeat_viewer_count")
+    ranked = list(
+        logs.annotate(window_days=days_in_window)
+        .values("type", "ref")
+        .annotate(
+            viewer_count=Count("id"),
+            repeat_viewer_count=Count("id", filter=Q(window_days__gte=2)),
+            view_day_count=Sum("window_days"),
+            latest_view=Max("viewed_at"),
+        )
+        .order_by(*ordering)[:limit]
+    )
+    if not ranked:
+        return []
+
+    key_filter = Q()
+    for row in ranked:
+        key_filter |= Q(type=row["type"], ref=row["ref"])
+    # A member can file several rows for one item, so take one row per item and leave out the large `meta`.
+    rows = (
+        file_system_queryset.filter(key_filter)
+        .exclude(shortcut=True)
+        .order_by("type", "ref", "id")
+        .distinct("type", "ref")
+        .only("id", "team_id", "path", "type", "ref", "href")
+        .annotate(href_length=Length("href"))
+        .filter(Q(href__isnull=True) | Q(href_length__lte=MAX_RANKED_HREF_LENGTH))
+    )
+    rows_by_key: dict[tuple[str, Optional[str]], FileSystem] = {(row.type, row.ref): row for row in rows}
+
+    return [
+        MostViewedItem(
+            entry=entry,
+            viewers=ranked_row["viewer_count"],
+            repeat_viewers=ranked_row["repeat_viewer_count"],
+            view_days=ranked_row["view_day_count"] or 0,
+            last_viewed_at=ranked_row["latest_view"],
+        )
+        for ranked_row in ranked
+        if (entry := rows_by_key.get((ranked_row["type"], ranked_row["ref"]))) is not None
+    ]
 
 
 def resolve_representation(

@@ -13,13 +13,13 @@ const scanners = [
         id: '0192aaaa-0000-7000-8000-000000000001',
         name: 'experiment-funnel-metric (#15)',
         scanner_type: 'experiment',
-        observations_this_month: 128,
+        observations_this_period: 128,
     },
     {
         id: '0192bbbb-0000-7000-8000-000000000002',
         name: 'Signup drop-off',
         scanner_type: 'summarizer',
-        observations_this_month: 12,
+        observations_this_period: 12,
     },
 ]
 

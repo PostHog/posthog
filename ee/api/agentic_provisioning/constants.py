@@ -3,6 +3,15 @@
 from __future__ import annotations
 
 import re
+from typing import TypeGuard
+
+from django.core.cache import caches
+from django.utils.connection import ConnectionProxy
+
+PROVISIONING_CACHE_ALIAS = "provisioning"
+provisioning_cache = ConnectionProxy(caches, PROVISIONING_CACHE_ALIAS)
+PROVISIONING_MEMO_CACHE_ALIAS = "provisioning_memo"
+provisioning_memo_cache = ConnectionProxy(caches, PROVISIONING_MEMO_CACHE_ALIAS)
 
 AUTH_CODE_CACHE_PREFIX = "provisioning_auth_code:"
 PENDING_AUTH_CACHE_PREFIX = "provisioning_pending_auth:"
@@ -45,10 +54,19 @@ CLIENT_REGISTRATION_IP_RATE_LIMIT_MAX = 120
 # partner traffic reaches, so it leaves room for bulk provisioning while still bounding
 # how many workers one caller can tie up.
 REGION_PROXY_RATE_LIMIT = "300/minute"
+# Forwarding cap while Redis is down. Every process keeps its own count per address, so one caller's total is
+# this times the number of web processes, and it sits well below the per-IP ceiling to keep that total bounded.
+REGION_PROXY_OUTAGE_RATE_LIMIT = "30/minute"
 
 # Matches the state parameter allowed by the auth endpoint's RFC 7636 spec.
 SAFE_STATE_RE = re.compile(r"^[A-Za-z0-9_\-]{1,256}$")
 CODE_CHALLENGE_RE = re.compile(r"[A-Za-z0-9_\-]+")
+SINGLE_USE_TOKEN_RE = re.compile(r"[A-Za-z0-9_\-]{1,128}")
+
+
+def is_well_formed_token(token: object) -> TypeGuard[str]:
+    return isinstance(token, str) and SINGLE_USE_TOKEN_RE.fullmatch(token) is not None
+
 
 # Mirrors PersonalAPIKey.label's CharField(max_length=40) - keep in sync if that ever changes.
 PROVISIONED_PAT_LABEL_MAX_LENGTH = 40

@@ -898,6 +898,15 @@ export const getExperimentsHealthRetrieveUrl = (
  * sample that the running time estimate plans for, and shows every variant as not
  * significant. Neither fires while `early_significance` reports the experiment.
  *
+ * A running experiment gets the info `secondary_significance` (subcode `within_chance`) when
+ * its first primary metric shows every variant as not significant, at least one secondary
+ * metric shows a variant as significant in either direction, and none of those results
+ * would stay significant at the confidence level divided by the number of comparisons.
+ * `evidence` holds `significant_metric_count`, `secondary_metric_count`, `comparison_count`
+ * (secondary metrics times variants), `confidence_level` and `adjusted_confidence_level`: the
+ * confidence level divided across those comparisons, which no significant result passed. It
+ * needs a current result for every secondary metric.
+ *
  * A launched experiment whose first primary metric ran with CUPED gets the warning
  * `pre_exposure_difference` when a variant's mean of that metric in the CUPED lookback
  * before each user's first exposure differs from the control's (Welch's test, p below
@@ -984,7 +993,11 @@ export const getExperimentsMetricsRecalculationCreateUrl = (projectId: string, i
  * already pending or in progress for this experiment. An experiment that started too long ago gets 201 with
  * a run that is already failed: every metric carries the `recalculation_window_too_long` error in
  * `metric_errors`, no workflow starts, and a retry gets the same answer. A manual trigger within five
- * minutes after the latest completed run finished returns 429 with a Retry-After header. While recalculations are
+ * minutes after the latest completed run finished, or a request authenticated with an API key or OAuth token
+ * within five minutes after the latest finished run, completed or failed, returns 429 with a Retry-After header. A request
+ * authenticated with an API key or OAuth token that would create a new run also spends one unit of a budget shared by its
+ * organization (10 runs at once, then one more every 3 minutes); an empty budget returns 429 with the code
+ * `recalculation_budget_exhausted` and a Retry-After header. While recalculations are
  * paused for the instance, a request with no active run returns 503 with a Retry-After header. The response payload intentionally does not
  * include the `results` array — at POST time the workflow has just been queued and no per-metric
  * results exist yet. Clients should poll `GET metrics_recalculation/{id}/` for results as the workflow

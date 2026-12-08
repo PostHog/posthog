@@ -9,6 +9,7 @@ import { unlayerToEmailDocument } from './unlayerToEmailDocument'
 
 jest.mock('./components/EmailHtmlBlockView', () => ({ EmailHtmlBlockView: () => null }))
 jest.mock('./components/EmailImageBlockView', () => ({ EmailImageBlockView: () => null }))
+jest.mock('./components/EmailMenuBlockView', () => ({ EmailMenuBlockView: () => null }))
 jest.mock('./components/EmailVariableChip', () => ({ EmailVariableChip: () => null }))
 
 describe('emailEditorAdapter', () => {
@@ -24,12 +25,48 @@ describe('emailEditorAdapter', () => {
             { type: 'emailSection', content: [{ type: 'emailSocial', attrs: { icons: [] } }] },
             3,
         ],
+        [
+            'with a menu is not read by an editor from before menus, which would drop it',
+            { type: 'emailMenu', attrs: { items: [{ text: 'Home', url: 'https://example.com' }] } },
+            4,
+        ],
+        [
+            'with a menu and social icons takes the newer version, so an editor without menus skips it',
+            {
+                type: 'emailSection',
+                content: [
+                    { type: 'emailSocial', attrs: { icons: [] } },
+                    { type: 'emailMenu', attrs: { items: [] } },
+                ],
+            },
+            4,
+        ],
     ])('a document %s', (_, block, version) => {
         const doc = { type: 'doc', content: [{ type: 'horizontalRule' }, block] }
         const design = designForDocument(doc, '<p>a</p>')
 
         expect(design?.emailDocument.version).toBe(version)
         expect(emailDocumentFromValue({ html: '<p>a</p>', design }).document?.doc).toEqual(doc)
+    })
+
+    it("keeps a stacked menu's separator when it opens again, without sending it", () => {
+        const menu = {
+            type: 'emailMenu',
+            attrs: {
+                items: [
+                    { text: 'Home', url: 'https://example.com' },
+                    { text: 'Blog', url: 'https://example.com/blog' },
+                ],
+                layout: 'vertical',
+                separator: '•',
+            },
+        }
+        const design = designForDocument({ type: 'doc', content: [menu] }, '<p>a</p>')
+
+        const reopened = emailDocumentFromValue({ html: '<p>a</p>', design }).document?.doc
+
+        expect(reopened?.content?.[0].attrs).toMatchObject({ layout: 'vertical', separator: '•' })
+        expect(renderEmailHtmlModule.renderEmailHtml(reopened ?? {})).not.toContain('ph-menu-sep"')
     })
 
     it('opens as one HTML block holding the stored html in an editor that cannot read its document', () => {
