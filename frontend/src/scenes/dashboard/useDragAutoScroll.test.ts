@@ -4,10 +4,12 @@ import { useDragAutoScroll } from './useDragAutoScroll'
 
 describe('useDragAutoScroll', () => {
     let frames: FrameRequestCallback[]
+    let frameTime: number
     let container: HTMLDivElement
 
     beforeEach(() => {
         frames = []
+        frameTime = 0
         jest.spyOn(window, 'requestAnimationFrame').mockImplementation((callback: FrameRequestCallback) => {
             frames.push(callback)
             return frames.length
@@ -30,9 +32,10 @@ describe('useDragAutoScroll', () => {
         jest.restoreAllMocks()
     })
 
-    const runFrames = (count: number): void => {
+    const runFrames = (count: number, frameMs = 1000 / 60): void => {
         for (let i = 0; i < count && frames.length > 0; i++) {
-            frames.shift()!(0)
+            frameTime += frameMs
+            frames.shift()!(frameTime)
         }
     }
 
@@ -51,6 +54,22 @@ describe('useDragAutoScroll', () => {
         expect(container.scrollTop).toBe(expected)
         expect(frames).toHaveLength(0)
     })
+
+    it.each([60, 120])(
+        'scrolls the same distance in a second at %i frames per second, with a pointer move before every frame',
+        (fps) => {
+            container.scrollTop = 0
+            const { result } = renderHook(() => useDragAutoScroll())
+
+            result.current.startAutoScroll({ edgeDistancePx: 40, pixelsPerSecond: 360 })
+            for (let i = 0; i < fps; i++) {
+                result.current.autoScrollOnDrag(new MouseEvent('mousemove', { clientY: 990 }))
+                runFrames(1, 1000 / fps)
+            }
+
+            expect(container.scrollTop).toBeCloseTo(360, -1)
+        }
+    )
 
     it('does nothing when the scroll container is missing', () => {
         container.remove()
