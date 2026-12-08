@@ -58,6 +58,7 @@ export type FilterShadowExclusion =
     | 'batch_cap'
     | 'too_deep'
     | 'too_large'
+    | 'chain_not_text'
     | 'event_budget'
 
 export type NodeFilterOutcome = { match: boolean } | { error: unknown }
@@ -114,6 +115,8 @@ const MAX_GLOBALS_VALUES = 10_000
 const MAX_GLOBALS_TEXT_BYTES = 4 * 1024 * 1024
 // Converting the globals reads the elements_chain_* getters, which run four regex passes over the chain.
 const MAX_ELEMENTS_CHAIN_LENGTH = 64 * 1024
+const ELEMENT_TAG_NAMES = 7
+const LONGEST_ELEMENT_TAG_NAME = 'textarea'.length
 
 // The two VMs draw their own random numbers and read the clock at different times.
 const NONDETERMINISTIC_FUNCTIONS = ['randomFloat', 'generateUUIDv4', 'now', 'today']
@@ -387,17 +390,29 @@ function referencesAny(bytecode: unknown[], functionNames: string[]): boolean {
 }
 
 // Walks iteratively, leaves the elements chain getters unread, and counts text in the UTF-8 bytes that napi copies.
-function unconvertibleGlobals(globals: HogFunctionFilterGlobals): 'too_deep' | 'too_large' | undefined {
-    if (typeof globals.elements_chain === 'string' && globals.elements_chain.length > MAX_ELEMENTS_CHAIN_LENGTH) {
-        return 'too_large'
+function unconvertibleGlobals(
+    globals: HogFunctionFilterGlobals
+): 'too_deep' | 'too_large' | 'chain_not_text' | undefined {
+    const chain: unknown = globals.elements_chain
+    if (chain && typeof chain !== 'string') {
+        return 'chain_not_text'
     }
-    const pending: [unknown, number][] = [[globals, 0]]
     let values = 1
     let textBytes = 0
     const overTextCap = (text: string): boolean => {
         textBytes += text.length > MAX_GLOBALS_TEXT_BYTES ? text.length : Buffer.byteLength(text, 'utf8')
         return textBytes > MAX_GLOBALS_TEXT_BYTES
     }
+    if (typeof chain === 'string' && chain) {
+        if (chain.length > MAX_ELEMENTS_CHAIN_LENGTH) {
+            return 'too_large'
+        }
+        // The getters return disjoint quoted substrings of the chain, at most one per 8 characters, and distinct tag names.
+        values += Math.ceil(chain.length / 8) + ELEMENT_TAG_NAMES
+        textBytes += ELEMENT_TAG_NAMES * LONGEST_ELEMENT_TAG_NAME
+        overTextCap(chain)
+    }
+    const pending: [unknown, number][] = [[globals, 0]]
     while (pending.length > 0) {
         const [current, depth] = pending.pop()!
         if (typeof current === 'string' && overTextCap(current)) {

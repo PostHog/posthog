@@ -77,11 +77,11 @@ describe('the Rust filter shadow', () => {
         })
     const globals = (properties: Record<string, unknown> = {}): HogFunctionFilterGlobals =>
         convertToHogFunctionFilterGlobal(event(properties))
-    const withElementsChain = (elementsChain: string): HogFunctionFilterGlobals => {
-        const invocationGlobals = event()
+    const withElementsChain = (elementsChain: unknown, properties: Record<string, unknown> = {}) => {
+        const invocationGlobals = event(properties)
         return convertToHogFunctionFilterGlobal({
             ...invocationGlobals,
-            event: { ...invocationGlobals.event, elements_chain: elementsChain },
+            event: { ...invocationGlobals.event, elements_chain: elementsChain as string },
         })
     }
 
@@ -239,6 +239,29 @@ describe('the Rust filter shadow', () => {
         [
             'an elements chain that takes longer to parse than the budget allows',
             { filterGlobals: withElementsChain('a'.repeat(64 * 1024 + 1)) },
+            'too_large',
+        ],
+        [
+            'an elements chain that is not text, which the parser would coerce',
+            { filterGlobals: withElementsChain(['a'.repeat(64 * 1024 + 1)]) },
+            'chain_not_text',
+        ],
+        [
+            'an elements chain whose parsed fields would take the globals over the value cap',
+            {
+                filterGlobals: withElementsChain('a'.repeat(8_000), {
+                    many: Array.from({ length: 9_500 }, (_, i) => i),
+                }),
+            },
+            'too_large',
+        ],
+        [
+            'an elements chain whose parsed fields would take the globals over the text cap',
+            {
+                filterGlobals: withElementsChain('a'.repeat(40 * 1024), {
+                    big: 'x'.repeat(4 * 1024 * 1024 - 48 * 1024),
+                }),
+            },
             'too_large',
         ],
     ])('leaves out %s without running Rust', async (_case, options, reason) => {
