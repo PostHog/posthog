@@ -5,7 +5,7 @@
 The script deletes a branch in two cases only, and keeps every other branch whatever its age:
 
 1. A pull request from it, opened in this repository by a member, a collaborator or an installed app,
-   is merged or has been closed for at least MIN_CLOSED_DAYS,
+   is merged, or was closed unmerged at least MIN_CLOSED_DAYS ago,
    and refs/pull/<n>/head points at the branch's exact commit.
    Anyone can open a pull request from a branch here, so a pull request from anyone else keeps the branch.
    GitHub keeps that ref after the branch is gone, and "Restore branch" on the pull request brings the branch back.
@@ -349,9 +349,17 @@ def recheck(token: str, candidates: list[DeadBranch], outcome: Outcome) -> list[
         now = datetime.now(UTC)
         still_dead = {d.name for d in select_dead_branches(branches, pull_heads, prs, open_branches, now, activity)}
 
+    # git push resolves a refs/heads/<name> destination like a short name, so a branch or tag that ends in
+    # /refs/heads/<name> makes the push refuse the whole batch, or delete that ref in place of a missing branch.
+    # ls-remote matches the same suffix, so it lists every such look-alike.
+    live = ls_remote(*[f"refs/heads/{b.name}" for b in candidates])
     batch = []
     for b in candidates:
-        if b.name in open_branches:
+        ref = f"refs/heads/{b.name}"
+        lookalikes = [r for r in live if r != ref and r.endswith("/" + ref)]
+        if live.get(ref) != b.sha or lookalikes:
+            outcome.kept.append(f"{b.name}: missing, moved, or shadowed by {lookalikes}")
+        elif b.name in open_branches:
             outcome.kept.append(f"{b.name}: a pull request opened during the run")
         elif b.pr is not None and b.name not in still_dead:
             outcome.kept.append(f"{b.name}: #{b.pr} no longer qualifies")
