@@ -5,6 +5,7 @@ import { LemonBanner, LemonButton, LemonSwitch } from '@posthog/lemon-ui'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
+import { objectsEqual } from 'lib/utils/objects'
 import { EmailTemplater, TemplatePickerModal } from 'scenes/hog-functions/email-templater/EmailTemplater'
 import type { EmailFieldErrors, EmailTemplate } from 'scenes/hog-functions/email-templater/types'
 
@@ -38,6 +39,7 @@ export function BroadcastContentStep(): JSX.Element {
         name,
         stepValidationErrors,
         templatingErrors,
+        abTestTemplatingErrors,
         selectedSender,
         emailSettings,
         emailStepSensitive,
@@ -90,17 +92,24 @@ export function BroadcastContentStep(): JSX.Element {
     }
 
     // A parser message can quote the template, so it is kept out of the matching by wording below.
-    const templatingMessages: (string | undefined)[] = Object.values(templatingErrors)
+    const templatingMessages: (string | undefined)[] = [
+        ...Object.values(templatingErrors),
+        ...Object.values(abTestTemplatingErrors),
+    ]
+    const variantTemplatingErrors = editingB ? abTestTemplatingErrors : templatingErrors
     // In the redesign a field that is only still empty isn't an error yet. Continue says what's missing instead.
     const errors = stepValidationErrors.content.filter(
-        (error) => !templatingMessages.includes(error) && !(todayRailNav && isMissingContentError(error))
+        (error) =>
+            !templatingMessages.includes(error) &&
+            !(todayRailNav && isMissingContentError(error)) &&
+            error.endsWith('variant B') === editingB
     )
     const fieldErrors: EmailFieldErrors = {
         from: errors.find((error) => error.includes('sender')),
-        to: templatingErrors.to,
-        subject: errors.find((error) => error.includes('subject')) ?? templatingErrors.subject,
-        preheader: templatingErrors.preheader,
-        body: errors.find((error) => error.includes('content')) ?? templatingErrors.body,
+        to: variantTemplatingErrors.to,
+        subject: errors.find((error) => error.includes('subject')) ?? variantTemplatingErrors.subject,
+        preheader: variantTemplatingErrors.preheader,
+        body: errors.find((error) => error.includes('content')) ?? variantTemplatingErrors.body,
     }
 
     // A push broadcast keeps its composer even with the flag off, so it can still be read and fixed.
@@ -192,11 +201,18 @@ export function BroadcastContentStep(): JSX.Element {
                         : editorValue) as unknown as EmailTemplate
                 }
                 defaultValue={DEFAULT_BROADCAST_EMAIL as unknown as EmailTemplate}
-                onChange={(value) =>
-                    editingB
-                        ? setABTest({ ...abTest, email: value as unknown as BroadcastEmailValue })
-                        : setEmail(value as unknown as BroadcastEmailValue)
-                }
+                onChange={(value) => {
+                    const next = value as unknown as BroadcastEmailValue
+                    if (!editingB) {
+                        setEmail(next)
+                        return
+                    }
+                    // Sender and recipient edits on variant B's tab apply to both variants.
+                    if (!objectsEqual(next.from, editorValue.from) || !objectsEqual(next.to, editorValue.to)) {
+                        setEmail({ ...email, from: next.from, to: next.to })
+                    }
+                    setABTest({ ...abTest, email: next })
+                }}
                 variables={buildSampleGlobals({ type: 'batch' }, null)}
                 fieldErrors={fieldErrors}
             />

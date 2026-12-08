@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 import { useEffect } from 'react'
 
-import { LemonButton, LemonInput, LemonSegmentedButton, LemonSelect } from '@posthog/lemon-ui'
+import { LemonButton, LemonDialog, LemonInput, LemonSegmentedButton, LemonSelect } from '@posthog/lemon-ui'
 
 import { LemonRadio } from 'lib/lemon-ui/LemonRadio'
 
@@ -10,20 +10,25 @@ import { broadcastWizardLogic } from '../broadcastWizardLogic'
 
 /** Turns on an A/B test for an email broadcast, switches the editor between variants, and sets how the test is judged. */
 export function BroadcastABTestPanel(): JSX.Element {
-    const { abTest, editingVariant, email, broadcast } = useValues(broadcastWizardLogic)
+    const { abTest, editingVariant, email, broadcast, stepValidationErrors } = useValues(broadcastWizardLogic)
     const { setABTest, setEditingVariant } = useActions(broadcastWizardLogic)
     const id = broadcast?.id ?? 'new'
-    const { estimate } = useValues(broadcastABTestLogic({ id }))
+    const { estimate: savedEstimate } = useValues(broadcastABTestLogic({ id }))
     const { loadEstimate } = useActions(broadcastABTestLogic({ id }))
 
-    // The estimate reads the saved broadcast, so it waits for the autosave that saves the test.
-    const savedAt = broadcast?.updated_at
-    const savedWithTest = !!broadcast?.actions?.some((action) => action.type === 'ab_test')
+    // The estimate reads the saved broadcast, so it reloads once an autosave changes what it depends on.
+    const savedConfig = (type: string): Record<string, any> | undefined =>
+        broadcast?.actions?.find((action) => action.type === type)?.config as Record<string, any> | undefined
+    const savedTest = savedConfig('ab_test')
+    const savedAudience = savedConfig('trigger')?.filters
+    const estimateInputs = savedTest
+        ? JSON.stringify([savedTest.metric, savedTest.goal, savedTest.deadline_hours, savedAudience])
+        : null
     useEffect(() => {
-        if (abTest && savedWithTest) {
+        if (abTest && estimateInputs) {
             loadEstimate()
         }
-    }, [!!abTest, savedWithTest, savedAt]) // eslint-disable-line react-hooks/exhaustive-deps
+    }, [!!abTest, estimateInputs]) // eslint-disable-line react-hooks/exhaustive-deps
 
     if (!abTest) {
         return (
@@ -40,11 +45,19 @@ export function BroadcastABTestPanel(): JSX.Element {
         )
     }
 
+    // Until the autosave lands, an estimate for another metric or deadline would mislead.
+    const estimate =
+        savedEstimate &&
+        savedTest?.metric === abTest.metric &&
+        (savedTest?.deadline_hours ?? null) === abTest.deadlineHours
+            ? savedEstimate
+            : null
     const outcomes = abTest.metric === 'conversion' ? 'conversions' : 'clicks'
-    const tooFewForPilot =
-        estimate && estimate.expected_outcomes_per_arm < estimate.required_outcomes_per_arm && abTest.mode !== 'pilot'
-            ? `Each 10% variant needs about ${estimate.required_outcomes_per_arm} ${outcomes} to pick a winner, and this audience can expect ${estimate.expected_outcomes_per_arm}. Split the audience 50/50 instead.`
+    const tooFew =
+        estimate && estimate.expected_outcomes_per_arm < estimate.required_outcomes_per_arm
+            ? `Each 10% variant needs about ${estimate.required_outcomes_per_arm} ${outcomes} to pick a winner, and this audience can expect ${estimate.expected_outcomes_per_arm}. Split the audience 50/50, or decide later.`
             : undefined
+    const goalError = stepValidationErrors.content.find((error) => error.startsWith('Add a goal to judge'))
     return (
         <div className="flex flex-col gap-3 rounded border p-3" data-attr="broadcast-ab-test-panel">
             <div className="flex items-center justify-between gap-2">
@@ -62,7 +75,14 @@ export function BroadcastABTestPanel(): JSX.Element {
                     type="tertiary"
                     status="danger"
                     size="small"
-                    onClick={() => setABTest(null)}
+                    onClick={() =>
+                        LemonDialog.open({
+                            title: 'Remove the A/B test?',
+                            description: "Variant B's email is deleted.",
+                            primaryButton: { children: 'Remove', status: 'danger', onClick: () => setABTest(null) },
+                            secondaryButton: { children: 'Cancel' },
+                        })
+                    }
                     data-attr="broadcast-ab-test-remove"
                 >
                     Remove A/B test
@@ -81,6 +101,7 @@ export function BroadcastABTestPanel(): JSX.Element {
                         ]}
                         data-attr="broadcast-ab-test-metric"
                     />
+                    {goalError ? <span className="text-danger text-xs">{goalError}</span> : null}
                 </div>
                 <div className="flex flex-col gap-1">
                     <span className="font-semibold">Decide after (hours)</span>
@@ -88,10 +109,18 @@ export function BroadcastABTestPanel(): JSX.Element {
                         size="small"
                         type="number"
                         min={1}
+                        max={168}
+                        step={1}
                         className="w-24"
                         placeholder={abTest.metric === 'conversion' ? '24' : '4'}
                         value={abTest.deadlineHours ?? undefined}
-                        onChange={(hours) => setABTest({ ...abTest, deadlineHours: hours || null })}
+                        // The API takes whole hours from 1 to 168, and a save it refuses would fail quietly.
+                        onChange={(hours) =>
+                            setABTest({
+                                ...abTest,
+                                deadlineHours: hours ? Math.min(168, Math.max(1, Math.round(hours))) : null,
+                            })
+                        }
                         data-attr="broadcast-ab-test-deadline"
                     />
                 </div>
@@ -111,11 +140,12 @@ export function BroadcastABTestPanel(): JSX.Element {
                         description: estimate
                             ? `Each variant goes to 10% first. The other 80% gets the winner when the test ends. Expect about ${estimate.expected_outcomes_per_arm} ${outcomes} per variant.`
                             : 'Each variant goes to 10% first. The other 80% gets the winner when the test ends.',
-                        disabledReason: tooFewForPilot,
+                        disabledReason: abTest.mode === 'pilot' ? undefined : tooFew,
                     },
                 ]}
                 data-attr="broadcast-ab-test-mode"
             />
+            {abTest.mode === 'pilot' && tooFew ? <span className="text-danger text-xs">{tooFew}</span> : null}
         </div>
     )
 }

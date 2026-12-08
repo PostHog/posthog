@@ -167,10 +167,12 @@ function isABTestBroadcastShape(steps: FlowStep[], edges: FlowEdge[]): boolean {
         return false
     }
     const paths = new Set(edges.map((edge) => `${edge.from}->${edge.to}:${edge.type === 'branch' ? edge.index : ''}`))
-    const branches = new Set(
-        edges.filter((edge) => edge.from === abTest[0].id && edge.type === 'branch').map((edge) => edge.to)
-    )
+    const branchEdges = edges.filter((edge) => edge.from === abTest[0].id && edge.type === 'branch')
+    const branches = new Set(branchEdges.map((edge) => edge.to))
+    // The same rules as the API's shape check: variant A on branch 0, variant B on branch 1, and a batch trigger.
     return (
+        trigger[0].config?.type === 'batch' &&
+        objectsEqual(branchEdges.map((edge) => edge.index).sort(), [0, 1]) &&
         trigger[0].config?.filters?.audience_type !== 'accounts' &&
         paths.size === 5 &&
         paths.has(`${trigger[0].id}->${abTest[0].id}:`) &&

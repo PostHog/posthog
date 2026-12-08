@@ -57,12 +57,16 @@ export function BroadcastABTestReport({
                         render: (_, row) => (
                             <span>
                                 {row.variant}
-                                {row.decided ? <span> (sent to the rest)</span> : null}
+                                {row.decided ? (
+                                    <span>
+                                        {results.released_at ? ' (sent to the rest)' : ' (picked for the rest)'}
+                                    </span>
+                                ) : null}
                             </span>
                         ),
                     },
-                    { title: 'People', render: (_, row) => humanFriendlyNumber(row.arm.samples) },
-                    { title: `${metric} rate`, render: (_, row) => percentage(row.arm.rate, 1) },
+                    { title: 'People', render: (_, row) => (row.arm ? humanFriendlyNumber(row.arm.samples) : '-') },
+                    { title: `${metric} rate`, render: (_, row) => (row.arm ? percentage(row.arm.rate, 1) : '-') },
                 ]}
             />
             <span data-attr="broadcast-ab-test-verdict">{results.verdict}</span>

@@ -69,6 +69,18 @@ describe('broadcast edits to broadcast-shaped workflows', () => {
             [...edges, { from: 'trigger_node', to: 'exit_node', type: 'continue' }],
             false,
         ],
+        [
+            'an A/B test on branches 1 and 2, where variant A has no branch 0',
+            [trigger(), { id: 'ab', type: 'ab_test', config: {} }, email(), { ...email(), id: 'email_2' }, exit],
+            [
+                { from: 'trigger_node', to: 'ab', type: 'continue' },
+                { from: 'ab', to: 'email_1', type: 'branch', index: 1 },
+                { from: 'ab', to: 'email_2', type: 'branch', index: 2 },
+                { from: 'email_1', to: 'exit_node', type: 'continue' },
+                { from: 'email_2', to: 'exit_node', type: 'continue' },
+            ],
+            false,
+        ],
     ])('opens %s in the wizard: %s', (_, actions, flowEdges, expected) => {
         expect(canEditInWizard(actions, flowEdges)).toBe(expected)
     })
@@ -318,24 +330,37 @@ describe('broadcast edits to broadcast-shaped workflows', () => {
             deadlineHours: 6,
             mode: 'pilot',
         }
-        const save = (broadcast: Record<string, any>, test: BroadcastABTest | null): Record<string, any> =>
+        const save = (
+            broadcast: Record<string, any>,
+            test: BroadcastABTest | null,
+            subject = 'Variant A subject'
+        ): Record<string, any> =>
             buildBroadcastPayload({
                 name: 'Launch',
                 audienceProperties: [],
                 goalEnabled: false,
                 conversion: DEFAULT_BROADCAST_CONVERSION,
-                email: { ...DEFAULT_BROADCAST_EMAIL, subject: 'Variant A subject' },
+                email: { ...DEFAULT_BROADCAST_EMAIL, subject },
                 emailRateLimit: null,
                 broadcast: broadcast as unknown as HogFlowApi,
                 abTest: test,
             })
+        const sensitiveEmail = { ...email(), config: { ...email().config, sensitive: true } }
 
-        const withTest = save({ actions: [trigger(), email(), exit], edges }, abTest)
+        const withTest = save({ actions: [trigger(), sensitiveEmail, exit], edges }, abTest)
         expect(canEditInWizard(withTest.actions, withTest.edges)).toBe(true)
         expect(readABTest(withTest as unknown as HogFlowApi)).toMatchObject({
             ...abTest,
             email: { subject: 'Variant B subject' },
         })
+        expect(withTest.actions.filter((action: any) => action.config?.sensitive).length).toBe(2)
+
+        // A second save keeps variant B's own email, and a goal saved on the test, while variant A changes.
+        const goal = { events: [{ filters: { events: [{ id: 'purchase' }] } }] }
+        withTest.actions[1].config = { ...withTest.actions[1].config, metric: 'conversion', goal }
+        const resaved = save(withTest, { ...abTest, metric: 'conversion' }, 'New variant A subject')
+        expect(readABTest(resaved as unknown as HogFlowApi)?.email.subject).toBe('Variant B subject')
+        expect(resaved.actions[1].config.goal).toEqual(goal)
 
         const withoutTest = save(withTest, null)
         expect(withoutTest.actions.map((action: any) => action.id)).toEqual(['trigger_node', 'email_1', 'exit_node'])

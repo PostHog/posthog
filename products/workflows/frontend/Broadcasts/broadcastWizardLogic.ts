@@ -186,7 +186,6 @@ export const DEFAULT_BROADCAST_EMAIL: BroadcastEmailValue = {
     design: null,
 }
 
-/** Settings on the email step that the email content itself does not carry. */
 export type BroadcastABTestMode = 'split' | 'pilot'
 export type BroadcastEditingVariant = 'a' | 'b'
 
@@ -199,6 +198,7 @@ export interface BroadcastABTest {
     mode: BroadcastABTestMode
 }
 
+/** Settings on the email step that the email content itself does not carry. */
 export interface BroadcastEmailSettings {
     /** The opt-out category. People who opted out of it are skipped. */
     messageCategoryId: string | null
@@ -456,6 +456,7 @@ export interface broadcastWizardLogicValues {
     currentProjectId: number | null // projectLogic
     currentTeam: TeamPublicType | TeamType | null // teamLogic
     abTest: BroadcastABTest | null
+    abTestTemplatingErrors: BroadcastTemplatingErrors
     aiEmailDraft: AiEmailDraftResult | null
     aiEmailDraftApplied: boolean
     aiEmailDraftLoading: boolean
@@ -937,6 +938,11 @@ export interface broadcastWizardLogicMeta {
             push: BroadcastPushValue,
             broadcast: HogFlowApi | null
         ) => BroadcastTemplatingErrors
+        abTestTemplatingErrors: (
+            abTest: BroadcastABTest | null,
+            push: BroadcastPushValue,
+            broadcast: HogFlowApi | null
+        ) => BroadcastTemplatingErrors
         audienceLimit: (
             blastRadius: BlastRadiusApi | null,
             channel: BroadcastChannel,
@@ -982,8 +988,13 @@ export interface broadcastWizardLogicMeta {
         stepValidationErrors: (
             stepValidationErrorsWithoutTest: Record<BroadcastWizardStep, string[]>,
             abTest: BroadcastABTest | null,
+            abTestTemplatingErrors: Partial<
+                Record<'body' | 'message' | 'preheader' | 'subject' | 'title' | 'to', string>
+            >,
             goalEnabled: boolean,
-            scheduleMode: BroadcastScheduleMode
+            broadcast: HogFlowApi | null,
+            scheduleMode: BroadcastScheduleMode,
+            recurringRepeating: boolean
         ) => Record<BroadcastWizardStep, string[]>
         currentStepHasErrors: (
             stepValidationErrors: Record<BroadcastWizardStep, string[]>,
@@ -1774,6 +1785,15 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 broadcast: HogFlowApi | null
             ): BroadcastTemplatingErrors => getBroadcastTemplatingErrors(channel, email, push, broadcast),
         ],
+        abTestTemplatingErrors: [
+            (s) => [s.abTest, s.push, s.broadcast],
+            (
+                abTest: BroadcastABTest | null,
+                push: BroadcastPushValue,
+                broadcast: HogFlowApi | null
+            ): BroadcastTemplatingErrors =>
+                abTest ? getBroadcastTemplatingErrors('email', abTest.email, push, broadcast) : {},
+        ],
         audienceLimit: [
             (s) => [s.blastRadius, s.channel, s.emailRateLimit],
             (
@@ -1930,24 +1950,41 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             },
         ],
         stepValidationErrors: [
-            (s) => [s.stepValidationErrorsWithoutTest, s.abTest, s.goalEnabled, s.scheduleMode],
+            (s) => [
+                s.stepValidationErrorsWithoutTest,
+                s.abTest,
+                s.abTestTemplatingErrors,
+                s.goalEnabled,
+                s.broadcast,
+                s.scheduleMode,
+                s.recurringRepeating,
+            ],
             (
                 errors: Record<BroadcastWizardStep, string[]>,
                 abTest: BroadcastABTest | null,
+                abTestTemplatingErrors: BroadcastTemplatingErrors,
                 goalEnabled: boolean,
-                scheduleMode: BroadcastScheduleMode
+                broadcast: HogFlowApi | null,
+                scheduleMode: BroadcastScheduleMode,
+                recurringRepeating: boolean
             ): Record<BroadcastWizardStep, string[]> => {
                 if (!abTest) {
                     return errors
                 }
+                const savedGoal = broadcast ? findAction(broadcast, 'ab_test')?.config?.goal : undefined
                 const content = [
                     !abTest.email.subject && 'Add a subject line to variant B',
                     !abTest.email.html && !abTest.email.text && !abTest.email.design && 'Add content to variant B',
+                    ...Object.values(abTestTemplatingErrors),
                     abTest.metric === 'conversion' &&
                         !goalEnabled &&
+                        !savedGoal &&
                         'Add a goal to judge the test on, or judge it on link clicks',
                 ].filter((error): error is string => !!error)
-                const schedule = scheduleMode === 'recurring' ? ['A broadcast with an A/B test can only send once'] : []
+                const schedule =
+                    scheduleMode === 'recurring' && recurringRepeating
+                        ? ['A broadcast with an A/B test can only send once']
+                        : []
                 return {
                     ...errors,
                     content: [...errors.content, ...content],
@@ -3530,6 +3567,10 @@ function abTestSteps(
     }
     const { abTest } = values
     const existingTest = actions.find(isABTestStep)
+    // A goal saved on the test, such as one set over the API, stays until the broadcast's own goal is edited.
+    const keepSavedGoal =
+        !!existingTest?.config?.goal &&
+        (!values.goalEnabled || objectsEqual(values.conversion, values.broadcast?.conversion ?? null))
     const test = {
         created_at: 0,
         updated_at: 0,
@@ -3545,7 +3586,7 @@ function abTestSteps(
                 { key: 'test', weight: 50 },
             ],
             metric: abTest.metric,
-            goal: abTest.metric === 'conversion' ? values.conversion : null,
+            ...(abTest.metric === 'conversion' && !keepSavedGoal ? { goal: values.conversion } : {}),
             mode: abTest.mode,
             deadline_hours: abTest.deadlineHours ?? undefined,
         },
@@ -3555,7 +3596,8 @@ function abTestSteps(
         ...messageAction(
             'email',
             { ...values, email: { ...abTest.email, from: values.email.from, to: values.email.to } },
-            actions.find((action) => action.id === variantBId) ?? { id: VARIANT_B_ACTION_ID }
+            // A new variant B copies variant A's step, so it keeps settings such as sensitive and click tracking.
+            actions.find((action) => action.id === variantBId) ?? { ...variantA, id: VARIANT_B_ACTION_ID }
         ),
         name: 'Variant B',
     } as Record<string, any>
