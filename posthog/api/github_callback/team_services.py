@@ -61,7 +61,7 @@ GITHUB_LINK_EXISTING_ERROR_ORPHAN_INSTALLATION = "github_link_existing_orphan_in
 GITHUB_LINK_EXISTING_ERROR_PERSONAL_GITHUB_REQUIRED = "github_link_existing_personal_github_required"
 GITHUB_INSTALLATION_NOT_AUTHORIZED = "installation_not_authorized"
 INACCESSIBLE_PROJECT_INSTALLATION_MESSAGE = (
-    "This GitHub installation is linked to a project you can't access. Ask an organization admin to link it."
+    "You can't link this GitHub installation to this project. Ask an organization admin to link it."
 )
 PERSONAL_GITHUB_REQUIRED_MESSAGE = (
     "You must connect your personal GitHub account (via Linked Accounts) before linking an existing "
