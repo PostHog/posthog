@@ -1,5 +1,9 @@
 import os
+import time
+import errno
+import signal
 import datetime
+import selectors
 import subprocess
 from dataclasses import dataclass
 from enum import StrEnum
@@ -334,26 +338,157 @@ class PluginLogEntryType(LabeledStrEnum):
     ERROR = "ERROR"
 
 
+TRANSPILE_TIMEOUT_SECONDS = 15.0
+TRANSPILE_MAX_INPUT_BYTES = 1_000_000
+TRANSPILE_MAX_OUTPUT_BYTES = 5_000_000
+TRANSPILE_MAX_OLD_SPACE_MB = 256
+TRANSPILE_READ_CHUNK_BYTES = 65_536
+
+
 class TranspilerError(Exception):
     pass
 
 
-def transpile(input_string: str, type: Literal["site", "frontend"] = "site") -> Optional[str]:
+def _terminate_process_group(process: subprocess.Popen[bytes]) -> None:
+    if process.poll() is None:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            try:
+                process.kill()
+            except OSError:
+                pass
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _close_stream_quietly(stream: Any) -> None:
+    if stream is not None:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+def _run_bounded_transpiler(
+    args: list[str],
+    input_bytes: bytes,
+    timeout_seconds: float,
+    max_output_bytes: int,
+) -> tuple[int, bytes, bytes]:
+    process = subprocess.Popen(
+        args,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    selector = selectors.DefaultSelector()
+    stdout_buf = bytearray()
+    stderr_buf = bytearray()
+    stdin_view = memoryview(input_bytes)
+    stdin_offset = 0
+    deadline = time.monotonic() + timeout_seconds
+
+    try:
+        assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+        for stream in (process.stdin, process.stdout, process.stderr):
+            os.set_blocking(stream.fileno(), False)
+
+        if input_bytes:
+            selector.register(process.stdin, selectors.EVENT_WRITE, "stdin")
+        else:
+            _close_stream_quietly(process.stdin)
+        selector.register(process.stdout, selectors.EVENT_READ, "stdout")
+        selector.register(process.stderr, selectors.EVENT_READ, "stderr")
+
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TranspilerError("Transpiler timed out")
+            events = selector.select(timeout=remaining)
+            if not events:
+                raise TranspilerError("Transpiler timed out")
+            for key, _ in events:
+                label = key.data
+                fd = key.fd
+                if label == "stdin":
+                    try:
+                        written = os.write(fd, stdin_view[stdin_offset : stdin_offset + TRANSPILE_READ_CHUNK_BYTES])
+                        stdin_offset += written
+                        if stdin_offset >= len(stdin_view):
+                            selector.unregister(key.fileobj)
+                            _close_stream_quietly(key.fileobj)
+                    except BlockingIOError:
+                        continue
+                    except OSError as exc:
+                        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                            continue
+                        selector.unregister(key.fileobj)
+                        _close_stream_quietly(key.fileobj)
+                else:
+                    try:
+                        chunk = os.read(fd, TRANSPILE_READ_CHUNK_BYTES)
+                    except BlockingIOError:
+                        continue
+                    except OSError as exc:
+                        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                            continue
+                        chunk = b""
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        _close_stream_quietly(key.fileobj)
+                        continue
+                    target = stdout_buf if label == "stdout" else stderr_buf
+                    target.extend(chunk)
+                    if len(target) > max_output_bytes:
+                        raise TranspilerError(f"Transpiler {label} output exceeds maximum allowed size")
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TranspilerError("Transpiler timed out")
+        try:
+            returncode = process.wait(timeout=remaining)
+        except subprocess.TimeoutExpired as exc:
+            raise TranspilerError("Transpiler timed out") from exc
+        return returncode, bytes(stdout_buf), bytes(stderr_buf)
+    finally:
+        selector.close()
+        _close_stream_quietly(process.stdin)
+        _close_stream_quietly(process.stdout)
+        _close_stream_quietly(process.stderr)
+        _terminate_process_group(process)
+
+
+def transpile(
+    input_string: str,
+    type: Literal["site", "frontend"] = "site",
+    *,
+    timeout_seconds: float = TRANSPILE_TIMEOUT_SECONDS,
+    max_input_bytes: int = TRANSPILE_MAX_INPUT_BYTES,
+    max_output_bytes: int = TRANSPILE_MAX_OUTPUT_BYTES,
+) -> Optional[str]:
     from posthog.settings.base_variables import BASE_DIR
 
     transpiler_path = os.path.join(BASE_DIR, "common/plugin_transpiler/dist/index.js")
     if type not in ["site", "frontend"]:
         raise Exception('Invalid type. Must be "site" or "frontend".')
 
-    process = subprocess.Popen(
-        ["node", transpiler_path, "--type", type], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE
-    )
-    stdout, stderr = process.communicate(input=input_string.encode())
+    input_bytes = input_string.encode("utf-8")
+    if len(input_bytes) > max_input_bytes:
+        raise TranspilerError(f"Transpiler input exceeds maximum allowed size ({max_input_bytes} bytes)")
 
-    if process.returncode != 0:
-        error = stderr.decode()
-        raise TranspilerError(error)
-    return stdout.decode()
+    returncode, stdout, stderr = _run_bounded_transpiler(
+        ["node", f"--max-old-space-size={TRANSPILE_MAX_OLD_SPACE_MB}", transpiler_path, "--type", type],
+        input_bytes=input_bytes,
+        timeout_seconds=timeout_seconds,
+        max_output_bytes=max_output_bytes,
+    )
+    if returncode != 0:
+        raise TranspilerError(stderr.decode("utf-8", errors="replace"))
+    return stdout.decode("utf-8")
 
 
 class PluginSourceFileManager(models.Manager):
