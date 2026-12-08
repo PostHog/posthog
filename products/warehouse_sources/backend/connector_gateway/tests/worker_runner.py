@@ -10,7 +10,7 @@ It reads one JSON object from stdin and writes one JSON object to stdout:
 - `{"mode": "requests", "requests": [<encoded ActionRequest>, ...], "allow_hosts": [...]}` returns the encoded
   responses. The calls can reach this machine and the hosts in `allow_hosts`.
 - `{"mode": "orm_probe"}` calls a source that reads the database, and returns its encoded response and events.
-- `{"mode": "sweep"}` calls `source.validate_credentials` once for each registered source type with a
+- `{"mode": "sweep"}` runs the `source.validate` action once for each registered source type with a
   placeholder config, and reports what each call did.
 """
 
