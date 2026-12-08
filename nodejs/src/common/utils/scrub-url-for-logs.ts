@@ -172,14 +172,15 @@ const secondWordEnd = (text: string, valueStart: number, from: number): number =
     return assignment && isCredentialName(assignment[1]) ? from : SECOND_WORD.lastIndex
 }
 
-const QUOTE_FIELD = /(?:(?<!=\\?)"|(?<=[\s=:])\[REDACTED\])(')[^\s\w;,"']{0,8}([A-Za-z][\w.-]{0,47})[ \t]*:/g
+const QUOTE_FIELD =
+    /(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\"|(?<=[\s=:])\[REDACTED\])(')[^\s\w;,"']{0,8}([A-Za-z][\w.-]{0,47})[ \t]*:/g
 
 // Returns where the field and its quote start. The scan stops there, so later cookies reuse the result.
 const nextCredentialQuote = (text: string, start: number): [number, number] => {
     QUOTE_FIELD.lastIndex = start
     for (let field = QUOTE_FIELD.exec(text); field; field = QUOTE_FIELD.exec(text)) {
         if (isCredentialName(field[2])) {
-            return [field.index, field.index + field[0].indexOf("'")]
+            return [field.index, field.index + field[0].lastIndexOf("'")]
         }
     }
     return [text.length, text.length]

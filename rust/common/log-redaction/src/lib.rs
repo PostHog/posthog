@@ -525,16 +525,14 @@ fn next_credential_quote(text: &str, from: usize) -> (usize, usize) {
             if bytes[at] != b'\'' {
                 return None;
             }
-            let field = if text[..at].ends_with('"')
-                && !text[..at].ends_with("=\"")
-                && !text[..at].ends_with("=\\\"")
-            {
-                at - 1
-            } else {
-                let before = text[..at].strip_suffix(REDACTED)?;
-                before
-                    .ends_with(|c: char| c.is_whitespace() || matches!(c, '=' | ':'))
-                    .then_some(before.len())?
+            let field = match quoted_string_start(text, at) {
+                Some(open) => open,
+                None => {
+                    let before = text[..at].strip_suffix(REDACTED)?;
+                    before
+                        .ends_with(|c: char| c.is_whitespace() || matches!(c, '=' | ':'))
+                        .then_some(before.len())?
+                }
             };
             (field >= from
                 && field_name(&bytes[at + 1..], 0, true).is_some_and(|(start, end)| {
@@ -543,6 +541,18 @@ fn next_credential_quote(text: &str, from: usize) -> (usize, usize) {
             .then_some((field, at))
         })
         .unwrap_or((text.len(), text.len()))
+}
+
+fn quoted_string_start(text: &str, end: usize) -> Option<usize> {
+    let close = text[..end].strip_suffix('"')?;
+    let (content, open) = match close.strip_suffix('\\') {
+        Some(content) => (content, "\\\""),
+        None => (close, "\""),
+    };
+    content
+        .trim_end_matches(|c: char| !c.is_whitespace() && !matches!(c, '"' | ';' | ',' | '\\'))
+        .strip_suffix(open)
+        .map(str::len)
 }
 
 // A quote that never closes, as in a cut header, counts as part of the value.
