@@ -936,11 +936,8 @@ def _template_url_inputs(content: HogFunctionContent) -> frozenset[str] | None:
     write code that takes one."""
     if content.type != "destination" or content.code_modified_from_template is not False:
         return None
-    if (content.template_id or "").startswith(_NON_HOG_EXECUTOR_PREFIXES):
-        return None
-    try:
-        keys = _url_inputs_of(_parse_code(content.hog))
-    except Exception:
+    keys = template_url_input_keys(content.template_id or "", content.hog)
+    if keys is None:
         return None
     # A templated input can read the inputs rendered before it, and Hog and Liquid can both reach `inputs` without
     # spelling the name, so any template in a URL input could carry the host of any other input.
@@ -960,6 +957,31 @@ _HOG_GLOBALS = frozenset({"event", "person", "project", "source", "groups", "con
 
 class _Untraceable(Exception):
     pass
+
+
+def template_url_input_keys(template_id: str, hog: str) -> frozenset[str] | None:
+    """The input keys that can reach the URL of a `fetch` call in a template's code, or None when that can't be
+    traced, such as for a template the worker runs in TypeScript."""
+    if template_id.startswith(_NON_HOG_EXECUTOR_PREFIXES):
+        return None
+    try:
+        return _url_inputs_of(_parse_code(hog))
+    except Exception:
+        return None
+
+
+def input_renders_an_expression(value: JsonValue, templating: str) -> bool:
+    texts = list(_strings(value))
+    if templating == "liquid":
+        return any("{" in text for text in texts)
+    return not all(_is_literal_template(text) for text in texts)
+
+
+def _is_literal_template(text: str) -> bool:
+    try:
+        return isinstance(_parse_template(text), ast.Constant)
+    except Exception:
+        return False
 
 
 def _url_inputs_of(program: ast.AST) -> frozenset[str]:

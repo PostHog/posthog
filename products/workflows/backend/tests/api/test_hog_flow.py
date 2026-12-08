@@ -17,6 +17,7 @@ from django.test import override_settings
 from django.utils import timezone
 
 import requests
+import responses
 from parameterized import parameterized
 from rest_framework import status
 from structlog.testing import capture_logs
@@ -181,6 +182,7 @@ def _secret_input_template() -> dict:
     template["inputs_schema"] = [
         {"key": "url", "type": "string", "label": "URL", "secret": False, "hidden": False, "required": True},
         {"key": "api_key", "type": "string", "label": "API key", "secret": True, "hidden": False, "required": False},
+        {"key": "method", "type": "string", "label": "Method", "secret": False, "required": True, "default": "POST"},
         {
             "key": "headers",
             "type": "dictionary",
@@ -8787,7 +8789,7 @@ class TestHogFlowSecretInputs(APIBaseTest):
         super().setUp()
         sync_template_to_db(_secret_input_template())
 
-    def _flow_payload(self, api_key: str = "SUPER-SECRET", extra_inputs: dict | None = None) -> dict:
+    def _flow_payload(self, api_key: str | None = "SUPER-SECRET", extra_inputs: dict | None = None) -> dict:
         return {
             "name": "Secret Flow",
             "actions": [
@@ -8808,7 +8810,7 @@ class TestHogFlowSecretInputs(APIBaseTest):
                         "template_id": _SECRET_TEMPLATE_ID,
                         "inputs": {
                             "url": {"value": "https://example.com"},
-                            "api_key": {"value": api_key},
+                            **({"api_key": {"value": api_key}} if api_key else {}),
                             **(extra_inputs or {}),
                         },
                     },
@@ -8903,7 +8905,7 @@ class TestHogFlowSecretInputs(APIBaseTest):
         ]
     )
     def test_secret_header_edit_keeps_the_entries_it_does_not_change(
-        self, _name, edited_entries, invalid_url, expected_stored
+        self, _name, edited_entries, invalid_headers, expected_stored
     ):
         create = self.client.post(
             f"/api/projects/{self.team.id}/hog_flows",
@@ -8916,8 +8918,8 @@ class TestHogFlowSecretInputs(APIBaseTest):
         inputs = self._function_inputs(body)
         assert inputs["secret_headers"] == {"secret": True, "value": {"A": "********", "B": "********"}}
         inputs["secret_headers"] = {"secret": True, "value": edited_entries}
-        if invalid_url:
-            inputs["url"] = {"value": "{event.properties.url", "templating": "hog"}
+        if invalid_headers:
+            inputs["headers"] = {"value": {"X-Trace": "{event.properties.url"}, "templating": "hog"}
 
         patch_res = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"actions": body["actions"], "edges": body["edges"]}
@@ -8926,6 +8928,358 @@ class TestHogFlowSecretInputs(APIBaseTest):
 
         flow = HogFlow.objects.get(id=flow_id)
         assert flow.encrypted_inputs["action_1"]["secret_headers"]["value"] == expected_stored
+
+    def _create_with_secret_headers(self, url: str = "https://example.com", headers: dict | None = None) -> str:
+        secret_headers = {"secret_headers": {"value": headers}} if headers else {}
+        payload = self._flow_payload(api_key=None, extra_inputs={"url": {"value": url}, **secret_headers})
+        response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", payload)
+        assert response.status_code == 201, response.json()
+        return response.json()["id"]
+
+    def _edited_flow(self, flow_id: str, edits: dict) -> dict:
+        body = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow_id}").json()
+        config = next(a for a in body["actions"] if a["type"] == "function")["config"]
+        for key, value in edits.items():
+            target = config if key == "template_id" else config["inputs"]
+            if value is None:
+                target.pop(key, None)
+            else:
+                target[key] = value
+        return {"actions": body["actions"], "edges": body["edges"]}
+
+    @parameterized.expand(
+        [
+            ("new_url_with_the_mask_sent_back", {}, {"url": {"value": "https://other.example.com"}}, False, None),
+            (
+                "new_url_with_the_secret_left_out",
+                {},
+                {"url": {"value": "https://other.example.com"}, "secret_headers": None},
+                False,
+                None,
+            ),
+            ("new_path_on_the_same_host", {}, {"url": {"value": "https://example.com/elsewhere"}}, False, None),
+            (
+                "new_url_with_one_entry_masked",
+                {},
+                {
+                    "url": {"value": "https://other.example.com"},
+                    "secret_headers": {"secret": True, "value": {"Authorization": "********", "X-New": "new"}},
+                },
+                False,
+                None,
+            ),
+            ("new_template", {}, {"template_id": _SECRET_TEMPLATE_ID + "-copy"}, False, None),
+            (
+                "templated_url_with_another_input_changed",
+                {"url": "https://{event.properties.host}/hook"},
+                {"headers": {"value": {"X-Trace": "1"}}},
+                False,
+                None,
+            ),
+            (
+                "same_url_text_with_another_templating_language",
+                {},
+                {"url": {"value": "https://example.com", "templating": "liquid"}},
+                False,
+                None,
+            ),
+            (
+                "new_url_with_the_secret_entered_again",
+                {},
+                {"url": {"value": "https://other.example.com"}, "secret_headers": {"value": {"Authorization": "new"}}},
+                True,
+                {"Authorization": "new"},
+            ),
+            (
+                "new_url_with_the_secret_cleared",
+                {},
+                {"url": {"value": "https://other.example.com"}, "secret_headers": {"value": {}}},
+                True,
+                {},
+            ),
+            (
+                "same_url_with_new_headers",
+                {},
+                {"headers": {"value": {"X-Trace": "1"}}},
+                True,
+                {"Authorization": "saved"},
+            ),
+            (
+                "new_url_with_nothing_saved",
+                {"headers": None},
+                {"url": {"value": "https://other.example.com"}},
+                True,
+                None,
+            ),
+            (
+                "escaped_brace_in_the_url_with_another_input_changed",
+                {"url": "https://example.com/?q=\\{literal}"},
+                {"headers": {"value": {"X-Trace": "1"}}},
+                True,
+                {"Authorization": "saved"},
+            ),
+            (
+                "templated_url_with_a_default_input_left_out",
+                {"url": "https://{event.properties.host}/hook"},
+                {"method": None},
+                True,
+                {"Authorization": "saved"},
+            ),
+            (
+                "templated_url_with_an_unknown_input_sent",
+                {"url": "https://{event.properties.host}/hook"},
+                {"retired_input": {"value": "x"}},
+                True,
+                {"Authorization": "saved"},
+            ),
+        ]
+    )
+    def test_saved_secret_is_kept_only_for_the_address_it_was_saved_with(
+        self, _name, saved, edits, accepted, expected_stored
+    ):
+        if "template_id" in edits:
+            copy = _secret_input_template()
+            copy["id"] = edits["template_id"]
+            sync_template_to_db(copy)
+        saved_url = saved.get("url", "https://example.com")
+        flow_id = self._create_with_secret_headers(saved_url, saved.get("headers", {"Authorization": "saved"}))
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{flow_id}", self._edited_flow(flow_id, edits)
+        )
+
+        flow = HogFlow.objects.get(id=flow_id)
+        stored = ((flow.encrypted_inputs or {}).get("action_1") or {}).get("secret_headers")
+        if accepted:
+            assert response.status_code == status.HTTP_200_OK, response.json()
+            assert (stored or {}).get("value") == expected_stored
+        else:
+            assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+            assert "secret_headers" in response.json()["attr"]
+            assert '"Secret headers"' in response.json()["detail"]
+            assert (stored or {}).get("value") == {"Authorization": "saved"}
+            assert self._function_inputs({"actions": flow.actions})["url"]["value"] == saved_url
+
+    @parameterized.expand(
+        [
+            ("with_the_mask_sent_back", {}, None),
+            ("with_the_secret_cleared", {"secret_headers": {"value": {}}}, {}),
+        ]
+    )
+    def test_test_run_never_sends_a_saved_secret_to_a_new_url(self, _name, edits, sent_secret_headers):
+        flow_id = self._create_with_secret_headers(headers={"Authorization": "saved"})
+        edited = self._edited_flow(flow_id, {"url": {"value": "https://other.example.com"}, **edits})
+
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as executor:
+            executor.post(
+                f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations",
+                json={"status": "success"},
+            )
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations/",
+                data={
+                    "globals": {"event": {"event": "$pageview", "distinct_id": "d"}},
+                    "current_action_id": "action_1",
+                    "configuration": {"name": "Secret Flow", **edited},
+                },
+                format="json",
+            )
+            sent = [json.loads(call.request.body) for call in executor.calls]
+
+        if sent_secret_headers is None:
+            assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+            assert sent == []
+        else:
+            assert response.status_code == status.HTTP_200_OK, response.json()
+            sent_step = next(a for a in sent[0]["configuration"]["actions"] if a["id"] == "action_1")
+            assert sent_step["config"]["inputs"]["url"]["value"] == "https://other.example.com"
+            assert sent_step["config"]["inputs"]["secret_headers"]["value"] == sent_secret_headers
+
+    def test_staged_draft_cannot_keep_a_saved_secret_for_a_new_url(self):
+        flow_id = self._create_with_secret_headers(headers={"Authorization": "saved"})
+        url = f"/api/projects/{self.team.id}/hog_flows/{flow_id}"
+        assert self.client.patch(url, {"status": "active"}).status_code == 200
+        edited = self._edited_flow(flow_id, {"url": {"value": "https://other.example.com"}})
+
+        staged = self.client.patch(url, {**edited, "stage_draft": True}, format="json")
+
+        assert staged.status_code == status.HTTP_400_BAD_REQUEST, staged.json()
+        assert HogFlow.objects.get(id=flow_id).draft is None
+
+    @parameterized.expand(
+        [
+            ("full_save_while_active", False),
+            ("full_save_after_disabling", True),
+            ("graph_edit_after_disabling", True),
+            ("email_step_edit_while_active", False),
+        ]
+    )
+    def test_live_edit_keeps_the_live_secret_while_a_draft_moves_the_url(self, route, disable_after_staging):
+        sync_template_to_db(_email_function_template())
+        payload = self._flow_payload(
+            api_key=None, extra_inputs={"secret_headers": {"value": {"Authorization": "saved"}}}
+        )
+        payload["actions"].append(
+            _email_step(
+                "email_1",
+                "Email step",
+                to={"email": "{{ person.properties.email }}", "name": ""},
+                subject="Hi",
+                text="Hi",
+                html="<p>Hi</p>",
+                **{"from": "noreply@example.com"},
+            )
+        )
+        flow_id = self.client.post(f"/api/projects/{self.team.id}/hog_flows", payload, format="json").json()["id"]
+        url = f"/api/projects/{self.team.id}/hog_flows/{flow_id}"
+        activated = self.client.patch(url, {"status": "active"})
+        assert activated.status_code == 200, activated.json()
+        staged_edit = self._edited_flow(
+            flow_id,
+            {"url": {"value": "https://other.example.com"}, "secret_headers": {"value": {"Authorization": "staged"}}},
+        )
+        assert self.client.patch(url, {**staged_edit, "stage_draft": True}, format="json").status_code == 200
+        if disable_after_staging:
+            assert self.client.patch(url, {"status": "draft"}).status_code == 200
+
+        if route == "graph_edit_after_disabling":
+            response = self.client.patch(
+                f"{url}/graph",
+                {"operations": [{"op": "update_action", "id": "action_1", "patch": {"name": "renamed"}}]},
+                format="json",
+            )
+        elif route == "email_step_edit_while_active":
+            response = self.client.patch(
+                f"{url}/actions/email_1/email", {"email_patch": {"subject": "Changed"}}, format="json"
+            )
+        else:
+            live_edit = self._edited_flow(flow_id, {})
+            next(a for a in live_edit["actions"] if a["id"] == "action_1")["name"] = "renamed"
+            response = self.client.patch(url, live_edit, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        flow = HogFlow.objects.get(id=flow_id)
+        assert flow.encrypted_inputs["action_1"]["secret_headers"]["value"] == {"Authorization": "saved"}
+        assert flow.draft_encrypted_inputs["action_1"]["secret_headers"]["value"] == {"Authorization": "staged"}
+
+    def _run_staged_draft(self, flow_id: str) -> tuple[Any, list[dict]]:
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as executor:
+            executor.post(
+                f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations",
+                json={"status": "success"},
+            )
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations/",
+                data={
+                    "globals": {"event": {"event": "$pageview", "distinct_id": "d"}},
+                    "current_action_id": "action_1",
+                    "use_draft": True,
+                },
+                format="json",
+            )
+            sent = [json.loads(call.request.body) for call in executor.calls]
+        return response, sent
+
+    def _sent_inputs(self, sent: list[dict]) -> dict:
+        return next(a for a in sent[0]["configuration"]["actions"] if a["id"] == "action_1")["config"]["inputs"]
+
+    def test_draft_test_run_sends_the_saved_secret_of_an_unchanged_step_with_a_templated_url(self):
+        flow_id = self._create_with_secret_headers("https://{event.properties.host}/hook", {"Authorization": "saved"})
+        url = f"/api/projects/{self.team.id}/hog_flows/{flow_id}"
+        assert self.client.patch(url, {"status": "active"}).status_code == 200
+        staged = self._edited_flow(flow_id, {})
+        next(a for a in staged["actions"] if a["id"] == "action_1")["name"] = "renamed"
+        assert self.client.patch(url, {**staged, "stage_draft": True}, format="json").status_code == 200
+
+        response, sent = self._run_staged_draft(flow_id)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert self._sent_inputs(sent)["secret_headers"]["value"] == {"Authorization": "saved"}
+
+    def test_draft_test_run_never_sends_a_legacy_secret_the_new_template_does_not_declare(self):
+        plain = _secret_input_template()
+        plain["id"] = _SECRET_TEMPLATE_ID + "-plain"
+        plain["inputs_schema"] = [schema for schema in plain["inputs_schema"] if schema["key"] != "api_key"]
+        sync_template_to_db(plain)
+        flow_id = str(self._create_legacy_flow(status=HogFlow.State.ACTIVE).id)
+        staged = self._edited_flow(flow_id, {"template_id": plain["id"], "api_key": None})
+        staging = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {**staged, "stage_draft": True}, format="json"
+        )
+        assert staging.status_code == 200, staging.json()
+
+        response, sent = self._run_staged_draft(flow_id)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert "api_key" not in self._sent_inputs(sent)
+        assert "LEGACY-SECRET" not in json.dumps(sent)
+
+    def test_publish_refuses_a_live_secret_when_the_draft_changed_an_input_its_url_reads(self):
+        keyed = _secret_input_template()
+        keyed["id"] = _SECRET_TEMPLATE_ID + "-keyed"
+        keyed["code"] = "let res := fetch(f'{inputs.url}?key={inputs.api_key}', {'headers': inputs.secret_headers})"
+        sync_template_to_db(keyed)
+        payload = self._flow_payload(api_key="LIVE-KEY")
+        payload["actions"][1]["config"]["template_id"] = keyed["id"]
+        flow_id = self.client.post(f"/api/projects/{self.team.id}/hog_flows", payload, format="json").json()["id"]
+        url = f"/api/projects/{self.team.id}/hog_flows/{flow_id}"
+        assert self.client.patch(url, {"status": "active"}).status_code == 200
+        staged = self._edited_flow(flow_id, {"api_key": {"value": "STAGED-KEY"}})
+        assert self.client.patch(url, {**staged, "stage_draft": True}, format="json").status_code == 200
+        live = self._edited_flow(flow_id, {"secret_headers": {"value": {"Authorization": "live"}}})
+        assert self.client.patch(url, live, format="json").status_code == 200
+
+        response = self._publish_confirmed(flow_id, expected_status=status.HTTP_400_BAD_REQUEST)
+
+        assert '"Secret headers"' in response.json()["detail"]
+        flow = HogFlow.objects.get(id=flow_id)
+        assert flow.encrypted_inputs["action_1"]["api_key"]["value"] == "LIVE-KEY"
+        assert flow.draft is not None
+
+    def test_lenient_save_that_leaves_out_a_saved_secret_keeps_it_for_a_templated_url(self):
+        payload = self._flow_payload(
+            api_key=None,
+            extra_inputs={
+                "url": {"value": "https://{event.properties.host}/hook"},
+                "headers": {"value": {"X-Trace": "{event.properties.url"}, "templating": "hog"},
+                "secret_headers": {"value": {"Authorization": "saved"}},
+            },
+        )
+        flow_id = self.client.post(f"/api/projects/{self.team.id}/hog_flows", payload, format="json").json()["id"]
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
+            self._edited_flow(flow_id, {"secret_headers": None}),
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+
+    def test_url_edit_after_the_secret_was_cleared_needs_nothing_entered(self):
+        flow_id = self._create_with_secret_headers(headers={"Authorization": "saved"})
+        url = f"/api/projects/{self.team.id}/hog_flows/{flow_id}"
+        cleared = self.client.patch(url, self._edited_flow(flow_id, {"secret_headers": {"value": {}}}), format="json")
+        assert cleared.status_code == 200, cleared.json()
+
+        response = self.client.patch(
+            f"{url}/graph",
+            {
+                "operations": [
+                    {
+                        "op": "update_action",
+                        "id": "action_1",
+                        "patch": {"config": {"inputs": {"url": {"value": "https://other.example.com"}}}},
+                    }
+                ]
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        flow = HogFlow.objects.get(id=flow_id)
+        assert next(a for a in flow.actions if a["id"] == "action_1")["config"]["inputs"]["url"]["value"] == (
+            "https://other.example.com"
+        )
 
     def test_metadata_only_update_leaves_secret_intact(self):
         # A PATCH that carries no actions must not clear the stored secret.
@@ -9033,7 +9387,7 @@ class TestHogFlowSecretInputs(APIBaseTest):
                     assert change["before"] in (None, "masked")
                     assert change["after"] in (None, "masked")
 
-    def _publish_confirmed(self, flow_id: str):
+    def _publish_confirmed(self, flow_id: str, expected_status: int = status.HTTP_200_OK):
         with patch(
             "products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count",
             side_effect=Exception("down"),
@@ -9045,7 +9399,7 @@ class TestHogFlowSecretInputs(APIBaseTest):
             f"/api/projects/{self.team.id}/hog_flows/{flow_id}/publish",
             {"confirm": True, "confirm_token": token},
         )
-        assert res.status_code == 200, res.json()
+        assert res.status_code == expected_status, res.json()
         return res
 
     def test_activation_keeps_secret_stripped_from_live_actions(self):
@@ -9061,7 +9415,7 @@ class TestHogFlowSecretInputs(APIBaseTest):
         assert "api_key" not in db_inputs
         assert flow.encrypted_inputs["action_1"]["api_key"]["value"] == "SUPER-SECRET"
 
-    def test_restore_reattaches_live_secret_not_historical(self):
+    def _restore_pre_rotation_revision(self, rotation_edit: dict) -> str:
         flow_id = self._create()
         assert (
             self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "active"}).status_code
@@ -9080,14 +9434,7 @@ class TestHogFlowSecretInputs(APIBaseTest):
                         {
                             "op": "update_action",
                             "id": "action_1",
-                            "patch": {
-                                "config": {
-                                    "inputs": {
-                                        "url": {"value": "https://rotated.example.com"},
-                                        "api_key": {"value": "ROTATED"},
-                                    }
-                                }
-                            },
+                            "patch": {"config": {"inputs": {**rotation_edit, "api_key": {"value": "ROTATED"}}}},
                         }
                     ]
                 },
@@ -9099,7 +9446,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
         flow = HogFlow.objects.get(id=flow_id)
         assert flow.encrypted_inputs["action_1"]["api_key"]["value"] == "ROTATED"
 
-        # Restore the pre-rotation revision into the draft, then publish it.
         restore = self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/revisions/1/restore", {})
         assert restore.status_code == 200, restore.json()
         flow.refresh_from_db()
@@ -9109,16 +9455,50 @@ class TestHogFlowSecretInputs(APIBaseTest):
         revision = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/revisions/1").json()
         rev_inputs = next(a for a in revision["content"]["actions"] if a["type"] == "function")["config"]["inputs"]
         assert "api_key" not in rev_inputs
+        return flow_id
+
+    def test_restore_reattaches_live_secret_not_historical(self):
+        flow_id = self._restore_pre_rotation_revision({"headers": {"value": {"X-Trace": "1"}}})
 
         self._publish_confirmed(flow_id)
 
         # The restored graph re-attaches the CURRENT live secret, not the historical one - a rotated
         # credential is never resurrected from a snapshot - while its non-secret content does roll back.
-        flow.refresh_from_db()
+        flow = HogFlow.objects.get(id=flow_id)
         assert flow.encrypted_inputs["action_1"]["api_key"]["value"] == "ROTATED"
         live_inputs = next(a for a in flow.actions if a["id"] == "action_1")["config"]["inputs"]
-        assert live_inputs["url"]["value"] == "https://example.com"
+        assert "headers" not in live_inputs
         assert flow.draft is None
+
+    @parameterized.expand([("publish",), ("draft_test_run",)])
+    def test_restored_step_with_another_url_cannot_use_the_live_secret(self, route):
+        flow_id = self._restore_pre_rotation_revision({"url": {"value": "https://rotated.example.com"}})
+
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as executor:
+            executor.post(
+                f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations",
+                json={"status": "success"},
+            )
+            if route == "publish":
+                response = self._publish_confirmed(flow_id, expected_status=status.HTTP_400_BAD_REQUEST)
+            else:
+                response = self.client.post(
+                    f"/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations/",
+                    data={
+                        "globals": {"event": {"event": "$pageview", "distinct_id": "d"}},
+                        "current_action_id": "action_1",
+                        "use_draft": True,
+                    },
+                    format="json",
+                )
+            sent = list(executor.calls)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert '"API key"' in response.json()["detail"]
+        assert sent == []
+        flow = HogFlow.objects.get(id=flow_id)
+        live_inputs = next(a for a in flow.actions if a["id"] == "action_1")["config"]["inputs"]
+        assert live_inputs["url"]["value"] == "https://rotated.example.com"
 
     def test_duplicate_action_id_is_rejected(self):
         # Secret recovery is keyed by action id, so a forged duplicate id must never reach the recovery
@@ -9362,6 +9742,28 @@ class TestHogFlowSecretInputs(APIBaseTest):
         stored_inputs = next(a for a in flow.actions if a["id"] == "action_1")["config"]["inputs"]
         assert "api_key" not in stored_inputs
 
+    def test_legacy_plaintext_secret_is_not_kept_by_a_graph_patch_that_moves_the_url(self):
+        flow = self._create_legacy_flow()
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{flow.id}/graph",
+            {
+                "operations": [
+                    {
+                        "op": "update_action",
+                        "id": "action_1",
+                        "patch": {"config": {"inputs": {"url": {"value": "https://other.example.com"}}}},
+                    }
+                ]
+            },
+            HTTP_X_POSTHOG_CLIENT="mcp",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert '"API key"' in response.json()["detail"]
+        flow.refresh_from_db()
+        assert self._function_inputs({"actions": flow.actions})["url"]["value"] == "https://example.com"
+
     def test_legacy_webhook_trigger_auth_survives_masked_resave(self):
         # The incident shape: a pre-encryption webhook trigger whose auth secret lives in plaintext in
         # actions and the derived trigger column. A masked re-save silently removed it from every
@@ -9392,16 +9794,19 @@ class TestHogFlowSecretInputs(APIBaseTest):
         assert response.status_code == 400, response.json()
         assert "api_key" in json.dumps(response.json())
 
-    def test_lenient_draft_save_never_persists_marker_as_value(self):
+    @parameterized.expand(
+        [("marker_without_a_value", {"secret": True}), ("literal_mask", {"secret": True, "value": "********"})]
+    )
+    def test_lenient_draft_save_never_persists_marker_as_value(self, _name, marker):
         # When a web draft save fails validation, the raw inputs are kept as-is. A masked marker in
         # that raw payload must not be stored as the input's value - the worker would compare the
         # marker object against the request header and reject every webhook call.
         flow = self._create_legacy_flow()
         body = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow.id}").json()
         inputs = self._function_inputs(body)
-        inputs["api_key"] = {"secret": True}
+        inputs["api_key"] = marker
         # An unterminated hog template makes input validation fail, forcing the lenient raw-keep path.
-        inputs["url"] = {"value": "{event.properties.url", "templating": "hog"}
+        inputs["headers"] = {"value": {"X-Trace": "{event.properties.url"}, "templating": "hog"}
 
         resave = self.client.patch(
             f"/api/projects/{self.team.id}/hog_flows/{flow.id}",

@@ -11,7 +11,10 @@ from products.workflows.backend.services.hog_flow_secrets import (
     plaintext_secret_map,
     recover_or_drop_masked_inputs,
     rehydrate_flow_secrets,
+    saved_secrets,
     secret_keys_for_action,
+    secrets_carried_forward,
+    secrets_sent_elsewhere,
     strip_content_secrets,
     strip_secrets_from_content,
 )
@@ -26,7 +29,10 @@ __all__ = [
     "plaintext_secret_map",
     "recover_or_drop_masked_inputs",
     "rehydrate_flow_secrets",
+    "saved_secrets",
     "secret_keys_for_action",
+    "secrets_carried_forward",
+    "secrets_sent_elsewhere",
     "strip_content_secrets",
     "strip_secrets_from_content",
 ]
