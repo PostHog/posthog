@@ -146,6 +146,38 @@ The worker classifies a failure, so the web process never matches on driver text
 A token refresh that a connector asks for is a `TokenRefreshError`, also when the source catches the exception.
 Any other exception, and any call that needs a store the worker lacks, is `unexpected`.
 
+`source.list_accounts` with `kind` `oauth` reads only the integration, so the request carries no source config (`job_inputs` is `{}`) and one snapshot of the integration that `integration_id` names. The handler does not parse a config for it.
+
+## Calls from Django
+
+`get_executor(team_id)` in `connector_gateway/executor.py` picks the executor once for each HTTP request:
+
+- `RemoteExecutor` (`connector_gateway/remote_executor.py`) when the Django settings `CONNECTOR_GATEWAY_URL` (a plaintext `grpc://` URL) and `CONNECTOR_GATEWAY_JWT_SECRETS` are both set and the `connector-gateway-web` flag is on for the team (organization and project groups, local evaluation only).
+- `LocalExecutor` in every other case: a self-hosted deployment, one setting without the other, a URL that is not `grpc://` (both with a warning), the flag off, or a flag check that raised.
+
+With `RemoteExecutor`, a call whose action is not idempotent in `ACTIONS` runs in process unless `connector-gateway-web-mutations` is also on.
+Two other kinds of call always run in process, because the worker cannot serve them: a config whose `aws_auth` uses an IAM role (the source calls AWS STS, and the worker has no AWS role), and any call of a Custom source with OAuth2 credentials.
+A gateway that is down, busy, draining, over a limit or out of time is an error for the user. The call never falls back to the web process.
+
+Each executor method builds the typed args of its action from `contract/actions/`, and decodes the typed result back into the type that `LocalExecutor` returns.
+`destination.run_test_step` sends the resolved destination config (`resolve_destination_test_config`), never an integration id.
+`connector_gateway/client.py` keeps one plaintext Flight client for each process id, because Granian forks its workers after it loads the app. It ignores `HTTP(S)_PROXY`, because the router is an in-cluster service.
+Each call gets a new token and the routing headers of `routing_headers`. The deadline header is the action's default timeout, and the gRPC deadline is the action's hard cap, both from `ACTIONS`.
+Django sends a call again only after a `TokenRefreshError`: it refreshes the integration that the error names (`refresh_integrations`) and sends the call one more time. The router owns every other retry.
+
+`exception_for` in `remote_executor.py` turns a `GatewayError` into the exception that the view handles:
+
+| Error                                                                                                   | Raised in Django                                                                                                                                                                              |
+| ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SourceError`                                                                                           | The class in `exception_type` with the text of `detail`, when this process already imported it and the class takes the text as its message                                                    |
+| `SourceError` whose class cannot be rebuilt                                                             | The class that the view handles for the code (`NotImplementedError`, `HostNotAllowedError`, `IntegrationAccountListingError`), or a `ConnectorGatewayError` subclass with the same class name |
+| `TokenRefreshError`                                                                                     | One refresh and one more call. A second refusal raises `ConnectorGatewayError`                                                                                                                |
+| `TransportError` `timeout`                                                                              | `ConnectorGatewayUnavailableError` with a timeout message                                                                                                                                     |
+| `TransportError` `busy`, `draining`, `child_crashed`, `resource_limit`, `unauthenticated`, or no answer | `ConnectorGatewayUnavailableError` with an unavailable message                                                                                                                                |
+| `TransportError` `bad_request` or `internal`                                                            | `ConnectorGatewayError` with the transport message                                                                                                                                            |
+
+The view helpers show the message of a `ConnectorGatewayUnavailableError` to the user and report the error.
+
 ## Run it locally
 
 From the repo root:

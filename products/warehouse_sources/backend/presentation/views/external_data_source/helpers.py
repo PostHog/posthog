@@ -26,6 +26,7 @@ from products.warehouse_sources.backend.facade.contracts import (
     UNREADABLE_WAREHOUSE_SOURCE_USAGE_TYPE,
     UPDATE_SHARED_CREDENTIALS_PARAM,
     WAREHOUSE_SOURCE_USAGE_TYPE,
+    ConnectorGatewayUnavailableError,
 )
 from products.warehouse_sources.backend.facade.models import MANAGED_WAREHOUSE_SOURCE_PREFIX, ExternalDataSource
 from products.warehouse_sources.backend.facade.source_config import (
@@ -146,6 +147,10 @@ def _exception_text(error: Exception) -> str:
 
 
 def _classify_refresh_schemas_error(source: AnySource | None, error: Exception) -> tuple[str, bool]:
+    # The gateway did not finish the call, so the source's error patterns say nothing about it. It is a
+    # PostHog failure, so it stays unexpected and the caller reports it.
+    if isinstance(error, ConnectorGatewayUnavailableError):
+        return error.message, False
     return classify_refresh_schemas_error({} if source is None else source.get_non_retryable_errors(), error)
 
 
@@ -161,6 +166,9 @@ def _credentials_validation_failed(source: AnySource, team_id: int, error: Excep
     # character fails mid-request in any source that doesn't check the value up front.
     if isinstance(error, UnicodeEncodeError):
         return False, UNSUPPORTED_CREDENTIAL_CHARACTER_MESSAGE
+    # The credentials were never checked, so do not tell the user that they are wrong.
+    if isinstance(error, ConnectorGatewayUnavailableError):
+        return False, error.message
     return False, INVALID_CREDENTIALS_FALLBACK_MESSAGE
 
 
