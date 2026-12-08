@@ -47,6 +47,7 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertFacetValue,
     PlatformAlertHistory,
     PlatformAlertListHistory,
+    PlatformAlertReadCandidate,
     PlatformAlertReader,
     PlatformAlertRuntime,
     PlatformAlertSnapshot,
@@ -179,6 +180,13 @@ def _viewable_objects(
     viewable = Q()
     for source_kind in source_kinds:
         registered = source_configs.spec(SourceKind(source_kind))
+        if registered is not None and registered.readable_alerts is not None:
+            allowed_ids = registered.readable_alerts(
+                team_id=team_id,
+                candidates=_read_candidates(team_id, rows.filter(source_kind=source_kind)),
+                reader=reader,
+            )
+            viewable &= ~Q(source_kind=source_kind) | Q(pk__in=list(allowed_ids))
         access = registered.object_access if registered is not None else None
         if access is None:
             continue
@@ -189,6 +197,20 @@ def _viewable_objects(
         watched_in = Q(KeyTransformIn(KeyTransform(key, "source_config"), list(allowed))) if allowed else Q(pk__in=[])
         viewable &= ~Q(source_kind=source_kind) | watched_in
     return viewable
+
+
+def _read_candidates(team_id: int, rows: QuerySet[PlatformAlertConfiguration]) -> list[PlatformAlertReadCandidate]:
+    configurations = list(rows.values_list("id", "source_config"))
+    labels: dict[UUID, list[Mapping[str, str]]] = {configuration_id: [] for configuration_id, _ in configurations}
+    instances = PlatformAlert.objects.for_team(team_id, canonical=True).filter(configuration_id__in=list(labels))
+    for configuration_id, instance_labels in instances.values_list("configuration_id", "labels"):
+        labels[configuration_id].append(instance_labels or {})
+    return [
+        PlatformAlertReadCandidate(
+            id=configuration_id, source_config=source_config or {}, instance_labels=tuple(labels[configuration_id])
+        )
+        for configuration_id, source_config in configurations
+    ]
 
 
 def configuration_facets(

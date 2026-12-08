@@ -236,6 +236,12 @@ export const platformAlertsCreateBodyOneGroupingOneMaxInstancesDefault = 100
 export const platformAlertsCreateBodyOneGroupingOneMaxInstancesMax = 100
 
 export const platformAlertsCreateBodyOneGroupingOneOnOverflowDefault = `degrade_visible`
+export const platformAlertsCreateBodyOneGroupingDefault = {
+    mode: 'by_result_labels' as const,
+    keys: ['saved_query_id' as const],
+    max_instances: 25,
+    on_overflow: 'degrade_visible' as const,
+}
 export const platformAlertsCreateBodyOneEvaluationPeriodsDefault = 1
 export const platformAlertsCreateBodyOneEvaluationPeriodsMax = 1441
 
@@ -443,8 +449,10 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
                             'What happens to groups past max_instances. degrade_visible names how many were left out.\n\n\* `degrade_visible` - Degrade visible'
                         ),
                 })
-                .optional()
-                .describe('How the alert splits its results into instances. Defaults to mode single.'),
+                .default(platformAlertsCreateBodyOneGroupingDefault)
+                .describe(
+                    'How the alert splits its results into instances. Defaults to mode by_result_labels with keys [\"saved_query_id\"] and max_instances 25.'
+                ),
             schedule_restriction: zod
                 .union([
                     zod.object({

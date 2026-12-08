@@ -113,12 +113,14 @@ class TestDataModelingAlerts(APIBaseTest):
             platform_testing.set_due_at(alert.id, self.cutoff - timedelta(minutes=1))
         return alert.id
 
-    def _evaluate(self) -> PlatformAlertOutcome:
+    def _evaluation(self) -> SourceBatchEvaluation:
         with team_scope(self.team.id):
-            evaluation: SourceBatchEvaluation = evaluate_data_modeling_alert_batch(
+            return evaluate_data_modeling_alert_batch(
                 self.team.id, slot_of(self.cutoff - timedelta(minutes=1), self.cutoff), self.cutoff
             )
-        (outcome,) = evaluation.outcomes
+
+    def _evaluate(self) -> PlatformAlertOutcome:
+        (outcome,) = self._evaluation().outcomes
         return outcome
 
     def _record(self, alert_id: UUID, outcome: PlatformAlertOutcome) -> None:
@@ -132,6 +134,15 @@ class TestDataModelingAlerts(APIBaseTest):
 
     def _other_member(self) -> User:
         return User.objects.create_and_join(self.organization, f"{uuid.uuid4().hex}@example.com", "password")
+
+    def _enable_access_control(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+
+    def _deny(self, resource: str, resource_id: str) -> None:
+        AccessControl.objects.create(team=self.team, resource=resource, resource_id=resource_id, access_level="none")
 
     def test_each_failing_materialized_view_fires_with_why_it_fails(self) -> None:
         views = {
@@ -196,36 +207,83 @@ class TestDataModelingAlerts(APIBaseTest):
             expected_labels["reason"] = reason
         assert self._groups(self._evaluate()) == {str(view.id): (AlertEventKind.RESOLVED, expected_labels)}
 
+    def test_a_scoped_alert_finds_its_view_past_the_failing_row_limit(self) -> None:
+        self._view("signups", [FAILED])
+        watched = self._view("revenue", [FAILED])
+        self._alert({"saved_query_ids": [str(watched.id)]})
+
+        with patch("products.data_modeling.backend.alerts.evaluation.MAX_FAILING_ROWS", 1):
+            groups = self._groups(self._evaluate())
+
+        assert set(groups) == {str(watched.id)}
+
     def test_a_view_hidden_from_the_creator_neither_fires_nor_resolves(self) -> None:
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
-        ]
-        self.organization.save(update_fields=["available_product_features"])
+        self._enable_access_control()
         view = self._view("revenue", [FAILED], created_by=self._other_member())
         alert_id = self._alert()
         self._record(alert_id, self._evaluate())
-        AccessControl.objects.create(
-            team=self.team, resource="warehouse_view", resource_id=str(view.id), access_level="none"
-        )
+        self._deny("warehouse_view", str(view.id))
         hidden = self._view("payroll", [FAILED], created_by=self._other_member())
-        AccessControl.objects.create(
-            team=self.team, resource="warehouse_view", resource_id=str(hidden.id), access_level="none"
-        )
+        self._deny("warehouse_view", str(hidden.id))
 
         assert self._groups(self._evaluate()) == {}
 
-    def test_an_alert_whose_creator_left_reports_a_failed_check(self) -> None:
+    @parameterized.expand([("left_the_organization",), ("lost_the_project",)])
+    def test_an_alert_whose_creator_lost_access_reports_a_failed_check_its_destinations_hear(self, how: str) -> None:
+        self._enable_access_control()
         self._view("revenue", [FAILED])
         creator = self._other_member()
         self._alert(created_by=creator)
-        OrganizationMembership.objects.filter(user=creator).delete()
+        if how == "left_the_organization":
+            OrganizationMembership.objects.filter(user=creator).delete()
+        else:
+            self._deny("project", str(self.team.id))
 
-        outcome = self._evaluate()
+        evaluation = self._evaluation()
 
-        assert (outcome.groups, outcome.failure is not None, outcome.error_message) == ((), True, CREATOR_GONE_MESSAGE)
+        (outcome,) = evaluation.outcomes
+        (delivery,) = evaluation.deliveries
+        assert outcome.failure is not None
+        assert (outcome.groups, outcome.error_message) == ((), CREATOR_GONE_MESSAGE)
+        assert outcome.failure.kind in delivery.event_ids_by_kind
+
+    def test_a_member_denied_a_view_cannot_read_an_alert_that_shows_it(self) -> None:
+        self._enable_access_control()
+        owner = self._other_member()
+        hidden = self._view("payroll", [FAILED], created_by=owner)
+        fired = self._alert(created_by=owner)
+        self._record(fired, self._evaluate())
+        scoped = self._alert({"saved_query_ids": [str(hidden.id)]}, created_by=owner)
+        readable = self._alert({"saved_query_ids": [str(self._view("revenue").id)]}, created_by=owner)
+        self._deny("warehouse_view", str(hidden.id))
+        url = f"/api/projects/{self.team.id}/platform_alerts/"
+
+        listed = self.client.get(url, {"source_kind": SourceKind.DATA_MODELING.value}).json()["results"]
+
+        assert {alert["id"] for alert in listed} == {str(readable)}
+        assert {self.client.get(f"{url}{alert_id}/").status_code for alert_id in (fired, scoped)} == {
+            status.HTTP_404_NOT_FOUND
+        }
+
+    def test_a_create_that_names_no_grouping_groups_by_view(self) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/platform_alerts/",
+            {"source_kind": SourceKind.DATA_MODELING.value, "source_config": {}},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        grouping = response.json()["grouping"]
+        assert (grouping["mode"], grouping["keys"], grouping["max_instances"]) == (
+            GroupingMode.BY_RESULT_LABELS,
+            ["saved_query_id"],
+            25,
+        )
 
     def test_saving_an_alert_makes_the_saver_its_creator_and_refuses_another_projects_view(self) -> None:
         alert_id = self._alert(created_by=self._other_member())
+        with team_scope(self.team.id):
+            platform_testing.set_check_status(alert_id, "broken")
         other_view = DataWarehouseSavedQuery.objects.create(
             team=Team.objects.create(organization=self.organization), name="theirs", query={"query": "SELECT 1"}
         )
@@ -236,7 +294,7 @@ class TestDataModelingAlerts(APIBaseTest):
 
         assert (refused.status_code, saved.status_code) == (status.HTTP_400_BAD_REQUEST, status.HTTP_200_OK)
         assert str(other_view.id) in refused.json()["detail"]
-        assert self.client.get(url).json()["created_by"]["id"] == self.user.id
+        assert (saved.json()["created_by"]["id"], saved.json()["check_status"]) == (self.user.id, "ok")
 
     def test_a_node_lists_the_enabled_alerts_that_watch_its_view(self) -> None:
         view = self._view("revenue", tags=("payments",))
@@ -247,9 +305,21 @@ class TestDataModelingAlerts(APIBaseTest):
         self._alert(created_by=leaver)
         leaver.is_active = False
         leaver.save(update_fields=["is_active"])
+        self._enable_access_control()
+        denied = self._other_member()
+        self._alert(created_by=denied)
+        AccessControl.objects.create(
+            team=self.team,
+            resource="warehouse_view",
+            resource_id=str(view.id),
+            access_level="none",
+            organization_member=OrganizationMembership.objects.get(user=denied),
+        )
         node = Node.objects.get(saved_query=view)
 
-        response = self.client.get(f"/api/environments/{self.team.id}/data_modeling_nodes/{node.id}/failure_alerts/")
+        response = self.client.get(
+            f"/api/environments/{self.team.id}/data_modeling_nodes/{node.id}/failure_alerts/", {"search": "nomatch"}
+        )
 
         assert response.status_code == status.HTTP_200_OK
         assert {alert["id"] for alert in response.json()} == {str(by_tag), str(by_id)}
@@ -272,11 +342,12 @@ class TestDataModelingAlertWording(SimpleTestCase):
                 "revenue was not published: data quality checks failed",
             ),
             ("recovered", AlertEventKind.RESOLVED, None, "revenue materialized again"),
+            ("recovered_while_muted", AlertEventKind.CHECK, None, None),
             ("removed", AlertEventKind.RESOLVED, "no_longer_watched", "revenue is no longer watched by this alert"),
         ]
     )
     def test_each_transition_reads_as_the_copy_table_says(
-        self, _name: str, kind: AlertEventKind, reason: str | None, headline: str
+        self, _name: str, kind: AlertEventKind, reason: str | None, headline: str | None
     ) -> None:
         saved_query_id = str(uuid.uuid4())
         labels = {"saved_query_id": saved_query_id, "view": "revenue", **({"reason": reason} if reason else {})}

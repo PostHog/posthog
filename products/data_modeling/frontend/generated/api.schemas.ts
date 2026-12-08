@@ -680,13 +680,6 @@ export const DataModelingNodesRetrieveLookup = {
     WarehouseTable: 'warehouse_table',
 } as const
 
-export type DataModelingNodesFailureAlertsListParams = {
-    /**
-     * A search term.
-     */
-    search?: string
-}
-
 export type DataModelingNodesLineageRetrieveParams = {
     /**
      * Data catalog metric to build lineage for, resolved to its node. Alternative to node_id.

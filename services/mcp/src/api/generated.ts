@@ -39548,7 +39548,7 @@ export namespace Schemas {
       enabled?: boolean;
       /** Settings for a data_modeling alert. The bound the alert is evaluated against is under condition. */
       source_config: DataModelingAlertConfig;
-      /** How the alert splits its results into instances. Defaults to mode single. */
+      /** How the alert splits its results into instances. Defaults to mode by_result_labels with keys ["saved_query_id"] and max_instances 25. */
       grouping?: Grouping;
       /** Blocked local time windows (HH:MM in the project timezone) when the alert does not notify. Null means no quiet hours. Defaults to null. */
       schedule_restriction?: AlertScheduleRestriction | null;
@@ -152650,13 +152650,6 @@ export namespace Schemas {
       SavedQuery: 'saved_query',
       WarehouseTable: 'warehouse_table',
     } as const;
-
-    export type DataModelingNodesFailureAlertsListParams = {
-    /**
-     * A search term.
-     */
-    search?: string;
-    };
 
     export type DataModelingNodesLineageRetrieveParams = {
     /**

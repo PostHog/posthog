@@ -74,5 +74,5 @@ def _headline(transition: AnnouncedTransition) -> str | None:
         return None
     if transition.kind == AlertEventKind.RESOLVED:
         return _RECOVERED_HEADLINE.format(view=view)
-    template = _FIRING_HEADLINES.get(reason or FailureReason.FAILED)
+    template = _FIRING_HEADLINES.get(reason) if reason else None
     return template.format(view=view) if template else None

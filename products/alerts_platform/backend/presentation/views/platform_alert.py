@@ -511,8 +511,17 @@ def _with_default(field: serializers.Field, default: Any, note: str) -> serializ
     return type(field)(*args, **{**original, "default": default, "help_text": f"{original['help_text']} {note}"})
 
 
+def _create_defaults(spec: SourceConfigSpec) -> dict[str, tuple[Any, str]]:
+    grouping = spec.default_grouping
+    if grouping is None:
+        return CREATE_DEFAULTS
+    keys = ", ".join(f'"{key}"' for key in grouping.keys)
+    note = f"Defaults to mode {grouping.mode.value} with keys [{keys}] and max_instances {grouping.max_instances}."
+    return {**CREATE_DEFAULTS, "grouping": (grouping, note)}
+
+
 def _typed_create_serializer(
-    edit_serializer: type[PlatformAlertConfigurationEditSerializer],
+    edit_serializer: type[PlatformAlertConfigurationEditSerializer], spec: SourceConfigSpec
 ) -> type[PlatformAlertConfigurationEditSerializer]:
     """The create serializer for one source kind: its edit serializer, with a default for every
     setting but `source_config`, so a create stores each default and a read returns it."""
@@ -525,7 +534,10 @@ def _typed_create_serializer(
             "source_kind": serializers.CharField(
                 help_text="Product whose data the alert evaluates. It cannot change after the create.",
             ),
-            **{name: _with_default(declared[name], default, note) for name, (default, note) in CREATE_DEFAULTS.items()},
+            **{
+                name: _with_default(declared[name], default, note)
+                for name, (default, note) in _create_defaults(spec).items()
+            },
         },
     )
 
@@ -533,13 +545,11 @@ def _typed_create_serializer(
 @cache
 def create_serializers() -> dict[str, type[PlatformAlertConfigurationEditSerializer]]:
     """One create serializer per kind the API can create."""
-    creatable = {
-        source.value for source, spec in editable_source_configs().items() if spec.creatable and not spec.read_only
-    }
+    specs = {source.value: spec for source, spec in editable_source_configs().items()}
     return {
-        source_kind: _typed_create_serializer(serializer)
+        source_kind: _typed_create_serializer(serializer, specs[source_kind])
         for source_kind, serializer in edit_serializers().items()
-        if source_kind in creatable
+        if specs[source_kind].creatable and not specs[source_kind].read_only
     }
 
 
@@ -834,8 +844,7 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         # The schedule is written apart from the settings, so it is not part of the edit.
         check_interval_minutes = fields.pop("check_interval_minutes", None)
 
-        spec = editable_source_configs().get(SourceKind(current.source_kind))
-        takes_ownership = spec is not None and spec.native is not None and spec.native.edit_takes_ownership
+        takes_ownership = self._edit_takes_ownership(current)
         try:
             with transaction.atomic():
                 updated = platform_api.update_configuration(
@@ -847,19 +856,36 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
                     check_interval_minutes=check_interval_minutes,
                 )
                 if updated is not None and takes_ownership:
-                    platform_api.assign_native_creator(
-                        team_id=team_id,
-                        source_kinds=self._writable_source_kinds,
-                        configuration_id=configuration_id,
-                        created_by_id=cast(User, request.user).id,
-                    )
+                    self._take_ownership(team_id, current)
         except PlatformAlertNotEditable as error:
             raise Conflict(str(error)) from error
         except InvalidPlatformAlertEdit as error:
             raise ValidationError({error.field_name: str(error)}) from error
         if updated is None:
             raise NotFound()
+        if takes_ownership:
+            updated = (
+                platform_api.get_configuration(
+                    team_id=team_id, source_kinds=self._readable_source_kinds(), configuration_id=configuration_id
+                )
+                or updated
+            )
         return Response(self._serialized(updated))
+
+    def _edit_takes_ownership(self, current: PlatformAlertConfigurationView) -> bool:
+        spec = editable_source_configs().get(SourceKind(current.source_kind))
+        return spec is not None and spec.native is not None and spec.native.edit_takes_ownership
+
+    def _take_ownership(self, team_id: int, current: PlatformAlertConfigurationView) -> None:
+        platform_api.assign_native_creator(
+            team_id=team_id,
+            source_kinds=self._writable_source_kinds,
+            configuration_id=current.id,
+            created_by_id=cast(User, self.request.user).id,
+        )
+        platform_api.reset_broken(
+            team_id=team_id, public_id=current.legacy_configuration_id or current.id, at=timezone.now()
+        )
 
     @extend_schema(
         request=PLATFORM_ALERT_CONFIGURATION_CREATE,
@@ -1252,6 +1278,8 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
                     configuration_id=configuration.id,
                     destinations=(NewAlertDestination(data=data, event_kinds=event_kinds),),
                 )
+                if self._edit_takes_ownership(configuration):
+                    self._take_ownership(team_id, configuration)
         except AlertDestinationValidationError as error:
             raise as_drf_validation_error(error)
 

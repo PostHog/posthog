@@ -9,7 +9,8 @@ DATA_MODELING_ALERTS_FLAG: Final = "platform-alerts-source-data-modeling"
 _PREFIX: Final = "data_modeling_alert"
 
 EVENT_IDS_BY_KIND: Final[dict[str, str]] = {
-    kind.value: f"${_PREFIX}_{kind.value}" for kind in (AlertEventKind.FIRING, AlertEventKind.RESOLVED)
+    kind.value: f"${_PREFIX}_{kind.value}"
+    for kind in (AlertEventKind.FIRING, AlertEventKind.RESOLVED, AlertEventKind.ERRORED, AlertEventKind.BROKEN)
 }
 
 EVENT_IDS_BY_INCIDENT_ACTION: Final[dict[str, str]] = {

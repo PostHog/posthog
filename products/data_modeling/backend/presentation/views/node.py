@@ -734,7 +734,7 @@ class NodeViewSet(
         return {node_id: name for node_id, name in self._readable_node_names(resolved).items() if node_id in listed_ids}
 
     @extend_schema(responses=NodeFailureAlertSerializer(many=True))
-    @action(methods=["GET"], detail=True, pagination_class=None)
+    @action(methods=["GET"], detail=True, pagination_class=None, filter_backends=[])
     def failure_alerts(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         """The enabled materialization failure alerts that watch this node's view."""
         self._require_warehouse_access(level="viewer", message=READ_DENIED)

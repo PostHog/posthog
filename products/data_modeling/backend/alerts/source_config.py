@@ -13,12 +13,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from posthog.models.tag import tagify
 
 from products.alerts_platform.backend.facade.contracts import (
+    Grouping,
     GroupingMode,
     InvalidPlatformAlertEdit,
     NativeAlertLifecycle,
     PlatformAlertConfigurationEdit,
     SourceConfigSpec,
 )
+from products.data_modeling.backend.alerts.access import SAVED_QUERY_IDS_KEY, readable_alerts
 from products.data_modeling.backend.alerts.destinations import DATA_MODELING_ALERTS_FLAG, EVENT_IDS_BY_INCIDENT_ACTION
 from products.data_modeling.backend.alerts.wording import SAVED_QUERY_ID_LABEL, alert_url
 from products.data_modeling.backend.models import DataWarehouseSavedQuery
@@ -29,8 +31,10 @@ MAX_ALERTS_PER_TEAM: Final = 20
 MAX_SCOPED_ITEMS: Final = 100
 # One outage upstream can fail every view at once. Past this many threads the platform posts one overflow notice.
 MAX_FAILING_VIEWS_PER_ALERT: Final = 25
+DEFAULT_GROUPING: Final = Grouping(
+    mode=GroupingMode.BY_RESULT_LABELS, keys=(SAVED_QUERY_ID_LABEL,), max_instances=MAX_FAILING_VIEWS_PER_ALERT
+)
 
-SAVED_QUERY_IDS_KEY: Final = "saved_query_ids"
 TAGS_KEY: Final = "tags"
 
 
@@ -104,4 +108,6 @@ DATA_MODELING_ALERT_CONFIG: Final = SourceConfigSpec(
     alert_url=alert_url,
     rollout_flag=DATA_MODELING_ALERTS_FLAG,
     access_flag=DATA_MODELING_ALERTS_FLAG,
+    readable_alerts=readable_alerts,
+    default_grouping=DEFAULT_GROUPING,
 )

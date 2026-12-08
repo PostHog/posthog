@@ -10,10 +10,9 @@ the same decisions. Each batch is one team's due checks, so every read is one qu
 
 import time
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Final
-from uuid import UUID
 
 from django.db.models import OuterRef, Q, QuerySet, Subquery
 from django.db.models.functions import Left
@@ -21,7 +20,8 @@ from django.db.models.functions import Left
 import structlog
 
 from posthog.dataclasses import frozen
-from posthog.models import Team, User
+from posthog.models import Team
+from posthog.models.tag import tagify_filter
 
 from products.alerts_platform.backend.facade.api import due_checks, has_incident_destination, slot_of
 from products.alerts_platform.backend.facade.contracts import (
@@ -58,10 +58,9 @@ from products.alerts_platform.backend.facade.platform_metrics import (
     safe_record,
 )
 from products.alerts_platform.backend.facade.scheduling import is_utc_datetime_blocked, parse_blocked_windows_tuples
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Subject
+from products.data_modeling.backend.alerts.access import SAVED_QUERY_IDS_KEY, uuids, views_readable_by_creators
 from products.data_modeling.backend.alerts.destinations import EVENT_IDS_BY_INCIDENT_ACTION, EVENT_IDS_BY_KIND
-from products.data_modeling.backend.alerts.source_config import matches_scope
+from products.data_modeling.backend.alerts.source_config import TAGS_KEY, matches_scope
 from products.data_modeling.backend.alerts.wording import (
     REASON_LABEL,
     SAVED_QUERY_ID_LABEL,
@@ -70,7 +69,6 @@ from products.data_modeling.backend.alerts.wording import (
     alert_url,
 )
 from products.data_modeling.backend.logic.node_suspension import is_node_suspended
-from products.data_modeling.backend.logic.saved_query_reads import allowed_saved_query_ids_for
 from products.data_modeling.backend.logic.tier_run_report import MATERIALIZING_TYPES
 from products.data_modeling.backend.models import (
     DataModelingJob,
@@ -127,8 +125,7 @@ def evaluate_data_modeling_alert_batch(team_id: int, slot: str, cutoff: datetime
     if not checks or team is None:
         return SourceBatchEvaluation(outcomes=(), deliveries=())
 
-    active_creators = _active_creators(team, checks)
-    reading = _read(team, checks, active_creators)
+    reading = _read(team, checks)
     decided = [_decide_check(check, reading, now=cutoff, tz_name=team.timezone) for check in checks]
     evaluation = _collect(decided, team_id=team_id, slot=slot)
     safe_record(record_batch_duration, SOURCE.value, int((time.monotonic() - started_at) * 1000))
@@ -151,23 +148,16 @@ def _in_quiet_hours(check: PlatformAlertCheckInput, now: datetime, tz_name: str)
         return False
 
 
-def _active_creators(team: Team, checks: Sequence[PlatformAlertCheckInput]) -> frozenset[int]:
-    creator_ids = {check.created_by_id for check in checks if check.created_by_id is not None}
-    return frozenset(
-        User.objects.filter(
-            id__in=creator_ids,
-            is_active=True,
-            organization_membership__organization_id=team.organization_id,
-        ).values_list("id", flat=True)
-    )
-
-
-def _read(team: Team, checks: Sequence[PlatformAlertCheckInput], creators: Collection[int]) -> _Reading:
-    failing, truncated = _failing_views(team.id)
+def _read(team: Team, checks: Sequence[PlatformAlertCheckInput]) -> _Reading:
+    failing, truncated = _failing_views(team.id, _scope_filter(team.id, checks))
     open_keys = {key for check in checks for key in check.open_keys()}
     views = _views(team.id, set(failing) | open_keys)
-    with authorization.authorization_session():
-        viewable_by_creator = {creator_id: _viewable(team.id, creator_id, views.keys()) for creator_id in creators}
+    viewable_by_creator = views_readable_by_creators(
+        team_id=team.id,
+        organization_id=team.organization_id,
+        creator_ids={check.created_by_id for check in checks if check.created_by_id is not None},
+        saved_query_ids=views.keys(),
+    )
     return _Reading(failing=failing, truncated=truncated, views=views, viewable_by_creator=viewable_by_creator)
 
 
@@ -177,7 +167,22 @@ def _materializing_saved_query_ids(team_id: int) -> QuerySet:
     )
 
 
-def _failing_views(team_id: int) -> tuple[dict[str, FailureReason], bool]:
+def _scope_filter(team_id: int, checks: Sequence[PlatformAlertCheckInput]) -> Q:
+    ids: set[str] = set()
+    tags: set[str] = set()
+    for check in checks:
+        scoped_ids = check.source_config.get(SAVED_QUERY_IDS_KEY) or []
+        scoped_tags = check.source_config.get(TAGS_KEY) or []
+        if not scoped_ids and not scoped_tags:
+            return Q()
+        ids.update(str(saved_query_id) for saved_query_id in scoped_ids)
+        tags.update(tagify_filter(scoped_tags))
+    return Q(id__in=uuids(ids)) | Q(
+        id__in=DataWarehouseSavedQuery.objects.filter(team_id=team_id, tagged_items__tag__name__in=tags).values("id")
+    )
+
+
+def _failing_views(team_id: int, scope: Q) -> tuple[dict[str, FailureReason], bool]:
     latest_job = (
         DataModelingJob.objects.filter(saved_query_id=OuterRef("pk"), engine=ENGINE, last_run_at__isnull=False)
         .exclude(status__in=_INCONCLUSIVE_STATUSES)
@@ -186,6 +191,7 @@ def _failing_views(team_id: int) -> tuple[dict[str, FailureReason], bool]:
     suspended = _suspended_saved_query_ids(team_id)
     rows = list(
         DataWarehouseSavedQuery.objects.filter(team_id=team_id, id__in=_materializing_saved_query_ids(team_id))
+        .filter(scope)
         .exclude(deleted=True)
         .annotate(
             latest_status=Subquery(latest_job.values("status")[:1]),
@@ -193,7 +199,7 @@ def _failing_views(team_id: int) -> tuple[dict[str, FailureReason], bool]:
                 latest_job.annotate(head=Left("error", len(QUALITY_BLOCKED_ERROR_PREFIX))).values("head")[:1]
             ),
         )
-        .filter(Q(latest_status=DataModelingJobStatus.FAILED) | Q(id__in=_uuids(suspended)))
+        .filter(Q(latest_status=DataModelingJobStatus.FAILED) | Q(id__in=uuids(suspended)))
         .order_by("id")
         .values_list("id", "latest_error_head")[: MAX_FAILING_ROWS + 1]
     )
@@ -223,7 +229,7 @@ def _suspended_saved_query_ids(team_id: int) -> set[str]:
 
 def _views(team_id: int, keys: set[str]) -> dict[str, _View]:
     """Every failing or open view, deleted ones included, so a resolve still names what it was."""
-    ids = _uuids(keys)
+    ids = uuids(keys)
     if not ids:
         return {}
     materializing = {
@@ -250,11 +256,6 @@ def _views(team_id: int, keys: set[str]) -> dict[str, _View]:
         )
         for key, (name, deleted) in names.items()
     }
-
-
-def _viewable(team_id: int, user_id: int, keys: Collection[str]) -> frozenset[str]:
-    allowed = allowed_saved_query_ids_for(team_id, Subject(user_id=user_id), ids=[UUID(key) for key in keys])
-    return frozenset(str(saved_query_id) for saved_query_id in allowed)
 
 
 def _watches(check: PlatformAlertCheckInput, view: _View | None) -> bool:
@@ -418,15 +419,3 @@ def _collect(decided: Sequence[Decision], *, team_id: int, slot: str) -> SourceB
         logger.warning("Deferred data modeling alert checks over the batch payload budget", team_id=team_id, slot=slot)
         safe_record(increment_checks_deferred, SOURCE.value, deferred)
     return SourceBatchEvaluation(outcomes=tuple(outcomes), deliveries=tuple(deliveries), omitted=deferred)
-
-
-def _uuids(keys: set[str]) -> list[str]:
-    return [key for key in keys if _is_uuid(key)]
-
-
-def _is_uuid(value: str) -> bool:
-    try:
-        UUID(value)
-    except ValueError:
-        return False
-    return True

@@ -10,7 +10,6 @@ import { apiMutator } from '../../../../frontend/src/lib/api-orval-mutator'
  */
 import type {
     DataModelingEdgesListParams,
-    DataModelingNodesFailureAlertsListParams,
     DataModelingNodesLineageRetrieveParams,
     DataModelingNodesListParams,
     DataModelingNodesRetrieveParams,
@@ -244,24 +243,8 @@ export const dataModelingNodesDestroy = async (projectId: string, id: string, op
     })
 }
 
-export const getDataModelingNodesFailureAlertsListUrl = (
-    projectId: string,
-    id: string,
-    params?: DataModelingNodesFailureAlertsListParams
-) => {
-    const normalizedParams = new URLSearchParams()
-
-    Object.entries(params || {}).forEach(([key, value]) => {
-        if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : String(value))
-        }
-    })
-
-    const stringifiedParams = normalizedParams.toString()
-
-    return stringifiedParams.length > 0
-        ? `/api/projects/${projectId}/data_modeling_nodes/${id}/failure_alerts/?${stringifiedParams}`
-        : `/api/projects/${projectId}/data_modeling_nodes/${id}/failure_alerts/`
+export const getDataModelingNodesFailureAlertsListUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/data_modeling_nodes/${id}/failure_alerts/`
 }
 
 /**
@@ -270,10 +253,9 @@ export const getDataModelingNodesFailureAlertsListUrl = (
 export const dataModelingNodesFailureAlertsList = async (
     projectId: string,
     id: string,
-    params?: DataModelingNodesFailureAlertsListParams,
     options?: RequestInit
 ): Promise<NodeFailureAlertApi[]> => {
-    return apiMutator<NodeFailureAlertApi[]>(getDataModelingNodesFailureAlertsListUrl(projectId, id, params), {
+    return apiMutator<NodeFailureAlertApi[]>(getDataModelingNodesFailureAlertsListUrl(projectId, id), {
         ...options,
         method: 'GET',
     })

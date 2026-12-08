@@ -1532,6 +1532,23 @@ class SourceObjectAccess:
 
 
 @frozen
+class PlatformAlertReadCandidate:
+    """One alert a reader asks for, with what it shows: its `source_config` and the labels of its instances."""
+
+    id: UUID
+    source_config: Mapping[str, Any]
+    instance_labels: tuple[Mapping[str, str], ...]
+
+
+class ReadablePlatformAlerts(Protocol):
+    """Which of `candidates` the reader may read, by id."""
+
+    def __call__(
+        self, *, team_id: int, candidates: Sequence[PlatformAlertReadCandidate], reader: PlatformAlertReader
+    ) -> Collection[UUID]: ...
+
+
+@frozen
 class NativeAlertLifecycle:
     """How the platform creates and deletes alerts of a kind whose source keeps no row for them.
 
@@ -1626,6 +1643,8 @@ class SourceConfigSpec:
     # run, so the hook must check object access and token scopes itself. None when the kind's read gate
     # is enough.
     object_access: SourceObjectAccess | None = None
+    readable_alerts: ReadablePlatformAlerts | None = None
+    default_grouping: Grouping | None = None
     # The platform API only reads the kind: it refuses creates (400) and every write (409), and a read
     # shows only the alerts the platform holds (a copy its source owns is a shadow).
     read_only: bool = False
