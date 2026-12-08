@@ -121,7 +121,7 @@ def activity_visibility_predicates(
     which is what a caller who may read no canvas would see anyway. `boards_readable` does the same for
     v2 board rows and `system._dashboard_v2_boards`.
 
-    `flag_rows` is "all" for a caller whom no flag rule restricts, "readable" when `system.feature_flags` is in
+    `flag_rows` is "all" for a caller whom no flag rule restricts and for a principal with no user, such as a project secret API key, "readable" when `system.feature_flags` is in
     a restricted caller's schema, and "none" when access control removed it.
     """
     # Deferred to keep the ORM off this module's import path, as elsewhere in the schema layer.

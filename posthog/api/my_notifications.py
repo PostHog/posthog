@@ -12,6 +12,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from posthog.api.advanced_activity_logs.viewset import restrict_feature_flag_activity
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import ServerTimingsGathered, action
@@ -20,7 +21,6 @@ from posthog.models.comment import Comment
 
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cohorts.backend.models.cohort import Cohort
-from products.feature_flags.backend.facade import api as feature_flags_api
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.facade import api as notebooks
 from products.product_analytics.backend.facade.models import Insight
@@ -217,9 +217,7 @@ class MyNotificationsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 )
             )
 
-            unreadable_flags = feature_flags_api.unreadable_flag_activity(team_id=self.team.id, user_id=user.id)
-            if unreadable_flags is not None:
-                other_peoples_changes = other_peoples_changes.exclude(unreadable_flags)
+            other_peoples_changes = restrict_feature_flag_activity(other_peoples_changes, self.team.id, user)
 
             if last_read_date and unread:
                 # truncate created_at to millisecond precision to match last_read precision

@@ -69,7 +69,12 @@ from posthog.test.project_access import enable_access_control
 from posthog.test.test_utils import create_group_type_mapping_without_created_at
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
-from products.access_control.backend.facade.testing import create_access_control, create_property_access_control
+from products.access_control.backend.facade.testing import (
+    add_role_member,
+    create_access_control,
+    create_property_access_control,
+    create_role,
+)
 from products.access_control.backend.models.access_control import AccessControl
 from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
 from products.cohorts.backend.models.cohort import Cohort, CohortType
@@ -4609,6 +4614,41 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 },
                 {None, *(expected_keys & {"shared"})},
             )
+
+    def test_activity_matches_the_list_when_a_member_denial_overrides_a_role_grant(self):
+        self.organization.available_product_features = [{"key": AvailableFeature.AUDIT_LOGS, "name": "Audit logs"}]
+        self.organization.save()
+        enable_access_control(self.organization, role_based=True)
+        caller = self._create_user("caller@posthog.com", level=OrganizationMembership.Level.MEMBER)
+        membership_id = OrganizationMembership.objects.get(user=caller).id
+        own = FeatureFlag.objects.create(team=self.team, created_by=caller, key="own")
+        shared = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="shared")
+        role_id = create_role(organization_id=self.organization.id, name="Flag viewers")
+        add_role_member(role_id=role_id, user_id=caller.id)
+        create_access_control(
+            team_id=self.team.id, resource="feature_flag", access_level="none", organization_member_id=membership_id
+        )
+        create_access_control(
+            team_id=self.team.id,
+            resource="feature_flag",
+            resource_id=str(shared.id),
+            access_level="viewer",
+            role_id=role_id,
+        )
+        create_access_control(
+            team_id=self.team.id,
+            resource="feature_flag",
+            resource_id=str(shared.id),
+            access_level="none",
+            organization_member_id=membership_id,
+        )
+
+        self.client.force_login(caller)
+        flag_list = self.client.get(f"/api/projects/{self.team.id}/feature_flags/")
+        activity = self.client.get(f"/api/projects/{self.team.id}/feature_flags/activity")
+
+        self.assertEqual({f["key"] for f in flag_list.json()["results"]}, {"own"})
+        self.assertEqual({e["item_id"] for e in activity.json()["results"]}, {str(own.id)})
 
     def test_length_of_feature_flag_activity_does_not_change_number_of_db_queries(self):
         new_user = User.objects.create_and_join(

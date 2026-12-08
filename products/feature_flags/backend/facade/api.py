@@ -556,11 +556,11 @@ def flag_activity_restricted(*, team_id: int, user_id: int) -> bool:
     return activity_access.flag_activity_restricted(team_id=team_id, user_id=user_id)
 
 
-def readable_flag_ids(*, team_id: int, user_id: int, flag_ids: Collection[str]) -> set[str] | None:
-    """The ids among `flag_ids` whose activity the user may read, or None when the user may read every flag's activity."""
+def readable_flag_ids(*, team_id: int, user_id: int, flag_ids: Collection[str]) -> set[str]:
+    """The ids among `flag_ids` whose activity the user may read."""
     readable = activity_access.readable_flag_item_ids(team_id=team_id, user_id=user_id)
     if readable is None:
-        return None
+        return set(flag_ids)
     return {row["item_id"] for row in readable.filter(item_id__in=list(flag_ids))}
 
 
@@ -575,7 +575,8 @@ def unreadable_flag_activity(*, team_id: int, user_id: int) -> Q | None:
         return None
     rule_flag_id = KeyTextTransform("resource_id", KeyTransform("context", "detail"))
     hidden_flag_rules = (
-        Q(scope="AccessControl", detail__context__resource="feature_flag")
+        Q(scope="AccessControl")
+        & Q(detail__context__resource="feature_flag")
         & Q(IsNull(rule_flag_id, False))
         & ~Q(In(rule_flag_id, readable))
     )

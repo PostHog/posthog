@@ -545,7 +545,7 @@ def _filter_viewable_activity(entries: list[dict[str, Any]], user: User) -> list
     readable_flag_refs: set[tuple[int, str]] = set()
     for team_id, flag_ids in flag_ids_by_team.items():
         readable = feature_flags_api.readable_flag_ids(team_id=team_id, user_id=user.id, flag_ids=flag_ids)
-        readable_flag_refs.update((team_id, flag_id) for flag_id in (flag_ids if readable is None else readable))
+        readable_flag_refs.update((team_id, flag_id) for flag_id in readable)
 
     viewable = []
     for entry in entries:

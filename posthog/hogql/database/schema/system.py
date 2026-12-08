@@ -2793,7 +2793,10 @@ class _ActivityLogsTable(PostgresTable):
         if context is None or context.database is None or not context.database.has_table(FLAGS_TABLE):
             return "none"
         user_id = context.database.authorization_user_id
-        if user_id is None or context.team_id is None:
+        if user_id is None:
+            # Project-wide principals such as project secret API keys carry no per-flag rules to apply.
+            return "all"
+        if context.team_id is None:
             return "readable"
         from products.feature_flags.backend.facade import api as feature_flags_api  # noqa: PLC0415
 

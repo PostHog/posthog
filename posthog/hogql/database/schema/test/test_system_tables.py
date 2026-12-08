@@ -2203,7 +2203,7 @@ class TestSystemTablesActivityLogsFlagAccess(NonAtomicBaseTest):
     @parameterized.expand(
         [
             ("member", OrganizationMembership.Level.MEMBER, {"open"}, {None, "open"}),
-            ("admin", OrganizationMembership.Level.ADMIN, {"open", "denied"}, {None, "open", "denied"}),
+            ("admin", OrganizationMembership.Level.ADMIN, {"open", "denied", "hard-deleted"}, {None, "open", "denied"}),
         ]
     )
     def test_flag_rows_follow_the_readers_flag_access(self, _name, level, expected_flags, expected_rule_flags):
@@ -2213,7 +2213,7 @@ class TestSystemTablesActivityLogsFlagAccess(NonAtomicBaseTest):
         self.organization.save()
         self.organization_membership.level = level
         self.organization_membership.save()
-        flags = {key: FeatureFlag.objects.create(team=self.team, key=key) for key in ("open", "denied")}
+        flags = {key: FeatureFlag.objects.create(team=self.team, key=key) for key in ("open", "denied", "hard-deleted")}
         keys_by_id = {str(flag.id): key for key, flag in flags.items()}
         for flag in flags.values():
             ActivityLog.objects.create(
@@ -2231,6 +2231,7 @@ class TestSystemTablesActivityLogsFlagAccess(NonAtomicBaseTest):
             team=self.team, resource="feature_flag", resource_id=str(flags["open"].id), access_level="viewer"
         )
         AccessControl.objects.create(team=self.team, resource="feature_flag", access_level="viewer")
+        flags["hard-deleted"].delete()
 
         response = execute_hogql_query(
             "SELECT scope, item_id, JSONExtractString(detail, 'context', 'resource_id') FROM system.activity_logs "
@@ -2245,6 +2246,37 @@ class TestSystemTablesActivityLogsFlagAccess(NonAtomicBaseTest):
         assert {
             keys_by_id.get(rule_flag_id) for scope, _, rule_flag_id in response.results if scope == "AccessControl"
         } == expected_rule_flags
+
+
+class TestSystemTablesActivityLogsFlagAccessForProjectKeys(NonAtomicBaseTest):
+    CLASS_DATA_LEVEL_SETUP = False
+
+    def test_project_secret_key_keeps_the_history_of_a_hard_deleted_flag(self):
+        flag = FeatureFlag.objects.create(team=self.team, key="gone")
+        ActivityLog.objects.create(
+            team_id=self.team.pk,
+            organization_id=self.organization.id,
+            activity="updated",
+            scope="FeatureFlag",
+            item_id=str(flag.id),
+            detail={},
+        )
+        flag_id = str(flag.id)
+        flag.delete()
+        psak = ProjectSecretAPIKey.objects.create(
+            team=self.team,
+            label="flag-history",
+            secure_value="sha256$" + "f" * 64,
+            scopes=["activity_log:read", "feature_flag:read"],
+        )
+
+        response = execute_hogql_query(
+            "SELECT item_id FROM system.activity_logs WHERE scope = 'FeatureFlag'",
+            team=self.team,
+            user=ProjectSecretAPIKeyUser(psak),
+        )
+
+        assert {row[0] for row in response.results} == {flag_id}
 
 
 class TestSystemTablesTaskInternalExclusion(BaseTest):
