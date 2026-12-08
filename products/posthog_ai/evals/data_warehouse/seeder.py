@@ -242,7 +242,7 @@ def _create_queryable_needle(team: Team, table: SynthTable) -> dict[str, Any]:
             team=team,
             external_data_source=source,
             credential=credential,
-            url_pattern=f"http://host.docker.internal:19000/{folder}/*.csv",
+            url_pattern=f"http://objectstorage:19000/{folder}/*.csv",
             columns=table.columns_json(),
             options={"csv_allow_double_quotes": True},
         )

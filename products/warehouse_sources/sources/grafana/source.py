@@ -54,9 +54,9 @@ class GrafanaSource(ResumableSource[GrafanaSourceConfig, GrafanaResumeConfig]):
             releaseStatus=ReleaseStatus.GA,
             caption="""Enter your Grafana instance URL and credentials to pull your Grafana metadata (dashboards, folders, alert rules, annotations, and more) into the PostHog Data warehouse.
 
-Create a service account token under **Administration > Users and access > Service accounts** in your Grafana instance. A Viewer role covers most tables; users, teams, team members, data sources, service accounts, alert rules, dashboard permissions, and folder permissions need extra read permissions (`users:read`, `teams:read`, `teams.permissions:read`, `datasources:read`, `serviceaccounts:read`, `alert.provisioning:read`, `dashboards.permissions:read`, `folders.permissions:read`). Grafana only shows dashboard versions to accounts that can edit the dashboard (`dashboards:write`), such as the Editor role. The roles table needs `roles:read` and is only available on Grafana Enterprise and Grafana Cloud.
+Create a service account token under **Administration > Users and access > Service accounts** in your Grafana instance. A Viewer role covers most tables; users, teams, team members, data sources, correlations, service accounts, alert rules, dashboard permissions, and folder permissions need extra read permissions (`users:read`, `teams:read`, `teams.permissions:read`, `datasources:read`, `serviceaccounts:read`, `alert.provisioning:read`, `dashboards.permissions:read`, `folders.permissions:read`). Grafana only shows dashboard versions to accounts that can edit the dashboard (`dashboards:write`), such as the Editor role. The roles table needs `roles:read` and is only available on Grafana Enterprise and Grafana Cloud.
 
-Self-hosted Grafana OSS can alternatively authenticate with a username and password. Grafana Cloud only supports service account tokens. The organizations table lists every organization on the instance, so it needs a Grafana server admin username and password.""",
+Self-hosted Grafana OSS can alternatively authenticate with a username and password. Grafana Cloud only supports service account tokens. The organizations and instance stats tables cover the whole instance, so they need a Grafana server admin username and password.""",
             iconPath="/static/services/grafana.png",
             docsUrl="https://posthog.com/docs/cdp/sources/grafana",
             fields=cast(
@@ -189,6 +189,15 @@ Self-hosted Grafana OSS can alternatively authenticate with a username and passw
                 )
             if endpoint == "orgs":
                 return "Every organization on the instance. Needs a Grafana server admin username and password"
+            if endpoint == "instance_stats":
+                return (
+                    "Counts of dashboards, users, organizations, alerts, and more across the instance, as one row. "
+                    "Needs a Grafana server admin username and password"
+                )
+            if endpoint == "annotation_tags":
+                return "Every annotation tag, with the number of annotations that carry it"
+            if endpoint == "correlations":
+                return "Correlations that link query results in one data source to queries in another"
             return None
 
         # Only annotations expose a server-side time filter (from/to); every other endpoint is

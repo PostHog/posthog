@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'crypto'
 import { z } from 'zod'
 
-import { Duration, durationMs } from '../duration'
+import { Duration, MAX_TIMER_MS, durationMs } from '../duration'
+import type { HeldRead } from './postgres'
 
 const RecipientMatch = z.object({ recipient: z.string().optional() }).strict()
 const HostMatch = z.object({ host: z.string().optional() }).strict()
@@ -11,6 +12,27 @@ export const SesThrottleParams = z.object({ rate: z.number().int().min(1) }).str
 export const SesRejectParams = z.object({ type: z.enum(['rejected', 'bounce']) }).strict()
 
 export const AmbiguousParams = z.object({ accepted: z.boolean() }).strict()
+
+export const ReadThrottleParams = z
+    .object({
+        bytesPerSecond: z.number().int().min(1),
+        latency: Duration.optional(),
+        poolers: z.number().int().min(1).optional(),
+        throttled: z.number().int().min(1).optional(),
+    })
+    .strict()
+    .refine(({ poolers = 1, throttled = 1 }) => throttled <= poolers, {
+        message: 'throttled names more poolers than poolers holds',
+    })
+
+export const ReadPoolExhaustedParams = z
+    .object({
+        wait: Duration.refine(
+            (wait) => durationMs(wait) <= MAX_TIMER_MS,
+            `at most ${MAX_TIMER_MS}ms, the longest a timer waits`
+        ),
+    })
+    .strict()
 
 const Dose = z.union([
     z.object({ count: z.number().int().min(1) }).strict(),
@@ -82,6 +104,20 @@ export const CardFault = z.discriminatedUnion('name', [
             for: Duration.optional(),
         })
         .strict(),
+    z
+        .object({
+            name: z.literal('pg.read_throttle'),
+            params: ReadThrottleParams,
+            for: Duration.optional(),
+        })
+        .strict(),
+    z
+        .object({
+            name: z.literal('pg.read_pool_exhausted'),
+            params: ReadPoolExhaustedParams,
+            for: Duration.optional(),
+        })
+        .strict(),
 ])
 export type CardFault = z.infer<typeof CardFault>
 
@@ -105,7 +141,19 @@ export type WebhookAnswer =
 // are the server's own.
 export type PgAnswer = { kind: 'pg-refuse' } | { kind: 'pg-commit-reply-lost' } | { kind: 'pg-writer-down' }
 
-type Answer = SesAnswer | WebhookAnswer | PgAnswer
+export type ReadThrottle = {
+    kind: 'pg-read-throttle'
+    bytesPerSecond: number
+    latencyMs: number
+    poolers: number
+    throttled: number
+}
+
+export type ReadPoolExhausted = { kind: 'pg-read-pool-exhausted'; waitMs: number }
+
+type ReadAnswer = ReadThrottle | ReadPoolExhausted
+
+type Answer = SesAnswer | WebhookAnswer | PgAnswer | ReadAnswer
 
 export type FaultRule = {
     name: string
@@ -152,6 +200,21 @@ export function ruleOf(fault: CardFault): FaultRule {
             return { ...fault, answer: { kind: 'pg-commit-reply-lost' } }
         case 'pg.writer_down':
             return { ...fault, dose: { share: 1 }, answer: { kind: 'pg-writer-down' } }
+        case 'pg.read_throttle': {
+            const { bytesPerSecond, latency, poolers = 1, throttled = 1 } = fault.params
+            const latencyMs = latency === undefined ? 0 : durationMs(latency)
+            return {
+                ...fault,
+                dose: { share: 1 },
+                answer: { kind: 'pg-read-throttle', bytesPerSecond, latencyMs, poolers, throttled },
+            }
+        }
+        case 'pg.read_pool_exhausted':
+            return {
+                ...fault,
+                dose: { share: 1 },
+                answer: { kind: 'pg-read-pool-exhausted', waitMs: durationMs(fault.params.wait) },
+            }
     }
 }
 
@@ -205,7 +268,15 @@ const PG_ANSWER_AT = {
 
 const isPgAnswer = (answer: Answer): answer is PgAnswer => Object.values<string>(PG_ANSWER_AT).includes(answer.kind)
 
-const isSesAnswer = (answer: Answer): answer is SesAnswer => !isWebhookAnswer(answer) && !isPgAnswer(answer)
+const isReadThrottle = (answer: Answer): answer is ReadThrottle => answer.kind === 'pg-read-throttle'
+
+const isReadPoolExhausted = (answer: Answer): answer is ReadPoolExhausted => answer.kind === 'pg-read-pool-exhausted'
+
+export const isReadAnswer = (answer: Answer): answer is ReadAnswer =>
+    isReadThrottle(answer) || isReadPoolExhausted(answer)
+
+const isSesAnswer = (answer: Answer): answer is SesAnswer =>
+    !isWebhookAnswer(answer) && !isPgAnswer(answer) && !isReadAnswer(answer)
 
 const reachesSes = (answer: Answer): boolean =>
     answer.kind === 'bounce' ||
@@ -268,12 +339,17 @@ export class FaultList {
     }
 
     remove(id: string): boolean {
-        const before = this.faults.length
-        this.faults = this.faults.filter((fault) => fault.id !== id)
-        return this.faults.length < before
+        const removed = this.faults.find((fault) => fault.id === id)
+        if (removed === undefined) {
+            return false
+        }
+        this.end(removed)
+        this.faults = this.faults.filter((fault) => fault !== removed)
+        return true
     }
 
     clear(): void {
+        this.faults.forEach((fault) => this.end(fault))
         this.faults = []
         this.firstApplied.clear()
         this.hits.clear()
@@ -324,6 +400,34 @@ export class FaultList {
 
     pgWriterDown(): boolean {
         return this.take({ channel: 'pg', at: 'message' }, PG_HIT) !== undefined
+    }
+
+    // A throttle shapes the reads that pass while it holds, so it applies once it first holds bytes back.
+    pgReadThrottle(): HeldRead<ReadThrottle> | undefined {
+        return this.heldRead(isReadThrottle)
+    }
+
+    pgReadPoolExhausted(): HeldRead<ReadPoolExhausted> | undefined {
+        return this.heldRead(isReadPoolExhausted)
+    }
+
+    private heldRead<A extends ReadAnswer>(is: (answer: Answer) => answer is A): HeldRead<A> | undefined {
+        const now = Date.now()
+        const fault = this.faults.find(({ rule, until }) => until > now && is(rule.answer))
+        if (fault === undefined || !is(fault.rule.answer)) {
+            return undefined
+        }
+        const applied = (): void => {
+            if (!this.firstApplied.has(fault.id)) {
+                this.firstApplied.set(fault.id, Date.now())
+            }
+        }
+        const endedAt = (): number | undefined => (fault.until <= Date.now() ? fault.until : undefined)
+        return { faultId: fault.id, answer: fault.rule.answer, applied, endedAt }
+    }
+
+    private end(fault: ActiveFault): void {
+        fault.until = Math.min(fault.until, Date.now())
     }
 
     private take(request: FaultedRequest, hit: Hit, { appliesNow = true } = {}): ActiveFault | undefined {

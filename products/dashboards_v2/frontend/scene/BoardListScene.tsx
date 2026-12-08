@@ -3,6 +3,11 @@ import { useActions, useValues } from 'kea'
 import { IconPlusSmall, IconTrash } from '@posthog/icons'
 import {
     Button,
+    Empty,
+    EmptyContent,
+    EmptyDescription,
+    EmptyHeader,
+    EmptyTitle,
     Skeleton,
     Table,
     TableBody,
@@ -20,6 +25,7 @@ import { FEATURE_FLAGS } from 'lib/constants'
 // oxlint-disable-next-line no-restricted-imports
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
+import { AnalyticsOwner } from 'scenes/analytics/AnalyticsOwner'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene, SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
@@ -29,7 +35,7 @@ import { SceneMenuBar, SceneMenuBarItem, SceneMenuBarMenu } from '~/layout/scene
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
-import type { BoardSummaryApi } from 'products/dashboards/frontend/generated/api.schemas'
+import type { BoardListItemApi } from 'products/dashboards/frontend/generated/api.schemas'
 
 import { boardListSceneLogic } from './boardListSceneLogic'
 
@@ -49,8 +55,8 @@ export function BoardListScene(): JSX.Element {
 }
 
 function BoardList(): JSX.Element {
-    const { deleteBoard, createBoard } = useActions(boardListSceneLogic)
-    const { creatingBoard } = useValues(boardListSceneLogic)
+    const { deleteBoard, createBoard, loadBoards } = useActions(boardListSceneLogic)
+    const { creatingBoard, boardsLoadFailed } = useValues(boardListSceneLogic)
     const editDisabledReason = getAccessControlDisabledReason(
         AccessControlResourceType.Dashboard,
         AccessControlLevel.Editor
@@ -94,19 +100,33 @@ function BoardList(): JSX.Element {
                     </div>
                 }
             />
-            <Table fullWidth>
-                <TableHeader>
-                    <TableRow>
-                        <TableHead>Name</TableHead>
-                        <TableHead>Folder</TableHead>
-                        <TableHead>Last saved</TableHead>
-                        <TableHead />
-                    </TableRow>
-                </TableHeader>
-                <TableBody>
+            {boardsLoadFailed ? (
+                <Empty>
+                    <EmptyHeader>
+                        <EmptyTitle>Could not load dashboards</EmptyTitle>
+                        <EmptyDescription>Something went wrong fetching your dashboards.</EmptyDescription>
+                    </EmptyHeader>
+                    <EmptyContent>
+                        <Button size="sm" variant="outline" onClick={loadBoards}>
+                            Try again
+                        </Button>
+                    </EmptyContent>
+                </Empty>
+            ) : (
+                <Table fullWidth>
+                    <TableHeader>
+                        <TableRow>
+                            <TableHead>Name</TableHead>
+                            <TableHead>Folder</TableHead>
+                            <TableHead>Owner</TableHead>
+                            <TableHead>Last saved</TableHead>
+                            <TableHead>Last viewed by me</TableHead>
+                            <TableHead />
+                        </TableRow>
+                    </TableHeader>
                     <BoardRows onDelete={deleteBoard} editDisabledReason={editDisabledReason} />
-                </TableBody>
-            </Table>
+                </Table>
+            )}
         </SceneContent>
     )
 }
@@ -115,44 +135,36 @@ function BoardRows({
     onDelete,
     editDisabledReason,
 }: {
-    onDelete: (board: BoardSummaryApi) => void
+    onDelete: (board: BoardListItemApi) => void
     editDisabledReason: string | null
 }): JSX.Element {
-    const { boards, boardsLoading, boardsLoadFailed } = useValues(boardListSceneLogic)
-    const { loadBoards } = useActions(boardListSceneLogic)
+    const { boards, boardsLoading } = useValues(boardListSceneLogic)
 
     if (boardsLoading && boards.length === 0) {
         return (
-            <TableRow>
-                <TableCell colSpan={4}>
-                    <Skeleton className="h-4 w-full" />
-                </TableCell>
-            </TableRow>
-        )
-    }
-    if (boardsLoadFailed) {
-        return (
-            <TableRow>
-                <TableEmpty colSpan={4}>
-                    <div className="flex flex-col items-center gap-2">
-                        Could not load dashboards
-                        <Button size="sm" variant="outline" onClick={loadBoards}>
-                            Try again
-                        </Button>
-                    </div>
-                </TableEmpty>
-            </TableRow>
+            <TableBody>
+                <TableRow>
+                    <TableCell colSpan={6}>
+                        <Skeleton className="h-4 w-full" />
+                    </TableCell>
+                </TableRow>
+            </TableBody>
         )
     }
     if (boards.length === 0) {
         return (
-            <TableRow>
-                <TableEmpty colSpan={4}>No dashboards yet</TableEmpty>
-            </TableRow>
+            <TableEmpty colSpan={6}>
+                <Empty>
+                    <EmptyHeader>
+                        <EmptyTitle>No dashboards yet</EmptyTitle>
+                        <EmptyDescription>Create a dashboard to see it here.</EmptyDescription>
+                    </EmptyHeader>
+                </Empty>
+            </TableEmpty>
         )
     }
     return (
-        <>
+        <TableBody>
             {boards.map((board) => (
                 <TableRow key={board.uid}>
                     <TableCell>
@@ -160,8 +172,12 @@ function BoardRows({
                     </TableCell>
                     <TableCell>{board.folder || '-'}</TableCell>
                     <TableCell>
+                        <AnalyticsOwner owner={board.created_by} />
+                    </TableCell>
+                    <TableCell>
                         <TZLabel time={board.last_modified_at} />
                     </TableCell>
+                    <TableCell>{board.last_viewed_at ? <TZLabel time={board.last_viewed_at} /> : '-'}</TableCell>
                     <TableCell className="text-right">
                         <Button
                             size="sm"
@@ -176,11 +192,11 @@ function BoardRows({
                     </TableCell>
                 </TableRow>
             ))}
-        </>
+        </TableBody>
     )
 }
 
-function deleteDisabledReason(board: BoardSummaryApi, editDisabledReason: string | null): string | undefined {
+function deleteDisabledReason(board: BoardListItemApi, editDisabledReason: string | null): string | undefined {
     if (board.managed_by !== 'native') {
         return 'This dashboard is read-only'
     }

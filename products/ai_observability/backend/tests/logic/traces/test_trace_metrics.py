@@ -35,9 +35,9 @@ FULL = PeriodTotals(
     traces_with_cost=100,
     traces_with_latency=100,
     traces_with_session=100,
-    session_declines=0,
-    identified_generations=100,
-    non_otel_generations=100,
+    traces_declining_session=0,
+    traces_with_identified_generation=100,
+    traces_with_non_otel_generation=100,
 )
 EMPTY = PeriodTotals(
     traces=0,
@@ -51,9 +51,9 @@ EMPTY = PeriodTotals(
     traces_with_cost=0,
     traces_with_latency=0,
     traces_with_session=0,
-    session_declines=0,
-    identified_generations=0,
-    non_otel_generations=0,
+    traces_declining_session=0,
+    traces_with_identified_generation=0,
+    traces_with_non_otel_generation=0,
 )
 START = datetime(2026, 9, 1, 10, 30, tzinfo=UTC)
 WEEK = TraceWindow(start=START, end=START + timedelta(days=7))
@@ -200,17 +200,17 @@ def test_tiles_ok_when_range_is_empty() -> None:
 
 
 def test_sessions_set_up_when_traces_decline_a_session() -> None:
-    totals = replace(FULL, traces_with_session=0, session_declines=3)
+    totals = replace(FULL, traces_with_session=0, traces_declining_session=3)
     assert tile(totals_tiles(totals, None), MetricKey.SESSIONS).status == TileStatus.OK
 
 
 def test_users_status_ok_when_every_generation_is_otel() -> None:
-    totals = replace(FULL, identified_generations=0, non_otel_generations=0)
+    totals = replace(FULL, traces_with_identified_generation=0, traces_with_non_otel_generation=0)
     assert tile(totals_tiles(totals, None), MetricKey.USERS).status == TileStatus.OK
 
 
 def test_users_not_set_up_when_no_generation_is_identified_and_no_user_is_counted() -> None:
-    totals = replace(FULL, users=0, identified_generations=0, non_otel_generations=3)
+    totals = replace(FULL, users=0, traces_with_identified_generation=0, traces_with_non_otel_generation=3)
     users = tile(totals_tiles(totals, None), MetricKey.USERS)
     assert (users.status, users.setup) == (
         TileStatus.NOT_SET_UP,
@@ -219,7 +219,7 @@ def test_users_not_set_up_when_no_generation_is_identified_and_no_user_is_counte
 
 
 def test_users_set_up_when_users_are_counted_without_an_identified_generation() -> None:
-    totals = replace(FULL, users=2, identified_generations=0, non_otel_generations=3)
+    totals = replace(FULL, users=2, traces_with_identified_generation=0, traces_with_non_otel_generation=3)
     assert tile(totals_tiles(totals, None), MetricKey.USERS).status == TileStatus.OK
 
 

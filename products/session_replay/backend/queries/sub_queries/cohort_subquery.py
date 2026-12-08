@@ -5,7 +5,6 @@ from posthog.hogql.parser import parse_select
 
 from posthog.models import Team
 
-from products.cohorts.backend.models.cohort import Cohort
 from products.session_replay.backend.queries.sub_queries.base_query import SessionRecordingsListingBaseQuery
 from products.session_replay.backend.queries.utils import is_anonymous_cohort_fix_enabled, poe_is_active
 
@@ -52,18 +51,23 @@ class CohortPropertyGroupsSubQuery(SessionRecordingsListingBaseQuery):
         """
         cohort_filters: list[tuple[int, bool, bool, int]] = []
 
-        for prop in self._query.properties or []:
-            if not isinstance(prop, CohortPropertyFilter):
-                continue
+        props = [prop for prop in self._query.properties or [] if isinstance(prop, CohortPropertyFilter)]
+        if not props:
+            return cohort_filters
+        from products.cohorts.backend.facade import (  # noqa: PLC0415 -- cohorts imports back into replay
+            api as cohorts_api,
+        )
 
-            cohort_id = prop.value
+        versions = cohorts_api.cohort_filter_versions(
+            project_id=self._team.project_id, cohort_ids=[prop.value for prop in props]
+        )
+
+        for prop in props:
+            cohort = versions.get(prop.value)
+            if cohort is None:
+                continue
             is_negated = prop.operator == PropertyOperator.NOT_IN
-
-            try:
-                cohort = Cohort.objects.get(id=cohort_id, team__project_id=self._team.project_id, deleted=False)
-                cohort_filters.append((cohort_id, is_negated, cohort.is_static, cohort.version or 0))
-            except Cohort.DoesNotExist:
-                continue
+            cohort_filters.append((prop.value, is_negated, cohort.is_static, cohort.version))
 
         return cohort_filters
 

@@ -170,12 +170,12 @@ from products.notifications.backend.facade.api import (
     TargetType,
     create_notification,
 )
-from products.session_replay.backend.data_retention import (
-    VALID_RETENTION_PERIODS,
+from products.session_replay.backend.facade.api import (
     parse_feature_to_entitlement,
     retention_violates_entitlement,
     validate_retention_period,
 )
+from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
 logger = structlog.get_logger(__name__)
 
@@ -955,9 +955,7 @@ class ProjectBackwardCompatSerializer(
                 "help_text": "Skip saving sessions shorter than this many milliseconds."
             },
             "session_recording_retention_period": {
-                "help_text": (
-                    "How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan)."
-                )
+                "help_text": "How long to keep new session recordings. Availability depends on plan."
             },
             "data_attributes": {
                 "help_text": (

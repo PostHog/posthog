@@ -765,7 +765,7 @@ export const projectNoticeLogic = kea<projectNoticeLogicType>([
                     case 'missing_reverse_proxy':
                         return {
                             message:
-                                'Ad blockers can silently drop 10-25% of your events. Set up a reverse proxy to route data through your own domain and prevent this.',
+                                'Ad blockers can silently drop 10-25% of your events. Set up a reverse proxy to route data through your own domain and reduce this.',
                             type: 'info',
                             action: {
                                 to: urls.settings('organization-proxy'),

@@ -261,6 +261,7 @@ class TestPrincipalLabels(BaseTest):
             ("posthog:import:team:2", "Data imports · Project 2"),
             ("posthog:trino-model-aliases:team:3", "PostHog model aliases · Project 3"),
             ("posthog:sql-editor-schema-discovery:team:1", "SQL editor schema discovery · Project 1"),
+            ("posthog:sql-editor-schema-discovery:team:1:user:9", "SQL editor schema discovery · Project 1"),
             ("posthog:something-new", "PostHog"),
         ]
     )

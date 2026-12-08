@@ -118,7 +118,6 @@ APIScopeObject = Literal[
     "person",
     "plugin",
     "product_enablement",
-    "product_tour",
     "project",
     "property_definition",
     "query",  # Covers query and events endpoints
