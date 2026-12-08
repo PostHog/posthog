@@ -3833,6 +3833,17 @@ class TestStaffUserAPI(APIBaseTest):
         user.refresh_from_db()
         self.assertEqual(user.is_staff, False)
 
+    @override_settings(CLOUD_DEPLOYMENT="US")
+    def test_cannot_make_a_user_without_a_posthog_email_staff(self) -> None:
+        user = self._create_user("newuser@example.com", password="12345678")
+
+        response = self.client.patch(f"/api/users/{user.uuid}/", {"is_staff": True})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["attr"], "is_staff")
+        user.refresh_from_db()
+        self.assertEqual(user.is_staff, False)
+
     def test_only_staff_user_can_update_staff_prop(self):
         user = self._create_user("newuser@posthog.com", password="12345678")
 

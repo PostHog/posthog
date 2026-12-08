@@ -5,6 +5,7 @@ from io import StringIO
 from pathlib import Path
 
 from posthog.test.base import BaseTest
+from unittest.mock import MagicMock, patch
 
 from django.core import mail
 from django.core.mail import EmailMessage, EmailMultiAlternatives
@@ -88,6 +89,22 @@ class TestRollPersonalAPIKeys(BaseTest):
             body = str(sent.alternatives[0][0])
             assert f"{key.mask_value}</strong> {EXPOSURE_TEXT}" in body
             assert "publicly exposed" not in body
+
+    @override_settings(POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_test", POSTHOG_HOST="https://us.posthog.com")
+    @patch("posthog.email._queue_workflows_email", return_value={"message_id": "message-id", "replayed": False})
+    def test_live_run_sends_the_exposure_text_when_workflows_delivers_the_email(self, mock_queue: MagicMock) -> None:
+        key, _ = self._key()
+
+        output = self._run("--key-ids", key.id, "--live")
+
+        assert "outcome=rolled" in output
+        mock_queue.assert_called_once()
+        content = mock_queue.call_args.kwargs["content"]
+        # With a `template_id`, Workflows renders the template it holds, which cannot carry the text.
+        assert "template_id" not in content
+        assert content["template_key"] == "personal_api_key_rolled"
+        assert f"{key.mask_value}</strong> {EXPOSURE_TEXT}" in content["html"]
+        assert mail.outbox == []
 
     def test_skip_rolled_since_skips_keys_rolled_at_or_after_the_time(self) -> None:
         since = timezone.now() - timedelta(hours=1)
