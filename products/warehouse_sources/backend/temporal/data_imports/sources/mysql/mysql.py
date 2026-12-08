@@ -468,6 +468,21 @@ _SSL_CLOSED_WITH_BUFFERED_DATA_TOKEN = "Closed before TLS handshake with data in
 _SSH_HANDSHAKE_EOF_ERROR = "SSH gateway closed the connection during the SSH handshake"
 
 
+# A MySQL-protocol-speaking proxy or gateway in front of the real database (e.g. ProxySQL) can
+# accept our TCP connection and then relay its own failure to reach its backend as a genuine MySQL
+# ERROR packet during the handshake. pymysql's `_read_packet` parses an ERROR packet like any other
+# `DatabaseError` and re-raises it verbatim, so it keeps the proxy's own code (2013) and message
+# instead of pymysql's 2003 "Can't connect..." wrapping — that wrapping only fires for a
+# socket-level exception on *our* connect, not a well-formed packet the peer sent us. System error
+# 111 is ECONNREFUSED: the proxy reached the backend's host but nothing accepted the connection —
+# the same deterministic condition as a direct "Can't connect to MySQL server on ... (Connection
+# refused)", just reported a hop further along, so it must not be retried as if it were a
+# self-healing mid-handshake drop.
+_PROXY_BACKEND_CONNECTION_REFUSED_ERROR = (
+    "Lost connection to server at 'handshake: reading initial communication packet', system error: 111"
+)
+
+
 def _is_transient_connect_drop(e: BaseException) -> bool:
     """Return True if the connection was dropped mid-handshake — a transient blip.
 
@@ -476,9 +491,11 @@ def _is_transient_connect_drop(e: BaseException) -> bool:
 
     - `2013` (lost connection): a socket close while reading the server greeting —
       an overloaded server, a proxy idle cull, a failover, a momentary network blip.
-      A fresh attempt recovers. The one 2013 that is *not* transient is the SSL-version
-      mismatch (a deterministic config error, already non-retryable): it arrives with an
-      `[SSL: ...` suffix, so exclude that and let it surface.
+      A fresh attempt recovers. Two 2013 shapes are *not* transient: the SSL-version
+      mismatch (a deterministic config error, already non-retryable), which arrives with an
+      `[SSL: ...` suffix; and a proxy relaying its own ECONNREFUSED reaching its backend
+      (`_PROXY_BACKEND_CONNECTION_REFUSED_ERROR`, also already non-retryable). Exclude both
+      and let them surface.
     - `2003` (can't connect) carrying an SSL peer-close cause — `[SSL:
       UNEXPECTED_EOF_WHILE_READING]` (an abrupt read EOF), "TLS/SSL connection has been
       closed (EOF)" (`SSLZeroReturnError`, a clean close), or "Closed before TLS handshake
@@ -492,7 +509,7 @@ def _is_transient_connect_drop(e: BaseException) -> bool:
     code = e.args[0] if e.args else None
     args_text = " ".join(str(arg) for arg in e.args)
     if code == _LOST_CONNECTION_DURING_QUERY_CODE:
-        return "[SSL:" not in args_text
+        return "[SSL:" not in args_text and _PROXY_BACKEND_CONNECTION_REFUSED_ERROR not in args_text
     if code == _CANT_CONNECT_TO_SERVER_CODE:
         return (
             _SSL_UNEXPECTED_EOF_TOKEN in args_text
@@ -971,6 +988,36 @@ def _open_pymysql_connection(kwargs: dict[str, Any], team_id: int | None) -> pym
     return connection
 
 
+def _is_transient_connect_closed(e: BaseException) -> bool:
+    """Return True if the server or a proxy in front of it closed the connection mid-handshake."""
+    return (
+        _is_transient_connect_drop(e)
+        or _is_transient_connect_gone_away(e)
+        or _is_transient_connect_reset(e)
+        or _is_transient_connect_broken_pipe(e)
+        or _is_transient_packet_sequence_error(e)
+    )
+
+
+def _is_transient_connect_error(e: BaseException) -> bool:
+    """Return True for a connect failure that `_connect_with_transient_retry` retries.
+
+    `MySQLSource.validate_credentials` also reads this, so that the same transient failure is
+    not captured as an unexpected error after the retry budget runs out.
+    """
+    return (
+        _is_transient_connect_closed(e)
+        or _is_transient_connect_timeout(e)
+        or _is_transient_connect_dns_failure(e)
+        or _is_transient_vitess_dial_timeout(e)
+        or _is_transient_vitess_no_endpoints(e)
+        or _is_transient_tiproxy_unavailable(e)
+        or _is_transient_no_available_tidb_instances(e)
+        or _is_transient_too_many_connections(e)
+        or _is_transient_cant_create_thread(e)
+    )
+
+
 def _connect_with_transient_retry(kwargs: dict[str, Any], team_id: int | None) -> pymysql.Connection:
     """Open a pymysql connection, retrying a transient drop or timeout on connect.
 
@@ -987,21 +1034,7 @@ def _connect_with_transient_retry(kwargs: dict[str, Any], team_id: int | None) -
             return _open_pymysql_connection(kwargs, team_id)
         except pymysql.err.DatabaseError as e:
             attempt += 1
-            if attempt >= _MAX_CONNECT_ATTEMPTS or not (
-                _is_transient_connect_drop(e)
-                or _is_transient_connect_gone_away(e)
-                or _is_transient_connect_timeout(e)
-                or _is_transient_connect_dns_failure(e)
-                or _is_transient_connect_reset(e)
-                or _is_transient_connect_broken_pipe(e)
-                or _is_transient_packet_sequence_error(e)
-                or _is_transient_vitess_dial_timeout(e)
-                or _is_transient_vitess_no_endpoints(e)
-                or _is_transient_tiproxy_unavailable(e)
-                or _is_transient_no_available_tidb_instances(e)
-                or _is_transient_too_many_connections(e)
-                or _is_transient_cant_create_thread(e)
-            ):
+            if attempt >= _MAX_CONNECT_ATTEMPTS or not _is_transient_connect_error(e):
                 raise
             structlog.get_logger().warning(
                 "Transient MySQL connection error during connect; retrying",

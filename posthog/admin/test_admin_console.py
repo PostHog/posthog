@@ -119,11 +119,12 @@ from posthog.paging import (
     PageRequest,
 )
 from posthog.session.models import Session
-from posthog.session_recordings.models.session_recording_event import SessionRecordingViewed
+from posthog.tasks.email import PERSONAL_API_KEY_EXPOSED_TEXT
 from posthog.templatetags.admin_console import opens_django_admin
 from posthog.test.api_keys import create_project_secret_api_key
 
 from products.posthog_ai.backend.models.assistant import Conversation
+from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 
 from ee.billing.quota_limiting import QuotaResource
 from ee.hogai.django_checkpoint.compaction import CompactionResult
@@ -2542,7 +2543,7 @@ class TestAdminConsoleApiKeys(BaseTest):
         }
         return PersonalAPIKey.objects.create(**{**defaults, **fields})
 
-    @patch("posthog.admin.console.api_key_panels.send_personal_api_key_exposed")
+    @patch("posthog.api.personal_api_key.send_personal_api_key_exposed")
     def test_rolling_a_personal_api_key_notifies_the_user(self, exposed: MagicMock) -> None:
         key = self._personal_key()
         old_secure_value, old_mask_value = key.secure_value, key.mask_value
@@ -2557,7 +2558,12 @@ class TestAdminConsoleApiKeys(BaseTest):
         assert key.secure_value != old_secure_value
         assert key.last_rolled_at is not None
         exposed.assert_called_once_with(
-            self.user.id, key.id, old_mask_value, "This key was detected at https://example.com/leak."
+            self.user.id,
+            key.id,
+            old_mask_value,
+            "This key was detected at https://example.com/leak.",
+            exposure_text=PERSONAL_API_KEY_EXPOSED_TEXT,
+            wait_for_delivery=False,
         )
 
     @parameterized.expand([("roll-all",), ("revoke-all",)])

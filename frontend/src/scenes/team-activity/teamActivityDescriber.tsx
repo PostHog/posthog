@@ -174,10 +174,11 @@ const TEAM_PROPERTIES_MAPPING: Record<
     | 'conversations_signing_secret'
     | 'conversations_signing_secret_previous'
     | 'events_retention_months'
+    | 'feature_flag_replication_link'
     // Retired fields (#66179) kept so historical activity log entries still render.
     | 'secret_api_token'
     | 'secret_api_token_backup',
-    (change: ActivityChange) => ChangeMapping | null
+    (change: ActivityChange, logItem: ActivityLogItem) => ChangeMapping | null
 > = {
     // API-related tokens
     api_token: createApiTokenHandler('project token', 'set', 'reset'),
@@ -193,6 +194,29 @@ const TEAM_PROPERTIES_MAPPING: Record<
         }
         return {
             description: [<>Expired the previous Conversations identity verification secret</>],
+        }
+    },
+    feature_flag_replication_link: (change, logItem) => {
+        const link = (change.action === 'deleted' ? change.before : change.after) as
+            | { source_project: number; target_project: number }
+            | undefined
+        if (!link) {
+            return null
+        }
+        const sends = String(link.source_project) === logItem.item_id
+        const verb = change.action === 'deleted' ? 'stopped' : 'started'
+        return {
+            description: [
+                sends ? (
+                    <>
+                        {verb} sending feature flags to project {link.target_project}
+                    </>
+                ) : (
+                    <>
+                        {verb} receiving feature flags from project {link.source_project}
+                    </>
+                ),
+            ],
         }
     },
     heatmaps_screenshot_secret: createApiTokenHandler('heatmap screenshot value', 'generated', 'rotated'),

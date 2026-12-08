@@ -47,9 +47,9 @@ describe('TopTopicsSection', () => {
     })
 
     test.each([
-        { windowDays: 7, label: 'Latest run · Nov 30, 2026 · last 7 days' },
-        { windowDays: 1, label: 'Latest run · Nov 30, 2026 · last 1 day' },
-    ])('labels the run "$label" from its window days', ({ windowDays, label }) => {
+        { windowDays: 7, label: 'Latest run of Default - traces · Nov 30, 2026 · last 7 days' },
+        { windowDays: 1, label: 'Latest run of Default - traces · Nov 30, 2026 · last 1 day' },
+    ])('labels the run "$label" from its job and window days', ({ windowDays, label }) => {
         const { container } = renderSection({
             latest: { ...LATEST_CLUSTER_RUN, run: { ...CLUSTER_RUN, windowDays } },
         })

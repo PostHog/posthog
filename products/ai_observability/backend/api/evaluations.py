@@ -1135,26 +1135,42 @@ class EvaluationsOverviewPeriodSerializer(serializers.Serializer):
     )
 
 
+class EvaluationAttentionFilter(models.TextChoices):
+    ANY = "any", "Any"
+    ERRORED = "errored", "Errored"
+    SILENT = "silent", "Silent"
+    WORSE = "worse", "Worse"
+
+
 class EvaluationsOverviewQuerySerializer(EvaluationsOverviewPeriodSerializer):
     evaluation_ids = RepeatedOrCommaSeparatedListField(
         child=serializers.UUIDField(),
         required=False,
         help_text="Only these evaluations. Defaults to every evaluation the user can see.",
     )
+    attention = serializers.ChoiceField(
+        choices=EvaluationAttentionFilter.choices,
+        required=False,
+        help_text="Only the evaluations that need attention: any for at least one reason, or errored, silent "
+        "(no results in the period) or worse (results got worse than the previous period). The totals cover only "
+        "those evaluations, and the attention counts still cover the whole scope.",
+    )
 
 
 class EvaluationRunOutcome(models.TextChoices):
     PASSED = "passed", "Passed"
     FAILED = "failed", "Failed"
+    NOT_APPLICABLE = "not_applicable", "Not applicable"
 
 
 class EvaluationRunsQuerySerializer(EvaluationsOverviewPeriodSerializer):
     outcome = serializers.ChoiceField(
         choices=EvaluationRunOutcome.choices,
         required=False,
-        help_text="Only runs with this outcome under the evaluation's passing rule. Without it, every graded run, "
-        "including scored, categorized and sentiment runs. An evaluation without a passing rule rejects this filter "
-        "with a 400.",
+        help_text="Only runs with this outcome. passed and failed follow the evaluation's passing rule, and an "
+        "evaluation without one rejects them with a 400. not_applicable is the runs the evaluator found do not apply, "
+        "for any evaluation. Without it, every graded run, including scored, categorized and sentiment runs, and no "
+        "not applicable runs.",
     )
     limit = serializers.IntegerField(
         required=False, default=5, min_value=1, max_value=50, help_text="How many runs to return, newest first."
@@ -1958,12 +1974,15 @@ class EvaluationViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, Forbi
         if "evaluation_ids" in query:
             queryset = queryset.filter(id__in=query["evaluation_ids"])
         evaluation_ids = [str(evaluation_id) for evaluation_id in queryset.values_list("id", flat=True)]
+        attention = query.get("attention")
         return self._cached_overview_read(
             request,
-            f"overview/{OVERVIEW_CACHE_VERSION}",
+            f"overview/{OVERVIEW_CACHE_VERSION}/{attention}" if attention else f"overview/{OVERVIEW_CACHE_VERSION}",
             evaluation_ids,
             period,
-            lambda: facade.get_evaluations_overview(self.team, cast("User", request.user), evaluation_ids, period),
+            lambda: facade.get_evaluations_overview(
+                self.team, cast("User", request.user), evaluation_ids, period, attention
+            ),
         )
 
     @validated_request(
@@ -1971,14 +1990,15 @@ class EvaluationViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, Forbi
         responses={
             200: OpenApiResponse(response=contracts.EvaluationRuns),
             400: OpenApiResponse(
-                description="The period is invalid, or an outcome filter is set on an evaluation without a passing rule."
+                description="The period is invalid, or a passed or failed filter is set on an evaluation without a "
+                "passing rule."
             ),
             429: OpenApiResponse(description="Too many queries are running for the project or organization."),
         },
     )
     @action(detail=True, methods=["get"], url_path="runs", required_scopes=["evaluation:read"])
     def runs(self, request: ValidatedRequest, **kwargs) -> Response:
-        """One evaluation's latest graded runs in a period, newest first, optionally only the passed or failed ones."""
+        """One evaluation's latest runs in a period, newest first, optionally only the passed, failed or N/A ones."""
         evaluation_id = str(self.get_object().id)
         period = self._overview_period(request)
         query = request.validated_query_data

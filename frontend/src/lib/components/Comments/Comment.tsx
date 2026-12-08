@@ -4,15 +4,7 @@ import { router } from 'kea-router'
 import { useEffect, useMemo, useRef } from 'react'
 
 import { IconChevronRight, IconEllipsis, IconEye, IconPencil, IconShare, IconTrash } from '@posthog/icons'
-import {
-    LemonButton,
-    LemonCheckbox,
-    LemonDialog,
-    LemonMenu,
-    LemonTag,
-    ProfilePicture,
-    Tooltip,
-} from '@posthog/lemon-ui'
+import { LemonButton, LemonCheckbox, LemonMenu, LemonTag, ProfilePicture, Tooltip } from '@posthog/lemon-ui'
 
 import { SentenceList } from 'lib/components/ActivityLog/SentenceList'
 import { EmojiPickerPopover } from 'lib/components/EmojiPicker/EmojiPickerPopover'
@@ -33,22 +25,15 @@ import { CommentType } from '~/types'
 import { CommentComposer } from './CommentComposer'
 import { CommentsLogicProps, CommentWithRepliesType, commentsLogic } from './commentsLogic'
 import {
-    LinkedSlackThreadImport,
     getCommentAuthorName,
     getCommentText,
     getRecordingLinkInfo,
     isViewingRecording,
+    linkedSlackThreadImportNote,
     scopeSyncsToSlack,
 } from './commentUtils'
+import { confirmUnlinkSlackThread } from './LinkSlackThreadModal'
 import { sendCommentToSlackLogic } from './sendCommentToSlackLogic'
-
-// Said only while it matters; a finished import needs no word.
-const LINKED_THREAD_IMPORT_NOTES: Record<LinkedSlackThreadImport, string | null> = {
-    pending: 'Bringing in the earlier replies from Slack…',
-    done: null,
-    truncated: 'Only the earliest messages came in from Slack',
-    failed: "The earlier replies didn't come in from Slack. Unlinking the thread and linking it again retries, but deletes the replies written here",
-}
 
 export type CommentProps = {
     commentWithReplies: CommentWithRepliesType
@@ -204,14 +189,7 @@ const CommentTopRow = ({ comment }: { comment: CommentType }): JSX.Element => {
     // The server says who can: whoever linked the thread, or an organization admin.
     const canUnlink = !!featureFlags[FEATURE_FLAGS.DISCUSSIONS_SLACK_SYNC] && !!slackThread?.can_unlink
 
-    const confirmUnlink = (): void =>
-        LemonDialog.open({
-            title: 'Unlink this Slack thread?',
-            description:
-                'This discussion and its replies are removed here and stop syncing. The thread stays in Slack, and you can link it again.',
-            primaryButton: { children: 'Unlink', status: 'danger', onClick: () => unlinkSlackThread(comment) },
-            secondaryButton: { children: 'Cancel' },
-        })
+    const confirmUnlink = (): void => confirmUnlinkSlackThread(() => unlinkSlackThread(comment))
 
     return (
         <div className="flex items-center justify-between gap-2">
@@ -311,9 +289,7 @@ const Comment = ({ comment }: { comment: CommentType }): JSX.Element => {
     const threadId = comment.source_comment ?? comment.id
     // Rendering markdown from tiptap JSON is not free - skip it on unrelated re-renders
     const text = useMemo(() => getCommentText(comment), [comment])
-    // Only a linked thread's opening comment carries an import state; PostHog sets it and nothing else can.
-    const importState: LinkedSlackThreadImport | undefined = comment.item_context?.slack_import_state
-    const importNote = importState ? LINKED_THREAD_IMPORT_NOTES[importState] : null
+    const importNote = linkedSlackThreadImportNote(comment)
 
     useEffect(() => {
         if (isHighlighted) {

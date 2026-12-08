@@ -144,6 +144,9 @@ TRINO_QUERY_NOT_FOUND_ERROR = "Query not found"
 # Trino's error name when no worker has free or healthy spill disk left. The customer's cluster ran out
 # of a resource it controls, so only the cluster owner can fix it, and a later query can succeed.
 TRINO_OUT_OF_SPILL_SPACE_ERROR = "name=OUT_OF_SPILL_SPACE"
+TRINO_QUERY_CANCELED_ERROR = "Query canceled."
+# Trino error types whose message describes the user's own query or the cluster's limits, so it is safe to show.
+_TRINO_USER_VISIBLE_ERROR_TYPES = frozenset({"USER_ERROR", "INSUFFICIENT_RESOURCES"})
 
 # Every message `trino_error_to_message` produces for a recognized failure. The source lists them as
 # its own error patterns, so the API shows the message instead of a generic one.
@@ -294,6 +297,21 @@ def trino_failures_as_discovery_error() -> Iterator[None]:
 _DRIVER_NOT_A_TRINO_ENDPOINT = re.compile(r"error (?:404|405)(?::|$)")
 
 
+def _trino_query_error_message(error: Exception) -> str | None:
+    """The wording for a query that Trino refused or stopped, or None when its message is not safe to show."""
+    from trino.exceptions import TrinoQueryError  # noqa: PLC0415 — keeps the optional driver off startup paths
+
+    if not isinstance(error, TrinoQueryError):
+        return None
+    name = error.error_name
+    if name == "USER_CANCELED":
+        return TRINO_QUERY_CANCELED_ERROR
+    first_line = error.message.strip().splitlines()[0] if error.message.strip() else ""
+    if error.error_type in _TRINO_USER_VISIBLE_ERROR_TYPES and first_line:
+        return f"{first_line} ({name})" if name else first_line
+    return None
+
+
 def trino_error_to_message(error: Exception) -> str:
     message = str(error).strip()
     lowered = message.lower()
@@ -332,6 +350,9 @@ def trino_error_to_message(error: Exception) -> str:
         return TRINO_CATALOG_NOT_FOUND_ERROR
     if "certificate" in lowered or "ssl" in lowered:
         return TRINO_TLS_CERTIFICATE_ERROR
+    query_error_message = _trino_query_error_message(error)
+    if query_error_message is not None:
+        return query_error_message
     return message.splitlines()[0] if message else TRINO_CONNECTION_ERROR
 
 

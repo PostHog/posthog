@@ -18,6 +18,8 @@ TrialOutcome = Literal[
     "model_error",  # the API call failed, or returned a stop reason the loop cannot continue from
     "mcp_error",  # the MCP session could not be opened
 ]
+# The run broke, so the trial says nothing about how the server's tools served the agent.
+INFRASTRUCTURE_FAILURES: frozenset[TrialOutcome] = frozenset({"model_error", "mcp_error"})
 
 _STOP_REASON_OUTCOMES: dict[str, TrialOutcome] = {
     "end_turn": "answered",

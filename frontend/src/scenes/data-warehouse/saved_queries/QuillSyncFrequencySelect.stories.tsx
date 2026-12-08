@@ -56,7 +56,7 @@ const meta: Meta<typeof SyncFrequencyStory> = {
     component: SyncFrequencyStory,
     args: { onChange: () => {}, onUnpin: () => {} },
     parameters: {
-        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
         testOptions: { snapshotBrowsers: [] },
     },
 }

@@ -174,7 +174,10 @@ export function ReleaseAddLinkCombobox({ row }: { row: ReleaseRow }): JSX.Elemen
                         </Button>
                     </div>
                 )}
-                <ComboboxList>
+                {/* The default list height keeps room for a search input inside the popup. This input is outside
+                    the popup, so that room stops the list short of the viewport edge, and the popup then never
+                    flips to the side that has more space. */}
+                <ComboboxList className="max-h-[min(18rem,calc(var(--available-height)-2px))]">
                     {(group: CandidateGroup) => (
                         <ComboboxGroup key={group.key} items={group.items}>
                             <ComboboxLabel>{group.label}</ComboboxLabel>

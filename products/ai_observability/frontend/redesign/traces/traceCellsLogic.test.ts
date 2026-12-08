@@ -35,7 +35,6 @@ const FIRST_PAGE: TraceListApi = {
     ],
     counts: null,
     nextCursor: 'cursor-2',
-    slowAfterMs: 10000,
 }
 const SECOND_PAGE = makeTraceListPage(['trace-d'])
 const MODEL_FILTER: AnyPropertyFilter = {

@@ -22,7 +22,7 @@ import { TRACES_LIST_FILTERS, tracesListLogic } from './tracesListLogic'
 
 const TRACES_URL = '/api/projects/:team_id/ai_observability/traces/'
 const LIST_PATH = urls.aiObservabilityTraces()
-const COUNTS = { total: 3, errors: 1, feedback: 0, slow: 0, needsReview: 1 }
+const COUNTS = { total: 3, errors: 1, feedback: 0, needsReview: 1 }
 const FIRST_PAGE = makeTraceListPage(['trace-a', 'trace-b'], { counts: COUNTS, nextCursor: 'cursor-2' })
 const SECOND_PAGE = makeTraceListPage(['trace-c'])
 const FIRST_PAGE_PARAMS = { date_from: '-24h', filter_test_accounts: 'false', limit: '50' }

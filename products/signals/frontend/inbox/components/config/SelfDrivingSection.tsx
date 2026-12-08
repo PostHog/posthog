@@ -925,11 +925,11 @@ export function SelfDrivingSection(): JSX.Element {
     useOnMountEffect(() => captureInboxPanelViewed({ panel: 'config' }))
 
     if (teamConfigLoading && teamConfig === null) {
-        return <LemonSkeleton className="h-20 w-full rounded" />
+        return <LemonSkeleton className="h-20 w-full max-w-200 rounded" />
     }
 
     return (
-        <div className="flex flex-col divide-y divide-primary">
+        <div className="flex max-w-200 flex-col divide-y divide-primary">
             <AutonomySettingGroup title="Pull requests" description="Applies to everyone in this project.">
                 <PullRequestGenerationRow />
                 <BaseBranchesRow />

@@ -149,6 +149,22 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "close": "Price in USD at the end of the candle.",
         },
     },
+    "coins_supply_breakdown": {
+        "description": "Current split of each configured coin's supply into circulating and non-circulating parts, with the wallets that hold the non-circulating supply. Requires a Pro API key on the Analyst plan or above.",
+        "docs_url": "https://docs.coingecko.com/reference/coins-id-supply-breakdown",
+        "columns": {
+            "coin_id": "CoinGecko coin id the breakdown was fetched for (joins the coins_list table).",
+            "id": "CoinGecko coin id, as the API returns it.",
+            "symbol": "Coin ticker symbol.",
+            "name": "Coin name.",
+            "total_supply": "Total supply of the coin.",
+            "circulating_supply": "Supply that circulates in the market.",
+            "outstanding_supply": "Outstanding supply of the coin.",
+            "non_circulating_supply": "Supply held in non-circulating wallets.",
+            "last_updated": "Time the supply figures were last updated.",
+            "non_circulating_wallets": "Wallets that hold non-circulating supply: address, label, balance, percentage of total supply, an anomaly flag for an unreliable balance update, and the time each was last updated.",
+        },
+    },
     "exchanges_tickers": {
         "description": "Trading pairs listed on each configured exchange, with last price, volume and spread. The exchange side of the coin-to-exchange lookup that coins_tickers covers from the coin side.",
         "docs_url": "https://docs.coingecko.com/reference/exchanges-id-tickers",

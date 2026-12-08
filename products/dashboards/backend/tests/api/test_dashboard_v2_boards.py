@@ -1,45 +1,26 @@
-import json
-from pathlib import Path
 from typing import Any
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 from rest_framework import status
 
 from posthog.constants import AvailableFeature
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.access_control.backend.models.access_control import AccessControl
-from products.dashboards.backend.facade.contracts import MAX_BOARD_SPEC_BYTES
+from products.board_specs.backend.facade.contracts import CURRENT_SCHEMA_VERSION, MAX_BOARD_SPEC_BYTES
+from products.dashboards.backend.facade import api
 from products.dashboards.backend.facade.enums import BoardManagedBy
 from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Board, DashboardV2BoardVersion
-from products.dashboards.backend.v2.board_schema import CURRENT_SCHEMA_VERSION, upgrade
-
-_FIXTURES = Path(__file__).parent.parent / "fixtures"
-
-
-class TestBoardSchemaUpgrade(SimpleTestCase):
-    @parameterized.expand([(path.name,) for path in sorted(_FIXTURES.glob("dashboard_v2_board_schema_*.json"))])
-    def test_a_stored_board_upgrades_to_the_current_schema_and_keeps_its_content(self, fixture: str) -> None:
-        stored = json.loads((_FIXTURES / fixture).read_text())
-
-        upgraded = upgrade(stored)
-
-        assert upgraded["version"] == CURRENT_SCHEMA_VERSION
-        assert upgraded["aFieldFromANewerClient"] == {"kept": True}
-        assert [tab["id"] for tab in upgraded["tabs"]] == [tab["id"] for tab in stored["tabs"]]
-        tiles = upgraded["tabs"][0]["tiles"]
-        assert [tile["id"] for tile in tiles] == ["t-stat", "t-shared", "s-more"]
-        assert list(upgraded["panels"]) == ["shared-count"] and "widgets" not in upgraded
-        nested = tiles[2]["panel"]["tiles"]
-        assert all("panel" in tile and "widget" not in tile for tile in [*tiles, *nested])
-        assert nested[0]["panel"]["config"] == {"text": "Hello"}
+from products.dashboards.backend.v2.panel_access import PanelAccessRule
 
 
 def _nested(value: Any, depth: int) -> Any:
@@ -105,6 +86,67 @@ class TestDashboardV2Boards(APIBaseTest):
         assert undeleted.status_code == status.HTTP_200_OK, undeleted.json()
         assert self.client.get(self._url(uid)).json()["title"] == "Renamed"
         assert self.client.post(f"{self._url(uid)}undelete/").status_code == status.HTTP_404_NOT_FOUND
+
+    def test_create_update_and_delete_are_in_the_activity_log(self) -> None:
+        uid = self._create(_board("First")).json()["uid"]
+        self.client.put(self._url(uid), {"spec": _board("Second")}, format="json")
+        self.client.delete(self._url(uid))
+
+        rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="Dashboard").order_by("created_at")
+        assert [row.activity for row in rows] == ["created", "updated", "deleted"]
+        updated = rows[1].detail
+        assert updated is not None
+        renamed = {change["field"]: change for change in updated["changes"]}
+        assert "spec" not in renamed
+        assert (renamed["name"]["before"], renamed["name"]["after"]) == ("First", "Second")
+        assert (updated["type"], updated["short_id"]) == ("dashboard_v2", uid)
+        assert rows[2].user == self.user
+
+    def test_list_shows_the_owner_and_when_the_requesting_user_last_viewed_each_board(self) -> None:
+        self._create(_board())
+        listed = self.client.get(self._url()).json()["results"][0]
+        assert listed["created_by"]["email"] == self.user.email
+        assert listed["last_viewed_at"] is None
+
+        self.client.post(
+            f"/api/projects/{self.team.pk}/file_system/log_view/",
+            {"type": "dashboard_v2", "ref": listed["id"], "viewed_at": "2026-12-01T10:00:00Z"},
+        )
+
+        assert self.client.get(self._url()).json()["results"][0]["last_viewed_at"] == "2026-12-01T10:00:00Z"
+        other = User.objects.create_and_join(self.organization, "other@example.com", None)
+        self.client.force_login(other)
+        assert self.client.get(self._url()).json()["results"][0]["last_viewed_at"] is None
+
+    def test_list_query_count_does_not_grow_with_rows_or_creators(self) -> None:
+        self._create(_board("Mine"))
+        # Warm per-request caches so both captures measure the same steady state.
+        self.client.get(self._url())
+        with CaptureQueriesContext(connection) as one_row:
+            self.client.get(self._url())
+
+        for index in range(3):
+            creator = User.objects.create_and_join(self.organization, f"creator{index}@example.com", None)
+            self.client.force_login(creator)
+            self._create(_board(f"Board {index}"))
+        self.client.force_login(self.user)
+        with CaptureQueriesContext(connection) as four_rows:
+            listed = self.client.get(self._url()).json()["results"]
+
+        assert len(listed) == 4
+        assert {row["created_by"]["email"] for row in listed} == {
+            self.user.email,
+            *(f"creator{index}@example.com" for index in range(3)),
+        }
+        assert len(four_rows.captured_queries) == len(one_row.captured_queries)
+
+    def test_a_save_outside_a_request_is_logged(self) -> None:
+        uid = self._create(_board("First")).json()["uid"]
+
+        api.update_board(self.team.pk, uid, self.user.pk, _board("Second"), base_version=1, can_access=lambda *_: True)
+
+        rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="Dashboard", activity="updated")
+        assert [row.user for row in rows] == [self.user]
 
     def test_list_metadata_comes_from_the_document_and_unknown_fields_are_kept(self) -> None:
         spec = {**_board(tags=["web", "web", 3], folder="Team/Growth"), "aFieldFromANewerClient": {"kept": True}}
@@ -235,6 +277,8 @@ class TestDashboardV2Boards(APIBaseTest):
         assert self.client.get(self._url(hidden["uid"])).status_code in (403, 404)
         patched = self.client.put(self._url(hidden["uid"]), {"spec": _board("x")}, format="json")
         assert patched.status_code in (403, 404)
+        activity = self.client.get(f"/api/projects/{self.team.id}/activity_log/?scope=Dashboard").json()["results"]
+        assert {row["detail"]["name"] for row in activity} == {"Shown"}
 
         admin = User.objects.create_and_join(self.organization, "admin@posthog.com", "password")
         OrganizationMembership.objects.filter(user=admin).update(level=OrganizationMembership.Level.ADMIN)
@@ -257,6 +301,108 @@ class TestDashboardV2Boards(APIBaseTest):
 
         assert [row["title"] for row in self.client.get(self._url()).json()["results"]] == ["Granted"]
         assert self.client.get(self._url(granted["uid"])).status_code == status.HTTP_200_OK
+
+    @patch(
+        "products.dashboards.backend.v2.panel_access.PANEL_ACCESS_RULES",
+        (
+            PanelAccessRule(
+                resource="logs",
+                panel_types=frozenset({"gated"}),
+                query_kinds=frozenset({"GatedQuery"}),
+                languages=frozenset({"logql"}),
+            ),
+            PanelAccessRule(
+                resource="error_tracking", panel_types=frozenset(), query_kinds=frozenset({"OtherProjectQuery"})
+            ),
+            PanelAccessRule(resource="error_tracking", panel_types=frozenset({"allowed"}), query_kinds=frozenset()),
+        ),
+    )
+    def test_saving_a_gated_panel_needs_product_access(self) -> None:
+        gated = {"type": "gated", "config": {"query": {"kind": "GatedQuery"}}}
+        tile = {"id": "rec", "place": {"x": 0, "y": 0, "w": 6, "h": 10}, "panel": gated}
+        board = self._create(_board(tabs=[{"id": "main", "title": "Main", "tiles": [tile]}])).json()
+        member = self._member()
+        AccessControl.objects.create(team=self.team, resource="logs", access_level="none")
+        self.client.force_login(member)
+
+        added = self._create(_board(tabs=[{"id": "main", "title": "Main", "tiles": [tile]}]))
+        changed_tile = {**tile, "panel": {**gated, "config": {"query": {"kind": "GatedQuery", "limit": 50}}}}
+        changed = self.client.put(
+            self._url(board["uid"]),
+            {"spec": {**board["spec"], "tabs": [{"id": "main", "title": "Main", "tiles": [changed_tile]}]}},
+            format="json",
+        )
+        copy_tab = {"id": "copy", "title": "Copy", "tiles": [tile]}
+        duplicated = self.client.put(
+            self._url(board["uid"]),
+            {"spec": {**board["spec"], "tabs": [*board["spec"]["tabs"], copy_tab]}},
+            format="json",
+        )
+        renamed = self.client.put(
+            self._url(board["uid"]), {"spec": {**board["spec"], "title": "Renamed"}}, format="json"
+        )
+        shared = self._create(
+            {
+                **_board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {"ref": "p1"}}]}]),
+                "panels": {"p1": gated},
+            }
+        )
+        masked_ref = self._create(
+            {
+                **_board(
+                    tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {"type": "text", "ref": "p1"}}]}]
+                ),
+                "panels": {"p1": {"ref": "p2"}, "p2": gated},
+            }
+        )
+        odd_ref = self._create(
+            _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {"ref": []}}]}])
+        )
+        renamed_type = self._create(
+            _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {**gated, "type": "query"}}]}])
+        )
+        two_products = self._create(
+            _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {**gated, "type": "allowed"}}]}])
+        )
+        native = self._create(
+            _board(
+                tabs=[
+                    {
+                        "id": "main",
+                        "title": "Main",
+                        "tiles": [{**tile, "panel": {"type": "chart", "config": {"targets": [{"language": "logql"}]}}}],
+                    }
+                ]
+            )
+        )
+        other_project = Team.objects.create(organization=self.organization)
+        AccessControl.objects.create(team=other_project, resource="error_tracking", access_level="none")
+        other_query = {"kind": "OtherProjectQuery"}
+        own_target = {"type": "chart", "config": {"targets": [{"query": other_query}]}}
+        cross_target = {"type": "chart", "config": {"targets": [{"query": other_query, "project": other_project.pk}]}}
+        own_project_target = self._create(
+            _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": own_target}]}])
+        )
+        cross_project_target = self._create(
+            _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": cross_target}]}])
+        )
+        odd_type = self._create(
+            _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {"type": []}}]}])
+        )
+
+        assert added.status_code == status.HTTP_403_FORBIDDEN
+        assert changed.status_code == status.HTTP_403_FORBIDDEN
+        assert duplicated.status_code == status.HTTP_403_FORBIDDEN
+        assert renamed.status_code == status.HTTP_200_OK
+        assert shared.status_code == status.HTTP_403_FORBIDDEN
+        assert masked_ref.status_code == status.HTTP_403_FORBIDDEN
+        assert odd_ref.status_code == status.HTTP_201_CREATED
+        assert renamed_type.status_code == status.HTTP_403_FORBIDDEN
+        assert two_products.status_code == status.HTTP_403_FORBIDDEN
+        assert native.status_code == status.HTTP_403_FORBIDDEN
+        assert own_project_target.status_code == status.HTTP_201_CREATED
+        assert cross_project_target.status_code == status.HTTP_403_FORBIDDEN
+        assert odd_type.status_code == status.HTTP_201_CREATED
 
     def test_endpoints_are_not_found_without_the_flag(self) -> None:
         uid = self._create(_board()).json()["uid"]

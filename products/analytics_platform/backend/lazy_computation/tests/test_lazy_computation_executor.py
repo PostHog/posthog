@@ -2056,7 +2056,10 @@ class TestComputationExecutorExecute(BaseTest):
         assert result.computed_at == computed_at
         assert result.served_windows == (
             ServedWindow(
-                start=datetime(2024, 1, 1, tzinfo=UTC), end=datetime(2024, 1, 2, tzinfo=UTC), computed_at=computed_at
+                start=datetime(2024, 1, 1, tzinfo=UTC),
+                end=datetime(2024, 1, 2, tzinfo=UTC),
+                computed_at=computed_at,
+                job_id=ready_job.id,
             ),
         )
 

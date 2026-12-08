@@ -19,9 +19,13 @@ from posthog.models.scoping import team_scope
 from posthog.storage import object_storage
 
 from products.signals.backend.agent_runtime import AgentRuntime
+from products.signals.backend.artefact_schemas import ReportLink
+from products.signals.backend.enums import ReportLinkKind
 from products.signals.backend.facade.rubrics import default_criteria
 from products.signals.backend.models import (
+    ArtefactAttribution,
     SignalReport,
+    SignalReportArtefact,
     SignalReportCheck,
     SignalScoutConfig,
     SignalScoutNote,
@@ -182,6 +186,38 @@ class TestScoutTrialAPI(APIBaseTest):
         assert own_config["emit"] is True
         config.refresh_from_db()
         assert config.emit is False
+
+    def test_edited_live_report_pages_its_relationships_in_a_trial(self) -> None:
+        live = SignalReport.objects.create(team=self.team, title="Live report", status=SignalReport.Status.READY)
+        for title in ("first link", "second link"):
+            linked = SignalReport.objects.create(team=self.team, title=title, status=SignalReport.Status.READY)
+            SignalReportArtefact.add_log(
+                team_id=self.team.id,
+                report_id=str(live.id),
+                content=ReportLink(kind=ReportLinkKind.FOLLOW_UP_OF, report_id=str(linked.id)),
+                attribution=ArtefactAttribution.system(),
+            )
+        ScoutTrialStore(self.trial_run).capture_report(
+            TrialReport(
+                id=str(live.id),
+                source_report_id=str(live.id),
+                document={"title": "Private edit", "updated_at": timezone.now().isoformat()},
+                edits=[{"title": "Private edit"}],
+            ),
+            idempotency_key="edited",
+        )
+        self._as_trial()
+
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/signals/reports/{live.id}/",
+            {"relationships_offset": 1, "relationships_limit": 1},
+        )
+
+        assert response.status_code == 200, response.data
+        assert response.json()["title"] == "Private edit"
+        relationships = response.json()["relationships"]
+        assert [link["report"]["title"] for link in relationships["relationships"]] == ["second link"]
+        assert relationships["next_offset"] is None
 
     @parameterized.expand(["emit-signal", "report-check-create", "report-check-cancel", "check-result"])
     def test_unsupported_write_invalidates_own_trial_without_touching_another_run(self, action: str) -> None:

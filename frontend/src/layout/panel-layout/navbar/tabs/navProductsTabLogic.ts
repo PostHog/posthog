@@ -22,7 +22,7 @@ import type { PreflightStatus, TeamPublicType, TeamType } from '~/types'
 
 import * as decisionsApi from 'products/ml_inference/frontend/generated/api'
 
-import { withProductShortcutHref } from '../../ProjectTree/defaultTree'
+import { withProductShortcutHrefs } from '../../ProjectTree/defaultTree'
 import { projectTreeDataLogic } from '../../ProjectTree/projectTreeDataLogic'
 import { projectTreeLogic } from '../../ProjectTree/projectTreeLogic'
 import { findProductShortcut, shortcutFromEntry } from '../../ProjectTree/utils'
@@ -646,7 +646,7 @@ export const navProductsTabLogic = kea<navProductsTabLogicType>([
                             actions.saveStarredProductsFailure()
                             return
                         }
-                        actions.loadShortcutsSuccess((shortcuts as FileSystemEntry[]).map(withProductShortcutHref))
+                        actions.loadShortcutsSuccess(withProductShortcutHrefs(shortcuts as FileSystemEntry[]))
                     } catch (error) {
                         console.error('Failed to save starred products:', error)
                         lemonToast.error('Could not save your starred products. Try again.')

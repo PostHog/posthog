@@ -131,7 +131,7 @@ export interface LinkedScanner {
     id: string
     name: string
     scannerType: ScannerTypeEnumApi
-    observationsThisMonth: number
+    observationsThisPeriod: number
     /** Saved off on a draft experiment; it turns on when the experiment launches. */
     startsAtLaunch: boolean
 }
@@ -302,6 +302,7 @@ const RETENTION_PERIOD_DAYS: Record<SessionRecordingRetentionPeriod, number> = {
     legacy: 30,
     '30d': 30,
     '90d': 90,
+    '6m': 180,
     '1y': 365,
     '5y': 365 * 5,
 }
@@ -612,7 +613,7 @@ export interface experimentReplayTabLogicActions {
         linkedScanners: {
             id: string
             name: string
-            observationsThisMonth: number
+            observationsThisPeriod: number
             scannerType: ScannerTypeEnumApi
             startsAtLaunch: boolean
         }[],
@@ -621,7 +622,7 @@ export interface experimentReplayTabLogicActions {
         linkedScanners: {
             id: string
             name: string
-            observationsThisMonth: number
+            observationsThisPeriod: number
             scannerType: ScannerTypeEnumApi
             startsAtLaunch: boolean
         }[]
@@ -1085,7 +1086,7 @@ export const experimentReplayTabLogic = kea<experimentReplayTabLogicType>([
                             id: scanner.id,
                             name: scanner.name,
                             scannerType: scanner.scanner_type,
-                            observationsThisMonth: scanner.observations_this_month,
+                            observationsThisPeriod: scanner.observations_this_period,
                             startsAtLaunch:
                                 !scanner.enabled &&
                                 (scanner.scanner_config as { start_on_launch?: boolean } | null)?.start_on_launch ===

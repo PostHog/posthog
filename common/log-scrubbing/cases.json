@@ -365,6 +365,16 @@
         [
             "GET https://example.com/?next=%2Fa%3Fcode%3Dfake done",
             "GET https://example.com/?next=%2Fa%3Fcode%3D[REDACTED] done"
+        ],
+        ["Authorization: Api-Key fake0token0value0x1 retrying", "Authorization: [REDACTED] retrying"],
+        ["Proxy-Authorization: Api-Key fake0token0value0x1 retrying", "Proxy-Authorization: [REDACTED] retrying"],
+        [
+            "GET https://example.com/cb?%63ode=fake-code-1&s%69g=fake-sig-2&%4B%45Y=fake-key-3&page=2 failed",
+            "GET https://example.com/cb?%63ode=[REDACTED]&s%69g=[REDACTED]&%4B%45Y=[REDACTED]&page=2 failed"
+        ],
+        [
+            "short sk_live_fake AKIAFAKE eyJustText ASIAN-markets stay",
+            "short sk_live_fake AKIAFAKE eyJustText ASIAN-markets stay"
         ]
     ],
     "fields": [

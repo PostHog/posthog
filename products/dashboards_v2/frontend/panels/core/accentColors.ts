@@ -3,7 +3,7 @@ export const ACCENT_COLOR_KEYS = ['blue', 'green', 'yellow', 'red', 'purple'] as
 
 export type AccentColor = (typeof ACCENT_COLOR_KEYS)[number]
 
-/** Each is a theme color, so it follows light and dark mode. */
+/** Each is a theme color, so it follows light and dark mode. A host can replace one through `AppearanceProvider`. */
 export const ACCENT_COLORS: Record<AccentColor, { label: string; css: string }> = {
     blue: { label: 'Blue', css: 'var(--color-blue-500)' },
     green: { label: 'Green', css: 'var(--color-green-500)' },
@@ -16,10 +16,17 @@ export const ACCENT_COLORS: Record<AccentColor, { label: string; css: string }> 
 export const HEX_COLOR = /^#[0-9a-f]{6}$/i
 
 function isAccentColor(color: string): color is AccentColor {
-    return Object.hasOwn(ACCENT_COLORS, color)
+    return (ACCENT_COLOR_KEYS as readonly string[]).includes(color)
 }
 
-/** A named color's CSS, or a custom hex color as it is. */
+export function accentColorVar(color: AccentColor): string {
+    return `--dv2-accent-${color}`
+}
+
+/**
+ * A named color as a CSS variable, so a host's own accent colors apply without any tile reading them; any other saved
+ * color as it is.
+ */
 export function colorCss(color: string): string {
-    return isAccentColor(color) ? ACCENT_COLORS[color].css : color
+    return isAccentColor(color) ? `var(${accentColorVar(color)}, ${ACCENT_COLORS[color].css})` : color
 }

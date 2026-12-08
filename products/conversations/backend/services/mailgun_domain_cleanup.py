@@ -35,8 +35,10 @@ ORPHAN_MIN_AGE = timedelta(hours=1)
 # a Mailgun registration created this close to its first channel, so a later reclaim stays unowned.
 BACKFILL_MATCH_WINDOW = timedelta(minutes=10)
 # Both the newest channel and the Mailgun registration must be this old, so a verify that registers an
-# expired domain again starts a new period.
-ABANDONED_SETUP_AGE = timedelta(days=90)
+# expired domain again starts a new period. Setups that complete verify within days of connecting, and
+# every unverified registration holds one of the account's capped domain slots, so a week is enough.
+# A setup that verifies after this gets new DNS records, because verify registers the domain again.
+ABANDONED_SETUP_AGE = timedelta(days=7)
 MAX_DELETIONS_PER_RUN = 100
 MAX_PRUNE_CHECKS_PER_RUN = 100
 DELETE_PAUSE_SECONDS = 0.1
