@@ -3,6 +3,8 @@ from uuid import UUID, uuid4
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
 from unittest.mock import patch
 
+from django.utils import timezone
+
 from parameterized import parameterized
 
 from posthog.clickhouse.client import sync_execute
@@ -27,6 +29,7 @@ from products.mcp_analytics.backend.intent_topics.invalidation import (
     snapshot_barrier,
 )
 from products.mcp_analytics.backend.models import (
+    MCPIntentClusteringRun,
     MCPIntentClusterSnapshot,
     MCPIntentEmbeddingCache,
     MCPIntentErasure,
@@ -190,6 +193,17 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         admit_writer(self.sibling, kind="legacy", run_id="example-writer")
         freeze_writes(self.sibling, invalidation_id=token)
         assert has_pending_registered_writers(self.team, invalidation_id=token)
+
+    def test_unfinished_writer_keeps_erasure_pending_when_the_drain_provider_misses_it(self) -> None:
+        run = admit_writer(self.sibling, kind="legacy", run_id="example-writer")
+        erasure = self._prepare(uuid4())
+        with self.assertRaisesMessage(IntentErasurePending, "has not finished"):
+            complete_intent_erasure(erasure=erasure)
+        with self.assertRaises(IntentWritesFrozen):
+            self._admit(self.sibling)
+        with team_scope(self.team.pk):
+            MCPIntentClusteringRun.objects.filter(pk=run.pk).update(writer_completed_at=timezone.now())
+        complete_intent_erasure(erasure=erasure)
 
     def test_stale_fill_is_rejected_after_an_erasure_froze_and_reopened_the_project(self) -> None:
         with (

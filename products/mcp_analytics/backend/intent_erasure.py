@@ -225,6 +225,16 @@ def _require_source_verification(project: Team, erasure: IntentErasure) -> None:
 
 def _purge_and_verify(*, erasure: IntentErasure, cluster: ClickhouseCluster) -> None:
     _assert_writers_drained(erasure=erasure, cluster=cluster)
+    # The drain provider can miss an admitted writer. Its registration is deleted below, so check it first.
+    if (
+        MCPIntentClusteringRun.objects.unscoped()
+        .using(_WRITER_DB)
+        .filter(
+            team_id__in=erasure.source_team_ids, writer_registered_at__isnull=False, writer_completed_at__isnull=True
+        )
+        .exists()
+    ):
+        raise IntentErasurePending("A registered intent writer has not finished")
     _run_purge("storage_purge", erasure=erasure, cluster=cluster)
     _run_purge("rollups_purge", erasure=erasure, cluster=cluster)
     for team_id in erasure.source_team_ids:
