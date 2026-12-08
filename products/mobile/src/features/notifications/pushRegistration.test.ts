@@ -50,6 +50,7 @@ const expoToken = Notifications.getExpoPushTokenAsync as jest.MockedFunction<typ
 const KEY = 'https://us.posthog.com|user-1'
 const US = 'https://us.posthog.com'
 const EU = 'https://eu.posthog.com'
+const SELF_HOSTED = 'https://posthog.example.com'
 const DEVICE = 'ExponentPushToken[device]'
 
 async function tick(): Promise<void> {
@@ -63,6 +64,8 @@ const server = {
     /** `{host}|{push token}` to the users registered for it. */
     rows: new Map<string, Set<string>>(),
     offline: new Set<string>(),
+    /** OAuth refresh token to its owner. A refresh token is valid only on its owner's host. */
+    refreshTokens: new Map<string, { host: string; user: string }>(),
     sent: [] as { host: string; path: string; key: string }[],
 }
 
@@ -73,9 +76,26 @@ function json(status: number, body: unknown): Response {
 async function answer(url: string, init: RequestInit | undefined): Promise<Response> {
     const { origin, pathname } = new URL(url)
     const key = (init?.headers as Record<string, string> | undefined)?.Authorization?.replace('Bearer ', '') ?? ''
-    server.sent.push({ host: origin, path: pathname, key })
+    if (pathname !== '/oauth/token') {
+        server.sent.push({ host: origin, path: pathname, key })
+    }
     if (server.offline.has(origin)) {
         throw new TypeError('Network request failed')
+    }
+    if (pathname === '/oauth/token') {
+        const { refresh_token: refreshToken } = JSON.parse(init?.body as string) as { refresh_token: string }
+        server.sent.push({ host: origin, path: pathname, key: refreshToken })
+        const owner = server.refreshTokens.get(refreshToken)
+        if (!owner || owner.host !== origin) {
+            return json(400, { error: 'invalid_grant' })
+        }
+        const { user } = owner
+        server.keys.set(`${user}-key-refreshed`, { host: origin, user })
+        return json(200, {
+            access_token: `${user}-key-refreshed`,
+            refresh_token: `${user}-refresh-2`,
+            expires_in: 3600,
+        })
     }
     const owner = server.keys.get(key)
     if (!owner || owner.host !== origin) {
@@ -369,6 +389,7 @@ describe('push registration across session transitions', () => {
             server.keys.clear()
             server.rows.clear()
             server.offline.clear()
+            server.refreshTokens.clear()
             server.sent = []
             installAuthProvider()
         })
@@ -380,7 +401,11 @@ describe('push registration across session transitions', () => {
 
         /** Every request carried the key of an account on the host it went to, so no token reached another host. */
         function expectEveryKeyOnItsOwnHost(): void {
-            expect(server.sent.filter(({ host, key }) => server.keys.get(key)?.host !== host)).toEqual([])
+            expect(
+                server.sent.filter(
+                    ({ host, key }) => (server.keys.get(key) ?? server.refreshTokens.get(key))?.host !== host
+                )
+            ).toEqual([])
         }
 
         async function signedInAsAda(bobHost: string): Promise<{ ada: StoredAccount; bob: StoredAccount }> {
@@ -441,6 +466,34 @@ describe('push registration across session transitions', () => {
                 expectEveryKeyOnItsOwnHost()
             }
         )
+
+        test('a retry refreshes the expired token of the account that owes a removal and removes it', async () => {
+            const { ada, bob } = await signedInAsAda(EU)
+            server.offline.add(US)
+            await act(() => useAuthStore.getState().switchAccount(bob.key, { from: 'settings' }))
+            await waitFor(() => expect(registrations()).toEqual([`${US} ada`, `${EU} bob`]))
+            await writeAccountSlot(
+                ada.key,
+                {
+                    kind: 'oauth',
+                    accessToken: 'ada-key',
+                    refreshToken: 'ada-refresh',
+                    expiresAt: Date.now() - 1,
+                    grantedScopes: null,
+                    requestedScopes: null,
+                },
+                { host: US, clientId: 'example-client', method: 'oauth', userUuid: 'ada' }
+            )
+            server.refreshTokens.set('ada-refresh', { host: US, user: 'ada' })
+            server.offline.delete(US)
+
+            await act(() => settleOwedRemovals())
+
+            expect(registrations()).toEqual([`${EU} bob`])
+            expect(usePushStore.getState().owed).toEqual([])
+            expect(useAuthStore.getState().accounts.find((account) => account.key === ada.key)?.needsSignIn).toBe(false)
+            expectEveryKeyOnItsOwnHost()
+        })
 
         test('signing out of an account whose removal still fails keeps it, with its credentials, for a retry', async () => {
             const { ada, bob } = await signedInAsAda(EU)
@@ -516,6 +569,29 @@ describe('push registration across session transitions', () => {
             } finally {
                 stopSwitchTask()
             }
+        })
+
+        test('removals that hang on several hosts hold the push queue for one request deadline', async () => {
+            const ada = await storedAccount(US, 'ada', 3)
+            const carol = await storedAccount(SELF_HOSTED, 'carol', 2)
+            const bob = await storedAccount(EU, 'bob', 1)
+            activate(bob, [ada, carol, bob])
+            const owed = [
+                { account: ada.key, host: US, token: DEVICE },
+                { account: carol.key, host: SELF_HOSTED, token: DEVICE },
+            ]
+            usePushStore.setState({ owed })
+            globalThis.fetch = jest.fn(() => new Promise<Response>(() => undefined)) as unknown as typeof fetch
+            jest.useFakeTimers()
+            let settled = false
+
+            void settleOwedRemovals().then(() => {
+                settled = true
+            })
+            await jest.advanceTimersByTimeAsync(4_000)
+
+            expect(settled).toBe(true)
+            expect(usePushStore.getState().owed).toEqual(owed)
         })
     })
 })

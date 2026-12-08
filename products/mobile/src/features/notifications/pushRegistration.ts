@@ -10,7 +10,7 @@ import {
     unregisterPushTokenFor,
 } from '@/api/pushTokens'
 import { TransportError } from '@/api/transport'
-import { type AccountRef, useAuthStore } from '@/auth/authStore'
+import { type AccountRef, refreshInactiveAccount, useAuthStore } from '@/auth/authStore'
 import { getSessionAccountKey, getSessionIdentity, readAccountSession, sessionGeneration } from '@/auth/tokens'
 import { track } from '@/lib/analytics'
 import { toError } from '@/lib/errors'
@@ -256,7 +256,7 @@ async function credentialsOf(account: string): Promise<AccountCredentials | null
         return null
     }
     // A refresh here could race a switch that refreshes the same slot, and a reused refresh token revokes the whole
-    // token family. The account refreshes its token when it becomes active again.
+    // token family. `settleOwedRemovals` refreshes the slot first, between session transitions.
     const { tokens, identity } = read.session
     if (tokens.expiresAt !== null && tokens.expiresAt - Date.now() < CREDENTIALS_MARGIN_MS) {
         return null
@@ -284,20 +284,31 @@ async function settleOnce(): Promise<void> {
     // An account without a usable slot cannot authenticate the removal. A later registration on its host still
     // deletes its row there.
     settleRemovals((removal) => !accounts.some((account) => account.key === removal.account && !account.needsSignIn))
-    for (const removal of usePushStore.getState().owed) {
-        // The active account's own registration settles what it owes.
-        if (removal.account === activeAccountKey) {
-            continue
-        }
-        try {
-            await removeOwed(removal)
-        } catch {
-            // Kept for the next launch, return to the app or switch.
-        }
+    // The active account's own registration settles what it owes. Each removal goes to its own host and has its own
+    // deadline, so the sweep holds the shared queue for one deadline, not one per host. A failed removal stays owed for
+    // the next launch, return to the app or switch.
+    const removals = usePushStore.getState().owed.filter((removal) => removal.account !== activeAccountKey)
+    await Promise.allSettled(removals.map(removeOwed))
+}
+
+/** Refreshes the expiring tokens of inactive accounts that owe a removal, so the removal can authenticate. */
+async function refreshOwingAccounts(): Promise<void> {
+    await waitForPushHydration()
+    const { status, activeAccountKey } = useAuthStore.getState()
+    if (status !== 'signed_in') {
+        return
+    }
+    const owing = new Set(usePushStore.getState().owed.map((removal) => removal.account))
+    owing.delete(activeAccountKey ?? '')
+    for (const account of owing) {
+        await refreshInactiveAccount(account)
     }
 }
 
-export function settleOwedRemovals(): Promise<void> {
+export async function settleOwedRemovals(): Promise<void> {
+    // Before the removals join the push queue: the sign out of an inactive account waits on that queue from inside a
+    // session transition, so a queued task that waits for a transition would never finish.
+    await refreshOwingAccounts().catch(() => undefined)
     return enqueue(settleOnce).catch(() => undefined)
 }
 

@@ -50,7 +50,8 @@ A record stays until one of these happens:
 - the account leaves the device: a sign out of it, or an expiry (`addAccountRemovedTask()`). An account marked `needsSignIn` has no credentials left, so its record is dropped too.
 
 A retry reads the inactive account's slot with `readAccountSession()` and sends that slot's access token to that slot's host.
-It never uses the active session. It does not refresh an expired access token, because a refresh outside a session transition could race a switch that refreshes the same slot, and a reused refresh token revokes the whole token family. Such a record waits until the account becomes active again or leaves the device.
+It never uses the active session. When that access token is within a minute of its expiry, the retry first refreshes it with `refreshInactiveAccount()`, which runs as a session transition, because a refresh outside one could race a switch that refreshes the same slot, and a reused refresh token revokes the whole token family. A refused refresh marks the account `needsSignIn`, as a switch to it would.
+The retries for different hosts run at the same time, so hosts that do not answer hold the push queue for one request deadline.
 
 Signing out of an inactive account runs `addInactiveSignOutTask()` first, so its owed removal goes while its slot still holds its tokens. The sign out refreshes an expired access token first, inside the session transition, so no switch can refresh the same slot at the same time. A removal still owed afterwards fails the sign out and keeps the account, its credentials and the record, as a failed unregister does for the active account. "Sign out of all accounts" settles every inactive account before it signs out of the active one, so a failure leaves all of them signed in.
 

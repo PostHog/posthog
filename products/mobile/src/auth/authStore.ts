@@ -391,6 +391,7 @@ let sessionTransitions: Promise<void> = Promise.resolve()
 let transitionsRunning = 0
 const hydration = createPersistHydrationGate()
 let settleLaunch: (account: AccountRef | null) => void = () => undefined
+let refreshStoredAccount: (account: StoredAccount) => Promise<unknown> = async () => undefined
 const launched = new Promise<AccountRef | null>((resolve) => {
     settleLaunch = resolve
 })
@@ -693,6 +694,8 @@ export const useAuthStore = create<AuthState>()(
                 }
                 return { ...stored, tokens: next }
             }
+
+            refreshStoredAccount = preflight
 
             const switchTo = async (
                 target: StoredAccount,
@@ -1529,6 +1532,27 @@ export function refreshAccessToken(): Promise<string | null> {
         accountRefreshes.set(key, promise)
     }
     return promise
+}
+
+/**
+ * Refreshes an inactive account's access token in its own slot when it is within a minute of its expiry, so work that
+ * must authenticate as that account, such as an owed push removal, does not wait until it becomes active again. It
+ * runs as a session transition, so it cannot race a switch or a sign out that reads or refreshes the same slot. A
+ * refused refresh marks the account `needsSignIn`, as a switch to it would. While another transition runs it does
+ * nothing, because a caller inside that transition would wait for itself.
+ */
+export async function refreshInactiveAccount(key: string): Promise<void> {
+    if (transitionsRunning > 0) {
+        return
+    }
+    await serializeSessionTransition(async () => {
+        const { status, activeAccountKey, accounts } = useAuthStore.getState()
+        const account = accounts.find((candidate) => candidate.key === key)
+        if (status !== 'signed_in' || key === activeAccountKey || !account || account.needsSignIn) {
+            return
+        }
+        await refreshStoredAccount(account).catch(() => undefined)
+    })
 }
 
 function refreshBeforeForegroundMargin(): void {
