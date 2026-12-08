@@ -629,6 +629,7 @@ CONNECTION_SAVE_REASON = (
 CONNECTION_MATERIALIZE_REASON = "Views that run on a direct connection cannot be materialized yet."
 CONNECTION_LINEAGE_REASON = "Views that run on a direct connection have no lineage yet."
 CONNECTION_CLICKHOUSE_REFERENCE_REASON = "HogQL queries cannot reference a view that runs on a direct connection."
+ENDPOINT_VIEW_REFUSAL = "This view belongs to an endpoint. Make this change from the endpoint instead."
 
 VIEW_ENGINE_ANNOTATIONS = {
     "executionTarget": "engine_execution_target",
