@@ -22,16 +22,20 @@ from django.db import transaction
 from django.http import HttpResponseRedirect
 from django.http.response import HttpResponseBase
 
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from posthog.exceptions_capture import capture_exception
+from posthog.helpers.two_factor_session import enforce_two_factor, missing_two_factor_step
+from posthog.helpers.verified_domain_enforcement import VERIFIED_DOMAIN_REQUIRED_ERROR
 from posthog.ip_restrictions import enforce_ip_restrictions
 from posthog.middleware import organization_block_page
 from posthog.models.oauth import OAuthApplication
 from posthog.models.organization import OrganizationMembership
+from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -223,7 +227,15 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
             "consent_required", True
         )
 
-    if is_trusted_partner and len(memberships) == 1 and len(non_demo_teams) == 1:
+    # This plain Django view skips the 2FA and verified-domain checks of session auth, so an unmet
+    # policy sends the user to the consent page, whose confirm call enforces it.
+    if (
+        is_trusted_partner
+        and len(memberships) == 1
+        and len(non_demo_teams) == 1
+        and missing_two_factor_step(request, user, memberships[0].organization) is None
+        and not OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, memberships[0].organization)
+    ):
         organization = memberships[0].organization
         team = non_demo_teams[0]
 
@@ -369,6 +381,12 @@ class AuthorizeConfirmView(APIView):
                     )
                     success_properties["partner_organization"] = "created" if created else "reused"
 
+                # Session auth checks the 2FA and verified-domain policies of the current organization
+                # only, and the code never meets either check later, so the policies of the project's
+                # organization are checked here.
+                enforce_two_factor(request, user, team.organization)
+                if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization):
+                    raise PermissionDenied(detail=VERIFIED_DOMAIN_REQUIRED_ERROR, code="verified_domain_required")
                 code = _claim_or_roll_back(pending, pending_key, user_id=user.id, team=team)
         except (PartnerOrganizationChanged, ProjectCreationRefusedError) as refused:
             return _partner_team_refused_response(confirm_partner, refused)
