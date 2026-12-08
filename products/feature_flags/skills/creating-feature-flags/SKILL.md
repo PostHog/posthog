@@ -144,7 +144,8 @@ Offer the options that fit this flag:
   - When you already wrote the code, offer to open the PR, so the code and the flag land together.
 - An experiment, only when the person sounds unsure which version works better.
 
-For a flag created off, always include turning it on at a set time. PostHog makes that change itself as a scheduled change, and it can schedule each step of a rollout plan the same way.
+For a flag created off, always include turning it on at a set time. PostHog makes that change itself as a scheduled change.
+It can schedule a rollout step the same way, but only a step that doesn't wait on a check, because a schedule runs whether or not the check passed.
 For a flag created on, or a `disable-` kill switch, recommend the flag's code, and still offer two or more options, such as adding the check, opening the PR when you already wrote the code, or adding the check wherever else the feature shows. Never offer to turn on a `disable-` flag.
 
 Turn the flag on or schedule a change only after the person picks that option, and for a schedule, a date and time.
