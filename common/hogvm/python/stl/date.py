@@ -63,7 +63,9 @@ def fromUnixTimestamp(timestamp: int | float):
 
 
 def toUnixTimestampMilli(date, timezone: Optional[str] = None):
-    return int(toUnixTimestamp(date, timezone) * 1000)
+    from common.hogvm.python.utils import checked_mul
+
+    return int(checked_mul(toUnixTimestamp(date, timezone), 1000))
 
 
 def fromUnixTimestampMilli(timestamp: int):

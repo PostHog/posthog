@@ -2004,3 +2004,57 @@ class TestBytecodeExecute:
         assert self._run("plus(3, 4)") == 7
         assert self._run("plus('a', 'b')") == "ab"
         assert self._run("minus(10, 4)") == 6
+
+        with pytest.raises(HogVMMemoryExceededException):
+            execute_bytecode(
+                create_bytecode(parse_expr("jsonStringify(delStr)")).bytecode,
+                globals={"delStr": "\x7f" * 100},
+                memory_limit=400,
+            )
+        with pytest.raises(HogVMMemoryExceededException):
+            execute_bytecode(
+                create_bytecode(parse_expr("arrayStringConcat(nested)")).bytecode,
+                globals={"nested": [["\U000e0001" * 100]]},
+                memory_limit=500,
+            )
+        with pytest.raises(HogVMMemoryExceededException):
+            execute_bytecode(
+                create_bytecode(parse_expr("arrayStringConcat(nested)")).bytecode,
+                globals={"nested": [{"\U000e0001" * 60: "\U000e0001" * 60}]},
+                memory_limit=700,
+            )
+        with pytest.raises(HogVMMemoryExceededException):
+            execute_bytecode(
+                create_bytecode(parse_expr("concat(fnObj)")).bytecode,
+                globals={
+                    "fnObj": {
+                        "__hogCallable__": "local",
+                        "name": "`" * 400,
+                        "argCount": 0,
+                        "ip": 0,
+                        "upvalueCount": 0,
+                    }
+                },
+                memory_limit=750,
+            )
+        with pytest.raises(HogVMException):
+            execute_bytecode(
+                create_bytecode(parse_expr("toUnixTimestampMilli(badDt)")).bytecode,
+                globals={"badDt": {"__hogDateTime__": True, "dt": "x" * 100, "zone": "UTC"}},
+            )
+        with pytest.raises(HogVMException):
+            execute_bytecode(
+                create_bytecode(parse_expr("dateAdd('week', 'x', dt)")).bytecode,
+                globals={"dt": {"__hogDateTime__": True, "dt": 1700000000.0, "zone": "UTC"}},
+            )
+        with pytest.raises(HogVMException):
+            execute_bytecode(
+                create_bytecode(parse_expr("dateAdd('year', [1], dt)")).bytecode,
+                globals={"dt": {"__hogDateTime__": True, "dt": 1700000000.0, "zone": "UTC"}},
+            )
+        boundary_text = "a" * 4094 + "bc def ghi"
+        assert execute_bytecode(
+            create_bytecode(parse_expr("splitByString(null, txt, 2)")).bytecode,
+            globals={"txt": boundary_text},
+            memory_limit=20_000,
+        ).result == ["a" * 4094 + "bc", "def"]

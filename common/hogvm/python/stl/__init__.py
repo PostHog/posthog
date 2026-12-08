@@ -21,6 +21,7 @@ from ..utils import (
     _require_string,
     _validate_regex_pattern,
     checked_add,
+    checked_mul,
     checked_sub,
     get_nested_value,
     like,
@@ -41,7 +42,7 @@ from .date import (
     toUnixTimestampMilli,
 )
 from .ip import isIPAddressInRange
-from .print import print_hog_string_output, singlequote_escape_chars_map
+from .print import backquote_escape_chars_map, print_hog_string_output, singlequote_escape_chars_map
 
 if TYPE_CHECKING:
     from posthog.models import Team
@@ -569,11 +570,11 @@ def date_add(args: list[Any], team: Optional["Team"], stdout: Optional[list[str]
     elif unit == "week":
         # dateAdd('week', x, ...) = dateAdd('day', x*7, ...)
         unit = "day"
-        amount = amount * 7
+        amount = checked_mul(amount, 7)
     elif unit == "year":
         # year intervals: adding year means 12 months
         unit = "month"
-        amount = amount * 12
+        amount = checked_mul(amount, 12)
     else:
         raise ValueError(f"Unsupported interval unit: {unit}")
 
@@ -912,7 +913,8 @@ def _range_memory_cost(args: list[Any]) -> int:
     return (max(0, length) + 1) * COST_PER_UNIT
 
 
-_JSON_SHORT_ESCAPES = frozenset({'"', "\\", "\b", "\f", "\n", "\r", "\t"})
+_ESTIMATE_CHUNK_SIZE = 4096
+_SIMPLE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*$")
 
 
 def _normalize_json_indent(args: list[Any]) -> int | None:
@@ -930,17 +932,10 @@ def _normalize_split_limit(args: list[Any]) -> int | None:
 def _utf8_byte_length(text: str) -> int:
     if text.isascii():
         return len(text)
-    total = 0
-    for code in map(ord, text):
-        if code < 0x80:
-            total += 1
-        elif code < 0x800:
-            total += 2
-        elif code < 0x10000:
-            total += 3
-        else:
-            total += 4
-    return total
+    return sum(
+        len(text[i : i + _ESTIMATE_CHUNK_SIZE].encode("utf-8", "surrogatepass"))
+        for i in range(0, len(text), _ESTIMATE_CHUNK_SIZE)
+    )
 
 
 def _int_decimal_length(value: int) -> int:
@@ -951,22 +946,37 @@ def _int_decimal_length(value: int) -> int:
 
 
 def _escaped_single_quote_length(text: str) -> int:
-    return 2 + sum(len(singlequote_escape_chars_map.get(ch, ch)) for ch in text)
+    return 2 + len(text) + sum(text.count(ch) * (len(repl) - 1) for ch, repl in singlequote_escape_chars_map.items())
+
+
+def _escaped_identifier_length(identifier: Any) -> int:
+    if isinstance(identifier, int):
+        return _int_decimal_length(identifier)
+    if not isinstance(identifier, str):
+        return 10
+    if _SIMPLE_IDENTIFIER_RE.match(identifier):
+        return len(identifier)
+    return (
+        2
+        + len(identifier)
+        + sum(identifier.count(ch) * (len(repl) - 1) for ch, repl in backquote_escape_chars_map.items())
+    )
 
 
 def _json_escaped_str_length(text: str) -> int:
-    total = 2
-    for ch in text:
-        code = ord(ch)
-        if ch in _JSON_SHORT_ESCAPES:
-            total += 2
-        elif code < 0x20 or (0x80 <= code <= 0xFFFF):
-            total += 6
-        elif code > 0xFFFF:
-            total += 12
-        else:
-            total += 1
-    return total
+    if len(text) <= _ESTIMATE_CHUNK_SIZE:
+        return len(json.dumps(text))
+    return 2 + sum(
+        len(json.dumps(text[i : i + _ESTIMATE_CHUNK_SIZE])) - 2 for i in range(0, len(text), _ESTIMATE_CHUNK_SIZE)
+    )
+
+
+def _python_repr_str_length(text: str) -> int:
+    if len(text) <= _ESTIMATE_CHUNK_SIZE:
+        return len(repr(text))
+    return 2 + sum(
+        len(repr("'\"" + text[i : i + _ESTIMATE_CHUNK_SIZE])) - 5 for i in range(0, len(text), _ESTIMATE_CHUNK_SIZE)
+    )
 
 
 def _estimate_hog_container_length(obj: Any, marked: set[int]) -> int:
@@ -1015,9 +1025,7 @@ def _estimate_hog_value_length(obj: Any, marked: set[int]) -> int:
             return _estimate_hog_value_length(obj["callable"], marked)
         if is_hog_callable(obj):
             name = obj.get("name", "lambda")
-            return (
-                6 + (len(name) if isinstance(name, str) else 10) + _estimate_hog_value_length(obj["argCount"], marked)
-            )
+            return 6 + _escaped_identifier_length(name) + _estimate_hog_value_length(obj["argCount"], marked)
         if is_hog_error(obj):
             base = len(str(obj["type"])) + 2 + _estimate_hog_value_length(obj["message"], marked)
             if obj.get("payload") is not None:
@@ -1028,13 +1036,13 @@ def _estimate_hog_value_length(obj: Any, marked: set[int]) -> int:
     return len(str(obj))
 
 
-def _estimate_python_str_length(obj: Any, marked: set[int]) -> int:
+def _estimate_python_str_length(obj: Any, marked: set[int], nested: bool = False) -> int:
     if obj is None or obj is True:
         return 4
     if obj is False:
         return 5
     if isinstance(obj, str):
-        return len(obj)
+        return _python_repr_str_length(obj) if nested else len(obj)
     if isinstance(obj, int):
         return _int_decimal_length(obj)
     if isinstance(obj, float):
@@ -1048,15 +1056,15 @@ def _estimate_python_str_length(obj: Any, marked: set[int]) -> int:
                 if not obj:
                     return 2
                 items = sum(
-                    (_estimate_python_str_length(k, marked) + (2 if isinstance(k, str) else 0))
+                    _estimate_python_str_length(k, marked, nested=True)
                     + 2
-                    + (_estimate_python_str_length(v, marked) + (2 if isinstance(v, str) else 0))
+                    + _estimate_python_str_length(v, marked, nested=True)
                     for k, v in obj.items()
                 )
                 return 2 + items + 2 * (len(obj) - 1)
             if not obj:
                 return 2
-            items = sum(_estimate_python_str_length(v, marked) + (2 if isinstance(v, str) else 0) for v in obj)
+            items = sum(_estimate_python_str_length(v, marked, nested=True) for v in obj)
             return 2 + items + 2 * (len(obj) - 1) + (1 if isinstance(obj, tuple) and len(obj) == 1 else 0)
         finally:
             marked.remove(id(obj))
@@ -1191,16 +1199,35 @@ def _array_string_concat_memory_cost(args: list[Any]) -> int:
 
 
 def _whitespace_split_cost(string: str, max_parts: int | None) -> int:
+    bounded = max_parts is not None and max_parts >= 0
     parts = 0
     chars = 0
-    bounded = max_parts is not None and max_parts >= 0
-    for match_obj in re.finditer(r"\S+", string):
-        if bounded and max_parts is not None and parts == max_parts:
-            parts += 1
-            chars += len(string) - match_obj.start()
-            break
-        parts += 1
-        chars += match_obj.end() - match_obj.start()
+    prev_ended_non_ws = False
+    for i in range(0, len(string), _ESTIMATE_CHUNK_SIZE):
+        chunk = string[i : i + _ESTIMATE_CHUNK_SIZE]
+        tokens = chunk.split()
+        if not tokens:
+            prev_ended_non_ws = False
+            continue
+        continues = prev_ended_non_ws and not chunk[0].isspace()
+        added = len(tokens) - (1 if continues else 0)
+        if bounded and max_parts is not None and parts + added > max_parts:
+            first = True
+            for match_obj in re.finditer(r"\S+", chunk):
+                if first and continues:
+                    first = False
+                    chars += match_obj.end() - match_obj.start()
+                    continue
+                first = False
+                if parts == max_parts:
+                    parts += 1
+                    chars += len(string) - (i + match_obj.start())
+                    return COST_PER_UNIT + parts * COST_PER_UNIT + chars
+                parts += 1
+                chars += match_obj.end() - match_obj.start()
+        parts += added
+        chars += sum(map(len, tokens))
+        prev_ended_non_ws = not chunk[-1].isspace()
     return COST_PER_UNIT + parts * COST_PER_UNIT + chars
 
 
