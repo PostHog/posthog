@@ -35,6 +35,7 @@ class ReadableSkill:
     name: str
     description: str
     body: str
+    version: int
 
 
 def readable_skills(*, team_id: int, user_id: int, names: Iterable[str]) -> list[ReadableSkill]:
@@ -44,6 +45,9 @@ def readable_skills(*, team_id: int, user_id: int, names: Iterable[str]) -> list
         readable_live_skills(team, user_id)
         .filter(name__in=list(names))
         .order_by("name")
-        .values_list("name", "description", "body")
+        .values_list("name", "description", "body", "version")
     )
-    return [ReadableSkill(name=name, description=description, body=body) for name, description, body in rows]
+    return [
+        ReadableSkill(name=name, description=description, body=body, version=version)
+        for name, description, body, version in rows
+    ]

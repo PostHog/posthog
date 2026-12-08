@@ -16,6 +16,7 @@ from posthog.models.scoping.manager import resolve_effective_team_id
 
 from products.review_hog.backend.models import ReviewSkillConfig
 from products.review_hog.backend.reviewer.models.issues_review import PerspectiveType
+from products.skills.backend.facade import readable_skills
 from products.skills.backend.models.skills import LLMSkill
 
 logger = logging.getLogger(__name__)
@@ -129,14 +130,10 @@ def load_perspectives_for_run(team_id: int, acting_user_id: int) -> list[LoadedP
         raise NoEnabledPerspectivesError(
             f"User {acting_user_id} has no enabled review perspective on team {team_id} — enable at least one"
         )
+    # A skill the acting user is denied resolves like a dead one, so the run skips it.
     latest_by_name: dict[str, tuple[int, str]] = {
-        name: (version, description)
-        for name, version, description in LLMSkill.objects.filter(
-            team_id=team_id,
-            name__in=enabled_names,
-            deleted=False,
-            is_latest=True,
-        ).values_list("name", "version", "description")
+        skill.name: (skill.version, skill.description)
+        for skill in readable_skills(team_id=team_id, user_id=acting_user_id, names=enabled_names)
     }
     visible = visible_skill_names(
         team_id, acting_user_id, prefix=REVIEW_HOG_PERSPECTIVE_PREFIX, canonical_names=CANONICAL_PERSPECTIVE_SKILL_NAMES
@@ -145,10 +142,10 @@ def load_perspectives_for_run(team_id: int, acting_user_id: int) -> list[LoadedP
     for slot, skill_name in enumerate(enabled_names, start=1):
         resolved = latest_by_name.get(skill_name)
         if resolved is None:
-            # Enabled config pointing at a dead skill (e.g. archived from the Skills UI): drop it
-            # from this run instead of failing the review; restoring the skill resumes it.
+            # Enabled config pointing at a dead or denied skill (e.g. archived from the Skills UI): drop
+            # it from this run instead of failing the review; restoring the skill resumes it.
             logger.warning(
-                "review_hog: enabled perspective '%s' has no live skill on team %s; skipping it this run",
+                "review_hog: enabled perspective '%s' has no live skill the user can read on team %s; skipping it this run",
                 skill_name,
                 team_id,
             )
@@ -247,12 +244,10 @@ def _load_single_active_skill(
         )
         skill_name = canonical_name
 
+    # A skill the acting user is denied resolves like a dead one, so a denied selection falls back.
     def _live_version(name: str) -> int | None:
-        return (
-            LLMSkill.objects.filter(team_id=team_id, name=name, deleted=False, is_latest=True)
-            .values_list("version", flat=True)
-            .first()
-        )
+        readable = readable_skills(team_id=team_id, user_id=acting_user_id, names=[name])
+        return readable[0].version if readable else None
 
     version = _live_version(skill_name)
     if version is None and skill_name != canonical_name:

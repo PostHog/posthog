@@ -164,12 +164,13 @@ class ReviewSkillMenu:
             # NoEnabledPerspectivesError is the backstop if a rare concurrent double-disable slips through.
             # Prefix-scope: the floor counts only perspectives — an enabled validator (same table)
             # must not let a user disable their last perspective.
-            others_enabled = (
+            # Only perspectives the user can read count, because a run skips the others.
+            other_enabled_names = (
                 configs.filter(user_id=self.user_id, enabled=True, skill_name__startswith=self.family.prefix)
                 .exclude(skill_name=skill.skill_name)
-                .count()
+                .values_list("skill_name", flat=True)
             )
-            if others_enabled == 0:
+            if not readable_skills(team_id=self.team_id, user_id=self.user_id, names=other_enabled_names):
                 raise LastEnabledPerspectiveError(skill.skill_name)
 
         # `team_id` / `user_id` stay in the create kwargs — the fail-closed filter doesn't propagate.

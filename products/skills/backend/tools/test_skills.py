@@ -11,6 +11,7 @@ from posthog.models.organization import OrganizationMembership
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.skills.backend.api.skill_serializers import SPEC_DESCRIPTION_MAX_LENGTH
+from products.skills.backend.api.skill_services import publish_skill_version
 from products.skills.backend.models.skills import LLMSkill, LLMSkillFile
 from products.skills.backend.tools.skills import (
     ArchiveLLMSkillTool,
@@ -370,6 +371,14 @@ class TestSkillToolsObjectAccess(BaseTest):
 
         live = LLMSkill.objects.get(team=self.team, name="restricted-skill", deleted=False)
         assert (live.id, live.body) == (self.restricted.id, "restricted body")
+
+    def test_denied_skill_stays_denied_after_a_new_version_is_published(self):
+        publish_skill_version(self.team, user=self.user, skill_name="restricted-skill", body="v2 body", base_version=1)
+
+        listed, _ = _run(ListLLMSkillsTool(team=self.team, user=self.member))
+        assert "restricted-skill" not in listed
+        with self.assertRaises(MaxToolAccessDeniedError):
+            _run(GetLLMSkillTool(team=self.team, user=self.member), skill_name="restricted-skill")
 
     @parameterized.expand(
         [

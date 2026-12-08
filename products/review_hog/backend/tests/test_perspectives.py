@@ -2,8 +2,11 @@ import pytest
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
+from posthog.constants import AvailableFeature
 from posthog.models import User
+from posthog.models.organization import OrganizationMembership
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.review_hog.backend.models import ReviewSkillConfig
 from products.review_hog.backend.reviewer.lazy_seed import (
     REVIEW_HOG_SEEDED_BY,
@@ -284,10 +287,33 @@ class TestLoadPerspectivesForRun(BaseTest):
         assert [lp.skill_name for lp in loaded] == sorted(CANONICAL_PERSPECTIVE_SKILL_NAMES)
         assert [lp.pass_number for lp in loaded] == [1, 3, 4]
 
+    def test_skips_an_enabled_perspective_the_user_is_denied(self) -> None:
+        # Sorted enabled set: contracts(1, denied), logic(2), performance(3).
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
+        ]
+        self.organization.save()
+        sync_canonical_perspectives(self.team)
+        member = User.objects.create_and_join(self.organization, "member-loader@example.com", None)
+        denied = sorted(CANONICAL_PERSPECTIVE_SKILL_NAMES)[0]
+        AccessControl.objects.create(
+            team=self.team,
+            resource="llm_skill",
+            resource_id=str(LLMSkill.objects.get(team=self.team, name=denied, is_latest=True).id),
+            access_level="none",
+            organization_member=OrganizationMembership.objects.get(user=member, organization=self.organization),
+        )
+
+        loaded = load_perspectives_for_run(self.team.id, member.id)
+
+        assert [lp.skill_name for lp in loaded] == sorted(set(CANONICAL_PERSPECTIVE_SKILL_NAMES) - {denied})
+        assert [lp.pass_number for lp in loaded] == [2, 3]
+
     def test_enablement_is_per_user(self) -> None:
         # Disabling a perspective for one user must not affect another user's run — enablement is per-USER.
         sync_canonical_perspectives(self.team)
-        other = User.objects.create(email="other-perspectives@example.com")
+        other = User.objects.create_and_join(self.organization, "other-perspectives@example.com", None)
         register_missing_perspective_configs(self.team.id, self.user.id)
         ReviewSkillConfig.objects.for_team(self.team.id).filter(user_id=self.user.id, skill_name=_LOGIC).update(
             enabled=False

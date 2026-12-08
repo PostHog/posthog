@@ -289,11 +289,14 @@ def _publish_error_message(err: Exception, skill_name: str) -> str:
     return str(err)
 
 
-async def _check_skill_editor_access(tool: MaxTool, skill_name: str) -> None:
-    # A missing skill is left to the write itself, which reports it as not found.
+async def _checked_skill_for_edit(tool: MaxTool, skill_name: str) -> LLMSkill:
     skill = await database_sync_to_async(get_skill_by_name_from_db)(tool._team, skill_name)
-    if skill is not None:
-        await tool.check_object_access(skill, "editor", resource="llm_skill", action="edit")
+    if skill is None:
+        raise MaxToolFatalError(
+            f"Skill '{skill_name}' was not found. Use `list_llm_skills` to discover available skills."
+        )
+    await tool.check_object_access(skill, "editor", resource="llm_skill", action="edit")
+    return skill
 
 
 async def _check_skill_viewer_access(tool: MaxTool, skill: LLMSkill, version: int | None) -> None:
@@ -491,7 +494,7 @@ class UpdateLLMSkillTool(MaxTool):
     ) -> tuple[str, None]:
         if body is not None and edits is not None:
             raise MaxToolFatalError("Pass either `body` or `edits`, not both.")
-        await _check_skill_editor_access(self, skill_name)
+        checked = await _checked_skill_for_edit(self, skill_name)
 
         try:
             skill = await database_sync_to_async(publish_skill_version)(
@@ -509,6 +512,7 @@ class UpdateLLMSkillTool(MaxTool):
                 file_edits=file_edits,
                 base_version=base_version,
                 version_description=(version_description or "").strip() or None,
+                expected_latest_id=checked.id,
             )
         except (LLMSkillVersionConflictError, LLMSkillEditError, LLMSkillDescriptionTooLongError) as err:
             raise MaxToolRetryableError(_publish_error_message(err, skill_name))
@@ -528,10 +532,18 @@ class ArchiveLLMSkillTool(MaxTool):
     def get_required_resource_access(self) -> list[tuple[APIScopeObject, AccessControlLevel]]:
         return [("llm_skill", "editor")]
 
+    async def is_dangerous_operation(self, *args, **kwargs) -> bool:
+        return True
+
+    async def format_dangerous_operation_preview(self, skill_name: str = "", **kwargs) -> str:
+        return f"Archive the skill '{skill_name}' and all its versions. This can't be undone."
+
     async def _arun_impl(self, skill_name: str) -> tuple[str, None]:
-        await _check_skill_editor_access(self, skill_name)
+        checked = await _checked_skill_for_edit(self, skill_name)
         try:
-            versions = await database_sync_to_async(archive_skill)(self._team, skill_name, acting_user=self._user)
+            versions = await database_sync_to_async(archive_skill)(
+                self._team, skill_name, acting_user=self._user, expected_latest_id=checked.id
+            )
         except SkillArchiveRefused as err:
             raise MaxToolFatalError(str(err))
         except LLMSkillNotFoundError:

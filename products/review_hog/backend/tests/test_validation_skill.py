@@ -187,7 +187,7 @@ class TestLoadValidationSkillForRun(BaseTest):
         # Selecting a custom validator for one user must not affect another user's run.
         sync_canonical_validation(self.team)
         _author_validator_skill(self.team, _CUSTOM_VALIDATOR, created_by=self.user)
-        other = User.objects.create(email="other-validator@example.com")
+        other = User.objects.create_and_join(self.organization, "other-validator@example.com", None)
         configs = ReviewSkillConfig.objects.for_team(self.team.id)
         register_missing_validation_config(self.team.id, self.user.id)
         configs.filter(user_id=self.user.id, skill_name=REVIEW_HOG_VALIDATION_SKILL_NAME).update(enabled=False)

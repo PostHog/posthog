@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, TypeVar
+from uuid import UUID
 
 from django.db import IntegrityError, transaction
 from django.db.models import Max, QuerySet
@@ -10,6 +11,7 @@ from django.utils import timezone
 from posthog.dataclasses import frozen
 from posthog.models import Team, User
 
+from products.access_control.backend.facade.api import move_object_access_rules
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import ResourceType
 from products.authorization.backend.presentation.querysets import filter_queryset
@@ -519,6 +521,7 @@ def publish_skill_version(
     base_version: int,
     version_description: str | None = None,
     system_metadata: dict[str, Any] | None = None,
+    expected_latest_id: UUID | None = None,
 ) -> LLMSkill:
     """`system_metadata` overwrites server-owned keys, so only server-side code passes it, usually with `user=None`."""
     with transaction.atomic():
@@ -530,6 +533,9 @@ def publish_skill_version(
         )
         if current_latest is None:
             raise LLMSkillNotFoundError()
+        # The caller checked access on this row, so a rename landing in between must not redirect the write.
+        if expected_latest_id is not None and current_latest.id != expected_latest_id:
+            raise LLMSkillVersionConflictError(current_version=current_latest.version)
 
         if base_version != current_latest.version:
             raise LLMSkillVersionConflictError(current_version=current_latest.version)
@@ -584,6 +590,7 @@ def publish_skill_version(
             _copy_files(current_latest, published_skill, edited_content=resolved_file_edits)
 
         assert_skill_publish_allowed(team=team, skill=published_skill, user=user)
+        _move_skill_access_rules(team, current_latest, published_skill)
 
         log_skill_activity(
             team=team,
@@ -595,6 +602,13 @@ def publish_skill_version(
 
         refreshed = get_active_skill_queryset(team).filter(pk=published_skill.pk).first()
         return refreshed if refreshed is not None else published_skill
+
+
+def _move_skill_access_rules(team: Team, previous: LLMSkill, published: LLMSkill) -> None:
+    # Per-skill rules attach to a version row, so they follow the skill to each new latest row.
+    move_object_access_rules(
+        team_id=team.id, resource="llm_skill", from_resource_id=str(previous.id), to_resource_id=str(published.id)
+    )
 
 
 def _resolve_file_edits(current_skill: LLMSkill, file_edits: list[dict[str, Any]]) -> dict[str, str]:
@@ -855,6 +869,7 @@ def _create_next_version_with_files(
             ]
         )
     assert_skill_publish_allowed(team=team, skill=next_skill, user=user)
+    _move_skill_access_rules(team, current_latest, next_skill)
     log_skill_activity(
         team=team,
         user=user,
@@ -944,7 +959,14 @@ def rename_skill_file(
     return _refresh_with_annotations(team, next_skill)
 
 
-def archive_skill(team: Team, skill_name: str, *, acting_user: User | None, authenticator: object = None) -> list[int]:
+def archive_skill(
+    team: Team,
+    skill_name: str,
+    *,
+    acting_user: User | None,
+    authenticator: object = None,
+    expected_latest_id: UUID | None = None,
+) -> list[int]:
     """Tombstone every version of a logical skill.
 
     `acting_user` is the person asking, or None for a system path. It is keyword-only and has no
@@ -955,14 +977,20 @@ def archive_skill(team: Team, skill_name: str, *, acting_user: User | None, auth
     with transaction.atomic():
         # Before the select_for_update below, so a refusal costs no row locks.
         assert_skill_archive_allowed(team=team, skill_name=skill_name, user=acting_user, authenticator=authenticator)
-        skill_versions = list(
+        locked_rows = list(
             LLMSkill.objects.select_for_update()
             .filter(team=team, name=skill_name, deleted=False)
             .order_by("version", "created_at", "id")
-            .values_list("version", flat=True)
+            .values_list("version", "id", "is_latest")
         )
-        if not skill_versions:
+        if not locked_rows:
             raise LLMSkillNotFoundError()
+        # The caller checked access on this row, so a rename landing in between must not redirect the archive.
+        if expected_latest_id is not None and expected_latest_id not in {
+            row_id for _, row_id, is_latest in locked_rows if is_latest
+        }:
+            raise LLMSkillNotFoundError()
+        skill_versions = [version for version, _, _ in locked_rows]
         # Read before the update below, which takes every row out of the live set.
         item_id = skill_activity_item_id(team, skill_name)
         # Bump updated_at (the .update() bypasses auto_now) so the marketplace plugin version,
