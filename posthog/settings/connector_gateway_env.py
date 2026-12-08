@@ -42,6 +42,8 @@ _STORE_NAMES = frozenset(
         "POSTHOG_DB_NAME",
         "POSTHOG_DB_USER",
         "POSTHOG_DB_PASSWORD",
+        "AI_RESEARCH_REPLAY_KEY_TABLE",
+        "AI_RESEARCH_V4_KEY_TABLE",
     }
 )
 
