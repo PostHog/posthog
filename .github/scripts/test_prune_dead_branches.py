@@ -71,14 +71,20 @@ def test_selects_only_branches_a_closed_pull_request_keeps(branch, pull_head, pr
     "later_pr,last_activity,deleted",
     [
         (None, None, True),
-        (None, NOW - timedelta(days=prune.MIN_CLOSED_DAYS + 1), True),
+        (None, NOW - timedelta(days=prune.MIN_CLOSED_DAYS + 11), True),
         (None, NOW - timedelta(days=1), False),
         (closed_pr(number=8, state="MERGED", closed_at=NOW), None, True),
         (closed_pr(number=8, closed_at=NOW - timedelta(days=1)), None, False),
+        (
+            closed_pr(number=8, closed_at=NOW - timedelta(days=prune.MIN_CLOSED_DAYS), author_association="NONE"),
+            NOW - timedelta(days=prune.MIN_CLOSED_DAYS + 5),
+            False,
+        ),
     ],
 )
 def test_keeps_a_branch_that_a_later_pull_request_or_a_restore_still_uses(later_pr, last_activity, deleted):
-    prs = [pr for pr in (closed_pr(), later_pr) if pr]
+    first_pr = closed_pr(closed_at=NOW - timedelta(days=prune.MIN_CLOSED_DAYS + 10))
+    prs = [pr for pr in (first_pr, later_pr) if pr]
     selected = prune.select_dead_branches(
         branches={BRANCH: SHA},
         pull_heads={pr.number: SHA for pr in prs},

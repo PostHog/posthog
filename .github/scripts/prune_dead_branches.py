@@ -116,7 +116,8 @@ def select_dead_branches(
         trusted = next((pr for pr in matches if _is_trusted(pr)), None)
         if trusted is None:
             continue
-        last_closed = max(pr.closed_at for pr in matches if pr.closed_at)
+        # Only a trusted pull request sets the cut-off, so an outsider's later one cannot move it past a restore.
+        last_closed = max(pr.closed_at for pr in matches if pr.closed_at and _is_trusted(pr))
         if last_activity is not None and name in last_activity and last_activity[name] > last_closed:
             continue
         dead.append(DeadBranch(name, sha, trusted.number))
@@ -255,15 +256,17 @@ def fetch_branch_histories(token: str, branches: Mapping[str, str]) -> list[Bran
     for i in range(0, len(names), PRS_PER_QUERY):
         chunk = names[i : i + PRS_PER_QUERY]
         # A fork's pull request can share the name, so only a pull request from this repository counts.
+        # A full page might hide one on the next page, so it counts as having a pull request.
         body = " ".join(
-            f"p{j}: pullRequests(headRefName: {json.dumps(name)}, first: 100) {{ nodes {{ isCrossRepository }} }}"
+            f"p{j}: pullRequests(headRefName: {json.dumps(name)}, first: 100) "
+            "{ pageInfo { hasNextPage } nodes { isCrossRepository } }"
             for j, name in enumerate(chunk)
         )
         repo = graphql(token, body)
-        histories += [
-            BranchHistory(name, branches[name], any(not n["isCrossRepository"] for n in repo[f"p{j}"]["nodes"]))
-            for j, name in enumerate(chunk)
-        ]
+        for j, name in enumerate(chunk):
+            page = repo[f"p{j}"]
+            has_pr = page["pageInfo"]["hasNextPage"] or any(not n["isCrossRepository"] for n in page["nodes"])
+            histories.append(BranchHistory(name, branches[name], has_pr))
 
     without_pr = [h for h in histories if not h.has_pull_request]
     compared: dict[str, tuple[int, datetime]] = {}
@@ -342,7 +345,9 @@ def recheck(token: str, candidates: list[DeadBranch], outcome: Outcome) -> list[
         pull_heads = {int(ref.split("/")[2]): sha for ref, sha in refs.items() if ref.startswith("refs/pull/")}
         prs = fetch_prs(token, (b.pr for b in with_pr if b.pr is not None))
         branches = {b.name: b.sha for b in with_pr}
-        still_dead = {d.name for d in select_dead_branches(branches, pull_heads, prs, open_branches, datetime.now(UTC))}
+        activity = {b.name: t for b in with_pr if (t := fetch_last_activity(token, b.name))}
+        now = datetime.now(UTC)
+        still_dead = {d.name for d in select_dead_branches(branches, pull_heads, prs, open_branches, now, activity)}
 
     batch = []
     for b in candidates:
