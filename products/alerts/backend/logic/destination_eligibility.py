@@ -318,6 +318,9 @@ def _hold_backs(
         return (DestinationHoldBack.OTHER_TEMPLATE, *((DestinationHoldBack.CODE,) if code_edited else ()))
 
     found: list[DestinationHoldBack] = []
+    # Checked on the current filters too, because a function can be created already narrowed.
+    if _narrows_past_the_alert(function.filters):
+        found.append(DestinationHoldBack.FILTERS)
     if function.masking:
         found.append(DestinationHoldBack.MASKING)
     if function.mappings:
@@ -441,6 +444,20 @@ def _has_template(value: Any) -> bool:
     if isinstance(value, dict):
         return any(_has_template(item) for item in value.values())
     return isinstance(value, str) and "{" in value
+
+
+def _narrows_past_the_alert(filters: Any) -> bool:
+    """Whether the filters drop some of the alert's events. Native delivery sends every one of them."""
+    if not isinstance(filters, dict):
+        return False
+    if filters.get("filter_test_accounts") or filters.get("actions"):
+        return True
+    entries = [filters, *(event for event in filters.get("events") or () if isinstance(event, dict))]
+    return any(
+        not isinstance(prop, dict) or prop.get("key") != "alert_id"
+        for entry in entries
+        for prop in entry.get("properties") or ()
+    )
 
 
 def _without_derived(filters: Any) -> Any:
