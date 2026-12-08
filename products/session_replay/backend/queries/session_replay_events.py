@@ -24,7 +24,7 @@ from products.access_control.backend.property_access_control import (
     get_restricted_property_names,
     strip_restricted_properties,
 )
-from products.event_definitions.backend.models.property_definition import PropertyDefinition
+from products.event_definitions.backend.facade.enums import PropertyDefinitionType
 from products.session_replay.backend.facade.contracts import DEFAULT_EVENT_FIELDS, SessionEventsPage
 from products.session_replay.backend.models.metadata import ONGOING_SESSION_WINDOW_MINUTES, RecordingMetadata
 
@@ -149,7 +149,7 @@ def _latest_session_event_properties_between(
 
     tag_queries(product=Product.REPLAY, feature=Feature.QUERY, team_id=team.pk)
     restricted_properties = get_restricted_property_names(
-        team_id=team.pk, user=user, property_type=PropertyDefinition.Type.EVENT
+        team_id=team.pk, user=user, property_type=PropertyDefinitionType.EVENT
     )
     if use_new_events_schema(team.pk):
         property_names = sorted(_DIAGNOSTIC_PROPERTIES - {"$session_recording_remote_config"} - restricted_properties)
