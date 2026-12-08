@@ -1133,7 +1133,9 @@ class TestSlotInvalidationRecovery:
             # Recovery handles the error — the activity must not raise (no pointless Temporal retries).
             capture.extract()
 
-        capture.adapter.recreate_stream.assert_called_once_with(source, tables=["public.users"])
+        capture.adapter.recreate_stream.assert_called_once_with(
+            capture.adapter.resolve_target.return_value, tables=["public.users"]
+        )
         assert source.job_inputs["cdc_consistent_point"] == "0/AA"
         source.save.assert_called()
         capture.clear_markers.assert_called_once_with(source)
@@ -1159,7 +1161,9 @@ class TestSlotInvalidationRecovery:
         with self._invalidated_slot(source, schema) as capture:
             capture.extract()
 
-        capture.adapter.recreate_stream.assert_called_once_with(source, tables=["tll.students"])
+        capture.adapter.recreate_stream.assert_called_once_with(
+            capture.adapter.resolve_target.return_value, tables=["tll.students"]
+        )
         assert source.job_inputs["cdc_consistent_point"] == "0/AA"
         source.save.assert_called()
 

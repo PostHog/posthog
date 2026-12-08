@@ -160,7 +160,7 @@ class FakeCDCAdapter:
             source_id=str(source.id),
             source_type=source.source_type,
             team_id=source.team_id,
-            config=cast(Config, None),
+            config=cast("Config", None),
             require_ssl=False,
         )
 
