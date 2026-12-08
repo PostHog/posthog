@@ -141,6 +141,12 @@ def invented_account(contacts: int = 6) -> dict[str, Any]:
                 "type": "text",
                 "enumeration": [{"value": 1, "label": "Free"}, {"value": 2, "label": "Pro"}],
             },
+            {
+                "name": "DOUBLE_OPT-IN",
+                "category": "category",
+                "type": "text",
+                "enumeration": [{"value": 1, "label": "Yes"}, {"value": 2, "label": "No"}],
+            },
             {"name": "INTERESTS", "category": "normal", "type": "multiple-choice"},
             {"name": "LOYALTY_POINTS", "category": "calculated", "type": "float"},
         ],

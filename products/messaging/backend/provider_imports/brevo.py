@@ -47,6 +47,7 @@ from products.messaging.backend.provider_imports.base import (
     UnknownImportStep,
 )
 from products.messaging.backend.provider_imports.brevo_records import (
+    Attribute,
     BlockedAddress,
     clean_text,
     contact_properties,
@@ -135,6 +136,10 @@ CATEGORY_KEY_PREFIX = "brevo_consent_"
 CONTACTS_PAGE_SIZE = 1000
 CONSENT_GROUPS_PAGE_SIZE = 50
 _BLOCKED_CHANNEL_NUMBERS = {"smsBlacklisted": "SMS", "whatsappBlacklisted": "WHATSAPP"}
+# Brevo's built-in category on contacts from a double opt-in form, which stays "No" until the contact confirms.
+DOUBLE_OPT_IN_ATTRIBUTE = "DOUBLE_OPT-IN"
+# Brevo's values for it, used when the account's attribute list leaves its labels out.
+_DOUBLE_OPT_IN_LABELS = {1: "Yes", 2: "No"}
 # Bounds the reads an opt-out scan spends finding its place again after contacts it read are deleted in Brevo.
 MAX_ANCHOR_PAGES = 10
 MAX_SCAN_RECOVERIES = 3
@@ -308,11 +313,14 @@ class BrevoImportProvider(ImportProvider):
             label="Contacts",
             description=(
                 "Matches each contact to a person in PostHog by email and copies their attributes where PostHog has no "
-                "value. Fills a cohort with all your contacts and one for each list. Blocklisted contacts, and "
-                "contacts who left a list, stay out. Needs Blocked contacts and Unsubscribed contacts selected too, "
-                "so no one who left in Brevo gets marketing email."
+                "value. Fills a cohort with all your contacts and one for each list. Blocklisted contacts, contacts who "
+                "haven't confirmed a double opt-in, and contacts who left a list stay out. Needs Blocked contacts and "
+                "Unsubscribed contacts selected too, so no one who left in Brevo gets marketing email."
             ),
-            count_labels=CONTACT_COUNT_LABELS,
+            count_labels=(
+                *CONTACT_COUNT_LABELS,
+                ("unconfirmed", "Haven't confirmed their double opt-in, not in a cohort"),
+            ),
             requires=("blocked_contacts", "opt_outs"),
             requires_fresh=True,
             needs=("blocked_contacts", "opt_outs"),
@@ -612,11 +620,16 @@ def _fetch_opt_outs(
     )
     account_id = read_account(client).id if groups is not None else ""
     last_id = checkpoint.get("last_id") if checkpoint else None
+    # Kept across retries, so a resumed scan can't write more than the contacts step would accept.
+    read = int(checkpoint.get("read") or 0) if checkpoint else 0
     for page in _contact_pages_after(client, _offset(checkpoint), None if last_id is None else str(last_id)):
+        read += len(page.contacts)
+        if read > MAX_CONTACT_MEMBERSHIPS or (page.count or 0) > MAX_CONTACT_MEMBERSHIPS:
+            raise ImportTooLarge(TOO_MANY_CONTACTS_MESSAGE)
         yield ImportPage(
             processed=len(page.contacts),
             save=partial(_save_opt_outs, context, page.contacts, groups, account_id),
-            checkpoint=page.checkpoint,
+            checkpoint=None if page.checkpoint is None else {**page.checkpoint, "read": read},
         )
 
 
@@ -624,6 +637,7 @@ def _fetch_opt_outs(
 class _ContactsPage:
     contacts: list[dict[str, Any]]
     checkpoint: StepCheckpoint | None
+    count: int | None
 
 
 def _contact_id(contact: Any) -> str | None:
@@ -691,7 +705,7 @@ def _contact_pages_after(client: BrevoClient, offset: int, last_id: str | None) 
             checkpoint: StepCheckpoint | None = None
             if not done:
                 checkpoint = {"offset": offset} if last_id is None else {"offset": offset, "last_id": last_id}
-            yield _ContactsPage(contacts=fresh, checkpoint=checkpoint)
+            yield _ContactsPage(contacts=fresh, checkpoint=checkpoint, count=page.count)
         if done:
             return
 
@@ -779,6 +793,7 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
     blocklisted: set[str] = set()
     # Spelled as Brevo has them, because an opt-out matches the address a send names exactly.
     blocklisted_spellings: set[str] = set()
+    unconfirmed: set[str] = set()
     memberships = 0
     read = 0
     for page in client.pages("/contacts", "contacts", limit=CONTACTS_PAGE_SIZE):
@@ -797,6 +812,8 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
             if row is None:
                 continue
             address = row["email"].lower()
+            if _unconfirmed(contact, attributes):
+                unconfirmed.add(address)
             if contact.get("emailBlacklisted") is True:
                 blocklisted.add(address)
                 if exact := exact_email(contact.get("email")):
@@ -825,7 +842,9 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
                 non_members=frozenset(
                     address
                     for row in rows
-                    if (address := row["email"].lower()) in blocklisted or address in left_list[list_id]
+                    if (address := row["email"].lower()) in blocklisted
+                    or address in unconfirmed
+                    or address in left_list[list_id]
                 ),
             )
         )
@@ -834,7 +853,7 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
         cohort_description=f"Imported from Brevo contacts of account {account.id}.",
         source="your Brevo contacts",
         rows=contacts.everyone,
-        non_members=frozenset(blocklisted),
+        non_members=frozenset(blocklisted | unconfirmed),
         repeats_merged=contacts.repeats_merged,
         invalid_skipped=contacts.invalid_skipped,
     )
@@ -843,14 +862,40 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
         # A contact who unsubscribed after the opt-out scan read them is opted out with this save, before their person
         # update is sent, so a workflow that update triggers can't email them.
         save=partial(
-            save_contact_lists,
+            _save_contacts,
             context,
             everyone,
             contact_lists,
             contacts.other_spellings,
-            opt_outs={email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for email in blocklisted_spellings},
+            {email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for email in blocklisted_spellings},
+            len(unconfirmed),
         ),
     )
+
+
+def _unconfirmed(contact: Mapping[str, Any], attributes: Mapping[str, Attribute]) -> bool:
+    """Whether the contact signed up through a double opt-in form and never confirmed."""
+    values = contact.get("attributes")
+    value = values.get(DOUBLE_OPT_IN_ATTRIBUTE) if isinstance(values, dict) else None
+    if isinstance(value, int) and not isinstance(value, bool):
+        attribute = attributes.get(DOUBLE_OPT_IN_ATTRIBUTE)
+        labels = attribute.labels if attribute and value in attribute.labels else _DOUBLE_OPT_IN_LABELS
+        value = labels.get(value)
+    return isinstance(value, str) and value.strip().lower() == "no"
+
+
+def _save_contacts(
+    context: ImportContext,
+    everyone: ContactList,
+    lists: list[ContactList],
+    other_spellings: Sequence[str],
+    opt_outs: Mapping[str, list[str]],
+    unconfirmed: int,
+) -> SavedPage:
+    saved = save_contact_lists(context, everyone, lists, other_spellings, opt_outs=opt_outs)
+    if saved.error is not None:
+        return saved
+    return replace(saved, counts={**saved.counts, "unconfirmed": unconfirmed})
 
 
 def _domains(client: BrevoClient) -> list[ProviderDomain]:

@@ -28,6 +28,7 @@ from products.messaging.backend.provider_imports.base import (
     ImportProviderUnavailable,
     ImportStepError,
 )
+from products.messaging.backend.provider_imports.contacts import TOO_MANY_CONTACTS_MESSAGE
 from products.messaging.backend.services.brevo_client import BrevoClient
 from products.messaging.backend.tests.brevo_fake_server import (
     API_KEY,
@@ -222,6 +223,9 @@ class TestBrevoImport(BaseTest):
         sms_only = next(c for c in self.fake.data["contacts"] if c["email"] == "sms-only@example.com")
         sms_only["whatsappBlacklisted"] = True
         sms_only["attributes"]["WHATSAPP"] = "+15555550101"
+        self.fake.data["contacts"].append(
+            {"id": 7, "email": "pending@example.com", "listIds": [2], "attributes": {"DOUBLE_OPT-IN": 2}}
+        )
 
         run = runs.start_run(
             self.team.id, "brevo", ["blocked_contacts", "opt_outs", "contacts", "new_people"], API_KEY, self.user.id
@@ -247,9 +251,10 @@ class TestBrevoImport(BaseTest):
         assert by_email["sms-only@example.com"]["properties"] == {"email": "sms-only@example.com"}
         # A list's cohort sends no person updates, so it stores only each contact's email.
         assert all(set(person.get("properties") or {}) <= {"email"} for person in [*newsletter, *beta])
-        # A blocklisted contact becomes a person but stays out of every cohort, and a contact who left a list stays
-        # out of that list's cohort.
+        # A blocklisted contact, or one who never confirmed a double opt-in, becomes a person but stays out of every
+        # cohort, and a contact who left a list stays out of that list's cohort.
         assert by_email["blocked@example.com"]["member"] is False
+        assert by_email["pending@example.com"]["member"] is False
         items = {item["label"] for item in run.progress["contacts"]["items"]}
         assert items == {
             "Brevo contacts (Invented Coffee Co)",
@@ -260,8 +265,10 @@ class TestBrevoImport(BaseTest):
             "ada@example.com": True,
             "Zoe.Unicode@example.com": True,
             "blocked@example.com": False,
+            "pending@example.com": False,
         }
         assert [person["distinct_id"] for person in beta] == ["ada@example.com"]
+        assert run.progress["contacts"]["counts"]["unconfirmed"] == 1
         assert run.progress["contacts"]["counts"]["repeats_merged"] == 1
         assert run.progress["contacts"]["counts"]["invalid_skipped"] == 1
 
@@ -607,14 +614,49 @@ class TestBrevoImport(BaseTest):
         # Room for every contact in the fixture and its list memberships, but not for the unusable ones added below.
         limit = 2 * len(self.fake.data["contacts"])
         self._patch("products.messaging.backend.provider_imports.brevo.MAX_CONTACT_MEMBERSHIPS", limit)
+        run = runs.start_run(self.team.id, "brevo", ["blocked_contacts", "opt_outs", "contacts"], API_KEY, self.user.id)
+        for step in ("blocked_contacts", "opt_outs"):
+            runs.run_step(self.team.id, run.id, step, attempt=1)
+        # Added in Brevo after the opt-out scan, which would have turned the account away.
         self.fake.data["contacts"].extend(
             {"id": 90_000 + index, "email": "not an address", "listIds": [], "attributes": {}} for index in range(limit)
         )
 
-        run = self._run(["blocked_contacts", "opt_outs", "contacts"])
+        with self.assertRaisesMessage(ImportStepError, "more contacts"):
+            runs.run_step(self.team.id, run.id, "contacts", attempt=1)
 
-        assert run.progress["contacts"]["status"] == "failed"
-        assert "more contacts" in run.progress["contacts"]["last_error"]
+    def test_an_account_brevo_counts_over_the_contact_limit_fails_the_opt_out_scan_before_writing(self) -> None:
+        self._patch("products.messaging.backend.provider_imports.brevo.CONTACTS_PAGE_SIZE", 2)
+        self._patch(
+            "products.messaging.backend.provider_imports.brevo.MAX_CONTACT_MEMBERSHIPS",
+            len(self.fake.data["contacts"]) - 1,
+        )
+
+        run = self._run(["opt_outs"])
+
+        assert run.progress["opt_outs"]["status"] == "failed"
+        assert run.progress["opt_outs"]["last_error"].startswith(TOO_MANY_CONTACTS_MESSAGE)
+        assert not MessageRecipientPreference.objects.filter(team_id=self.team.id).exists()
+
+    def test_a_resumed_opt_out_scan_counts_the_contacts_read_before_it_toward_the_limit(self) -> None:
+        self.fake.data["contacts"] = self._blocklisted_contacts(6)
+        self._crash_on_second_opt_out_page()
+        self._patch("products.messaging.backend.provider_imports.brevo.MAX_CONTACT_MEMBERSHIPS", 4)
+        real_get = BrevoClient.get
+
+        def without_count(client: BrevoClient, path: str, params: Any = None) -> Any:
+            body = real_get(client, path, params)
+            return {key: value for key, value in body.items() if key != "count"} if path == "/contacts" else body
+
+        self._patch("products.messaging.backend.services.brevo_client.BrevoClient.get", without_count)
+        run = runs.start_run(self.team.id, "brevo", ["opt_outs"], API_KEY, self.user.id)
+        with self.assertRaises(ImportProviderUnavailable):
+            runs.run_step(self.team.id, run.id, "opt_outs", attempt=1)
+
+        with self.assertRaisesMessage(ImportStepError, TOO_MANY_CONTACTS_MESSAGE):
+            runs.run_step(self.team.id, run.id, "opt_outs", attempt=2)
+
+        assert set(self._opt_outs()) == {f"c{n}@example.com" for n in range(1, 5)}
 
     def test_a_copy_of_the_global_bounce_list_becomes_the_teams_own_block(self) -> None:
         MessageSuppression.objects.for_team(self.team.id).create(
