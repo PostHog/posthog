@@ -91,7 +91,6 @@ impl ReqwestOtlpTransport {
     }
 }
 
-/// Drains a small response so the connection is reused, and drops a larger one unread.
 const MAX_DRAINED_RESPONSE_BYTES: usize = 64 * 1024;
 
 #[async_trait]
