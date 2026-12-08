@@ -62,7 +62,7 @@ from products.conversations.backend.cache import (
     set_cached_tickets,
 )
 from products.conversations.backend.models import SigningSecret, Ticket
-from products.conversations.backend.models.constants import WORKFLOW_AUTHOR_TYPE, Channel, ChannelDetail
+from products.conversations.backend.models.constants import WORKFLOW_AUTHOR_TYPE, Channel, ChannelDetail, Status
 from products.conversations.backend.services.identity import (
     canonicalize_claim_value,
     identity_claim_has_expired,
@@ -684,6 +684,10 @@ class WidgetMessageView(APIView):
         # via transaction.on_commit (see signals.py). Only unread_count needs
         # explicit invalidation here since the signal doesn't cover it.
         invalidate_unread_count_cache(team.id)
+
+        if ticket.status == Status.RESOLVED:
+            # The message reopens a resolved ticket after the commit, so the loaded row is stale.
+            ticket.refresh_from_db(fields=["status"])
 
         return Response(
             {

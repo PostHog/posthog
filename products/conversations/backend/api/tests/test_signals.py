@@ -93,6 +93,7 @@ class TestTicketMessageSignals(BaseTest):
             ("team_message_on_resolved", Status.RESOLVED, "team", Status.RESOLVED),
             ("private_note_on_resolved", Status.RESOLVED, "private_note", Status.RESOLVED),
             ("customer_message_on_hold", Status.ON_HOLD, "customer", Status.ON_HOLD),
+            ("teammate_comment_labelled_as_customer", Status.RESOLVED, "teammate_as_customer", Status.RESOLVED),
         ]
     )
     def test_only_a_customer_message_reopens_a_resolved_ticket(
@@ -102,6 +103,15 @@ class TestTicketMessageSignals(BaseTest):
 
         if author == "customer":
             self._create_customer_message()
+        elif author == "teammate_as_customer":
+            Comment.objects.create(
+                team=self.team,
+                scope="conversations_ticket",
+                item_id=str(self.ticket.id),
+                content="Hello",
+                created_by=self.user,
+                item_context={"author_type": "customer", "is_private": False},
+            )
         else:
             self._create_team_message(is_private=author == "private_note")
 
@@ -120,6 +130,18 @@ class TestTicketMessageSignals(BaseTest):
             ("status", "resolved", "open")
         ]
         assert get_cached_unread_count(self.team.id) is None
+
+    @patch("products.conversations.backend.events.capture_internal")
+    def test_message_event_on_a_resolved_ticket_keeps_the_resolved_status(self, mock_capture, mock_on_commit):
+        Ticket.objects.filter(id=self.ticket.id).update(status=Status.RESOLVED)
+
+        self._create_customer_message()
+
+        statuses = {
+            call.kwargs["event_name"]: call.kwargs["properties"].get("status") for call in mock_capture.call_args_list
+        }
+        assert statuses["$conversation_message_received"] == Status.RESOLVED
+        assert "$conversation_ticket_status_changed" in statuses
 
     def test_customer_message_updates_stats(self, mock_on_commit):
         comment = self._create_customer_message("Hello from customer")

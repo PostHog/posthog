@@ -18,6 +18,7 @@ from posthog.models.github_integration_base import GitHubIntegrationError
 from posthog.models.team import Team
 from posthog.scoping_audit import skip_team_scope_audit
 
+from products.conversations.backend.cache import invalidate_unread_count_cache
 from products.conversations.backend.events import capture_ticket_status_changed
 from products.conversations.backend.models import GithubCommentMapping
 from products.conversations.backend.models.constants import Status
@@ -293,6 +294,7 @@ def _handle_github_comment_event(team: Team, repo: str, action: str, payload: di
     Ticket.objects.filter(id=ticket.id, team=team).update(
         unread_team_count=models.F("unread_team_count") + 1,
     )
+    invalidate_unread_count_cache(team.id)
 
 
 @shared_task(

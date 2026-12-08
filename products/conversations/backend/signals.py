@@ -260,12 +260,6 @@ def update_ticket_on_message(sender: type[Comment], instance: Comment, created: 
 
         Ticket.objects.filter(id=item_id, team_id=team_id).update(**update_fields)
 
-        if not is_team_message:
-            try:
-                reopen_resolved_ticket_on_customer_message(team_id=team_id, ticket_id=item_id)
-            except Exception as e:
-                capture_exception(e, {"ticket_id": item_id})
-
         # Emit analytics events and invalidate cache
         try:
             ticket = Ticket.objects.select_related("team").get(id=item_id, team_id=team_id)
@@ -294,15 +288,23 @@ def update_ticket_on_message(sender: type[Comment], instance: Comment, created: 
                 author = User.objects.filter(id=created_by_id).first() if created_by_id else None
                 capture_message_sent(ticket, comment_id, content or "", author=author)
             elif not is_team_message:
-                capture_message_received(
-                    ticket,
-                    comment_id,
-                    content or "",
-                    # The comments API stores the request's item_context, and a thread reply copies its
-                    # parent's item_context. Only channel handlers write a customer comment with no
-                    # created_by, so only those comments can attest the message author.
-                    item_context=item_context if isinstance(item_context, dict) and created_by_id is None else None,
-                )
+                try:
+                    capture_message_received(
+                        ticket,
+                        comment_id,
+                        content or "",
+                        # The comments API stores the request's item_context, and a thread reply copies its
+                        # parent's item_context. Only channel handlers write a customer comment with no
+                        # created_by, so only those comments can attest the message author.
+                        item_context=item_context if isinstance(item_context, dict) and created_by_id is None else None,
+                    )
+                finally:
+                    # The reopen runs after the message event, so the event keeps the status the
+                    # message arrived in. Workflows filter `$conversation_message_received` on it.
+                    # A comment with created_by came through the comments API, where the author can
+                    # label it as a customer message, so it must not reopen as the system.
+                    if created_by_id is None:
+                        reopen_resolved_ticket_on_customer_message(team_id=team_id, ticket_id=item_id)
 
             # Internal analytics (PostHog tracking its own usage)
             props = {"channel_source": ticket.channel_source}

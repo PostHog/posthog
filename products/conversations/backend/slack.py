@@ -43,6 +43,7 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from .cache import (
     NUDGE_COOLDOWN_TTL,
     get_cached_bot_user_id,
+    invalidate_unread_count_cache,
     is_nudge_suppressed,
     set_cached_bot_user_id,
     slack_ticket_create_lock,
@@ -597,6 +598,7 @@ def create_or_update_slack_ticket(
             Ticket.objects.filter(id=ticket.id, team=team).update(
                 unread_team_count=F("unread_team_count") + 1,
             )
+            invalidate_unread_count_cache(team.id)
 
         return ticket
 
