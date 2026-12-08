@@ -19,7 +19,7 @@ import { performQuery } from '~/queries/query'
 import { NodeKind } from '~/queries/schema/schema-general'
 import type { DatabaseSchemaField } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
-import type { DataWarehouseSavedQuery } from '~/types'
+import type { DataWarehouseSavedQuery, DataWarehouseViewLink } from '~/types'
 
 import { dataCatalogMetricsList } from 'products/data_catalog/frontend/generated/api'
 import type { DataCatalogMetricApi } from 'products/data_catalog/frontend/generated/api.schemas'
@@ -138,6 +138,48 @@ describe('queryDatabaseLogic', () => {
 
         logic.actions.closeRenameView()
         expect(logic.values.renameView).toBeNull()
+
+        logic.unmount()
+    })
+
+    test.each([
+        {
+            name: 'a join on events shows under both PostHog names',
+            sourceTables: ['events'],
+            expected: { 'events.orders': 'events', 'posthog.events.orders': 'events' },
+        },
+        {
+            name: 'a join on posthog.events shows under both PostHog names',
+            sourceTables: ['posthog.events'],
+            expected: { 'events.orders': 'posthog.events', 'posthog.events.orders': 'posthog.events' },
+        },
+        {
+            name: 'saved views differing only by the posthog prefix keep their own joins',
+            sourceTables: ['customers', 'posthog.customers'],
+            expected: { 'customers.orders': 'customers', 'posthog.customers.orders': 'posthog.customers' },
+        },
+    ])('$name', ({ sourceTables, expected }) => {
+        initKeaTests()
+        const logic = queryDatabaseLogic()
+        logic.mount()
+        databaseTableListLogic.findMounted()?.actions.loadDatabaseSuccess({
+            tables: { events: { id: 'events', name: 'events', type: 'posthog', fields: {} } },
+            joins: [],
+        })
+        const joins: DataWarehouseViewLink[] = sourceTables.map((sourceTableName) => ({
+            id: `join-on-${sourceTableName}`,
+            source_table_name: sourceTableName,
+            source_table_key: 'distinct_id',
+            joining_table_name: 'orders_by_day',
+            joining_table_key: 'distinct_id',
+            field_name: 'orders',
+        }))
+        joinsDataLogic.actions.loadJoinsSuccess(joins)
+
+        const sourceTableByKey = Object.fromEntries(
+            Object.entries(logic.values.joinsByFieldName).map(([key, join]) => [key, join.source_table_name])
+        )
+        expect(sourceTableByKey).toEqual(expected)
 
         logic.unmount()
     })

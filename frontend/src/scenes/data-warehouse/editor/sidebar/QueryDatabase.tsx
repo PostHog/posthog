@@ -432,7 +432,7 @@ export const QueryDatabase = ({
                       const joinKey = `${item.record.table}.${item.record.field.name}`
                       const join = joinsByFieldName[joinKey]
 
-                      if (!join || !isJoined(item.record.field) || join.source_table_name !== item.record.table) {
+                      if (!join || !isJoined(item.record.field)) {
                           return null
                       }
 
