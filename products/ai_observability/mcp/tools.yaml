@@ -605,7 +605,10 @@ tools:
             llma-evaluation-config-get and llma-provider-key-list first: pin an ok-state key with provider_key_id when
             one exists. With no usable key, still create the judge with enabled=false, and tell the user it starts
             scoring once a project admin adds a key in Settings > AI observability > Bring your own key (BYOK) and
-            enables it. 'hog': evaluation_config.source (Hog returning a boolean, a finite number, or category keys).
+            enables it. evaluation_config.judge_method is 'llm' (chat completion, what most judges use) or 'decision'
+            (a typed decision call that returns a probability; only some models support it). Leave it unset unless the
+            user asks for a decision model. 'hog': evaluation_config.source (Hog returning a boolean, a finite number,
+            or category keys).
             For 'hog' and 'llm_judge', choose output_type='boolean', 'numeric', or 'categorical'; numeric output_config
             accepts min, max, step, allows_na, and passing_rule; categorical output_config accepts options,
             selection_mode, allows_na, and passing_rule. 'sentiment': output_type='sentiment', omit model_configuration,
@@ -615,8 +618,12 @@ tools:
             'inactivity' settle strategy. Pass `enabled` as a boolean (true to start scoring new $ai_generation events
             immediately, false to create it paused). To organize the evaluation, pass a `directory_id` returned by
             llma-evaluation-directory-list. Omit `directory_id` or pass null to keep it at the top level. Results are
-            '$ai_evaluation' events. An evaluation only scores data that arrives after it is enabled, so once it is
-            enabled, offer the user a backfill over past data with llma-evaluation-backfill-estimate.
+            '$ai_evaluation' events. Read `status` in the response: 'active' scores new traffic, 'paused' scores
+            nothing. Never end the turn with a paused evaluation the user hasn't heard about: tell them it isn't running,
+            why, and the one step that turns it on (for a judge with no usable key, a project admin adds one in
+            Settings > AI observability > Bring your own key (BYOK), then enables it). An evaluation only scores data
+            that arrives after it is enabled, so once it is enabled, offer the user a backfill over past data with
+            llma-evaluation-backfill-estimate.
     llma-evaluation-delete:
         operation: evaluations_destroy
         enabled: true
@@ -710,7 +717,11 @@ tools:
         description: >
             Get a specific AI observability evaluation by its UUID. Requires the evaluation `id` (UUID) as a parameter —
             if you don't have it, call llma-evaluation-list first to look it up by name. Returns the full evaluation
-            configuration including type, config, output type, enabled status, and model configuration.
+            configuration including type, config, output type, target, model configuration, and status. `status` is
+            'active' (scoring new traffic), 'paused' (scoring nothing until someone enables it), or 'error' (PostHog
+            turned it off after a run failed; `status_reason` and `status_reason_detail` say why, such as
+            provider_key_required, provider_key_quota_exceeded, model_not_found, or hog_error). When an evaluation shows
+            no results, check `status` first and tell the user the one step that fixes it.
         param_overrides:
             id:
                 aliases:
@@ -751,9 +762,12 @@ tools:
             List all AI observability evaluations for the current project. Optionally filter by name/description search
             or enabled status. Pass `directory_id` to list evaluations in a directory, or `directory_id__isnull=true` to
             list only top-level evaluations. Call llma-evaluation-directory-list to find directory UUIDs. Evaluations
-            automatically score $ai_generation events for quality, relevance, safety, sentiment, and other criteria.
-            Supported types are 'llm_judge' (LLM scores outputs against a prompt), 'hog' (deterministic Hog code), and
-            'sentiment' (user-message sentiment analysis). Results are stored as '$ai_evaluation' events.
+            score AI traffic for quality, relevance, safety, sentiment, and other criteria. `target` sets the unit: each
+            matching $ai_generation ('generation'), the whole trace ('trace'), or the whole $ai_session_id session
+            ('session'). Supported types are 'llm_judge' (LLM scores outputs against a prompt), 'hog' (deterministic Hog
+            code), and 'sentiment' (user-message sentiment analysis). Each result carries `status`: 'active', 'paused'
+            (never turned on, or turned off by a user), or 'error' (turned off by PostHog; `status_reason` says why).
+            Results are stored as '$ai_evaluation' events.
     llma-evaluation-report-create:
         operation: llm_analytics_evaluation_reports_create
         enabled: true
@@ -935,8 +949,11 @@ tools:
             model_configuration to null. Legacy llm_judge evaluations without a model remain editable. provider_key_id
             may be null when no key is pinned. `target` accepts 'generation', 'trace', or 'session'. Pass a
             `directory_id` returned by llma-evaluation-directory-list to move the evaluation into a directory, or pass
-            null to move it to the top level. After you enable an evaluation for the first time, offer the user a
-            backfill over past data with llma-evaluation-backfill-estimate.
+            null to move it to the top level. Enabling an llm_judge is rejected when no usable provider key resolves:
+            tell the user a project admin must add or fix a key in Settings > AI observability > Bring your own key
+            (BYOK). To turn back on an evaluation in 'error', fix what `status_reason` names first. After you enable an
+            evaluation for the first time, offer the user a backfill over past data with
+            llma-evaluation-backfill-estimate.
         param_overrides:
             id:
                 aliases:

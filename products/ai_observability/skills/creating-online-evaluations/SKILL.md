@@ -258,6 +258,11 @@ posthog:llma-provider-key-list            // find an ok-state key to pin
 posthog:llma-evaluation-judge-models      // {} → every provider and its models; { "provider": "openai" } narrows it
 ```
 
+`evaluation_config.judge_method` picks how the judge answers. `llm` sends a chat completion and is what
+most judges use. `decision` sends a typed decision call that returns a probability, so a boolean judge can
+set `output_config.decision_threshold` (0 to 1, default 0.5). Only some models support `decision`, and the
+create call rejects the rest. Leave `judge_method` unset unless the user asks for a decision model.
+
 Confirm the provider and model with `llma-evaluation-judge-models`.
 Call it with no arguments to see the whole catalog at once.
 Providers PostHog funds no models for come back empty unless you pass `key_id` for one of the team's keys; the response's `providers` list flags which ones those are.
@@ -355,6 +360,16 @@ is not the expected one.
 If the user asked to see results before anything goes live, show the test results for the whole set and ask
 once, in the same reply: "Enable these N now?" Enable the ones they approve right away, in this session. Don't
 end the conversation on a list of drafts: an eval nobody answered about stays disabled and never runs.
+
+Before you end the turn, call `llma-evaluation-get` for each evaluation you created and read its `status`.
+`active` means it scores new traffic. `paused` means it scores nothing. `error` means PostHog turned it off,
+and `status_reason` says why. A paused evaluation that nobody hears about stays paused for good, so every
+evaluation that is not `active` must be in your reply with:
+
+- why it is not running (the user said no, no usable provider key, volume too high, `status_reason`),
+- the one step that turns it on, and who can do it (for a missing key: a project admin, in Settings > AI
+  observability > Bring your own key (BYOK)),
+- a link to the evaluation.
 
 Close the loop across the whole set at once — one short list of what's now live with a link each, not a
 play-by-play per eval. Mention any candidate you left disabled (the user said no, no usable provider key,

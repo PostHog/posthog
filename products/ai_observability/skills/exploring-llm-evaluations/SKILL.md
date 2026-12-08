@@ -8,10 +8,10 @@ description: >
   Find existing evaluations, inspect their configuration, run them against
   specific generations, query individual results, and set up scheduled reports
   on an evaluation.
-  Use when the user asks to debug why an evaluation is failing, surface common
-  failure modes, compare results across filters, dry-run a Hog evaluator,
-  prototype a new LLM-judge prompt, inspect sentiment classifications, or manage
-  the evaluation lifecycle.
+  Use when the user asks to debug why an evaluation is failing, why an evaluation
+  shows no results or stopped running, surface common failure modes, compare
+  results across filters, dry-run a Hog evaluator, prototype a new LLM-judge
+  prompt, inspect sentiment classifications, or manage the evaluation lifecycle.
 ---
 
 # Exploring AI observability evaluations
@@ -20,8 +20,11 @@ For stored offline experiment comparisons, scorer history, or externally compute
 result uploads, use `analyzing-offline-evaluations`. Offline experiments use pinned
 scorer configurations and separate result APIs from the online evaluations below.
 
-PostHog evaluations score `$ai_generation` events. Each evaluation is one of three
-types:
+PostHog evaluations score AI traffic. The evaluation's `target` sets the unit:
+`generation` scores each matching `$ai_generation`, `trace` scores the whole trace once
+it settles, and `session` scores the whole `$ai_session_id` session once it settles.
+Every target is triggered by a matching `$ai_generation`, so a project that sends no
+generations never runs an evaluation. Each evaluation is one of three types:
 
 - **`hog`** — deterministic Hog code that returns a boolean, numeric score, or categories (and optionally N/A).
   Best for objective rule-based checks: format validation (JSON parses, schema matches),
@@ -30,8 +33,11 @@ types:
   when the criterion can be expressed as code.
 - **`llm_judge`** — an LLM scores generations against a prompt you write. Best for
   subjective or fuzzy checks: tone, helpfulness, hallucination detection, off-topic
-  drift, instruction-following. Costs an LLM call per run and requires AI data
-  processing approval at the org level.
+  drift, instruction-following. Costs an LLM call per run, requires AI data
+  processing approval at the org level, and runs on the team's own provider key
+  (BYOK). Without a usable key, a judge can be saved paused but cannot be enabled.
+  `evaluation_config.judge_method` picks `llm` (a chat completion) or `decision` (a
+  typed decision call that returns a probability; only some models support it).
 - **`sentiment`** — classifies sentiment from user messages on each matching
   generation. Returns a sentiment label and score, not a pass/fail verdict.
 
@@ -85,7 +91,9 @@ Every run of an evaluation emits an `$ai_evaluation` event. Key properties:
 | ----------------------------------- | -------------------------------------------------------------------------------- |
 | `$ai_evaluation_id`                 | UUID of the evaluation config                                                    |
 | `$ai_evaluation_name`               | Human-readable name                                                              |
-| `$ai_target_event_id`               | UUID of the `$ai_generation` event being scored                                  |
+| `$ai_target_type`                   | What was scored: `generation_uuid`, `trace_id`, or `session_id`                  |
+| `$ai_target_id`                     | ID of the scored unit: the generation UUID, the trace ID, or the session ID      |
+| `$ai_target_event_id`               | UUID of the `$ai_generation` event being scored (generation targets only)        |
 | `$ai_trace_id`                      | Parent trace ID (for jumping to the trace UI)                                    |
 | `$ai_evaluation_result_type`        | Result kind: `boolean`, `numeric`, `categorical`, or `sentiment`                 |
 | `$ai_evaluation_numeric_result`     | Raw numeric score. Use the passing rule to map it to pass or fail                |
@@ -123,6 +131,53 @@ returns, and use it wherever the queries below filter for fails:
 Always add `(isNull(properties.$ai_evaluation_skipped) OR properties.$ai_evaluation_skipped != 'true')`, because a skipped run can still store
 `result = false`. Compare these properties to the strings `'true'` and `'false'`: a project without Boolean
 property definitions reads them as strings, and a comparison to a bare `true` or `false` then fails.
+
+## Evaluation status: is it running at all?
+
+Every evaluation config has a `status`. `llma-evaluation-list` and `llma-evaluation-get` return it
+with `status_reason` and `status_reason_detail`. Read it before you read any results.
+
+| `status` | Meaning                                                                                                                        |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `active` | Scores new matching traffic.                                                                                                   |
+| `paused` | Scores nothing. Someone saved it disabled or turned it off. `status_reason` is empty.                                          |
+| `error`  | PostHog turned it off after a run failed in a way only the user can fix. `status_reason` says why. Scores nothing until fixed. |
+
+| `status_reason`                                              | What the user does next                                                                                                             |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `provider_key_required`                                      | A project admin adds a key in Settings > AI observability > Bring your own key (BYOK), then re-enables it.                          |
+| `provider_key_deleted`                                       | Attach a working key to the evaluation, or make one the project's active key, then re-enable.                                       |
+| `provider_key_invalid`                                       | Re-validate or replace the key in the same settings page, then re-enable.                                                           |
+| `provider_key_quota_exceeded`, `provider_key_rate_limited`   | Add credits or raise the limit with the provider, re-validate the key, then re-enable.                                              |
+| `provider_key_permission_denied`                             | Give the key access to the model, or pick a model it can use (`llma-evaluation-judge-models`). Re-validate the key, then re-enable. |
+| `model_not_found`, `model_not_supported`, `no_default_model` | Pick a model the key can use (`llma-evaluation-judge-models`), then re-enable.                                                      |
+| `hog_error`                                                  | Fix the Hog source (`llma-evaluation-test-hog`), then re-enable.                                                                    |
+
+When a run turns an evaluation off, PostHog emails subscribed members who can view it, but the user may
+have missed that email. For key problems, `model_not_found` and `no_default_model`, re-enabling with
+`llma-evaluation-update` and `enabled: true` is rejected until the cause is fixed. Nothing checks a Hog fix
+on re-enable, so test it with `llma-evaluation-test-hog` first. After a fix, offer a backfill
+(`llma-evaluation-backfill-estimate`) to cover the gap.
+
+## Workflow: an evaluation shows no results
+
+Work through these in order and stop at the first one that explains it. Tell the user what you found and
+the one next step, not the whole checklist.
+
+1. **Status.** `llma-evaluation-get`. If `paused` or `error`, that is the answer: use the tables above.
+   For a paused `llm_judge`, check `llma-evaluation-config-get` and `llma-provider-key-list` first. If the
+   team has no `ok` key, the judge cannot be enabled until an admin adds one. Say so plainly.
+2. **Generations.** Every target is triggered by a `$ai_generation` event. If the project has none, no
+   evaluation can run. Point the user at instrumentation instead.
+3. **Conditions.** Mirror each condition in SQL and count matching `$ai_generation` events over the last
+   7 days. Zero matches means the conditions never fire. An empty `conditions` list also never fires.
+4. **Sampling.** A low `rollout_percentage` on low traffic can mean zero runs for days.
+5. **Target requirements.** A `trace` target needs `$ai_trace_id` on the generation and waits for its settle
+   time. A `session` target needs both `$ai_trace_id` and `$ai_session_id` (not `$session_id`) and waits until the session goes quiet.
+6. **Skipped runs.** Runs can exist but be skipped. Check `$ai_evaluation_skipped` and
+   `$ai_evaluation_skip_reason` on recent `$ai_evaluation` events.
+7. **Past data.** An evaluation only scores data that arrives after it is enabled. To score older data,
+   use a backfill.
 
 ## Workflow: investigate why an evaluation is failing
 
@@ -312,11 +367,12 @@ LLM judges require organisation AI data processing approval. Hog evaluators do n
 | Toggle N/A handling        | `llma-evaluation-update` with `output_config.allows_na`                                                               |
 | Set failure polarity       | `llma-evaluation-update` with `output_config.true_is_failure`                                                         |
 | Disable temporarily        | `llma-evaluation-update` with `enabled: false`                                                                        |
+| Re-enable after an error   | Fix what `status_reason` names, then `llma-evaluation-update` with `enabled: true` (see Evaluation status)            |
 | Remove                     | `llma-evaluation-delete` (soft-delete via PATCH `{deleted: true}`)                                                    |
 
 `llm_judge` evaluations require AI data processing approval at the org level
-(`is_ai_data_processing_approved`). Hog evaluations do **not** require this gate
-— they run as plain code on the ingestion pipeline.
+(`is_ai_data_processing_approved`) and one of the team's own provider keys. Hog
+evaluations need neither — they run as plain code on the ingestion pipeline.
 
 ## When to use Hog vs LLM judge
 
