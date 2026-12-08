@@ -229,3 +229,12 @@ def produce_replay_summary(
                     "timestamp": timestamp,
                 },
             )
+
+
+def create_recording_row(*, team_id: int, session_id: str) -> str:
+    """Persist a recording's Postgres row and return its id, which object-level access control keys on."""
+    from products.session_replay.backend.models.session_recording import (  # noqa: PLC0415 -- keeps models off the testing door's import path
+        SessionRecording,
+    )
+
+    return str(SessionRecording.objects.create(team_id=team_id, session_id=session_id).id)
