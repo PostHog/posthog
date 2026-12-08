@@ -19,7 +19,7 @@ import { performQuery } from '~/queries/query'
 import { NodeKind } from '~/queries/schema/schema-general'
 import type { DatabaseSchemaField } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
-import type { DataWarehouseSavedQuery } from '~/types'
+import type { DataWarehouseSavedQuery, DataWarehouseViewLink } from '~/types'
 
 import { dataCatalogMetricsList } from 'products/data_catalog/frontend/generated/api'
 import type { DataCatalogMetricApi } from 'products/data_catalog/frontend/generated/api.schemas'
@@ -141,6 +141,29 @@ describe('queryDatabaseLogic', () => {
 
         logic.unmount()
     })
+
+    test.each(['events', 'posthog.events'])(
+        'finds a join saved on %s under both names the tree shows the table by',
+        (sourceTableName) => {
+            initKeaTests()
+            const logic = queryDatabaseLogic()
+            logic.mount()
+            const join: DataWarehouseViewLink = {
+                id: 'join-1',
+                source_table_name: sourceTableName,
+                source_table_key: 'distinct_id',
+                joining_table_name: 'orders_by_day',
+                joining_table_key: 'distinct_id',
+                field_name: 'orders',
+            }
+            joinsDataLogic.actions.loadJoinsSuccess([join])
+
+            expect(logic.values.joinsByFieldName['events.orders']).toEqual(join)
+            expect(logic.values.joinsByFieldName['posthog.events.orders']).toEqual(join)
+
+            logic.unmount()
+        }
+    )
 
     it('rejects a rename that matches a warehouse table', () => {
         initKeaTests()

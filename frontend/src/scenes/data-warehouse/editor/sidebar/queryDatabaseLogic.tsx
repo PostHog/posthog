@@ -3906,15 +3906,19 @@ export const queryDatabaseLogic = kea<queryDatabaseLogicType>([
         joinsByFieldName: [
             (s) => [s.joins],
             (joins: DataWarehouseViewLink[]): Record<string, DataWarehouseViewLink> => {
-                return joins.reduce(
-                    (acc, join) => {
-                        if (join.field_name && join.source_table_name) {
-                            acc[`${join.source_table_name}.${join.field_name}`] = join
-                        }
-                        return acc
-                    },
-                    {} as Record<string, DataWarehouseViewLink>
-                )
+                const byFieldName: Record<string, DataWarehouseViewLink> = {}
+                for (const join of joins) {
+                    if (!join.field_name || !join.source_table_name) {
+                        continue
+                    }
+                    // The tree shows a PostHog table both as `events` and as `posthog.events`, and a join
+                    // can be saved under either name. Index both so the join's menu appears in both places.
+                    const unqualifiedName = join.source_table_name.replace(/^posthog\./, '')
+                    for (const tableName of [unqualifiedName, `posthog.${unqualifiedName}`]) {
+                        byFieldName[`${tableName}.${join.field_name}`] = join
+                    }
+                }
+                return byFieldName
             },
         ],
         sidebarOverlayTreeItems: [
