@@ -106,11 +106,14 @@ export function repoPathResolver(trackedPaths = trackedTestPaths()) {
     }
 }
 
-const ROOT_OWNERS_FILE = 'owners.yaml'
-
 // Ambiguous suffix matches only count when every candidate agrees on the owner.
 // `slack` is the owning team's notifications channel, only set when the owner is unambiguous.
-export function resolveOwners(items, toRepoPaths = repoPathResolver(), producer = null, runResolver = execFileSync) {
+export function resolveOwners(
+    items,
+    toRepoPaths = repoPathResolver(),
+    producer = null,
+    { runResolver = execFileSync, fileExists = existsSync } = {}
+) {
     const candidates = new Map()
     for (const item of items) {
         const selectorPath = item.selector.split('::')[0]
@@ -121,11 +124,11 @@ export function resolveOwners(items, toRepoPaths = repoPathResolver(), producer 
     const allPaths = [...new Set([...candidates.values()].flat())]
     let resolved = {}
     if (allPaths.length > 0) {
-        // A lookup that cannot answer must stop the report. With no owners every item reads as
-        // unowned, and a report that posts per team sends no team its rows. Without the root
-        // ownership file the resolver exits with code 0 and answers every path as unowned.
-        if (!existsSync(ROOT_OWNERS_FILE)) {
-            throw new Error(`${ROOT_OWNERS_FILE} is not in the checkout, so no path resolves to an owner`)
+        // Do not catch a failed lookup. With no owners every item reads as unowned, and a report
+        // that posts per team sends no team its rows. Without the root ownership file the
+        // resolver exits with code 0 in that same state.
+        if (!fileExists('owners.yaml')) {
+            throw new Error('owners.yaml is not in the checkout, so no path resolves to an owner')
         }
         const producerArgs = producer ? ['--producer', producer] : []
         const out = runResolver('python3', ['-m', 'owners_yaml', '--purpose', 'notifications', ...producerArgs], {

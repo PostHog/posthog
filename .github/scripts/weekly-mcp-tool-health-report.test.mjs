@@ -1,7 +1,4 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
 import {
@@ -114,39 +111,26 @@ describe('weekly MCP tool health report', () => {
     const unresolvedOwnerCases = [
         [
             'the resolver exits with an error',
-            () => {
-                throw new Error('resolver exited with code 2')
+            {
+                runResolver: () => {
+                    throw new Error('resolver exited with code 2')
+                },
             },
             /exited with code 2/,
         ],
-        ['the resolver output is not JSON', () => 'Traceback (most recent call last):', SyntaxError],
+        ['the resolver output is not JSON', { runResolver: () => 'Traceback (most recent call last):' }, SyntaxError],
+        [
+            'the checkout has no root owners.yaml',
+            { runResolver: () => '{}', fileExists: () => false },
+            /owners\.yaml is not in the checkout/,
+        ],
     ]
-    for (const [name, runResolver, expected] of unresolvedOwnerCases) {
+    for (const [name, seams, expected] of unresolvedOwnerCases) {
         it(`throws when ${name}`, () => {
             const items = [{ selector: HANDWRITTEN_TOOL_PATH }]
-            assert.throws(() => resolveOwners(items, (path) => [path], 'mcp_tool_health', runResolver), expected)
+            assert.throws(() => resolveOwners(items, (path) => [path], 'mcp_tool_health', seams), expected)
         })
     }
-
-    it('throws when the checkout has no root owners.yaml', () => {
-        const items = [{ selector: HANDWRITTEN_TOOL_PATH }]
-        const repoRoot = process.cwd()
-        process.chdir(mkdtempSync(join(tmpdir(), 'no-owners-')))
-        try {
-            assert.throws(
-                () =>
-                    resolveOwners(
-                        items,
-                        (path) => [path],
-                        'mcp_tool_health',
-                        () => '{}'
-                    ),
-                /owners\.yaml is not in the checkout/
-            )
-        } finally {
-            process.chdir(repoRoot)
-        }
-    })
 
     it('reads current and previous query rows into tool records', async () => {
         const tools = await fetchFailingTools(
