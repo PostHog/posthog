@@ -2,12 +2,14 @@ import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
 import { SetupTaskId } from 'lib/components/ProductSetup'
+import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
+import { useMocks } from '~/mocks/jest'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
-import { ActivationTaskStatus, TeamType } from '~/types'
+import { ActivationTaskStatus, ReplayTabs, TeamType } from '~/types'
 
 import { globalSetupLogic } from './globalSetupLogic'
 import { productSetupLogic } from './productSetupLogic'
@@ -153,5 +155,51 @@ describe('productSetupLogic', () => {
         } finally {
             aiLogic.unmount()
         }
+    })
+
+    describe('watch your first recording', () => {
+        let replayLogic: ReturnType<typeof productSetupLogic.build>
+
+        beforeEach(() => {
+            replayLogic = productSetupLogic({ productKey: ProductKey.SESSION_REPLAY })
+            replayLogic.mount()
+        })
+
+        afterEach(() => {
+            replayLogic.unmount()
+        })
+
+        // The reported bug: most clicks came from replay home itself, so navigating there did nothing
+        it('opens the newest recording', async () => {
+            useMocks({
+                get: {
+                    '/api/environments/:team_id/session_recordings': { results: [{ id: 'newest' }], has_next: false },
+                },
+            })
+            await expectLogic(replayLogic, () =>
+                replayLogic.actions.runTask(SetupTaskId.WatchSessionRecording)
+            ).toFinishAllListeners()
+
+            expect(router.values.location.pathname).toContain(urls.replay(ReplayTabs.Home))
+            expect(router.values.searchParams.sessionRecordingId).toBe('newest')
+        })
+
+        // With no recordings the list is empty, so the click needs a visible next step
+        it('points to recording settings when there are no recordings', async () => {
+            const toastSpy = jest.spyOn(lemonToast, 'info')
+
+            await expectLogic(replayLogic, () =>
+                replayLogic.actions.runTask(SetupTaskId.WatchSessionRecording)
+            ).toFinishAllListeners()
+
+            expect(router.values.searchParams.sessionRecordingId).toBeUndefined()
+            expect(toastSpy).toHaveBeenCalledTimes(1)
+            const button = toastSpy.mock.calls[0][1]?.button
+            expect(button?.label).toBe('Check recording settings')
+
+            button?.action()
+
+            expect(router.values.location.pathname).toContain(urls.replaySettings())
+        })
     })
 })
