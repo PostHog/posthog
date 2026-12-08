@@ -34,7 +34,7 @@ from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.replication import FeatureFlagReplica, FeatureFlagReplicationLink
 from products.feature_flags.backend.replication.blockers import flag_replication_blockers
 from products.feature_flags.backend.replication.sync import RETRIES_EXHAUSTED_ERROR, sync_replicas
-from products.feature_flags.backend.tasks import sync_feature_flag_replicas
+from products.feature_flags.backend.tasks import SYNC_REPLICAS_MAX_RETRIES, sync_feature_flag_replicas
 
 
 def _condition(key: str, value: Any, rollout: int | None = 100) -> dict[str, Any]:
@@ -435,15 +435,24 @@ class TestFlagReplication(APIBaseTest):
         assert response.json()["attr"] == "replicate_to"
         assert not FeatureFlagReplica.objects.unscoped().exists()
 
-    @parameterized.expand([("replication",), ("replica_of",)])
-    def test_a_reader_who_cannot_access_the_other_project_sees_no_details_of_it(
-        self, _enabled: Any, field: str
+    @parameterized.expand(
+        [
+            ("replication", "can access"),
+            ("replication", "cannot access"),
+            ("replica_of", "can access"),
+            ("replica_of", "cannot access"),
+        ]
+    )
+    def test_a_reader_sees_details_of_the_other_project_only_with_access_to_it(
+        self, _enabled: Any, field: str, access: str
     ) -> None:
         self._patch(self.source, {"replicate_to": [self.production.id]})
         replica = self._replica()
-        self._restrict_flags_in_production(
-            "private project", team=self.production if field == "replication" else self.team
-        )
+        visible = access == "can access"
+        if not visible:
+            self._restrict_flags_in_production(
+                "private project", team=self.production if field == "replication" else self.team
+            )
         flag = self.source if field == "replication" else replica
 
         response = self.client.get(f"/api/projects/{flag.team_id}/feature_flags/{flag.id}/")
@@ -453,16 +462,16 @@ class TestFlagReplication(APIBaseTest):
             target = response.json()["replication"][0]
             assert {key: target[key] for key in ("project_id", "project_name", "replica_flag_id", "last_error")} == {
                 "project_id": self.production.id,
-                "project_name": None,
-                "replica_flag_id": None,
+                "project_name": "Production" if visible else None,
+                "replica_flag_id": replica.id if visible else None,
                 "last_error": None,
             }
         else:
             assert response.json()["replica_of"] == {
-                "flag_id": None,
-                "flag_key": None,
+                "flag_id": self.source.id if visible else None,
+                "flag_key": "checkout" if visible else None,
                 "project_id": self.team.id,
-                "project_name": None,
+                "project_name": self.team.name if visible else None,
             }
 
     @parameterized.expand([("replication",), ("replica_of",)])
@@ -673,12 +682,17 @@ class TestFlagReplication(APIBaseTest):
 
         sync.assert_called_once_with(self.source.pk, acting_user_id=None, replica_ids=[7], final_attempt=False)
 
-    def test_preview_needs_a_link_to_the_project(self, _enabled: Any) -> None:
-        unlinked = Team.objects.create(organization=self.organization, name="EU")
-        FeatureFlag.objects.create(team=unlinked, key="checkout", filters={"groups": [EMAIL]})
+    @parameterized.expand([("an unlinked project",), ("a linked project the user cannot access",)])
+    def test_preview_needs_a_link_to_a_project_the_user_can_access(self, _enabled: Any, case: str) -> None:
+        if case == "an unlinked project":
+            target = Team.objects.create(organization=self.organization, name="EU")
+        else:
+            target = self.production
+            self._restrict_flags_in_production("private project")
+        FeatureFlag.objects.create(team=target, key="checkout", filters={"groups": [EMAIL]})
 
         response = self.client.get(
-            f"/api/projects/{self.team.id}/feature_flags/{self.source.id}/replication_preview/?target_project_id={unlinked.id}"
+            f"/api/projects/{self.team.id}/feature_flags/{self.source.id}/replication_preview/?target_project_id={target.id}"
         )
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
@@ -791,6 +805,32 @@ class TestFlagReplication(APIBaseTest):
         assert response.status_code == status.HTTP_409_CONFLICT, response.json()
         assert FeatureFlag.objects.get(pk=self.source.pk).name == "Checkout"
 
+    def test_a_stale_name_only_save_keeps_the_condition_ids_of_the_stored_conditions(self, _enabled: Any) -> None:
+        self._patch(self.source, {"replicate_to": [self.production.id]})
+        stale_version = FeatureFlag.objects.get(pk=self.source.pk).version
+        self._patch(self.source, {"filters": {"groups": [EMAIL, COUNTRY]}})
+        # As the serializer reads them, so the stale save sees its filters as unchanged and drops them.
+        stale_filters = {
+            "groups": [{**EMAIL, "aggregation_group_type_index": None}],
+            "aggregation_group_type_index": None,
+        }
+
+        response = self._patch(
+            self.source,
+            {
+                "name": "Checkout v2",
+                "filters": stale_filters,
+                "version": stale_version,
+                "original_flag": {"name": "Checkout", "filters": stale_filters},
+            },
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        source = FeatureFlag.objects.get(pk=self.source.pk)
+        assert source.name == "Checkout v2"
+        assert source.condition_ids is not None
+        assert len(source.condition_ids) == len(source.filters["groups"]) == 2
+
     @parameterized.expand([("update_variants",), ("add_release_condition",)])
     def test_key_scoped_to_the_source_project_cannot_schedule_a_change_that_replicates(
         self, _enabled: Any, operation: str
@@ -869,10 +909,10 @@ class TestFlagReplication(APIBaseTest):
             return write_flag_to_project(*args, team=team, **kwargs)
 
         with patch("products.feature_flags.backend.replication.sync.write_flag_to_project", side_effect=write_or_fail):
-            retry = sync_replicas(self.source.pk, final_attempt=True)
+            sync_feature_flag_replicas.apply(args=(self.source.pk,), retries=SYNC_REPLICAS_MAX_RETRIES).get()
 
-        assert retry == []
-        assert FeatureFlagReplica.objects.unscoped().get(target_team=broken).last_error == RETRIES_EXHAUSTED_ERROR
+        broken_row = FeatureFlagReplica.objects.unscoped().get(target_team=broken)
+        assert (broken_row.status, broken_row.last_error) == ("failed", RETRIES_EXHAUSTED_ERROR)
         assert FeatureFlagReplica.objects.unscoped().get(target_team=self.production).status == "synced"
         assert self._replica().name == "Checkout v2"
 

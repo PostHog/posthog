@@ -1,4 +1,5 @@
 from typing import Any, cast
+from uuid import UUID
 
 from drf_spectacular.utils import OpenApiResponse
 from rest_framework import serializers, status, viewsets
@@ -23,6 +24,18 @@ from products.feature_flags.backend.facade.replication import (
     links_of_project,
     replication_enabled,
 )
+
+
+def can_view_linked_project(request: Request | None, project_id: int, organization_id: UUID) -> bool:
+    """Whether the request may see another project of the organization, such as one that sends it flags or receives
+    them. Both the user's access and the credential's project scope apply."""
+    subject = request_subject(request) if request is not None else None
+    return (
+        subject is not None
+        and credential_admits_team(request, project_id, organization_id)
+        and authorization.check(resource=Resource.project(project_id), action=Action.VIEW, subject=subject)
+    )
+
 
 ADMIN_OF_BOTH_PROJECTS_ERROR = "You need admin access to both projects to link them."
 ADMIN_TO_UNLINK_ERROR = "You need admin access to this project to remove the link."
@@ -69,12 +82,7 @@ class FeatureFlagReplicationLinkViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         )
 
     def _can_view(self, request: Request, project_id: int) -> bool:
-        return project_id == self.team.pk or (
-            credential_admits_team(request, project_id, self.team.organization_id)
-            and authorization.check(
-                resource=Resource.project(project_id), action=Action.VIEW, subject=request_subject(request)
-            )
-        )
+        return project_id == self.team.pk or can_view_linked_project(request, project_id, self.team.organization_id)
 
     def _visible_link_data(self, request: Request, link: ReplicationLink) -> dict[str, Any]:
         data = dict(FeatureFlagReplicationLinkSerializer(link).data)

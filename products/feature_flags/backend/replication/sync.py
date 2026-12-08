@@ -25,6 +25,7 @@ from posthog.models import User
 from posthog.models.activity_logging.activity_log import Trigger
 
 from products.approvals.backend.exceptions import ApprovalRequired
+from products.authorization.backend.facade import api as authorization
 from products.feature_flags.backend.facade.enums import FeatureFlagReplicaStatus, FeatureFlagReplicatedPart
 from products.feature_flags.backend.flag_copy import write_flag_to_project
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
@@ -205,16 +206,18 @@ def sync_replicas(
             status=FeatureFlagReplicaStatus.DETACHED
         ).update(acting_user_id=acting_user_id)
     retry: list[int] = []
-    for replica_id in replica_ids if replica_ids is not None else attached_replica_ids(source_flag_id):
-        try:
-            sync_replica(replica_id)
-        except Exception as error:
-            capture_exception(error, {"source_flag_id": source_flag_id, "replica_id": replica_id})
-            if final_attempt:
-                # nosemgrep: idor-lookup-without-team (the sync task reads the row it was given, across projects)
-                FeatureFlagReplica.objects.unscoped().filter(pk=replica_id).exclude(
-                    status=FeatureFlagReplicaStatus.DETACHED
-                ).update(status=FeatureFlagReplicaStatus.FAILED, last_error=RETRIES_EXHAUSTED_ERROR)
-            else:
-                retry.append(replica_id)
+    # Outside a request, so the access checks of every target share one cache of the user's rules.
+    with authorization.authorization_session():
+        for replica_id in replica_ids if replica_ids is not None else attached_replica_ids(source_flag_id):
+            try:
+                sync_replica(replica_id)
+            except Exception as error:
+                capture_exception(error, {"source_flag_id": source_flag_id, "replica_id": replica_id})
+                if final_attempt:
+                    # nosemgrep: idor-lookup-without-team (the sync task reads the row it was given, across projects)
+                    FeatureFlagReplica.objects.unscoped().filter(pk=replica_id).exclude(
+                        status=FeatureFlagReplicaStatus.DETACHED
+                    ).update(status=FeatureFlagReplicaStatus.FAILED, last_error=RETRIES_EXHAUSTED_ERROR)
+                else:
+                    retry.append(replica_id)
     return retry

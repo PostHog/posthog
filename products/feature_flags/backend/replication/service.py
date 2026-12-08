@@ -166,13 +166,10 @@ def replication_preview(
         source = copy.copy(flag)
         source.condition_ids = [new_condition_id() for _ in flag.conditions]
     # A flag in another config format can't become a replica, so the preview writes a new one and shows the blocker.
-    existing_filters = v1_filters_or_none(existing) if existing is not None else None
-    if existing_filters is not None and existing is not None:
-        # In plain text, as replicated_flag_data returns the replicated payloads, so equal payloads compare equal.
-        existing_filters = readable_filters(existing)
-    data, _ = replicated_flag_data(
-        source, existing if existing_filters is not None else None, parts=_replicas.replicated_parts_of(flag)
-    )
+    replicable = existing if existing is not None and v1_filters_or_none(existing) is not None else None
+    # In plain text, as replicated_flag_data returns the replicated payloads, so equal payloads compare equal.
+    existing_filters = readable_filters(replicable) if replicable is not None else None
+    data, _ = replicated_flag_data(source, replicable, parts=_replicas.replicated_parts_of(flag))
     replicated_filters = data["filters"]
     # replicated_flag_data decrypts payloads for the sync's write. The flag API shows them only to a personal API key.
     if not reveal_encrypted_payloads and (

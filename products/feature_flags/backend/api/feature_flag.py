@@ -129,7 +129,7 @@ from products.approvals.backend.ownership import scope_by_owner_enabled
 from products.approvals.backend.policies import lock_approval_policies
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest, Resource
+from products.authorization.backend.facade.contracts import CheckRequest
 from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.cohorts.backend.models.cohort import Cohort, CohortType
@@ -236,6 +236,7 @@ from products.feature_flags.backend.models.feature_flag import (
     build_scheduled_change_serializer_data,
 )
 from products.feature_flags.backend.models.team_feature_flag_policy_config import team_requires_flag_tags
+from products.feature_flags.backend.presentation.replication_links import can_view_linked_project
 from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
 from products.feature_flags.backend.reserved_variant_keys import (
     reserved_variant_key,
@@ -2444,12 +2445,8 @@ class FeatureFlagSerializer(
         the flag's own project, so the other project needs its own check, as the replication links API does."""
         visible: dict[int, bool] = self.context.setdefault(REPLICATION_VISIBLE_PROJECTS_CONTEXT_KEY, {})
         if project_id not in visible:
-            request = self.context.get("request")
-            subject = request_subject(request) if request is not None else None
-            visible[project_id] = (
-                subject is not None
-                and credential_admits_team(request, project_id, self._write_team.organization_id)
-                and authorization.check(resource=Resource.project(project_id), action=Action.VIEW, subject=subject)
+            visible[project_id] = can_view_linked_project(
+                self.context.get("request"), project_id, self._write_team.organization_id
             )
         return visible[project_id]
 
@@ -4454,6 +4451,11 @@ class FeatureFlagSerializer(
                     if len(conflicting_changes) > 0:
                         raise Conflict(flag_edit_conflict_message(locked_instance.last_modified_by, request.user))
                     validated_data = self._discard_unchanged_stale_fields(validated_data, original_flag)
+                    if "filters" not in validated_data and "condition_ids" in validated_data:
+                        # The condition IDs match the conditions this save sent, so they can't stay without them.
+                        if locked_instance.condition_ids is None:
+                            raise Conflict(flag_version_conflict_message(version, locked_version))
+                        validated_data.pop("condition_ids")
                     self._validate_dependency_runtimes(validated_data, locked_instance)
                     runtime_checked = True
 
