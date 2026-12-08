@@ -1,4 +1,5 @@
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from typing import TYPE_CHECKING, Optional
@@ -173,7 +174,12 @@ class CustomOAuth2Integration(TeamScopedRootMixin, CreatedMetaFields, UpdatedMet
             return token
         return self.refresh_and_persist()
 
-    def refresh_and_persist(self, *, stale_access_token: Optional[str] | _NoStaleToken = NO_STALE_TOKEN) -> str:
+    def refresh_and_persist(
+        self,
+        *,
+        stale_access_token: Optional[str] | _NoStaleToken = NO_STALE_TOKEN,
+        authorize: Optional[Callable[["CustomOAuth2Integration"], bool]] = None,
+    ) -> str:
         """Mint a fresh access token and persist it (plus any rotated refresh token) under a row lock.
 
         The config-driven twin of `OauthIntegration.refresh_access_token()`: it reads the credentials off
@@ -186,7 +192,9 @@ class CustomOAuth2Integration(TeamScopedRootMixin, CreatedMetaFields, UpdatedMet
         With `stale_access_token`, the mint runs only while the locked row still stores that token. A row
         that another caller refreshed in the meantime returns that caller's token without a second mint.
         `None` is the observed empty token, so a row that another caller minted first is reused too.
-        Both paths copy the binding of the locked row to this instance, so a caller can check it again.
+        Both paths copy the locked row, binding included, to this instance.
+        With `authorize`, the locked row must pass it before any reuse or mint, else this raises
+        `DoesNotExist` and writes nothing.
         """
         from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.auth import (  # noqa: PLC0415 — see build_auth
             OAuth2AuthRequestError,
@@ -201,6 +209,8 @@ class CustomOAuth2Integration(TeamScopedRootMixin, CreatedMetaFields, UpdatedMet
                 # rotating provider on a stale single-use token.
                 with transaction.atomic():
                     row = CustomOAuth2Integration.objects.select_for_update().get(pk=self.pk)
+                    if authorize is not None and not authorize(row):
+                        raise CustomOAuth2Integration.DoesNotExist("OAuth2 integration is not available for this call.")
                     if (
                         stale_access_token is not NO_STALE_TOKEN
                         and row.access_token

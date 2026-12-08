@@ -340,7 +340,7 @@ class TestResolveCustomOAuth2(BaseTest):
         assert result == (True, None)
 
     @parameterized.expand([("first_resolution", False), ("refresh_after_token_refresh_required", True)])
-    def test_row_bound_to_a_source_before_the_locked_refresh_is_not_sent(
+    def test_row_bound_to_a_source_before_the_locked_refresh_is_not_minted_or_sent(
         self, _name: str, after_token_refresh_required: bool
     ) -> None:
         row = self._row(expires_in=timedelta(hours=1) if after_token_refresh_required else -timedelta(minutes=1))
@@ -364,6 +364,7 @@ class TestResolveCustomOAuth2(BaseTest):
                 resolved = refresh_integrations(self.team.pk, resolved)
 
         assert resolved.custom_oauth2_integrations == []
+        self.token_endpoint.assert_not_called()
 
     @parameterized.expand(
         [

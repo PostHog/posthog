@@ -8,7 +8,7 @@ again one time.
 """
 
 import copy
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import timedelta
 from typing import Any
 
@@ -281,13 +281,15 @@ def _resolve_custom_oauth2(
     if not integration.access_token or integration.access_token_expired(
         time_threshold=timedelta(seconds=expires_within_seconds)
     ):
-        refresh_error = _refresh_custom_oauth2(integration, stale_access_token=integration.access_token)
-        if not _binding_allows(
-            integration,
-            source_id=bound_source_id,
-            forbid_bound=bound_source_id is None,
-            owner_user_id=owner_user_id,
-        ):
+        try:
+            refresh_error = _refresh_custom_oauth2(
+                integration,
+                stale_access_token=integration.access_token,
+                authorize=lambda row: _binding_allows(
+                    row, source_id=bound_source_id, forbid_bound=bound_source_id is None, owner_user_id=owner_user_id
+                ),
+            )
+        except CustomOAuth2Integration.DoesNotExist:
             return resolved_inputs, []
     return resolved_inputs, [_custom_oauth2_snapshot(integration, refresh_error)]
 
@@ -295,7 +297,7 @@ def _resolve_custom_oauth2(
 def _binding_allows(
     integration: CustomOAuth2Integration, *, source_id: str | None, forbid_bound: bool, owner_user_id: int | None
 ) -> bool:
-    """Whether the row, as the refresh read it under the lock, may still back the call."""
+    """Whether the row, as the refresh reads it under the lock, may still back the call."""
     try:
         must_claim = check_integration_binding(
             created_by_id=integration.created_by_id,
@@ -318,8 +320,11 @@ def _refreshed_custom_oauth2(team_id: int, snapshot: CustomOAuth2Snapshot) -> Cu
     if not _same_binding(integration, snapshot):
         # The row was bound to a source after Django authorized it, so authorize it again on a new call.
         return None
-    refresh_error = _refresh_custom_oauth2(integration, stale_access_token=snapshot.access_token)
-    if not _same_binding(integration, snapshot):
+    try:
+        refresh_error = _refresh_custom_oauth2(
+            integration, stale_access_token=snapshot.access_token, authorize=lambda row: _same_binding(row, snapshot)
+        )
+    except CustomOAuth2Integration.DoesNotExist:
         return None
     return _custom_oauth2_snapshot(integration, refresh_error)
 
@@ -332,12 +337,16 @@ def _same_binding(integration: CustomOAuth2Integration, snapshot: CustomOAuth2Sn
 
 
 def _refresh_custom_oauth2(
-    integration: CustomOAuth2Integration, *, stale_access_token: str | None
+    integration: CustomOAuth2Integration,
+    *,
+    stale_access_token: str | None,
+    authorize: Callable[[CustomOAuth2Integration], bool],
 ) -> CustomOAuth2RefreshError | None:
     # A failed refresh does not raise here. The connector raises it from the snapshot, at the same
-    # point and with the same message as a failed refresh in Django.
+    # point and with the same message as a failed refresh in Django. A row that `authorize` rejects
+    # under the lock raises `DoesNotExist`, before any mint.
     try:
-        integration.refresh_and_persist(stale_access_token=stale_access_token)
+        integration.refresh_and_persist(stale_access_token=stale_access_token, authorize=authorize)
     except OAuth2AuthRequestError as error:
         # A token endpoint can echo the secrets it got. They must not leave Django.
         return CustomOAuth2RefreshError(
