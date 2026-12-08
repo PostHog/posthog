@@ -525,6 +525,10 @@ def assert_can_write_flag(flag: FeatureFlag, user: object) -> None:
         )
 
 
+def is_survey_made_flag(flag: FeatureFlag) -> bool:
+    return flag.key.startswith(SURVEY_TARGETING_FLAG_PREFIX)
+
+
 def assert_can_write_targeting_flag(flag: FeatureFlag, user: object) -> None:
     """Check a write to the flag that a survey already uses as its `targeting_flag`.
 
@@ -532,8 +536,27 @@ def assert_can_write_targeting_flag(flag: FeatureFlag, user: object) -> None:
     Pointing a survey at an existing flag calls `assert_can_write_flag` instead, because a key alone does not
     show that a survey made the flag.
     """
-    if not flag.key.startswith(SURVEY_TARGETING_FLAG_PREFIX):
+    if not is_survey_made_flag(flag):
         assert_can_write_flag(flag, user)
+
+
+def delete_survey_flags(survey: "Survey", *, request: Request | None, user: object, action: str, scope: str) -> None:
+    targeting_flag = survey.targeting_flag
+    # Only the user-defined targeting flag is gated; the internal targeting flag is a
+    # PostHog-managed implementation detail, so deleting a survey that only has one
+    # must not require `feature_flag:write`.
+    if targeting_flag:
+        assert_feature_flag_write_scope(
+            request,
+            action=action,
+            resource_scope=scope,
+            team_id=survey.team_id,
+            feature_flag_id=targeting_flag.id,
+        )
+        assert_can_write_targeting_flag(targeting_flag, user)
+        targeting_flag.delete()
+    if survey.internal_targeting_flag:
+        survey.internal_targeting_flag.delete()
 
 
 def lock_survey_flags(survey: "Survey", user: User) -> None:
@@ -547,7 +570,7 @@ def lock_survey_flags(survey: "Survey", user: User) -> None:
         lock_flags_with_dependencies(flag_ids, team=survey.team, user=user)
 
 
-def sync_survey_flags_active_state(survey: "Survey", user: User) -> None:
+def sync_survey_flags_active_state(survey: "Survey", user: User, *, request: Request | None) -> None:
     flag_ids = {
         flag_field: getattr(survey, f"{flag_field}_id") for flag_field in ("targeting_flag", "internal_targeting_flag")
     }
@@ -575,8 +598,15 @@ def sync_survey_flags_active_state(survey: "Survey", user: User) -> None:
             if flag.archived or flag.active == should_be_active:
                 continue
             # Internal flags are always survey-made, so only `targeting_flag` can name an existing flag.
-            if flag_field == "targeting_flag":
-                assert_can_write_targeting_flag(flag, user)
+            if flag_field == "targeting_flag" and not is_survey_made_flag(flag):
+                assert_feature_flag_write_scope(
+                    request,
+                    action="survey.sync_flag_active_state",
+                    resource_scope="survey:write",
+                    team_id=survey.team_id,
+                    feature_flag_id=flag.id,
+                )
+                assert_can_write_flag(flag, user)
             if should_be_active:
                 # This write skips the flag serializer, so the dependency runtime check runs here.
                 lock_and_check_flag_activation(flag.id, team=survey.team, user=user)
@@ -1995,6 +2025,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         if (
             response_sampling_limit is not None
             and response_sampling_limit > 0
+            and response_sampling_interval is not None
             and response_sampling_interval > 0
             and response_sampling_start_date is None
         ):
@@ -2202,7 +2233,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
             # An attached flag keeps its owner's state until the survey's next update, but a flag minted
             # here exists only for this survey and must match a survey created already running.
             if minted_targeting_flag is not None:
-                sync_survey_flags_active_state(instance, self.context["request"].user)
+                sync_survey_flags_active_state(instance, self.context["request"].user, request=self.context["request"])
             self._add_user_survey_interacted_filters(instance)
             self._associate_actions(instance, validated_data.get("conditions"))
             self._add_internal_response_sampling_filters(instance)
@@ -2339,7 +2370,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
             # archive), which survey:write already controls. The flag's definition (its filters)
             # can only be set via the gated targeting_flag_filters path. Enforcement covers
             # definition writes, not this lifecycle mirror.
-            sync_survey_flags_active_state(instance, self.context["request"].user)
+            sync_survey_flags_active_state(instance, self.context["request"].user, request=self.context["request"])
 
             self._add_user_survey_interacted_filters(instance)
             if "conditions" in validated_data:
@@ -2724,23 +2755,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
 
     def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         instance = self.get_object()
-        related_targeting_flag = instance.targeting_flag
-        related_internal_targeting_flag = instance.internal_targeting_flag
-        # Only the user-defined targeting flag is gated; the internal targeting flag is a
-        # PostHog-managed implementation detail, so deleting a survey that only has one
-        # must not require `feature_flag:write`.
-        if related_targeting_flag:
-            assert_feature_flag_write_scope(
-                request,
-                action="survey.destroy",
-                resource_scope="survey:write",
-                team_id=self.team_id,
-                feature_flag_id=related_targeting_flag.id,
-            )
-            assert_can_write_targeting_flag(related_targeting_flag, request.user)
-            related_targeting_flag.delete()
-        if related_internal_targeting_flag:
-            related_internal_targeting_flag.delete()
+        delete_survey_flags(instance, request=request, user=request.user, action="survey.destroy", scope="survey:write")
 
         log_activity(
             organization_id=self.organization.id,
@@ -2777,7 +2792,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
             )
         if survey.start_date and survey.start_date <= now:
             # Already launched: keep start_date, but repair flags that a direct start_date write left inactive.
-            sync_survey_flags_active_state(survey, cast(User, request.user))
+            sync_survey_flags_active_state(survey, cast(User, request.user), request=request)
             return Response(SurveySerializer(survey, context=self.get_serializer_context()).data)
 
         previous_start = survey.start_date
@@ -2785,7 +2800,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
         with transaction.atomic():
             lock_survey_flags(survey, cast(User, request.user))
             survey.save(update_fields=["start_date", *ITERATION_SCHEDULE_FIELDS])
-            sync_survey_flags_active_state(survey, cast(User, request.user))
+            sync_survey_flags_active_state(survey, cast(User, request.user), request=request)
 
         log_activity(
             organization_id=self.organization.id,
@@ -2827,7 +2842,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
         if survey.archived:
             raise exceptions.ValidationError("Cannot stop an archived survey. Unarchive it first if needed.")
         if survey.end_date and survey.end_date <= now:
-            sync_survey_flags_active_state(survey, cast(User, request.user))
+            sync_survey_flags_active_state(survey, cast(User, request.user), request=request)
             return Response(SurveySerializer(survey, context=self.get_serializer_context()).data)
 
         previous_end = survey.end_date
@@ -2835,7 +2850,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
         with transaction.atomic():
             lock_survey_flags(survey, cast(User, request.user))
             survey.save(update_fields=["end_date"])
-            sync_survey_flags_active_state(survey, cast(User, request.user))
+            sync_survey_flags_active_state(survey, cast(User, request.user), request=request)
 
         log_activity(
             organization_id=self.organization.id,

@@ -36,14 +36,15 @@ class SurveysConfig(AppConfig):
         )
 
         def _pre_delete(context: "DeletionContext", survey: "Survey") -> None:
-            from products.surveys.backend.api.survey import assert_can_write_targeting_flag
+            from products.surveys.backend.api.survey import delete_survey_flags
 
-            if survey.targeting_flag:
-                assert_can_write_targeting_flag(survey.targeting_flag, context.user)
-            for attr in ("targeting_flag", "internal_targeting_flag"):
-                flag = getattr(survey, attr, None)
-                if flag:
-                    flag.delete()
+            delete_survey_flags(
+                survey,
+                request=context.request,
+                user=context.user,
+                action="survey.file_system_delete",
+                scope="file_system:write",
+            )
 
         def _post_delete(context, survey):
             organization = context.organization

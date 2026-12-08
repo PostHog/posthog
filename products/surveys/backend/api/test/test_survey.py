@@ -8461,7 +8461,7 @@ class TestSurveyLifecycleActions(APIBaseTest):
         stale_survey = Survey.objects.select_related("targeting_flag").get(id=self.survey.id)
         Survey.objects.filter(id=self.survey.id).update(end_date=datetime(2024, 2, 1, tzinfo=UTC))
 
-        sync_survey_flags_active_state(stale_survey, self.user)
+        sync_survey_flags_active_state(stale_survey, self.user, request=None)
 
         targeting_flag.refresh_from_db()
         self.assertFalse(targeting_flag.active)
@@ -8477,7 +8477,7 @@ class TestSurveyLifecycleActions(APIBaseTest):
         edited_filters = {"groups": [{"properties": [], "rollout_percentage": 50}]}
         FeatureFlag.objects.filter(id=targeting_flag.id).update(filters=edited_filters)
 
-        sync_survey_flags_active_state(survey, self.user)
+        sync_survey_flags_active_state(survey, self.user, request=None)
 
         targeting_flag.refresh_from_db()
         self.assertTrue(targeting_flag.active)
@@ -9402,6 +9402,47 @@ class TestSurveyFeatureFlagScopeEnforcement(PersonalAPIKeysBaseTest, APIBaseTest
         )
         assert response.status_code == status.HTTP_204_NO_CONTENT
 
+    @parameterized.expand(
+        [
+            ("launch", False, ["survey:write"], "post", "surveys/{survey_id}/launch/"),
+            ("stop", True, ["survey:write"], "post", "surveys/{survey_id}/stop/"),
+            ("delete_from_file_tree", True, ["file_system:write"], "delete", "file_system/{file_id}/"),
+        ]
+    )
+    def test_a_write_that_changes_an_attached_existing_flag_is_denied(
+        self, _name: str, running: bool, scopes: list[str], method: str, path: str
+    ) -> None:
+        flag = FeatureFlag.objects.create(team=self.team, key="checkout-redesign", created_by=self.user, active=running)
+        survey = Survey.objects.create(
+            team=self.team,
+            created_by=self.user,
+            name="attached",
+            type="popover",
+            questions=self.SURVEY_PAYLOAD["questions"],
+            targeting_flag=flag,
+            start_date=datetime(2024, 1, 1, tzinfo=UTC) if running else None,
+        )
+        file_id = FileSystem.objects.get(team=self.team, type="survey", ref=str(survey.id)).id
+        self.key.scopes = scopes
+        self.key.save()
+
+        response = getattr(self.client, method)(
+            f"/api/projects/{self.team.id}/{path.format(survey_id=survey.id, file_id=file_id)}",
+            headers=self.auth_headers,
+        )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        assert "feature_flag:write" in response.json()["detail"]
+        assert FeatureFlag.objects.filter(id=flag.id, active=running).exists()
+
+    def test_launch_with_a_targeting_flag_the_survey_made_is_allowed(self) -> None:
+        survey_id = self._create_survey_with_targeting_flag_as_admin()
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/surveys/{survey_id}/launch/", headers=self.auth_headers
+        )
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert FeatureFlag.objects.get(survey_targeting_flag=survey_id).active
+
     def test_session_auth_is_allowed(self):
         self.client.force_login(self.user)
         response = self.client.post(
@@ -9433,7 +9474,7 @@ class TestSurveyTargetingFlagAccessControl(APIBaseTest):
         )
 
     def _flag_state(self, flag: FeatureFlag) -> dict[str, Any]:
-        return FeatureFlag.objects.values("active", "filters", "deleted").get(id=flag.id)
+        return dict(FeatureFlag.objects.values("active", "filters", "deleted").get(id=flag.id))
 
     @parameterized.expand([("standalone_key", "checkout-redesign"), ("survey_made_key", "survey-targeting-checkout")])
     def test_adopting_a_flag_needs_editor_access_to_it(self, _name: str, key: str) -> None:
