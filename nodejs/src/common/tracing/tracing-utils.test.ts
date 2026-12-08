@@ -1,4 +1,4 @@
-import { ROOT_CONTEXT, TraceFlags, context, propagation, trace } from '@opentelemetry/api'
+import { ROOT_CONTEXT, SpanStatusCode, TraceFlags, context, propagation, trace } from '@opentelemetry/api'
 import { InMemorySpanExporter, NodeTracerProvider, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-node'
 import { register } from 'prom-client'
 
@@ -90,5 +90,21 @@ describe('instrumentFn', () => {
         ).rejects.toThrow('expected')
 
         expect(capture).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['an unclassified failure', undefined, SpanStatusCode.ERROR, 1],
+        ['a failure isSpanError accepts', () => true, SpanStatusCode.ERROR, 1],
+        ['a failure isSpanError rejects', () => false, SpanStatusCode.UNSET, 0],
+    ])('sets the span status for %s', async (_name, isSpanError, expectedCode, expectedExceptionEvents) => {
+        jest.spyOn(posthogUtils, 'captureException').mockImplementation(() => {})
+
+        await expect(
+            instrumentFn({ key: 'failing_step', isSpanError }, () => Promise.reject(new Error('Not found')))
+        ).rejects.toThrow('Not found')
+
+        const [span] = exporter.getFinishedSpans()
+        expect(span.status.code).toBe(expectedCode)
+        expect(span.events.filter((event) => event.name === 'exception')).toHaveLength(expectedExceptionEvents)
     })
 })
