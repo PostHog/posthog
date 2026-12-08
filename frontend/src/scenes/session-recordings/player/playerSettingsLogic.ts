@@ -463,6 +463,9 @@ export const playerSettingsLogic = kea<playerSettingsLogicType>([
     })),
 
     subscriptions(({ actions, values }) => ({
+        replayLayout: (replayLayout: ReplayLayout) => {
+            posthog.register_for_session({ replay_layout: replayLayout })
+        },
         receivedFeatureFlags: (received: boolean) => {
             if (received && values.legacyDebugLinkPending) {
                 actions.setLegacyDebugLinkPending(false)
