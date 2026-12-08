@@ -25,7 +25,7 @@ TEMPLATE = """\
 # Example (uncomment and fill in):
 #
 # # Slack token. Use by reference, e.g.:
-# # curl -H "Authorization: Bearer $SLACK_TOKEN" https://slack.com/api/auth.test
+# # curl -H "Authorization: Bearer $SLACK_TOKEN" <url>
 # SLACK_TOKEN=xoxb-...
 """
 
