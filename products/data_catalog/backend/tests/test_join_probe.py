@@ -461,6 +461,21 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
 
         assert not capture.called
 
+    def test_a_candidate_settled_during_the_check_leaves_no_proposal(self) -> None:
+        candidate = self._send()
+        real = join_probe._SourceProber._propose
+
+        def settled_by_another_run(prober: Any, *args: Any, **kwargs: Any) -> Any:
+            JoinCandidate.objects.for_team(self.team.id).filter(id=candidate.id).update(
+                status=JoinCandidateStatus.DROPPED, drop_reason=JoinCandidateDropReason.PROBE_FAILED
+            )
+            return real(prober, *args, **kwargs)
+
+        with patch.object(join_probe._SourceProber, "_propose", autospec=True, side_effect=settled_by_another_run):
+            assert self._probe() == ProbeSummary(dropped=1)
+
+        assert not RelationshipProposal.objects.for_team(self.team.id).exists()
+
     def test_a_temporary_error_keeps_the_join_for_the_next_run(self) -> None:
         self._identify(range(1, 31))
         customer, person = self._send(), self._send_persons()

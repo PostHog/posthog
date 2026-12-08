@@ -195,6 +195,10 @@ class ReviewListFull(Exception):
     """The source has no room for another open proposal, so its other candidates stay pending."""
 
 
+class _CandidateSettled(Exception):
+    """Another run settled the candidate during this check, so this check stores nothing."""
+
+
 def judge(measures: ProbeMeasures, target_kind: JoinCandidateTargetKind) -> JoinCandidateDropReason | None:
     """Why the probe rules the join out, or None when it can go to review."""
     if measures.sampled_keys < MIN_SAMPLED_KEYS:
@@ -395,11 +399,16 @@ class _SourceProber:
             # commit together, and no read sees the match counts without the filter.
             with transaction.atomic():
                 proposal = self._propose(join, table, measures)
-                if proposal is not None:
-                    self._store_proposed(candidate, proposal.id)
+                # A proposal without the link would skip that filter, so it rolls back when the link stores nothing.
+                if proposal is not None and not self._store(
+                    candidate, status=JoinCandidateStatus.PROPOSED, proposal_id=proposal.id
+                ):
+                    raise _CandidateSettled()
         except CatalogConflict as conflict:
             # Someone proposed the same join during the check.
             return self._store_proposed(candidate, conflict.extra.get("proposal_id"))
+        except _CandidateSettled:
+            return JoinCandidateStatus(JoinCandidate.objects.for_team(self._team.id).get(id=candidate.id).status)
         if proposal is None:
             return self._store_failed(candidate, join, JoinCandidateDropReason.FIELD_NAME_TAKEN, measures)
         self._proposals[fingerprint] = proposal.id
@@ -541,10 +550,13 @@ class _SourceProber:
         )
         return JoinCandidateStatus.DROPPED
 
-    def _store(self, candidate: JoinCandidate, **values: object) -> None:
-        JoinCandidate.objects.for_team(self._team.id).filter(
-            id=candidate.id, status=JoinCandidateStatus.PENDING
-        ).update(updated_at=timezone.now(), **values)
+    def _store(self, candidate: JoinCandidate, **values: object) -> int:
+        """Store the result on a candidate that is still pending, and return how many rows changed."""
+        return (
+            JoinCandidate.objects.for_team(self._team.id)
+            .filter(id=candidate.id, status=JoinCandidateStatus.PENDING)
+            .update(updated_at=timezone.now(), **values)
+        )
 
 
 def _already_joined(table: Table, target: Table, join: ResolvedJoin) -> bool:
