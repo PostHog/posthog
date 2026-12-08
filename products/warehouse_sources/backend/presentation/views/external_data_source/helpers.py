@@ -46,6 +46,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     SourceSchema,
     is_source_type_paused,
     source_requires_ssl,
+    uses_ssh_tunnel,
 )
 from products.warehouse_sources.backend.facade.source_secrets import (
     field_name_variants,
@@ -391,15 +392,12 @@ def get_error_redaction_values(
     return source_secret_values(source.source_type, job_inputs)
 
 
-# Fields whose change could redirect the database connection to a different server
-# (and therefore exfiltrate credentials via a poisoned SSH tunnel — VERIA-311).
-_SSH_TUNNEL_CONNECTION_FIELDS = ("enabled", "host", "port")
-
 # Top-level job_input fields that name the connection target. Changing any of them
 # repoints the source at a different server, so preserved credentials must not be
 # reused without re-entry (e.g. ServiceNow's `instance_url` could otherwise be swapped
 # to an attacker host that then receives the stored API key / password — VERIA-311).
-_CONNECTION_TARGET_FIELDS = ("host", "instance_url")
+# `port` counts too: a new port on the same host name can be a server the editor runs.
+_CONNECTION_TARGET_FIELDS = ("host", "port", "instance_url")
 
 
 def _coerce_connection_target(value: Any) -> str:
@@ -424,12 +422,25 @@ def connection_target_changed(existing: Any, incoming: Any) -> bool:
     return _coerce_connection_target(existing) != _coerce_connection_target(incoming)
 
 
-def ssh_tunnel_connection_changed(existing: Any, incoming: Any) -> bool:
-    """True if the SSH tunnel's connection target (enabled/host/port) changed."""
-    existing = existing if isinstance(existing, dict) else {}
-    incoming = incoming if isinstance(incoming, dict) else {}
+def _enabled_ssh_tunnel(config: Config) -> Any | None:
+    return getattr(config, "ssh_tunnel", None) if uses_ssh_tunnel(config) else None
 
-    return any(connection_target_changed(existing.get(key), incoming.get(key)) for key in _SSH_TUNNEL_CONNECTION_FIELDS)
+
+def ssh_tunnel_target_changed(existing: Config | None, incoming: Config) -> bool:
+    """True if the tunnel the connection uses is switched on or off, or moves to a new host or port.
+
+    Takes parsed configs because `job_inputs` can spell the tunnel nested or as flat `ssh_tunnel_*` keys.
+    A stored config that does not parse (`None`) has an unknown route, so it counts as a change.
+    """
+    if existing is None:
+        return hasattr(incoming, "ssh_tunnel")
+    existing_tunnel, incoming_tunnel = _enabled_ssh_tunnel(existing), _enabled_ssh_tunnel(incoming)
+    if existing_tunnel is None or incoming_tunnel is None:
+        return existing_tunnel is not incoming_tunnel
+    return any(
+        connection_target_changed(getattr(existing_tunnel, field), getattr(incoming_tunnel, field))
+        for field in _SSH_TUNNEL_ENDPOINT_FIELDS
+    )
 
 
 # Nested containers that keep their secrets one level down, not at the top level: the

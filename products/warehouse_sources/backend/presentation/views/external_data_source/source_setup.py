@@ -788,14 +788,6 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
             for field in source.connection_host_fields
         )
 
-        # If the SSH tunnel's connection target changed, also require credentials. Without this an
-        # editor could swap in a tunnel that routes the backend's auth to an attacker-controlled
-        # server, exfiltrating the stored database credentials (VERIA-311).
-        ssh_tunnel_changed = "ssh_tunnel" in incoming_job_inputs and helpers.ssh_tunnel_connection_changed(
-            existing_job_inputs.get("ssh_tunnel"),
-            incoming_job_inputs.get("ssh_tunnel"),
-        )
-
         # Some sources keep their connection target somewhere other than a named field — Custom's
         # lives inside its manifest. An edit that introduces a new request host would send the
         # preserved credential somewhere it wasn't going before, the same exfiltration risk, so
@@ -808,20 +800,16 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         # row-backed secrets are preserved (not re-entered) on this update.
         preserved_row_backed_credentials = source.has_preserved_row_backed_credentials(instance, incoming_job_inputs)
 
-        if connection_host_changed or ssh_tunnel_changed or job_inputs_host_added:
-            gate_sensitive_fields = sensitive_fields - helpers._CREATION_ONLY_SECRET_FIELDS
-            preserved_credentials = helpers.has_preserved_credentials(
-                secrets_base,
-                incoming_job_inputs,
-                gate_sensitive_fields,
-                nested_containers=(*helpers._NESTED_AUTH_CONTAINERS, *declared_field_names.switch_groups),
-            )
-            if preserved_credentials or preserved_row_backed_credentials:
-                if ssh_tunnel_changed:
-                    raise ValidationError("Changing the SSH tunnel requires re-entering your database credentials.")
-                if job_inputs_host_added:
-                    raise ValidationError("Changing the manifest's request host requires re-entering your credentials.")
-                raise ValidationError("Changing the connection host requires re-entering your credentials.")
+        credentials_preserved = preserved_row_backed_credentials or helpers.has_preserved_credentials(
+            secrets_base,
+            incoming_job_inputs,
+            sensitive_fields - helpers._CREATION_ONLY_SECRET_FIELDS,
+            nested_containers=(*helpers._NESTED_AUTH_CONTAINERS, *declared_field_names.switch_groups),
+        )
+        if credentials_preserved and job_inputs_host_added:
+            raise ValidationError("Changing the manifest's request host requires re-entering your credentials.")
+        if credentials_preserved and connection_host_changed:
+            raise ValidationError("Changing the connection host requires re-entering your credentials.")
 
         # Preserve sensitive credentials not explicitly provided (API response omits them for security)
         for key in sensitive_fields:
@@ -916,6 +904,21 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         if not is_valid:
             raise ValidationError(f"Invalid source config: {', '.join(errors)}")
 
+        source_config: Config = source.parse_config(new_job_inputs)
+        try:
+            stored_config: Config | None = source.parse_config(existing_job_inputs)
+        except Exception:
+            stored_config = None
+
+        # Compare parsed configs, because the probe below opens the tunnel the parser builds from either the
+        # nested or the flat `ssh_tunnel_*` keys. A new tunnel could send the preserved login elsewhere (VERIA-311).
+        if (
+            requested_reference is None
+            and credentials_preserved
+            and helpers.ssh_tunnel_target_changed(stored_config, source_config)
+        ):
+            raise ValidationError("Changing the SSH tunnel requires re-entering your database credentials.")
+
         # Clearing a multi-schema source's namespace migrates legacy rows to qualified naming.
         old_schema = detect_sql_schema_clear_transition(
             source_type=instance.source_type,
@@ -925,7 +928,6 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         if old_schema is not None:
             apply_sql_warehouse_schema_clear_migration(instance, old_schema)
 
-        source_config: Config = source.parse_config(new_job_inputs)
         validated_job_inputs = source.serialize_config(source_config)
 
         # The settings form resubmits the whole connection config on every save, so changing an
@@ -934,11 +936,11 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         # leaving nothing to do but retry. Compare the parsed config against what's stored so the
         # probe below only runs when the connection actually changed. Direct query sources still
         # probe on every save: the same call refreshes their schemas and connection metadata.
+        # A stored config that no longer parses can't be compared, so treat it as changed and
+        # let the probe run rather than skipping validation on a config we can't read.
         try:
-            stored_job_inputs = source.serialize_config(source.parse_config(existing_job_inputs))
+            stored_job_inputs = source.serialize_config(stored_config) if stored_config is not None else None
         except Exception:
-            # A stored config that no longer parses can't be compared, so treat it as changed and
-            # let the probe run rather than skipping validation on a config we can't read.
             stored_job_inputs = None
         connection_config_changed = stored_job_inputs is None or stored_job_inputs != validated_job_inputs
 
@@ -1614,7 +1616,12 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         # A hard delete leaves no source row for the orphan-slot sweeper to find, so drop the slot
         # and publication created for this source first.
         if cdc_adapter is not None:
-            cdc_adapter.cleanup_resources(source)
+            try:
+                cdc_target = cdc_adapter.resolve_target(source)
+            except Exception:
+                base.logger.exception("Failed to read the new source for CDC cleanup", source_id=str(source.pk))
+            else:
+                cdc_adapter.cleanup_resources(cdc_target)
         SourceInputsStore.discard_created(source)
 
     def _create_external_data_source(
@@ -2023,6 +2030,11 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         # source type. None for non-direct-capable sources.
         direct_engine_adapter = get_direct_query_engine(new_source_model.direct_engine)
 
+        # The source is new, so its active CDC tables are the ones this loop creates. Tracking them
+        # here keeps each `add_table` from re-reading the growing schema set.
+        cdc_target = None
+        created_cdc_tables: list[str] = []
+
         # Create all ExternalDataSchema objects and enable syncing for active schemas
         for schema in payload_schemas:
             sync_type = schema.get("sync_type")
@@ -2301,10 +2313,14 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
             # without a runtime check. The adapter no-ops for self-managed / no-publication.
             if is_cdc_schema and should_sync and cdc_enabled and cdc_adapter is not None:
                 try:
+                    if cdc_target is None:
+                        cdc_target = cdc_adapter.resolve_target(new_source_model)
+                    created_cdc_tables.append(f"{metadata_source_schema}.{metadata_source_table_name}")
                     cdc_adapter.add_table(
-                        new_source_model,
+                        cdc_target,
                         cast(str, metadata_source_schema),
                         cast(str, metadata_source_table_name),
+                        created_cdc_tables,
                     )
                 except Exception as e:
                     message = add_table_failure_message(

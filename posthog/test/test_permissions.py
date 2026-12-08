@@ -1004,6 +1004,7 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
                 "persons/cohorts/?person_id=1",
                 "API key missing required scope 'person:read'",
                 'Bearer error="insufficient_scope", scope="person:read cohort:read"',
+                ["person:read", "cohort:read"],
             ),
             (
                 "no_step_up",
@@ -1012,6 +1013,17 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
                 "persons/cohorts/?person_id=1",
                 "API key missing required scope 'person:read'",
                 None,
+                ["person:read", "cohort:read"],
+            ),
+            (
+                "no_step_up_one_scope_held",
+                False,
+                "GET",
+                "persons/cohorts/?person_id=1",
+                "API key missing required scope 'cohort:read'",
+                None,
+                ["cohort:read"],
+                "person:read",
             ),
             (
                 "step_up_internal_scope",
@@ -1020,6 +1032,7 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
                 "signals/scout/scratchpad/forget/",
                 "API key missing required scope 'signal_scratchpad_internal:write'",
                 None,
+                ["signal_scratchpad_internal:write"],
             ),
             (
                 "step_up_legacy_covered_scope_outside_app_ceiling",
@@ -1028,6 +1041,7 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
                 f"signals/scout/runs/{uuid4()}/emissions/reports/",
                 "API key missing required scope 'signal_scout:read'",
                 'Bearer error="insufficient_scope", scope="signal_scout:read inbox:read"',
+                ["signal_scout:read"],
                 "task:read",
                 ["task:read", "signal_scout:read"],
             ),
@@ -1041,6 +1055,7 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
         path,
         expected_detail,
         expected_challenge,
+        expected_missing_scopes,
         token_scope="feature_flag:read",
         app_scopes=(),
     ):
@@ -1054,6 +1069,7 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
 
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json()["detail"], expected_detail)
+        self.assertEqual(response.json()["extra"]["missing_scopes"], expected_missing_scopes)
         self.assertEqual(response.headers.get("WWW-Authenticate"), expected_challenge)
 
     @parameterized.expand(

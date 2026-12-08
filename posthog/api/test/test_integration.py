@@ -18,6 +18,7 @@ from unittest.mock import ANY, MagicMock, patch
 
 from django.conf import settings
 from django.core.cache import cache
+from django.core.signing import TimestampSigner
 from django.db import connection
 from django.test import SimpleTestCase, override_settings
 from django.test.client import Client as HttpClient
@@ -28,6 +29,7 @@ import requests
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fakeredis import FakeConnection
+from loginas import settings as loginas_settings
 from parameterized import parameterized
 from prometheus_client import REGISTRY
 from redis.exceptions import RedisError
@@ -50,6 +52,7 @@ from posthog.api.github_callback.team_services import (
 )
 from posthog.api.github_callback.types import FlowKind, GitHubAuthorizeState
 from posthog.api.integration import IntegrationSerializer, IntegrationViewSet
+from posthog.auth import CONNECTION_MARKER_HEADER, CONNECTION_SCOPES_HEADER
 from posthog.constants import AvailableFeature
 from posthog.credentials_service.errors import (
     CredentialsServiceFailure,
@@ -105,6 +108,7 @@ from posthog.models.utils import hash_key_value
 from posthog.personal_api_key_minting import mint_personal_api_key
 from posthog.rate_limit import GitHubRepositoryRefreshThrottle
 from posthog.slack.channels import is_shared_channel
+from posthog.test.id_jag import id_jag_access_token
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.batch_exports.backend.facade import testing as batch_exports_testing
@@ -6069,13 +6073,97 @@ class TestStripeIntegration:
         client.force_login(self.user)
         response = client.post(
             f"/api/environments/{self.team.pk}/integrations",
-            {"kind": "stripe", "config": {"code": "oauth_code_123"}},
+            {"kind": "stripe", "config": {"code": "oauth_code_123", "stripe_user_id": "acct_123"}},
             content_type="application/json",
         )
 
         assert response.status_code == status.HTTP_201_CREATED
         MockStripeIntegration.assert_called_once_with(created_integration)
         mock_instance.write_posthog_secrets.assert_called_once_with(self.team.pk, self.user)
+
+    @pytest.mark.parametrize(
+        "caller,expected_status,refusal",
+        [
+            ("integration_write_key", status.HTTP_403_FORBIDDEN, "query:read"),
+            ("stripe_scopes_key", status.HTTP_201_CREATED, None),
+            ("id_jag", status.HTTP_403_FORBIDDEN, "outlives it"),
+            ("impersonation", status.HTTP_403_FORBIDDEN, "impersonating"),
+            ("consented_oauth_grant", status.HTTP_201_CREATED, None),
+            ("server_minted_oauth_token", status.HTTP_403_FORBIDDEN, "outlives it"),
+            ("connection_forward", status.HTTP_403_FORBIDDEN, "outlives it"),
+        ],
+    )
+    @patch("posthog.api.integration.StripeIntegration")
+    @patch("posthog.api.integration.OauthIntegration.integration_from_oauth_response")
+    def test_stripe_connect_only_from_a_caller_that_covers_the_token_stripe_receives(
+        self,
+        mock_oauth_response,
+        MockStripeIntegration,
+        caller: str,
+        expected_status: int,
+        refusal: str | None,
+        stripe_settings,
+        client: HttpClient,
+    ):
+        MockStripeIntegration.SCOPES = StripeIntegration.SCOPES
+        mock_oauth_response.return_value = self._create_stripe_integration()
+        stripe_scopes = ["integration:write", *StripeIntegration.SCOPES.split()]
+        headers: dict[str, Any] = {}
+        if caller == "id_jag":
+            token = id_jag_access_token(self.user, self.organization, " ".join(["project:read", *stripe_scopes]))
+            headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+        elif caller in ("consented_oauth_grant", "server_minted_oauth_token", "connection_forward"):
+            app = OAuthApplication.objects.create(
+                name="Test app",
+                client_id="stripe_caller_test_app",
+                client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+                authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+                redirect_uris="https://example.com/callback",
+                algorithm="RS256",
+            )
+            access_token = OAuthAccessToken.objects.create(
+                application=app,
+                token="pha_stripe_caller_test",
+                user=self.user,
+                expires=timezone.now() + timedelta(hours=6),
+                scope=" ".join(stripe_scopes),
+                scoped_teams=[self.team.pk],
+            )
+            # A refresh token is the lineage a consent flow leaves; the server mints run tokens without one.
+            if caller != "server_minted_oauth_token":
+                OAuthRefreshToken.objects.create(
+                    application=app, token="phr_stripe_caller_test", user=self.user, access_token=access_token
+                )
+            headers = {"HTTP_AUTHORIZATION": "Bearer pha_stripe_caller_test"}
+            if caller == "connection_forward":
+                headers[f"HTTP_{CONNECTION_MARKER_HEADER.upper().replace('-', '_')}"] = "1"
+                headers[f"HTTP_{CONNECTION_SCOPES_HEADER.upper().replace('-', '_')}"] = "*"
+        elif caller == "impersonation":
+            client.force_login(self.user)
+            staff = User.objects.create(email="staff@example.com", is_staff=True)
+            session = client.session
+            session[loginas_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
+            session.save()
+        else:
+            key_value = "phx_stripe_scope_test"
+            scopes = ["integration:write"] if caller == "integration_write_key" else stripe_scopes
+            PersonalAPIKey.objects.create(
+                label="Test Key", user=self.user, secure_value=hash_key_value(key_value), scopes=scopes
+            )
+            headers = {"HTTP_AUTHORIZATION": f"Bearer {key_value}"}
+
+        response = client.post(
+            f"/api/environments/{self.team.pk}/integrations",
+            {"kind": "stripe", "config": {"code": "oauth_code_123"}},
+            content_type="application/json",
+            **headers,
+        )
+
+        assert response.status_code == expected_status, response.json()
+        if refusal:
+            assert refusal in response.json()["detail"]
+            mock_oauth_response.assert_not_called()
+            MockStripeIntegration.return_value.write_posthog_secrets.assert_not_called()
 
     @patch("posthog.api.integration.StripeIntegration")
     @patch("posthog.api.integration.OauthIntegration.integration_from_oauth_response")
@@ -6091,7 +6179,7 @@ class TestStripeIntegration:
         client.force_login(self.user)
         response = client.post(
             f"/api/environments/{self.team.pk}/integrations",
-            {"kind": "stripe", "config": {"code": "oauth_code_123"}},
+            {"kind": "stripe", "config": {"code": "oauth_code_123", "stripe_user_id": "acct_123"}},
             content_type="application/json",
         )
 
@@ -6289,6 +6377,23 @@ class TestStripeIntegration:
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "stripe_install_signature_invalid" in response.content.decode()
+        mock_oauth_response.assert_not_called()
+        MockStripeIntegration.assert_not_called()
+
+    @pytest.mark.parametrize("stripe_user_id", [[], "", None])
+    @patch("posthog.api.integration.StripeIntegration")
+    @patch("posthog.api.integration.OauthIntegration.integration_from_oauth_response")
+    def test_marketplace_callback_rejects_missing_stripe_user_id(
+        self, mock_oauth_response, MockStripeIntegration, stripe_user_id, stripe_settings, client: HttpClient
+    ):
+        client.force_login(self.user)
+        response = client.post(
+            f"/api/environments/{self.team.pk}/integrations",
+            {"kind": "stripe", "config": {"code": "oauth_code_123", "stripe_user_id": stripe_user_id}},
+            content_type="application/json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
         mock_oauth_response.assert_not_called()
         MockStripeIntegration.assert_not_called()
 
