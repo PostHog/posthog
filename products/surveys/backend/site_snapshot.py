@@ -22,9 +22,7 @@ from products.access_control.backend.facade.api import (
     get_restricted_properties_with_group_type_index_for_team,
     split_restricted_property_names,
 )
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Resource, Subject
-from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.facade.contracts import Subject
 from products.exports.backend.facade.api import (
     EXPORT_WORKFLOW_TIMEOUT,
     ExportedAsset,
@@ -328,13 +326,7 @@ def _snapshot_key(team: Team, target: UrlTarget, device: SnapshotDevice) -> str:
 
 
 def _may_view_recording(user: User, team: Team, session_id: str) -> bool:
-    subject = Subject(user_id=user.pk)
-    allowed = session_replay_api.recording_viewer_access(team.id, [session_id], subject).get(session_id)
-    if allowed is not None:
-        return allowed
-    return authorization.check(
-        resource=Resource(type=ResourceType.SESSION_RECORDING, project_id=team.pk), action=Action.VIEW, subject=subject
-    )
+    return session_replay_api.recording_access_satisfied(team.id, session_id, Subject(user_id=user.pk), "viewer")
 
 
 def _cache() -> BaseCache:
