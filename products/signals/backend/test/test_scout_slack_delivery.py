@@ -688,6 +688,71 @@ class TestScoutSlackDelivery(BaseTest):
         assert "second one" in markdown_texts[0]
         assert calls[0].kwargs["blocks"][-1]["type"] == "context"
 
+    @parameterized.expand([("threaded", True), ("unthreaded", False)])
+    def test_report_with_brief_leads_with_it_and_updates_it_in_place(self, _name, thread_reports) -> None:
+        emission = self._make_emission()
+        report = SignalReport.objects.create(
+            team=self.team,
+            status=SignalReport.Status.READY,
+            title="Checkout failures",
+            summary="Lead line.\n\n## First\nFirst body.\n\n## Second\nSecond body.",
+            brief="Checkout p99 doubled. Needs an owner.",
+        )
+        integration = Integration.objects.create(
+            team=self.team, kind=Integration.IntegrationKind.SLACK, integration_id="T_SCOUTS"
+        )
+        fake_client = MagicMock()
+        fake_client.chat_postMessage.side_effect = [
+            {"ts": f"1785418710.00010{index}", "channel": "CSCOUTS"} for index in range(4)
+        ]
+
+        def deliver(delivery_id: str) -> None:
+            deliver_scout_slack_output.run(
+                self.team.id,
+                "report",
+                str(report.id),
+                str(emission.scout_run_id),
+                delivery_id,
+                integration.id,
+                "CSCOUTS|#scout-findings",
+                thread_reports=thread_reports,
+            )
+
+        with (
+            patch("products.signals.backend.scout_harness.slack_delivery.SlackIntegration") as slack_integration,
+            patch("products.signals.backend.scout_harness.slack_delivery.time.sleep"),
+        ):
+            slack_integration.return_value.client = fake_client
+            deliver("01864f4c-6957-7d3f-8d85-1d775e527265")
+            report.brief = "<!channel> Checkout p99 tripled."
+            report.save()
+            deliver("01864f4c-6957-7d3f-8d85-1d775e527266")
+
+        posts = fake_client.chat_postMessage.call_args_list
+        lead = posts[0].kwargs
+        assert lead["blocks"][1]["text"]["text"] == "Checkout failures"
+        assert lead["blocks"][2]["type"] == "rich_text"
+        assert lead["blocks"][2]["elements"][0]["elements"][0]["text"] == "Checkout p99 doubled. Needs an owner."
+        assert lead["text"].endswith(": Checkout p99 doubled. Needs an owner.")
+        lead_markdown = [block["text"] for block in lead["blocks"] if block["type"] == "markdown"]
+        if thread_reports:
+            # The brief replaces the first section on the lead, so every section is in the thread.
+            assert lead_markdown == []
+            assert [post.kwargs["blocks"][0]["text"].split("\n")[0] for post in posts[1:]] == [
+                "Lead line.",
+                "## First",
+                "## Second",
+            ]
+        else:
+            assert len(posts) == 1
+            assert "Lead line." in lead_markdown[0]
+            assert "Second body." in lead_markdown[0]
+
+        update = fake_client.chat_update.call_args_list[0].kwargs
+        assert update["ts"] == "1785418710.000100"
+        assert update["blocks"][2]["elements"][0]["elements"][0]["text"] == "<!channel> Checkout p99 tripled."
+        assert update["text"].endswith(": &lt;!channel&gt; Checkout p99 tripled.")
+
     @parameterized.expand(
         [
             ("same_sections", "Lead line.\n\n## First\nNew first.\n\n## Second\nNew second.", 2, 0),
