@@ -14,6 +14,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
     HISTORY_CALL_TOO_LARGE_ERROR,
     HistoryChunkTooLargeError,
     HistoryFinalizeResult,
+    HistorySourceLimitError,
     finalize,
     stage,
 )
@@ -192,7 +193,7 @@ class TestHistoryUpsert:
     async def test_a_call_over_the_source_limit_fails_without_retries_and_stays_staged(self, tmp_path: Path) -> None:
         # The open versions a call reads count against the limit too, so retrying the same rows fails the same way.
         tables = _Tables(tmp_path)
-        with _row_capped(max_rows=2), pytest.raises(HistoryChunkTooLargeError, match=HISTORY_CALL_TOO_LARGE_ERROR):
+        with _row_capped(max_rows=2), pytest.raises(HistorySourceLimitError, match=HISTORY_CALL_TOO_LARGE_ERROR):
             await tables.run("run-1", _batch([(1, "a", _at(1)), (2, "b", _at(2)), (3, "c", _at(3))]))
 
         staged = deltalake.DeltaTable(str(tmp_path / "staging")).to_pyarrow_table()
@@ -308,21 +309,24 @@ class TestHistoryUpsert:
         assert result is not None and result.calls == 1 and result.versions_opened == 100_000
 
     @pytest.mark.parametrize(
-        "limit",
+        "limit,same_on_every_attempt",
         [
-            patch.object(history_upsert, "_SOURCE_GUARD_BYTES", 1),
-            # Every pass fills the disk, down to a pass of one chunk.
-            patch.object(history_upsert, "_free_bytes", _disk_filled_by_chunk_files(times=None)),
+            (patch.object(history_upsert, "_SOURCE_GUARD_BYTES", 1), True),
+            # Every pass fills the disk, down to a pass of one chunk. Another attempt may have more free disk.
+            (patch.object(history_upsert, "_free_bytes", _disk_filled_by_chunk_files(times=None)), False),
         ],
     )
     @pytest.mark.asyncio
-    async def test_a_chunk_above_a_limit_is_refused_and_stays_staged(self, tmp_path: Path, limit: Any) -> None:
+    async def test_a_chunk_above_a_limit_is_refused_and_stays_staged(
+        self, tmp_path: Path, limit: Any, same_on_every_attempt: bool
+    ) -> None:
         tables = _Tables(tmp_path)
         await tables.stage(_keys(40, "a", _at(1)), "run-1", 0)
 
         with limit:
-            with pytest.raises(HistoryChunkTooLargeError):
+            with pytest.raises(HistoryChunkTooLargeError) as refused:
                 await tables.finalize(**_TINY_CHUNKS)
+        assert isinstance(refused.value, HistorySourceLimitError) is same_on_every_attempt
 
         assert (await tables.finalize()) is not None
         assert len(tables.rows()) == 40
