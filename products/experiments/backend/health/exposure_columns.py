@@ -108,6 +108,10 @@ def _filters_without_column(
             if plan is None or plan.property_name not in named_keys or plan.property_name == _FLAG_KEY_PROPERTY:
                 continue
             filter_type = _FILTER_TYPES.get(plan.scope)
+            # On a rule the exposure query reads the rule ID and the variant key from the JSON, so an event filter adds
+            # no read, and removing it would only let test users in.
+            if filter_type == "event" and experiment.is_rule_linked:
+                continue
             if filter_type is not None and _reads_all_properties(plan, context):
                 found[ExposureFilterWithoutColumn(type=filter_type, key=plan.property_name, source=source)] = None
     return tuple(found)

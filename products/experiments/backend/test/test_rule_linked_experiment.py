@@ -439,7 +439,11 @@ class TestRuleLinkedLaunch(RuleLinkedExperimentTestCase):
         [launched] = [
             call.args[2] for call in mock_report_user_action.call_args_list if call.args[1] == "experiment launched"
         ]
-        assert (launched["health_finding_codes"], launched["flag_config_version"]) == (["no_metric"], 2)
+        assert (
+            launched["health_finding_codes"],
+            launched["flag_config_version"],
+            launched["flag_called_before_launch"],
+        ) == (["no_metric"], 2, None)
 
 
 class TestRuleLinkedRefusals(RuleLinkedExperimentTestCase):

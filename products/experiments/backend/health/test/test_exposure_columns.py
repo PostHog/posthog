@@ -155,6 +155,16 @@ class TestLoadFiltersWithoutColumn(BaseTest):
                 ],
                 MaterializationMode.DISABLED,
             ),
+            (
+                "rule_reads_the_properties_anyway",
+                ON_EVENTS,
+                None,
+                False,
+                True,
+                ["person:$initial_os", "group:industry", "person:email (test account)"],
+                None,
+                True,
+            ),
         ]
     )
     def test_names_the_filters_that_read_all_the_properties(
@@ -166,6 +176,7 @@ class TestLoadFiltersWithoutColumn(BaseTest):
         filter_test_accounts: bool,
         expected: list[str],
         materialization_mode: MaterializationMode | None = None,
+        rule_linked: bool = False,
     ) -> None:
         self.team.modifiers = {
             "personsOnEventsMode": persons_on_events_mode,
@@ -175,6 +186,7 @@ class TestLoadFiltersWithoutColumn(BaseTest):
         self.team.test_account_filters = [_filter("email", "person"), _filter("tier", "person")]
         self.team.save()
         experiment = self._experiment(filter_test_accounts=filter_test_accounts)
+        experiment.feature_flag_rule_id = "rule-a" if rule_linked else None
 
         with (
             events_route_scope(HogQLQueryModifiers(useNewEventsSchema=new_events_schema)),

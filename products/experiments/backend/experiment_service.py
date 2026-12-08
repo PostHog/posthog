@@ -1530,8 +1530,9 @@ class ExperimentService:
                     and timezone.now() - experiment.start_date > BACKDATED_LAUNCH_THRESHOLD,
                     "flag_age_seconds": int(flag_age.total_seconds()),
                     # The launch doesn't move `last_called_at`, so this is the state before the launch, and the only
-                    # time it is recorded: a later call overwrites it. None when the organization's calls can't be read.
-                    "flag_called_before_launch": health_context.flag_called,
+                    # time it is recorded: a later call overwrites it. None when the organization's calls can't be read,
+                    # and on a rule, because a call of any rule of the flag sets `last_called_at`.
+                    "flag_called_before_launch": None if experiment.is_rule_linked else health_context.flag_called,
                     "health_finding_codes": [finding.code.value for finding in findings],
                     # pinned: `code:subcode`, as on `experiment viewed`. The code prefix keeps a subcode
                     # unambiguous when two codes use the same subcode.
