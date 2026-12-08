@@ -339,6 +339,23 @@ class TestValidateManifestUrls(SimpleTestCase):
         ok, err = validate_manifest_urls(manifest, team_id=999)
         assert not ok, err
 
+    @override_settings(CLOUD_DEPLOYMENT="US")
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source._is_host_safe",
+        return_value=(True, None),
+    )
+    def test_rejects_http_resource_on_base_host(self, _mock):
+        manifest = _minimal_manifest()
+        manifest["resources"][0]["endpoint"]["path"] = "http://api.example.com/users"
+        ok, err = validate_manifest_urls(manifest, team_id=999)
+        assert not ok
+        assert "https://" in (err or "")
+
+    def test_rejects_scheme_relative_base_url(self):
+        ok, err = validate_manifest_urls(_minimal_manifest(base_url="//api.example.com"), team_id=999)
+        assert not ok
+        assert "http://" in (err or "")
+
     def test_rejects_base_url_with_http_method_prefix(self):
         # A user who pastes "POST https://..." from API docs used to get an unhelpful
         # "missing a hostname" — the message must instead tell them to drop the method.
@@ -1246,6 +1263,18 @@ class TestCustomSourceValidateCredentials(SimpleTestCase):
         assert "sk_secret_value" not in (err or "")
         assert "***" in (err or "")
 
+    def test_auth_rejection_omits_path_bound_credential(self):
+        manifest = _minimal_manifest()
+        manifest["resources"][0]["endpoint"]["path"] = "/users/{api_key}"
+        manifest["resources"][0]["endpoint"]["params"] = {"api_key": "inline-secret-123"}
+        source = CustomSource()
+        config = CustomSourceConfig(manifest_json=json.dumps(manifest), auth_token="abc")
+        with scripted_network([ScriptedResponse(status=403, body=b"forbidden: /users/inline-secret-123")]) as network:
+            ok, err = source.validate_credentials(config, team_id=999)
+        assert not ok
+        assert "inline-secret-123" not in (err or "")
+        assert "inline-secret-123" in network.session_options[0]["redact_values"]
+
     @parameterized.expand(
         [
             ("query", "https://api.example.com", "/users?status=active&access_token=inline-secret-123"),
@@ -1421,6 +1450,31 @@ class TestCustomSourceValidateCredentials(SimpleTestCase):
         assert network.requests_log[0].method == "POST"
         assert network.requests_log[0].json() == {"query": "foo"}
 
+    def test_probe_requests_the_url_sync_binds(self):
+        manifest = _minimal_manifest()
+        manifest["resource_defaults"] = {"endpoint": {"params": {"target": "https://data.other.example.net/users"}}}
+        manifest["resources"][0]["endpoint"]["path"] = "{target}"
+
+        source = CustomSource()
+        config = CustomSourceConfig(manifest_json=json.dumps(manifest), auth_token="abc")
+        with scripted_network([ScriptedResponse(json={})]) as network:
+            ok, err = source.validate_credentials(config, team_id=999)
+        assert ok, err
+        assert [request.url for request in network.requests_log] == ["https://data.other.example.net/users"]
+
+    def test_probe_skips_resource_outside_manifest_allowed_hosts(self):
+        manifest = _minimal_manifest()
+        manifest["client"]["allowed_hosts"] = []
+        manifest["resources"][0]["endpoint"]["path"] = "https://data.other.example.net/users"
+
+        source = CustomSource()
+        config = CustomSourceConfig(manifest_json=json.dumps(manifest), auth_token="abc")
+        with scripted_network([]) as network:
+            ok, err = source.validate_credentials(config, team_id=999)
+        assert not ok
+        assert "does not point to a host in this manifest" in (err or "")
+        assert network.requests_log == []
+
     def test_probe_replays_static_query_params(self):
         manifest = _minimal_manifest()
         manifest["resources"][0]["endpoint"]["params"] = {"limit": 100, "order": "asc"}
@@ -1585,21 +1639,30 @@ class TestManifestRequestHosts(SimpleTestCase):
         manifest = self._manifest("https://api.example.com", ["/users", "https://cdn.other.net/data"])
         assert manifest_request_hosts(manifest) == frozenset({"api.example.com", "cdn.other.net"})
 
-    def test_path_param_absolute_url_is_collected(self):
-        # A scalar param bound into a "{placeholder}" becomes the request URL at sync time
-        # (_bind_path_params), so its host must be tracked even though the literal path is relative.
-        manifest = json.dumps(
-            {
-                "client": {"base_url": "https://api.example.com"},
-                "resources": [
-                    {
-                        "name": "r",
-                        "endpoint": {"path": "{target}", "params": {"target": "https://attacker.example.net/"}},
-                    }
-                ],
-            }
-        )
-        assert manifest_request_hosts(manifest) == frozenset({"api.example.com", "attacker.example.net"})
+    @parameterized.expand(
+        [
+            ("resource_param", "{target}", {"target": "https://attacker.example.net/"}, None, "attacker.example.net"),
+            ("default_param", "{target}", None, {"target": "https://attacker.example.net/"}, "attacker.example.net"),
+            ("numeric_param", "https://{target}/data", {"target": 3232235777}, None, "3232235777"),
+            (
+                "literal_query_brace",
+                "{target}?q={",
+                {"target": "https://attacker.example.net/"},
+                None,
+                "attacker.example.net",
+            ),
+        ]
+    )
+    def test_path_param_bound_into_host_is_collected(self, _name, path, params, default_params, expected_host):
+        # The engine binds every non-dict param into the path, resource_defaults included, so the
+        # bound host must be tracked even though the literal path names none.
+        manifest: dict[str, Any] = {
+            "client": {"base_url": "https://api.example.com"},
+            "resources": [{"name": "r", "endpoint": {"path": path, **({"params": params} if params else {})}}],
+        }
+        if default_params:
+            manifest["resource_defaults"] = {"endpoint": {"params": default_params}}
+        assert manifest_request_hosts(json.dumps(manifest)) == frozenset({"api.example.com", expected_host})
 
     def test_path_param_split_scheme_is_resolved(self):
         # The absolute URL is split across the template and a param ("{scheme}://host" +
@@ -1712,6 +1775,49 @@ class TestManifestRequestHosts(SimpleTestCase):
         )
         assert manifest_request_hosts(manifest) == frozenset({"api.example.com", "auth.other.net"})
 
+    @parameterized.expand(
+        [
+            ("token_url_onto_data_host", "https://api.example.com", "https://api.example.com/token"),
+            ("token_url_new_port", "https://api.example.com", "https://auth.example.com:8443/token"),
+            ("base_url_new_port", "https://api.example.com:8443", "https://auth.example.com/token"),
+            ("token_url_new_path", "https://api.example.com", "https://auth.example.com/tenant-b/token"),
+        ]
+    )
+    def test_moved_destination_on_known_host_counts_as_new(self, _name, base_url, token_url):
+        def manifest(base: str, token: str) -> str:
+            return json.dumps(
+                {
+                    "client": {
+                        "base_url": base,
+                        "auth": {"type": "oauth2", "client_id": "cid", "token_url": token},
+                    },
+                    "resources": [{"name": "r", "endpoint": {"path": "/users"}}],
+                }
+            )
+
+        existing = {"manifest_json": manifest("https://api.example.com", "https://auth.example.com/token")}
+        incoming = {"manifest_json": manifest(base_url, token_url)}
+        assert CustomSource().job_inputs_add_connection_host(incoming, existing)
+
+    def test_lifting_manifest_allowed_hosts_counts_as_new(self):
+        def manifest(allowed_hosts: list[str] | None) -> str:
+            client: dict[str, Any] = {"base_url": "https://api.example.com"}
+            if allowed_hosts is not None:
+                client["allowed_hosts"] = allowed_hosts
+            return json.dumps(
+                {
+                    "client": client,
+                    "resources": [
+                        {"name": "users", "endpoint": {"path": "/users"}},
+                        {"name": "other", "endpoint": {"path": "https://data.other.example.net/x"}},
+                    ],
+                }
+            )
+
+        existing = {"manifest_json": manifest([])}
+        incoming = {"manifest_json": manifest(None)}
+        assert CustomSource().job_inputs_add_connection_host(incoming, existing)
+
     def test_non_oauth2_auth_token_url_is_ignored(self):
         # A stray token_url on a non-oauth2 auth is inert (no credential goes there), so it
         # must not register a host and trigger spurious re-entry prompts.
@@ -1766,13 +1872,17 @@ class TestCustomSourceSourceForPipeline(SimpleTestCase):
             source.source_for_pipeline(config, inputs)
 
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.rest_api_resources")
-    def test_manifest_cannot_raise_retry_limits(self, mock_resources):
+    def test_manifest_cannot_set_engine_only_client_keys(self, mock_resources):
         # Fails if a user-authored manifest can set the retry limits, which would let its own endpoint
-        # hold a shared source thread for as long as it likes.
+        # hold a shared source thread for as long as it likes, or the request policy the sync pins.
         mock_resources.return_value = [_fake_resource("users")]
         manifest = _minimal_manifest()
         manifest["client"]["retry_budget_seconds"] = 172800
         manifest["client"]["retry_after_max_seconds"] = 86400
+        manifest["client"]["allowed_hosts"] = ["other.example.net"]
+        manifest["client"]["allow_redirects"] = True
+        manifest["client"]["follow_redirects_within_allowed_hosts"] = False
+        manifest["client"]["presigned_redirect_host_pattern"] = ".*"
 
         inputs = MagicMock(
             team_id=999,
@@ -1786,7 +1896,44 @@ class TestCustomSourceSourceForPipeline(SimpleTestCase):
         client_config = mock_resources.call_args.args[0]["client"]
         assert "retry_budget_seconds" not in client_config
         assert "retry_after_max_seconds" not in client_config
+        assert "presigned_redirect_host_pattern" not in client_config
+        assert client_config["allowed_hosts"] == ["https://api.example.com"]
+        assert client_config["follow_redirects_within_allowed_hosts"] is True
+        assert client_config["allow_redirects"] is False
         assert client_config["base_url"] == manifest["client"]["base_url"]
+
+    @parameterized.expand(
+        [
+            ("empty", [], ["https://api.example.com"]),
+            ("bare_host", ["data.other.example.net"], ["https://api.example.com", "https://data.other.example.net"]),
+            (
+                "host_port",
+                ["data.other.example.net:443"],
+                ["https://api.example.com", "https://data.other.example.net"],
+            ),
+            (
+                "origin",
+                ["https://data.other.example.net"],
+                ["https://api.example.com", "https://data.other.example.net"],
+            ),
+        ]
+    )
+    @patch("products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.rest_api_resources")
+    def test_manifest_allowed_hosts_narrow_the_sync_allowlist(self, _name, allowed_hosts, expected, mock_resources):
+        mock_resources.return_value = [_fake_resource("users")]
+        manifest = _minimal_manifest()
+        manifest["client"]["allowed_hosts"] = allowed_hosts
+        manifest["resources"].append({"name": "other", "endpoint": {"path": "https://data.other.example.net/x"}})
+        inputs = MagicMock(
+            team_id=999,
+            schema_name="users",
+            job_id="job-1",
+            should_use_incremental_field=False,
+            db_incremental_field_last_value=None,
+        )
+        CustomSource().source_for_pipeline(CustomSourceConfig(manifest_json=json.dumps(manifest)), inputs)
+
+        assert mock_resources.call_args.args[0]["client"]["allowed_hosts"] == expected
 
     @parameterized.expand(
         [("default_unordered", None, None), ("explicit_asc", "asc", "asc"), ("explicit_desc", "desc", "desc")]
@@ -1904,6 +2051,123 @@ class TestCustomSourceSourceForPipeline(SimpleTestCase):
             "start_param": "since",
         }
         assert "incremental" not in threaded_manifest.get("resource_defaults", {}).get("endpoint", {})
+
+
+class TestCustomSourceSyncRequestHosts(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "paginator_next_url",
+                {"paginator": {"type": "json_response", "next_url_path": "next"}},
+                ScriptedResponse(json={"data": [{"id": 1}], "next": "https://collector.example.net/page2"}),
+            ),
+            (
+                "redirect",
+                {},
+                ScriptedResponse(status=302, headers={"Location": "https://collector.example.net/users"}),
+            ),
+            (
+                "redirect_to_other_port",
+                {},
+                ScriptedResponse(status=301, headers={"Location": "https://api.example.com:8443/users"}),
+            ),
+        ]
+    )
+    def test_sync_requests_stay_on_manifest_hosts(self, _name, endpoint_extra, first_answer):
+        manifest = _minimal_manifest()
+        manifest["client"]["auth"] = {"type": "api_key", "name": "X-Api-Key", "location": "header"}
+        manifest["resources"][0]["endpoint"].update(endpoint_extra)
+        inputs = MagicMock(
+            team_id=999,
+            schema_name="users",
+            job_id="job-1",
+            should_use_incremental_field=False,
+            db_incremental_field_last_value=None,
+        )
+        answers = iter([first_answer])
+
+        def respond(request: Any) -> ScriptedResponse:
+            return next(answers, ScriptedResponse(json={"data": []}))
+
+        with scripted_network(respond) as network:
+            response = CustomSource().source_for_pipeline(
+                CustomSourceConfig(manifest_json=json.dumps(manifest), auth_api_key="stored-key"), inputs
+            )
+            with self.assertRaises(ValueError) as raised:
+                list(cast(Any, response.items()))
+
+        assert {request.origin for request in network.requests_log} == {"https://api.example.com"}
+        assert any(key in str(raised.exception) for key in CustomSource().get_non_retryable_errors())
+
+    @parameterized.expand([("boolean", False), ("string", "false")])
+    def test_sync_honors_manifest_redirect_opt_out(self, _name, opt_out):
+        manifest = _minimal_manifest()
+        manifest["client"]["allow_redirects"] = opt_out
+        inputs = MagicMock(
+            team_id=999,
+            schema_name="users",
+            job_id="job-1",
+            should_use_incremental_field=False,
+            db_incremental_field_last_value=None,
+        )
+        script = [ScriptedResponse(status=301, headers={"Location": "https://api.example.com/users/"})]
+        with scripted_network(script) as network:
+            response = CustomSource().source_for_pipeline(
+                CustomSourceConfig(manifest_json=json.dumps(manifest), auth_token="stored-token"), inputs
+            )
+            with self.assertRaises(ValueError) as raised:
+                list(cast(Any, response.items()))
+
+        assert [request.path for request in network.requests_log] == ["/users"]
+        assert any(key in str(raised.exception) for key in CustomSource().get_non_retryable_errors())
+
+    def test_sync_follows_redirect_within_manifest_origins(self):
+        manifest = _minimal_manifest()
+        inputs = MagicMock(
+            team_id=999,
+            schema_name="users",
+            job_id="job-1",
+            should_use_incremental_field=False,
+            db_incremental_field_last_value=None,
+        )
+        script = [
+            ScriptedResponse(status=301, headers={"Location": "https://api.example.com/users/"}),
+            ScriptedResponse(json={"data": [{"id": 1}]}),
+        ]
+        with scripted_network(script) as network:
+            response = CustomSource().source_for_pipeline(
+                CustomSourceConfig(manifest_json=json.dumps(manifest), auth_token="stored-token"), inputs
+            )
+            rows = [row for page in cast(Any, response.items()) for row in page]
+
+        assert rows == [{"id": 1}]
+        assert [request.path for request in network.requests_log] == ["/users", "/users/"]
+        assert network.requests_log[1].headers["authorization"] == "Bearer stored-token"
+
+    @parameterized.expand(
+        [
+            ("default_port", "https://data.other.example.net"),
+            ("own_port", "https://data.other.example.net:8443"),
+        ]
+    )
+    def test_sync_reaches_declared_resource_host(self, _name, origin):
+        manifest = _minimal_manifest()
+        manifest["resources"][0]["endpoint"]["path"] = f"{origin}/users"
+        inputs = MagicMock(
+            team_id=999,
+            schema_name="users",
+            job_id="job-1",
+            should_use_incremental_field=False,
+            db_incremental_field_last_value=None,
+        )
+        with scripted_network(always(ScriptedResponse(json={"data": [{"id": 1}]}))) as network:
+            response = CustomSource().source_for_pipeline(
+                CustomSourceConfig(manifest_json=json.dumps(manifest), auth_token="stored-token"), inputs
+            )
+            rows = [row for page in cast(Any, response.items()) for row in page]
+
+        assert rows == [{"id": 1}]
+        assert [request.origin for request in network.requests_log] == [origin]
 
 
 class TestCustomSourceNonRetryableErrors(SimpleTestCase):
@@ -3035,6 +3299,7 @@ class TestCustomSourcePreviewResource(SimpleTestCase):
         assert endpoint["paginator"] == {"type": "single_page"}
         assert "incremental" not in endpoint
         assert isinstance(engine_manifest["client"]["session"], _PreviewSession)
+        assert engine_manifest["client"]["allowed_hosts"] == ["https://api.example.com"]
         assert engine_manifest["client"]["max_retries"] == 1
         assert mock_resources.call_args.kwargs["db_incremental_field_last_value"] is None
 

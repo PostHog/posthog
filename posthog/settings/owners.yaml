@@ -7,3 +7,5 @@ rules:
       owners: team-experiments
     - match: ['/test_data_stores.py']
       owners: clickhouse
+    - match: ['/connector_gateway.py', '/connector_gateway_env.py', '/test_connector_gateway.py']
+      owners: team-warehouse-sources
