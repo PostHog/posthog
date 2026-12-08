@@ -1733,13 +1733,14 @@ class ProjectViewSet(
             # state naming a project the token's organizations no longer cover. On the organization-nested
             # route, permission checks evaluate the caller against the URL's organization, so the project
             # must belong to it.
+            project = team.project
             scoped_organizations = get_authenticator_scoped_organization_ids(self.request.successful_authenticator)
-            if scoped_organizations and str(team.organization_id) not in scoped_organizations:
+            if scoped_organizations and str(project.organization_id) not in scoped_organizations:
                 raise exceptions.NotFound()
             url_organization_id = self.parents_query_dict.get("organization_id")
-            if url_organization_id is not None and str(team.organization_id) != str(url_organization_id):
+            if url_organization_id is not None and str(project.organization_id) != str(url_organization_id):
                 raise exceptions.NotFound()
-            return team.project
+            return project
 
         filter_kwargs = {self.lookup_field: lookup_value}
         try:

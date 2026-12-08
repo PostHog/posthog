@@ -92,22 +92,38 @@ class TestAccessControlProjectLevelAPI(BaseAccessControlTest):
         res = self._put_project_access_control()
         assert res.status_code == status.HTTP_403_FORBIDDEN, res.json()
 
-    def test_org_nested_current_project_resolves_only_within_the_url_organization(self):
+    @parameterized.expand(
+        [
+            ("retrieve", "get", ""),
+            ("update", "patch", ""),
+            ("destroy", "delete", ""),
+            ("access_controls", "put", "access_controls"),
+        ]
+    )
+    def test_org_nested_current_project_resolves_only_within_the_url_organization(
+        self, name: str, method: str, action_path: str
+    ) -> None:
         self._org_membership(OrganizationMembership.Level.MEMBER)
         other_org, _, _ = Organization.objects.bootstrap(self.user)
         self.user.current_organization = self.organization
         self.user.current_team = self.team
         self.user.save(update_fields=["current_organization", "current_team"])
+        payloads = {
+            "update": {"name": "Renamed"},
+            "access_controls": {"access_level": "admin", "organization_member": str(self.organization_membership.id)},
+        }
 
-        res = self.client.put(
-            f"/api/organizations/{other_org.id}/projects/@current/access_controls",
-            {"access_level": "admin", "organization_member": str(self.organization_membership.id)},
+        res = getattr(self.client, method)(
+            f"/api/organizations/{other_org.id}/projects/@current/{action_path}", payloads.get(name), format="json"
         )
-        assert res.status_code == status.HTTP_404_NOT_FOUND, res.json()
+        assert res.status_code == status.HTTP_404_NOT_FOUND, res.content
+
+        self.team.refresh_from_db()
+        assert self.team.name != "Renamed"
         assert not AccessControl.objects.filter(team=self.team).exists()
 
-        res = self.client.get(f"/api/organizations/{self.organization.id}/projects/@current/access_controls")
-        assert res.status_code == status.HTTP_200_OK, res.json()
+        res = self.client.get(f"/api/organizations/{self.organization.id}/projects/@current/{action_path}")
+        assert res.status_code == status.HTTP_200_OK, res.content
 
     def test_project_change_accepted_if_org_admin(self):
         self._org_membership(OrganizationMembership.Level.ADMIN)
