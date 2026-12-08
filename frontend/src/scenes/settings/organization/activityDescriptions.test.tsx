@@ -76,4 +76,16 @@ describe('organizationActivityDescriber', () => {
         })
         expect(render(description as JSX.Element).container.textContent).toBe(expected)
     })
+
+    it.each([
+        ['disabled', 'Grace Hopper disabled service account Deploy in organization Analytics Inc'],
+        ['enabled', 'Grace Hopper enabled service account Deploy in organization Analytics Inc'],
+    ])('describes a %s service account', (activity, expected) => {
+        const { description } = organizationActivityDescriber({
+            ...makeInviteLogItem({ user_name: 'Deploy', user_type: 'service_account' }),
+            scope: ActivityScope.ORGANIZATION_MEMBERSHIP,
+            activity,
+        })
+        expect(render(description as JSX.Element).container.textContent).toBe(expected)
+    })
 })
