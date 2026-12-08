@@ -1,6 +1,6 @@
+import { EmailBlockStyle, EmailSides } from '@posthog/email-document/emailDocument'
 import { LemonDivider } from '@posthog/lemon-ui'
 
-import { EmailBlockStyle, EmailSides } from '../emailDocument'
 import { EmailColorField } from './fields/EmailColorField'
 import { EmailNumberField } from './fields/EmailNumberField'
 import { EmailSectionTitle } from './fields/EmailSectionTitle'

@@ -11,11 +11,12 @@ import {
     emptyEmailDoc,
     keepsOwnPlainText,
     safeBackgroundImage,
-} from './emailDocument'
-import { MENU_SEPARATOR_MAX_LENGTH } from './emailMenu'
-import { safeSocialStyle, socialNetworkFromOldEditorName } from './emailSocialIcons'
-import { isTextOfHtml } from './htmlToEmailText'
-import { renderEmailHtml, safeEmailLink } from './renderEmailHtml'
+} from '@posthog/email-document/emailDocument'
+import { MENU_SEPARATOR_MAX_LENGTH } from '@posthog/email-document/emailMenu'
+import { safeSocialStyle, socialNetworkFromOldEditorName } from '@posthog/email-document/emailSocialIcons'
+import { isTextOfHtml } from '@posthog/email-document/htmlToEmailText'
+import { renderEmailHtml, safeEmailLink } from '@posthog/email-document/renderEmailHtml'
+
 import { hasUntrackedLink, inlineContent, labelStyleOf, richTextBlocks, textAsHtmlBlock } from './unlayerRichText'
 import { align, compact, mostCommon, parsePx } from './unlayerStyleValues'
 

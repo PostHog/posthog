@@ -4,6 +4,8 @@ import { Editor as TiptapEditor } from '@tiptap/core'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
+import { emailDocumentFromValue } from '@posthog/email-document/emailDocument'
+
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -14,7 +16,6 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { Realm } from '~/types'
 
-import { emailDocumentFromValue } from 'products/workflows/frontend/EmailDocumentEditor/emailDocument'
 import { createEmailEditorAdapter } from 'products/workflows/frontend/EmailDocumentEditor/emailEditorAdapter'
 import { buildEmailExtensions } from 'products/workflows/frontend/EmailDocumentEditor/emailExtensions'
 import { withCheckedHogUrls } from 'products/workflows/frontend/EmailDocumentEditor/emailVariables'

@@ -28,6 +28,10 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 (cd "$REPO_ROOT/services/mcp" && pnpm run --silent build:cli:catalog >/dev/null 2>&1 ||
     echo "Couldn't build the CLI tool catalog. Run: pnpm --filter=@posthog/mcp run build:cli:catalog" >&2) &
 
+# The email editor's renderer, which the backend runs to render emails that agents and the API write as documents.
+(cd "$REPO_ROOT/products/workflows/packages/email-document" && pnpm run --silent build >/dev/null 2>&1 ||
+    echo "Couldn't build the email renderer. Run: pnpm --filter=@posthog/email-document build" >&2) &
+
 # --workers-kill-timeout bounds the reload. Granian defaults it to disabled, which means it joins
 # the old worker with no timeout and only escalates to a hard kill when the flag is set. An open SSE
 # stream (an agent run log held by a browser tab) never finishes on its own, so without this the

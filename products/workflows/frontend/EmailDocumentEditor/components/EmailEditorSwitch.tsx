@@ -2,6 +2,8 @@ import { useActions, useValues } from 'kea'
 import posthog from 'posthog-js'
 import { useEffect, useMemo, useState } from 'react'
 
+import { emailDocumentFromValue } from '@posthog/email-document/emailDocument'
+import { renderEmailHtml } from '@posthog/email-document/renderEmailHtml'
 import { IconInfo } from '@posthog/icons'
 import { LemonBanner, LemonButton, Tooltip } from '@posthog/lemon-ui'
 
@@ -10,9 +12,7 @@ import { LemonModal } from 'lib/lemon-ui/LemonModal'
 import { withInertLinks } from 'scenes/hog-functions/email-templater/emailPreviewHtml'
 import { emailTemplaterLogic, htmlAsSent } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
 
-import { emailDocumentFromValue } from '../emailDocument'
 import { sentDoc } from '../emailEditorAdapter'
-import { renderEmailHtml } from '../renderEmailHtml'
 import { EmailEditorSwitchBackFeedback } from './EmailEditorSwitchBackFeedback'
 
 function captureSwitch(to: 'old' | 'new', emailType: string, source: string): void {

@@ -1,7 +1,6 @@
 import type { JSONContent } from '@tiptap/core'
 
-import { resolvePageStyle } from './emailDocument'
-import { blockStyleToCanvasCss } from './emailExtensions'
+import { resolvePageStyle } from '@posthog/email-document/emailDocument'
 import {
     htmlSentAsWritten,
     renderEmailHtml,
@@ -9,7 +8,9 @@ import {
     safeEmailDoc,
     sentEmailHtml,
     withoutLiquidBetweenRows,
-} from './renderEmailHtml'
+} from '@posthog/email-document/renderEmailHtml'
+
+import { blockStyleToCanvasCss } from './emailExtensions'
 
 function doc(...content: JSONContent[]): JSONContent {
     return { type: 'doc', attrs: { page: {} }, content }
@@ -603,6 +604,18 @@ describe('renderEmailHtml', () => {
         expect(html).toContain('.ph-button-1:hover { background-color: #333333 !important; }')
         expect(html).toContain('<td class="ph-button-1"')
         expect(renderEmailHtml(doc(paragraph('Everyone')))).not.toContain('ph-hide')
+
+        const quoted = doc({
+            type: 'blockquote',
+            content: [
+                visible(
+                    { condition: { before: '{% if member %}', after: '{% endif %}' } },
+                    { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Members only' }] }
+                ),
+            ],
+        })
+        expect(renderEmailHtml(quoted)).toMatch(/\{% if member %\}.*Members only.*\{% endif %\}/s)
+        expect(renderEmailText(quoted)).toBe('> {% if member %}Members only{% endif %}')
     })
 
     it('leaves out a button with no label and adds the preview text and font stylesheet', () => {

@@ -19,6 +19,7 @@ packages:
     - nodejs
     - nodejs/src/scripts
     - products/*
+    - products/workflows/packages/email-document
     # products/desktop is a nested standalone workspace (own lockfile, catalog,
     # overrides, Node version); the root install must not absorb it.
     - '!products/desktop'

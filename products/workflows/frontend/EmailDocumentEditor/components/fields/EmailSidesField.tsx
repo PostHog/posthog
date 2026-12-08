@@ -1,8 +1,8 @@
 import { useState } from 'react'
 
+import { EmailSides } from '@posthog/email-document/emailDocument'
 import { LemonSegmentedButton } from '@posthog/lemon-ui'
 
-import { EmailSides } from '../../emailDocument'
 import { EmailNumberInput } from './EmailNumberInput'
 import { NUMBER_LIMITS, NumberLimit } from './numberLimits'
 

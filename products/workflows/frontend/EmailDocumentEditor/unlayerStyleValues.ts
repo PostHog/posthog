@@ -1,4 +1,4 @@
-import { EmailBlockStyle, EmailTextAlign } from './emailDocument'
+import { EmailBlockStyle, EmailTextAlign } from '@posthog/email-document/emailDocument'
 
 export function parsePx(value: unknown): number | undefined {
     const number = parseFloat(String(value ?? ''))

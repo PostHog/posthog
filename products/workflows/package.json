@@ -4,6 +4,7 @@
         "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ skills/ -v --tb=short"
     },
     "dependencies": {
+        "@posthog/email-document": "workspace:*",
         "@posthog/quill": "workspace:*",
         "@posthog/quill-charts": "workspace:*",
         "@posthog/quill-components": "workspace:*",

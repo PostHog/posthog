@@ -1,11 +1,17 @@
 import type { Editor } from '@tiptap/core'
 
+import {
+    DEFAULT_EMAIL_PAGE_STYLE,
+    EmailPageStyle,
+    fontOptions,
+    fontUrlFor,
+    resolvePageStyle,
+} from '@posthog/email-document/emailDocument'
 import { LemonCollapse, LemonDivider, LemonInput, LemonSelect } from '@posthog/lemon-ui'
 
 import { CodeEditor } from 'lib/monaco/CodeEditor'
 
 import { setPageStyle } from '../emailCommands'
-import { DEFAULT_EMAIL_PAGE_STYLE, EmailPageStyle, fontOptions, fontUrlFor, resolvePageStyle } from '../emailDocument'
 import { EmailAlignField } from './fields/EmailAlignField'
 import { EmailColorField } from './fields/EmailColorField'
 import { EmailFieldRow } from './fields/EmailFieldRow'

@@ -1,6 +1,7 @@
 import { JSONContent, generateJSON } from '@tiptap/core'
 
-import { EmailBlockStyle, EmailSides } from './emailDocument'
+import { EmailBlockStyle, EmailSides } from '@posthog/email-document/emailDocument'
+
 import { buildEmailExtensions } from './emailExtensions'
 import { parseLiquidOutput } from './emailVariables'
 import { align, compact, mostCommon, parsePx } from './unlayerStyleValues'

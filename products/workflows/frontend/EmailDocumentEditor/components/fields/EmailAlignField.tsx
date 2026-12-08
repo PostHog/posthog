@@ -1,6 +1,6 @@
+import { EmailTextAlign } from '@posthog/email-document/emailDocument'
 import { LemonSegmentedButton } from '@posthog/lemon-ui'
 
-import { EmailTextAlign } from '../../emailDocument'
 import { EmailFieldRow } from './EmailFieldRow'
 
 export function EmailAlignField({

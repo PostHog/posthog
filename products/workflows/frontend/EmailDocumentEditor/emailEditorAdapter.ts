@@ -1,18 +1,19 @@
 import type { Editor, EditorEvents, JSONContent } from '@tiptap/core'
 import posthog from 'posthog-js'
 
-import { AUTOMATIC_CHANGE_META } from './emailCommands'
 import {
     EMAIL_DOCUMENT_DESIGN_KEY,
     EmailDocument,
     emailDocumentFromValue,
     emailDocumentVersion,
     isEmailDocEmpty,
-} from './emailDocument'
-import { emailDocumentToUnlayer } from './emailDocumentToUnlayer'
+} from '@posthog/email-document/emailDocument'
+import { emailDocumentToUnlayer } from '@posthog/email-document/emailDocumentToUnlayer'
+import { documentPlainText } from '@posthog/email-document/renderEmailDocument'
+import { renderEmailHtml, safeEmailDoc } from '@posthog/email-document/renderEmailHtml'
+
+import { AUTOMATIC_CHANGE_META } from './emailCommands'
 import { EmailVariableSyntax, withCheckedHogUrls, withHogVariables } from './emailVariables'
-import { htmlToEmailText } from './htmlToEmailText'
-import { renderEmailHtml, renderEmailText, safeEmailDoc } from './renderEmailHtml'
 import { unlayerToEmailDocument } from './unlayerToEmailDocument'
 
 type Listener = () => void
@@ -93,14 +94,7 @@ export function createEmailEditorAdapter(
         },
         exportPlainText: (callback: (data: { text: string }) => void) => {
             const doc = sentDoc(editor.getJSON(), variableSyntax)
-            try {
-                callback({ text: renderEmailText(doc) })
-            } catch (error) {
-                // The text part only stands in for the html in mail apps that can't show it, so it never stops an edit
-                // from saving.
-                posthog.captureException(error)
-                callback({ text: htmlToEmailText(renderEmailHtml(doc)) })
-            }
+            callback({ text: documentPlainText(doc, renderEmailHtml(doc), (error) => posthog.captureException(error)) })
         },
         loadDesign: (design: Record<string, any>, html?: string, text?: string) => {
             const wrappedHtml = design?.body?.rows?.[0]?.columns?.[0]?.contents?.[0]?.values?.html

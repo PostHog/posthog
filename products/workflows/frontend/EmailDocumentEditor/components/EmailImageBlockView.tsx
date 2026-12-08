@@ -3,11 +3,11 @@ import { NodeViewProps, NodeViewWrapper } from '@tiptap/react'
 import clsx from 'clsx'
 import { useRef, useState } from 'react'
 
+import { EmailBlockStyle } from '@posthog/email-document/emailDocument'
 import { IconImage } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
 import { AUTOMATIC_CHANGE_META } from '../emailCommands'
-import { EmailBlockStyle } from '../emailDocument'
 import { useEmailEditorContext } from '../emailEditorContext'
 
 export function EmailImageBlockView({ node, selected, updateAttributes, editor, getPos }: NodeViewProps): JSX.Element {

@@ -1,11 +1,11 @@
 import type { Editor } from '@tiptap/core'
 import { useEffect, useState } from 'react'
 
+import { safeEmailLink } from '@posthog/email-document/renderEmailHtml'
 import { LemonButton, LemonInput, Popover } from '@posthog/lemon-ui'
 
 import { IconLink } from 'lib/lemon-ui/icons'
 
-import { safeEmailLink } from '../renderEmailHtml'
 import { EmailFormatButton, EmailFormatButtons } from './EmailFormatButtons'
 import { useEscapeToClose } from './useEscapeToClose'
 

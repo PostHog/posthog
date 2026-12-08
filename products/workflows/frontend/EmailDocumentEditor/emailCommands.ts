@@ -3,8 +3,8 @@ import { Fragment, NodeType, Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import { findWrapping } from '@tiptap/pm/transform'
 
-import { EmailBlockStyle, EmailPageStyle, resolvePageStyle } from './emailDocument'
-import { headingSize } from './renderEmailHtml'
+import { EmailBlockStyle, EmailPageStyle, resolvePageStyle } from '@posthog/email-document/emailDocument'
+import { headingSize } from '@posthog/email-document/renderEmailHtml'
 
 /** Set on a change the editor makes by itself, such as recording an image's size once it loads. */
 export const AUTOMATIC_CHANGE_META = 'emailAutomaticChange'
