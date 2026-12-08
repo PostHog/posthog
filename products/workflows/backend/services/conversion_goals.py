@@ -196,15 +196,17 @@ def sign_stored_conversion_goals(
         rows = rows.filter(hog_flow_id=hog_flow_id)
     elif team_id:
         rows = rows.filter(team_id=team_id)
-    by_flow: dict[UUID, list[HogFlowConversionGoal]] = {}
+    by_flow: dict[tuple[UUID, int], list[HogFlowConversionGoal]] = {}
     for row in rows.iterator():
         # Only the current key counts, so a goal signed with a key being retired is signed again.
         if not goal_is_signed(row.team_id, row.goal, current_signing_keys()):
-            by_flow.setdefault(row.hog_flow_id, []).append(row)
-    for flow_id, goal_rows in by_flow.items():
-        team_of_rows = goal_rows[0].team_id
+            by_flow.setdefault((row.hog_flow_id, row.team_id), []).append(row)
+    for (flow_id, team_of_rows), goal_rows in by_flow.items():
         flow = HogFlow.objects.filter(id=flow_id, team_id=team_of_rows).first()
         if flow is None:
+            left_unsigned.extend(
+                UnsignedConversionGoal(team_id=row.team_id, hog_flow_id=flow_id, goal_id=row.id) for row in goal_rows
+            )
             continue
         revisions = HogFlowRevision.objects.unscoped().filter(
             hog_flow_id=flow_id, team_id=team_of_rows, content__conversion__isnull=False
