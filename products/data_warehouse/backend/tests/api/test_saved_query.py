@@ -690,6 +690,36 @@ class TestSavedQuery(APIBaseTest):
         if not table_denied:
             self.assertNotIsInstance(caller_catalog.get_table("paid_orders"), HogQLSavedQuery)
 
+    def test_editing_a_connection_view_to_read_a_table_the_editor_is_denied_is_refused(self) -> None:
+        source = self._direct_postgres_source_with_orders()
+        enabled_flags = {CONNECTION_MODELS_FEATURE_FLAG, "hogql-warehouse-access-control"}
+
+        with patch("posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key in enabled_flags):
+            saved = self._save_view_on_connection(source, "SELECT 1 AS id")
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
+            OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
+                level=OrganizationMembership.Level.MEMBER
+            )
+            AccessControl.objects.create(
+                team=self.team,
+                resource="warehouse_table",
+                resource_id=str(DataWarehouseTable.objects.get(external_data_source=source, name="orders").id),
+                access_level="none",
+            )
+            edited = self._update_view_on_connection(
+                saved,
+                {
+                    "query": {"kind": "HogQLQuery", "query": "SELECT id FROM orders", "connectionId": str(source.pk)},
+                    "types": [["id", "Int64"]],
+                },
+            )
+
+        self.assertEqual(edited.status_code, 400, edited.content)
+        self.assertEqual(DataWarehouseSavedQuery.objects.get(pk=saved.json()["id"]).query, saved.json()["query"])
+
     def test_a_built_connection_view_keeps_its_table_hidden_when_the_flag_is_off(self) -> None:
         source = self._direct_postgres_source_with_orders()
         with patch(

@@ -1651,7 +1651,7 @@ class Database(BaseModel):
         except Exception:
             logger.warning("hogql_views_shadowed_metric_failed", exc_info=True)
 
-    def _add_views(self, node: TableNode):
+    def _add_views(self, node: TableNode) -> None:
         if self._is_direct_query():
             node = self._views_not_named_like_denied_tables(node)
         self._count_views_shadowed_by_tables(node)
