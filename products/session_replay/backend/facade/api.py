@@ -116,6 +116,7 @@ __all__ = [
     "recordings_viewed_count",
     "replay_blocks_token",
     "replay_proxy_token",
+    "resolve_recordings_query",
     "retention_period_in_days",
     "retention_violates_entitlement",
     "saved_filter_view_counts",
