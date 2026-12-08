@@ -54,8 +54,8 @@ tools:
             Read the A/B test results of one send of a broadcast: each variant's people and rate (control is variant A,
             test is variant B), variant B's lift and chance to win, and a one-sentence verdict to quote to the user. For
             a pilot send it also returns when the pilot ended, the deadline, and the decision: which variant the rest of
-            the audience gets and why, and released_at once that send started. control and test are null when the results
-            couldn't be read; quote the verdict then. Take id from the broadcast and batch_job_id from
+            the audience gets and why, and released_at once that send started. control and test are null when the
+            results couldn't be read; quote the verdict then. Take id from the broadcast and batch_job_id from
             workflows-list-batch-jobs. A send without an A/B test returns 404. Results build as people click or convert,
             so a send minutes old shows little.
         feature_flag: workflows-ab-tests
