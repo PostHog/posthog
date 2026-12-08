@@ -143,8 +143,8 @@ tools:
         description: >
             List the Slack, webhook, Discord, Microsoft Teams, and PagerDuty destinations of an insight alert, one entry
             per destination. Webhook URLs show only their scheme and host, and PagerDuty keys only their last four
-            characters. Call it before adding a destination, so you don't add one the alert already has, and to find
-            the id that alert-destinations-delete takes.
+            characters. Call it before adding a destination, so you don't add one the alert already has, and to find the
+            id that alert-destinations-delete takes.
     alert-destinations-pagerduty-create:
         operation: alerts_destinations_pagerduty_create
         enabled: true
@@ -161,7 +161,7 @@ tools:
             alert-destinations-delete to remove it.
         param_overrides:
             pagerduty_routing_key:
-                description: >
+                description: |
                     The 32-character integration key of an Events API v2 integration on the PagerDuty service.
             pagerduty_severity:
                 description: Incident severity. One of critical, error, warning, info. Defaults to critical.
@@ -182,8 +182,8 @@ tools:
         description: >
             Post this insight alert's firings to a webhook, a Discord channel, or a Microsoft Teams channel, as well as
             emailing its subscribed users. The user provides the URL: any https URL for a webhook, an incoming webhook
-            URL (https://discord.com/api/webhooks/...) for Discord, or a Teams workflow URL for Teams. No integration
-            is needed. An alert can have up to 5 destinations. The returned id identifies the destination; pass it in
+            URL (https://discord.com/api/webhooks/...) for Discord, or a Teams workflow URL for Teams. No integration is
+            needed. An alert can have up to 5 destinations. The returned id identifies the destination; pass it in
             destination_ids to alert-destinations-delete to remove it. When id is null, pass the returned
             hog_function_ids instead. Never repeat the URL back to the user; its path is a credential.
         param_overrides:
@@ -272,10 +272,10 @@ tools:
             '1d'). To unsnooze, set snoozed_until to null.
 
             Note: destinations are not part of this update. List them with alert-destinations-list, add one with
-            alert-destinations-create (Slack), alert-destinations-webhook-create (webhook, Discord, Microsoft Teams),
-            or alert-destinations-pagerduty-create, and remove one with alert-destinations-delete. To change a
-            destination's channel or URL, remove it and add the new one. The new one sends the standard message, so
-            when the list shows message_customized is true, tell the user the custom message will be lost first. Do not
+            alert-destinations-create (Slack), alert-destinations-webhook-create (webhook, Discord, Microsoft Teams), or
+            alert-destinations-pagerduty-create, and remove one with alert-destinations-delete. To change a
+            destination's channel or URL, remove it and add the new one. The new one sends the standard message, so when
+            the list shows message_customized is true, tell the user the custom message will be lost first. Do not
             create a HogFunction (cdp-functions-create) for alert delivery.
         exclude_params:
             - state
