@@ -238,6 +238,9 @@ export const addTrackingToEmail = (
 
     html = replaceHrefAnchors(html, ({ html: m, href: rawHref }) => {
         const linkIndex = anchorIndex++
+        if (rawHref === null) {
+            return m
+        }
         const href = decodeHtmlEntitiesInHref(rawHref)
         // The anchor scan skips literal `javascript:` hrefs, but an attacker could entity-encode
         // the scheme (e.g. `java&#x73;cript:`) to slip past it; re-check after decoding.

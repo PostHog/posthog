@@ -553,11 +553,12 @@ describe('EmailTrackingService', () => {
                 expect(out).toContain('ses:tags="campaign:spring;phl:0"')
             })
 
-            it('keeps anchor positions stable when an earlier link opts out', () => {
-                const out = sesTrack(
-                    '<body><a href="https://example.com/a" data-ph-no-track>a</a><a href="https://example.com/b">b</a></body>'
-                )
-                expect(out).toContain('ses:tags="phl:1"')
+            it.each([
+                ['opts out', '<a href="https://example.com/a" data-ph-no-track>a</a>'],
+                ['lost its Liquid URL to the send-time check', '<a data-ph-web-url target="_blank">a</a>'],
+            ])('keeps anchor positions stable when an earlier link %s', (_case, earlier) => {
+                const out = sesTrack(`<body>${earlier}<a href="https://example.com/b">b</a></body>`)
+                expect(out).toContain('<a href="https://example.com/b" ses:tags="phl:1">')
             })
         })
 

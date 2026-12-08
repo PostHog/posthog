@@ -2,6 +2,10 @@ import { readOpeningTag } from './opening-tag'
 
 export const WORKFLOW_RUN_PARAM = 'ph_workflow_run'
 
+// The email editor marks a tag with this when one of its URLs starts with Liquid, so its scheme is only known once
+// the recipient's values fill it in. renderEmailHtml.ts writes the same name.
+export const WEB_URL_MARKER = 'data-ph-web-url'
+
 // `clicktracking="off"` is the ESP de-facto standard; `data-ph-no-track` is our name.
 const CLICK_TRACKING_OPT_OUT_REGEX = /\bclicktracking\s*=\s*["']?off["']?|\bdata-ph-no-track\b/i
 

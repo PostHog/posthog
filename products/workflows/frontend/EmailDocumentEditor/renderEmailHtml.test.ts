@@ -111,6 +111,7 @@ describe('renderEmailHtml', () => {
                 `<td align="center" valign="middle" height="225" style="text-align:center"><a href="${url.replace(/&/g, '&amp;')}" target="_blank"><img src="`
             )
             expect(html).not.toMatch(/<v:rect[^>]*href=/)
+            expect(html).not.toContain('data-ph-web-url')
             expect(renderEmailText(video)).toEqual(`A "big" bunny (${url})`)
         }
     )
@@ -141,9 +142,31 @@ describe('renderEmailHtml', () => {
             })
         )
         expect(inPath).not.toContain('background-image')
-        expect(inPath).toContain('background="https://img.example.com/{{person.properties.name}}.png"')
-        expect(liquid).toContain(`background="{{ person.properties.thumb | default: 'https://example.com/a.png' }}"`)
+        expect(inPath).toContain('background="https://img.example.com/{{person.properties.name}}.png" bgcolor')
+        expect(liquid).toContain(
+            `background="{{ person.properties.thumb | default: 'https://example.com/a.png' }}" data-ph-web-url bgcolor`
+        )
     })
+
+    it.each([true, false])(
+        'marks a video link and thumbnail that start with Liquid for the send-time web link check (play button %s)',
+        (playButton) => {
+            const html = renderEmailHtml(
+                doc({
+                    type: 'emailVideo',
+                    attrs: {
+                        url: '{{ event.properties.video_url }}',
+                        thumbnail: '{{ event.properties.thumb }}',
+                        playButton,
+                    },
+                })
+            )
+
+            const marked = [...html.matchAll(/<([\w:]+)[^>]*? data-ph-web-url/g)].map((match) => match[1])
+            expect(marked).toEqual(playButton ? ['v:fill', 'a', 'a', 'td'] : ['a', 'img'])
+            expect(html).toContain('href="{{ event.properties.video_url }}" data-ph-web-url')
+        }
+    )
 
     it.each([
         { name: 'a Vimeo link with no thumbnail', attrs: { url: 'https://vimeo.com/76979871' } },
