@@ -49,6 +49,12 @@ class RiskTier(IntEnum):
     HIGH = 2
 
 
+class RiskAction(str, Enum):
+    NONE = "none"
+    STEP_UP = "step_up"
+    SESSION_ENDED = "session_ended"
+
+
 @dataclass
 class Baseline:
     latitude: Optional[float]
@@ -164,11 +170,16 @@ def tier_for(signals: set[RiskSignal], *, device_comparable: bool) -> RiskTier:
     return RiskTier.MEDIUM
 
 
-@dataclass
+@dataclass(frozen=True)
 class RiskFlags:
     detection: bool
     step_up: bool
     session_end: bool
+
+
+# Staff sessions get every protection without a flag lookup. The flags live in a project that staff
+# can edit, and a flag that fails to load evaluates to off, so neither case may weaken a staff session.
+STAFF_RISK_FLAGS = RiskFlags(detection=True, step_up=True, session_end=True)
 
 
 def _enabled(key: str, user: User) -> bool:
@@ -278,12 +289,32 @@ def _should_emit_risk(session_key: str, tier: RiskTier, signals: set[RiskSignal]
     return allowed
 
 
+def _record_enforcement(action: RiskAction, tier: RiskTier, signals: set[RiskSignal], *, is_staff: bool) -> None:
+    client = posthoganalytics.default_client
+    if client is None:
+        return
+    try:
+        client.metrics.count(
+            "session_risk.enforcements",
+            1,
+            attributes={
+                "action": action.value,
+                "tier": tier.name,
+                "staff": is_staff,
+                "signals": ",".join(sorted(signal.value for signal in signals)),
+            },
+        )
+    except Exception:
+        logger.warning("session_risk enforcement metric failed", action=action.value)
+
+
 def evaluate_session_risk(request: HttpRequest) -> RiskTier:
     """Per-request risk orchestrator. Returns the *effective* tier the middleware should act on.
 
     Report-only by default: emits `session_risk_detected` telemetry for any non-NONE tier when
     detection is on, and only returns HIGH (to end the session) or sets `step_up_required` when the
     corresponding flag is on. The master `detection` flag gates everything — off ⇒ silent NONE.
+    Staff sessions skip the flags and end on any non-NONE tier.
     """
     user = request.user
     if not isinstance(user, User) or not user.is_authenticated:
@@ -296,7 +327,7 @@ def evaluate_session_risk(request: HttpRequest) -> RiskTier:
     if is_impersonated_session(request):
         return RiskTier.NONE
 
-    flags = risk_flags(user)
+    flags = STAFF_RISK_FLAGS if user.is_staff else risk_flags(user)
     if not flags.detection:
         return RiskTier.NONE
 
@@ -314,17 +345,16 @@ def evaluate_session_risk(request: HttpRequest) -> RiskTier:
         advance_baseline(session_key, baseline, ctx, now=now)
         return RiskTier.NONE
 
-    effective = RiskTier.NONE
-    enforced = False
-    needs_step_up = False
-    if tier == RiskTier.HIGH and flags.session_end:
-        effective = RiskTier.HIGH
-        enforced = True
+    action = RiskAction.NONE
+    # A staff session can read every customer's data, so any anomaly ends it. It does not wait for the
+    # cross-axis corroboration that tier_for requires, because a caller can replay the recorded user agent.
+    if flags.session_end and (tier == RiskTier.HIGH or user.is_staff):
+        action = RiskAction.SESSION_ENDED
     elif tier >= RiskTier.MEDIUM and flags.step_up:
         # Step-up is a side effect gated elsewhere; the middleware does not short-circuit on it. This
         # also catches a HIGH detection when session_end is off but step_up is on (graceful degradation).
-        needs_step_up = True
-        enforced = True
+        action = RiskAction.STEP_UP
+    effective = RiskTier.HIGH if action == RiskAction.SESSION_ENDED else RiskTier.NONE
 
     # `effective` is computed above and returned regardless, so session-end is never suppressed.
     should_emit = _should_emit_risk(session_key, tier, signals)
@@ -332,18 +362,25 @@ def evaluate_session_risk(request: HttpRequest) -> RiskTier:
     # Enforcement is independent of the telemetry dedup: apply step-up whenever it is needed and not
     # already set, even when the identical anomaly's telemetry is being deduped. Otherwise enabling
     # step-up mid-session would leave an already-flagged session unenforced until the cooldown expires.
-    set_step_up = needs_step_up and not request.session.get(settings.SESSION_STEP_UP_REQUIRED_KEY)
+    set_step_up = action == RiskAction.STEP_UP and not request.session.get(settings.SESSION_STEP_UP_REQUIRED_KEY)
     if set_step_up:
         request.session[settings.SESSION_STEP_UP_REQUIRED_KEY] = True
         # Persist now rather than relying on SessionMiddleware, which skips save() on a 5xx response —
         # otherwise a server error here would drop the step-up requirement.
         request.session.save()
 
+    # Count each acted-on session once: the middleware flushes an ended session, and step-up counts only when first set.
+    if action == RiskAction.SESSION_ENDED or set_step_up:
+        _record_enforcement(action, tier, signals, is_staff=user.is_staff)
+
     if should_emit:
         properties: dict[str, Any] = {
             "signals": sorted(signal.value for signal in signals),
             "tier": tier.name,
-            "enforced": enforced,
+            "enforced": action != RiskAction.NONE,
+            "action": action.value,
+            # Security alerting filters on this. The `is_staff` person property is set client-side and can be stale.
+            "is_staff": user.is_staff,
             # The id the login sessions API lists and revokes by. The session key itself is a credential.
             "session_public_id": str(session_public_id(session_key)),
         }

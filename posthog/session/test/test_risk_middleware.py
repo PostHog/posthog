@@ -38,8 +38,10 @@ class TestEvaluateSessionRisk(BaseTest):
         super().setUp()
         self.engine = import_module(settings.SESSION_ENGINE)
 
-    def _make_user(self) -> User:
-        return User.objects.create(email=f"risk-{uuid.uuid4()}@example.com", distinct_id=str(uuid.uuid4()))
+    def _make_user(self, *, is_staff: bool = False) -> User:
+        return User.objects.create(
+            email=f"risk-{uuid.uuid4()}@example.com", distinct_id=str(uuid.uuid4()), is_staff=is_staff
+        )
 
     def _login_session(self, user: User) -> str:
         store = self.engine.SessionStore()
@@ -91,6 +93,7 @@ class TestEvaluateSessionRisk(BaseTest):
         mock_capture.assert_called_once()
         props = mock_capture.call_args.kwargs["properties"]
         self.assertFalse(props["enforced"])
+        self.assertEqual(props["action"], "none")
         self.assertEqual(props["tier"], RiskTier.HIGH.name)
         self.assertIn("impossible_travel", props["signals"])
 
@@ -181,18 +184,48 @@ class TestEvaluateSessionRisk(BaseTest):
         self.assertEqual(evaluate_session_risk(request), RiskTier.HIGH)
         self.assertTrue(mock_capture.call_args.kwargs["properties"]["enforced"])
 
-    @patch("posthog.session.risk.current_request_context", return_value=IMPOSSIBLE_TRAVEL_CTX)
-    @patch("posthog.session.risk.posthoganalytics.capture")
-    @patch("posthog.session.risk.risk_flags", return_value=RiskFlags(True, True, True))
-    def test_network_only_anomaly_never_ends_the_session(self, _flags, mock_capture, _ctx):
-        # Relay, VPN and carrier-NAT egress move the apparent location on their own, so a network-only
-        # anomaly must stop at a step-up re-auth even with session-end enabled — it must never log the
-        # user out on geo alone.
-        request = self._authed_request_with_baseline(self._make_user())
+    @parameterized.expand(
+        [
+            # Relay, VPN and carrier-NAT egress move the apparent location on their own, so a customer's
+            # network-only anomaly stops at a step-up re-auth even with session-end enabled.
+            (
+                "customer_network_only",
+                IMPOSSIBLE_TRAVEL_CTX,
+                False,
+                RiskFlags(True, True, True),
+                RiskTier.NONE,
+                "step_up",
+            ),
+            # A staff session ends on any single anomaly, with every rollout flag off.
+            (
+                "staff_network_only",
+                IMPOSSIBLE_TRAVEL_CTX,
+                True,
+                RiskFlags(False, False, False),
+                RiskTier.HIGH,
+                "session_ended",
+            ),
+            ("staff_device_only", UA_CHANGE_CTX, True, RiskFlags(False, False, False), RiskTier.HIGH, "session_ended"),
+        ]
+    )
+    def test_single_axis_anomaly_ends_only_a_staff_session(
+        self, _name, ctx, is_staff, flags, expected_tier, expected_action
+    ):
+        request = self._authed_request_with_baseline(self._make_user(is_staff=is_staff))
+        with (
+            patch("posthog.session.risk.current_request_context", return_value=ctx),
+            patch("posthog.session.risk.risk_flags", return_value=flags),
+            patch("posthog.session.risk.posthoganalytics.capture") as mock_capture,
+        ):
+            tier = evaluate_session_risk(request)
 
-        self.assertEqual(evaluate_session_risk(request), RiskTier.NONE)
-        self.assertTrue(request.session.get("step_up_required"))
-        self.assertEqual(mock_capture.call_args.kwargs["properties"]["tier"], RiskTier.MEDIUM.name)
+        self.assertEqual(tier, expected_tier)
+        self.assertEqual(request.session.get("step_up_required", False), not is_staff)
+        props = mock_capture.call_args.kwargs["properties"]
+        self.assertEqual(props["tier"], RiskTier.MEDIUM.name)
+        self.assertTrue(props["enforced"])
+        self.assertEqual(props["action"], expected_action)
+        self.assertEqual(props["is_staff"], is_staff)
 
     @patch("posthog.session.risk.current_request_context", return_value=HIGH_RISK_CTX)
     @patch("posthog.session.risk.posthoganalytics.capture", side_effect=RuntimeError("telemetry down"))
