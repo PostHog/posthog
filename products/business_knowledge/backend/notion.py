@@ -13,8 +13,9 @@ from typing import Any
 import requests
 
 from posthog.dataclasses import frozen
+from posthog.egress.limiter.policies import Priority
+from posthog.egress.notion.transport import NotionEgressBudgetExhausted, notion_request, notion_retry_after_seconds
 
-NOTION_API_URL = "https://api.notion.com"
 NOTION_API_VERSION = "2026-03-11"
 NOTION_PAGE_SIZE = 100
 
@@ -23,6 +24,11 @@ NOTION_MIN_REQUEST_INTERVAL_SECONDS = 1.0 / 3.0
 NOTION_REQUEST_TIMEOUT_SECONDS = 30
 NOTION_MAX_ATTEMPTS = 5
 NOTION_MAX_BACKOFF_SECONDS = 60.0
+# A shed means PostHog's own budget for the token is spent, not that Notion failed, so the client
+# waits for capacity instead of spending an HTTP retry. The waits cover two budget windows, or stop
+# at the deadline when it is nearer.
+NOTION_BUDGET_WAIT_SECONDS = 5.0
+NOTION_MAX_BUDGET_WAITS = 24
 # Notion can ask for a wait of several minutes. A retry inside that window fails again,
 # so the client waits the full time up to this bound, or stops when its deadline is nearer.
 NOTION_MAX_RETRY_AFTER_SECONDS = 600.0
@@ -218,14 +224,8 @@ class NotionClient:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         """`deadline` is a `clock` time. The client raises `NotionDeadlineError` and does not work past it."""
+        self._token = token
         self._session = requests.Session()
-        self._session.headers.update(
-            {
-                "Authorization": f"Bearer {token}",
-                "Notion-Version": NOTION_API_VERSION,
-                "Content-Type": "application/json",
-            }
-        )
         self._deadline = deadline
         self._max_page_bytes = max_page_bytes
         self._sleep = sleep
@@ -238,7 +238,14 @@ class NotionClient:
 
         Raise `NotionAuthError` when Notion refuses the token. One attempt, so an API request can call it.
         """
-        data, _size = self._request("GET", "/v1/users/me", max_attempts=1, timeout=NOTION_TOKEN_CHECK_TIMEOUT_SECONDS)
+        data, _size = self._request(
+            "GET",
+            "/v1/users/me",
+            priority=Priority.NORMAL,
+            token_check=True,
+            max_attempts=1,
+            timeout=NOTION_TOKEN_CHECK_TIMEOUT_SECONDS,
+        )
         bot = data.get("bot")
         for name in ((bot.get("workspace_name") if isinstance(bot, dict) else None), data.get("name")):
             if isinstance(name, str) and name.strip():
@@ -257,7 +264,7 @@ class NotionClient:
             }
             if cursor:
                 body["start_cursor"] = cursor
-            data, _size = self._request("POST", "/v1/search", json_body=body)
+            data, _size = self._request("POST", "/v1/search", priority=Priority.BATCH, json_body=body)
             for result in data.get("results") or []:
                 if not isinstance(result, dict) or not result.get("id"):
                     continue
@@ -287,7 +294,7 @@ class NotionClient:
             params: dict[str, Any] = {"page_size": NOTION_PAGE_SIZE}
             if cursor:
                 params["start_cursor"] = cursor
-            data, size = self._request("GET", f"/v1/blocks/{block_id}/children", params=params)
+            data, size = self._request("GET", f"/v1/blocks/{block_id}/children", priority=Priority.BATCH, params=params)
             budget.bytes -= size
             if budget.bytes < 0:
                 raise NotionPageTooLargeError("This Notion page is too large to index.")
@@ -321,11 +328,44 @@ class NotionClient:
             raise NotionDeadlineError(NOTION_OUT_OF_TIME_MESSAGE)
         self._last_request_at = self._clock()
 
+    def _send_when_admitted(
+        self,
+        method: str,
+        path: str,
+        *,
+        priority: Priority,
+        token_check: bool,
+        params: dict[str, Any] | None,
+        json_body: dict[str, Any] | None,
+        timeout: float,
+    ) -> requests.Response:
+        for _ in range(NOTION_MAX_BUDGET_WAITS):
+            try:
+                return notion_request(
+                    method,
+                    path,
+                    token=self._token,
+                    notion_version=NOTION_API_VERSION,
+                    source="business_knowledge",
+                    priority=priority,
+                    token_check=token_check,
+                    params=params,
+                    json_body=json_body,
+                    timeout=timeout,
+                    session=self._session,
+                    stream=True,
+                )
+            except NotionEgressBudgetExhausted:
+                self._wait(NOTION_BUDGET_WAIT_SECONDS)
+        raise NotionError(NOTION_UNAVAILABLE_MESSAGE)
+
     def _request(
         self,
         method: str,
         path: str,
         *,
+        priority: Priority,
+        token_check: bool = False,
         json_body: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         max_attempts: int = NOTION_MAX_ATTEMPTS,
@@ -335,13 +375,14 @@ class NotionClient:
         for attempt in range(1, max_attempts + 1):
             self._pace()
             try:
-                response = self._session.request(
+                response = self._send_when_admitted(
                     method,
-                    f"{NOTION_API_URL}{path}",
-                    json=json_body,
+                    path,
+                    priority=priority,
+                    token_check=token_check,
                     params=params,
+                    json_body=json_body,
                     timeout=timeout,
-                    stream=True,
                 )
             except requests.exceptions.InvalidHeader:
                 # The token cannot go in a header, so no retry can succeed.
@@ -385,8 +426,7 @@ class NotionClient:
 
     @staticmethod
     def _retry_wait(response: requests.Response, attempt: int) -> float:
-        try:
-            retry_after = float(response.headers.get("Retry-After") or "")
-        except ValueError:
+        retry_after = notion_retry_after_seconds(response)
+        if retry_after is None:
             return min(2.0**attempt, NOTION_MAX_BACKOFF_SECONDS)
-        return max(0.0, min(retry_after, NOTION_MAX_RETRY_AFTER_SECONDS))
+        return float(min(retry_after, NOTION_MAX_RETRY_AFTER_SECONDS))

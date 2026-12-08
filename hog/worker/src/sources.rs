@@ -24,7 +24,7 @@ const MAX_DISAMBIGUATION_ROUNDS: usize = 10;
 
 const REFUSED_SYMLINK: &str = "path is a symlink";
 const REFUSED_NOT_A_FILE: &str = "not a regular file";
-const REFUSED_TOO_LARGE: &str = "exceeds the source file size limit";
+pub(crate) const REFUSED_TOO_LARGE: &str = "exceeds the source file size limit";
 
 // Short root-level names that Apple's linker writes as placeholder compile unit names for system
 // frameworks. They are not files, and they would drag the project prefix down to `/`.
@@ -412,7 +412,7 @@ fn open_source(path: &Path) -> io::Result<fs::File> {
 
 // A path from DWARF can point anywhere, so symlinks, devices and files over the limit are refused,
 // and the checks run on the opened file, which nothing can swap between the check and the read.
-fn read_source_file(path: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn read_source_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let failed =
         |syscall: &'static str| move |error: io::Error| node::message(&error, syscall, path);
 
@@ -425,17 +425,17 @@ fn read_source_file(path: &Path) -> Result<Vec<u8>, String> {
     if !metadata.is_file() {
         return Err(REFUSED_NOT_A_FILE.to_string());
     }
-    if metadata.len() > MAX_SOURCE_FILE_BYTES {
+    if metadata.len() > limit {
         return Err(REFUSED_TOO_LARGE.to_string());
     }
 
     // One byte past the limit is read, so a file that grew after the check fails instead of
     // going into the zip cut short.
     let mut data = Vec::with_capacity(metadata.len() as usize);
-    file.take(MAX_SOURCE_FILE_BYTES + 1)
+    file.take(limit + 1)
         .read_to_end(&mut data)
         .map_err(failed("read"))?;
-    if data.len() as u64 > MAX_SOURCE_FILE_BYTES {
+    if data.len() as u64 > limit {
         return Err(REFUSED_TOO_LARGE.to_string());
     }
     Ok(data)
@@ -487,7 +487,7 @@ pub fn collect(paths: &[String]) -> (SourceFiles, Vec<Unreadable>) {
     let mut unreadable = Vec::new();
 
     for (path, relative) in paths.iter().zip(zip_relative_paths(paths)) {
-        match read_source_file(Path::new(path)) {
+        match read_source_file(Path::new(path), MAX_SOURCE_FILE_BYTES) {
             Ok(data) => {
                 let zip_path = format!("{SOURCE_FOLDER}/{relative}");
                 files.insert(path.clone(), zip_path.clone());

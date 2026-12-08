@@ -50,6 +50,7 @@ from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.dataclasses import frozen
 from posthog.errors import ExposedCHQueryError
+from posthog.event_usage import report_user_or_team_action
 from posthog.exceptions import ClickHouseEstimatedQueryExecutionTimeTooLong, ClickHouseQueryTimeOut
 from posthog.exceptions_capture import capture_exception
 from posthog.hogql_queries.dashboard_v2_batch_scope import DASHBOARD_V2_BATCH_ONLY_KINDS, dashboard_v2_batch_scope
@@ -449,26 +450,54 @@ def fill_named_variables(sql: str, named: dict[str, Any]) -> tuple[str, dict[str
 MAX_VARIABLE_VALUES = 20
 
 
-def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Optional[str | list[str]]:
-    """One value is a string and several, All over a fixed list, or any pick of a multiselect variable, are a list. All
+# A decimal, with the exponent JavaScript prints for a very small or large number. `int` and `float` also parse `007`,
+# `1_000`, ` 10`, `nan` and digits from other scripts. The digit caps keep a whole number inside Int64.
+_PLAIN_NUMBER = re.compile(r"-?(0|[1-9][0-9]{0,17})(\.[0-9]{1,18})?(e[+-]?[0-9]{1,2})?", re.ASCII)
+
+
+Scalar = str | int | float | bool
+
+
+def _typed_value(name: str, text: str, value_type: Optional[str]) -> Scalar:
+    """A filter sends text, so a variable whose `valueType` says number or boolean is bound as that, not as a string."""
+    if value_type in ("number", "boolean"):
+        if len(text) > 64:
+            raise InvalidTarget(f"The SQL variable {name} is too long.")
+        text = text.strip()
+    if value_type == "number":
+        if not _PLAIN_NUMBER.fullmatch(text):
+            raise InvalidTarget(f"The SQL variable {name} needs a number, such as 10 or 2.5.")
+        return float(text) if "." in text or "e" in text else int(text)
+    if value_type == "boolean":
+        if text.lower() not in ("true", "false"):
+            raise InvalidTarget(f"The SQL variable {name} needs true or false.")
+        return text.lower() == "true"
+    return text
+
+
+def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Scalar | list[Scalar] | None:
+    """One value is a scalar and several, All over a fixed list, or any pick of a multiselect variable, are a list. All
     with no options can't be sent, because the options come from a query the backend doesn't run."""
     if not picked:
         return None
-    options = [str(value) for value in picked["values"]]
+    if len(picked["values"]) > MAX_VARIABLE_VALUES:
+        raise InvalidTarget(f"The SQL variable {name} has more than {MAX_VARIABLE_VALUES} values. Pick fewer.")
+    options = [_typed_value(name, str(value), picked.get("valueType")) for value in picked["values"]]
     if picked.get("all") and not options:
         raise InvalidTarget(
             f"All isn't supported for the SQL variable {name}, because its options come from a query. Pick values instead."
         )
     if not options:
         return None
-    if len(options) > MAX_VARIABLE_VALUES:
-        raise InvalidTarget(f"The SQL variable {name} has more than {MAX_VARIABLE_VALUES} values. Pick fewer.")
     return options[0] if len(options) == 1 and not picked.get("all") and not picked.get("multi") else options
 
 
 def _metrics_variables(named: dict[str, Any]) -> dict[str, Any]:
-    # `multi` only tells SQL to keep a list; a metrics query rejects keys it doesn't know.
-    return {name: {key: value for key, value in picked.items() if key != "multi"} for name, picked in named.items()}
+    # `multi` and `valueType` only tell SQL how to bind a pick; a metrics query rejects keys it doesn't know.
+    return {
+        name: {key: value for key, value in picked.items() if key not in ("multi", "valueType")}
+        for name, picked in named.items()
+    }
 
 
 def named_variables(variables: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -1307,7 +1336,9 @@ class QueryBatch:
             return _error_line(index, e, team=self._team)
         return _result_line(index, response, hit=False, stale=False, shape=shape, ms=(monotonic() - started) * 1000)
 
-    def _run_logql(self, index: int, item: QueryBatchInput, budget: Optional[BudgetSpec]) -> dict[str, Any]:
+    def _run_logql(
+        self, index: int, item: QueryBatchInput, budget: Optional[BudgetSpec], query_id: str
+    ) -> dict[str, Any]:
         shape = self._shapes.pop(index, None)
         if self._cancelled or shape is None:
             return {"i": index, "error": _FAILED}
@@ -1325,8 +1356,32 @@ class QueryBatch:
                     cancelled=self._logql_cancelled,
                 )
         except Exception as e:
+            self._report_logql_executed(query_id, started, has_error=True)
             return _error_line(index, e, team=self._team)
+        self._report_logql_executed(query_id, started, has_error=False)
         return _result_line(index, response, hit=False, stale=False, shape=shape, ms=(monotonic() - started) * 1000)
+
+    def _report_logql_executed(self, query_id: str, started: float, *, has_error: bool) -> None:
+        # LogQL has no query runner to send `query executed`, so the batch sends it, with the runner's core fields.
+        # A reporting failure must not escape: `_work` would never queue the item's line, and its panel would wait out
+        # the batch deadline.
+        try:
+            report_user_or_team_action(
+                "query executed",
+                {
+                    "query_type": "LogQLQuery",
+                    "query_id": query_id,
+                    "dashboard_id": self._dashboard_id,
+                    "cache_hit": False,
+                    "has_error": has_error,
+                    "response_time_ms": round((monotonic() - started) * 1000),
+                },
+                user=self._user,
+                team=self._team,
+                organization=self._team.organization,
+            )
+        except Exception as e:
+            capture_exception(e)
 
     def _emit(self, line: tuple[int, bytes]) -> None:
         if self._is_cancelled():
@@ -1362,7 +1417,7 @@ class QueryBatch:
                 tags_context(team_id=self._team.pk, client_query_id=query_id, traceparent=self._traceparent),
             ):
                 if isinstance(query, QueryBatchInput):
-                    line = self._run_logql(index, query, self._logql_budget)
+                    line = self._run_logql(index, query, self._logql_budget, query_id)
                 else:
                     line = self._run(index, query, query_id)
                 index, data = line["i"], self._encode(line)

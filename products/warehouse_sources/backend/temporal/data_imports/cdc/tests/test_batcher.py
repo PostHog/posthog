@@ -9,6 +9,8 @@ import pyarrow as pa
 from parameterized import parameterized
 
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
+    CDC_CHANGE_SEQ_COLUMN,
+    CDC_CHANGE_SEQ_PROVENANCE,
     CDC_OP_COLUMN,
     CDC_SEQ_COLUMN,
     CDC_SEQ_PROVENANCE,
@@ -39,6 +41,7 @@ def _make_event(
     timestamp: datetime | None = None,
     column_types: Mapping[str, pa.DataType] | None = None,
     omitted_columns: frozenset[str] = frozenset(),
+    change_position: str | None = None,
 ) -> ChangeEvent:
     return ChangeEvent(
         operation=op,
@@ -48,6 +51,7 @@ def _make_event(
         columns=columns or {"id": 1, "name": "Alice"},
         column_types=column_types,
         omitted_columns=omitted_columns,
+        change_position_serialized=change_position,
     )
 
 
@@ -672,6 +676,28 @@ class TestSeqColumn:
 
         assert table.schema.field(CDC_SEQ_COLUMN).type == pa.int64()
         assert table.column(CDC_SEQ_COLUMN).to_pylist() == [0x100, 0x200]
+
+    @parameterized.expand(
+        [
+            ("every_change_has_its_own", True, ["0/110", "0/120"], [0x110, 0x120]),
+            ("one_change_without_one", True, ["0/110", None], [0x110, None]),
+            ("an_engine_without_one", True, [None, None], None),
+            ("flag_off", False, ["0/110", "0/120"], None),
+        ]
+    )
+    def test_each_change_keeps_its_own_position(
+        self, _name: str, writes: bool, change_positions: list[str | None], expected: list[int | None] | None
+    ) -> None:
+        batcher = ChangeEventBatcher(position_to_seq=_pg_position_to_seq, writes_change_positions=writes)
+        for change_position in change_positions:
+            batcher.add(_make_event(op="U", position="0/200", change_position=change_position))
+        table = batcher.flush()["users"]
+
+        if expected is None:
+            assert CDC_CHANGE_SEQ_COLUMN not in table.column_names
+        else:
+            assert table.column(CDC_CHANGE_SEQ_COLUMN).to_pylist() == expected
+            assert table.schema.field(CDC_CHANGE_SEQ_COLUMN).metadata == CDC_CHANGE_SEQ_PROVENANCE
 
     def test_seq_column_absent_without_converter(self):
         batcher = ChangeEventBatcher()

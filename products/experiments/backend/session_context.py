@@ -48,7 +48,6 @@ from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
 from posthog.models.user import User
-from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents, uuidv7_session_lower_bound
 from posthog.utils import get_safe_cache, safe_cache_set
 
 from products.cohorts.backend.models.cohort import Cohort
@@ -71,6 +70,7 @@ from products.experiments.backend.metric_events import (
     scan_sessions_for_metric_events,
 )
 from products.experiments.backend.models.experiment import Experiment
+from products.session_replay.backend.facade import api as session_replay_api
 
 logger = logging.getLogger(__name__)
 
@@ -240,12 +240,10 @@ def get_session_experiment_context(
     if cached is not None:
         return _accessible_items(cached, set(experiments.values_list("id", flat=True)))
 
-    metadata = SessionReplayEvents().get_metadata(session_id, team)
+    metadata = session_replay_api.recording_metadata(team=team, session_id=session_id)
     if metadata is None:
         return None
-    window = _SessionWindow(
-        session_id=session_id, recording_start=metadata["start_time"], recording_end=metadata["end_time"]
-    )
+    window = _SessionWindow(session_id=session_id, recording_start=metadata.start_time, recording_end=metadata.end_time)
     # fail_open=False: unlike the best-effort batch prefetch, the player's request must surface
     # a scan failure as an error, never as a false "recording not found".
     computed, _ = _compute_session_experiment_contexts(team, [window], experiments, user, fail_open=False)
@@ -295,14 +293,14 @@ def get_session_experiment_contexts(
         # here and never cached as absent, so the single-session endpoint — whose lookup falls
         # back to an unbounded scan — still resolves it on demand.
         bounded_ids, lower_bound = _bounded_metadata_ids(cold_ids)
-        metadata_by_id = SessionReplayEvents().get_group_metadata(
-            bounded_ids, team, recordings_min_timestamp=lower_bound
+        metadata_by_id = session_replay_api.recordings_metadata(
+            team=team, session_ids=bounded_ids, recordings_min_timestamp=lower_bound
         )
         windows = [
             _SessionWindow(
                 session_id=session_id,
-                recording_start=metadata["start_time"],
-                recording_end=metadata["end_time"],
+                recording_start=metadata.start_time,
+                recording_end=metadata.end_time,
             )
             for session_id, metadata in metadata_by_id.items()
             if metadata is not None
@@ -330,7 +328,9 @@ def _bounded_metadata_ids(session_ids: list[str]) -> tuple[list[str], Optional[d
     id (rare legacy formats, or garbage) is simply omitted — the single-session endpoint,
     whose lookup falls back to an unbounded scan, still resolves it on demand."""
     bounds_by_id = {
-        session_id: bound for session_id in session_ids if (bound := uuidv7_session_lower_bound(session_id)) is not None
+        session_id: bound
+        for session_id in session_ids
+        if (bound := session_replay_api.session_id_lower_bound(session_id)) is not None
     }
     if not bounds_by_id:
         return [], None

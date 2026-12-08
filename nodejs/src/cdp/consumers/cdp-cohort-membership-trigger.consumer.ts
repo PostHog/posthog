@@ -17,6 +17,7 @@ import {
     COHORT_MEMBERSHIP_VERSION_PROPERTY,
 } from '../services/cohorts/cohort-membership-repository'
 import { HogFlowInvocationPipeline } from '../services/hog-flow-invocation-pipeline.service'
+import { HogFlowTriggerType } from '../services/hogflows/hogflow-manager.service'
 import { JobQueue } from '../services/job-queue/job-queue.interface'
 import { CyclotronJobInvocation, HogFunctionInvocationGlobals } from '../types'
 import { convertBatchHogFlowRequestToHogFunctionInvocationGlobals } from '../utils'
@@ -33,6 +34,8 @@ export const counterCohortMembershipTriggerSkipped = new Counter({
     help: 'Membership changes the cohort trigger consumer did not turn into workflow runs, by reason.',
     labelNames: ['reason'],
 })
+
+const COHORT_HOG_FLOW_TRIGGER_TYPES: HogFlowTriggerType[] = ['cohort']
 
 export function isMatchingCohortTrigger(flow: HogFlow, globals: HogFunctionInvocationGlobals): boolean {
     const trigger = flow.trigger
@@ -99,18 +102,7 @@ export class CdpCohortMembershipTriggerConsumer extends CdpConsumerBase {
             { groupId: 'cdp-cohort-membership-trigger-consumer', topic: KAFKA_COHORT_MEMBERSHIP_CHANGED },
             START_AT_LATEST
         )
-        this.hogFlowPipeline = new HogFlowInvocationPipeline(config, {
-            hogFlowManager: this.hogFlowManager,
-            hogFlowExecutor: this.hogFlowExecutor,
-            hogWatcher: this.hogWatcher,
-            hogWatcherMirror: this.hogWatcherMirror,
-            hogMasker: this.hogMasker,
-            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
-            workflowsActivationReporter: this.workflowsActivationReporter,
-            quotaLimiting: deps.quotaLimiting,
-            redis: this.redis,
-            valkeyShadow: this.valkeyShadow,
-        })
+        this.hogFlowPipeline = this.createHogFlowInvocationPipeline(config)
     }
 
     public async processBatch(
@@ -121,6 +113,7 @@ export class CdpCohortMembershipTriggerConsumer extends CdpConsumerBase {
         }
 
         const { invocations, release } = await this.hogFlowPipeline.buildInvocationsWithRelease(invocationGlobals, {
+            triggerTypes: COHORT_HOG_FLOW_TRIGGER_TYPES,
             eligibilityFn: isMatchingCohortTrigger,
         })
 
@@ -215,7 +208,10 @@ export class CdpCohortMembershipTriggerConsumer extends CdpConsumerBase {
         // One lookup per team per batch: a cohort recompute fills whole batches with one team's changes.
         // Load errors propagate, so the batch fails, the offsets stay put and the consumer retries.
         const teamIds = [...new Set(changes.map((change) => change.team_id))]
-        const hogFlowsByTeam = await this.hogFlowManager.getHogFlowsForTeams(teamIds)
+        const hogFlowsByTeam = await this.hogFlowManager.getHogFlowsForTeams(
+            teamIds,
+            this.hogFlowPipeline.triggerTypesToLoad(COHORT_HOG_FLOW_TRIGGER_TYPES)
+        )
 
         const events: HogFunctionInvocationGlobals[] = []
         await Promise.all(

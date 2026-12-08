@@ -212,6 +212,37 @@ GUMROAD_ENDPOINTS: dict[str, GumroadEndpointConfig] = {
             "Earnings need the view_tax_data scope and a US-based Gumroad account with the Tax Center enabled."
         ),
     ),
+    "store_offer_codes": GumroadEndpointConfig(
+        name="store_offer_codes",
+        # The store-wide list also returns scheduled, expired and automatic sale codes that are
+        # attached to no product, which the per-product `offer_codes` fan-out never sees.
+        path="/v2/offer_codes",
+        data_selector="offer_codes",
+        primary_key=["id"],
+        # Offer code rows carry no creation timestamp and the endpoint has no date filter.
+        permission_probe_path="/v2/offer_codes",
+        required_scope="view_sales",
+    ),
+    "categories": GumroadEndpointConfig(
+        name="categories",
+        path="/v2/categories",
+        data_selector="categories",
+        primary_key=["id"],
+        paginated=False,
+    ),
+    "tax_forms": GumroadEndpointConfig(
+        name="tax_forms",
+        path="/v2/tax_forms",
+        data_selector="tax_forms",
+        # Gumroad generates at most one form of each type per tax year, and the rows have no id.
+        primary_key=["tax_year", "tax_form_type"],
+        paginated=False,
+        permission_probe_path="/v2/tax_forms",
+        required_scope="view_tax_data",
+        permission_error=(
+            "Tax forms need the view_tax_data scope and a US-based Gumroad account with the Tax Center enabled."
+        ),
+    ),
 }
 
 ENDPOINTS = tuple(GUMROAD_ENDPOINTS)

@@ -126,6 +126,7 @@ from posthog.models.user import User
 from posthog.settings import HOGQL_INCREASED_MAX_EXECUTION_TIME
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
 from products.data_modeling.backend.facade import api as data_modeling_api
 from products.warehouse_sources.backend.facade.types import ManagedWarehouseSQLMode
 
@@ -1000,6 +1001,7 @@ class HogQLQueryExecutor:
         return self.select_query, self._prompt_jev_tables
 
     @bounded_compilation
+    @authorization.authorization_session()
     def _prepare_execution(self, *, embedded_select: bool = False) -> _PreparedExecution:
         self.context.clear_reads()
         self._parse_query()
@@ -1126,7 +1128,16 @@ class HogQLQueryExecutor:
             if table_workload is not None and table_workload != Workload.DEFAULT and workload in MAIN_CLUSTER_WORKLOADS:
                 workload = table_workload
 
-            def run_on_clickhouse(sql: str, *, with_column_types: bool, **execution_budget: Any) -> Any:
+            def run_on_clickhouse(
+                sql: str,
+                *,
+                with_column_types: bool,
+                settings: dict[str, Any] | None = None,
+                **execution_budget: Any,
+            ) -> Any:
+                merged_settings = {**clickhouse_context.execution_only_settings, **(settings or {})}
+                if merged_settings:
+                    execution_budget["settings"] = merged_settings
                 with events_route_scope(printed_events_route):
                     return sync_execute(
                         sql,

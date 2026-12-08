@@ -346,6 +346,10 @@ class ExperimentCalculationSettings:
     def stats_method(self) -> StatsMethod:
         return "frequentist" if isinstance(self.stats, FrequentistSettings) else "bayesian"
 
+    @property
+    def sequential_testing(self) -> bool:
+        return isinstance(self.stats, FrequentistSettings) and self.stats.sequential_testing_enabled
+
     @classmethod
     def from_configuration(
         cls,

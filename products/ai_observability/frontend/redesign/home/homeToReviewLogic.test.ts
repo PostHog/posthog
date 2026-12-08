@@ -25,11 +25,10 @@ const TRACES_URL = '/api/projects/:team_id/ai_observability/traces/'
 const PAGE: TraceListApi = {
     items: [
         makeTraceListItem({ id: 'late', createdAt: '2026-11-19T10:00:00Z', hasError: true }),
-        makeTraceListItem({ id: 'early', createdAt: '2026-11-19T08:00:00Z', isSlow: true }),
+        makeTraceListItem({ id: 'early', createdAt: '2026-11-19T08:00:00Z' }),
     ],
     counts: null,
     nextCursor: null,
-    slowAfterMs: 10000,
 }
 
 type Answer = [number, unknown]

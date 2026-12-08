@@ -193,6 +193,77 @@ class TestGetRows:
         assert result.requests == []
         assert "Indices" in logger.warning.call_args[0][0]
 
+    @parameterized.expand(
+        [
+            ("eps_estimates", "/api/v1/stock/eps-estimate", "epsAvg"),
+            ("revenue_estimates", "/api/v1/stock/revenue-estimate", "revenueAvg"),
+            ("ebitda_estimates", "/api/v1/stock/ebitda-estimate", "ebitdaAvg"),
+            ("ebit_estimates", "/api/v1/stock/ebit-estimate", "ebitAvg"),
+        ]
+    )
+    def test_estimates_request_the_quarterly_series_and_unwrap_data(
+        self, endpoint: str, path: str, metric: str
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            [
+                ScriptedResponse(
+                    json={
+                        "symbol": "AAPL",
+                        "freq": "quarterly",
+                        "data": [{"period": "2025-03-31", metric: 1.5, "year": 2025, "quarter": 1}],
+                    }
+                )
+            ],
+        )
+        assert result.raised is None
+        assert result.paths == [path]
+        assert result.params("freq") == ["quarterly"]
+        assert result.items == [[{"period": "2025-03-31", metric: 1.5, "year": 2025, "quarter": 1, "symbol": "AAPL"}]]
+
+    @parameterized.expand(
+        [
+            # Full refresh reaches back the configured five years.
+            ("full_refresh", {}, "2019-06-17"),
+            # Incremental starts on the day of the epoch-seconds watermark.
+            (
+                "incremental",
+                {"incremental_field": "gradeTime", "db_incremental_field_last_value": 1717000000},
+                "2024-05-29",
+            ),
+        ]
+    )
+    @time_machine.travel("2024-06-15", tick=False)
+    def test_upgrade_downgrade_window_and_order(self, _name: str, inputs: dict[str, Any], expected_from: str) -> None:
+        result = _driver().run(
+            "upgrade_downgrade",
+            [
+                ScriptedResponse(
+                    json=[
+                        {"symbol": "AAPL", "company": "B", "gradeTime": 1718000000, "action": "up"},
+                        {"symbol": "AAPL", "company": "A", "gradeTime": 1717500000, "action": "down"},
+                    ]
+                )
+            ],
+            **inputs,
+        )
+        assert result.raised is None
+        assert result.params("from") == [expected_from]
+        assert result.params("to") == ["2024-06-15"]
+        assert [row["gradeTime"] for row in result.items[0]] == [1717500000, 1718000000]
+
+    @time_machine.travel("2024-06-15", tick=False)
+    def test_stock_splits_incremental_starts_at_the_saved_split_date(self) -> None:
+        result = _driver().run(
+            "stock_splits",
+            [ScriptedResponse(json=[{"symbol": "AAPL", "date": "2024-06-10", "fromFactor": 1, "toFactor": 4}])],
+            incremental_field="date",
+            db_incremental_field_last_value=date(2020, 8, 31),
+        )
+        assert result.raised is None
+        assert result.params("from") == ["2020-08-31"]
+        assert result.items == [[{"symbol": "AAPL", "date": "2024-06-10", "fromFactor": 1, "toFactor": 4}]]
+
     def test_calendar_unwraps_data_key(self) -> None:
         result = _driver(symbols=None).run(
             "earnings_calendar",

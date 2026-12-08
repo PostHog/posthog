@@ -5,6 +5,7 @@ import type { ArtifactKind } from '@/core/config'
 import type { Context } from '@/core/context'
 import { HogError } from '@/core/errors'
 
+import type { Skip } from './session'
 import { commandWorker, type Detected } from './worker'
 
 const JS_EXTENSIONS = ['.js', '.mjs', '.cjs'] as const
@@ -13,6 +14,8 @@ const JS_EXTENSIONS = ['.js', '.mjs', '.cjs'] as const
 // JavaScript bundles. The Hermes compiler then composes a second map for the bytecode, and that
 // composed map is what PostHog symbolicates with.
 const HERMES_BUNDLE_EXTENSIONS = ['.bundle', '.jsbundle'] as const
+
+export const JVM_BUNDLE_EXTENSION = '.jvmbundle'
 
 export function isHermesBundlePath(path: string): boolean {
     return HERMES_BUNDLE_EXTENSIONS.some((extension) => path.endsWith(extension))
@@ -61,8 +64,8 @@ const DETECTORS: readonly Detector[] = [
         matches: (path, answers) => answers.mapping.has(path),
     },
     {
-        // A bundle counts only when its sourcemap exists, as in posthog-cli. Bundles without one are
-        // skipped without a message, because most build folders hold some.
+        // A bundle counts only when its sourcemap exists, as in posthog-cli. In a folder, bundles
+        // without one are skipped without a message, because most build folders hold some.
         kind: 'js',
         extensions: JS_EXTENSIONS,
         matches: (path, answers) => hasBundleName(path, JS_EXTENSIONS) && answers.sourcemap.has(path),
@@ -88,6 +91,13 @@ const DETECTORS: readonly Detector[] = [
         kind: 'dsym',
         extensions: null,
         matches: (path, answers) => answers.macho.has(path),
+    },
+    {
+        // Only `hog error-tracking bundle` writes this extension, so the name is enough here. The
+        // upload reads each bundle and rejects one that isn't valid.
+        kind: 'jvm',
+        extensions: [JVM_BUNDLE_EXTENSION],
+        matches: (path) => path.endsWith(JVM_BUNDLE_EXTENSION),
     },
 ]
 
@@ -119,11 +129,17 @@ function detect(
     return matched[0]
 }
 
+const skipsDependencies = (_parent: string, name: string): boolean => name === 'node_modules' || name === '.git'
+
 // Sorted, so runs on different machines visit files in the same order. Symlinks are skipped, as
 // in posthog-cli, so a link can't make hog rewrite files outside the folder. A dSYM bundle is one
 // artifact, so the walk doesn't look inside it. A folder that can't be read is skipped, as in
 // posthog-cli, which drops the walk errors.
-function walk(folder: string, out: { files: string[]; bundles: string[] }): void {
+export function walk(
+    folder: string,
+    out: { files: string[]; bundles: string[] },
+    skip: (parent: string, name: string) => boolean = skipsDependencies
+): void {
     let entries
     try {
         entries = readdirSync(folder, { withFileTypes: true })
@@ -131,7 +147,7 @@ function walk(folder: string, out: { files: string[]; bundles: string[] }): void
         return
     }
     for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
-        if (entry.name === 'node_modules' || entry.name === '.git') {
+        if (skip(folder, entry.name)) {
             continue
         }
         const path = join(folder, entry.name)
@@ -139,7 +155,7 @@ function walk(folder: string, out: { files: string[]; bundles: string[] }): void
             if (isDsymBundle(entry.name)) {
                 out.bundles.push(path)
             } else {
-                walk(path, out)
+                walk(path, out, skip)
             }
         } else if (entry.isFile()) {
             out.files.push(path)
@@ -192,7 +208,7 @@ export async function discover(
     roots: readonly Root[],
     cwd: string,
     options: DiscoverOptions = {}
-): Promise<Artifact[]> {
+): Promise<{ artifacts: Artifact[]; skipped: Skip[] }> {
     const worker = commandWorker(ctx)
     const listed = roots.map((root) => rootFiles(root, cwd))
     // One request for every file, so the worker reads them in parallel. A root with a kind asks only
@@ -215,6 +231,7 @@ export async function discover(
     )
 
     const artifacts: Artifact[] = []
+    const skipped: Skip[] = []
     // Overlapping paths, like `build build/hbc`, reach the same file twice.
     const seen = new Set<string>()
     const add = (artifact: Artifact): void => {
@@ -229,6 +246,14 @@ export async function discover(
         if (isFile) {
             const kind = detect(path, false, root.kind, answers)
             if (!kind) {
+                if (
+                    (root.kind === undefined || root.kind === 'js') &&
+                    hasBundleName(path, JS_EXTENSIONS) &&
+                    answers.missingSourcemap.has(path)
+                ) {
+                    skipped.push({ path: relative(cwd, path) || path, reason: 'hog found no sourcemap for it' })
+                    continue
+                }
                 throw new HogError(
                     'unknown_artifact',
                     root.kind
@@ -252,5 +277,5 @@ export async function discover(
             }
         }
     }
-    return artifacts
+    return { artifacts, skipped }
 }

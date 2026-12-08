@@ -41,11 +41,16 @@ function isActivityEvent(event: PRLifecycleEventApi): event is PRLifecycleEventA
     return event.kind !== 'ci_started' && event.kind !== 'ci_finished'
 }
 
-/** One row per commit that has a started run. */
+// A run that is still queued has no start yet, so its last update stands in for when it was pushed.
+function startedOrQueuedAt(run: WorkflowRunDetailApi): string | null {
+    return run.run_started_at ?? run.updated_at
+}
+
+/** One row per commit that has a started or queued run. */
 export function commitRows(prRuns: WorkflowRunDetailApi[]): CIActivityCommit[] {
     const bySha = new Map<string, WorkflowRunDetailApi[]>()
     for (const run of prRuns) {
-        if (!run.run_started_at) {
+        if (!startedOrQueuedAt(run)) {
             continue
         }
         const runs = bySha.get(run.head_sha)
@@ -56,7 +61,7 @@ export function commitRows(prRuns: WorkflowRunDetailApi[]): CIActivityCommit[] {
         }
     }
     const rows = [...bySha.entries()].map(([headSha, runs]): CIActivityCommit => {
-        const start = Math.min(...runs.map((run) => Date.parse(run.run_started_at as string)))
+        const start = Math.min(...runs.map((run) => Date.parse(startedOrQueuedAt(run) as string)))
         const ends = runs
             .filter((run) => run.status === 'completed' && run.updated_at)
             .map((run) => Date.parse(run.updated_at as string))

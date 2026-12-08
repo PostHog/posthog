@@ -9,8 +9,9 @@ import pytest
 from unittest.mock import MagicMock
 
 from requests import Response
-from requests.exceptions import ConnectionError, HTTPError, ProxyError, RequestException, Timeout
-from urllib3.exceptions import MaxRetryError, NewConnectionError
+from requests.exceptions import ChunkedEncodingError, ConnectionError, HTTPError, ProxyError, RequestException, Timeout
+from urllib3.connection import HTTPConnection
+from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
 
 from products.warehouse_sources.sources.mailchimp._config import MailchimpSourceConfig
 from products.warehouse_sources.sources.mailchimp.mailchimp import (
@@ -94,7 +95,13 @@ class TestIsDnsResolutionFailure:
             (ConnectionError(_GAIERROR), True),
             (ConnectionError(MaxRetryError(MagicMock(), "/3.0/ping", _GAIERROR)), True),
             (
-                ConnectionError(MaxRetryError(MagicMock(), "/3.0/ping", reason=NewConnectionError(None, "no host"))),
+                ConnectionError(
+                    MaxRetryError(
+                        MagicMock(),
+                        "/3.0/ping",
+                        reason=NewConnectionError(HTTPConnection("us1.api.mailchimp.com"), "no host"),
+                    )
+                ),
                 False,
             ),
             (_raised_from(ConnectionError("failed"), _GAIERROR), True),
@@ -147,7 +154,7 @@ class TestValidateCredentials:
     @pytest.mark.parametrize(
         "exception",
         [
-            ProxyError("Cannot connect to proxy.", OSError("Tunnel connection failed: 502 Bad gateway")),
+            ProxyError("Unable to connect to proxy", OSError("Tunnel connection failed: 502 Bad gateway")),
             RequestException("connection reset"),
             Timeout("read timed out"),
             ConnectionError(OSError("Connection reset by peer")),
@@ -211,6 +218,41 @@ class TestGetWithRetry:
             _get_with_retry(session, "https://us6.api.mailchimp.com/3.0/automations")
 
         assert session.get.call_count == expected_call_count
+
+    @pytest.mark.parametrize(
+        ("name", "error"),
+        [
+            ("ended_prematurely", ChunkedEncodingError(ProtocolError("Response ended prematurely"))),
+            (
+                "invalid_chunk_length",
+                ChunkedEncodingError(
+                    ProtocolError("Connection broken: InvalidChunkLength(got length b'', 0 bytes read)")
+                ),
+            ),
+        ],
+    )
+    def test_truncated_chunked_response_is_retried_then_classified_retryable(self, name, error):
+        session = MagicMock()
+        session.get.side_effect = error
+
+        with pytest.raises(MailchimpRetryableError) as excinfo:
+            _get_with_retry(session, "https://us6.api.mailchimp.com/3.0/automations")
+
+        assert session.get.call_count == MAX_RETRY_ATTEMPTS
+        retryable_errors = MailchimpSource().get_retryable_errors()
+        assert any(key in str(excinfo.value) for key in retryable_errors), str(excinfo.value)
+
+    def test_truncated_chunked_response_recovers_on_retry(self):
+        session = MagicMock()
+        session.get.side_effect = [
+            ChunkedEncodingError(ProtocolError("Response ended prematurely")),
+            _make_http_response({"automations": []}),
+        ]
+
+        response = _get_with_retry(session, "https://us6.api.mailchimp.com/3.0/automations")
+
+        assert response.json() == {"automations": []}
+        assert session.get.call_count == 2
 
     @pytest.mark.parametrize(
         ("status_code", "reason", "expected_prefix"),

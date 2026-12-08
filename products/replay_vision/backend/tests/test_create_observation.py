@@ -4,8 +4,10 @@ import datetime as dt
 import threading
 
 import pytest
+import time_machine
 from unittest.mock import patch
 
+from django.conf import settings
 from django.db import IntegrityError, OperationalError, connections, transaction
 from django.utils import timezone
 
@@ -17,6 +19,8 @@ from temporalio.testing import ActivityEnvironment
 
 from posthog.models import Organization, Team
 from posthog.models.user import User
+from posthog.redis import get_client
+from posthog.test.waiting import wait_until
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend import quota
@@ -33,10 +37,14 @@ from products.replay_vision.backend.models.replay_observation import (
     ObservationTrigger,
     ReplayObservation,
 )
+from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
+from products.replay_vision.backend.models.replay_observation_view import ReplayObservationView
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.models.replay_vision_admission_budget import ReplayVisionAdmissionBudget
-from products.replay_vision.backend.quota import QuotaSnapshot
-from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
+from products.replay_vision.backend.quota import QuotaState, compute_scanner_budget
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity import (
+    call_scanner_provider_activity,
+)
 from products.replay_vision.backend.temporal.activities.count_in_flight_applies import count_in_flight_applies
 from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
 from products.replay_vision.backend.temporal.activities.upload_video_to_gemini import upload_video_to_gemini_activity
@@ -46,6 +54,7 @@ from products.replay_vision.backend.temporal.errors import (
     SCANNER_ADMISSION_BUSY_ERROR_TYPE,
     ConsentWithdrawnError,
 )
+from products.replay_vision.backend.temporal.state import StateActivitiesEnum, generate_state_key
 from products.replay_vision.backend.temporal.types import (
     CallScannerProviderInputs,
     CreateObservationInputs,
@@ -58,6 +67,7 @@ from products.replay_vision.backend.tests.helpers import (
     _make_observation,
     make_scanner,
     seed_scanner_spend,
+    snapshot_for,
     unsynced_allowance,
 )
 
@@ -135,7 +145,7 @@ class TestCreateObservationActivity:
             )
         )
 
-        assert result.was_created is True
+        assert result.attempt_created_at is not None
         assert result.observation_id is not None
         observation = ReplayObservation.objects.get(id=result.observation_id)
         assert observation.status == ObservationStatus.PENDING
@@ -252,10 +262,9 @@ class TestCreateObservationActivity:
 
         assert result == CreateObservationOutput(
             observation_id=existing.id,
-            was_created=False,
             scanner_type=ScannerType.MONITOR,
-            # The conflict path returns a row the workflow goes on to use, so it answers this for
-            # real. Leaving it None would read as "recorded before the field existed" and send the
+            # The same return serves a reclaimed row, which the workflow goes on to use, so it answers
+            # this for real. None would read as "recorded before the field existed" and send the
             # workflow to its scanner-type fallback.
             watches_experiment=False,
         )
@@ -291,7 +300,7 @@ class TestCreateObservationActivity:
         )
 
         assert result.observation_id == existing.id
-        assert result.was_created is expect_reclaimed
+        assert (result.attempt_created_at is not None) is expect_reclaimed
 
     def test_propagates_non_unique_integrity_errors(self) -> None:
         # FK/CHECK violations must surface as activity failures, not silently fall into the dedup path.
@@ -369,19 +378,18 @@ class TestCreateObservationActivity:
                 workflow_id="wf-1",
             )
         )
-        assert result.was_created is True
+        assert result.attempt_created_at is not None
 
     def test_skips_insert_when_monthly_quota_exhausted(self) -> None:
         scanner = make_scanner()
         with patch(
             "products.replay_vision.backend.temporal.activities.create_observation.quota_state_for_cap"
         ) as mock_snapshot:
-            mock_snapshot.return_value = QuotaSnapshot(
+            mock_snapshot.return_value = QuotaState(
                 credit_limit=5,
                 credits_used=5,
                 period_start=dt.datetime.now(dt.UTC),
                 period_end=dt.datetime.now(dt.UTC),
-                projected_monthly_credits=0,
             )
             result = create_observation_activity(
                 CreateObservationInputs(
@@ -393,9 +401,7 @@ class TestCreateObservationActivity:
                     workflow_id="wf-quota",
                 )
             )
-        assert result == CreateObservationOutput(
-            observation_id=None, was_created=False, scanner_type=scanner.scanner_type
-        )
+        assert result == CreateObservationOutput(observation_id=None, scanner_type=scanner.scanner_type)
         assert not ReplayObservation.objects.filter(scanner=scanner, session_id="sess-quota").exists()
 
     def test_retries_instead_of_skipping_while_billing_has_not_synced_the_org(self) -> None:
@@ -440,7 +446,7 @@ class TestCreateObservationActivity:
             )
 
         assert result.observation_id == existing.id
-        assert result.was_created is True
+        assert result.attempt_created_at is not None
 
     def test_skips_insert_when_ai_data_processing_not_approved(self) -> None:
         scanner = make_scanner()
@@ -458,9 +464,7 @@ class TestCreateObservationActivity:
                 workflow_id="wf-no-consent",
             )
         )
-        assert result == CreateObservationOutput(
-            observation_id=None, was_created=False, scanner_type=scanner.scanner_type
-        )
+        assert result == CreateObservationOutput(observation_id=None, scanner_type=scanner.scanner_type)
         assert not ReplayObservation.objects.filter(scanner=scanner, session_id="sess-no-consent").exists()
 
     @parameterized.expand(
@@ -482,7 +486,7 @@ class TestCreateObservationActivity:
                 "products.replay_vision.backend.temporal.activities.create_observation.posthoganalytics.capture"
             ) as capture,
         ):
-            assert self._admit(scanner, "sess-free").was_created is False
+            assert self._admit(scanner, "sess-free").attempt_created_at is None
         assert [c.kwargs["properties"]["reason"] for c in capture.call_args_list] == [expected_reason]
 
     @parameterized.expand(
@@ -507,12 +511,11 @@ class TestCreateObservationActivity:
         with (
             patch(
                 "products.replay_vision.backend.temporal.activities.create_observation.quota_state_for_cap",
-                return_value=QuotaSnapshot(
+                return_value=QuotaState(
                     credit_limit=5,
                     credits_used=5,
                     period_start=dt.datetime.now(dt.UTC),
                     period_end=dt.datetime.now(dt.UTC),
-                    projected_monthly_credits=0,
                 ),
             ),
             patch(
@@ -520,14 +523,14 @@ class TestCreateObservationActivity:
             ) as capture,
         ):
             for session_id in ("sess-a", "sess-b"):
-                assert self._admit(scanner, session_id).was_created is False
-            assert self._admit(sibling, "sess-c").was_created is False
+                assert self._admit(scanner, session_id).attempt_created_at is None
+            assert self._admit(sibling, "sess-c").attempt_created_at is None
             # Flip consent so the same scanner is now refused for the other reason, which the dedup
             # key holds separately.
             org = scanner.team.organization
             org.is_ai_data_processing_approved = reason == "consent"
             org.save()
-            assert self._admit(scanner, "sess-d").was_created is False
+            assert self._admit(scanner, "sess-d").attempt_created_at is None
 
         emitted = [
             (c.kwargs["properties"]["scanner_id"], c.kwargs["properties"]["reason"]) for c in capture.call_args_list
@@ -572,9 +575,7 @@ class TestCreateObservationActivity:
         ):
             result = self._admit(scanner, "sess-redis-down")
 
-        assert result == CreateObservationOutput(
-            observation_id=None, was_created=False, scanner_type=scanner.scanner_type
-        )
+        assert result == CreateObservationOutput(observation_id=None, scanner_type=scanner.scanner_type)
         capture.assert_not_called()
 
     @parameterized.expand(
@@ -608,7 +609,7 @@ class TestCreateObservationActivity:
                 )
             )
 
-        assert result.was_created is expect_created
+        assert (result.attempt_created_at is not None) is expect_created
         exists = ReplayObservation.objects.filter(scanner=scanner, session_id="sess-scanner-limit").exists()
         assert exists is expect_created
 
@@ -624,63 +625,145 @@ class TestCreateObservationActivity:
             )
         )
 
-    def _assert_admission_budget_matches_scanner(self, scanner: ReplayScanner) -> None:
-        cached = ReplayScanner.all_origins.get(pk=scanner.pk)
-        budget = ReplayVisionAdmissionBudget.objects.get(scanner_id=scanner.pk)
-        assert {
-            "organization_id": budget.organization_id,
-            "credit_limit": budget.credit_limit,
-            "period_start": budget.period_start,
-            "credits_used": budget.credits_used,
-            "credits_since_refresh": budget.credits_since_refresh,
-            "refreshed_at": budget.refreshed_at,
-        } == {
-            "organization_id": scanner.team.organization_id,
-            "credit_limit": cached.credit_limit,
-            "period_start": cached.admission_budget_period_start,
-            "credits_used": cached.admission_budget_used,
-            "credits_since_refresh": cached.admission_credits_since_refresh,
-            "refreshed_at": cached.admission_budget_refreshed_at,
-        }
-
     def test_fresh_admission_cache_admits_without_running_the_budget_aggregates(self) -> None:
         # The fast path is the point of the cache: an admission inside the TTL must not re-run
         # compute_scanner_budget, or every capped admission pays the aggregate queries again.
         scanner = make_scanner(credit_limit=1_000)
         with unsynced_allowance(credit_limit=1_000_000):
-            assert self._admit(scanner, "sess-cache-warmup").was_created
-            # A refresh by a release that does not write the budget table leaves its row behind the scanner.
-            ReplayScanner.all_origins.filter(pk=scanner.pk).update(admission_budget_used=40)
+            assert self._admit(scanner, "sess-cache-warmup").attempt_created_at is not None
             with patch(
                 "products.replay_vision.backend.temporal.activities.create_observation.compute_scanner_budget",
                 side_effect=AssertionError("aggregates ran on a fresh cache"),
             ):
-                assert self._admit(scanner, "sess-cache-fast").was_created
-        self._assert_admission_budget_matches_scanner(scanner)
+                assert self._admit(scanner, "sess-cache-fast").attempt_created_at is not None
 
-    def test_warm_cache_admission_still_refuses_at_the_limit(self) -> None:
-        # The cold path refuses via fresh aggregates (covered above); this pins the warm path: the
-        # first admission's cached spend must refuse the second, not just the next refresh.
+    def _waiting_on_a_lock(self) -> int:
+        with connections["default"].cursor() as cursor:
+            cursor.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            )
+            return cursor.fetchone()[0]
+
+    def _admit_in_thread(self, scanner: ReplayScanner, session_id: str, results: dict[str, bool]) -> threading.Thread:
+        def admit() -> None:
+            try:
+                results[session_id] = self._admit(scanner, session_id).attempt_created_at is not None
+            finally:
+                connections.close_all()
+
+        thread = threading.Thread(target=admit)
+        thread.start()
+        return thread
+
+    def test_warm_admission_waits_for_an_edit_that_lowers_the_limit(self) -> None:
+        # An owner's save holds the scanner row while it lowers the limit, and an admission must decide on the new limit.
+        credits = observation_credits_for_model(ScannerModel.GEMINI_3_8_FLASH.value)
+        scanner = make_scanner(credit_limit=credits * 10)
+        edit_done = threading.Event()
+        release_edit = threading.Event()
+        results: dict[str, bool] = {}
+
+        def lower_the_limit() -> None:
+            try:
+                with transaction.atomic():
+                    ReplayScanner.all_origins.select_for_update().filter(pk=scanner.pk).update(credit_limit=credits)
+                    edit_done.set()
+                    release_edit.wait(timeout=30)
+            finally:
+                connections.close_all()
+
+        with unsynced_allowance(credit_limit=1_000_000):
+            assert self._admit(scanner, "sess-edit-warmup").attempt_created_at is not None
+            editor = threading.Thread(target=lower_the_limit)
+            editor.start()
+            assert edit_done.wait(timeout=30)
+            admission = self._admit_in_thread(scanner, "sess-edit-racer", results)
+            try:
+                wait_until(lambda: not admission.is_alive() or self._waiting_on_a_lock() > 0)
+            finally:
+                release_edit.set()
+                editor.join(timeout=30)
+                admission.join(timeout=30)
+        assert results == {"sess-edit-racer": False}
+
+    def test_admissions_queued_on_a_cold_cache_refresh_it_once(self) -> None:
+        # Waiters behind the first refresh must reuse its result rather than each re-running the spend aggregates.
+        scanner = make_scanner(credit_limit=1_000)
+        lock_taken = threading.Event()
+        release_lock = threading.Event()
+        results: dict[str, bool] = {}
+
+        def hold_scanner_lock() -> None:
+            try:
+                with transaction.atomic():
+                    ReplayScanner.all_origins.select_for_update(no_key=True).filter(pk=scanner.pk).first()
+                    lock_taken.set()
+                    release_lock.wait(timeout=30)
+            finally:
+                connections.close_all()
+
+        with (
+            unsynced_allowance(credit_limit=1_000_000),
+            patch(
+                "products.replay_vision.backend.temporal.activities.create_observation.compute_scanner_budget",
+                wraps=compute_scanner_budget,
+            ) as aggregates,
+        ):
+            holder = threading.Thread(target=hold_scanner_lock)
+            holder.start()
+            assert lock_taken.wait(timeout=30)
+            waiters = [self._admit_in_thread(scanner, f"sess-cold-{i}", results) for i in range(3)]
+            try:
+                wait_until(lambda: self._waiting_on_a_lock() >= 3)
+            finally:
+                release_lock.set()
+                holder.join(timeout=30)
+                for waiter in waiters:
+                    waiter.join(timeout=30)
+        assert results == {"sess-cold-0": True, "sess-cold-1": True, "sess-cold-2": True}
+        assert aggregates.call_count == 1
+
+    @parameterized.expand(
+        [
+            ("at_the_limit", 1, 1, False),
+            ("limit_lowered_on_a_warm_cache", 10, 1, False),
+            ("limit_raised_on_a_warm_cache", 1, 10, True),
+        ]
+    )
+    def test_warm_cache_admission_follows_the_live_limit(
+        self, _name: str, initial_observations: int, final_observations: int, expect_created: bool
+    ) -> None:
+        # The first admission's cached spend must refuse the second, not just the next refresh; a lowered
+        # limit must refuse while the budget row still holds the old one, and a raised one must refresh it.
+        credits = observation_credits_for_model(ScannerModel.GEMINI_3_8_FLASH.value)
+        scanner = make_scanner(credit_limit=credits * initial_observations)
+        with unsynced_allowance(credit_limit=1_000_000):
+            assert self._admit(scanner, "sess-warm-a").attempt_created_at is not None
+            ReplayScanner.all_origins.filter(pk=scanner.pk).update(credit_limit=credits * final_observations)
+            assert (self._admit(scanner, "sess-warm-b").attempt_created_at is not None) is expect_created
+        pending = ReplayObservation.objects.filter(scanner=scanner, status=ObservationStatus.PENDING).count()
+        assert pending == (2 if expect_created else 1)
+        assert (
+            ReplayVisionAdmissionBudget.objects.get(scanner_id=scanner.pk).credit_limit == credits * final_observations
+        )
+
+    @time_machine.travel("2026-06-15T12:00:00Z", tick=False)
+    def test_admission_cache_from_a_previous_period_does_not_decide_a_new_period(self) -> None:
+        # A row from another period must not decide: here it has room while this period's spend is at the limit.
         credits = observation_credits_for_model(ScannerModel.GEMINI_3_8_FLASH.value)
         scanner = make_scanner(credit_limit=credits)
-        with unsynced_allowance(credit_limit=1_000_000):
-            assert self._admit(scanner, "sess-warm-a").was_created
-            assert not self._admit(scanner, "sess-warm-b").was_created
-        assert ReplayObservation.objects.filter(scanner=scanner, status=ObservationStatus.PENDING).count() == 1
-        self._assert_admission_budget_matches_scanner(scanner)
-
-    def test_admission_cache_from_a_previous_period_does_not_block_a_new_period(self) -> None:
-        # A period rollover must invalidate the cache: a scanner that exhausted last period's cap
-        # admits again once the period turns, even while the stale cache still reads as exhausted.
-        scanner = make_scanner(credit_limit=100)
-        ReplayScanner.all_origins.filter(pk=scanner.pk).update(
-            admission_budget_used=100,
-            admission_credits_since_refresh=50,
-            admission_budget_refreshed_at=timezone.now(),
-            admission_budget_period_start=timezone.now() - dt.timedelta(days=400),
+        seed_scanner_spend(scanner, credits)
+        ReplayVisionAdmissionBudget.objects.create(
+            scanner=scanner,
+            organization_id=scanner.team.organization_id,
+            credit_limit=credits,
+            credits_used=0,
+            credits_since_refresh=0,
+            refreshed_at=timezone.now(),
+            period_start=timezone.now() - dt.timedelta(days=400),
         )
         with unsynced_allowance(credit_limit=1_000_000):
-            assert self._admit(scanner, "sess-rollover").was_created
+            assert self._admit(scanner, "sess-rollover").attempt_created_at is None
 
     def test_failed_insert_refunds_its_cached_admission(self) -> None:
         # The cached counter must stay transactional with the insert: an increment that survived a
@@ -693,7 +776,7 @@ class TestCreateObservationActivity:
                 pytest.raises(RuntimeError),
             ):
                 self._admit(scanner, "sess-refund")
-            assert self._admit(scanner, "sess-refund").was_created
+            assert self._admit(scanner, "sess-refund").attempt_created_at is not None
 
     def test_concurrent_admissions_cannot_exceed_scanner_credit_limit(self) -> None:
         # Two applies for different sessions race with a cap that fits exactly one observation. Without the
@@ -706,16 +789,7 @@ class TestCreateObservationActivity:
         def admit(session_id: str) -> None:
             barrier.wait()
             try:
-                created[session_id] = create_observation_activity(
-                    CreateObservationInputs(
-                        scanner_id=scanner.id,
-                        team_id=scanner.team_id,
-                        session_id=session_id,
-                        triggered_by=ObservationTrigger.SCHEDULE,
-                        triggered_by_user_id=None,
-                        workflow_id=f"wf-{session_id}",
-                    )
-                ).was_created
+                created[session_id] = self._admit(scanner, session_id).attempt_created_at is not None
             except ApplicationError as e:
                 if e.type != SCANNER_ADMISSION_BUSY_ERROR_TYPE:
                     raise
@@ -746,16 +820,7 @@ class TestCreateObservationActivity:
         def admit(session_id: str) -> None:
             barrier.wait()
             try:
-                created[session_id] = create_observation_activity(
-                    CreateObservationInputs(
-                        scanner_id=scanner.id,
-                        team_id=scanner.team_id,
-                        session_id=session_id,
-                        triggered_by=ObservationTrigger.SCHEDULE,
-                        triggered_by_user_id=None,
-                        workflow_id=f"wf-{session_id}",
-                    )
-                ).was_created
+                created[session_id] = self._admit(scanner, session_id).attempt_created_at is not None
             finally:
                 connections.close_all()
 
@@ -862,16 +927,7 @@ class TestCreateObservationActivity:
         def admit(scanner: ReplayScanner, session_id: str) -> None:
             barrier.wait()
             try:
-                created[session_id] = create_observation_activity(
-                    CreateObservationInputs(
-                        scanner_id=scanner.id,
-                        team_id=scanner.team_id,
-                        session_id=session_id,
-                        triggered_by=ObservationTrigger.SCHEDULE,
-                        triggered_by_user_id=None,
-                        workflow_id=f"wf-{session_id}",
-                    )
-                ).was_created
+                created[session_id] = self._admit(scanner, session_id).attempt_created_at is not None
             finally:
                 connections.close_all()
 
@@ -908,7 +964,7 @@ class TestCreateObservationActivity:
         def admit(scanner: ReplayScanner, session_id: str) -> None:
             barrier.wait()
             try:
-                created[session_id] = self._admit(scanner, session_id).was_created
+                created[session_id] = self._admit(scanner, session_id).attempt_created_at is not None
             except ApplicationError as e:
                 if e.type != SCANNER_ADMISSION_BUSY_ERROR_TYPE:
                     raise
@@ -930,6 +986,69 @@ class TestCreateObservationActivity:
         assert sorted(created.values()) == [False, True]
         assert ReplayObservation.objects.filter(team=scanner_a.team, status=ObservationStatus.PENDING).count() == 1
 
+    @parameterized.expand(
+        [
+            ("failed", ObservationStatus.FAILED, True),
+            ("ineligible", ObservationStatus.INELIGIBLE, True),
+            ("succeeded", ObservationStatus.SUCCEEDED, False),
+        ]
+    )
+    def test_a_retry_retakes_a_finished_row_in_place(
+        self, _name: str, seeded_status: str, expect_retaken: bool
+    ) -> None:
+        scanner = make_scanner()
+        existing = ReplayObservation.objects.create(
+            scanner=scanner,
+            team=scanner.team,
+            session_id="sess-retake",
+            status=seeded_status,
+            error_reason="provider_transient:Timed out.",
+            started_at=timezone.now(),
+            workflow_id="wf-old",
+            scanner_snapshot=snapshot_for(scanner),
+            triggered_by=ObservationTrigger.SCHEDULE,
+            completed_at=timezone.now(),
+        )
+        ReplayObservationLabel.objects.create(observation=existing, team=scanner.team, is_correct=False)
+        viewer = User.objects.create(email="retake-viewer@example.com")
+        ReplayObservationView.objects.for_team(scanner.team_id).create(
+            observation=existing, team=scanner.team, user=viewer
+        )
+        stash = get_client(settings.REPLAY_VISION_REDIS_URL)
+        events_key = generate_state_key(StateActivitiesEnum.SESSION_EVENTS, str(existing.id))
+        stash.set(events_key, b"stale")
+
+        with unsynced_allowance(credit_limit=1_000_000):
+            result = create_observation_activity(
+                CreateObservationInputs(
+                    scanner_id=scanner.id,
+                    team_id=scanner.team_id,
+                    session_id="sess-retake",
+                    triggered_by=ObservationTrigger.RETRY,
+                    triggered_by_user_id=None,
+                    workflow_id="wf-new",
+                )
+            )
+
+        assert (result.attempt_created_at is not None) is expect_retaken
+        assert result.observation_id == existing.id
+        existing.refresh_from_db()
+        assert existing.status == (ObservationStatus.PENDING if expect_retaken else seeded_status)
+        # The workflow fences its later writes with this, so it must name the retaken attempt.
+        assert (result.attempt_created_at == existing.created_at) is expect_retaken
+        # The failed attempt's error would otherwise still show once the re-run succeeds.
+        assert (existing.error_reason == "") is expect_retaken
+        assert (existing.started_at is None) is expect_retaken
+        # The failed attempt's rating would otherwise read as a verdict on the new result.
+        assert ReplayObservationLabel.objects.filter(observation_id=existing.id).exists() is not expect_retaken
+        # A view of the failed attempt would otherwise mark the new result as already seen.
+        assert (
+            ReplayObservationView.objects.unscoped().filter(observation_id=existing.id).exists() is not expect_retaken
+        )
+        # The fetch step skips a stashed key, so the failed attempt's events would be scanned again.
+        assert bool(stash.exists(events_key)) is not expect_retaken
+        stash.delete(events_key)
+
     @parameterized.expand([("scanner_cap", True), ("org_limit", False)])
     def test_retry_near_the_cap_reclaims_its_own_pending_row(self, _name: str, scanner_capped: bool) -> None:
         # A Temporal retry whose first attempt committed the insert but lost the result must get its
@@ -947,11 +1066,11 @@ class TestCreateObservationActivity:
         )
         with unsynced_allowance(credit_limit=1_000_000 if scanner_capped else credits):
             first_attempt = create_observation_activity(inputs)
-            assert first_attempt.was_created is True
+            assert first_attempt.attempt_created_at is not None
             second_attempt = create_observation_activity(inputs)
 
         assert second_attempt.observation_id == first_attempt.observation_id
-        assert second_attempt.was_created is True
+        assert second_attempt.attempt_created_at is not None
         assert ReplayObservation.objects.filter(scanner=scanner).count() == 1
 
 
@@ -985,7 +1104,7 @@ class TestEgressConsentRecheck:
     async def test_provider_aborts_before_generation_when_consent_withdrawn(self) -> None:
         team = await sync_to_async(self._team_without_consent)()
         with patch(
-            "products.replay_vision.backend.temporal.activities.call_scanner_provider._run_mission"
+            "products.replay_vision.backend.temporal.activities.call_scanner_provider.mission._run_mission"
         ) as mock_run_mission:
             with pytest.raises(ConsentWithdrawnError) as exc_info:
                 await ActivityEnvironment().run(

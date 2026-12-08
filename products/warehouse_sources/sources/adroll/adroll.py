@@ -157,7 +157,7 @@ def adroll_source(
     return SourceResponse(
         name=endpoint,
         items=lambda: resource,
-        primary_keys=[config.primary_key],
+        primary_keys=list(config.primary_keys),
         partition_count=1,
         partition_size=1,
         sort_mode="asc",

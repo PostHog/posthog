@@ -1,10 +1,9 @@
 from collections.abc import Callable
 
-from posthog.session_recordings.playlist_filters import (
+from products.session_replay.backend.playlist_filters import (
     convert_filters_to_recordings_query,
     convert_playlist_to_recordings_query,
 )
-
 from products.session_replay.backend.temporal.count_playlist_items.activities import (
     count_recordings_for_playlist,
     fetch_playlists_to_count,

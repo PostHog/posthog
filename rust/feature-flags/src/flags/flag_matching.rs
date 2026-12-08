@@ -32,7 +32,7 @@ use crate::handler::with_canonical_log;
 use crate::metrics::consts::{
     DB_PERSON_AND_GROUP_PROPERTIES_READS_COUNTER, FLAG_BATCH_EVALUATION_COUNTER,
     FLAG_BATCH_EVALUATION_TIME, FLAG_BATCH_SIZE, FLAG_COHORT_SOURCE_COUNTER,
-    FLAG_CONDITION_SKIPPED_COUNTER, FLAG_DB_PROPERTIES_FETCH_TIME,
+    FLAG_CONDITION_SKIPPED_COUNTER, FLAG_DB_PREP_DURATION_MS, FLAG_DB_PROPERTIES_FETCH_TIME,
     FLAG_EVALUATE_ALL_CONDITIONS_TIME, FLAG_EVALUATION_ERROR_COUNTER, FLAG_EVALUATION_TIME,
     FLAG_EXPERIENCE_CONTINUITY_OPTIMIZED, FLAG_EXPERIENCE_CONTINUITY_REQUESTS_COUNTER,
     FLAG_GET_MATCH_TIME, FLAG_GROUP_CACHE_FETCH_TIME, FLAG_GROUP_DB_FETCH_TIME,
@@ -89,6 +89,59 @@ impl HashKeyOverrideLookupResult {
             Self::Found(overrides) => (Some(overrides), false),
             Self::NotNeeded => (None, false),
             Self::Failed => (None, true),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum EvaluationStatePreparation {
+    NotNeeded,
+    Prepared,
+    Failed,
+}
+
+impl EvaluationStatePreparation {
+    fn failed(self) -> bool {
+        match self {
+            Self::Failed => true,
+            Self::NotNeeded | Self::Prepared => false,
+        }
+    }
+}
+
+/// The `needs` label of [`FLAG_DB_PREP_DURATION_MS`].
+#[derive(Debug, Clone, Copy)]
+enum DbPrepNeeds {
+    Overrides,
+    Evaluation,
+    Both,
+}
+
+impl DbPrepNeeds {
+    fn of(
+        hash_key_lookup: &HashKeyOverrideLookupResult,
+        state_preparation: EvaluationStatePreparation,
+    ) -> Option<Self> {
+        use EvaluationStatePreparation as Preparation;
+        use HashKeyOverrideLookupResult as Lookup;
+
+        match (hash_key_lookup, state_preparation) {
+            (Lookup::NotNeeded, Preparation::NotNeeded) => None,
+            (Lookup::Found(_) | Lookup::Failed, Preparation::NotNeeded) => Some(Self::Overrides),
+            (Lookup::NotNeeded, Preparation::Prepared | Preparation::Failed) => {
+                Some(Self::Evaluation)
+            }
+            (Lookup::Found(_) | Lookup::Failed, Preparation::Prepared | Preparation::Failed) => {
+                Some(Self::Both)
+            }
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Overrides => "overrides",
+            Self::Evaluation => "evaluation",
+            Self::Both => "both",
         }
     }
 }
@@ -1312,13 +1365,14 @@ impl FeatureFlagMatcher {
         // when both are polled is the one the canonical log records. It does not order timers: a
         // property fetch that wakes just after the deadline can still record its operation first.
         let mut db_prep_flags_map = HashMap::new();
-        let (hash_key_lookup, db_prep_errors) = tokio::join!(
+        let db_prep_started = Instant::now();
+        let (hash_key_lookup, (group_type_mapping_failed, state_preparation)) = tokio::join!(
             biased;
             hash_key_lookup,
             async {
-                let group_type_mapping_errors =
+                let group_type_mapping_failed =
                     self.initialize_group_type_mappings_if_needed(&flags).await;
-                let db_prep_errors = self
+                let state_preparation = self
                     .prepare_evaluation_state_if_needed(
                         &flags,
                         &overrides.person_property_overrides,
@@ -1326,11 +1380,24 @@ impl FeatureFlagMatcher {
                         &mut db_prep_flags_map,
                     )
                     .await;
-                group_type_mapping_errors | db_prep_errors
+                (group_type_mapping_failed, state_preparation)
             },
         );
+        let db_prep_duration = db_prep_started.elapsed();
+        let db_prep_needs = DbPrepNeeds::of(&hash_key_lookup, state_preparation);
         let (hash_key_overrides, hash_key_lookup_failed) = hash_key_lookup.into_parts();
-        errors_while_computing_flags |= hash_key_lookup_failed | db_prep_errors;
+        let db_prep_failed =
+            hash_key_lookup_failed | group_type_mapping_failed | state_preparation.failed();
+        if let Some(needs) = db_prep_needs {
+            metrics::histogram!(
+                FLAG_DB_PREP_DURATION_MS,
+                "source" => "postgres",
+                "needs" => needs.as_str(),
+                "outcome" => if db_prep_failed { "error" } else { "success" }
+            )
+            .record(db_prep_duration.as_secs_f64() * 1000.0);
+        }
+        errors_while_computing_flags |= db_prep_failed;
 
         // Handle hash key override errors by creating error responses for flags that need experience continuity
         if hash_key_lookup_failed {
@@ -1387,7 +1454,6 @@ impl FeatureFlagMatcher {
     }
 
     /// Prepares evaluation state for flags that require database properties.
-    /// Returns true if there were errors during preparation.
     #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %redact_secret_keys(&self.distinct_id)))]
     async fn prepare_evaluation_state_if_needed(
         &mut self,
@@ -1395,7 +1461,7 @@ impl FeatureFlagMatcher {
         person_property_overrides: &Option<HashMap<String, Value>>,
         group_property_overrides: &Option<HashMap<String, HashMap<String, Value>>>,
         evaluated_flags_map: &mut HashMap<String, FlagDetails>,
-    ) -> bool {
+    ) -> EvaluationStatePreparation {
         let empty_overrides = HashMap::new();
         let overrides = person_property_overrides
             .as_ref()
@@ -1427,7 +1493,7 @@ impl FeatureFlagMatcher {
 
         if flags_requiring_db_preparation.is_empty() || self.only_use_override_person_properties {
             self.flag_evaluation_state.skip_person_properties();
-            return false;
+            return EvaluationStatePreparation::NotNeeded;
         }
         with_canonical_log(|log| log.outcome_marks.mark_needs_persons());
 
@@ -1435,14 +1501,14 @@ impl FeatureFlagMatcher {
             .prepare_flag_evaluation_state(flags_requiring_db_preparation.as_slice())
             .await
         {
-            Ok(_) => false,
+            Ok(_) => EvaluationStatePreparation::Prepared,
             Err(e) => {
                 self.handle_db_preparation_error(
                     &flags_requiring_db_preparation,
                     &e,
                     evaluated_flags_map,
                 );
-                true
+                EvaluationStatePreparation::Failed
             }
         }
     }

@@ -3,44 +3,40 @@
 set -e
 set -o pipefail
 
-# Copies objects out of the legacy MinIO volume into the SeaweedFS services that replaced
-# it. MinIO is no longer a service in docker-compose.hobby.yml, so the source is a
-# temporary container mounted on the orphaned volume. Each destination is the store the
-# stack actually reads that data from.
+# Copies objects out of the legacy MinIO volume into objectstorage, the SeaweedFS server
+# that replaced it. MinIO is no longer a service in docker-compose.hobby.yml, so the source
+# is a temporary container mounted on the orphaned volume.
 
 MINIO_IMAGE="quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z"
 SOURCE_CONTAINER="posthog-legacy-minio"
-# The temporary MinIO source keeps the fixed keys it ran with. The SeaweedFS destinations use
-# this install's keys from .env.
+# The temporary MinIO source keeps the fixed keys it ran with. The destination uses this
+# install's keys from .env.
 S3_KEY="object_storage_root_user"
 S3_SECRET="object_storage_root_password"
 
 OBJECTSTORAGE_ENDPOINT="http://objectstorage:19000"
-SEAWEEDFS_ENDPOINT="http://seaweedfs:8333"
 
-# `service|destination`, in run order. general-storage covers the whole posthog bucket
+# `service|destination bucket`, in run order. general-storage covers the whole posthog bucket
 # apart from session recordings and the query cache, so a prefix no one listed here still
-# comes across. source-maps repeats a prefix general-storage already copied, because
-# cymbal reads symbol sets from seaweedfs while Django reads them from objectstorage.
+# comes across. Recordings go to `posthog`, which Caddy never routes, and everything else
+# PostHog reads goes to `posthog-files`.
 ALL_SERVICES=(
-    "general-storage|$OBJECTSTORAGE_ENDPOINT"
-    "ai-blobs|$OBJECTSTORAGE_ENDPOINT"
-    "source-maps|$SEAWEEDFS_ENDPOINT"
-    "session-recordings|$SEAWEEDFS_ENDPOINT"
-    "session-recordings-lts|$SEAWEEDFS_ENDPOINT"
+    "general-storage|posthog-files"
+    "ai-blobs|ai-blobs"
+    "session-recordings|posthog"
+    "session-recordings-lts|posthog"
 )
 
-# Destinations for a single-service run. A named prefix goes to the store the app reads
-# it from, so `source-maps` on its own lands where Django looks.
+# Services a single run can name.
 SINGLE_SERVICES=(
-    "general-storage|$OBJECTSTORAGE_ENDPOINT"
-    "ai-blobs|$OBJECTSTORAGE_ENDPOINT"
-    "exports|$OBJECTSTORAGE_ENDPOINT"
-    "media-uploads|$OBJECTSTORAGE_ENDPOINT"
-    "source-maps|$OBJECTSTORAGE_ENDPOINT"
-    "query-cache|$OBJECTSTORAGE_ENDPOINT"
-    "session-recordings|$SEAWEEDFS_ENDPOINT"
-    "session-recordings-lts|$SEAWEEDFS_ENDPOINT"
+    "general-storage|posthog-files"
+    "ai-blobs|ai-blobs"
+    "exports|posthog-files"
+    "media-uploads|posthog-files"
+    "source-maps|posthog-files"
+    "query-cache|posthog-files"
+    "session-recordings|posthog"
+    "session-recordings-lts|posthog"
 )
 
 if command -v docker-compose >/dev/null 2>&1; then
@@ -64,10 +60,9 @@ the MinIO format, so your old objects sit in the `objectstorage` volume until th
 copies them across. Run it from the directory that holds your docker-compose.yml, with
 the stack up.
 
-A full run copies the whole `posthog` bucket into objectstorage, the `ai-blobs` bucket
-into objectstorage, and session recordings into seaweedfs. Symbol sets are copied to both
-stores, because cymbal reads them from seaweedfs and Django reads them from objectstorage.
-The query cache is skipped, because PostHog rebuilds it.
+A full run copies the whole `posthog` bucket, session recordings included, and the
+`ai-blobs` bucket into objectstorage. Session recordings go to the `posthog` bucket, and
+everything else to `posthog-files`. The query cache is skipped, because PostHog rebuilds it.
 
 Usage:
   ./posthog/bin/migrate-storage-hobby                 Copy everything
@@ -188,7 +183,7 @@ start_source() {
 # here are inside the stack's network. The migration script exits non-zero if any object
 # failed, and set -e stops the run there rather than reporting a clean copy.
 run_service() {
-    local service="$1" endpoint="$2"
+    local service="$1" bucket="$2"
 
     if [ -z "$DEST_KEY" ] || [ -z "$DEST_SECRET" ]; then
         echo "❌ Could not read OBJECT_STORAGE_ACCESS_KEY_ID and OBJECT_STORAGE_SECRET_ACCESS_KEY from .env."
@@ -203,7 +198,7 @@ run_service() {
 
     echo ""
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo "🔄 $service → $endpoint"
+    echo "🔄 $service → $bucket"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
     "${COMPOSE[@]}" run --rm --no-deps \
@@ -211,14 +206,15 @@ run_service() {
         -e OBJECT_STORAGE_ENDPOINT="http://$SOURCE_CONTAINER:19000" \
         -e OBJECT_STORAGE_ACCESS_KEY_ID="$S3_KEY" \
         -e OBJECT_STORAGE_SECRET_ACCESS_KEY="$S3_SECRET" \
-        -e SESSION_RECORDING_V2_S3_ENDPOINT="$endpoint" \
+        -e SESSION_RECORDING_V2_S3_ENDPOINT="$OBJECTSTORAGE_ENDPOINT" \
         -e SESSION_RECORDING_V2_S3_ACCESS_KEY_ID \
         -e SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY \
+        -v "$COPY_TOOL:/code/nodejs/bin/migrate-minio-to-seaweedfs.js:ro" \
         plugins \
-        node nodejs/bin/migrate-minio-to-seaweedfs.js --service "$service" --mode migrate "${EXTRA_ARGS[@]}"
+        node nodejs/bin/migrate-minio-to-seaweedfs.js --service "$service" --dest-bucket "$bucket" --mode migrate "${EXTRA_ARGS[@]}"
 }
 
-destination_for() {
+bucket_for() {
     local service="$1" entry
     for entry in "${SINGLE_SERVICES[@]}"; do
         if [ "${entry%%|*}" = "$service" ]; then
@@ -249,7 +245,7 @@ while [[ $# -gt 0 ]]; do
         --workers)
             EXTRA_ARGS+=("$1" "$2"); shift 2 ;;
         *)
-            if destination_for "$1" >/dev/null; then
+            if bucket_for "$1" >/dev/null; then
                 SERVICE="$1"; shift
             else
                 echo "Unknown argument: $1"
@@ -262,6 +258,13 @@ done
 # Read after the arguments, so --help and --list need no .env. grep reports an .env that this
 # account cannot read.
 DEST_KEY=$(read_env_value OBJECT_STORAGE_ACCESS_KEY_ID || true)
+# The plugins image can be older than this checkout and lack --dest-bucket, so run the copy
+# tool from the checkout.
+COPY_TOOL="$(pwd)/posthog/nodejs/bin/migrate-minio-to-seaweedfs.js"
+if [ ! -f "$COPY_TOOL" ]; then
+    echo "❌ $COPY_TOOL is missing. Run this from the directory that holds the posthog checkout."
+    exit 1
+fi
 DEST_SECRET=$(read_env_value OBJECT_STORAGE_SECRET_ACCESS_KEY || true)
 
 if [ -z "$VOLUME" ]; then
@@ -304,7 +307,7 @@ echo "Starting a temporary MinIO container to read the old volume..."
 start_source "$VOLUME" "$NETWORK"
 
 if [ -n "$SERVICE" ]; then
-    run_service "$SERVICE" "$(destination_for "$SERVICE")"
+    run_service "$SERVICE" "$(bucket_for "$SERVICE")"
 else
     for entry in "${ALL_SERVICES[@]}"; do
         run_service "${entry%%|*}" "${entry##*|}"

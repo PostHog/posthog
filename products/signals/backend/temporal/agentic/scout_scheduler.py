@@ -55,6 +55,7 @@ from products.signals.backend.scout_harness.limits import (
     WORKFLOW_HARD_CEILING_S,
 )
 from products.signals.backend.scout_harness.precheck import PRECHECK_TIMEOUT_S, evaluate_scout_precheck
+from products.signals.backend.scout_harness.run_gates import check_scout_spend_limit
 from products.signals.backend.scout_harness.skill_loader import SkillNotFoundError
 from products.signals.backend.scout_harness.workflow_trigger_queue import (
     ClaimedTriggers,
@@ -186,6 +187,11 @@ async def evaluate_signals_scout_precheck_activity(input: RunSignalsScoutInput) 
     return EvaluateScoutPrecheckOutput(
         should_run=result.should_run, rows_text=result.rows_text, query_source=result.query_source
     )
+
+
+def _scout_at_spend_limit(team_id: int, skill_name: str) -> bool:
+    config = SignalScoutConfig.objects.for_team(team_id).filter(skill_name=skill_name).first()
+    return config is not None and check_scout_spend_limit(config) is not None
 
 
 def _scout_config_runnable(team_id: int, skill_name: str) -> bool:
@@ -407,6 +413,24 @@ async def _run_signals_scout(input: RunSignalsScoutInput) -> RunSignalsScoutOutp
             skill_name=input.skill_name,
             skill_version=input.skill_version or 0,
             skip_reason="daily_report_limit",
+        )
+    # The coordinator and the off-schedule gates read the scout's spend limit when they plan the
+    # run. The run can start later, after a start delay or a queue, so the limit is read again here.
+    if await database_sync_to_async(_scout_at_spend_limit, thread_sensitive=False)(input.team_id, input.skill_name):
+        logger.info(
+            "signals_scout: skipping run, scout at its spend limit",
+            team_id=input.team_id,
+            skill_name=input.skill_name,
+        )
+        metrics.increment_scout_run("scout_spend_limit_reached")
+        return RunSignalsScoutOutput(
+            run_id=None,
+            task_run_id=None,
+            status=None,
+            runtime_s=0.0,
+            skill_name=input.skill_name,
+            skill_version=input.skill_version or 0,
+            skip_reason="scout_spend_limit_reached",
         )
 
     # Deferred to break the runner <-> temporal import cycle (see the TYPE_CHECKING note
