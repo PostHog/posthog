@@ -26,12 +26,12 @@ export function SavedItemSelect({
     /** Left out, the select is disabled. */
     onChange?: (value: string | undefined) => void
     dataAttr: string
-    /** While true, a value the options don't hold yet isn't called unavailable. */
+    /** While true, a value the options don't hold yet reads as loading, not unavailable. */
     loading?: boolean
 }): JSX.Element {
     const items = [{ value: NONE, label: noneLabel }, ...options]
-    if (value && !loading && !options.some((option) => option.value === value)) {
-        items.push({ value, label: unavailableLabel })
+    if (value && !options.some((option) => option.value === value)) {
+        items.push({ value, label: loading ? 'Loading…' : unavailableLabel })
     }
     return (
         <Select
