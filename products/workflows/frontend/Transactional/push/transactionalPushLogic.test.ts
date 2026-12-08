@@ -27,7 +27,7 @@ describe('transactionalPushLogic', () => {
             post: {
                 '/api/projects/:team_id/messaging/send/push/': async ({ request }) => {
                     sentKeys.push(request.headers.get('Idempotency-Key'))
-                    sentDigests.push((await request.json()).confirmed_digest)
+                    sentDigests.push(((await request.json()) as { confirmed_digest?: string }).confirmed_digest)
                     const status = sendStatuses.shift() ?? 200
                     return status === 200
                         ? [200, { message_id: `m-${sentKeys.length}` }]

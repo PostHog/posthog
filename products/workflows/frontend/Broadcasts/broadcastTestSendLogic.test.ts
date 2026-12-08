@@ -271,8 +271,8 @@ describe('broadcastTestSendLogic', () => {
         await usePush()
         logic.actions.setModalOpen(true)
         logic.actions.setRecipientDistinctId('user-with-a-private-id')
-        let finish: (value: unknown) => void = () => {}
-        send.mockReturnValue(new Promise((resolve) => (finish = resolve)))
+        let finish: (value: HogflowTestResult) => void = () => {}
+        send.mockReturnValue(new Promise<HogflowTestResult>((resolve) => (finish = resolve)))
 
         logic.actions.sendTestEmail()
         wizard.actions.setChannel('email')
