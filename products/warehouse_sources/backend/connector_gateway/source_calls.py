@@ -17,7 +17,6 @@ from django.core.exceptions import ImproperlyConfigured
 
 from posthog.dataclasses import frozen
 from posthog.integrations.backend import use_backend
-from posthog.integrations.backend.protocol import RowScope, TokenRefresh
 
 from products.managed_warehouse.backend.facade.contracts import ManagedWarehouseTarget
 from products.warehouse_sources.backend.connector_gateway.classification import Classifier, source_error
@@ -63,23 +62,6 @@ class SourceCallFailed(Exception):
 # other's rows and team facts. The worker runs each call in its own process, which makes this lock free there. The
 # inline dispatcher runs several calls in one process, and the lock serializes them.
 _CALL_LOCK = threading.Lock()
-
-
-class _RecordingBackend(SnapshotBackend):
-    """Remembers each refresh that the source asked for, because a source can catch the exception and go on."""
-
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        self.refresh_requests: list[TokenRefreshRequired] = []
-
-    def refresh_access_token(
-        self, scope: RowScope, *, team_id: int, id: int, stale_access_token: str | None
-    ) -> TokenRefresh:
-        try:
-            return super().refresh_access_token(scope, team_id=team_id, id=id, stale_access_token=stale_access_token)
-        except TokenRefreshRequired as refresh:
-            self.refresh_requests.append(refresh)
-            raise
 
 
 @frozen
@@ -148,7 +130,7 @@ def source_call(
         ),
         managed_warehouse_ingress_ips=() if endpoint is None else tuple(endpoint.ingress_ips),
     )
-    backend = _RecordingBackend(team_id=team_id, snapshots=request.config.integrations)
+    backend = SnapshotBackend(team_id=team_id, snapshots=request.config.integrations)
     with _CALL_LOCK, use_backend(backend), gateway_request_context(context):
         try:
             yield SourceCall(source=source, config=config, team_id=team_id, api_version=request.config.api_version)
@@ -156,7 +138,7 @@ def source_call(
             raise
         except Exception as error:
             # A refresh that the source asked for wins over the exception that it raised after catching the first.
-            refresh = backend.refresh_requests[0] if backend.refresh_requests else _refresh_in_chain(error)
+            refresh = _first_refresh_request(backend) or _refresh_in_chain(error)
             if refresh is not None:
                 raise refresh from error
             # A call that needs a store the worker lacks is a defect, not a failure of the customer's system.
@@ -165,8 +147,15 @@ def source_call(
                 raise
             raise SourceCallFailed(classified) from error
         # A source can swallow the refresh request and return a result built without the fresh token.
-        if backend.refresh_requests:
-            raise backend.refresh_requests[0]
+        refresh = _first_refresh_request(backend)
+        if refresh is not None:
+            raise refresh
+
+
+def _first_refresh_request(backend: SnapshotBackend) -> TokenRefreshRequired | None:
+    # A source can catch the refresh request and go on, so the backend remembers every row that it asked for.
+    ids = backend.refresh_requested_ids
+    return TokenRefreshRequired(min(ids)) if ids else None
 
 
 def _refresh_in_chain(error: BaseException) -> TokenRefreshRequired | None:
