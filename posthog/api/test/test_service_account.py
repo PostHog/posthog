@@ -669,6 +669,11 @@ class TestServiceAccountAPI(APIBaseTest):
         response = self.client.post(f"{self.url}{self.account.uuid}/disable/", {})
         assert response.status_code == 200, response.json()
         assert response.json()["is_active"] is False
+        disabled = ActivityLog.objects.get(
+            scope="OrganizationMembership", activity="disabled", item_id=str(membership.id)
+        )
+        assert disabled.user == self.user
+        assert disabled.detail is not None and disabled.detail["context"]["user_type"] == "service_account"
         assert account_client.get("/api/users/@me/").status_code == 401
         assert PersonalAPIKey.objects.get(pk=key.pk).secure_value == key.secure_value
         assert self.account.organization_memberships.get().id == membership.id
@@ -688,6 +693,9 @@ class TestServiceAccountAPI(APIBaseTest):
         response = self.client.post(f"{self.url}{self.account.uuid}/enable/", {})
         assert response.status_code == 200, response.json()
         assert response.json()["is_active"] is True
+        assert ActivityLog.objects.filter(
+            scope="OrganizationMembership", activity="enabled", item_id=str(membership.id), user=self.user
+        ).exists()
         assert account_client.get("/api/users/@me/").status_code == (200 if credential_state == "valid" else 401)
         assert self.account.organization_memberships.get().id == membership.id
         assert RoleMembership.objects.filter(pk=assignment.pk).exists()

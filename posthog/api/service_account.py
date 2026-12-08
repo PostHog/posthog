@@ -28,6 +28,8 @@ from posthog.auth import SessionAuthentication
 from posthog.helpers.two_factor_session import enforce_credential_two_factor
 from posthog.ip_restrictions import enforce_credential_ip_restrictions
 from posthog.models import OrganizationMembership, PersonalAPIKey, User
+from posthog.models.activity_logging.activity_log import Detail, log_activity
+from posthog.models.activity_logging.signal_handlers import organization_membership_context
 from posthog.models.utils import strict_fetch
 from posthog.permissions import OrganizationAdminReadPermissions, TimeSensitiveActionPermission
 from posthog.service_accounts import operations
@@ -332,6 +334,7 @@ class ServiceAccountViewSet(
     def disable(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         membership = self.get_object()
         membership = operations.set_service_account_active(self.organization, membership.user.uuid, is_active=False)
+        self._log_account_activity(membership, "disabled")
         return Response(self.get_serializer(membership).data)
 
     @action(methods=["POST"], detail=True, required_scopes=["organization_member:write"])
@@ -339,4 +342,19 @@ class ServiceAccountViewSet(
     def enable(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         membership = self.get_object()
         membership = operations.set_service_account_active(self.organization, membership.user.uuid, is_active=True)
+        self._log_account_activity(membership, "enabled")
         return Response(self.get_serializer(membership).data)
+
+    def _log_account_activity(self, membership: OrganizationMembership, activity: str) -> None:
+        # These changes live on the account's user row, which the membership activity log does not watch, so the
+        # action records them under the membership with the same context.
+        log_activity(
+            organization_id=membership.organization_id,
+            team_id=None,
+            user=cast(User, self.request.user),
+            was_impersonated=is_impersonated_session(self.request),
+            item_id=membership.id,
+            scope="OrganizationMembership",
+            activity=activity,
+            detail=Detail(name=membership.user.first_name, context=organization_membership_context(membership)),
+        )
