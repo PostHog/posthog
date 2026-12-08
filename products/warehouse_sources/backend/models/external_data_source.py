@@ -87,7 +87,7 @@ class ExternalDataSource(ModelActivityMixin, CreatedMetaFields, UpdatedMetaField
     # Lets a synced (warehouse) source also be live-queryable via direct connection; ignored for pure direct sources.
     # Off by default — a user opts a synced source in explicitly before it becomes live-queryable.
     direct_query_enabled = models.BooleanField(default=False)
-    view_materialization_enabled = models.BooleanField(default=False)
+    view_materialization_enabled = models.BooleanField(default=False, db_default=False)
     # Auto-enable syncing for schemas discovered after source creation (both the scheduled
     # discovery pass and manual "Pull new schemas"). Off by default — per-source opt-in.
     auto_sync_new_schemas = models.BooleanField(default=False)
