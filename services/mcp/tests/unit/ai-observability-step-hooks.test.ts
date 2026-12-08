@@ -53,7 +53,7 @@ describe('AI observability step hooks', () => {
         expect(result.turns.map((turn) => turn.messagesFailed ?? false)).toEqual([true, false])
     })
 
-    it('redacts credentials in a step but keeps its token counts, and gives the app the whole step', async () => {
+    it('withholds non-AI properties and URL query strings from a step, and gives the app the whole step', async () => {
         const raw = {
             id: 'node-1',
             event: {
@@ -74,10 +74,9 @@ describe('AI observability step hooks', () => {
         })
 
         const appData = payload._meta?.[APP_DATA_META_KEY] as typeof raw | undefined
-        expect(appData?.event.properties).toEqual({
-            $ai_input_tokens: 412,
-            api_key: '[REDACTED]',
-            $ai_base_url: 'https://api.example.com/v1?token=[REDACTED]',
+        expect(appData?.event).toEqual({
+            properties: { $ai_input_tokens: 412, $ai_base_url: 'https://api.example.com/v1' },
+            _redactedKeys: ['api_key'],
         })
     })
 })

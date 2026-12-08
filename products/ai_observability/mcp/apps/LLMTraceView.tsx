@@ -35,7 +35,13 @@ export function LLMTraceView({ data, app, openLink, onBack, backLabel = 'Back' }
     // An inline card stays compact only when it can expand. A host without full screen gets everything inline.
     const isCompact = !!app && supportsFullscreen && !isFullscreen
     // Attachment URLs can be signed or data URIs, and openLink records the URL it opens in analytics.
-    const openAttachment = app ? (url: string): void => void app.openLink({ url }) : openLink
+    const openAttachment = (url: string): void => {
+        if (app) {
+            void app.openLink({ url })
+        } else {
+            window.open(url, '_blank', 'noopener,noreferrer')
+        }
+    }
     const rows = useMemo(() => flattenTree(data.tree), [data.tree])
     const [selectedId, setSelectedId] = useState(data.defaultNodeId)
     const [loads, setLoads] = useState<Record<string, LLMTraceStepLoad>>({})

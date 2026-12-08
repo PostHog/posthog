@@ -1,6 +1,6 @@
 /**
- * Withholds everything but the AI payload from `query-llm-trace` and
- * `query-llm-traces-list` responses.
+ * Withholds everything but the AI payload from `query-llm-trace`,
+ * `query-llm-traces-list` and `llma-trace-node-raw-get` responses.
  *
  * An event's `properties` bag is caller-controlled and open-ended: next to the
  * prompts and costs an agent asks for, it carries whatever the calling
@@ -9,7 +9,7 @@
  * an allowlist. A withheld property is reported by name, so an agent can see
  * that it exists and read it in PostHog.
  *
- * This is a client-boundary safeguard on these two tools only. Stored events,
+ * This is a client-boundary safeguard on these tools only. Stored events,
  * the PostHog UI, and property filters keep the complete bag, so a query can
  * still filter on a property it cannot read back.
  */
@@ -95,7 +95,7 @@ function emptiedBag(owner: Record<string, unknown>): Record<string, unknown> {
  * Filter an event property bag. Returns the event unchanged when the bag holds
  * nothing to withhold or sanitize, which is the common shape of an SDK trace.
  */
-function redactEventBag(event: Record<string, unknown>): Record<string, unknown> {
+export function redactEventBag(event: Record<string, unknown>): Record<string, unknown> {
     if (!('properties' in event)) {
         return event
     }

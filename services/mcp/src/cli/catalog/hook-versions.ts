@@ -5,7 +5,7 @@
 export const HOOK_SOURCE_HASHES: Record<string, readonly string[]> = {
     'aiObservability/sessionGetHooks': ['41aaab07108e'],
     'aiObservability/traceGetHooks': ['dce8d9fae807'],
-    'aiObservability/traceNodeGetHooks': ['f3a349ac3c6e'],
+    'aiObservability/traceNodeGetHooks': ['f3b5af668fb5'],
     'dataWarehouse/viewGetHooks': ['6253b448a1b3'],
     'engineeringAnalytics/redactFailureLogsHooks': ['a8555081ec4e'],
     'errorTracking/platformAlertHooks': ['673c5e83f110'],

@@ -12442,7 +12442,7 @@
         }
     },
     "llma-trace-node-raw-get": {
-        "description": "Get one step of an AI trace as it was ingested: its event's properties, with nothing normalized, and the property keys that hold its input, output and tools. Use llma-trace-node-get to read the input and output as messages. Use this tool only when you need a property that llma-trace-node-get does not return. This tool has no app of its own. The PostHog AI Trace app shows this data in a step's Raw tab: to show the trace to the person, render llma-trace-get.",
+        "description": "Get one step of an AI trace as it was ingested: its event's properties, with nothing normalized, and the property keys that hold its input, output and tools. Only the properties query-llm-trace returns come back. The names of the others are in `_redactedKeys`, and the step's PostHog link shows them. Use llma-trace-node-get to read the input and output as messages. Use this tool only when you need a property that llma-trace-node-get does not return. This tool has no app of its own. The PostHog AI Trace app shows this data in a step's Raw tab: to show the trace to the person, render llma-trace-get.",
         "category": "AI observability",
         "feature": "llm_analytics",
         "summary": "Get AI trace step as ingested",
