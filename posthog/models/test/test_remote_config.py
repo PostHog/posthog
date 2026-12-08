@@ -30,6 +30,7 @@ from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.templates.helpers import mock_transpile
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.surveys.backend.models import Survey
+from products.web_analytics.backend.facade.capture_settings import save_capture_settings
 
 CONFIG_REFRESH_QUERY_COUNT = 6
 SITE_HOG = "export function onEvent({ inputs }) { console.log(inputs) }"
@@ -185,12 +186,10 @@ class TestRemoteConfig(_RemoteConfigBase):
 
     @override_settings(HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED=True)
     def test_heatmaps_config_reflects_enforcement_and_allowlist(self):
-        from posthog.models.team.team_heatmap_config import TeamHeatmapConfig
-
         self.team.heatmaps_opt_in = True
         self.team.save()
-        TeamHeatmapConfig.objects.update_or_create(
-            team=self.team, defaults={"capture_url_allowlist": ["https://example.com/pricing"]}
+        save_capture_settings(
+            self.team, "url_allowlist", ["https://example.com/pricing"], user=self.user, was_impersonated=False
         )
         self.sync_remote_config()
         assert self.remote_config.config["heatmaps"] == {
