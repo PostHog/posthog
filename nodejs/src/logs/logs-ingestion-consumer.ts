@@ -277,6 +277,12 @@ export const logsRecordsDroppedCounter = new Counter({
     labelNames: ['team_id'],
 })
 
+export const logsRecordsDroppedByReasonCounter = new Counter({
+    name: 'logs_ingestion_records_dropped_by_reason_total',
+    help: 'Log records dropped at admission, by reason: backfill_not_enabled, quota_limited or rate_limited',
+    labelNames: ['reason'],
+})
+
 export const logsSamplingRecordsDroppedCounter = new Counter({
     name: 'logs_ingestion_sampling_records_dropped_total',
     help: 'Log records dropped by head sampling rules',
