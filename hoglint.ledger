@@ -6323,6 +6323,11 @@ removed:public-surface	replay_vision	products.session_replay.backend.queries.tes
 removed:public-surface	replay_vision	products.session_replay.backend.recordings.errors.RecordingApiConfigurationError	1
 removed:public-surface	replay_vision	products.session_replay.backend.recordings.errors.RecordingDeletedError	1
 removed:public-surface	replay_vision	products.session_replay.backend.recordings.recording_api_client.recording_api_client	1
+removed:public-surface	session_replay	products.cohorts.backend.models.cohort.Cohort	1
+removed:public-surface	session_replay	products.dashboards.backend.models.dashboard.Dashboard	1
+removed:public-surface	session_replay	products.event_definitions.backend.models.event_property.EventProperty	1
+removed:public-surface	session_replay	products.event_definitions.backend.models.property_definition.PropertyDefinition	1
+removed:public-surface	session_replay	products.feature_flags.backend.models.feature_flag.FeatureFlag	1
 removed:public-surface	signals	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	signals	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	surveys	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
