@@ -14,6 +14,7 @@ import type { ServiceAccountApi } from '~/generated/core/api.schemas'
 import { CreateServiceAccountModal } from './CreateServiceAccountModal'
 import { QuillServiceAccountsTable } from './QuillServiceAccountsTable'
 import { ServiceAccountsLogicProps, serviceAccountsLogic } from './serviceAccountsLogic'
+import { accountStatusAction, confirmAccountStatusChange } from './serviceAccountStatus'
 
 export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Element {
     const logic = serviceAccountsLogic(props)
@@ -94,9 +95,20 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                                     placement="bottom-end"
                                     items={[
                                         {
-                                            label: 'Manage service account',
+                                            label: 'Manage credentials',
                                             to: urls.serviceAccount(account.id),
                                             'data-attr': 'service-account-manage',
+                                        },
+                                        {
+                                            label: accountStatusAction(account),
+                                            'data-attr': account.is_active
+                                                ? 'service-account-disable'
+                                                : 'service-account-enable',
+                                            status: account.is_active ? 'danger' : undefined,
+                                            onClick: () =>
+                                                confirmAccountStatusChange(props.organizationId, account, () =>
+                                                    loadAccounts()
+                                                ),
                                         },
                                     ]}
                                 >
