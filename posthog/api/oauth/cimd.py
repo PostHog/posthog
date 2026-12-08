@@ -1224,10 +1224,14 @@ def fetch_and_upsert_cimd_application(
         return None
 
     try:
-        app = OAuthApplication.objects.filter(client_id=url).first()
-        metadata, cache_ttl = fetch_cimd_metadata(url, frozenset(app.redirect_uris.split()) if app else frozenset())
+        stored_redirect_uris = (
+            OAuthApplication.objects.filter(client_id=url).values_list("redirect_uris", flat=True).first()
+        )
+        metadata, cache_ttl = fetch_cimd_metadata(url, frozenset((stored_redirect_uris or "").split()))
         cache.set(_cache_key(url), True, timeout=cache_ttl)
 
+        # Read after the fetch, so the update compares against what a concurrent refresh wrote.
+        app = OAuthApplication.objects.filter(client_id=url).first()
         if app:
             updated = _update_cimd_application(
                 app,
