@@ -45,6 +45,7 @@ Ask only when the request leaves open something that changes the flag:
 Give every question the answer you recommend and a short reason, so the person can just accept it, for example "I'd start with 10% of users, so a problem reaches few people".
 A question only the person can answer, such as what the flag is for, needs no recommendation.
 If the person said they are away, or asked for a draft without questions, decide with your recommended answers and list the open points in the report.
+Create that flag off, even for a live feature, so nothing goes live before the person reviews it. If the flag hides the feature while it's off, say in the report that it has to be on before the code that checks it ships.
 
 ## Step 2: Pick the flag type
 
