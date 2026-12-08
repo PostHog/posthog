@@ -315,9 +315,10 @@ def execute_team_github_finish_setup(
 
     if is_already_installed:
         try:
-            organization = team.organization
+            # Same source-project boundary as `link_existing_team_github_integration`: an installation
+            # held only by projects the user can't access falls through to the OAuth proof below.
             existing_install = IntegrationManager.github.oauth.find(
-                team_ids=organization.teams.values_list("id", flat=True), external_id=installation_id_str
+                team_ids=_accessible_org_team_ids(user, team.organization), external_id=installation_id_str
             )
             if existing_install is None:
                 raise ValidationError(

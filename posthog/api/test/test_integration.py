@@ -5467,6 +5467,50 @@ class TestGitHubTeamIntegrationComplete:
         mock_verify.assert_not_called()
         assert not Integration.objects.filter(team=self.team, kind="github", integration_id="777").exists()
 
+    @patch("posthog.api.github_callback.team_services.build_team_github_oauth_authorize_url")
+    @patch("posthog.models.integration.github.GitHubIntegration.integration_from_installation_id")
+    def test_setup_callback_never_reuses_installation_from_inaccessible_project(
+        self, mock_from_install, mock_build_oauth_url, client: HttpClient
+    ):
+        # A project admin of the target who can't access a private sibling must not pull that
+        # sibling's installation in through the state-less setup_action=update callback.
+        mock_build_oauth_url.return_value = "https://github.com/login/oauth/authorize?client_id=test"
+        member = self._org_member_with_access_control()
+        AccessControl.objects.create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.id),
+            organization_member=member.organization_memberships.get(organization=self.organization),
+            access_level="admin",
+        )
+        self._sibling_github_integration("Private Project", "777", private=True)
+
+        client.force_login(member)
+        next_path = f"/project/{self.team.pk}/integrations/github"
+        store_unified_authorize_state(
+            GitHubAuthorizeState(
+                token="private-sibling-token",
+                flow=FlowKind.TEAM_INSTALL,
+                user_id=member.id,
+                team_id=self.team.pk,
+                next_url=next_path,
+            ),
+        )
+
+        response = client.get(
+            "/integrations/github/callback/",
+            {
+                "installation_id": "777",
+                "setup_action": "update",
+                "state": urlencode({"next": next_path, "token": "private-sibling-token"}),
+            },
+        )
+
+        assert response.status_code == status.HTTP_302_FOUND
+        assert response["Location"].startswith("https://github.com/login/oauth/authorize")
+        mock_from_install.assert_not_called()
+        assert not Integration.objects.filter(team=self.team, kind="github", integration_id="777").exists()
+
     @patch("posthog.models.integration.github.GitHubIntegration.integration_from_installation_id")
     def test_link_existing_links_installation_also_held_by_an_inaccessible_project(self, mock_from_install):
         # One installation shared by a private project and an accessible one. Resolving the source
