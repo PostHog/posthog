@@ -21,6 +21,7 @@ from posthog.enums import LabeledStrEnum
 
 from products.alerts_platform.backend.facade.enums import (
     DeliveryPath,
+    OnMissingData,
     PlatformAlertCheckStatus,
     PlatformAlertKind,
     PlatformAlertState,
@@ -300,6 +301,7 @@ class PlatformAlertCheckInput:
     owner_changed_at: datetime | None = None
     # The label names the team's routes match on, which a group keeps first when its labels are cut.
     routed_label_names: frozenset[str] = frozenset()
+    on_missing_data: OnMissingData = OnMissingData.RESOLVE
 
     @property
     def destination_alert_id(self) -> UUID:
@@ -1344,6 +1346,7 @@ class PlatformAlertConfigurationView:
     annotations: dict[str, str] = field(default_factory=dict)
     created_by_id: int | None = None
     first_enabled_at: datetime | None = None
+    on_missing_data: OnMissingData = OnMissingData.RESOLVE
     # When each declarative client last read or wrote the alert, keyed by `ManagedClient` value.
     managed_via: dict[str, datetime] = field(default_factory=dict)
 
@@ -1374,6 +1377,7 @@ class PlatformAlertConfigurationEdit:
     annotations: dict[str, str] = field(default_factory=dict)
     # Only a native create reads it, because an edit never moves the schedule. None takes the kind's default.
     check_interval_minutes: int | None = None
+    on_missing_data: OnMissingData = OnMissingData.RESOLVE
     send_resolved: bool = True
 
 
@@ -1620,6 +1624,7 @@ class SourceConfigSpec:
     kept_source_config_keys: frozenset[str] = frozenset()
     # What an alert watches, by team and `source_config`, for its activity log entries.
     activity_source: ActivitySourceLookup | None = None
+    on_missing_data_options: frozenset[OnMissingData] = frozenset({OnMissingData.RESOLVE})
     # Decides alone which alerts a read through the platform API returns: the kind's read gate does not
     # run, so the hook must check object access and token scopes itself. None when the kind's read gate
     # is enough.

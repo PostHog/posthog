@@ -1,6 +1,6 @@
 import { PlatformAlertConfigurationApi } from 'products/alerts_platform/frontend/generated/api.schemas'
 
-const ALERT_METADATA = { alert_kind: 'threshold' as const, send_resolved: false }
+const ALERT_METADATA = { alert_kind: 'threshold' as const, send_resolved: false, on_missing_data: 'resolve' as const }
 
 export const ISSUE_ALERT: PlatformAlertConfigurationApi = {
     id: '0192a5b0-0000-7000-8000-000000000001',
