@@ -348,6 +348,31 @@ def trimRight(args: list[Any], team: Optional["Team"], stdout: Optional[list[str
     return args[0].rstrip(char)
 
 
+def _split_bounded_string(string: str, separator: str | None, max_parts: int) -> list[str]:
+    if max_parts == 0:
+        return []
+    if separator is None:
+        result: list[str] = []
+        for match_obj in re.finditer(r"\S+", string):
+            result.append(match_obj.group(0))
+            if len(result) == max_parts:
+                break
+        return result
+    if separator == "":
+        return string.split(separator, max_parts)[:max_parts]
+    sep_len = len(separator)
+    pos = 0
+    result = []
+    for _ in range(max_parts):
+        idx = string.find(separator, pos)
+        if idx == -1:
+            result.append(string[pos:])
+            break
+        result.append(string[pos:idx])
+        pos = idx + sep_len
+    return result
+
+
 def splitByString(args: list[Any], team: Optional["Team"], stdout: Optional[list[str]], timeout: float) -> list | None:
     separator = args[0]
     string = args[1]
@@ -355,6 +380,8 @@ def splitByString(args: list[Any], team: Optional["Team"], stdout: Optional[list
         return None
     max_parts = _normalize_split_limit(args)
     if max_parts is not None:
+        if max_parts >= 0 and isinstance(string, str) and (separator is None or isinstance(separator, str)):
+            return _split_bounded_string(string, separator, max_parts)
         parts = string.split(separator, max_parts)
         if len(parts) > max_parts:
             return parts[:max_parts]
@@ -938,11 +965,18 @@ def _utf8_byte_length(text: str) -> int:
     )
 
 
+_STACK_EXIT = object()
+
+
 def _int_decimal_length(value: int) -> int:
     if value == 0:
         return 1
     sign = 1 if value < 0 else 0
-    return sign + (value.bit_length() * 30103) // 100000 + 1
+    abs_val = -value if value < 0 else value
+    try:
+        return sign + len(str(abs_val))
+    except ValueError:
+        return sign + (abs_val.bit_length() * 30103) // 100000 + 1
 
 
 def _escaped_single_quote_length(text: str) -> int:
@@ -974,128 +1008,136 @@ def _json_escaped_str_length(text: str) -> int:
 def _python_repr_str_length(text: str) -> int:
     if len(text) <= _ESTIMATE_CHUNK_SIZE:
         return len(repr(text))
+    use_double = "'" in text and '"' not in text
+    if use_double:
+        return 2 + sum(
+            len(repr("'\"" + text[i : i + _ESTIMATE_CHUNK_SIZE])) - 5 - text.count("'", i, i + _ESTIMATE_CHUNK_SIZE)
+            for i in range(0, len(text), _ESTIMATE_CHUNK_SIZE)
+        )
     return 2 + sum(
         len(repr("'\"" + text[i : i + _ESTIMATE_CHUNK_SIZE])) - 5 for i in range(0, len(text), _ESTIMATE_CHUNK_SIZE)
     )
 
 
-def _estimate_hog_container_length(obj: Any, marked: set[int]) -> int:
-    if id(obj) in marked:
-        return 4
-    marked.add(id(obj))
-    try:
-        if isinstance(obj, list):
-            if not obj:
-                return 2
-            return 2 + sum(_estimate_hog_value_length(item, marked) for item in obj) + 2 * (len(obj) - 1)
-        if isinstance(obj, tuple):
-            prefix = 7 if len(obj) < 2 else 2
-            if not obj:
-                return prefix
-            return prefix + sum(_estimate_hog_value_length(item, marked) for item in obj) + 2 * (len(obj) - 1)
-        if not obj:
-            return 2
-        entries = sum(
-            _estimate_hog_value_length(k, marked) + 2 + _estimate_hog_value_length(v, marked) for k, v in obj.items()
-        )
-        return 2 + entries + 2 * (len(obj) - 1)
-    finally:
-        marked.remove(id(obj))
-
-
-def _estimate_hog_value_length(obj: Any, marked: set[int]) -> int:
-    if obj is None or obj is True:
-        return 4
-    if obj is False:
-        return 5
-    if isinstance(obj, str):
-        return _escaped_single_quote_length(obj)
-    if isinstance(obj, int):
-        return _int_decimal_length(obj)
-    if isinstance(obj, float):
-        return len(str(obj))
-    if isinstance(obj, dict):
-        if is_hog_datetime(obj):
-            return 16 + len(str(float(obj["dt"]))) + _escaped_single_quote_length(obj["zone"] or "UTC")
-        if is_hog_date(obj):
-            return 10 + sum(
+def _estimate_hog_value_length(root: Any, marked: set[int]) -> int:
+    total = 0
+    stack: list[Any] = [root]
+    while stack:
+        obj = stack.pop()
+        if obj is _STACK_EXIT:
+            marked.remove(stack.pop())
+            continue
+        if obj is None or obj is True:
+            total += 4
+        elif obj is False:
+            total += 5
+        elif isinstance(obj, str):
+            total += _escaped_single_quote_length(obj)
+        elif isinstance(obj, int):
+            total += _int_decimal_length(obj)
+        elif isinstance(obj, float):
+            total += len(str(obj))
+        elif isinstance(obj, dict) and is_hog_datetime(obj):
+            total += 16 + len(str(float(obj["dt"]))) + _escaped_single_quote_length(obj["zone"] or "UTC")
+        elif isinstance(obj, dict) and is_hog_date(obj):
+            total += 10 + sum(
                 _int_decimal_length(obj[k]) if isinstance(obj[k], int) else 4 for k in ("year", "month", "day")
             )
-        if is_hog_closure(obj):
-            return _estimate_hog_value_length(obj["callable"], marked)
-        if is_hog_callable(obj):
+        elif isinstance(obj, dict) and is_hog_closure(obj):
+            stack.append(obj["callable"])
+        elif isinstance(obj, dict) and is_hog_callable(obj):
             name = obj.get("name", "lambda")
-            return 6 + _escaped_identifier_length(name) + _estimate_hog_value_length(obj["argCount"], marked)
-        if is_hog_error(obj):
-            base = len(str(obj["type"])) + 2 + _estimate_hog_value_length(obj["message"], marked)
+            total += 6 + _escaped_identifier_length(name)
+            stack.append(obj["argCount"])
+        elif isinstance(obj, dict) and is_hog_error(obj):
+            total += len(str(obj["type"])) + 2
             if obj.get("payload") is not None:
-                base += 2 + _estimate_hog_value_length(obj["payload"], marked)
-            return base
-    if isinstance(obj, list | dict | tuple):
-        return _estimate_hog_container_length(obj, marked)
-    return len(str(obj))
-
-
-def _estimate_python_str_length(obj: Any, marked: set[int], nested: bool = False) -> int:
-    if obj is None or obj is True:
-        return 4
-    if obj is False:
-        return 5
-    if isinstance(obj, str):
-        return _python_repr_str_length(obj) if nested else len(obj)
-    if isinstance(obj, int):
-        return _int_decimal_length(obj)
-    if isinstance(obj, float):
-        return len(str(obj))
-    if isinstance(obj, list | dict | tuple):
-        if id(obj) in marked:
-            return 5
-        marked.add(id(obj))
-        try:
-            if isinstance(obj, dict):
-                if not obj:
-                    return 2
-                items = sum(
-                    _estimate_python_str_length(k, marked, nested=True)
-                    + 2
-                    + _estimate_python_str_length(v, marked, nested=True)
-                    for k, v in obj.items()
-                )
-                return 2 + items + 2 * (len(obj) - 1)
-            if not obj:
-                return 2
-            items = sum(_estimate_python_str_length(v, marked, nested=True) for v in obj)
-            return 2 + items + 2 * (len(obj) - 1) + (1 if isinstance(obj, tuple) and len(obj) == 1 else 0)
-        finally:
-            marked.remove(id(obj))
-    return len(str(obj))
-
-
-def _estimate_json_container_length(obj: Any, indent: int | None, depth: int, marked: set[int]) -> int:
-    if id(obj) in marked:
-        return 4
-    marked.add(id(obj))
-    try:
-        if isinstance(obj, dict):
-            if not obj:
-                return 2
-            body = sum(
-                _estimate_json_key_length(k) + 2 + _estimate_json_length(v, indent, depth + 1, marked)
-                for k, v in obj.items()
-            )
+                total += 2
+                stack.append(obj["payload"])
+            stack.append(obj["message"])
+        elif isinstance(obj, list | dict | tuple):
+            obj_id = id(obj)
+            if obj_id in marked:
+                total += 4
+                continue
             count = len(obj)
+            if isinstance(obj, tuple):
+                prefix = 7 if count < 2 else 2
+                if count == 0:
+                    total += prefix
+                    continue
+                total += prefix + 2 * (count - 1)
+                marked.add(obj_id)
+                stack.append(obj_id)
+                stack.append(_STACK_EXIT)
+                stack.extend(obj)
+            elif isinstance(obj, list):
+                if count == 0:
+                    total += 2
+                    continue
+                total += 2 + 2 * (count - 1)
+                marked.add(obj_id)
+                stack.append(obj_id)
+                stack.append(_STACK_EXIT)
+                stack.extend(obj)
+            else:
+                if count == 0:
+                    total += 2
+                    continue
+                total += 2 + 2 * count + 2 * (count - 1)
+                marked.add(obj_id)
+                stack.append(obj_id)
+                stack.append(_STACK_EXIT)
+                for k, v in obj.items():
+                    stack.append(v)
+                    stack.append(k)
         else:
-            if not obj:
-                return 2
-            body = sum(_estimate_json_length(v, indent, depth + 1, marked) for v in obj)
+            total += len(str(obj))
+    return total
+
+
+def _estimate_python_str_length(root: Any, marked: set[int], nested: bool = False) -> int:
+    total = 0
+    stack: list[tuple[Any, bool]] = [(root, nested)]
+    while stack:
+        obj, is_nested = stack.pop()
+        if obj is _STACK_EXIT:
+            marked.remove(stack.pop()[0])
+            continue
+        if obj is None or obj is True:
+            total += 4
+        elif obj is False:
+            total += 5
+        elif isinstance(obj, str):
+            total += _python_repr_str_length(obj) if is_nested else len(obj)
+        elif isinstance(obj, int):
+            total += _int_decimal_length(obj)
+        elif isinstance(obj, float):
+            total += len(str(obj))
+        elif isinstance(obj, list | dict | tuple):
+            obj_id = id(obj)
+            if obj_id in marked:
+                total += 5
+                continue
             count = len(obj)
-        if indent is not None:
-            child_pad = 1 + (depth + 1) * indent
-            close_pad = 1 + depth * indent
-            return 2 + child_pad + body + (count - 1) * (1 + child_pad) + close_pad
-        return 2 + body + (count - 1) * 2
-    finally:
-        marked.remove(id(obj))
+            if count == 0:
+                total += 2
+                continue
+            marked.add(obj_id)
+            stack.append((obj_id, False))
+            stack.append((_STACK_EXIT, False))
+            if isinstance(obj, dict):
+                total += 2 + 2 * count + 2 * (count - 1)
+                for k, v in obj.items():
+                    stack.append((v, True))
+                    stack.append((k, True))
+            else:
+                total += 2 + 2 * (count - 1) + (1 if isinstance(obj, tuple) and count == 1 else 0)
+                for item in obj:
+                    stack.append((item, True))
+        else:
+            total += len(str(obj))
+    return total
 
 
 def _estimate_json_key_length(key: Any) -> int:
@@ -1120,25 +1162,54 @@ def _estimate_json_float_length(value: float) -> int:
     return len(str(value))
 
 
-def _estimate_json_length(obj: Any, indent: int | None, depth: int, marked: set[int]) -> int:
-    if obj is None or obj is True:
-        return 4
-    if obj is False:
-        return 5
-    if isinstance(obj, str):
-        return _json_escaped_str_length(obj)
-    if isinstance(obj, int):
-        return _int_decimal_length(obj)
-    if isinstance(obj, float):
-        return _estimate_json_float_length(obj)
-    if isinstance(obj, dict):
-        if is_hog_callable(obj):
-            return _json_escaped_str_length(f"fn<{obj['name']}({obj['argCount']})>")
-        if is_hog_closure(obj):
-            return _json_escaped_str_length(f"fn<{obj['callable']['name']}({obj['callable']['argCount']})>")
-    if isinstance(obj, dict | list | tuple):
-        return _estimate_json_container_length(obj, indent, depth, marked)
-    return 0
+def _estimate_json_length(root: Any, indent: int | None, start_depth: int, marked: set[int]) -> int:
+    total = 0
+    stack: list[tuple[Any, int]] = [(root, start_depth)]
+    while stack:
+        obj, depth = stack.pop()
+        if obj is _STACK_EXIT:
+            marked.remove(depth)
+            continue
+        if obj is None or obj is True:
+            total += 4
+        elif obj is False:
+            total += 5
+        elif isinstance(obj, str):
+            total += _json_escaped_str_length(obj)
+        elif isinstance(obj, int):
+            total += _int_decimal_length(obj)
+        elif isinstance(obj, float):
+            total += _estimate_json_float_length(obj)
+        elif isinstance(obj, dict) and is_hog_callable(obj):
+            total += _json_escaped_str_length(f"fn<{obj['name']}({obj['argCount']})>")
+        elif isinstance(obj, dict) and is_hog_closure(obj):
+            total += _json_escaped_str_length(f"fn<{obj['callable']['name']}({obj['callable']['argCount']})>")
+        elif isinstance(obj, dict | list | tuple):
+            obj_id = id(obj)
+            if obj_id in marked:
+                total += 4
+                continue
+            count = len(obj)
+            if count == 0:
+                total += 2
+                continue
+            if indent is not None:
+                child_pad = 1 + (depth + 1) * indent
+                close_pad = 1 + depth * indent
+                total += 2 + child_pad + (count - 1) * (1 + child_pad) + close_pad
+            else:
+                total += 2 + (count - 1) * 2
+            marked.add(obj_id)
+            stack.append((_STACK_EXIT, obj_id))
+            next_depth = depth + 1
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    total += _estimate_json_key_length(k) + 2
+                    stack.append((v, next_depth))
+            else:
+                for item in obj:
+                    stack.append((item, next_depth))
+    return total
 
 
 def _json_stringify_memory_cost(args: list[Any]) -> int:
@@ -1200,10 +1271,14 @@ def _array_string_concat_memory_cost(args: list[Any]) -> int:
 
 def _whitespace_split_cost(string: str, max_parts: int | None) -> int:
     bounded = max_parts is not None and max_parts >= 0
+    if bounded and max_parts == 0:
+        return COST_PER_UNIT
     parts = 0
     chars = 0
     prev_ended_non_ws = False
     for i in range(0, len(string), _ESTIMATE_CHUNK_SIZE):
+        if bounded and max_parts is not None and parts == max_parts and not prev_ended_non_ws:
+            return COST_PER_UNIT + parts * COST_PER_UNIT + chars
         chunk = string[i : i + _ESTIMATE_CHUNK_SIZE]
         tokens = chunk.split()
         if not tokens:
@@ -1220,11 +1295,10 @@ def _whitespace_split_cost(string: str, max_parts: int | None) -> int:
                     continue
                 first = False
                 if parts == max_parts:
-                    parts += 1
-                    chars += len(string) - (i + match_obj.start())
                     return COST_PER_UNIT + parts * COST_PER_UNIT + chars
                 parts += 1
                 chars += match_obj.end() - match_obj.start()
+            return COST_PER_UNIT + parts * COST_PER_UNIT + chars
         parts += added
         chars += sum(map(len, tokens))
         prev_ended_non_ws = not chunk[-1].isspace()
@@ -1241,9 +1315,25 @@ def _split_by_string_memory_cost(args: list[Any]) -> int:
         return _whitespace_split_cost(string, max_parts)
     if not isinstance(separator, str) or separator == "":
         return 0
+    if max_parts is not None and max_parts >= 0:
+        if max_parts == 0:
+            return COST_PER_UNIT
+        sep_len = len(separator)
+        pos = 0
+        parts = 0
+        chars = 0
+        for _ in range(max_parts):
+            idx = string.find(separator, pos)
+            parts += 1
+            if idx == -1:
+                chars += len(string) - pos
+                break
+            chars += idx - pos
+            pos = idx + sep_len
+        return COST_PER_UNIT + parts * COST_PER_UNIT + chars
     count = string.count(separator)
-    parts = min(count + 1, max_parts + 1) if max_parts is not None and max_parts >= 0 else count + 1
-    removed = min(count, max(0, parts - 1)) * len(separator)
+    parts = count + 1
+    removed = count * len(separator)
     return COST_PER_UNIT + parts * COST_PER_UNIT + max(0, len(string) - removed)
 
 

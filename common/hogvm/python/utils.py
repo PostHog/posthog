@@ -221,7 +221,7 @@ def check_integer_bits(value: int) -> None:
 
 def _require_numeric(value: Any, operator_name: str) -> int | float:
     if not isinstance(value, int | float):
-        raise HogVMException(f"Operator {operator_name} requires numeric operands, got {type(value).__name__}")
+        raise TypeError(f"Operator {operator_name} requires numeric operands, got {type(value).__name__}")
     if isinstance(value, int):
         check_integer_bits(value)
     return value

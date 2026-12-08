@@ -22,8 +22,6 @@ from common.hogvm.python.operation import (
 from common.hogvm.python.stl import _MAX_SEQUENCE_LENGTH, STL, _guard_sequence_length, sleep
 from common.hogvm.python.utils import (
     COST_PER_UNIT,
-    MAX_INTEGER_BITS,
-    MAX_JSON_INDENT,
     MAX_MEMORY,
     MAX_REGEX_PATTERN_LENGTH,
     HogVMException,
@@ -1815,23 +1813,25 @@ class TestBytecodeExecute:
             ("list_plus", [op.INTEGER, 2, op.ARRAY, 1, op.INTEGER, 1, op.ARRAY, 1, op.PLUS]),
             ("string_minus", [op.STRING, "b", op.STRING, "a", op.MINUS]),
             ("string_divide", [op.INTEGER, 2, op.STRING, "a", op.DIVIDE]),
-            ("string_repeat_right", [op.INTEGER, 1_000_000_000, op.STRING, "a", op.MULTIPLY]),
-            ("string_repeat_left", [op.STRING, "a", op.INTEGER, 1_000_000_000, op.MULTIPLY]),
-            ("list_repeat", [op.INTEGER, 1_000_000_000, op.INTEGER, 1, op.ARRAY, 1, op.MULTIPLY]),
-            ("tuple_repeat", [op.INTEGER, 1_000_000_000, op.INTEGER, 1, op.TUPLE, 1, op.MULTIPLY]),
-            ("string_mod_width", [op.STRING, "a", op.STRING, "%1000000000s", op.MOD]),
+            ("string_repeat_right_small", [op.INTEGER, 3, op.STRING, "a", op.MULTIPLY]),
+            ("string_repeat_left_small", [op.STRING, "a", op.INTEGER, 3, op.MULTIPLY]),
+            ("string_repeat_large", [op.INTEGER, 1_000_000_000, op.STRING, "a", op.MULTIPLY]),
+            ("list_repeat_small", [op.INTEGER, 3, op.INTEGER, 1, op.ARRAY, 1, op.MULTIPLY]),
+            ("tuple_repeat_small", [op.INTEGER, 3, op.INTEGER, 1, op.TUPLE, 1, op.MULTIPLY]),
+            ("string_mod_width_small", [op.STRING, "a", op.STRING, "%4s", op.MOD]),
             ("string_mod_mapping", [op.STRING, "k", op.STRING, "v", op.DICT, 1, op.STRING, "%(k)s", op.MOD]),
             ("null_plus", [op.INTEGER, 1, op.NULL, op.PLUS]),
+            ("null_multiply", [op.INTEGER, 2, op.NULL, op.MULTIPLY]),
             ("stl_minus_string", [op.STRING, "a", op.STRING, "b", op.CALL_GLOBAL, "minus", 2]),
         ]
     )
     def test_arithmetic_rejects_non_numeric_operands(self, _name: str, instructions: list[Any]) -> None:
         bytecode: list[Any] = [_H, VERSION, *instructions, op.RETURN]
-        with pytest.raises(HogVMException):
+        with pytest.raises(TypeError, match="requires numeric operands"):
             execute_bytecode(bytecode)
 
     def test_integer_bit_length_limit_and_memory_accounting(self) -> None:
-        boundary = 1 << (MAX_INTEGER_BITS - 1)
+        boundary = 1 << 65535
         assert (
             execute_bytecode([_H, VERSION, op.INTEGER, 1, op.INTEGER, boundary, op.MULTIPLY, op.RETURN]).result
             == boundary
@@ -1845,11 +1845,11 @@ class TestBytecodeExecute:
         with pytest.raises(HogVMException):
             execute_bytecode([_H, VERSION, op.INTEGER, -boundary, op.INTEGER, boundary, op.MINUS, op.RETURN])
         with pytest.raises(HogVMException):
-            execute_bytecode([_H, VERSION, op.INTEGER, 1 << MAX_INTEGER_BITS, op.RETURN])
+            execute_bytecode([_H, VERSION, op.INTEGER, 1 << 65536, op.RETURN])
         with pytest.raises(HogVMException):
             execute_bytecode(
                 [_H, VERSION, op.INTEGER, 0, op.STRING, "big", op.GET_GLOBAL, 1, op.MULTIPLY, op.RETURN],
-                globals={"big": 1 << MAX_INTEGER_BITS},
+                globals={"big": 1 << 65536},
             )
         with pytest.raises(HogVMException):
             self._run_program("let n := 2; for (let i := 0; i < 20; i := i + 1) { n := n * n; } return n;")
@@ -1997,9 +1997,36 @@ class TestBytecodeExecute:
             ).result
             == "nan"
         )
-        assert self._run("jsonStringify([1, 2], 1000000000)") == json.dumps([1, 2], indent=MAX_JSON_INDENT)
+        assert self._run("jsonStringify([1, 2], 1000000000)") == json.dumps([1, 2], indent=10)
         assert self._run("jsonStringify([1, 2], 2)") == json.dumps([1, 2], indent=2)
         assert self._run("jsonStringify([1, 2], true)") == json.dumps([1, 2])
+        assert execute_bytecode(
+            create_bytecode(parse_expr("splitByString(',', 'a,b,tail', 2)")).bytecode,
+            memory_limit=33,
+        ).result == ["a", "b"]
+        assert execute_bytecode(
+            create_bytecode(parse_expr("splitByString(null, bigWs, 2)")).bytecode,
+            globals={"bigWs": "a b " + "x" * 500},
+            memory_limit=600,
+        ).result == ["a", "b"]
+        assert execute_bytecode(
+            create_bytecode(parse_expr("jsonStringify([8, 8], 10)")).bytecode,
+            memory_limit=36,
+        ).result == json.dumps([8, 8], indent=10)
+        apos_nested = ["'" * 4500 + "\\" * 500]
+        assert execute_bytecode(
+            create_bytecode(parse_expr("arrayStringConcat(items)")).bytecode,
+            globals={"items": [apos_nested]},
+            memory_limit=12000,
+        ).result == str(apos_nested)
+        deep_list: Any = 1
+        for _ in range(420):
+            deep_list = [deep_list]
+        assert execute_bytecode(
+            create_bytecode(parse_expr("jsonStringify(deep)")).bytecode,
+            globals={"deep": deep_list},
+            memory_limit=100_000,
+        ).result == ("[" * 420) + "1" + ("]" * 420)
         assert self._run("true + 1") == 2
         assert self._run("plus(3, 4)") == 7
         assert self._run("plus('a', 'b')") == "ab"
@@ -2037,17 +2064,17 @@ class TestBytecodeExecute:
                 },
                 memory_limit=750,
             )
-        with pytest.raises(HogVMException):
+        with pytest.raises(TypeError, match="requires numeric operands"):
             execute_bytecode(
                 create_bytecode(parse_expr("toUnixTimestampMilli(badDt)")).bytecode,
-                globals={"badDt": {"__hogDateTime__": True, "dt": "x" * 100, "zone": "UTC"}},
+                globals={"badDt": {"__hogDateTime__": True, "dt": "x", "zone": "UTC"}},
             )
-        with pytest.raises(HogVMException):
+        with pytest.raises(TypeError, match="requires numeric operands"):
             execute_bytecode(
                 create_bytecode(parse_expr("dateAdd('week', 'x', dt)")).bytecode,
                 globals={"dt": {"__hogDateTime__": True, "dt": 1700000000.0, "zone": "UTC"}},
             )
-        with pytest.raises(HogVMException):
+        with pytest.raises(TypeError, match="requires numeric operands"):
             execute_bytecode(
                 create_bytecode(parse_expr("dateAdd('year', [1], dt)")).bytecode,
                 globals={"dt": {"__hogDateTime__": True, "dt": 1700000000.0, "zone": "UTC"}},
