@@ -88,17 +88,24 @@ def _leaf_count(data_type: pa.DataType) -> int:
         return sum(_leaf_count(data_type.field(index).type) for index in range(data_type.num_fields))
     if pa.types.is_map(data_type):
         return _leaf_count(data_type.key_type) + _leaf_count(data_type.item_type)
-    if pa.types.is_list(data_type) or pa.types.is_large_list(data_type) or pa.types.is_fixed_size_list(data_type):
+    if (
+        pa.types.is_list(data_type)
+        or pa.types.is_large_list(data_type)
+        or pa.types.is_fixed_size_list(data_type)
+        or pa.types.is_list_view(data_type)
+        or pa.types.is_large_list_view(data_type)
+    ):
         return _leaf_count(data_type.value_type)
     return 1
 
 
-def _kept_leaves(metadata: pq.FileMetaData, columns: frozenset[str]) -> list[int]:
+def _kept_leaves(metadata: pq.FileMetaData, columns: frozenset[str]) -> list[int] | None:
     """The Parquet leaf column indices of the top-level columns the read keeps.
 
     Parquet joins a nested field's path with dots, and a top-level name can hold dots too, so a path
     can't tell column "a.b" from field "b" of column "a". The leaves are numbered depth first, so each
     top-level column owns the next run of them, and the Arrow schema gives the length of each run.
+    None when the Arrow schema doesn't account for every leaf, so the runs can't be trusted.
     """
     leaves: list[int] = []
     start = 0
@@ -107,10 +114,7 @@ def _kept_leaves(metadata: pq.FileMetaData, columns: frozenset[str]) -> list[int
         if field.name in columns:
             leaves.extend(range(start, start + count))
         start += count
-    if start != metadata.num_columns:
-        # The Arrow schema doesn't map onto the leaves one to one, so size the file by all of them.
-        return list(range(metadata.num_columns))
-    return leaves
+    return leaves if start == metadata.num_columns else None
 
 
 @frozen
@@ -143,10 +147,12 @@ def _sampled_row_bytes(fragment: ds.ParquetFileFragment, leaves: list[int]) -> f
     if not leaves:
         return 0.0
     # Unlike the dataset scanner, this reader decodes one batch at a time instead of a whole row group.
-    parquet = pq.ParquetFile(fragment.open(), metadata=fragment.metadata, buffer_size=DELTA_SAMPLE_BUFFER_BYTES)
-    # Leaf indices, because a column name with dots would also select a nested field of that path.
-    batches = parquet.reader.iter_batches(
-        1, row_groups=list(range(parquet.metadata.num_row_groups)), column_indices=leaves, use_threads=False
+    # It is opened bare because ParquetFile also indexes every nested path prefix, which this read by
+    # leaf index doesn't use. Pre-buffering would load whole column chunks, so it is off.
+    reader = pq.ParquetReader()
+    reader.open(fragment.open(), metadata=fragment.metadata, buffer_size=DELTA_SAMPLE_BUFFER_BYTES, pre_buffer=False)
+    batches = reader.iter_batches(
+        1, row_groups=list(range(fragment.metadata.num_row_groups)), column_indices=leaves, use_threads=False
     )
     rows = 0
     decoded_bytes = 0
@@ -164,6 +170,11 @@ def _file_batch_rows(fragment: ds.FileFragment, columns: frozenset[str], max_row
         return max_rows
     fragment.ensure_complete_metadata()
     leaves = _kept_leaves(fragment.metadata, columns)
+    if leaves is None:
+        # Without a trusted leaf mapping the sample could decode columns the read skips, so the
+        # footer sizes the file from all of its leaves instead.
+        sizes = _footer_sizes(fragment.metadata, list(range(fragment.metadata.num_columns)))
+        return _batch_rows(sizes.row_bytes, max_rows, _min_batch_rows(sizes))
     sizes = _footer_sizes(fragment.metadata, leaves)
     row_bytes = max(sizes.row_bytes, _sampled_row_bytes(fragment, leaves))
     return _batch_rows(row_bytes, max_rows, _min_batch_rows(sizes))
