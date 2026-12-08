@@ -30,6 +30,7 @@ describe('limitTaxonomyLoadProperties', () => {
                 token: 'phc_test',
                 $session_id: 'session',
                 $groups: { project: 'p1', organization: 'o1' },
+                $geoip_disable: true,
             },
             undefined,
         ],

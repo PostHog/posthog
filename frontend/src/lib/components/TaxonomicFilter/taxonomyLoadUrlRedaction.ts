@@ -43,5 +43,11 @@ export const limitTaxonomyLoadProperties: BeforeSendFn = (event) => {
         properties.$groups = Object.fromEntries(Object.entries(groups).filter(([type]) => KEPT_GROUPS.has(type)))
     }
     // Only the event itself goes out, so the SDK's `$set` and `$set_once` profile updates stay off it.
-    return { event: event.event, uuid: event.uuid, timestamp: event.timestamp, properties }
+    // Ingestion takes the IP from the request, so the event also turns off the location lookup.
+    return {
+        event: event.event,
+        uuid: event.uuid,
+        timestamp: event.timestamp,
+        properties: { ...properties, $geoip_disable: true },
+    }
 }
