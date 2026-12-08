@@ -26,6 +26,7 @@ export const lineSpec: VizSpec<LineOptions> = {
     section: 'Time series',
     icon: 'line',
     size: { w: 12, h: 16, minW: 4, minH: 8, stackedRows: { min: 10, max: 16 } },
+    drawsAnnotations: true,
     optionsSchema: lineOptionsSchema,
     drawsPrevious: true,
 }

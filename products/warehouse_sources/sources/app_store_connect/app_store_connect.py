@@ -673,15 +673,21 @@ def _load_resume(
     return manager.load_state() if manager.can_resume() else None
 
 
-def parse_app_ids(raw: str | None) -> frozenset[str]:
+def parse_app_ids(raw: str | list[Any] | None) -> frozenset[str]:
     """Split the source's optional app id filter into ids.
 
     An empty result means the source syncs every app the key can read, which is what a blank field
-    has always done. The generator types a text input as ``str``, so the field arrives as one
-    string and is split with the same converter every other multi-value source field uses.
+    has always done. The generator types a text input as ``str``, but a source saved through the API
+    can store the field as a JSON list, so each list item is parsed like a string. A string is split
+    with the same converter every other multi-value source field uses.
     """
-    without_queries = _LINK_QUERY_OR_FRAGMENT.sub(",", raw) if raw else raw
-    return frozenset(_app_id_from_store_link(value) for value in str_to_optional_list(without_queries) or ())
+    app_ids: set[str] = set()
+    for item in raw if isinstance(raw, list) else [raw]:
+        if not item:
+            continue
+        without_queries = _LINK_QUERY_OR_FRAGMENT.sub(",", str(item))
+        app_ids.update(_app_id_from_store_link(value) for value in str_to_optional_list(without_queries) or ())
+    return frozenset(app_ids)
 
 
 def _app_id_from_store_link(value: str) -> str:

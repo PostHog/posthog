@@ -607,6 +607,7 @@ CREDENTIAL_KINDS: Mapping[str, str] = {
     "Gumroad": "gumroad",
     "Guru": "guru",
     "Gusto": "gusto",
+    "Hail": "hail",
     "Harness": "harness",
     "HarnessCcm": "harness-ccm",
     "HarnessSei": "harness-sei",

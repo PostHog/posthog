@@ -1107,6 +1107,42 @@ describe('CDP API', () => {
         })
     })
 
+    describe('with test invocations turned off', () => {
+        let disabledApp: express.Application
+        let disabledServer: Server
+
+        beforeEach(() => {
+            const disabledApi = new CdpApi(
+                { ...hub, CDP_API_TEST_INVOCATIONS_DISABLED: true },
+                { ...cdpDeps, emailAttachmentsValkey: createEmailAttachmentsValkeyPool(hub) },
+                { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() }
+            )
+            disabledApp = setupExpressApp()
+            disabledApp.use('/', disabledApi.router())
+            disabledServer = disabledApp.listen(0, () => {})
+        })
+
+        afterEach(() => {
+            disabledServer.close()
+        })
+
+        it.each([
+            ['a saved hog function', () => `hog_functions/${hogFunction.id}`],
+            ['an unsaved hog function', () => 'hog_functions/new'],
+            ['an unsaved hog flow', () => 'hog_flows/new'],
+        ])('refuses to test %s without running it', async (_name, path) => {
+            const res = await supertest(disabledApp)
+                .post(`/api/projects/${team.id}/${path()}/invocations`)
+                .send({ globals, mock_async_functions: false, configuration: {} })
+
+            expect(res.status).toEqual(503)
+            expect(res.body).toEqual({
+                error: 'Testing is turned off for now. Try again later. Saved functions and workflows still run.',
+            })
+            expect(mockFetch).not.toHaveBeenCalled()
+        })
+    })
+
     describe('hogflow invocation groups', () => {
         const resolvedGroup = {
             id: 'org-1',

@@ -39,6 +39,7 @@ import { ContentAutopilotRateBar } from './ContentAutopilotRateBar'
 import { ContentAutopilotSentimentShareBar } from './ContentAutopilotSentimentShareBar'
 import { ContentAutopilotSiteLabel } from './ContentAutopilotSiteLabel'
 import { contentAutopilotTopicBrandModalLogic } from './contentAutopilotTopicBrandModalLogic'
+import { competitorsShownNote } from './rankingsReport'
 import { formatShare, shareChange } from './shares'
 import { segmentPrompts, windowRange } from './utils'
 import { DAY_POINTS } from './visibilityChart'
@@ -198,6 +199,7 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                 <AiVisibilityCard
                     title="Brands"
                     className="h-full"
+                    footer={competitorsShownNote(rankings)}
                     actions={
                         <Button
                             variant="outline"

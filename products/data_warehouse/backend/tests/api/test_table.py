@@ -75,6 +75,12 @@ class TestTableNameValidation(SimpleTestCase):
         with self.assertRaises(DjangoValidationError):
             instance.save()
 
+    @parameterized.expand([("dash", "orders-2024"), ("dot", "orders.archive"), ("space", "orders archive")])
+    def test_renamed_table_name_must_be_an_identifier(self, _case: str, name: str) -> None:
+        instance = DataWarehouseTable(name="orders")
+        with self.assertRaises(ValidationError):
+            TableSerializer(instance=instance).validate_name(name)
+
 
 class TestTable(APIBaseTest):
     def test_update_table_blocks_unsafe_url_patterns(self):

@@ -66,8 +66,8 @@ jobs:
                   aws-role-to-assume: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE }}
                   push-to-ecr: ${{ github.ref == 'refs/heads/master' && vars.CD_DEPLOY_ENABLED == 'true' }}
                   github-token: ${{ secrets.GITHUB_TOKEN }}
-                  dockerhub-username: ${{ secrets.DOCKERHUB_USER }}
-                  dockerhub-password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  dockerhub-username: ${{ vars.DOCKERHUB_USER }}
+                  dockerhub-password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
                   push-to-dockerhub: 'false'
                   # Prod deploys from private ECR; pause the public ghcr push during an embargo.
                   push-to-ghcr: ${{ vars.PUBLIC_IMAGE_PUSH_PAUSED != 'true' }}

@@ -140,6 +140,45 @@ class TestReportCarriesRunExperiments(SimpleTestCase):
         }
 
 
+def _render_writing_style_prompts(resolution: ScoutExperimentResolution) -> tuple[str, str, str]:
+    signal = SignalData(
+        signal_id="signal-1",
+        content="The settings panel takes two clicks to open.",
+        source_product="conversations",
+        source_type="ticket",
+        source_id="ticket-1",
+        weight=1,
+        timestamp=datetime(2026, 12, 1, tzinfo=UTC),
+    )
+    report = build_run_prompt(
+        LoadedSkill(
+            name="example-scout",
+            version=1,
+            body="Watch settings.",
+            description="Example",
+            files=[],
+            skill_id="skill-1",
+            origin="canonical",
+            authors=[],
+            allowed_tools=["emit_report"],
+        ),
+        run_id="run-1",
+        team_id=1,
+        started_at=signal.timestamp,
+        scout_experiments=resolution,
+    )
+    research = build_initial_research_prompt(signal, 1, scout_experiments=resolution)
+    implementation = _build_autostart_task_description(
+        report_id="report-1",
+        team_id=1,
+        summary="The settings panel takes two clicks to open.",
+        repository="example/app",
+        priority=None,
+        scout_experiments=resolution,
+    )
+    return report, research, implementation
+
+
 class TestPromptVariants(SimpleTestCase):
     @parameterized.expand(
         [
@@ -168,43 +207,9 @@ class TestPromptVariants(SimpleTestCase):
         resolution = ScoutExperimentResolution(
             assignments=(ScoutExperimentAssignment(flag_key=experiment.flag_key, variant=variant, exposed=exposed),)
         )
-        signal = SignalData(
-            signal_id="signal-1",
-            content="The settings panel takes two clicks to open.",
-            source_product="conversations",
-            source_type="ticket",
-            source_id="ticket-1",
-            weight=1,
-            timestamp=datetime(2026, 12, 1, tzinfo=UTC),
-        )
 
         with patch("products.signals.backend.scout_experiments.SCOUT_EXPERIMENTS", (experiment,)):
-            report = build_run_prompt(
-                LoadedSkill(
-                    name="example-scout",
-                    version=1,
-                    body="Watch settings.",
-                    description="Example",
-                    files=[],
-                    skill_id="skill-1",
-                    origin="canonical",
-                    authors=[],
-                    allowed_tools=["emit_report"],
-                ),
-                run_id="run-1",
-                team_id=1,
-                started_at=signal.timestamp,
-                scout_experiments=resolution,
-            )
-            research = build_initial_research_prompt(signal, 1, scout_experiments=resolution)
-            implementation = _build_autostart_task_description(
-                report_id="report-1",
-                team_id=1,
-                summary="The settings panel takes two clicks to open.",
-                repository="example/app",
-                priority=None,
-                scout_experiments=resolution,
-            )
+            report, research, implementation = _render_writing_style_prompts(resolution)
 
         for prompt, style in (
             (report, report_style),
@@ -217,3 +222,46 @@ class TestPromptVariants(SimpleTestCase):
             assert prompt.endswith(style) == (variant == "short")
             for other_style in {report_style, research_style, implementation_style} - {style}:
                 assert other_style not in prompt
+
+    @parameterized.expand(
+        [
+            ("plain", "plain", True),
+            ("posthog_voice", "posthog-voice", True),
+            ("plain_outside_rollout", "plain", False),
+            ("posthog_voice_outside_rollout", "posthog-voice", False),
+        ]
+    )
+    def test_report_writing_style_experiment_switches_every_writing_instruction(
+        self, _name: str, variant: str, exposed: bool
+    ) -> None:
+        resolution = ScoutExperimentResolution(
+            assignments=(
+                ScoutExperimentAssignment(
+                    flag_key="scout-report-writing-style",
+                    variant=variant if exposed else CONTROL_VARIANT,
+                    exposed=exposed,
+                ),
+            )
+        )
+        posthog_voice = (
+            "the way a PostHog engineer tells a colleague what they found: direct, friendly, plain words. "
+            "Say what happened and what to do next. No jargon, no hype, no clever phrasing. "
+            "Use sentence case and no em-dashes."
+        )
+        styles = {
+            "plain": (
+                "- **Style:** write the title and summary in plain, direct language.",
+                "Write everything you produce in plain, direct language.",
+            ),
+            "posthog-voice": (
+                f"- **Style:** write the title and summary {posthog_voice}",
+                f"Write everything you produce {posthog_voice}",
+            ),
+        }
+        report_style, task_style = styles[variant]
+
+        report, research, implementation = _render_writing_style_prompts(resolution)
+
+        for prompt, style in ((report, report_style), (research, task_style), (implementation, task_style)):
+            assert prompt.endswith(style) == exposed
+            assert ("Simplified Technical English" in prompt) == (not exposed)

@@ -210,8 +210,10 @@ export namespace Schemas {
         debug: boolean | null;
         forceClickhouseDataSkippingIndexes: Array<string> | null;
         formatCsvAllowDoubleQuotes: boolean | null;
+        ignoreUnreadColumnSkipIndexes: boolean | null;
         inCohortVia: InCohortVia | null;
         inlineCohortCalculation: InlineCohortCalculation | null;
+        keepBotClassificationOutOfPrewhere: boolean | null;
         materializationMode: MaterializationMode | null;
         materializeRepeatedCTEs: boolean | null;
         materializedColumnsOptimizationMode: MaterializedColumnsOptimizationMode | null;
@@ -12528,6 +12530,10 @@ export namespace Schemas {
          */
         row_filter_columns: Array<RowFilterColumn> | null;
         /**
+         * How many days back a resync of this schema re-imports, or `null` when a resync restores all the history the source has. A resync deletes the table first, so rows older than this window are lost.
+         */
+        resync_history_limit_days: number | null;
+        /**
          * Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh.
          */
         available_columns: Array<{
@@ -17539,6 +17545,7 @@ export namespace Schemas {
         surveyPopupDelaySeconds: number | null;
         allowGoBack: boolean;
         backButtonText: string;
+        skipButtonText: string;
         widgetType: WidgetTypeEnum;
         widgetSelector: string;
         widgetLabel: string;

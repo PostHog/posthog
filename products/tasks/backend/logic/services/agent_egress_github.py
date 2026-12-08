@@ -36,6 +36,7 @@ class GitHubApiReadCredential(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True, revalidate_instances="always")
 
     repository: str
+    repository_id: int = Field(strict=True, gt=0, lt=2**63)
     token: SecretStr = Field(repr=False, min_length=1, max_length=8192)
     expires_at: AwareDatetime
     integration_ref: str = Field(max_length=36)
@@ -66,35 +67,11 @@ class GitHubApiReadCredential(BaseModel):
         return tuple(sorted(value))
 
 
-class GitHubApiReadGrant(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
-
-    integration_ref: str = Field(max_length=36)
-    installation_id: int = Field(strict=True, gt=0, lt=2**63)
-    credentials: tuple[GitHubApiReadCredential, ...] = Field(max_length=MAX_GIT_READ_REPOSITORIES, repr=False)
-
-    @field_validator("credentials")
-    @classmethod
-    def unique_repositories(cls, value: tuple[GitHubApiReadCredential, ...]) -> tuple[GitHubApiReadCredential, ...]:
-        if len({credential.repository for credential in value}) != len(value):
-            raise ValueError("GitHub grant repositories must be unique")
-        return tuple(sorted(value, key=lambda credential: credential.repository))
-
-    def payload(self) -> dict[str, object]:
-        return {
-            "integration_ref": self.integration_ref,
-            "installation_id": self.installation_id,
-            "credentials": [
-                {**credential.model_dump(mode="json"), "token": credential.token.get_secret_value()}
-                for credential in self.credentials
-            ],
-        }
-
-
 class GitHubApiReadScope(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     repository: str
+    repository_id: int = Field(strict=True, gt=0, lt=2**63)
     operations: tuple[GitHubReadOperation, ...] = Field(min_length=1, max_length=len(GitHubReadOperation))
 
     @field_validator("repository")
@@ -116,15 +93,48 @@ class GitHubApiReadAccess(BaseModel):
     @field_validator("repositories")
     @classmethod
     def unique_repositories(cls, value: tuple[GitHubApiReadScope, ...]) -> tuple[GitHubApiReadScope, ...]:
-        if len({scope.repository for scope in value}) != len(value):
+        if len({scope.repository for scope in value}) != len(value) or len(
+            {scope.repository_id for scope in value}
+        ) != len(value):
             raise ValueError("GitHub access repositories must be unique")
         return tuple(sorted(value, key=lambda scope: scope.repository))
 
-    def allows(self, credential: GitHubApiReadCredential) -> bool:
+    def allows(self, credential: GitHubApiReadCredential | GitHubApiReadScope) -> bool:
         return any(
-            scope.repository == credential.repository and set(credential.operations) <= set(scope.operations)
+            scope.repository == credential.repository
+            and scope.repository_id == credential.repository_id
+            and set(credential.operations) <= set(scope.operations)
             for scope in self.repositories
         )
+
+
+class GitHubApiReadGrant(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    integration_ref: str = Field(max_length=36)
+    installation_id: int = Field(strict=True, gt=0, lt=2**63)
+    initial_access: GitHubApiReadAccess = Field(repr=False)
+    credentials: tuple[GitHubApiReadCredential, ...] = Field(max_length=MAX_GIT_READ_REPOSITORIES, repr=False)
+
+    @field_validator("credentials")
+    @classmethod
+    def unique_repositories(cls, value: tuple[GitHubApiReadCredential, ...]) -> tuple[GitHubApiReadCredential, ...]:
+        if len({credential.repository for credential in value}) != len(value) or len(
+            {credential.repository_id for credential in value}
+        ) != len(value):
+            raise ValueError("GitHub grant repositories must be unique")
+        return tuple(sorted(value, key=lambda credential: credential.repository))
+
+    def payload(self) -> dict[str, object]:
+        return {
+            "integration_ref": self.integration_ref,
+            "installation_id": self.installation_id,
+            "initial_access": self.initial_access.model_dump(mode="json"),
+            "credentials": [
+                {**credential.model_dump(mode="json"), "token": credential.token.get_secret_value()}
+                for credential in self.credentials
+            ],
+        }
 
 
 def github_api_read_access(run: TaskRun) -> GitHubApiReadAccess:
@@ -220,13 +230,8 @@ class AgentEgressGitHubGrants:
         installation_id: int,
         version: UUID,
         previous_version: UUID | None,
-    ) -> None:
-        try:
-            grant = GitHubApiReadGrant(
-                credentials=credentials, integration_ref=integration_ref, installation_id=installation_id
-            )
-        except ValidationError:
-            raise GitHubGrantInvalidCredential("Invalid GitHub API read grant") from None
+        expected_access: GitHubApiReadAccess | None = None,
+    ) -> AgentEgressRegistration:
         with transaction.atomic():
             run = (
                 TaskRun.objects.select_for_update(of=("self",))
@@ -237,8 +242,33 @@ class AgentEgressGitHubGrants:
             registration = self.registry.lookup(team_id=team_id, run_id=run_id, execution_id=execution_id)
             if registration is None:
                 raise ValueError("Execution registration is not active")
+            if registration.github_api_read_grant_version is not None and registration.github_api_read_grant is None:
+                raise GitHubGrantConflict("GitHub API read grant was withdrawn")
             access = github_api_read_access(run)
-            if any(not access.allows(credential) for credential in grant.credentials):
+            if expected_access is not None and access != expected_access:
+                raise GitHubGrantInvalidCredential("GitHub API read access has changed")
+            try:
+                previous = (
+                    GitHubApiReadGrant.model_validate(registration.github_api_read_grant)
+                    if registration.github_api_read_grant is not None
+                    else None
+                )
+                initial_access = previous.initial_access if previous is not None else access
+                grant = GitHubApiReadGrant(
+                    credentials=credentials,
+                    integration_ref=integration_ref,
+                    installation_id=installation_id,
+                    initial_access=initial_access,
+                )
+            except ValidationError:
+                raise GitHubGrantInvalidCredential("Invalid GitHub API read grant") from None
+            if previous is not None and (
+                previous.integration_ref != integration_ref or previous.installation_id != installation_id
+            ):
+                raise GitHubGrantInvalidCredential("GitHub API read connection has changed")
+            if any(not initial_access.allows(scope) for scope in access.repositories) or any(
+                not access.allows(credential) for credential in grant.credentials
+            ):
                 raise GitHubGrantInvalidCredential("GitHub API read access has changed")
             now = timezone.now()
             if any(not now < credential.expires_at <= now + timedelta(hours=1) for credential in grant.credentials):
@@ -253,12 +283,13 @@ class AgentEgressGitHubGrants:
             if registration.github_api_read_grant_version == version:
                 if registration.github_api_read_grant != payload:
                     raise GitHubGrantConflict("GitHub grant version cannot be reused")
-                return
+                return registration
             if registration.github_api_read_grant_version != previous_version:
                 raise GitHubGrantConflict("GitHub grant version has changed")
             registration.github_api_read_grant = payload
             registration.github_api_read_grant_version = version
             registration.save(update_fields=["github_api_read_grant", "github_api_read_grant_version"])
+            return registration
 
     def lookup(
         self,
@@ -302,6 +333,7 @@ class AgentEgressGitHubGrants:
         )
         if (
             credential is None
+            or not grant.initial_access.allows(credential)
             or not self._connection_matches(team_id, credential)
             or not github_integration_access(registration.task_run, registration.actor_id, credential.integration_ref)
         ):

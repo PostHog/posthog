@@ -18,8 +18,6 @@ from posthog.personhog_client.interceptor import (
     RetryInterceptor,
 )
 from posthog.personhog_client.proto import (
-    AckPersonTombstonesRequest,
-    AckPersonTombstonesResponse,
     CheckCohortMembershipRequest,
     CohortMembershipResponse,
     CountCohortMembersRequest,
@@ -87,8 +85,6 @@ from posthog.personhog_client.proto import (
     ListGroupsResponse,
     ListPersonsForTeamRequest,
     ListPersonsForTeamResponse,
-    ListPersonTombstoneQueueRequest,
-    ListPersonTombstoneQueueResponse,
     PersonHogLifecycleStub,
     PersonHogServiceStub,
     PersonsByDistinctIdsInTeamResponse,
@@ -306,16 +302,6 @@ class PersonHogClient:
         self, request: GetPersonTombstonesRequest, timeout: float | None = None
     ) -> GetPersonTombstonesResponse:
         return self._stub.GetPersonTombstones(request, timeout=timeout or self._timeout)
-
-    def ack_person_tombstones(
-        self, request: AckPersonTombstonesRequest, timeout: float | None = None
-    ) -> AckPersonTombstonesResponse:
-        return self._stub.AckPersonTombstones(request, timeout=timeout or self._timeout)
-
-    def list_person_tombstone_queue(
-        self, request: ListPersonTombstoneQueueRequest, timeout: float | None = None
-    ) -> ListPersonTombstoneQueueResponse:
-        return self._stub.ListPersonTombstoneQueue(request, timeout=timeout or self._timeout)
 
     # -- Person split --
 

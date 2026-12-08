@@ -141,8 +141,6 @@ const SERVICE_DEFAULTS: ServiceImpl<typeof PersonHogService> = {
         rowsDeleted: 0n,
     }),
     getPersonTombstones: () => ({ tombstones: [] }),
-    ackPersonTombstones: () => ({ clearedCount: 0n }),
-    listPersonTombstoneQueue: () => ({ entries: [] }),
     splitPerson: () => ({ splits: [] }),
     setPersonDistinctIdVersionFloor: () => ({}),
     ensurePersonVersionFloors: () => ({ results: [] }),

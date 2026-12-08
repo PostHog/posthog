@@ -112,8 +112,17 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
 }
 
 function DomainSetupCheckBanner({ provider }: { provider: ImportProviderOptionApi }): JSX.Element | null {
-    const { domainSetupCheck, isDomainSetupSelected } = useValues(providerImportLogic)
+    const { domainSetupCheck, domainSetupCheckError, isDomainSetupSelected } = useValues(providerImportLogic)
 
+    if (isDomainSetupSelected && domainSetupCheckError) {
+        return (
+            <div data-attr={`${provider.key}-import-domain-check-throttled`}>
+                <LemonBanner type="warning" className="text-sm">
+                    {domainSetupCheckError} You can still start the import.
+                </LemonBanner>
+            </div>
+        )
+    }
     if (!isDomainSetupSelected || !domainSetupCheck) {
         return null
     }

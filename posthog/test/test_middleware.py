@@ -3297,6 +3297,45 @@ def test_chqueries_middleware_tags_source(user_agent, expected_source):
     assert captured["feature"] is None
 
 
+@parameterized.expand(
+    [
+        ("query_string", "get", "from-query"),
+        ("urlencoded_form", "post_form", "from-form"),
+        ("multipart_form", "post_multipart", None),
+    ]
+)
+def test_chqueries_middleware_reads_client_query_id_without_parsing_multipart(
+    _name: str, kind: str, expected_client_query_id: str | None
+) -> None:
+    from django.test import RequestFactory
+
+    from posthog.clickhouse.query_tagging import reset_query_tags
+    from posthog.middleware import CHQueries
+
+    reset_query_tags()
+    factory = RequestFactory()
+    path = "/api/projects/@current/query/"
+    if kind == "get":
+        request = factory.get(path, {"client_query_id": "from-query"})
+    elif kind == "post_form":
+        request = factory.post(path, "client_query_id=from-form", content_type="application/x-www-form-urlencoded")
+    else:
+        request = factory.post(path, {"client_query_id": "from-multipart"})
+    request.user = MagicMock(pk=1, is_authenticated=False)
+    request.session = MagicMock(session_key="abc123")
+
+    captured: dict[str, Any] = {}
+
+    def get_response(req: HttpRequest) -> HttpResponse:
+        captured["client_query_id"] = get_query_tags().client_query_id
+        captured["body_readable"] = bool(req.body) or req.method == "GET"
+        return HttpResponse("ok")
+
+    CHQueries(get_response)(request)
+
+    assert captured == {"client_query_id": expected_client_query_id, "body_readable": True}
+
+
 def _http_request_id_probe(request: HttpRequest) -> HttpResponse:
     return HttpResponse(str(get_query_tags().http_request_id))
 

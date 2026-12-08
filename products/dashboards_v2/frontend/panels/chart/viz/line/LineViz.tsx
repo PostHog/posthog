@@ -2,13 +2,13 @@ import { useMemo } from 'react'
 
 import { TimeSeriesLineChart, type TimeSeriesLineChartConfig } from '@posthog/quill-charts'
 
-import type { DataFrame } from '../../../../query/queryTypes'
 import { runningTotals } from '../../data/timeSeriesFrames'
 import { useTimeSeriesChart } from '../../data/useTimeSeriesChart'
 import { styledSeries } from '../../options/timeSeriesConfig'
+import type { VizProps } from '../../vizTypes'
 import type { LineOptions } from './lineSpec'
 
-export function LineViz({ frames, options }: { frames: DataFrame[]; options: LineOptions }): JSX.Element {
+export function LineViz({ frames, options, overlay }: VizProps<LineOptions>): JSX.Element {
     const shownFrames = useMemo(
         () => (options.cumulative ? runningTotals(frames) : frames),
         [frames, options.cumulative]
@@ -32,7 +32,9 @@ export function LineViz({ frames, options }: { frames: DataFrame[]; options: Lin
     const styled = useMemo(() => styledSeries(series, options), [series, options])
     return (
         <div className={zoomClassName}>
-            <TimeSeriesLineChart series={styled} labels={labels} config={config} onDateRangeZoom={onDateRangeZoom} />
+            <TimeSeriesLineChart series={styled} labels={labels} config={config} onDateRangeZoom={onDateRangeZoom}>
+                {overlay}
+            </TimeSeriesLineChart>
         </div>
     )
 }

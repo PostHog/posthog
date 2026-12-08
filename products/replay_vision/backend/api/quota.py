@@ -154,14 +154,12 @@ class VisionQuotaViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object_read_actions = ["list", "spend_series"]
     permission_classes = [ReplayVisionCloudOnly, IsAuthenticated]
 
-    @extend_schema(operation_id="environment_vision_quota_retrieve", responses={200: VisionQuotaSerializer})
+    @extend_schema(operation_id="vision_quota_retrieve", responses={200: VisionQuotaSerializer})
     def list(self, request: Request, *args, **kwargs) -> Response:
         snapshot = compute_quota_snapshot(organization_id=UUID(self.organization_id))
         return Response(VisionQuotaSerializer(instance=snapshot).data)
 
-    @extend_schema(
-        operation_id="environment_vision_quota_spend_series_retrieve", responses={200: VisionSpendSeriesSerializer}
-    )
+    @extend_schema(operation_id="vision_quota_spend_series_retrieve", responses={200: VisionSpendSeriesSerializer})
     @action(detail=False, methods=["get"])
     def spend_series(self, request: Request, *args, **kwargs) -> Response:
         series = daily_spend_series(organization_id=UUID(self.organization_id))

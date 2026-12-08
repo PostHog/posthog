@@ -14,6 +14,7 @@ import { TaskExecutionModeEnumApi } from 'products/tasks/frontend/generated/api.
 import { isApiNotFound, loadErrorMessage } from '../lib/load-error'
 import { phDebugQueryParams } from '../lib/ph-debug'
 import { Task, type TaskUpsertProps } from '../types/taskTypes'
+import { capturePromptSent, captureTaskRunStarted } from '../utils/agentRunAnalytics'
 import { tasksLogic } from './tasksLogic'
 
 export interface TaskLogicProps {
@@ -234,7 +235,21 @@ export const taskLogic = kea<taskLogicType>([
                     actions.loadTaskSuccess(renamed)
                 }
             },
-            runTaskSuccess: syncToTaskList,
+            runTaskSuccess: ({ task }) => {
+                syncToTaskList()
+                if (task?.latest_run) {
+                    captureTaskRunStarted(props.taskId, task.latest_run)
+                    if (task.description) {
+                        capturePromptSent({
+                            taskId: props.taskId,
+                            isInitial: true,
+                            content: task.description,
+                            sendType: 'new',
+                            files: [],
+                        })
+                    }
+                }
+            },
             runTaskFailure: ({ error, errorObject }) => {
                 const message = loadErrorMessage(error, errorObject)
                 lemonToast.error(message || 'Failed to start the run')
