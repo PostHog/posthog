@@ -1,6 +1,6 @@
 import { BillingProductV2AddonType, BillingProductV2Type, BillingType } from '~/types'
 
-export const MAX_BILLING_LIMIT: number = 50000
+export const MAX_BILLING_LIMIT: number = 1000000
 
 export const POSTHOG_CODE_USAGE_PRODUCT_KEY = 'posthog_code_usage'
 export const REPLAY_VISION_PRODUCT_KEY = 'replay_vision'
@@ -28,7 +28,7 @@ const DEFAULT_BILLING_LIMIT_CONFIG: BillingLimitConfig = {
     max: MAX_BILLING_LIMIT,
     help: null,
     removalDisabledReason: null,
-    maxExceededError: 'Please enter a number less than 50,000',
+    maxExceededError: `Please enter a number less than ${MAX_BILLING_LIMIT.toLocaleString()}`,
     currentAboveMaxNotice: null,
 }
 
