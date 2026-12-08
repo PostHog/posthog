@@ -336,18 +336,16 @@ fn is_bun_executable(path: &Path) -> bool {
         && bun::is_compiled_bun_program(&mut file)
 }
 
-// Windows SDK values, because std passes custom flags to CreateFileW but names none of them.
+// A Windows SDK value, because std passes custom flags to CreateFileW but names none of them.
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 
 // Discovery never listed this file, so it can be a FIFO or a device, whose open or read blocks, or
 // a symlink to one. It is opened without following a link or waiting, and read only when it is a
 // regular file. On Windows a link can name a file on a network share, and following it makes
 // Windows sign in to that server with the user's NTLM credentials. So the open stops at any reparse
-// point, such as a symlink or a junction, and the file is refused when it is one, because the
-// handle then holds the reparse point and not the file it stands for.
+// point, and `is_file` is false when that point is a symlink or a junction. Other reparse points,
+// such as OneDrive placeholders, name no other file, so the probe still reads them.
 fn open_regular_file(path: &Path) -> Option<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -362,15 +360,7 @@ fn open_regular_file(path: &Path) -> Option<fs::File> {
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = options.open(path).ok()?;
-    let metadata = file.metadata().ok()?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return None;
-        }
-    }
-    metadata.is_file().then_some(file)
+    file.metadata().ok()?.is_file().then_some(file)
 }
 
 // By path component, as `isInside` in hog/src/core/paths.ts, so a folder named `..maps` is inside.
