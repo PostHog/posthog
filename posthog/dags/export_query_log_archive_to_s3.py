@@ -1,11 +1,13 @@
+from datetime import date
+
 import dagster
 import pydantic
-from clickhouse_driver import Client
 
 from posthog import settings
 from posthog.clickhouse.client.connection import NodeRole
 from posthog.clickhouse.cluster import ClickhouseCluster
-from posthog.dags.common import JobOwners, settings_with_log_comment
+from posthog.dags.common import JobOwners
+from posthog.dags.common.clickhouse_s3_export import export_day_to_s3_parquet
 from posthog.dags.common.resources import OpsClickhouseClusterResource
 
 SOURCE_TABLE = "posthog.query_log_archive"
@@ -129,12 +131,6 @@ def export_query_log_archive_day(
     cluster: dagster.ResourceParam[ClickhouseCluster],
 ) -> str:
     day = context.partition_key  # "YYYY-MM-DD"
-    if not config.s3_bucket:
-        # No export bucket for this region (e.g. dev); nothing to write to.
-        context.log.warning(f"No query_log_archive export bucket configured for this deployment; skipping {day}")
-        return f"Skipped {day} (no export bucket)"
-
-    s3_url = f"https://{config.s3_bucket}.s3.amazonaws.com/{config.s3_prefix}/day={day}/data.parquet"
     columns = ",\n    ".join(f"`{column}`" for column in KEEP_COLUMNS)
     leaf_sums = ",\n        ".join(f"sum(`{column}`) AS `leaf_{column}`" for column in LEAF_SUM_COLUMNS)
     leaf_columns = ",\n    ".join(f"`leaf_{column}`" for column in LEAF_SUM_COLUMNS)
@@ -144,9 +140,7 @@ def export_query_log_archive_day(
     # read-back of the wide probe rows. Parents are matched on cityHash64(query_id) rather than the
     # 36-char id string, shrinking the IN set and hash table keys 5x; a 64-bit collision would merge
     # one pair of queries' rollups (~once per 160 years of daily exports).
-    query = f"""
-INSERT INTO FUNCTION s3('{s3_url}', 'Parquet')
-SELECT
+    select = f"""SELECT
     {columns},
     normalizeQuery(query) AS query_shape,
     normalizeQuery(lc_query__query) AS hogql_shape,
@@ -176,23 +170,27 @@ LEFT JOIN
             SELECT cityHash64(query_id) FROM {SOURCE_TABLE} WHERE event_date = toDate('{day}') AND is_initial_query
         )
     GROUP BY leaf_parent_key
-) AS leaf ON initial_rows.parent_key = leaf.leaf_parent_key
-SETTINGS s3_truncate_on_insert = 1, max_threads = {config.max_threads},
-    join_algorithm = 'hash', max_bytes_before_external_group_by = 2000000000,
-    min_insert_block_size_rows = 65536, min_insert_block_size_bytes = 134217728,
-    output_format_parquet_row_group_size = 131072, output_format_parquet_row_group_size_bytes = 134217728
-"""
+) AS leaf ON initial_rows.parent_key = leaf.leaf_parent_key"""
 
-    def run(client: Client) -> str:
-        [[hostname]] = client.execute("SELECT hostName()")
-        context.log.info(f"Exporting {day} -> {s3_url} on OPS host {hostname}")
-        client.execute(query, settings=settings_with_log_comment(context))
-        return hostname
-
-    # Run once on a single OPS host so the two OPS replicas don't race to write the same S3 key.
-    hostname = cluster.any_host_by_role(run, NodeRole.OPS).result()
-    context.log.info(f"Exported {day} on {hostname}")
-    return f"Exported {day}"
+    hostname = export_day_to_s3_parquet(
+        context,
+        cluster,
+        node_role=NodeRole.OPS,
+        bucket=config.s3_bucket,
+        prefix=config.s3_prefix,
+        day=date.fromisoformat(day),
+        select=select,
+        query_settings={
+            "max_threads": config.max_threads,
+            "join_algorithm": "hash",
+            "max_bytes_before_external_group_by": 2000000000,
+            "min_insert_block_size_rows": 65536,
+            "min_insert_block_size_bytes": 134217728,
+            "output_format_parquet_row_group_size": 131072,
+            "output_format_parquet_row_group_size_bytes": 134217728,
+        },
+    )
+    return f"Exported {day}" if hostname else f"Skipped {day} (no export bucket)"
 
 
 @dagster.job(

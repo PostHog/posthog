@@ -12,3 +12,12 @@ rules:
           - '/tests/test_flag_evaluations_backfill.py'
           - '/tests/test_hogql_event_deletion_flag_calls.py'
       owners: team-feature-flags
+    - match:
+          - '/export_query_log_archive_to_s3.py'
+          - '/common/clickhouse_s3_export.py'
+          - '/tests/test_clickhouse_s3_export.py'
+      owners: team-query-performance
+    - match:
+          - '/export_platform_alert_events_to_s3.py'
+          - '/tests/test_export_platform_alert_events_to_s3.py'
+      owners: team-apm
