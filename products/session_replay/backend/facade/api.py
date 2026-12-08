@@ -265,10 +265,7 @@ def recordings_query_from_filters(filters: dict[str, JsonValue]) -> RecordingsQu
 
 
 def recordings_query_from_params(params: Mapping[str, JsonValue]) -> RecordingsQuery:
-    """The recordings query that query params describe, each value parsed as JSON where it parses.
-
-    Raises DRF's ValidationError for params that describe no query.
-    """
+    """The recordings query that query params describe, each value parsed as JSON where it parses."""
     from products.session_replay.backend.logic.recordings_query_params import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
         filter_from_params_to_query,
     )
