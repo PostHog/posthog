@@ -34697,6 +34697,10 @@ export namespace Schemas {
       head_sha: string;
     }
 
+    export interface ContinueWithoutGithub {
+      disconnect_id: string;
+    }
+
     export type ConversationMessagesItem = { [key: string]: unknown };
 
     export type ConversationPendingApprovalsItem = { [key: string]: unknown };
@@ -45762,7 +45766,7 @@ export namespace Schemas {
       status: EmailDomainSetupStatusEnum;
       /** Whether the sender can send email. Set by email/verify once SES verifies the domain. */
       verified: boolean;
-      /** When SES and DNS were read. Responses are cached for 10 seconds unless refresh is set. */
+      /** When SES and DNS were read. Responses are cached for 10 seconds unless refresh is set. When the project has checked too often, this is the time of the last recorded status. */
       checked_at: string;
       /** The three setup steps, in order. */
       steps: EmailDomainStatusStep[];
@@ -58490,6 +58494,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly row_filter_columns: readonly RowFilterColumn[] | null;
+      /**
+         * How many days back a resync of this schema re-imports, or `null` when a resync restores all the history the source has. A resync deletes the table first, so rows older than this window are lost.
+         * @nullable
+         */
+      readonly resync_history_limit_days: number | null;
       /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
       readonly available_columns: readonly ExternalDataSchemaAvailableColumnsItem[];
       /** Whether exact source-side column metadata is available for safe source-query projection. */
@@ -67646,6 +67655,8 @@ export namespace Schemas {
       response?: TraceSpansQueryResponse | null;
       rootSpans?: boolean | null;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       statusCodes?: number[] | null;
       tags?: QueryLogTags | null;
       traceId?: string | null;
@@ -67695,6 +67706,8 @@ export namespace Schemas {
       modifiers?: HogQLQueryModifiers | null;
       response?: TraceSpansAggregationQueryResponse | null;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       tags?: QueryLogTags | null;
       /** version of the node, used for schema migrations */
       version?: number | null;
@@ -67757,6 +67770,8 @@ export namespace Schemas {
       /** Service name that scopes the returned tree. Applied to the spans CTE so the call-tree only contains spans from this service, even when matched traces span multiple services. */
       serviceName: string;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       /** Span name to scope the matched trace set. Required because the `(trace_id, parent_span_id)` self-join is prohibitive without bounding the matched traces — at high name cardinality the query becomes unsafe to run. */
       spanName: string;
       tags?: QueryLogTags | null;
@@ -67827,6 +67842,8 @@ export namespace Schemas {
       orderBy?: TraceSpanBreakdownOrderBy | null;
       response?: TraceSpansAttributeBreakdownQueryResponse | null;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       tags?: QueryLogTags | null;
       /** version of the node, used for schema migrations */
       version?: number | null;
@@ -70819,6 +70836,12 @@ export namespace Schemas {
     }
 
     export interface InboxOnboardingState {
+      can_confirm_github_disconnect?: boolean;
+      /**
+         * The disconnect awaiting a project decision, if any.
+         * @nullable
+         */
+      github_disconnect_id?: string | null;
       /** Whether this project can activate Self-driving without connecting GitHub. */
       github_optional_available?: boolean;
       /** Canonical scout skill names that quick setup enables for this project, with the general scout first. */
@@ -78372,8 +78395,10 @@ export namespace Schemas {
       readonly year: number;
       /** When the wrap was computed. */
       readonly generated_at: string;
-      /** When the wrap stops showing, 14 days after it was computed. */
+      /** When the wrap stops showing: January 15 of the next year, in UTC. */
       readonly expires_at: string;
+      /** When the pop-up stops opening on its own: January 1 of the next year, in UTC. The header button still opens the wrap until `expires_at`. */
+      readonly pop_up_until: string;
       /** Values for each story card. */
       readonly cards: MCPWrappedCards;
     }
@@ -99219,6 +99244,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly row_filter_columns?: readonly RowFilterColumn[] | null;
+      /**
+         * How many days back a resync of this schema re-imports, or `null` when a resync restores all the history the source has. A resync deletes the table first, so rows older than this window are lost.
+         * @nullable
+         */
+      readonly resync_history_limit_days?: number | null;
       /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
       readonly available_columns?: readonly PatchedExternalDataSchemaAvailableColumnsItem[];
       /** Whether exact source-side column metadata is available for safe source-query projection. */
@@ -130882,6 +130912,8 @@ export namespace Schemas {
       sync_methods: string[];
       incremental_fields: string[];
       primary_keys: string[];
+      /** Days of history a resync of this table imports again, or null when a resync restores all the history the source has. A resync deletes the table first, so older rows are lost. */
+      resync_history_limit_days?: number | null;
     }
 
     /**
@@ -143979,7 +144011,7 @@ export namespace Schemas {
     export interface _MetricQueryResponse {
       /** One series per (clause, label-set). A single ungrouped query returns exactly one series with empty labels. */
       results: _MetricSeries[];
-      /** Set when the query returned no points, with what to check before querying again, or when a histogram_quantile merged different bucket layouts, with how to read the result. */
+      /** Set when the query returned no points, with what to check before querying again, when a histogram_quantile merged different bucket layouts, with how to read the result, or when a PromQL step is wider than a range in the expression, so samples between steps are skipped. */
       hint?: string;
       /** Number of series left out because every point was zero or null. Set only when dropEmptySeries left some out. */
       omitted_empty_series?: number;
@@ -144615,6 +144647,12 @@ export namespace Schemas {
       compareFilter?: _CompareFilter;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Property filters applied to spans in both windows. */
       filterGroup?: _SpanPropertyFilter[];
       /**
@@ -144694,6 +144732,12 @@ export namespace Schemas {
       compareFilter?: _CompareFilter;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Property filters scoping the spans the breakdown runs over (e.g. only error spans). */
       filterGroup?: _SpanPropertyFilter[];
     }
@@ -144770,6 +144814,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the count. Either a flat list of filters or a nested filter group. */
@@ -144793,6 +144843,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the query. */
@@ -144925,6 +144981,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the query. */
@@ -144980,6 +145042,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Column to order by. Defaults to timestamp. Ordering by timestamp paginates via the keyset cursor ('after'); ordering by duration paginates via 'offset'.
@@ -145049,6 +145117,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the query. */
@@ -145188,6 +145262,12 @@ export namespace Schemas {
       compareFilter?: _CompareFilter;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Additional property filters applied to spans in both windows. */
       filterGroup?: _SpanPropertyFilter[];
     }
@@ -158108,7 +158188,7 @@ export namespace Schemas {
 
     export type IntegrationsEmailStatusRetrieveParams = {
     /**
-     * Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records.
+     * Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records. When the project has checked too often, it answers with the last recorded status.
      */
     refresh?: boolean;
     };
@@ -161168,6 +161248,7 @@ export namespace Schemas {
      * * `survey` - survey
      * * `early_access_feature` - early_access_feature
      * * `hog_flow` - hog_flow
+     * * `canvas` - canvas
      */
     export type SearchListEntitiesItem = typeof SearchListEntitiesItem[keyof typeof SearchListEntitiesItem];
 
@@ -161187,6 +161268,7 @@ export namespace Schemas {
       Survey: 'survey',
       EarlyAccessFeature: 'early_access_feature',
       HogFlow: 'hog_flow',
+      Canvas: 'canvas',
     } as const;
 
     export type SessionRecordingPlaylistsListParams = {

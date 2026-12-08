@@ -45,7 +45,9 @@ from products.tasks.backend.constants import (
     vm_sandbox_origin_rollout_percentages,
 )
 from products.tasks.backend.exceptions import (
+    GitHubRateLimitedError,
     ProcessTaskFatalError,
+    ProcessTaskTransientError,
     SandboxNetworkPolicyError,
     TaskInvalidStateError,
     TaskRunEnrollmentUnavailableError,
@@ -54,6 +56,7 @@ from products.tasks.backend.exceptions import (
 from products.tasks.backend.facade.api import ensure_task_run_session
 from products.tasks.backend.facade.profiles import NetworkAccess, NetworkPolicy
 from products.tasks.backend.feature_flags import own_subscription_cloud_enabled
+from products.tasks.backend.github_api_resume import GitHubApiResumeUnavailable
 from products.tasks.backend.logic.model_access import ModelAccess, resolve_model_access
 from products.tasks.backend.logic.services.agent_egress_enrollment import (
     AgentEgressEnrollmentConfig,
@@ -1055,6 +1058,61 @@ def _agent_egress_observation_config(context: TaskProcessingContext, *, resumed:
     return path
 
 
+def _check_github_api_resume(task_run: TaskRun) -> None:
+    context = {"run_id": str(task_run.id)}
+    try:
+        supported = task_run.supports_github_api_resume()
+    except GitHubApiResumeUnavailable as error:
+        raise ProcessTaskTransientError(str(error), context, cause=error, capture=False) from error
+    if not supported:
+        raise TaskInvalidStateError(
+            "Scoped GitHub API runs cannot be resumed into a successor",
+            context,
+            cause=RuntimeError("GitHub API resume is unsupported"),
+        )
+
+
+def _check_report_implementation_target(task: Task, repository: str | None, run_id: str) -> None:
+    from products.signals.backend.facade.github_optional import (  # noqa: PLC0415
+        RepositoryAccessTemporarilyUnavailable,
+        pilot_repository_integration_id,
+    )
+    from products.signals.backend.facade.report_tasks import is_report_implementation_task  # noqa: PLC0415
+
+    if not is_report_implementation_task(
+        team_id=task.team_id, report_id=str(task.signal_report_source_id), task_id=str(task.id)
+    ):
+        return
+    try:
+        integration_id = pilot_repository_integration_id(task.team_id, repository) if repository else None
+    except RepositoryAccessTemporarilyUnavailable as exc:
+        if exc.wait is None:
+            raise
+        raise GitHubRateLimitedError(
+            "GitHub throttled the implementation access check", {"run_id": run_id}, exc.wait
+        ) from exc
+    if integration_id is None:
+        raise ProcessTaskFatalError(
+            "The project no longer has GitHub access to the implementation repository.",
+            {"run_id": run_id},
+            cause=ValueError("GitHub repository unavailable"),
+            capture=False,
+            type="GitHubRepositoryUnavailable",
+        )
+    if task.github_integration_id != integration_id:
+        updated = Task.objects.filter(
+            pk=task.pk,
+            team_id=task.team_id,
+            created_by_id=task.created_by_id,
+            repository=task.repository,
+            github_integration_id=task.github_integration_id,
+            deleted=False,
+        ).update(github_integration_id=integration_id)
+        if not updated:
+            raise TaskRunNotReadyError("Implementation task changed during its GitHub access check", {"run_id": run_id})
+        task.github_integration_id = integration_id
+
+
 @activity.defn
 @asyncify
 @close_db_connections
@@ -1104,14 +1162,8 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
     assert task.created_by is not None
 
     state = task_run.state or {}
-    if (
-        state.get("resume_from_run_id") or (task.runtime == Task.Runtime.PI and task_run.github_api_read_access is None)
-    ) and not task_run.supports_github_api_resume():
-        raise TaskInvalidStateError(
-            "Scoped GitHub API runs cannot be resumed into a successor",
-            {"run_id": run_id},
-            cause=RuntimeError("GitHub API resume is unsupported"),
-        )
+    if state.get("resume_from_run_id") or (task.runtime == Task.Runtime.PI and task_run.github_api_read_access is None):
+        _check_github_api_resume(task_run)
     trial_origin = task.is_scout_experiment
     with StepTimer("resolve_actor"):
         actor_user = get_task_run_credential_user(task, state)
@@ -1227,6 +1279,8 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
 
     repositories = state.get("repositories")
     run_repository = repositories[0] if isinstance(repositories, list) and repositories else task.repository
+    if task.origin_product == Task.OriginProduct.SIGNAL_REPORT and task.signal_report_source_id:
+        _check_report_implementation_target(task, run_repository, run_id)
 
     log_with_activity_context(
         "Task processing context created",

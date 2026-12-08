@@ -4,7 +4,7 @@ import uuid
 import base64
 import asyncio
 import hashlib
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -16,7 +16,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import connection
+from django.db import connection, transaction
 from django.http import StreamingHttpResponse
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -24,6 +24,7 @@ from django.utils import timezone as django_timezone
 from django.utils.html import escape
 
 import jwt
+import psycopg
 import responses
 import posthoganalytics
 from parameterized import parameterized
@@ -38,6 +39,7 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.clickhouse.query_tagging import get_query_tags
 from posthog.constants import AvailableFeature
+from posthog.dbrouter import ReplicaRouter
 from posthog.models import Integration, Organization, OrganizationMembership, PersonalAPIKey, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken
@@ -2378,30 +2380,38 @@ class TestTaskAPI(BaseTaskAPITest):
             assert response.status_code == status.HTTP_200_OK, response.json()
             assert TaskRun.objects.get(task=task).artifacts == [artifact]
         else:
-            failure_path = (
-                "posthog.storage.object_storage.tag"
-                if failure in ("retention", "partial_retention")
-                else "products.tasks.backend.facade.api._save_artifact_manifest"
-            )
-            with (
-                patch(
-                    failure_path,
-                    side_effect=[None, RuntimeError("Attachment setup failed")]
+
+            def reject_manifest_write(
+                execute: Callable[..., object], sql: str, params: object, many: bool, context: dict[str, object]
+            ) -> object:
+                if failure == "manifest" and sql.startswith('UPDATE "posthog_task_run" SET "artifacts"'):
+                    return execute("SELECT 1 / 0", [], many, context)
+                return execute(sql, params, many, context)
+
+            if failure in ("retention", "partial_retention"):
+                tag.side_effect = (
+                    [None, RuntimeError("Attachment setup failed")]
                     if failure == "partial_retention"
-                    else RuntimeError("Attachment setup failed"),
-                ),
+                    else RuntimeError("Attachment setup failed")
+                )
+            with (
+                connection.execute_wrapper(reject_manifest_write),
                 self.captureOnCommitCallbacks(execute=True),
             ):
                 response = self.client.post(url, payload, format="json")
             assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
-            assert not TaskRun.objects.filter(task=task).exists()
+            failed_run = TaskRun.objects.get(task=task)
+            assert failed_run.status == TaskRun.Status.FAILED
+            assert failed_run.state["pending_artifact_retention"] is True
             assert not TaskWorkflowDispatch.objects.for_team(self.team.id).filter(task_run__task=task).exists()
             assert get_task_staged_artifacts(task, ["artifact-123"]) == ([artifact], [])
 
+            tag.side_effect = None
             with self.captureOnCommitCallbacks(execute=True):
                 response = self.client.post(url, payload, format="json")
             assert response.status_code == status.HTTP_200_OK, response.json()
-            assert TaskRun.objects.filter(task=task).count() == 1
+            assert TaskRun.objects.filter(task=task).count() == 2
+            assert TaskRun.objects.filter(task=task, status=TaskRun.Status.NOT_STARTED).count() == 1
 
     @time_machine.travel("2026-09-18T12:00:00Z", tick=False)
     @patch("products.tasks.backend.facade.api._idling_warm_run_for_task")
@@ -3302,7 +3312,7 @@ class TestTaskAPI(BaseTaskAPITest):
         temporary_failure=False,
         nondefault_account=False,
     ):
-        from products.signals.backend.github_optional import RepositoryAccessTemporarilyUnavailable
+        from products.signals.backend.facade.github_optional import RepositoryAccessTemporarilyUnavailable
         from products.signals.backend.models import SignalReport, SignalReportArtefact
 
         if nondefault_account:
@@ -4658,6 +4668,9 @@ class TestTaskAPI(BaseTaskAPITest):
             ("invalid_parent", False),
             ("cycle", False),
             ("unrelated_scoped", True),
+            ("shared_session", True),
+            ("session_bridge", False),
+            ("foreign_parent", False),
         ]
     )
     def test_github_api_resume_checks_long_histories_with_bounded_queries(self, case: str, allowed: bool) -> None:
@@ -4684,11 +4697,324 @@ class TestTaskAPI(BaseTaskAPITest):
         TaskRun.objects.bulk_create(runs)
         if case == "unrelated_scoped":
             TaskRun.objects.create(task=task, team=self.team, github_api_read_access={"repositories": []})
-        with self.assertNumQueries(1):
+        if case in ("shared_session", "session_bridge"):
+            session = TaskSession.create_for_task(task)
+            task.runs.update(active_task_session=session)
+            if case == "session_bridge":
+                scoped = TaskRun.objects.create(task=task, team=self.team, github_api_read_access={"repositories": []})
+                TaskRun.objects.create(
+                    task=task,
+                    team=self.team,
+                    active_task_session=session,
+                    state={"resume_from_run_id": str(scoped.id)},
+                )
+        if case == "foreign_parent":
+            foreign = TaskRun.objects.create(task=self.create_task(), team=self.team)
+            runs[0].state = {"resume_from_run_id": str(foreign.id)}
+            runs[0].save(update_fields=["state"])
+        with self.assertNumQueries(7):
             assert runs[-1].supports_github_api_resume() is allowed
         if allowed:
             successor = task.create_run(extra_state={"resume_from_run_id": str(runs[-1].id)})
             assert successor.supports_github_api_resume()
+
+    @parameterized.expand(
+        [
+            ("canonical", True),
+            ("hex", True),
+            ("urn", True),
+            ("braces", True),
+            ("null", True),
+            ("oversized", False),
+            ("boolean", False),
+            ("number", False),
+            ("list", False),
+            ("object", False),
+            ("empty", False),
+        ]
+    )
+    def test_github_api_resume_validates_uuid_parent_representations(self, representation: str, allowed: bool) -> None:
+        task = self.create_task()
+        parent = TaskRun.objects.create(task=task, team=self.team)
+        parent_id: object = {
+            "canonical": str(parent.id),
+            "hex": parent.id.hex,
+            "urn": parent.id.urn,
+            "braces": "{" + str(parent.id) + "}",
+            "null": None,
+            "oversized": "{" * 128 + str(parent.id) + "}" * 128,
+            "boolean": False,
+            "number": 0,
+            "list": [],
+            "object": {},
+            "empty": "",
+        }[representation]
+        run = TaskRun.objects.create(task=task, team=self.team, state={"resume_from_run_id": parent_id})
+        assert run.supports_github_api_resume() is allowed
+
+    def test_github_api_resume_uses_the_writer_for_uncommitted_session_members(self) -> None:
+        task = self.create_task(runtime=Task.Runtime.PI)
+        source = self._github_api_resume_history(task, 1)[0]
+        with (
+            transaction.atomic(),
+            override_settings(DATABASE_ROUTERS=[ReplicaRouter(opt_in={"TaskRun"})]),
+        ):
+            successor = TaskRun.objects.create(
+                task=task, team=self.team, active_task_session_id=source.active_task_session_id
+            )
+            assert successor.supports_github_api_resume()
+            TaskRun.objects.filter(id=source.id).update(github_api_read_access={"repositories": []})
+            assert not successor.supports_github_api_resume()
+
+    @parameterized.expand([("chain", 3, True), ("chain", 4, False), ("session", 3, True), ("session", 4, False)])
+    def test_github_api_resume_bounds_the_reachable_history(self, shape: str, count: int, allowed: bool) -> None:
+        task = self.create_task()
+        session = TaskSession.create_for_task(task) if shape == "session" else None
+        runs: list[TaskRun] = []
+        for _ in range(count):
+            runs.append(
+                TaskRun(
+                    task=task,
+                    team=self.team,
+                    active_task_session=session,
+                    state={"resume_from_run_id": str(runs[-1].id)} if runs and shape == "chain" else {},
+                )
+            )
+        TaskRun.objects.bulk_create(runs)
+        TaskRun.objects.bulk_create(
+            [TaskRun(task=task, team=self.team, github_api_read_access={"repositories": []}) for _ in range(10)]
+        )
+        with patch("products.tasks.backend.github_api_resume.MAX_RESUME_HISTORY_RUNS", 3):
+            assert runs[-1].supports_github_api_resume() is allowed
+
+    @parameterized.expand([(1,), (2,)])
+    @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
+    def test_github_api_resume_timeout_can_be_retried(self, delayed_check: int, mock_workflow: MagicMock) -> None:
+        task = self.create_task()
+        run = TaskRun.objects.create(task=task, team=self.team, status=TaskRun.Status.COMPLETED)
+        checks = 0
+
+        def delayed_query(
+            execute: Callable[..., object], sql: str, params: object, many: bool, context: dict[str, object]
+        ) -> object:
+            nonlocal checks
+            if sql.lstrip().startswith("WITH RECURSIVE"):
+                checks += 1
+                if checks == delayed_check:
+                    return execute("SELECT pg_sleep(%s)", [0.1], many, context)
+            return execute(sql, params, many, context)
+
+        endpoint = f"/api/projects/@current/tasks/{task.id}/run/"
+        payload = {"resume_from_run_id": str(run.id)}
+        with (
+            connection.execute_wrapper(delayed_query),
+            patch("products.tasks.backend.github_api_resume.RESUME_HISTORY_TIMEOUT_MS", 10),
+        ):
+            response = self.client.post(endpoint, payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(response.json(), {"error": "Couldn't check run history. Try again."})
+        self.assertEqual(response["Retry-After"], "1")
+        self.assertEqual(task.runs.count(), 1)
+        mock_workflow.assert_not_called()
+        response = self.client.post(endpoint, payload, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(task.runs.count(), 2)
+
+    def _github_api_resume_history(self, task: Task, count: int) -> list[TaskRun]:
+        session = TaskSession.create_for_task(task) if task.runtime == Task.Runtime.PI else None
+        runs: list[TaskRun] = []
+        for _ in range(count):
+            runs.append(
+                TaskRun(
+                    task=task,
+                    team=self.team,
+                    status=TaskRun.Status.COMPLETED,
+                    active_task_session=session,
+                    state={"resume_from_run_id": str(runs[-1].id)} if runs and session is None else {},
+                )
+            )
+        TaskRun.objects.bulk_create(runs)
+        return runs
+
+    @parameterized.expand([("session",), ("personal_key",), ("other_project",)])
+    @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
+    def test_github_api_resume_contention_can_be_retried(self, auth: str, _dispatch: MagicMock) -> None:
+        task = self.create_task()
+        source = self._github_api_resume_history(task, 1)[0]
+        if auth == "personal_key":
+            key = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                user=self.user, label="resume", secure_value=hash_key_value(key), scopes=["task:read", "task:write"]
+            )
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
+        endpoint = f"/api/projects/{self.team.id}/tasks/{task.id}/run/"
+        payload = {"resume_from_run_id": str(source.id)}
+        with psycopg.connect(**connection.get_connection_params()) as blocker:
+            blocker.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                [f"tasks-resume-history:{self.team.id + (auth == 'other_project')}"],
+            )
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.post(endpoint, payload, format="json")
+            if auth == "other_project":
+                assert response.status_code == status.HTTP_200_OK
+                assert task.runs.count() == 2
+                return
+            assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+            assert response["Retry-After"] == "1"
+            assert task.runs.count() == 1
+            assert not any("WITH RECURSIVE" in query["sql"] for query in queries)
+        response = self.client.post(endpoint, payload, format="json")
+        assert response.status_code == status.HTTP_200_OK
+        assert task.runs.count() == 2
+
+    @parameterized.expand([(Task.Runtime.ACP, 2), (Task.Runtime.ACP, 3), (Task.Runtime.PI, 2), (Task.Runtime.PI, 3)])
+    @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
+    def test_github_api_resume_reserves_the_successor(
+        self, runtime: Task.Runtime, count: int, _dispatch: MagicMock
+    ) -> None:
+        task = self.create_task(runtime=runtime)
+        source = self._github_api_resume_history(task, count)[-1]
+        with patch("products.tasks.backend.github_api_resume.MAX_RESUME_HISTORY_RUNS", 3):
+            response = self.client.post(
+                f"/api/projects/@current/tasks/{task.id}/run/",
+                {"resume_from_run_id": str(source.id)},
+                format="json",
+            )
+            allowed = count < 3
+            assert response.status_code == (status.HTTP_200_OK if allowed else status.HTTP_400_BAD_REQUEST)
+            assert task.runs.count() == count + allowed
+            assert source.supports_github_api_resume()
+            if allowed:
+                successor = TaskRun.objects.get(id=response.json()["run"]["id"])
+                assert successor.supports_github_api_resume()
+
+    @parameterized.expand([(Task.Runtime.ACP, False), (Task.Runtime.ACP, True), (Task.Runtime.PI, False)])
+    @time_machine.travel("2026-09-18T12:00:00Z", tick=False)
+    def test_github_api_resume_refusal_preserves_staged_retention(self, runtime: Task.Runtime, scheduled: bool) -> None:
+        task = self.create_task(runtime=runtime)
+        source = self._github_api_resume_history(task, 3)[-1]
+        artifact = build_task_artifact_entry(
+            artifact_id="resume-attachment",
+            name="spec.txt",
+            artifact_type="user_attachment",
+            source="user_attachment",
+            size=32,
+            content_type="text/plain",
+            storage_path=f"tasks/artifacts/team_{self.team.id}/task_{task.id}/staged/resume-attachment/spec.txt",
+        )
+        cache_task_staged_artifact(task, artifact)
+        tags = {artifact["storage_path"]: {"ttl_days": "1", "team_id": str(self.team.id)}}
+        payload: dict[str, Any] = {
+            "resume_from_run_id": str(source.id),
+            "pending_user_artifact_ids": ["resume-attachment"],
+        }
+        if scheduled:
+            payload["scheduled_at"] = "2026-09-19T12:00:00Z"
+        with (
+            patch("products.tasks.backend.github_api_resume.MAX_RESUME_HISTORY_RUNS", 3),
+            patch.object(object_storage, "tag", side_effect=lambda path, value: tags.update({path: value})),
+            patch.object(object_storage, "head_object_strict", return_value={"LastModified": django_timezone.now()}),
+        ):
+            response = self.client.post(f"/api/projects/@current/tasks/{task.id}/run/", payload, format="json")
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "resume_from_run_id"
+        assert task.runs.count() == 3
+        assert tags[artifact["storage_path"]]["ttl_days"] == "1"
+        assert get_task_staged_artifacts(task, ["resume-attachment"]) == ([artifact], [])
+
+    @parameterized.expand([("growth", False), ("growth", True), ("timeout", True)])
+    @time_machine.travel("2026-09-18T12:00:00Z", tick=False)
+    @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
+    def test_github_api_resume_rolls_back_a_session_that_grows_after_admission(
+        self, failure: str, scheduled: bool, _dispatch: MagicMock
+    ) -> None:
+        task = self.create_task(runtime=Task.Runtime.ACP if scheduled else Task.Runtime.PI)
+        source = self._github_api_resume_history(task, 2)[-1]
+        grew = False
+        artifact = build_task_artifact_entry(
+            artifact_id="resume-attachment",
+            name="spec.txt",
+            artifact_type="user_attachment",
+            source="user_attachment",
+            size=32,
+            content_type="text/plain",
+            storage_path=f"tasks/artifacts/team_{self.team.id}/task_{task.id}/staged/resume-attachment/spec.txt",
+        )
+        cache_task_staged_artifact(task, artifact)
+        tags = {artifact["storage_path"]: {"ttl_days": "1", "team_id": str(self.team.id)}}
+
+        def grow_after_check(
+            execute: Callable[..., object], sql: str, params: object, many: bool, context: dict[str, object]
+        ) -> object:
+            nonlocal grew
+            if sql.lstrip().startswith("WITH RECURSIVE") and grew and failure == "timeout":
+                return execute("SELECT pg_sleep(%s)", [0.1], many, context)
+            result = execute(sql, params, many, context)
+            if sql.lstrip().startswith("WITH RECURSIVE") and not grew:
+                grew = True
+                added = TaskRun.objects.create(
+                    task=task,
+                    team=self.team,
+                    status=TaskRun.Status.COMPLETED,
+                    active_task_session_id=source.active_task_session_id,
+                    state=source.state if scheduled else {},
+                )
+                if scheduled:
+                    TaskRun.update_state_atomic(source.id, updates={"resume_from_run_id": str(added.id)})
+            return result
+
+        with (
+            patch("products.tasks.backend.github_api_resume.MAX_RESUME_HISTORY_RUNS", 3),
+            patch("products.tasks.backend.github_api_resume.RESUME_HISTORY_TIMEOUT_MS", 10),
+            connection.execute_wrapper(grow_after_check),
+            patch.object(object_storage, "tag", side_effect=lambda path, value: tags.update({path: value})),
+            patch.object(object_storage, "head_object_strict", return_value={"LastModified": django_timezone.now()}),
+        ):
+            response = self.client.post(
+                f"/api/projects/@current/tasks/{task.id}/run/",
+                {
+                    "resume_from_run_id": str(source.id),
+                    **({"scheduled_at": "2026-09-19T12:00:00Z"} if scheduled else {}),
+                    "pending_user_artifact_ids": ["resume-attachment"],
+                },
+                format="json",
+            )
+            assert response.status_code == (
+                status.HTTP_503_SERVICE_UNAVAILABLE if failure == "timeout" else status.HTTP_400_BAD_REQUEST
+            )
+            assert task.runs.count() == 3
+            assert not task.runs.exclude(status=TaskRun.Status.COMPLETED).exists()
+            assert tags[artifact["storage_path"]]["ttl_days"] == "1"
+            assert get_task_staged_artifacts(task, ["resume-attachment"]) == ([artifact], [])
+
+    @parameterized.expand([(1, 2), (1, 1), (2, 1)])
+    @patch("products.tasks.backend.presentation.views.api.TaskViewSet._warm_enabled", return_value=True)
+    @patch("products.tasks.backend.facade.api._resolve_cloud_pr_authorship_mode", return_value=(None, None))
+    @patch("products.tasks.backend.logic.services.warm.is_team_limited", return_value=False)
+    @patch("products.tasks.backend.logic.services.warm.execute_task_processing_workflow")
+    def test_github_api_resume_warm_history_limit_returns_empty(
+        self,
+        count: int,
+        limit: int,
+        _dispatch: MagicMock,
+        _limited: MagicMock,
+        _authorship: MagicMock,
+        _enabled: MagicMock,
+    ) -> None:
+        task = self.create_task()
+        source = self._github_api_resume_history(task, count)[-1]
+        with patch("products.tasks.backend.github_api_resume.MAX_RESUME_HISTORY_RUNS", limit):
+            response = self.client.post(
+                f"/api/projects/@current/tasks/{task.id}/warm/",
+                {"resume_from_run_id": str(source.id)},
+                format="json",
+            )
+        assert response.status_code == status.HTTP_200_OK
+        assert task.runs.count() == count + (count < limit)
+        if count >= limit:
+            assert response.content == b""
 
     @parameterized.expand([({"pr_base_branch": "main"},), ({"pr_base_branch": None},), ({},)])
     @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
@@ -4697,13 +5023,21 @@ class TestTaskAPI(BaseTaskAPITest):
         previous_run = TaskRun.objects.create(
             task=task, team=self.team, status=TaskRun.Status.COMPLETED, state=base_state
         )
-        response = self.client.post(
-            f"/api/projects/@current/tasks/{task.id}/run/",
-            {"resume_from_run_id": str(previous_run.id), "branch": "other"},
-            format="json",
-        )
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(task.runs.count(), 1)
+        with psycopg.connect(**connection.get_connection_params()) as blocker:
+            blocker.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                [f"tasks-resume-history:{self.team.id}"],
+            )
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.post(
+                    f"/api/projects/@current/tasks/{task.id}/run/",
+                    {"resume_from_run_id": str(previous_run.id), "branch": "other"},
+                    format="json",
+                )
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(task.runs.count(), 1)
+            assert not any("WITH RECURSIVE" in query["sql"] for query in queries)
+            assert not any("pg_try_advisory_xact_lock" in query["sql"] for query in queries)
         mock_workflow.assert_not_called()
 
     @parameterized.expand(
@@ -9033,6 +9367,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 "analytics_query_context": [],
                 "sandbox_oauth_token_ids": ["server-token-id"],
                 "resume_from_run_id": "server-resume-id",
+                "pending_artifact_retention": True,
                 "systemPrompt": system_prompt,
                 "claude_model_access": "own-subscription",
                 "claude_subscription_user_id": self.user.id,
@@ -9113,6 +9448,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "analytics_query_context": [{"kind": "private"}],
                     "sandbox_oauth_token_ids": ["forged-token-id"],
                     "resume_from_run_id": "caller-resume-id",
+                    "pending_artifact_retention": False,
                     "systemPrompt": "Caller-controlled instructions",
                     "claude_model_access": "posthog-gateway",
                     "claude_subscription_user_id": self.user.id + 1,
@@ -9194,6 +9530,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["claude_subscription_user_id"] == self.user.id
         assert run.state["analytics_query_context"] == []
         assert run.state["resume_from_run_id"] == "server-resume-id"
+        assert run.state["pending_artifact_retention"] is True
         assert run.state["sandbox_oauth_token_ids"] == ["server-token-id"]
         assert run.state["github_credential_source"] == "caller_token"
         assert run.state["loop_id"] == "server-loop-id"
@@ -9278,6 +9615,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "sandbox_oauth_token_ids",
                     "resume_from_run_id",
                     "resume_from_run_id",
+                    "pending_artifact_retention",
                     "systemPrompt",
                     "claude_model_access",
                     "claude_subscription_user_id",
@@ -9354,6 +9692,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["handoff_resume_idle"] is False
         assert run.state["workflow_id"] == "wf-real"  # protected key survives removal
         assert run.state["pending_dispatch"] == {"workflow_id_prefix": "review-real", "create_pr": True}
+        assert run.state["pending_artifact_retention"] is True
         assert run.state["sandbox_gone"] is False  # protected key survives removal
         # Dropping the model posture is as good as repointing it: the processing context reads these
         # back with .get(), so an absent key silently falls back to the runtime's default rather than
@@ -20288,7 +20627,7 @@ class TestSandboxCustomImageAPI(BaseTaskAPITest):
         self.assertEqual(response.json()["status"], "scanning")
         image.refresh_from_db()
         self.assertEqual(image.spec["apt_packages"], ["jq"])
-        mock_workflow.assert_called_once_with(str(image.id), self.team.id)
+        mock_workflow.assert_called_once_with(str(image.id), self.team.id, started_by_user_id=self.user.id)
         logged_changes = []
         for log in ActivityLog.objects.filter(
             scope="SandboxCustomImage", item_id=str(image.id), activity="updated", user=self.user

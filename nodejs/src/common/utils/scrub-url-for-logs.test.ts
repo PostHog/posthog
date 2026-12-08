@@ -10,12 +10,7 @@ type Cases = {
 }
 const readCases = (file: string): Cases =>
     parseJSON(readFileSync(path.join(__dirname, '../../../../common/log-scrubbing', file), 'utf8')) as Cases
-const shared = readCases('cases.json')
-const pendingRust = readCases('cases-pending-rust.json')
-const cases: Cases = {
-    text: [...shared.text, ...pendingRust.text],
-    fields: [...shared.fields, ...pendingRust.fields],
-}
+const cases = readCases('cases.json')
 
 describe('log scrubbing', () => {
     test.each(cases.text)('scrubLogText %j', (input, expected) => {
