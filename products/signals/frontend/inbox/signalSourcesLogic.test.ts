@@ -22,8 +22,6 @@ import {
     IntegrationType,
 } from '~/types'
 
-import { sourcesDataLogic } from 'products/data_warehouse/frontend/shared/logics/sourcesDataLogic'
-
 import * as signalsApi from '../generated/api'
 import type { InboxOnboardingDraftApi, InboxOnboardingStateApi, SignalSourceConfigApi } from '../generated/api.schemas'
 import { signalSourcesLogic } from './signalSourcesLogic'
@@ -106,9 +104,21 @@ describe('signalSourcesLogic', () => {
         useMocks({
             get: {
                 '/api/projects/:team_id/signals/onboarding/': () => [200, onboardingState],
-                '/api/environments/:team_id/external_data_sources/': () => [
+                '/api/environments/:team_id/external_data_sources/': ({ request }) => [
                     200,
-                    { results: warehouseSources, count: warehouseSources.length, next: null, previous: null },
+                    {
+                        results:
+                            new URL(request.url).searchParams.get('include_schemas') === 'false'
+                                ? warehouseSources.map(({ id, source_type }) => ({ id, source_type }))
+                                : warehouseSources,
+                        count: warehouseSources.length,
+                        next: null,
+                        previous: null,
+                    },
+                ],
+                '/api/projects/:team_id/external_data_sources/:id/': ({ params }) => [
+                    200,
+                    warehouseSources.find((source) => source.id === params.id),
                 ],
                 '/api/projects/:team_id/error_tracking/issues/exists/': { exists: false },
                 '/api/projects/:team_id/signals/source_configs/': () => [
@@ -132,7 +142,43 @@ describe('signalSourcesLogic', () => {
         logic?.unmount()
     })
 
-    // The cached sources list is null right after mount (loadSources is debounced). Reading it
+    it.each([false, true])('loads connections without table schemas (paginated=%s)', async (paginated) => {
+        const requests: URL[] = []
+        useMocks({
+            get: {
+                '/api/projects/:team_id/external_data_sources/': ({ request }) => {
+                    const url = new URL(request.url)
+                    requests.push(url)
+                    const nextPage = paginated && !url.searchParams.has('offset')
+                    return [
+                        200,
+                        {
+                            count: paginated ? 2 : 1,
+                            results: nextPage
+                                ? [{ id: 'unrelated', source_type: 'Stripe' }]
+                                : [{ id: 'jira', source_type: 'Jira' }],
+                            next: nextPage
+                                ? `${url.origin}${url.pathname}?compact=true&include_schemas=false&offset=1`
+                                : null,
+                            previous: null,
+                        },
+                    ]
+                },
+            },
+        })
+
+        await expectLogic(logic, () => logic.actions.loadSources()).toFinishAllListeners()
+
+        expect(requests).toHaveLength(paginated ? 2 : 1)
+        for (const url of requests) {
+            expect(url.searchParams.get('compact')).toBe('true')
+            expect(url.searchParams.get('include_schemas')).toBe('false')
+        }
+        expect(logic.values.externalSourceStates.jira.connected).toBe(true)
+        expect(logic.values.sourcesLoadError).toBe(false)
+    })
+
+    // The cached sources list is null right after mount. Reading it
     // directly misread that as "no source connected" and opened the connect form, duplicating an
     // already-connected source. Enabling must reuse the existing source; only a genuinely empty
     // account should reach the connect form.
@@ -223,7 +269,7 @@ describe('signalSourcesLogic', () => {
                 },
             })
             logic.actions.loadSourceConfigsSuccess([])
-            sourcesDataLogic.actions.loadSourcesSuccess({ results: warehouseSources, next: null, previous: null })
+            logic.actions.loadSourcesSuccess({ results: warehouseSources, next: null, previous: null })
             await expectLogic(logic, () =>
                 logic.actions.initiateDataWarehouseSourceToggle(source)
             ).toFinishAllListeners()
@@ -256,7 +302,7 @@ describe('signalSourcesLogic', () => {
             },
         ]
         logic.actions.loadSourceConfigsSuccess([])
-        sourcesDataLogic.actions.loadSourcesSuccess({ results: warehouseSources, next: null, previous: null })
+        logic.actions.loadSourcesSuccess({ results: warehouseSources, next: null, previous: null })
 
         await expectLogic(logic, () =>
             logic.actions.initiateDataWarehouseSourceToggle('google_search_console')
@@ -351,7 +397,7 @@ describe('signalSourcesLogic', () => {
             },
         })
         logic.actions.loadSourceConfigsSuccess([])
-        sourcesDataLogic.actions.loadSourcesSuccess({ results: warehouseSources, next: null, previous: null })
+        logic.actions.loadSourcesSuccess({ results: warehouseSources, next: null, previous: null })
 
         await expectLogic(logic, () =>
             logic.actions.initiateDataWarehouseSourceToggle('github_dependabot')
@@ -439,7 +485,7 @@ describe('signalSourcesLogic', () => {
         integrationsLogic.actions.clearIntegrations()
         integrationsLogic.actions.loadIntegrations()
         logic.actions.loadSourceConfigsSuccess([])
-        sourcesDataLogic.actions.loadSourcesSuccess({ results: [], next: null, previous: null })
+        logic.actions.loadSourcesSuccess({ results: [], next: null, previous: null })
 
         expect(logic.values.visibleSourceRecommendations).toEqual([])
 
@@ -468,7 +514,7 @@ describe('signalSourcesLogic', () => {
 
         const recommended = (): string[][] =>
             logic.values.visibleSourceRecommendations.map(({ agent, reason }) => [agent.source, reason])
-        sourcesDataLogic.actions.loadSourcesSuccess({ results: [], next: null, previous: null })
+        logic.actions.loadSourcesSuccess({ results: [], next: null, previous: null })
         expect(recommended()).toEqual([
             ['github', 'integration'],
             ['linear', 'default'],
@@ -478,10 +524,10 @@ describe('signalSourcesLogic', () => {
             draft: declinedJiraDraft,
             completed_at: '2024-03-10T00:00:00Z',
         })
-        sourcesDataLogic.actions.loadSourcesSuccess({
+        logic.actions.loadSourcesSuccess({
             results: [
-                { ...githubSource, source_type: 'Jira', created_at: '2024-03-01T00:00:00Z' },
-                { ...githubSource, id: 'source-gitea', source_type: 'Gitea', created_at: '2024-03-20T00:00:00Z' },
+                { ...githubSource, source_type: 'Jira' },
+                { ...githubSource, id: 'source-gitea', source_type: 'Gitea' },
             ],
             next: null,
             previous: null,
@@ -505,11 +551,11 @@ describe('signalSourcesLogic', () => {
             id: source_type,
             source_type,
         }))
-        sourcesDataLogic.actions.loadSourcesSuccess({ results: connectedSources, next: null, previous: null })
+        logic.actions.loadSourcesSuccess({ results: connectedSources, next: null, previous: null })
         expect(recommended()).toEqual([['github', 'integration']])
         logic.actions.hideSourceRecommendations()
         expect(recommended()).toEqual([])
-        sourcesDataLogic.actions.loadSourcesSuccess({
+        logic.actions.loadSourcesSuccess({
             results: [...connectedSources, { ...githubSource, id: 'rollbar', source_type: 'Rollbar' }],
             next: null,
             previous: null,
@@ -553,7 +599,7 @@ describe('signalSourcesLogic', () => {
     ])('refreshes recommendations after $name', async (state) => {
         warehouseSources = [{ ...githubSource, source_type: 'Jira', created_at: '2024-03-01T00:00:00Z' }]
         onboardingState = { draft: state.draft, completed_at: null }
-        sourcesDataLogic.actions.loadSourcesSuccess({ results: warehouseSources, next: null, previous: null })
+        logic.actions.loadSourcesSuccess({ results: warehouseSources, next: null, previous: null })
         await expectLogic(logic, () => logic.actions.loadSourceConfigs()).toFinishAllListeners()
         expect(logic.values.recommendedSources.map(({ agent }) => agent.source)).toEqual(['jira'])
 
@@ -621,55 +667,68 @@ describe('signalSourcesLogic', () => {
     })
 
     it('keeps an enabled source enabled when its config loads during the source lookup', async () => {
-        let resolveSources!: (sources: Awaited<ReturnType<typeof api.externalDataSources.list>>) => void
-        const sourcesPromise = new Promise<Awaited<ReturnType<typeof api.externalDataSources.list>>>((resolve) => {
-            resolveSources = resolve
+        const lookup = deferred<void>()
+        const writes: unknown[] = []
+        warehouseSources = [githubSource]
+        useMocks({
+            get: {
+                '/api/projects/:team_id/external_data_sources/': async () => {
+                    await lookup.promise
+                    return [200, { results: [{ id: githubSource.id, source_type: 'Github' }], next: null }]
+                },
+            },
+            patch: {
+                '/api/projects/:team_id/signals/source_configs/:id/': async ({ request }) => {
+                    writes.push(await request.json())
+                    return [200, githubIssuesConfig]
+                },
+            },
         })
-        const listSources = jest.spyOn(api.externalDataSources, 'list').mockReturnValue(sourcesPromise)
-        const updateSourceConfig = jest.spyOn(api.signalSourceConfigs, 'update').mockResolvedValue(githubIssuesConfig)
 
         logic.actions.initiateDataWarehouseSourceToggle('github')
         expect(logic.values.isGithubIssuesToggling).toBe(true)
         logic.actions.loadSourceConfigsSuccess([githubIssuesConfig])
-        resolveSources({
-            results: [githubSource],
-            next: null,
-            previous: null,
-        })
+        lookup.resolve()
 
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(listSources).toHaveBeenCalledTimes(1)
-        expect(updateSourceConfig).not.toHaveBeenCalled()
+        expect(writes).toEqual([])
         expect(logic.values.githubIssuesConfig?.enabled).toBe(true)
         expect(logic.values.isGithubIssuesToggling).toBe(false)
     })
 
     it('ignores repeated clicks while the source lookup is pending', async () => {
-        let resolveSources!: (sources: Awaited<ReturnType<typeof api.externalDataSources.list>>) => void
-        const sourcesPromise = new Promise<Awaited<ReturnType<typeof api.externalDataSources.list>>>((resolve) => {
-            resolveSources = resolve
+        const lookup = deferred<void>()
+        const requested = deferred<void>()
+        const writes: unknown[] = []
+        warehouseSources = [githubSource]
+        useMocks({
+            get: {
+                '/api/projects/:team_id/external_data_sources/': async () => {
+                    requested.resolve()
+                    await lookup.promise
+                    return [200, { results: [{ id: githubSource.id, source_type: 'Github' }], next: null }]
+                },
+            },
+            post: {
+                '/api/projects/:team_id/signals/source_configs/': async ({ request }) => {
+                    writes.push(await request.json())
+                    return [200, githubIssuesConfig]
+                },
+            },
         })
-        const listSources = jest.spyOn(api.externalDataSources, 'list').mockReturnValue(sourcesPromise)
-        const createSourceConfig = jest
-            .spyOn(signalsApi, 'signalsSourceConfigsCreate')
-            .mockResolvedValue(githubIssuesConfig as SignalSourceConfigApi)
         logic.actions.loadSourceConfigsSuccess([])
 
         logic.actions.initiateDataWarehouseSourceToggle('github')
+        await requested.promise
         logic.actions.initiateDataWarehouseSourceToggle('github')
 
         expect(logic.values.isGithubIssuesToggling).toBe(true)
-        expect(listSources).toHaveBeenCalledTimes(1)
-        resolveSources({
-            results: [githubSource],
-            next: null,
-            previous: null,
-        })
+        lookup.resolve()
 
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(createSourceConfig).toHaveBeenCalledTimes(1)
+        expect(writes).toEqual([{ source_product: 'github', source_type: 'issue', enabled: true, config: {} }])
         expect(logic.values.isGithubIssuesToggling).toBe(false)
     })
 
