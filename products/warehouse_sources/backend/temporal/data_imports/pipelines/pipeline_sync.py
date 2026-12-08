@@ -584,7 +584,10 @@ async def validate_schema_and_update_table(
             raw_db_columns = table_created.get_columns(safe_expose_ch_error=False)
             db_columns = {key: str(column.get("clickhouse", "")) for key, column in raw_db_columns.items()}
 
+            selection_changed = False
+
             def _persist_columns() -> None:
+                nonlocal selection_changed
                 with transaction.atomic():
                     # select_for_update prevents two concurrent sync operations from
                     # causing a lost-update: both would read the current columns,
@@ -592,27 +595,29 @@ async def validate_schema_and_update_table(
                     # Use raw_objects to skip the default manager's select_related —
                     # its nullable LEFT JOINs are rejected by Postgres under FOR UPDATE.
                     table_for_update = DataWarehouseTable.raw_objects.select_for_update().get(id=table_created.id)
+                    # schema could have been deleted or had its column selection edited while get_columns() ran
+                    schema_model = (
+                        ExternalDataSchema.objects.select_for_update(of=("self",))
+                        .prefetch_related("source")
+                        .exclude(deleted=True)
+                        .get(id=_schema_id, team_id=team_id)
+                    )
+                    selection_changed = schema_model.enabled_columns != external_data_schema.enabled_columns
+                    current_primary_keys = primary_keys or schema_model.primary_key_columns
                     existing_columns = table_for_update.columns or {}
                     columns = merge_columns(db_columns, table_schema_dict or {}, existing_columns)
-                    # Project to enabled_columns so disabled columns the user already deselected don't
-                    # creep back into HogQL via the Delta schema (which still contains them historically).
+                    # Project to the latest enabled_columns so disabled columns the user already deselected
+                    # don't creep back into HogQL via the Delta schema or a stale pre-edit snapshot.
                     columns = filter_dwh_columns_by_enabled_columns(
                         columns,
-                        external_data_schema.enabled_columns,
-                        effective_primary_keys,
-                        external_data_schema.incremental_field,
+                        schema_model.enabled_columns,
+                        current_primary_keys,
+                        schema_model.incremental_field,
                     )
                     table_for_update.set_columns(columns)
                     table_for_update.save(update_fields=["columns", "column_order"])
                     # Keep local reference in sync
                     table_created.set_columns(columns)
-
-                    # schema could have been deleted by this point
-                    schema_model = (
-                        ExternalDataSchema.objects.prefetch_related("source")
-                        .exclude(deleted=True)
-                        .get(id=_schema_id, team_id=team_id)
-                    )
 
                     schema_model.table = table_created
                     schema_model.save()
@@ -622,7 +627,7 @@ async def validate_schema_and_update_table(
             # stale. A dropped connection mid-atomic-block rolls the block back, so retrying it whole
             # is safe.
             retry_on_db_connection_drop(_persist_columns)
-            if fingerprint is not None:
+            if fingerprint is not None and not selection_changed:
                 _record_registered_schema_fingerprint(_schema_id, team_id, fingerprint, logger)
 
         except ServerException as err:
@@ -786,18 +791,38 @@ async def register_cdc_companion_table(
 
             raw_db_columns = companion_table.get_columns()
             db_columns = {key: str(column.get("clickhouse", "")) for key, column in raw_db_columns.items()}
-            existing_columns = companion_table.columns or {}
-            columns = merge_columns(db_columns, table_schema_dict or {}, existing_columns)
-            if project_columns is not None:
-                columns = project_columns(columns)
 
             def _persist_columns() -> None:
-                with transaction.atomic():
-                    companion_table.set_columns(columns)
-                    companion_table.save(update_fields=["columns", "column_order"])
+                from products.warehouse_sources.backend.temporal.data_imports.incremental_history import (
+                    registered_history_columns,
+                )
 
-                    if set_as_schema_table:
-                        ExternalDataSchema.objects.filter(id=schema_id, team_id=team_id).update(table=companion_table)
+                with transaction.atomic():
+                    table_for_update = DataWarehouseTable.raw_objects.select_for_update().get(id=companion_table.id)
+                    schema_model = (
+                        ExternalDataSchema.objects.select_for_update(of=("self",))
+                        .exclude(deleted=True)
+                        .filter(id=schema_id, team_id=team_id)
+                        .first()
+                    )
+                    existing_columns = table_for_update.columns or {}
+                    columns = merge_columns(db_columns, table_schema_dict or {}, existing_columns)
+                    if project_columns is not None:
+                        columns = project_columns(columns)
+                    if schema_model is not None and schema_model.enabled_columns is not None:
+                        columns = registered_history_columns(
+                            columns,
+                            schema_model.enabled_columns,
+                            schema_model.primary_key_columns,
+                            schema_model.incremental_field,
+                        )
+                    table_for_update.set_columns(columns)
+                    table_for_update.save(update_fields=["columns", "column_order"])
+                    companion_table.set_columns(columns)
+
+                    if set_as_schema_table and schema_model is not None:
+                        schema_model.table = table_for_update
+                        schema_model.save(update_fields=["table", "updated_at"])
 
             # get_columns() above retries against ClickHouse the same way and can also block for
             # minutes, long enough for the pooled connection to go stale. A dropped connection rolls

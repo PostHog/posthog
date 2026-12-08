@@ -426,7 +426,16 @@ def drop_history_table(
         assert_history_table_droppable(locked, keeps_history=locked.keeps_history and not rebuilding)
         _delete_history_files(schema, folder_name, staging_folder_name)
         config = dict(locked.sync_type_config or {})
-        cleared_history_pending = config.pop("history_pending_masked_columns", None) is not None
+        cleared_history_pending = False
+        raw_by_table = config.get("history_pending_masks_by_table_id")
+        if isinstance(raw_by_table, dict) and str(table.id) in raw_by_table:
+            updated_by_table = dict(raw_by_table)
+            updated_by_table.pop(str(table.id), None)
+            if updated_by_table:
+                config["history_pending_masks_by_table_id"] = updated_by_table
+            else:
+                config.pop("history_pending_masks_by_table_id", None)
+            cleared_history_pending = True
         if not keep:
             config.pop(HISTORY_NAMING_OPTION, None)
         states = config.get(QUERY_FOLDER_STATE_KEY)

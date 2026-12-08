@@ -7606,7 +7606,9 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
             assert mask_resp.status_code == 200, mask_resp.json()
             schema.refresh_from_db()
             history_table.refresh_from_db()
-            assert schema.sync_type_config.get("history_pending_masked_columns") == ["email"]
+            assert schema.sync_type_config.get("history_pending_masks_by_table_id") == {
+                str(history_table.id): ["email"]
+            }
             assert "pending_masked_columns" not in (history_table.options or {})
 
             switch_resp = self.client.patch(
@@ -7625,16 +7627,17 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         history_table.refresh_from_db()
         assert "mask_rebuild_pending" not in (schema.sync_type_config or {})
         assert "email" in consolidated.hogql_definition().fields
-        assert schema.sync_type_config.get("history_pending_masked_columns") == ["email"]
+        assert schema.sync_type_config.get("history_pending_masks_by_table_id") == {str(history_table.id): ["email"]}
         assert "email" not in history_table.hogql_definition().fields
 
         options_resp = self.client.patch(
             f"/api/projects/{self.team.pk}/warehouse_tables/{history_table.id}/",
-            data={"options": {}},
+            data={"name": "renamed_invoices_history", "options": {}},
             format="json",
         )
         assert options_resp.status_code == 200, options_resp.json()
         history_table.refresh_from_db()
+        assert history_table.name == "renamed_invoices_history"
         assert "email" not in history_table.hogql_definition().fields
 
         from products.warehouse_sources.backend.facade.api import warehouse_table_ids_with_mask_rebuild_state
@@ -7642,6 +7645,63 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         states = {state.table_id: state.pending for state in warehouse_table_ids_with_mask_rebuild_state(self.team.pk)}
         assert states.get(consolidated.id) is False
         assert states.get(history_table.id) is True
+
+    def test_hogql_definition_enforces_current_enabled_columns(self) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        table = DataWarehouseTable.objects.create(
+            name="stripe_customer",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/customer/*",
+            queryable_folder="customer__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        ExternalDataSchema.objects.create(
+            name="Customer",
+            team=self.team,
+            source=source,
+            table=table,
+            should_sync=True,
+            enabled_columns=["id"],
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+        )
+
+        # Even if stale columns remain on the table row, hogql_definition enforces enabled_columns.
+        assert "email" not in table.hogql_definition().fields
+        assert "id" in table.hogql_definition().fields
+
+    def test_webhook_discovery_failure_rejects_mask_edit(self) -> None:
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_type=ExternalDataSourceType.SLACK,
+            job_inputs={"integration_id": 1},
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="C12345",
+            team=self.team,
+            source=source,
+            sync_type=ExternalDataSchema.SyncType.WEBHOOK,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "ts", "data_type": "string", "is_nullable": False},
+                        {"name": "text", "data_type": "string", "is_nullable": True},
+                    ]
+                }
+            },
+        )
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.discover_existing_schema",
+            side_effect=RuntimeError("slack unavailable"),
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"masked_columns": ["text"]},
+            )
+        assert response.status_code == 400
+        assert "verify" in str(response.json()).lower()
 
     def test_revenuecat_events_webhook_only_rejects_masked_columns(self) -> None:
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.REVENUECAT)

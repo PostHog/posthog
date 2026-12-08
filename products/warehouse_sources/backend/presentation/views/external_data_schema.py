@@ -921,6 +921,9 @@ WEBHOOK_ONLY_MASKING_ERROR = (
     "Column masking isn't supported for webhook-only tables because previously synced rows can't be re-synced "
     "from the source."
 )
+WEBHOOK_ONLY_MASKING_UNCONFIRMED_ERROR = (
+    "Couldn't verify whether this table can be re-synced from the source. Check the source connection and try again."
+)
 
 
 def masked_columns_error(
@@ -977,7 +980,7 @@ def _bump_mask_rebuild_generation(
     *,
     previous_masked_columns: Iterable[str] | None = None,
     new_masked_columns: Iterable[str] | None = None,
-    record_history_pending: bool = False,
+    history_table_id: uuid.UUID | None = None,
 ) -> None:
     current = config.get("mask_rebuild_generation")
     config["mask_rebuild_generation"] = (current if isinstance(current, int) else 0) + 1
@@ -992,12 +995,20 @@ def _bump_mask_rebuild_generation(
     pending_folded |= new_folded - previous_folded
     pending_columns = [c for c in new_list if fold_column_name(c) in pending_folded]
     config["pending_masked_columns"] = pending_columns
-    if record_history_pending and pending_columns:
-        raw_history_pending = config.get("history_pending_masked_columns")
-        existing_history = (
-            [c for c in raw_history_pending if isinstance(c, str)] if isinstance(raw_history_pending, list) else []
+    if history_table_id is not None and pending_columns:
+        raw_by_table = config.get("history_pending_masks_by_table_id")
+        by_table: dict[str, list[str]] = (
+            {
+                key: [c for c in value if isinstance(c, str)]
+                for key, value in raw_by_table.items()
+                if isinstance(key, str) and isinstance(value, list)
+            }
+            if isinstance(raw_by_table, dict)
+            else {}
         )
-        config["history_pending_masked_columns"] = list(dict.fromkeys([*existing_history, *pending_columns]))
+        table_key = str(history_table_id)
+        by_table[table_key] = list(dict.fromkeys([*by_table.get(table_key, []), *pending_columns]))
+        config["history_pending_masks_by_table_id"] = by_table
     config["mask_rebuild_pending"] = True
     config["materialization_invalidated_at"] = dt.datetime.now(dt.UTC).isoformat()
 
@@ -1019,7 +1030,7 @@ def _stage_disabled_cdc_mask_snapshot(
     *,
     previous_masked_columns: Iterable[str] | None = None,
     new_masked_columns: Iterable[str] | None = None,
-    record_history_pending: bool = False,
+    history_table_id: uuid.UUID | None = None,
 ) -> None:
     config["cdc_mode"] = "snapshot"
     config["reset_pipeline"] = True
@@ -1027,7 +1038,7 @@ def _stage_disabled_cdc_mask_snapshot(
         config,
         previous_masked_columns=previous_masked_columns,
         new_masked_columns=new_masked_columns,
-        record_history_pending=record_history_pending,
+        history_table_id=history_table_id,
     )
     config.pop(CDC_SNAPSHOT_LANE_KEY, None)
     config.pop(CDC_RESET_PENDING_KEY, None)
@@ -1038,14 +1049,14 @@ def _stage_handed_over_mask_reset(
     *,
     previous_masked_columns: Iterable[str] | None = None,
     new_masked_columns: Iterable[str] | None = None,
-    record_history_pending: bool = False,
+    history_table_id: uuid.UUID | None = None,
 ) -> None:
     stage_handed_over_reset(config)
     _bump_mask_rebuild_generation(
         config,
         previous_masked_columns=previous_masked_columns,
         new_masked_columns=new_masked_columns,
-        record_history_pending=record_history_pending,
+        history_table_id=history_table_id,
     )
 
 
@@ -2077,8 +2088,12 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     raise ValidationError(ra_error)
 
         masked_columns_changed = _validate_masked_columns(instance, validated_data, data)
-        if masked_columns_changed and self._is_webhook_only_schema_cached(instance):
-            raise ValidationError(WEBHOOK_ONLY_MASKING_ERROR)
+        if masked_columns_changed:
+            webhook_only_probe = self._probe_webhook_only_schema_cached(instance)
+            if webhook_only_probe is True:
+                raise ValidationError(WEBHOOK_ONLY_MASKING_ERROR)
+            if webhook_only_probe is None:
+                raise ValidationError(WEBHOOK_ONLY_MASKING_UNCONFIRMED_ERROR)
         # A masking rebuild leaves the history table's past values readable. Only a CDC table that keeps history
         # reseeds it; elsewhere the request must delete it with `drop_history_table`.
         stored_masks = {fold_column_name(column) for column in instance.masked_columns or []}
@@ -2590,21 +2605,29 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     trigger_refresh = True
             elif will_sync:
                 # Staged in this save, so capture still finishes the reset if the hand-over after it fails.
-                stage_locked_config = lambda config, locked: _stage_handed_over_mask_reset(
-                    config,
-                    previous_masked_columns=locked.masked_columns,
-                    new_masked_columns=requested_masked_columns,
-                    record_history_pending=adds_a_mask and reseeds_history,
-                )
+                def _stage_handed_over(config: dict[str, Any], locked: ExternalDataSchema) -> None:
+                    history = registered_history_table(locked) if adds_a_mask and reseeds_history else None
+                    _stage_handed_over_mask_reset(
+                        config,
+                        previous_masked_columns=locked.masked_columns,
+                        new_masked_columns=requested_masked_columns,
+                        history_table_id=history.id if history is not None else None,
+                    )
+
+                stage_locked_config = _stage_handed_over
             else:
                 # Capture does not read a table that does not sync, so the new snapshot is staged in this
                 # save. A self-managed publication takes no snapshot of its own when the table is turned on.
-                stage_locked_config = lambda config, locked: _stage_disabled_cdc_mask_snapshot(
-                    config,
-                    previous_masked_columns=locked.masked_columns,
-                    new_masked_columns=requested_masked_columns,
-                    record_history_pending=adds_a_mask and reseeds_history,
-                )
+                def _stage_disabled_cdc(config: dict[str, Any], locked: ExternalDataSchema) -> None:
+                    history = registered_history_table(locked) if adds_a_mask and reseeds_history else None
+                    _stage_disabled_cdc_mask_snapshot(
+                        config,
+                        previous_masked_columns=locked.masked_columns,
+                        new_masked_columns=requested_masked_columns,
+                        history_table_id=history.id if history is not None else None,
+                    )
+
+                stage_locked_config = _stage_disabled_cdc
                 instance.initial_sync_complete = False
                 validated_data["initial_sync_complete"] = False
 
@@ -3011,13 +3034,13 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             return incoming or schema.source.api_version
         return schema.api_version or schema.source.api_version
 
-    def _is_webhook_only_schema(self, schema: ExternalDataSchema) -> bool:
+    def _probe_webhook_only_schema(self, schema: ExternalDataSchema) -> bool | None:
         source = schema.source
         try:
             source_type = known_source_key(source.source_type)
             source_impl = SourceRegistry.get_source(source_type)
         except Exception:
-            return False
+            return None
         # Only a webhook source reports webhook-only tables, so other sources skip the discovery call.
         if not isinstance(source_impl, WebhookSource):
             return False
@@ -3036,9 +3059,9 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         try:
             source_inputs = SourceInputsStore.load(source)
         except UnreadableSourceInputsError:
-            return False
+            return None
         if not source_inputs:
-            return False
+            return None
         try:
             config = source_impl.parse_config(source_inputs)
             source_schemas = discover_existing_schema(
@@ -3049,8 +3072,14 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 api_version=api_version,
             )
         except Exception:
-            return False
-        return any(s.name == schema.name and s.webhook_only for s in source_schemas)
+            return None
+        matched = [s for s in source_schemas if s.name == schema.name]
+        if not matched:
+            return None
+        return any(s.webhook_only for s in matched)
+
+    def _is_webhook_only_schema(self, schema: ExternalDataSchema) -> bool:
+        return self._probe_webhook_only_schema(schema) is True
 
     def xmin_check_applies(self) -> bool:
         # A table already on xmin passed this check when it switched, and the frontend re-sends the
@@ -3135,6 +3164,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
     def seed_webhook_only_check(self, webhook_only: bool) -> None:
         """Pre-fill the webhook-only cache when the caller already discovered this table (e.g.
         bulk sync-defaults filling), so warm_webhook_only_check doesn't re-probe the source."""
+        self.__dict__["_webhook_only_probe_result"] = webhook_only
         self.__dict__["_webhook_only_result"] = webhook_only
 
     def _webhook_only_check_applies(self) -> bool:
@@ -3150,9 +3180,14 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             return incoming != current
         return False
 
+    def _probe_webhook_only_schema_cached(self, schema: ExternalDataSchema) -> bool | None:
+        if "_webhook_only_probe_result" not in self.__dict__:
+            self.__dict__["_webhook_only_probe_result"] = self._probe_webhook_only_schema(schema)
+        return self.__dict__["_webhook_only_probe_result"]
+
     def _is_webhook_only_schema_cached(self, schema: ExternalDataSchema) -> bool:
         if "_webhook_only_result" not in self.__dict__:
-            self.__dict__["_webhook_only_result"] = self._is_webhook_only_schema(schema)
+            self.__dict__["_webhook_only_result"] = self._probe_webhook_only_schema_cached(schema) is True
         return self.__dict__["_webhook_only_result"]
 
     def _webhook_support_check_applies(self) -> bool:

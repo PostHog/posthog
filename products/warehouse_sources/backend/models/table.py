@@ -480,6 +480,14 @@ class _TableMaskState:
     pending_masked: set[str]
 
 
+@frozen
+class _OwningSchemaProjectionRow:
+    enabled_columns: list[str] | None
+    masked_columns: list[str] | None
+    sync_type_config: dict[str, Any]
+    is_deleted: bool
+
+
 class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, DeletedMetaFields):
     # loading external_data_source and credentials is easily N+1,
     # so we have a custom object manager meaning people can't forget to load them
@@ -1142,73 +1150,160 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             for t in candidates
             if t.external_data_source_id is not None and t.external_data_source is not None
         }
+        by_history_table_id: dict[UUID, list[ExternalDataSchema]] = {}
         active_by_source_and_name: dict[tuple[UUID, str], list[ExternalDataSchema]] = {}
-        deleted_pending_by_source_and_name: dict[tuple[UUID, str], list[ExternalDataSchema]] = {}
         for schema in (
             ExternalDataSchema.objects.filter(source_id__in=source_ids)
             .filter(
                 Q(deleted=False)
                 | Q(deleted__isnull=True)
-                | Q(sync_type_config__has_key="history_pending_masked_columns")
+                | Q(sync_type_config__has_key="history_pending_masks_by_table_id")
             )
             .select_related("source")
         ):
-            source = sources_by_id.get(schema.source_id) or schema.source
-            bucket = deleted_pending_by_source_and_name if schema.deleted else active_by_source_and_name
-            for naming in (HISTORY_NAMING, LEGACY_HISTORY_NAMING):
-                companion_name = build_table_name(source, companion_resource_name(schema.name, naming))
-                bucket.setdefault((schema.source_id, companion_name), []).append(schema)
+            config = schema.sync_type_config if isinstance(schema.sync_type_config, dict) else {}
+            raw_by_table = config.get("history_pending_masks_by_table_id")
+            if isinstance(raw_by_table, dict):
+                for raw_id, cols in raw_by_table.items():
+                    if not isinstance(raw_id, str) or not (isinstance(cols, list) and cols):
+                        continue
+                    try:
+                        parsed_id = UUID(raw_id)
+                    except ValueError:
+                        continue
+                    by_history_table_id.setdefault(parsed_id, []).append(schema)
+            if not schema.deleted:
+                source = sources_by_id.get(schema.source_id) or schema.source
+                for naming in (HISTORY_NAMING, LEGACY_HISTORY_NAMING):
+                    companion_name = build_table_name(source, companion_resource_name(schema.name, naming))
+                    active_by_source_and_name.setdefault((schema.source_id, companion_name), []).append(schema)
 
         matched: dict[UUID, list[ExternalDataSchema]] = {}
         for table in candidates:
             if table.external_data_source_id is None:
                 continue
-            key = (table.external_data_source_id, table.name)
-            owners = active_by_source_and_name.get(key) or deleted_pending_by_source_and_name.get(key)
-            if owners:
-                matched[table.id] = owners
+            owners_by_id: dict[UUID, ExternalDataSchema] = {}
+            for owner in by_history_table_id.get(table.id, ()):
+                owners_by_id[owner.id] = owner
+            for owner in active_by_source_and_name.get((table.external_data_source_id, table.name), ()):
+                owners_by_id.setdefault(owner.id, owner)
+            if owners_by_id:
+                matched[table.id] = list(owners_by_id.values())
         return matched
 
-    def _table_mask_state(self) -> _TableMaskState:
-        """Folded raw column names masked (and newly masked while a rebuild is pending) on active schema(s)."""
+    def _owning_schema_projection_rows(self) -> list[_OwningSchemaProjectionRow]:
+        """Return projection/masking fields from owning schemas (active or soft-deleted with pending history masks)."""
         schema_rows = self.__dict__.get("_active_external_data_schemas")
         if schema_rows is None:
             if self.external_data_source_id is None:
-                return _TableMaskState(masked=set(), pending_masked=set())
-            rows: list[tuple[Any, Any]] = list(
-                ExternalDataSchema.objects.filter(team_id=self.team_id, table_id=self.id)
-                .exclude(deleted=True)
-                .values_list("masked_columns", "sync_type_config")
-            )
+                return []
+            rows: list[_OwningSchemaProjectionRow] = [
+                _OwningSchemaProjectionRow(
+                    enabled_columns=enabled_columns if isinstance(enabled_columns, list) else None,
+                    masked_columns=masked_columns if isinstance(masked_columns, list) else None,
+                    sync_type_config=sync_type_config if isinstance(sync_type_config, dict) else {},
+                    is_deleted=bool(deleted),
+                )
+                for enabled_columns, masked_columns, sync_type_config, deleted in (
+                    ExternalDataSchema.objects.filter(team_id=self.team_id, table_id=self.id)
+                    .exclude(deleted=True)
+                    .values_list("enabled_columns", "masked_columns", "sync_type_config", "deleted")
+                )
+            ]
         else:
-            rows = [(row.masked_columns, row.sync_type_config) for row in schema_rows]
+            rows = [
+                _OwningSchemaProjectionRow(
+                    enabled_columns=row.enabled_columns if isinstance(row.enabled_columns, list) else None,
+                    masked_columns=row.masked_columns if isinstance(row.masked_columns, list) else None,
+                    sync_type_config=row.sync_type_config if isinstance(row.sync_type_config, dict) else {},
+                    is_deleted=bool(row.deleted),
+                )
+                for row in schema_rows
+            ]
         if not rows and self.is_history_table and self.external_data_source_id is not None:
             owners = self.owning_schemas_by_history_table_id([self]).get(self.id, [])
-            rows = [(owner.masked_columns, owner.sync_type_config) for owner in owners]
+            rows = [
+                _OwningSchemaProjectionRow(
+                    enabled_columns=owner.enabled_columns if isinstance(owner.enabled_columns, list) else None,
+                    masked_columns=owner.masked_columns if isinstance(owner.masked_columns, list) else None,
+                    sync_type_config=owner.sync_type_config if isinstance(owner.sync_type_config, dict) else {},
+                    is_deleted=bool(owner.deleted),
+                )
+                for owner in owners
+            ]
+        return rows
+
+    def _filter_columns_for_active_selection(
+        self,
+        columns: dict[str, Any],
+        rows: list[_OwningSchemaProjectionRow],
+    ) -> dict[str, Any]:
+        active_rows = [row for row in rows if not row.is_deleted]
+        if not active_rows or not columns:
+            return columns
+        if any(row.enabled_columns is None for row in active_rows):
+            return columns
+        from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
+            CAPTURE_COLUMNS,
+            HISTORY_NAMING,
+            LEGACY_HISTORY_NAMING,
+        )
+        from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql import (
+            filter_dwh_columns_by_enabled_columns,
+        )
+
+        allowed_names: set[str] = set()
+        if self.is_history_table:
+            allowed_names.update(
+                HISTORY_NAMING.stamped_columns | LEGACY_HISTORY_NAMING.stamped_columns | CAPTURE_COLUMNS
+            )
+        for row in active_rows:
+            if row.enabled_columns is None:
+                return columns
+            raw_pks = row.sync_type_config.get("primary_key_columns")
+            primary_keys = [pk for pk in raw_pks if isinstance(pk, str)] if isinstance(raw_pks, list) else None
+            raw_inc = row.sync_type_config.get("incremental_field")
+            incremental_field = raw_inc if isinstance(raw_inc, str) else None
+            filtered = filter_dwh_columns_by_enabled_columns(
+                columns,
+                [col for col in row.enabled_columns if isinstance(col, str)],
+                primary_keys,
+                incremental_field,
+                fall_back_to_all_columns=False,
+            )
+            allowed_names.update(filtered.keys())
+        return {name: definition for name, definition in columns.items() if name in allowed_names}
+
+    def _table_mask_state(self, rows: list[_OwningSchemaProjectionRow] | None = None) -> _TableMaskState:
+        """Folded raw column names masked (and newly masked while a rebuild is pending) on active schema(s)."""
+        if rows is None:
+            rows = self._owning_schema_projection_rows()
 
         masked: set[str] = set()
         pending_masked: set[str] = set()
-        for masked_list, sync_type_config in rows:
+        table_id_str = str(self.id)
+        for row in rows:
             row_masked = (
-                {fold_column_name(column) for column in masked_list if isinstance(column, str)}
-                if isinstance(masked_list, list)
+                {fold_column_name(column) for column in row.masked_columns if isinstance(column, str)}
+                if not row.is_deleted and row.masked_columns is not None
                 else set()
             )
             masked.update(row_masked)
-            if isinstance(sync_type_config, dict):
-                if sync_type_config.get("mask_rebuild_pending") is True:
-                    pending_list = sync_type_config.get("pending_masked_columns")
-                    if isinstance(pending_list, list):
+            if not row.is_deleted and row.sync_type_config.get("mask_rebuild_pending") is True:
+                pending_list = row.sync_type_config.get("pending_masked_columns")
+                if isinstance(pending_list, list):
+                    pending_masked.update(
+                        fold_column_name(column) for column in pending_list if isinstance(column, str)
+                    )
+                else:
+                    pending_masked.update(row_masked)
+            if self.is_history_table:
+                raw_by_table = row.sync_type_config.get("history_pending_masks_by_table_id")
+                if isinstance(raw_by_table, dict):
+                    table_pending = raw_by_table.get(table_id_str)
+                    if isinstance(table_pending, list):
                         pending_masked.update(
-                            fold_column_name(column) for column in pending_list if isinstance(column, str)
-                        )
-                    else:
-                        pending_masked.update(row_masked)
-                if self.is_history_table:
-                    history_pending = sync_type_config.get("history_pending_masked_columns")
-                    if isinstance(history_pending, list):
-                        pending_masked.update(
-                            fold_column_name(column) for column in history_pending if isinstance(column, str)
+                            fold_column_name(column) for column in table_pending if isinstance(column, str)
                         )
         return _TableMaskState(masked=masked, pending_masked=pending_masked)
 
@@ -1279,8 +1374,13 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
         )
 
         is_direct = self.external_data_source is not None and self.external_data_source.is_direct_query
-        mask_state = _TableMaskState(masked=set(), pending_masked=set()) if is_direct else self._table_mask_state()
         columns = self.columns or {}
+        if not is_direct:
+            projection_rows = self._owning_schema_projection_rows()
+            columns = self._filter_columns_for_active_selection(columns, projection_rows)
+            mask_state = self._table_mask_state(projection_rows)
+        else:
+            mask_state = _TableMaskState(masked=set(), pending_masked=set())
         if mask_state.pending_masked:
             columns = {
                 name: definition

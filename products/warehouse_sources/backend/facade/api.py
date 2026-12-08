@@ -1229,7 +1229,7 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.
             deleted=False,
             sync_type_config__has_any_keys=[
                 "mask_rebuild_pending",
-                "history_pending_masked_columns",
+                "history_pending_masks_by_table_id",
                 "last_mask_rebuild_at",
                 "materialization_invalidated_at",
             ],
@@ -1245,8 +1245,16 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.
         if not isinstance(config, dict):
             continue
         pending = bool(config.get("mask_rebuild_pending"))
-        raw_history_pending = config.get("history_pending_masked_columns")
-        history_pending = pending or (isinstance(raw_history_pending, list) and len(raw_history_pending) > 0)
+        raw_by_table = config.get("history_pending_masks_by_table_id")
+        pending_history_table_ids: set[UUID] = set()
+        if isinstance(raw_by_table, dict):
+            for raw_id, cols in raw_by_table.items():
+                if not isinstance(raw_id, str) or not (isinstance(cols, list) and cols):
+                    continue
+                try:
+                    pending_history_table_ids.add(UUID(raw_id))
+                except ValueError:
+                    continue
         rebuilt_at: datetime | None = None
         for key in ("last_mask_rebuild_at", "materialization_invalidated_at"):
             raw = config.get(key)
@@ -1257,16 +1265,19 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.
                     continue
                 if rebuilt_at is None or parsed > rebuilt_at:
                     rebuilt_at = parsed
-        if not (pending or history_pending or rebuilt_at is not None):
+        if not (pending or pending_history_table_ids or rebuilt_at is not None):
             continue
         history_table = registered_history_table(schema)
-        table_entries: list[tuple[UUID, bool]] = []
+        table_entries: dict[UUID, bool] = {}
         if schema.table_id is not None:
-            table_is_history = history_table is not None and history_table.id == schema.table_id
-            table_entries.append((schema.table_id, history_pending if table_is_history else pending))
-        if history_table is not None and history_table.id != schema.table_id:
-            table_entries.append((history_table.id, history_pending))
-        for table_id, table_pending in table_entries:
+            table_entries[schema.table_id] = pending or schema.table_id in pending_history_table_ids
+        if history_table is not None:
+            table_entries[history_table.id] = (
+                table_entries.get(history_table.id, False) or pending or history_table.id in pending_history_table_ids
+            )
+        for pending_table_id in pending_history_table_ids:
+            table_entries[pending_table_id] = True
+        for table_id, table_pending in table_entries.items():
             pair = (schema.id, table_id)
             if pair not in seen_pairs:
                 seen_pairs.add(pair)
@@ -1388,7 +1399,7 @@ def team_warehouse_projection_revision(team_id: int) -> str | None:
             | Q(
                 sync_type_config__has_any_keys=[
                     "mask_rebuild_pending",
-                    "history_pending_masked_columns",
+                    "history_pending_masks_by_table_id",
                     "last_mask_rebuild_at",
                     "materialization_invalidated_at",
                 ]
@@ -1406,13 +1417,23 @@ def team_warehouse_projection_revision(team_id: int) -> str | None:
             config.get(key) is not None
             for key in (
                 "mask_rebuild_pending",
-                "history_pending_masked_columns",
+                "history_pending_masks_by_table_id",
                 "last_mask_rebuild_at",
                 "materialization_invalidated_at",
             )
         )
         if enabled_columns is None and not has_masks and not has_rebuild_state:
             continue
+        raw_history_by_table = config.get("history_pending_masks_by_table_id")
+        history_pending_by_table = (
+            {
+                key: sorted(name.lower() for name in value if isinstance(name, str))
+                for key, value in raw_history_by_table.items()
+                if isinstance(key, str) and isinstance(value, list)
+            }
+            if isinstance(raw_history_by_table, dict)
+            else None
+        )
         entries.append(
             {
                 "id": str(schema_id),
@@ -1433,13 +1454,7 @@ def team_warehouse_projection_revision(team_id: int) -> str | None:
                 )
                 if isinstance(config.get("pending_masked_columns"), list)
                 else None,
-                "history_pending_masked": sorted(
-                    name.lower()
-                    for name in (config.get("history_pending_masked_columns") or [])
-                    if isinstance(name, str)
-                )
-                if isinstance(config.get("history_pending_masked_columns"), list)
-                else None,
+                "history_pending_by_table": history_pending_by_table,
                 "last_mask_rebuild_at": config.get("last_mask_rebuild_at"),
                 "materialization_invalidated_at": config.get("materialization_invalidated_at"),
             }

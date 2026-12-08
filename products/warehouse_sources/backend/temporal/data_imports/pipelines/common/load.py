@@ -640,6 +640,24 @@ def _mask_generation_matches(config: dict[str, Any], expected_mask_generation: i
     return current_gen is None or expected_mask_generation == current_gen
 
 
+def _clear_history_pending_masks_for_table(config: dict[str, Any], table_id: Any) -> bool:
+    if table_id is None:
+        return False
+    raw_by_table = config.get("history_pending_masks_by_table_id")
+    if not isinstance(raw_by_table, dict):
+        return False
+    table_key = str(table_id)
+    if table_key not in raw_by_table:
+        return False
+    updated = dict(raw_by_table)
+    updated.pop(table_key, None)
+    if updated:
+        config["history_pending_masks_by_table_id"] = updated
+    else:
+        config.pop("history_pending_masks_by_table_id", None)
+    return True
+
+
 def _invalidate_masked_materializations_for_schema(
     schema: ExternalDataSchema,
     *,
@@ -668,7 +686,12 @@ def _invalidate_masked_materializations_for_schema(
             return
         data_modeling_api.invalidate_materializations_for_warehouse_table(locked.team_id, locked.table_id)
         if history_reseeded:
-            config.pop("history_pending_masked_columns", None)
+            from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import (
+                registered_history_table,
+            )
+
+            history_table = registered_history_table(locked)
+            _clear_history_pending_masks_for_table(config, history_table.id if history_table is not None else None)
         config.pop("mask_rebuild_pending", None)
         config.pop("pending_masked_columns", None)
         config["last_mask_rebuild_at"] = rebuilt_at
@@ -777,8 +800,8 @@ def retire_table_for_empty_mask_rebuild(
             retire_table.save(update_fields=["queryable_folder", "row_count", "size_in_s3_mib", "updated_at"])
             if updated_states is not None:
                 updated_states.pop(retire_folder_key, None)
-        if should_retire_history:
-            config.pop("history_pending_masked_columns", None)
+        if history_entry is not None:
+            _clear_history_pending_masks_for_table(config, history_entry[0].id)
         config.pop("mask_rebuild_pending", None)
         config.pop("pending_masked_columns", None)
         config["last_mask_rebuild_at"] = rebuilt_at
