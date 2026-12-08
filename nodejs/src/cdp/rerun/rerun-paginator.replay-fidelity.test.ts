@@ -82,9 +82,10 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
         tracking: { captureEngagement: false },
     }
 
-    // A marked template send has no `send`, and an unmarked code send has one, so the mark cannot come from `send`.
+    // Marked and unmarked runs with and without `send`, so the restored mark can only come from the stored mark.
     it.each([
-        ['a marked template send', undefined, true, undefined],
+        ['a marked code send', undefined, true, welcomeSend],
+        ['a marked template send', 1, true, undefined],
         ['an unmarked code send', 1, undefined, welcomeSend],
     ] as const)('restores progress for %s', async (_name, version, transactionalApi, send) => {
         const persistedState = {
