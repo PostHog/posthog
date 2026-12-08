@@ -537,3 +537,25 @@ class TestRefreshHogFunctions(BaseTest):
         for row in rows.values():
             assert verify_bytecode(TEMPLATE_SCOPE, row.bytecode, row.bytecode_sig)
         assert "templates left unsigned: 0" in out.getvalue()
+
+    @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
+    def test_leaves_a_template_unsigned_when_it_changes_during_the_refresh(self, mock_reload):
+        template = HogFunctionTemplate.objects.create(
+            template_id="template-test", name="Test", code="return event", inputs_schema=[], type="destination"
+        )
+        HogFunctionTemplate.objects.filter(pk=template.pk).update(bytecode_sig=None)
+        compile_and_sign = HogFunctionTemplate.compile_and_sign_bytecode
+
+        def sync_lands_mid_refresh(self_template: HogFunctionTemplate) -> None:
+            compile_and_sign(self_template)
+            HogFunctionTemplate.objects.filter(pk=self_template.pk).update(code="return 2", bytecode=["_H", 1, 33, 2])
+
+        out = StringIO()
+        with patch.object(HogFunctionTemplate, "compile_and_sign_bytecode", sync_lands_mid_refresh):
+            call_command(
+                "refresh_hog_functions", hog_function_id=str(self.hog_function1.id), templates=True, stdout=out
+            )
+
+        row = HogFunctionTemplate.objects.get(pk=template.pk)
+        assert (row.code, row.bytecode, row.bytecode_sig) == ("return 2", ["_H", 1, 33, 2], None)
+        assert "Template changed during the refresh" in out.getvalue()
