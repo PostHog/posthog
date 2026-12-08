@@ -395,6 +395,8 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     'error-tracking-platform-alerts-destinations-create',
     'error-tracking-platform-alerts-destinations-list',
     'error-tracking-platform-alerts-destinations-delete',
+    // The ranking shows who opens which items and when, and telemetry readers do not get those items' access checks.
+    'file-system-most-viewed-list',
 ])
 
 // AI visibility tools return a project's tracked keywords, prompts, competitors and answer excerpts in plain

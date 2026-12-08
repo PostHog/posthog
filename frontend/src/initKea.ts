@@ -323,6 +323,7 @@ const VALIDATION_ERROR_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string | reado
     loadMatrix: 'products.customer_analytics.accountDotMatrixTileLogic', // Shows SQL mistakes in the tile, so only 5xx are reported
     startImport: 'products.workflows.providerImportLogic', // Shows the refusal inside the import window
     toggleWorkflowStatus: 'products.workflows.frontend.workflowsLogic', // Toasts why the server refused the enable
+    saveWorkflow: 'products.workflows.frontend.Workflows.workflowLogic', // Toasts the refusal, which can name steps
     // The evaluation preview shows why the server rejected the sampling, Hog code or judge setting
     loadSamples: 'products.ai_observability.frontend.evaluations.evaluationPreviewLogic',
     testRows: 'products.ai_observability.frontend.evaluations.evaluationPreviewLogic',

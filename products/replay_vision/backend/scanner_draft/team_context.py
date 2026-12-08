@@ -9,7 +9,9 @@ from posthog.llm.semantic_enrichment import get_team_business_context
 from posthog.models.team import Team
 from posthog.models.user import User
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.replay_vision.backend.core.scanners.stored_config import ClassifierConfig, parse_scanner_config
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 
@@ -39,13 +41,16 @@ class _ExistingScanner:
     tags: tuple[str, ...] = ()
 
 
-def _existing_scanners(team: Team, user_access_control: UserAccessControl) -> list[_ExistingScanner]:
+def _existing_scanners(team: Team, user: User) -> list[_ExistingScanner]:
     """Scanners the caller can read, newest first. Lets a goal reference them by name and keeps
     drafts from duplicating one. Access-filtered so a private scanner's config never leaks."""
     out: list[_ExistingScanner] = []
     try:
-        qs = ReplayScanner.objects.filter(team_id=team.id)
-        qs = user_access_control.filter_queryset_by_access_level(qs)  # nosemgrep: authorization-through-sdk
+        qs = filter_queryset(
+            ReplayScanner.objects.filter(team_id=team.id),
+            resource=Resource(type=ResourceType.REPLAY_SCANNER, project_id=team.id),
+            subject=Subject(user_id=user.pk),
+        )
         rows = qs.order_by("-created_at").values_list("name", "scanner_type", "description", "scanner_config")
         for name, scanner_type, description, config in rows[:_MAX_EXISTING_SCANNERS]:
             stored = parse_scanner_config(scanner_type, config)

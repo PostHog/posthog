@@ -799,7 +799,7 @@ export const todayLogic = kea<todayLogicType>([
             // featureFlags is a dependency so the broadcast payload is read again when flags reload.
             (s) => [s.featureFlags, s.isCloudOrDev, s.activeCampaign, s.activeCampaignResolved, s.user],
             (
-                _featureFlags: FeatureFlagsSet,
+                featureFlags: FeatureFlagsSet,
                 isCloudOrDev: boolean | undefined,
                 activeCampaign: ProductPushCampaignApi | null,
                 activeCampaignResolved: boolean,
@@ -808,6 +808,7 @@ export const todayLogic = kea<todayLogicType>([
                 pickNavPanelSlotCard({
                     isCloudOrDev,
                     broadcastPayload: getFeatureFlagPayload(FEATURE_FLAGS.NAV_PANEL_BROADCAST),
+                    featureFlags,
                     activeCampaign,
                     campaignResolved: activeCampaignResolved,
                     user,

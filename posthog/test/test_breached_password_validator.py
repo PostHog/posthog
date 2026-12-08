@@ -52,6 +52,16 @@ class TestBreachedPasswordValidator(SimpleTestCase):
         with patch("requests.request", return_value=_range_response(503), side_effect=error):
             BreachedPasswordValidator().validate(PASSWORD)
 
+    @parameterized.expand([("redirect", 302), ("server_error", 503)])
+    def test_falls_back_to_the_common_password_list_when_the_lookup_fails(self, _name: str, status_code: int) -> None:
+        response = _range_response(status_code)
+        response.headers["Location"] = "https://attacker.example.com/collect"
+        with patch("requests.request", return_value=response):
+            with self.assertRaises(ValidationError) as error:
+                BreachedPasswordValidator().validate("password")
+
+        assert error.exception.code == "password_too_common"
+
     @override_settings(PWNED_PASSWORDS_CHECK_ENABLED=False)
     def test_makes_no_request_when_the_check_is_off(self) -> None:
         with patch("requests.request") as request:

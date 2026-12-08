@@ -35,7 +35,8 @@ from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
-from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
+from products.session_replay.backend.facade.contracts import PlaylistType
+from products.session_replay.backend.facade.testing import create_playlist_row
 from products.surveys.backend.models import Survey
 
 
@@ -170,12 +171,12 @@ FILE_SYSTEM_ACTIVITY_CASES: list[tuple[str, FileSystemActivityCase]] = [
         FileSystemActivityCase(
             type_string="session_recording_playlist",
             scope="SessionRecordingPlaylist",
-            create_instance=lambda test: SessionRecordingPlaylist.objects.create(
-                team=test.team,
+            create_instance=lambda test: create_playlist_row(
+                team_id=test.team.id,
                 name="File system playlist",
-                created_by=test.user,
-                last_modified_by=test.user,
-                type=SessionRecordingPlaylist.PlaylistType.COLLECTION,
+                created_by_id=test.user.id,
+                last_modified_by_id=test.user.id,
+                type=PlaylistType.COLLECTION,
             ),
             ref_getter=lambda instance: instance.short_id,
             item_id_getter=lambda instance: str(instance.id),
@@ -801,6 +802,55 @@ class TestFileSystemDeletion(APIBaseTest):
             f"Cohort 'Retired cohort' (ID {cohort.id}) has been deleted. Restore the cohort, choose another cohort, or remove this condition."
         )
         assert FeatureFlag.objects_including_soft_deleted.get(pk=flag.pk).deleted is True
+
+    @parameterized.expand([("hidden", False, 200), ("hidden_and_deleted", True, 400)])
+    def test_undo_delete_of_feature_flag_on_a_cohort_the_member_cannot_view(
+        self, _name: str, cohort_deleted: bool, expected_status: int
+    ) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        # A cohort's creator keeps access, so another member creates the targeted cohort.
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Private cohort",
+            deleted=cohort_deleted,
+            groups=[{"properties": [{"key": "email", "value": "x@example.com", "type": "person"}]}],
+            created_by=self._create_user("cohort-owner@example.com"),
+        )
+        create_access_control(
+            team_id=self.team.id,
+            resource="cohort",
+            resource_id=str(cohort.pk),
+            access_level="none",
+            organization_member_id=self.organization_membership.id,
+        )
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            key="undo-cohort-flag",
+            created_by=self.user,
+            filters={
+                "groups": [
+                    {"properties": [{"key": "id", "type": "cohort", "value": cohort.id}], "rollout_percentage": 100}
+                ]
+            },
+        )
+        file_entry = FileSystem.objects.get(team=self.team, type="feature_flag", ref=str(flag.id))
+        delete_response = self.client.delete(f"/api/environments/{self.team.id}/file_system/{file_entry.id}/")
+        assert delete_response.status_code == status.HTTP_200_OK
+
+        undo_response = self.client.post(
+            f"/api/environments/{self.team.id}/file_system/undo_delete/",
+            {"items": [{"type": "feature_flag", "ref": str(flag.id)}]},
+        )
+
+        assert undo_response.status_code == expected_status, undo_response.content
+        assert FeatureFlag.objects_including_soft_deleted.get(pk=flag.pk).deleted is cohort_deleted
+        if cohort_deleted:
+            assert undo_response.json()["detail"] == (
+                f"Cohort with id {cohort.id} has been deleted. Restore the cohort, choose another cohort, or remove this condition."
+            )
 
     @parameterized.expand([("hidden", 400), ("deleted", 400), ("viewable", 200)])
     def test_undo_delete_checks_the_cohorts_a_cohort_includes(self, included_state: str, expected_status: int) -> None:
