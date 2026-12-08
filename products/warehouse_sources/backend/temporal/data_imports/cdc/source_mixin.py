@@ -76,11 +76,9 @@ class CDCSourceMixin(_BaseSource[ConfigType]):
         if not cdc_config.stream_resources_configured:
             return
 
-        # Lazy: the executor imports the source registry, which imports this module.
-        from products.warehouse_sources.backend.connector_gateway.cdc import cleanup_cdc_resources
-
         try:
-            cleanup_cdc_resources(source)
+            with management_connection_for_source(adapter, source, connect_timeout=10) as (conn, target):
+                adapter.drop_stream(conn, target)
         except Exception:
             log.exception(
                 "Failed to drop CDC slot/publication on source DB (best-effort)",
