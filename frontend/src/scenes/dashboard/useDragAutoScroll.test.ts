@@ -59,11 +59,9 @@ describe('useDragAutoScroll', () => {
         'scrolls the same distance in a second at %i frames per second, with a pointer move before every frame',
         (fps) => {
             container.scrollTop = 0
-            const { result } = renderHook(() =>
-                useDragAutoScroll(undefined, { edgeDistancePx: 40, pixelsPerSecond: 360 })
-            )
+            const { result } = renderHook(() => useDragAutoScroll())
 
-            result.current.startAutoScroll()
+            result.current.startAutoScroll({ edgeDistancePx: 40, pixelsPerSecond: 360 })
             for (let i = 0; i < fps; i++) {
                 result.current.autoScrollOnDrag(new MouseEvent('mousemove', { clientY: 990 }))
                 runFrames(1, 1000 / fps)

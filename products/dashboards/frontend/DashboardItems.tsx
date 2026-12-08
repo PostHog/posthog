@@ -24,7 +24,7 @@ import {
     isWidgetTileVisibleOnPlacement,
 } from 'scenes/dashboard/dashboardUtils'
 import { useDashboardLayoutInteraction } from 'scenes/dashboard/useDashboardLayoutInteraction'
-import { useDragAutoScroll } from 'scenes/dashboard/useDragAutoScroll'
+import { DragAutoScrollOptions, useDragAutoScroll } from 'scenes/dashboard/useDragAutoScroll'
 import { Scene } from 'scenes/sceneTypes'
 import { useSurveyLinkedInsights } from 'scenes/surveys/hooks/useSurveyLinkedInsights'
 import { getBestSurveyOpportunityFunnel } from 'scenes/surveys/utils/opportunityDetection'
@@ -60,7 +60,7 @@ import { getDashboardWidgetFetchDisplayError } from './widgets/constants'
 
 const ROW_HEIGHT = 80
 // Slower than a move, because each scrolled row also grows the tile and the page.
-const RESIZE_AUTO_SCROLL = { edgeDistancePx: 40, pixelsPerSecond: 360 }
+const RESIZE_AUTO_SCROLL: DragAutoScrollOptions = { edgeDistancePx: 40, pixelsPerSecond: 360 }
 const CONTAINER_PADDING: [number, number] = [0, 0]
 
 interface DashboardItemsProps {
@@ -237,11 +237,6 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
     const dragEndTimeout = useRef<number | null>(null)
     const layoutGesture = useRef<LayoutGestureMonitor | null>(null)
     const { startAutoScroll, autoScrollOnDrag, stopAutoScroll } = useDragAutoScroll()
-    const {
-        startAutoScroll: startResizeAutoScroll,
-        autoScrollOnDrag: autoScrollOnResize,
-        stopAutoScroll: stopResizeAutoScroll,
-    } = useDragAutoScroll(undefined, RESIZE_AUTO_SCROLL)
     const lastScrollSignalRef = useRef(scrollToBottomSignal)
 
     useEffect(() => {
@@ -599,10 +594,10 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
             setLayoutGestureActive(true)
             startInteraction(layout, newItem, 'resize')
             startLayoutGesture()
-            startResizeAutoScroll()
+            startAutoScroll(RESIZE_AUTO_SCROLL)
             carryHeld(resizeHandle, 'resize')
         },
-        [startInteraction, setLayoutGestureActive, startLayoutGesture, startResizeAutoScroll, carryHeld]
+        [startInteraction, setLayoutGestureActive, startLayoutGesture, startAutoScroll, carryHeld]
     )
 
     const handleResize = useCallback(
@@ -613,14 +608,14 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
             _placeholder: LayoutItem | null,
             event: Event
         ) => {
-            autoScrollOnResize(event)
+            autoScrollOnDrag(event)
         },
-        [autoScrollOnResize]
+        [autoScrollOnDrag]
     )
 
     const handleResizeStop = useCallback(() => {
         const releasedAt = performance.now()
-        stopResizeAutoScroll()
+        stopAutoScroll()
         setLayoutGestureActive(false)
         finishInteraction()
         const input = tileCarryInputRef.current
@@ -637,7 +632,7 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
         finishInteraction,
         finishLayoutGesture,
         setLayoutGestureActive,
-        stopResizeAutoScroll,
+        stopAutoScroll,
         tileCarryInputRef,
     ])
 

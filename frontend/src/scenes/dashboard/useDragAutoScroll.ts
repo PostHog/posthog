@@ -10,7 +10,7 @@ const FIRST_FRAME_MS = 1000 / 60
 const MAX_FRAME_MS = 100
 
 export interface DragAutoScroll {
-    startAutoScroll: () => void
+    startAutoScroll: (options?: DragAutoScrollOptions) => void
     autoScrollOnDrag: (event: Event) => void
     stopAutoScroll: () => void
 }
@@ -20,8 +20,7 @@ export interface DragAutoScroll {
  * defaults to the app's `#main-content`.
  */
 export function useDragAutoScroll(
-    findContainer: () => HTMLElement | null = () => document.getElementById('main-content'),
-    { edgeDistancePx, pixelsPerSecond }: DragAutoScrollOptions = DRAG_AUTO_SCROLL
+    findContainer: () => HTMLElement | null = () => document.getElementById('main-content')
 ): DragAutoScroll {
     const scrollContainerRef = useRef<HTMLElement | null>(null)
     const scrollContainerRectRef = useRef<DOMRect | null>(null)
@@ -29,6 +28,7 @@ export function useDragAutoScroll(
     // Outlives a restart of the loop, because a carried tile replays a pointer move on every scroll.
     const lastFrameTimeRef = useRef<number | null>(null)
     const pendingPixelsRef = useRef(0)
+    const optionsRef = useRef(DRAG_AUTO_SCROLL)
 
     const cancelScroll = useCallback((): void => {
         if (scrollAnimationRef.current) {
@@ -49,7 +49,8 @@ export function useDragAutoScroll(
 
     const findContainerRef = useRef(findContainer)
     findContainerRef.current = findContainer
-    const startAutoScroll = useCallback((): void => {
+    const startAutoScroll = useCallback((options: DragAutoScrollOptions = DRAG_AUTO_SCROLL): void => {
+        optionsRef.current = options
         scrollContainerRef.current = findContainerRef.current()
         scrollContainerRectRef.current = scrollContainerRef.current?.getBoundingClientRect() ?? null
     }, [])
@@ -64,6 +65,7 @@ export function useDragAutoScroll(
                 return
             }
 
+            const { edgeDistancePx, pixelsPerSecond } = optionsRef.current
             const mouseY = (event as MouseEvent).clientY
 
             let direction = 0
@@ -100,7 +102,7 @@ export function useDragAutoScroll(
             }
             scrollAnimationRef.current = requestAnimationFrame(scroll)
         },
-        [cancelScroll, edgeDistancePx, pixelsPerSecond]
+        [cancelScroll]
     )
 
     return { startAutoScroll, autoScrollOnDrag, stopAutoScroll }
