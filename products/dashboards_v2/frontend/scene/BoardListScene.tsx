@@ -3,6 +3,7 @@ import { useActions, useValues } from 'kea'
 import { IconPlusSmall, IconTrash } from '@posthog/icons'
 import {
     Button,
+    Card,
     Empty,
     EmptyContent,
     EmptyDescription,
@@ -113,19 +114,21 @@ function BoardList(): JSX.Element {
                     </EmptyContent>
                 </Empty>
             ) : (
-                <Table fullWidth>
-                    <TableHeader>
-                        <TableRow>
-                            <TableHead>Name</TableHead>
-                            <TableHead>Folder</TableHead>
-                            <TableHead>Owner</TableHead>
-                            <TableHead>Last saved</TableHead>
-                            <TableHead>Last viewed by me</TableHead>
-                            <TableHead />
-                        </TableRow>
-                    </TableHeader>
-                    <BoardRows onDelete={deleteBoard} editDisabledReason={editDisabledReason} />
-                </Table>
+                <Card size="sm" flush className="pt-0">
+                    <Table fullWidth size="sm" className="[--quill-table-sticky-bg:var(--card)]">
+                        <TableHeader>
+                            <TableRow>
+                                <TableHead expand>Name</TableHead>
+                                <TableHead>Folder</TableHead>
+                                <TableHead>Owner</TableHead>
+                                <TableHead>Last saved</TableHead>
+                                <TableHead>Last viewed by me</TableHead>
+                                <TableHead />
+                            </TableRow>
+                        </TableHeader>
+                        <BoardRows onDelete={deleteBoard} editDisabledReason={editDisabledReason} />
+                    </Table>
+                </Card>
             )}
         </SceneContent>
     )
@@ -167,8 +170,17 @@ function BoardRows({
         <TableBody>
             {boards.map((board) => (
                 <TableRow key={board.uid}>
-                    <TableCell>
-                        <LinkPrimitive to={urls.dashboardV2(board.uid)}>{board.title}</LinkPrimitive>
+                    <TableCell expand>
+                        <Button
+                            variant="link-foreground"
+                            size="sm"
+                            nativeButton={false}
+                            left
+                            render={<LinkPrimitive to={urls.dashboardV2(board.uid)} />}
+                            className="min-w-0 shrink"
+                        >
+                            <span className="truncate">{board.title}</span>
+                        </Button>
                     </TableCell>
                     <TableCell>{board.folder || '-'}</TableCell>
                     <TableCell>
