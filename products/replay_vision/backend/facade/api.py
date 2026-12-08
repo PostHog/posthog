@@ -315,8 +315,7 @@ def observation_note_write_rejection(
 def observation_viewer_user_ids(*, team_id: int, observation_id: str, user_ids: Iterable[int]) -> set[int]:
     """The users among `user_ids` who may read the observation, so a note's mentions reach only them.
 
-    The observation and the memberships load once for all users. Each user still needs their own access
-    resolution, because access control is per member.
+    Each recipient gets a separate authorization session so the rule cache stays bounded as mentions grow.
     """
     observation = _observation_for_access_check(team_id, observation_id)
     if observation is None:
@@ -326,9 +325,9 @@ def observation_viewer_user_ids(*, team_id: int, observation_id: str, user_ids: 
         organization_id=team.organization_id, user_id__in=list(user_ids), user__is_active=True
     ).values_list("user_id", flat=True)
     viewer_ids: set[int] = set()
-    with authorization.authorization_session():
-        for user in User.objects.filter(id__in=list(member_ids)):
-            access = UserAccessControl(user=user, team=team, organization_id=str(team.organization_id))
+    for user in User.objects.filter(id__in=member_ids).iterator():
+        access = UserAccessControl(user=user, team=team, organization_id=str(team.organization_id))
+        with authorization.authorization_session(fresh=True):
             if access.has_project_access and _can_view_loaded_observation(access, team_id, observation):
                 viewer_ids.add(user.id)
     return viewer_ids

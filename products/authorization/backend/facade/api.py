@@ -26,13 +26,14 @@ if TYPE_CHECKING:
 
 
 @contextmanager
-def authorization_session() -> Iterator[None]:
+def authorization_session(*, fresh: bool = False) -> Iterator[None]:
     """Share user, project and rule lookups between the checks in the block.
 
     Every request already runs in a session. Open one in a task or a command that checks many
     resources. It does not bind a current user, so checks in it still pass `subject`.
+    Set fresh=True to recheck grants after a wait, such as acquiring a lock.
     """
-    with session.scope():
+    with session.scope(fresh=fresh):
         yield
 
 

@@ -227,7 +227,9 @@ class UserTeamPermissions:
             org_membership=organization_membership,
             member=organization_membership,
         )
-        if preloaded_rows is not None or subject_role_ids is not None:
+        if preloaded_rows is None:
+            subject.preload_project_access_controls(subject_role_ids=subject_role_ids)
+        else:
             subject.preload_access_controls(preloaded_rows, subject_role_ids=subject_role_ids)
 
         level = subject.get_user_access_level(team)

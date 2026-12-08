@@ -224,6 +224,11 @@ class SubjectAccessControl(UserAccessControl):
             return []
         return list(AccessControl.objects.filter(team_id=self._team.id))
 
+    def preload_project_access_controls(self, *, subject_role_ids: list[str] | None = None) -> None:
+        assert self._team is not None
+        rows = list(AccessControl.objects.filter(team_id=self._team.pk, resource="project"))
+        self.preload_access_controls(rows, subject_role_ids=subject_role_ids)
+
     def preload_access_controls(
         self,
         rows: Optional[list[_AccessControl]] = None,

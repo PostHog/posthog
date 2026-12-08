@@ -10,10 +10,11 @@ from unittest.mock import PropertyMock, patch
 
 from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Model
 from django.http import HttpRequest, HttpResponse
 from django.test import RequestFactory
+from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 
@@ -365,6 +366,48 @@ class TestCheckMatchesCurrentRules(BaseTest):
             after = authorization.check(resource=resource, action=Action.EDIT, subject=subject)
 
         assert (before, after) == (True, False)
+
+    @parameterized.expand([("organization",), ("project",)])
+    def test_fresh_authorization_observes_a_membership_downgrade(self, scope: str) -> None:
+        membership = OrganizationMembership.objects.get(organization=self.organization, user=self.other_user)
+        membership.level = OrganizationMembership.Level.ADMIN
+        membership.save(update_fields=["level"])
+        self._rule("project", "none", str(self.team.id))
+        resource = (
+            Resource.organization(self.organization.id) if scope == "organization" else Resource.project(self.team.id)
+        )
+        subject = Subject(user_id=self.other_user.pk)
+        cached_membership = (
+            patch(
+                "products.authorization.backend.logic.legacy.get_cached_organization_membership",
+                return_value=membership,
+            )
+            if scope == "organization"
+            else nullcontext()
+        )
+
+        with cached_membership, authorization.authorization_session():
+            assert authorization.check(resource=resource, action=Action.EDIT, subject=subject)
+            OrganizationMembership.objects.filter(pk=membership.pk).update(level=OrganizationMembership.Level.MEMBER)
+            assert authorization.check(resource=resource, action=Action.EDIT, subject=subject)
+
+            with authorization.authorization_session(fresh=True):
+                assert not authorization.check(resource=resource, action=Action.EDIT, subject=subject)
+
+            assert authorization.check(resource=resource, action=Action.EDIT, subject=subject)
+
+    def test_fresh_project_check_only_loads_project_rules(self) -> None:
+        self._rule("project", "none", str(self.team.pk))
+        self._rule("dashboard", "none", str(self.dashboard.pk))
+        resource = Resource.project(self.team.pk)
+        subject = Subject(user_id=self.other_user.pk)
+
+        with authorization.authorization_session(fresh=True), CaptureQueriesContext(connection) as captured:
+            assert not authorization.check(resource=resource, action=Action.VIEW, subject=subject)
+
+        rule_queries = [query["sql"] for query in captured if "accesscontrol" in query["sql"].lower()]
+        assert len(rule_queries) == 1
+        assert '"resource" = ' in rule_queries[0] and "'project'" in rule_queries[0]
 
     def test_rolled_back_grant_is_not_kept(self) -> None:
         self._rule("dashboard", "none", str(self.dashboard.id))
