@@ -4,6 +4,7 @@ from uuid import uuid4
 from posthog.test.base import APIBaseTest
 from unittest.mock import Mock, patch
 
+from django.conf import settings
 from django.core.cache import cache
 from django.test import SimpleTestCase
 from django.utils import timezone
@@ -1899,7 +1900,11 @@ class TestLLMProviderKeyDependentConfigs(APIBaseTest):
             enabled=True,
         )
 
-        response = self.client.delete(f"/api/environments/{self.team.id}/llm_analytics/provider_keys/{key.id}/")
+        with (
+            patch("posthog.tasks.usage_report.get_ph_client") as ph_client,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.client.delete(f"/api/environments/{self.team.id}/llm_analytics/provider_keys/{key.id}/")
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
 
         model_config.refresh_from_db()
@@ -1909,6 +1914,22 @@ class TestLLMProviderKeyDependentConfigs(APIBaseTest):
         self.assertFalse(evaluation.enabled)
         self.assertEqual(evaluation.status, "error")
         self.assertEqual(evaluation.status_reason, "provider_key_deleted")
+
+        ph_client.return_value.capture.assert_called_once_with(
+            distinct_id=f"org-{self.organization.id}",
+            event="llma evaluation auto disabled",
+            properties={
+                "evaluation_id": str(evaluation.id),
+                "team_id": self.team.id,
+                "evaluation_type": "llm_judge",
+                "target": "generation",
+                "status_reason": "provider_key_deleted",
+                "trigger": "key_deleted",
+                "provider": "openai",
+                "model": "gpt-5-mini",
+            },
+            groups={"organization": str(self.organization.id), "instance": settings.SITE_URL},
+        )
 
     def test_delete_without_replacement_preserves_paused_evaluations(self):
         """A user-paused eval should stay paused when its key is deleted — the user's intent to pause

@@ -1,4 +1,5 @@
 import logging
+from functools import partial
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -770,6 +771,10 @@ class LLMProviderKeyViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, v
                         "id", flat=True
                     )
                 )
+                from posthog.temporal.ai_observability.evaluation_workflow_activities import (  # noqa: PLC0415 - keeps Temporal imports off the API import path
+                    capture_evaluation_auto_disabled,
+                )
+
                 # Deleting the key leaves dependent evals unrunnable. Only promote currently-active
                 # evals to the error state — user-paused evals should stay paused (the user's intent
                 # is preserved), and already-errored evals don't need their existing reason overwritten.
@@ -778,8 +783,9 @@ class LLMProviderKeyViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, v
                     team_id=self.team_id,
                     deleted=False,
                     status="active",
-                ):
+                ).select_related("model_configuration"):
                     eval_obj.set_status("error", "provider_key_deleted")
+                    transaction.on_commit(partial(capture_evaluation_auto_disabled, eval_obj, trigger="key_deleted"))
                 _reload_model_config_dependents_on_commit(self.team_id, model_config_ids)
                 return super().destroy(request, *args, **kwargs)
 

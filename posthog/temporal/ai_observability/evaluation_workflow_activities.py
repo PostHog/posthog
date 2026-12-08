@@ -5,7 +5,7 @@ import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from django.conf import settings
 from django.db import transaction
@@ -158,7 +158,10 @@ async def disable_evaluation_activity(
 
             was_enabled = evaluation.enabled
             evaluation.set_status("error", reason, status_reason_detail)
-            return was_enabled
+
+        if was_enabled:
+            capture_evaluation_auto_disabled(evaluation, trigger="run_error")
+        return was_enabled
 
     return await database_sync_to_async(_disable)()
 
@@ -252,6 +255,21 @@ async def send_evaluation_disabled_email_activity(inputs: SendEvaluationDisabled
                 status_reason=inputs.status_reason,
                 recipient_count=len(message.to),
             )
+
+        try:
+            _capture_organization_event(
+                team.id,
+                "llma evaluation disabled email sent",
+                {
+                    "evaluation_id": inputs.evaluation_id,
+                    "team_id": team.id,
+                    "status_reason": inputs.status_reason,
+                    "recipient_count": len(message.to),
+                },
+            )
+        except Exception:
+            # A raise here would retry the activity and send the email twice.
+            logger.warning("evaluation_disabled_email_capture_failed", team_id=team.id, exc_info=True)
 
     await database_sync_to_async(_send)()
 
@@ -392,6 +410,30 @@ def capture_evaluation_run_usage(
         )
     if "verdict" in result and not result.get("skipped"):
         properties["verdict"] = result["verdict"]
+    _capture_organization_event(team_id, "llm analytics evaluation executed", properties)
+
+
+def capture_evaluation_auto_disabled(evaluation: Evaluation, *, trigger: Literal["run_error", "key_deleted"]) -> None:
+    """Record that PostHog turned a running evaluation off. Never raises, so callers can't lose the transition."""
+    try:
+        properties: dict[str, object] = {
+            "evaluation_id": str(evaluation.id),
+            "team_id": evaluation.team_id,
+            "evaluation_type": evaluation.evaluation_type,
+            "target": evaluation.target,
+            "status_reason": str(evaluation.status_reason),
+            "trigger": trigger,
+        }
+        model_configuration = evaluation.model_configuration
+        if evaluation.evaluation_type == "llm_judge" and model_configuration is not None:
+            properties["provider"] = model_configuration.provider
+            properties["model"] = model_configuration.model
+        _capture_organization_event(evaluation.team_id, "llma evaluation auto disabled", properties)
+    except Exception:
+        logger.warning("evaluation_auto_disabled_capture_failed", team_id=evaluation.team_id, exc_info=True)
+
+
+def _capture_organization_event(team_id: int, event: str, properties: dict[str, object]) -> None:
     from posthog.tasks.usage_report import get_ph_client  # noqa: PLC0415 - keeps billing imports off worker startup
 
     organization_id = str(Team.objects.filter(id=team_id).values_list("organization_id", flat=True).get())
@@ -403,7 +445,7 @@ def capture_evaluation_run_usage(
     )
     ph_client.capture(
         distinct_id=f"org-{organization_id}",
-        event="llm analytics evaluation executed",
+        event=event,
         properties=properties,
         groups={"organization": organization_id, "instance": settings.SITE_URL},
     )
