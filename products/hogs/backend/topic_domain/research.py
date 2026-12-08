@@ -7,9 +7,10 @@ from rest_framework.exceptions import ValidationError
 
 from . import context, tasks
 from .common import lookup, record
+from .rules import permission_choice
 from .threads import all_threads, conversation_event, find_thread, require_thread
 
-BLOCKED = "The follow-up rule blocks goal research."
+BLOCKED = "Permissions block goal research."
 PROPOSAL_BUTTONS = "Use the Approve or Decline button on the proposal in chat."
 MULTIPLE_PROPOSALS = f"More than one proposal is open. {PROPOSAL_BUTTONS}"
 PROPOSAL_QUESTION = "Should I start this task?"
@@ -18,7 +19,7 @@ MAX_FOLLOWUPS = 2
 
 
 def rule_blocked(state: dict) -> bool:
-    verdict, _ = tasks.decide(state["topic"]["rules"], {"kind": "start-follow-up"})
+    verdict, _ = permission_choice(state, "start-follow-up")
     return verdict == "Deny"
 
 

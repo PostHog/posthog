@@ -82,6 +82,7 @@ export function hogState(
 
             ...topic,
         },
+        permissions: [],
         archived: false,
         deleted: false,
         archived_threads: [],

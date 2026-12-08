@@ -4,7 +4,6 @@ from uuid import UUID, uuid5
 
 from django.db import transaction
 from django.shortcuts import get_object_or_404
-from django.utils.dateparse import parse_datetime
 
 from pydantic import JsonValue
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -32,9 +31,10 @@ from products.hogs.backend.topic_domain.rules import (
     REPOSITORY_PREFIX,
     REPOSITORY_SCOPE,
     REPOSITORY_SUFFIX,
+    effective_permission_value,
+    permission_choice,
     valid_repository,
 )
-from products.hogs.backend.topic_domain.tasks import decide
 from products.hogs.backend.topic_domain.threads import expect_thread
 from products.workflows.backend.facade import api as workflows
 
@@ -261,20 +261,13 @@ def add_topic_context(
             if not valid_repository(text):
                 raise ValidationError("For this rule, give only the GitHub repository as owner/repository.")
             text = f"{REPOSITORY_PREFIX}{text}{REPOSITORY_SUFFIX}"
-        verdict, _ = decide(topic.state["topic"]["rules"], {"kind": action})
+        verdict, _ = permission_choice(topic.state, action)
         restrictions = {"Allow": 0, "Ask": 1, "Deny": 2}
         if restrictions[effect.capitalize()] < restrictions[verdict]:
             raise PermissionDenied("Change this rule in settings.")
-        command = {
-            "kind": "AddRule",
-            "rule": {
-                "id": str(key),
-                "text": text,
-                "effect": {effect.capitalize(): action},
-                "from_task": None,
-                "created_at": now,
-            },
-        }
+        command = {"kind": "SetPermission", "key": action, "value": effect.capitalize()}
+        if action == REPOSITORY_SCOPE:
+            command["detail"] = [text.removeprefix(REPOSITORY_PREFIX).removesuffix(REPOSITORY_SUFFIX)]
     else:
         raise ValidationError("Choose mission, goal, fact or rule.")
     apply_command(
@@ -304,7 +297,6 @@ def _request_access(
             raise ValidationError("Use chat, watches or routines from this conversation.")
         anchor = expect_thread(topic.state, thread_id)
         run_id = turn.run_id
-        person_at = parse_datetime(anchor["created_at"]) if kind == "posthog_access" else None
     else:
         job = topic.board_runs.filter(task_id=task_id, finished=False, cancel_requested_at__isnull=True).last()
         anchor = next((row for row in topic.state["tasks"] if job and row["id"] == str(job.item_id)), None)
@@ -315,22 +307,19 @@ def _request_access(
         if anchor.get("proposal_id"):
             raise ValidationError("Use the linked repository for the approved change.")
         run_id = job.run_id
-        person_at = (
-            parse_datetime(anchor.get("posthog_person_requested_at") or anchor["created_at"])
-            if kind == "posthog_access"
-            else None
-        )
     if kind == "posthog_access":
         if requesting_run_id != run_id or (task_id != topic.conversation_id and not anchor.get("mcp_person_started")):
             raise PermissionDenied("Ask for PostHog access from the active Hog chat or a task started by the person.")
         if name not in POSTHOG_WRITE_AREAS:
             raise ValidationError("Choose a supported PostHog write area.")
-        topic_data = topic.state["topic"]
-        if decide(topic_data["rules"], {"kind": f"{POSTHOG_ACCESS_PREFIX}{name}"})[0] == "Allow":
+        verdict = effective_permission_value(topic.state, f"{POSTHOG_ACCESS_PREFIX}{name}")
+        if verdict == "Deny":
+            label = POSTHOG_WRITE_AREAS[name][0].lower()
+            raise PermissionDenied(
+                f"This permission blocks changes to {label}. The person can change it under Permissions."
+            )
+        if verdict == "Allow":
             raise ValidationError("This area is already allowed for the Hog.")
-        denied = topic.state.get("posthog_denials", {}).get(name)
-        if denied and (person_at is None or person_at <= datetime.fromisoformat(denied)):
-            raise PermissionDenied("The person declined this area. Wait for a new request from them.")
         if existing := anchor.get("posthog_access_request"):
             if existing["area"] == name:
                 return {"kind": kind, "id": existing["id"], "text": "The person already has this request."}

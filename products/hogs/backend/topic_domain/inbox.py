@@ -5,6 +5,7 @@ from rest_framework.exceptions import ValidationError
 
 from . import context, tasks
 from .common import ALREADY_DONE, CHANGED, NOT_OFFERED, TASK_MOVED, lookup, record
+from .rules import compatible_rules, permission_choice
 from .threads import all_threads, append_thread, conversation_event, find_thread, latest_thread_for_key, require_thread
 
 
@@ -180,7 +181,7 @@ def apply_inbox_decision(state: dict[str, Any], thread_id: str, decision: dict[s
         summary, verb = details["reason"], "Skipped"
         rule = details.get("rule")
         if rule is not None:
-            lookup(state["topic"]["rules"], rule, "rule")
+            lookup(compatible_rules(state), rule, "rule")
         disposition = {"Skipped": {"reason": summary, "rule": rule}}
         if not preserve_question:
             kinds.append({"ThreadSkipped": thread_id})
@@ -437,8 +438,13 @@ def _answer_suggestion(
         _accept_evidence(state, thread, task_id, details, now)
         return "Accepted the proposed evidence."
     if kind == "LinkRepository":
-        if context.select_github_repository(state, details.get("previous"), task_id, details["repository"], now):
+        repository = details["repository"]
+        linked = context.select_github_repository(state, details.get("previous"), task_id, repository, now)
+        allowed = context.approve_repository_permission(state, repository, task_id, now)
+        if linked:
             return "Linked the repository."
+        if allowed:
+            return "Allowed the repository."
         return "The repository selection has changed."
     if kind == "ChooseFileRevision":
         if thread["key"] != f"file-review/{details['candidate']}/{details['path']}":
@@ -488,7 +494,7 @@ def _answer(state: dict[str, Any], thread: dict[str, Any], command: dict[str, An
     record(state, now, "User", {"Thread": thread_id}, text, kinds)
     if kind == "DraftReply":
         action = lookup(state["tasks"], task_id, "task")["action"]
-        verdict, rule = tasks.decide(state["topic"]["rules"], action)
+        verdict, rule = permission_choice(state, action["kind"])
         if verdict == "Allow":
             tasks.approve(state, task_id, None, now)
         elif verdict == "Deny":

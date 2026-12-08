@@ -31,8 +31,8 @@ import { HogLoadError } from './HogLoadError'
 import { hogLogic } from './hogLogic'
 import { HogNeeds } from './HogNeeds'
 import { HogOverview } from './HogOverview'
+import { HogPermissions } from './HogPermissions'
 import { HogRoutines } from './HogRoutines'
-import { HogRuleList } from './HogRuleList'
 import { HogSectionComposer } from './HogSectionComposer'
 import { HogSection, hogUrl, sectionItems, sections } from './hogSections'
 import { HogSettings } from './HogSettings'
@@ -264,7 +264,7 @@ export function HogWorkspace({
                             ) : section === 'facts' ? (
                                 <HogFacts {...props} context={context} />
                             ) : section === 'rules' ? (
-                                <HogRuleList {...props} context={context} />
+                                <HogPermissions {...props} context={context} />
                             ) : (
                                 <HogKnowledge {...props} context={context} />
                             )}

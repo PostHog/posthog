@@ -2,7 +2,7 @@
 
 .HogsKnowledge[data-section='mission'],
 .HogsKnowledge[data-section='facts'],
-.HogsKnowledge[data-section='rules'] {
+.HogsKnowledge[data-section='permissions'] {
     header > p {
         margin: 3px 0 0;
         font-size: 12px;
@@ -35,7 +35,7 @@
     }
 }
 
-.HogsRuleLink {
+.HogsTextLink {
     padding: 0;
     font: inherit;
     color: inherit;
@@ -46,7 +46,7 @@
 }
 
 .HogsKnowledge[data-section='facts'],
-.HogsKnowledge[data-section='rules'] {
+.HogsKnowledge[data-section='permissions'] {
     gap: 20px;
 
     > header > p,
@@ -860,15 +860,81 @@ a.HogsListRow__main {
     @include layout.column;
 }
 
-.HogsRuleTitle {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px 8px;
-    align-items: center;
-}
-
 @media (hover: hover) {
     .HogsListRow:not(:hover, :focus-within) .HogsListRow__action:not([data-popup-open]) {
         opacity: 0;
+    }
+}
+
+.HogsPermissionGroup {
+    @include layout.column;
+}
+
+.HogsPermissionGroup__head {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 24px;
+    margin-bottom: 4px;
+
+    > .HogsKnowledgeLabel {
+        margin: 0;
+    }
+}
+
+.HogsPermissionGroup__link {
+    font-size: 13px;
+    color: var(--muted-foreground);
+    text-decoration: underline;
+
+    &:hover {
+        color: var(--foreground);
+    }
+}
+
+.HogsPermissionGroup__switch {
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+
+.HogsPermissionGroup__notice {
+    margin: 4px 0 8px;
+}
+
+.HogsPermissionRow .HogsListRow__head {
+    align-items: flex-start;
+    padding-block: 14px;
+}
+
+.HogsPermissionRow__control {
+    flex: none;
+    margin-block: -4px;
+
+    [aria-pressed='false'] {
+        color: var(--muted-foreground);
+    }
+
+    [aria-pressed='true'] {
+        font-weight: 600;
+        color: var(--foreground);
+    }
+}
+
+.HogsPermissionRow[data-quiet] .HogsPermissionRow__control [aria-pressed='true'] {
+    --quill-toggle-pressed-shelf: 0 1px 0 var(--quill-toggle-shelf-color);
+
+    font-weight: 400;
+    color: var(--muted-foreground);
+}
+
+.HogsPermissionRow__lock {
+    display: inline-flex;
+    gap: 4px;
+    align-items: center;
+
+    svg {
+        width: 12px;
+        height: 12px;
     }
 }

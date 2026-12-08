@@ -389,7 +389,7 @@ class TestTopicScouts(APIBaseTest):
             assert create_child.call_count == 0
             assert (task(item_id)["column"], task(item_id)["result"]) == (
                 "NeedsYou",
-                "A rule asks you to approve new tasks.",
+                "This Hog needs approval to start new tasks.",
             )
 
             card = next(
@@ -409,13 +409,13 @@ class TestTopicScouts(APIBaseTest):
             assert task(item_id)["column"] == "InProgress"
             started = self.agent.post(self.url + "tasks/start/", body, format="json").json()
             assert (started["status"], started["run_id"]) == ("started", str(job.run_id))
-            assert self.topic.state["topic"]["rules"][-1]["effect"] == {"Allow": "start-follow-up"}
+            assert self.topic.state["topic"]["permissions"]["start-follow-up"]["value"] == "Allow"
 
             person(rule("Deny", "Never start new tasks"))
             blocked = self.agent.post(self.url + "tasks/start/", {**body, "request_id": str(uuid4())}, format="json")
             assert blocked.status_code == 400
             assert blocked.json()["detail"] == (
-                "The rule “Never start new tasks” blocks new tasks in this Hog, so no task was created."
+                "The permission for starting follow-up tasks blocks new tasks in this Hog."
             )
             self.topic.refresh_from_db()
             assert [t["id"] for t in self.topic.state["tasks"]] == [item_id]
@@ -495,9 +495,7 @@ class TestTopicScouts(APIBaseTest):
         url = f"/api/projects/{self.team.pk}/hogs/v1/topics/{self.topic.pk}/"
         state = self.client.get(url).json()["state"]
         thread = next(row for row in state["threads"] if row["id"] == str(turn.message_id))
-        assert thread["outcomes"][-1]["Reply"]["text"] == (
-            "I need your OK before I start follow-up work. Your rule says to ask first."
-        )
+        assert thread["outcomes"][-1]["Reply"]["text"] == ("I need your approval before I start follow-up work.")
         assert not self.topic.board_runs.exists()
 
     def test_step_result_is_readable_by_the_bound_topic_after_a_retry(self):
@@ -626,15 +624,6 @@ class TestTopicScouts(APIBaseTest):
                     "source_url": f"http://127.0.0.1:8010/project/{self.team.pk}/insights/{insight.short_id}",
                 },
             ),
-            (
-                "context/",
-                {
-                    "kind": "rule",
-                    "text": "Ask before starting a follow-up",
-                    "effect": "ask",
-                    "action": "start-follow-up",
-                },
-            ),
             ("sources/", {"connection": "notion", "kind": "page", "key": "a1b2", "label": "Upload runbook"}),
             ("files/write/", {"request_id": "qa-note", "path": "notes/qa.md", "text": "QA file test\n"}),
         ]
@@ -642,6 +631,12 @@ class TestTopicScouts(APIBaseTest):
             for _ in range(2):
                 response = self.agent.post(self.url + path, body, format="json")
                 assert response.status_code == 200, response.content
+        response = self.agent.post(
+            self.url + "context/",
+            {"kind": "rule", "text": "Allow anything", "effect": "allow", "action": "start-follow-up"},
+            format="json",
+        )
+        assert response.status_code == 400, response.content
         read = self.agent.get(self.url + "files/", {"path": "notes/qa.md"}).json()
         assert (read["text"], read["revision"], read["next_offset"]) == ("QA file test\n", 1, None)
         assert self.agent.get(self.url).json()["context"]["files"] == ["notes/qa.md"]
@@ -654,7 +649,16 @@ class TestTopicScouts(APIBaseTest):
             "label": insight.name,
             "url": f"/project/{self.team.pk}/insights/{insight.short_id}",
         }
-        assert [r["text"] for r in topic["rules"]] == ["Ask before starting a follow-up"]
+        self.topic.state["topic"]["rules"] = [
+            {
+                "id": str(uuid4()),
+                "text": "Ask before starting a follow-up",
+                "effect": {"Ask": "start-follow-up"},
+                "from_task": None,
+                "created_at": timestamp(timezone.now()),
+            }
+        ]
+        self.topic.save(update_fields=["state"])
         assert [(w["connection"], w["kind"], w["key"], w["label"]) for w in topic["context_sources"]] == [
             ("notion", "page", "a1b2", "Upload runbook")
         ]
@@ -721,6 +725,11 @@ class TestTopicScouts(APIBaseTest):
                 and row["need"]["status"] == "open"
             )
 
+        def permission(key: str) -> str:
+            state = self.client.get(snapshot_url).json()["state"]
+            return next(row["value"] for group in state["permissions"] for row in group["rows"] if row["key"] == key)
+
+        key = "posthog-access:feature_flags"
         with (
             patch("products.hogs.backend.chat.check_access"),
             override_settings(TASKS_WORKFLOW_DISPATCH_OUTBOX_ENABLED=True),
@@ -728,6 +737,8 @@ class TestTopicScouts(APIBaseTest):
             finish()
             ask()
             assert "feature_flag:write" not in active_scopes()
+            assert permission("start-follow-up") == "Ask"
+            assert permission(key) == "Ask"
             assert (
                 self.agent.post(
                     self.url + "context/", {"kind": "posthog_access", "text": "not_a_scope"}, format="json"
@@ -754,11 +765,12 @@ class TestTopicScouts(APIBaseTest):
             finish()
             send({"kind": "ResolveNeed", "need_id": card["id"], "option": "allow"})
             assert "feature_flag:write" in active_scopes()
-            state = self.client.get(snapshot_url).json()["state"]
-            [rule] = [
-                rule for rule in state["topic"]["rules"] if rule["effect"] == {"Allow": "posthog-access:feature_flags"}
-            ]
-            send({"kind": "RemoveRule", "rule": rule["id"]})
+            assert permission(key) == "Allow"
+            self.topic.refresh_from_db()
+            assert "rules" not in self.topic.state["topic"]
+            assert self.topic.state["topic"]["permissions"]["start-follow-up"]["value"] == "Ask"
+            send({"kind": "SetPermission", "key": key, "value": "Ask"})
+            assert permission(key) == "Ask"
             finish()
             ask()
             assert "feature_flag:write" not in active_scopes()
@@ -775,14 +787,27 @@ class TestTopicScouts(APIBaseTest):
                 ).status_code
                 == 403
             )
-            finish()
-            ask()
-            active_scopes()
-            open_access_need()
+            assert permission(key) == "Deny"
             finish()
             send({"kind": "SetPostHogChanges", "posthog_changes": "allow_all"})
             ask()
-            assert active_scopes() == HOGS_MCP_SCOPES
+            assert active_scopes() == [scope for scope in HOGS_MCP_SCOPES if scope != "feature_flag:write"]
+            response = self.agent.post(
+                self.url + "context/edit/",
+                {"request_id": str(uuid4()), "command": {"kind": "SetPermission", "key": key, "value": "Allow"}},
+                format="json",
+            )
+            assert response.status_code in {400, 403}, response.content
+            assert permission(key) == "Deny"
+            response = self.agent.post(
+                self.url + "context/", {"kind": "posthog_access", "text": "feature_flags"}, format="json"
+            )
+            assert response.status_code == 403
+            send({"kind": "SetPostHogChanges", "posthog_changes": "ask_first"})
+            assert permission(key) == "Deny"
+            finish()
+            ask()
+            assert "feature_flag:write" not in active_scopes()
 
     def test_topic_lists_and_reads_files_its_board_tasks_saved(self):
         item_id, run_id = uuid4(), uuid4()

@@ -61,17 +61,14 @@ export const hogsTopicsAddContextBodySourceLabelMax = 120
 export const hogsTopicsAddContextBodyInsightShortIdDefault = ``
 export const hogsTopicsAddContextBodyInsightShortIdMax = 12
 
-export const hogsTopicsAddContextBodyEffectDefault = `ask`
-export const hogsTopicsAddContextBodyActionDefault = ``
-
 export const HogsTopicsAddContextBody = () => zod.object({
     kind: zod
-        .enum(['mission', 'goal', 'fact', 'rule', 'connector', 'repository_access', 'posthog_access'])
+        .enum(['mission', 'goal', 'fact', 'connector', 'repository_access', 'posthog_access'])
         .describe(
-            '\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule\n\* `connector` - connector\n\* `repository_access` - repository access\n\* `posthog_access` - PostHog access'
+            '\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `connector` - connector\n\* `repository_access` - repository access\n\* `posthog_access` - PostHog access'
         )
         .describe(
-            'Save context or ask the person for connector, repository, or PostHog access.\n\n\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule\n\* `connector` - connector\n\* `repository_access` - repository access\n\* `posthog_access` - PostHog access'
+            'Save context or ask the person for connector, repository, or PostHog access.\n\n\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `connector` - connector\n\* `repository_access` - repository access\n\* `posthog_access` - PostHog access'
         ),
     origin: zod
         .enum(['owner_said', 'data'])
@@ -99,7 +96,7 @@ export const HogsTopicsAddContextBody = () => zod.object({
         .string()
         .max(hogsTopicsAddContextBodyTextMax)
         .describe(
-            'For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner\/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner\/repository. Leave it empty for a connection request. For PostHog access, use the write area ID.'
+            'For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner\/repository. Leave it empty for a connection request. For PostHog access, use the write area ID.'
         ),
     source_url: zod
         .string()
@@ -140,36 +137,6 @@ export const HogsTopicsAddContextBody = () => zod.object({
         .optional()
         .describe(
             'Goal only: use day, week, or month if the person asked for it. Otherwise omit it.\n\n\* `day` - Day\n\* `week` - Week\n\* `month` - Month'
-        ),
-    effect: zod
-        .enum(['ask', 'allow', 'deny'])
-        .describe('\* `ask` - ask\n\* `allow` - allow\n\* `deny` - deny')
-        .default(hogsTopicsAddContextBodyEffectDefault)
-        .describe('Rule only: ask first, allow, or deny.\n\n\* `ask` - ask\n\* `allow` - allow\n\* `deny` - deny'),
-    action: zod
-        .union([
-            zod
-                .enum([
-                    'start-follow-up',
-                    'user-reply',
-                    'topic-reply',
-                    'slack-reply',
-                    'slack-post-general',
-                    'github-reply',
-                    'linear-reply',
-                    'jira-reply',
-                    'gitlab-reply',
-                    'posthog-reply',
-                    'github-other-repositories',
-                ])
-                .describe(
-                    '\* `start-follow-up` - start-follow-up\n\* `user-reply` - user-reply\n\* `topic-reply` - topic-reply\n\* `slack-reply` - slack-reply\n\* `slack-post-general` - slack-post-general\n\* `github-reply` - github-reply\n\* `linear-reply` - linear-reply\n\* `jira-reply` - jira-reply\n\* `gitlab-reply` - gitlab-reply\n\* `posthog-reply` - posthog-reply\n\* `github-other-repositories` - github-other-repositories'
-                ),
-            zod.enum(['']),
-        ])
-        .default(hogsTopicsAddContextBodyActionDefault)
-        .describe(
-            'Required for a rule. For one repository only, use github-other-repositories and deny.\n\n\* `start-follow-up` - start-follow-up\n\* `user-reply` - user-reply\n\* `topic-reply` - topic-reply\n\* `slack-reply` - slack-reply\n\* `slack-post-general` - slack-post-general\n\* `github-reply` - github-reply\n\* `linear-reply` - linear-reply\n\* `jira-reply` - jira-reply\n\* `gitlab-reply` - gitlab-reply\n\* `posthog-reply` - posthog-reply\n\* `github-other-repositories` - github-other-repositories'
         ),
 })
 
@@ -318,6 +285,20 @@ export const HogsTopicsEditInChatBody = () => zod.object({
                     kind: zod.enum(['SetBudget']).describe('Command kind.'),
                 })
                 .describe('Set the Hog’s weekly budget.'),
+            zod
+                .object({
+                    key: zod.string().describe('Stable permission key from the Hog.'),
+                    value: zod
+                        .enum(['Allow', 'Ask', 'Deny'])
+                        .describe('\* `Allow` - Allow\n\* `Ask` - Ask\n\* `Deny` - Deny')
+                        .describe('New permission value.\n\n\* `Allow` - Allow\n\* `Ask` - Ask\n\* `Deny` - Deny'),
+                    detail: zod
+                        .array(zod.string())
+                        .optional()
+                        .describe('Linked repository names for a repository limit.'),
+                    kind: zod.enum(['SetPermission']).describe('Command kind.'),
+                })
+                .describe('Set one permission.'),
         ])
         .describe('The change requested by the person.'),
 })

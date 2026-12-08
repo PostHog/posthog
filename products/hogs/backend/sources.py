@@ -21,6 +21,7 @@ from products.hogs.backend.facade.contracts import ServerSearch, SourceCandidate
 from products.hogs.backend.knowledge import POSTHOG_KINDS
 from products.hogs.backend.replication import apply_command
 from products.hogs.backend.scouts import bound_topic
+from products.hogs.backend.source_links import connection_key
 from products.mcp_store.backend.facade import api as mcp_store
 from products.mcp_store.backend.facade.contracts import ConnectorCallOutcome, ConnectorTool
 
@@ -169,10 +170,6 @@ PREFERRED_SEARCH_TOOLS = {
 }
 
 
-def _slug(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:64] or "server"
-
-
 @frozen
 class _SearchTool:
     name: str
@@ -217,7 +214,7 @@ def source_servers(team_id: int, user_id: int) -> list[SourceServer]:
             SourceServer(
                 host=host,
                 name=name,
-                connection=_slug(name),
+                connection=connection_key(name),
                 installation_id=str(installation.id),
                 tool=tool.name if tool else None,
             )

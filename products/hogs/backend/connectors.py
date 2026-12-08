@@ -3,6 +3,7 @@ from urllib.parse import urlencode
 from rest_framework.exceptions import ValidationError
 
 from products.hogs.backend.models import Topic
+from products.hogs.backend.topic_domain.rules import permission_choice
 from products.mcp_store.backend.facade.api import member_server_statuses
 from products.mcp_store.backend.facade.contracts import MemberServerStatus
 
@@ -13,11 +14,12 @@ def _is_selected(topic: Topic, row: MemberServerStatus) -> bool:
     return bool(
         row.state == "connected"
         and row.gateway_server_id
+        and permission_choice(topic.state, f"connector:{row.gateway_server_id}:foreground")[0] != "Deny"
         and topic.state.get("mcp_selections", {}).get(row.gateway_server_id) == row.installation_id
     )
 
 
-def _rows(topic: Topic) -> tuple[MemberServerStatus, ...]:
+def list_member_connectors(topic: Topic) -> tuple[MemberServerStatus, ...]:
     return member_server_statuses(topic.team_id, topic.owner_id)
 
 
@@ -36,9 +38,28 @@ def _href(topic: Topic, row: MemberServerStatus) -> str:
     return f"/project/{project}/settings/mcp-servers"
 
 
-def status(topic: Topic) -> list[dict]:
+def permission_connector(topic: Topic, key: str, value: str, state: dict) -> str:
+    row = next(
+        (
+            row
+            for row in list_member_connectors(topic)
+            if key == f"connector:{row.gateway_server_id}:foreground" and row.gateway_server_id
+        ),
+        None,
+    )
+    if row is None or row.state != "connected":
+        raise ValidationError("Choose a connected service.")
+    selections = state.setdefault("mcp_selections", {})
+    if value == "Allow":
+        selections[row.gateway_server_id] = row.installation_id
+    else:
+        selections.pop(row.gateway_server_id, None)
+    return row.name
+
+
+def status(topic: Topic, rows: tuple[MemberServerStatus, ...] | None = None) -> list[dict]:
     result = []
-    for row in _rows(topic):
+    for row in list_member_connectors(topic) if rows is None else rows:
         selected = _is_selected(topic, row)
         usable_by = ["chat", "tasks"] if selected else []
         if selected:
@@ -59,7 +80,11 @@ def installation_ids(topic: Topic, person_started: bool) -> tuple[str, ...]:
     if not person_started or not topic.state.get("mcp_selections"):
         return ()
     return tuple(
-        sorted(row.installation_id for row in _rows(topic) if row.installation_id and _is_selected(topic, row))
+        sorted(
+            row.installation_id
+            for row in list_member_connectors(topic)
+            if row.installation_id and _is_selected(topic, row)
+        )
     )
 
 
@@ -77,7 +102,7 @@ def watch_server_ids(topic: Topic, requested: tuple[str, ...]) -> list[str]:
 
 
 def request_connection(topic: Topic, server_id: str | None, name: str, use: str) -> dict | None:
-    rows = _rows(topic)
+    rows = list_member_connectors(topic)
     if server_id:
         row = next((row for row in rows if row.id == server_id), None)
     else:
@@ -88,6 +113,11 @@ def request_connection(topic: Topic, server_id: str | None, name: str, use: str)
     if row.state == "not_enabled_in_project":
         raise ValidationError("Ask a project admin to enable this service before requesting a connection.")
     agent = BACKGROUND_AGENTS.get(use)
+    if (
+        row.gateway_server_id
+        and permission_choice(topic.state, f"connector:{row.gateway_server_id}:foreground")[0] == "Deny"
+    ):
+        raise ValidationError("This connection is blocked in Permissions.")
     if _is_selected(topic, row) and (agent is None or agent in row.team_grants):
         return None
     request = {
@@ -108,7 +138,7 @@ def confirm(topic: Topic, request: dict, *, grant: bool = False) -> dict | None:
     row = next(
         (
             row
-            for row in _rows(topic)
+            for row in list_member_connectors(topic)
             if row.id == request.get("id") or (request.get("template") and row.template_id == request["template"])
         ),
         None,
@@ -117,6 +147,8 @@ def confirm(topic: Topic, request: dict, *, grant: bool = False) -> dict | None:
         raise ValidationError("Connect this service before continuing.")
     use = request.get("use", "chat")
     agent = BACKGROUND_AGENTS.get(use)
+    if permission_choice(topic.state, f"connector:{row.gateway_server_id}:foreground")[0] == "Deny":
+        raise ValidationError("This connection is blocked in Permissions.")
     if grant and agent not in row.team_grants:
         raise ValidationError("This service is not ready for background work. Check its access and tool permissions.")
     topic.state.setdefault("mcp_selections", {})[row.gateway_server_id] = row.installation_id

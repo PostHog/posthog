@@ -4,21 +4,16 @@ from rest_framework.exceptions import ValidationError
 
 from . import context, inbox
 from .common import ALREADY_DONE, TASK_MOVED, lookup, record, split_question
-from .rules import enforced_action
+from .rules import compatible_rules, enforced_action, permission_choice
 from .threads import all_threads, require_thread
 
 _COLUMNS = {"Todo": "To do", "InProgress": "In progress", "NeedsYou": "Needs you", "Done": "Done"}
 _STALE_REVIEW = "This task review has changed. Open the current proposal to review it."
-_RULE_BLOCKS = "A rule on this Hog blocks this action. Change the rule to allow it."
+_RULE_BLOCKS = "A permission blocks this action. You can change it under Permissions."
 _APPROVE_FIRST = "Approve this task before you start it."
 _START_FOLLOW_UP = "start-follow-up"
-_AGENT_START_REVIEW = "A rule asks you to approve new tasks."
-FOLLOW_UP_APPROVAL = "I need your OK before I start follow-up work. Your rule says to ask first."
-_ACTION_LABELS = {
-    _START_FOLLOW_UP: "starting follow-ups",
-    "slack-reply": "replies in Slack",
-    "slack-post-general": "posts in #general",
-}
+_AGENT_START_REVIEW = "This Hog needs approval to start new tasks."
+FOLLOW_UP_APPROVAL = "I need your approval before I start follow-up work."
 
 
 def _with_note(event: str, note: str) -> str:
@@ -85,16 +80,6 @@ def add_task(
     insert_task(state, new_task(task_id, title, actor, from_thread, now), now)
 
 
-def decide(rules: list[dict[str, Any]], action: dict[str, Any]) -> tuple[str, str | None]:
-    if not enforced_action(action["kind"]):
-        return "Ask", None
-    for rule in reversed(rules):
-        effect, kind = next(iter(rule["effect"].items()))
-        if effect in ("Allow", "Ask", "Deny") and kind == action["kind"]:
-            return effect, rule["id"]
-    return "Ask", None
-
-
 def _is_routine_assignment(assignment: object) -> bool:
     return isinstance(assignment, dict) and "Routine" in assignment
 
@@ -131,7 +116,7 @@ def _pending_start(task: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _start_error(state: dict[str, Any], task: dict[str, Any], action: dict[str, Any]) -> str | None:
-    verdict, _ = decide(state["topic"]["rules"], action)
+    verdict, _ = permission_choice(state, action["kind"])
     if verdict == "Deny":
         return _RULE_BLOCKS
     if verdict == "Ask" and task.get("approval_rule") is None:
@@ -239,9 +224,9 @@ def progress(state: dict[str, Any], task_id: str, worker: str, now: str) -> None
 def approve(state: dict[str, Any], task_id: str, draft: str | None, now: str) -> None:
     task = lookup(state["tasks"], task_id, "task")
     _task_in(task, "NeedsYou")
-    rules = state["topic"]["rules"]
+    rules = compatible_rules(state)
     if task["review_before_start"]:
-        verdict, _ = decide(rules, {"kind": _START_FOLLOW_UP})
+        verdict, _ = permission_choice(state, _START_FOLLOW_UP)
         if verdict == "Deny":
             raise ValidationError(_RULE_BLOCKS)
         task.update(review_before_start=False, action=None, result=None)
@@ -249,7 +234,7 @@ def approve(state: dict[str, Any], task_id: str, draft: str | None, now: str) ->
         return
     action = task["action"]
     if action is not None:
-        verdict, _ = decide(rules, action)
+        verdict, _ = permission_choice(state, action["kind"])
         if verdict == "Deny":
             raise ValidationError(_RULE_BLOCKS)
         context.check_action_evidence(state, action)
@@ -266,17 +251,6 @@ def approve(state: dict[str, Any], task_id: str, draft: str | None, now: str) ->
     )
 
 
-def _rule_from_approval(task_id: str, kind: str, rule_id: str, now: str) -> dict[str, Any]:
-    description = _ACTION_LABELS.get(kind, kind.replace("-", " ").replace("_", " "))
-    return {
-        "id": rule_id,
-        "text": f"Always allow {description}.",
-        "effect": {"Allow": kind},
-        "from_task": task_id,
-        "created_at": now,
-    }
-
-
 def _check_review(task: dict[str, Any], expected: int | None) -> None:
     if task.get("review_version", 0) != (0 if expected is None else expected):
         raise ValidationError(_STALE_REVIEW)
@@ -289,7 +263,7 @@ def _approve_command(state: dict[str, Any], task: dict[str, Any], command: dict[
     if start or task["column"] == "Done" and task["action"] is not None:
         task["approval_rule"] = command["rule_id"]
     if command["always"] and kind and enforced_action(kind):
-        context.add_rule(state, _rule_from_approval(task["id"], kind, command["rule_id"], now), now)
+        context.set_permission(state, kind, "Allow", None, command["rule_id"], now)
 
 
 def _send_back(state: dict[str, Any], task: dict[str, Any], note: str, now: str) -> None:
@@ -338,10 +312,9 @@ def _add_configured(state: dict[str, Any], command: dict[str, Any], now: str) ->
         if command.get(field) is not None:
             task[field] = command[field]
     if command.get("by_agent", False):
-        verdict, rule_id = decide(state["topic"]["rules"], {"kind": _START_FOLLOW_UP})
+        verdict, rule_id = permission_choice(state, _START_FOLLOW_UP)
         if rule_id is not None and verdict == "Deny":
-            rule = lookup(state["topic"]["rules"], rule_id, "rule")
-            raise ValidationError(f"The rule “{rule['text']}” blocks new tasks in this Hog, so no task was created.")
+            raise ValidationError("The permission for starting follow-up tasks blocks new tasks in this Hog.")
         if rule_id is not None and verdict == "Ask":
             task.update(column="NeedsYou", review_before_start=True, result=_AGENT_START_REVIEW)
     insert_task(state, task, now)

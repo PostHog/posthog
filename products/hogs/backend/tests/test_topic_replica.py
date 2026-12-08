@@ -131,6 +131,7 @@ class TestTopicReplica(conftest.TopicsTestCase):
         assert page.keys() == {"topics", "cursor", "more", "live_scouts"}
         assert page["topics"][0].keys() == {"revision", "state", "live", "first_unseen"}
         assert page["topics"][0]["state"].keys() == {
+            "permissions",
             "topic",
             "goal_findings",
             "goal_proposals",
@@ -150,6 +151,36 @@ class TestTopicReplica(conftest.TopicsTestCase):
         assert page["topics"][0]["revision"] == 2
         assert page["topics"][0]["state"]["tasks"][0]["id"] == task
         assert self.client.get(url + "changes/", {"cursor": page["cursor"]}).json()["topics"] == []
+
+        rows = {row["key"]: row for group in page["topics"][0]["state"]["permissions"] for row in group["rows"]}
+        assert rows["start-follow-up"] == {
+            "key": "start-follow-up",
+            "label": "Start follow-up tasks",
+            "value": "Ask",
+            "effective_value": "Ask",
+            "default": "Ask",
+            "note": "Follow-ups requested in chat can start immediately.",
+        }
+        self._send(topic, {"kind": "SetPermission", "key": "posthog-access:feature_flags", "value": "Deny"})
+        self._send(topic, {"kind": "SetPermission", "key": "posthog-access:annotations", "value": "Allow"})
+        self._send(
+            topic,
+            {"kind": "SetPermission", "key": "github-other-repositories", "value": "Deny", "detail": ["demo/app"]},
+        )
+        self._send(topic, {"kind": "SetPostHogChanges", "posthog_changes": "allow_all"})
+        [updated] = self.client.get(url + "changes/", {"cursor": page["cursor"]}).json()["topics"]
+        rows = {row["key"]: row for group in updated["state"]["permissions"] for row in group["rows"]}
+        assert {
+            key: (rows[key]["value"], rows[key]["effective_value"])
+            for key in ("posthog-access:surveys", "posthog-access:annotations", "posthog-access:feature_flags")
+        } == {
+            "posthog-access:surveys": ("Ask", "Allow"),
+            "posthog-access:annotations": ("Allow", "Allow"),
+            "posthog-access:feature_flags": ("Deny", "Deny"),
+        }
+        assert {key: row["detail"] for key, row in rows.items() if "detail" in row} == {
+            "github-other-repositories": ["demo/app"]
+        }
 
         other = str(uuid4())
         create = {"kind": "CreateTopicWithoutSort", "name": "Churn", "mission": "Explain churn"}

@@ -289,6 +289,34 @@
                     },
                     "required": ["weekly_usd", "kind"],
                     "type": "object"
+                },
+                {
+                    "description": "Set one permission.",
+                    "properties": {
+                        "detail": {
+                            "description": "Linked repository names for a repository limit.",
+                            "items": {
+                                "type": "string"
+                            },
+                            "type": "array"
+                        },
+                        "key": {
+                            "description": "Stable permission key from the Hog.",
+                            "type": "string"
+                        },
+                        "kind": {
+                            "description": "Command kind.",
+                            "enum": ["SetPermission"],
+                            "type": "string"
+                        },
+                        "value": {
+                            "description": "New permission value.\n\n* `Allow` - Allow\n* `Ask` - Ask\n* `Deny` - Deny",
+                            "enum": ["Allow", "Ask", "Deny"],
+                            "type": "string"
+                        }
+                    },
+                    "required": ["key", "value", "kind"],
+                    "type": "object"
                 }
             ],
             "description": "The change requested by the person."

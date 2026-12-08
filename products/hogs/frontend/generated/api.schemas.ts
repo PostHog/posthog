@@ -363,12 +363,67 @@ export interface HogRuleApi {
     /** Allow, Ask, or Deny for an action Hogs can enforce. */
     effect: HogRuleApiEffect
     /**
-     * Task whose approval created the rule.
+     * Task whose approval set the permission.
      * @nullable
      */
     from_task: string | null
-    /** When the rule was added. */
+    /** When the permission was set. */
     created_at: string
+}
+
+/**
+ * * `Allow` - Allow
+ * * `Ask` - Ask
+ * * `Deny` - Deny
+ */
+export type HogPermissionValueEnumApi = (typeof HogPermissionValueEnumApi)[keyof typeof HogPermissionValueEnumApi]
+
+export const HogPermissionValueEnumApi = {
+    Allow: 'Allow',
+    Ask: 'Ask',
+    Deny: 'Deny',
+} as const
+
+export interface HogPermissionRowApi {
+    /** Stable permission key. */
+    key: string
+    /** Action label to show to the person. */
+    label: string
+    /** Permission before group overrides.
+     *
+     * * `Allow` - Allow
+     * * `Ask` - Ask
+     * * `Deny` - Deny */
+    value: HogPermissionValueEnumApi
+    /** Permission that applies now, including group overrides.
+     *
+     * * `Allow` - Allow
+     * * `Ask` - Ask
+     * * `Deny` - Deny */
+    effective_value: HogPermissionValueEnumApi
+    /** Permission when unset.
+     *
+     * * `Allow` - Allow
+     * * `Ask` - Ask
+     * * `Deny` - Deny */
+    default: HogPermissionValueEnumApi
+    /** Repository names covered by this permission. */
+    detail?: string[]
+    /** Explanation to display next to this permission. */
+    note?: string
+    /** Whether this permission is managed somewhere else. */
+    locked?: boolean
+}
+
+export interface HogPermissionGroupApi {
+    /** Stable permission group key. */
+    key: string
+    /** Group heading to show to the person. */
+    label: string
+    /** Permissions in display order. */
+    rows: HogPermissionRowApi[]
+    /** Settings link for the connected service. */
+    href?: string
 }
 
 export interface HogContextSourceApi {
@@ -602,8 +657,10 @@ export interface HogsTopicContextApi {
     goals: HogGoalApi[]
     /** Facts saved for this Hog. */
     facts: HogFactApi[]
-    /** Rules that limit the Hog's actions. */
+    /** Compatibility list of saved permissions. */
     rules: HogRuleApi[]
+    /** Current permissions and the keys used to set them. */
+    permissions: HogPermissionGroupApi[]
     /** Resources linked to this Hog. */
     context_sources: HogContextSourceApi[]
     /** External service connection status. */
@@ -640,46 +697,9 @@ export interface HogsTopicDetailsApi {
 }
 
 /**
- * * `start-follow-up` - start-follow-up
- * * `user-reply` - user-reply
- * * `topic-reply` - topic-reply
- * * `slack-reply` - slack-reply
- * * `slack-post-general` - slack-post-general
- * * `github-reply` - github-reply
- * * `linear-reply` - linear-reply
- * * `jira-reply` - jira-reply
- * * `gitlab-reply` - gitlab-reply
- * * `posthog-reply` - posthog-reply
- * * `github-other-repositories` - github-other-repositories
- */
-export type HogsContextAddActionEnumApi = (typeof HogsContextAddActionEnumApi)[keyof typeof HogsContextAddActionEnumApi]
-
-export const HogsContextAddActionEnumApi = {
-    StartFollowUp: 'start-follow-up',
-    UserReply: 'user-reply',
-    TopicReply: 'topic-reply',
-    SlackReply: 'slack-reply',
-    SlackPostGeneral: 'slack-post-general',
-    GithubReply: 'github-reply',
-    LinearReply: 'linear-reply',
-    JiraReply: 'jira-reply',
-    GitlabReply: 'gitlab-reply',
-    PosthogReply: 'posthog-reply',
-    GithubOtherRepositories: 'github-other-repositories',
-} as const
-
-export type BlankEnumApi = (typeof BlankEnumApi)[keyof typeof BlankEnumApi]
-
-export const BlankEnumApi = {
-    '': '',
-} as const
-
-export const HogsContextAddApiAction = { ...HogsContextAddActionEnumApi, ...BlankEnumApi } as const
-/**
  * * `mission` - mission
  * * `goal` - goal
  * * `fact` - fact
- * * `rule` - rule
  * * `connector` - connector
  * * `repository_access` - repository access
  * * `posthog_access` - PostHog access
@@ -690,7 +710,6 @@ export const HogsContextKindEnumApi = {
     Mission: 'mission',
     Goal: 'goal',
     Fact: 'fact',
-    Rule: 'rule',
     Connector: 'connector',
     RepositoryAccess: 'repository_access',
     PosthogAccess: 'posthog_access',
@@ -711,26 +730,12 @@ export const ConnectorForEnumApi = {
     Routines: 'routines',
 } as const
 
-/**
- * * `ask` - ask
- * * `allow` - allow
- * * `deny` - deny
- */
-export type HogsRuleEffectEnumApi = (typeof HogsRuleEffectEnumApi)[keyof typeof HogsRuleEffectEnumApi]
-
-export const HogsRuleEffectEnumApi = {
-    Ask: 'ask',
-    Allow: 'allow',
-    Deny: 'deny',
-} as const
-
 export interface HogsContextAddApi {
     /** Save context or ask the person for connector, repository, or PostHog access.
      *
      * * `mission` - mission
      * * `goal` - goal
      * * `fact` - fact
-     * * `rule` - rule
      * * `connector` - connector
      * * `repository_access` - repository access
      * * `posthog_access` - PostHog access */
@@ -752,7 +757,7 @@ export interface HogsContextAddApi {
      * * `routines` - routines */
     connector_for?: ConnectorForEnumApi
     /**
-     * For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner/repository. Leave it empty for a connection request. For PostHog access, use the write area ID.
+     * For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner/repository. Leave it empty for a connection request. For PostHog access, use the write area ID.
      * @maxLength 500
      */
     text: string
@@ -787,26 +792,6 @@ export interface HogsContextAddApi {
      * * `week` - Week
      * * `month` - Month */
     period?: CalendarUnitEnumApi
-    /** Rule only: ask first, allow, or deny.
-     *
-     * * `ask` - ask
-     * * `allow` - allow
-     * * `deny` - deny */
-    effect?: HogsRuleEffectEnumApi
-    /** Required for a rule. For one repository only, use github-other-repositories and deny.
-     *
-     * * `start-follow-up` - start-follow-up
-     * * `user-reply` - user-reply
-     * * `topic-reply` - topic-reply
-     * * `slack-reply` - slack-reply
-     * * `slack-post-general` - slack-post-general
-     * * `github-reply` - github-reply
-     * * `linear-reply` - linear-reply
-     * * `jira-reply` - jira-reply
-     * * `gitlab-reply` - gitlab-reply
-     * * `posthog-reply` - posthog-reply
-     * * `github-other-repositories` - github-other-repositories */
-    action?: (typeof HogsContextAddApiAction)[keyof typeof HogsContextAddApiAction]
 }
 
 export interface HogsContextApi {
@@ -1119,6 +1104,34 @@ export interface HogSetBudgetCommandApi {
     kind: HogSetBudgetCommandApiKind
 }
 
+/**
+ * Command kind.
+ */
+export type HogSetPermissionCommandApiKind =
+    (typeof HogSetPermissionCommandApiKind)[keyof typeof HogSetPermissionCommandApiKind]
+
+export const HogSetPermissionCommandApiKind = {
+    SetPermission: 'SetPermission',
+} as const
+
+/**
+ * Set one permission.
+ */
+export interface HogSetPermissionCommandApi {
+    /** Stable permission key from the Hog. */
+    key: string
+    /** New permission value.
+     *
+     * * `Allow` - Allow
+     * * `Ask` - Ask
+     * * `Deny` - Deny */
+    value: HogPermissionValueEnumApi
+    /** Linked repository names for a repository limit. */
+    detail?: string[]
+    /** Command kind. */
+    kind: HogSetPermissionCommandApiKind
+}
+
 export type HogChatEditCommandApi =
     | HogSetMissionCommandApi
     | HogEditGoalCommandApi
@@ -1133,6 +1146,7 @@ export type HogChatEditCommandApi =
     | HogRenameTopicCommandApi
     | HogSetTopicIconCommandApi
     | HogSetBudgetCommandApi
+    | HogSetPermissionCommandApi
 
 export interface HogChatEditApi {
     /** ID for this change. Reuse it when retrying. */
@@ -1425,7 +1439,7 @@ export interface HogsTaskStartOutcomeApi {
      * @nullable
      */
     run_id: string | null
-    /** started: the task runs now. needs_approval: a rule asks the person to approve new tasks, so the task waits in Needs you and has no run yet. budget_used: the task waits in Needs you because the weekly budget is used.
+    /** started: the task runs now. needs_approval: the task waits in Needs you for the person's approval. budget_used: the task waits in Needs you because the weekly budget is used.
      *
      * * `started` - started
      * * `needs_approval` - needs_approval
@@ -2616,6 +2630,8 @@ export type HogTopicStateApiRemovedFacts = { [key: string]: HogFactApi }
 export type HogTopicStateApiRemovedRules = { [key: string]: [string, number, HogRuleApi] }
 
 export interface HogTopicStateApi {
+    /** Permissions grouped for display. */
+    permissions: HogPermissionGroupApi[]
     /** Name, mission and knowledge of the Hog. */
     topic: HogTopicApi
     /** Findings by trigger ID. */
@@ -3082,7 +3098,7 @@ export interface HogApproveCommandApi {
     edited_draft?: string | null
     /** Also add a rule that allows this kind of action. */
     always: boolean
-    /** ID for the rule that always creates. Generate a new one. */
+    /** ID for the permission set by Always allow. Generate a new one. */
     rule_id: string
     /** Command kind. */
     kind: HogApproveCommandApiKind
@@ -3673,6 +3689,7 @@ export type HogCommandApi =
     | HogDeclineProposalCommandApi
     | HogAcceptGoalBaselineCommandApi
     | HogRemoveGoalCommandApi
+    | HogSetPermissionCommandApi
     | HogSetPostHogChangesCommandApi
     | HogSetBudgetCommandApi
     | HogAddRuleCommandApi

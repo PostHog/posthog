@@ -23,6 +23,7 @@ from products.hogs.backend.facade import api as hogs_api
 from products.hogs.backend.models import BoardRun, ChatTurn, Topic
 from products.hogs.backend.presentation.replica_serializers import HogChangesSerializer
 from products.hogs.backend.replication import apply_command
+from products.hogs.backend.task_profiles import HOGS_MCP_SCOPES
 from products.hogs.backend.tasks import reconcile_topic_tasks, schedule_delegated_task_recovery
 from products.mcp_store.backend.facade.contracts import MemberServerStatus
 from products.product_analytics.backend.facade.models import Insight
@@ -105,12 +106,19 @@ class TestTopicChatAndTasks(conftest.TopicsTestCase):
                 and any(choice["id"] == option for choice in row["need"]["options"])
             )
 
+        def permissions() -> list[dict]:
+            return self.client.get(root + f"v1/topics/{topic_id}/").json()["state"]["permissions"]
+
+        def message_permissions() -> list[str]:
+            return [row["key"] for group in permissions() if group["key"] == "messages" for row in group["rows"]]
+
         with (
             patch("products.hogs.backend.chat.check_access"),
             patch("products.hogs.backend.board.check_access"),
             patch("products.hogs.backend.connectors.member_server_statuses", side_effect=connections),
         ):
             send({"kind": "CreateTopicWithoutSort", "name": "Sharing", "mission": ""})
+            assert message_permissions() == ["user-reply", "topic-reply"]
             turn = ask("Keep an eye on Feedback.")
             args = {
                 "team": self.team,
@@ -150,6 +158,49 @@ class TestTopicChatAndTasks(conftest.TopicsTestCase):
             context = self.client.get(root + f"topics/{topic_id}/").json()["context"]
             assert context["mcp_servers"][0]["usable_by"] == ["chat", "tasks", "watches"]
             assert context["mcp_servers"][1]["usable_by"] == []
+            assert message_permissions() == ["user-reply", "topic-reply", "feedback-reply"]
+            group = next(group for group in permissions() if group["key"] == f"connector:{server}")
+            assert [(row["value"], row.get("locked", False)) for row in group["rows"]] == [
+                ("Allow", False),
+                ("Allow", True),
+                ("Ask", True),
+            ]
+            send({"kind": "SetPermission", "key": f"connector:{server}:foreground", "value": "Deny"})
+            assert message_permissions() == ["user-reply", "topic-reply"]
+            checkpoint(ask("Summarize the feedback"), [], "I cannot use the blocked service.")
+            turn = ask("Change the flag.")
+            hogs_api.add_topic_context(
+                **{**args, "task_id": turn.topic.conversation_id, "kind": "posthog_access", "text": "feature_flags"},
+                requesting_run_id=turn.run_id,
+            )
+            card = need("allow")
+            checkpoint(turn, [], "Please allow changes to feature flags.")
+            send({"kind": "ResolveNeed", "need_id": card["id"], "option": "allow"})
+            resumed = turn.topic.turns.last()
+            assert resumed is not None and resumed.run_id != turn.run_id
+            scopes = self.run_details(resumed.run_id).state["pending_dispatch"]["posthog_mcp_scopes"]
+            assert "feature_flag:write" in scopes
+            assert "cohort:write" not in scopes
+            checkpoint(resumed, [], "I can change the flag.")
+            send({"kind": "SetPermission", "key": "posthog-access:feature_flags", "value": "Ask"})
+            send({"kind": "SetPostHogChanges", "posthog_changes": "allow_all"})
+            [changes] = [group["rows"] for group in permissions() if group["key"] == "posthog_changes"]
+            assert len(changes) == 7
+            assert {row["value"] for row in changes} == {"Ask"}
+            assert {row["effective_value"] for row in changes} == {"Allow"}
+            turn = ask("Change another flag.")
+            assert self.run_details(turn.run_id).state["pending_dispatch"]["posthog_mcp_scopes"] == HOGS_MCP_SCOPES
+            with pytest.raises(ValidationError, match="already allowed"):
+                hogs_api.add_topic_context(
+                    **{
+                        **args,
+                        "task_id": turn.topic.conversation_id,
+                        "kind": "posthog_access",
+                        "text": "feature_flags",
+                    },
+                    requesting_run_id=turn.run_id,
+                )
+            checkpoint(turn, [], "I can change the flag.")
 
     @parameterized.expand([(False,), (True,)])
     def test_mission_repository_requires_owner_approval(self, pick_model: bool) -> None:

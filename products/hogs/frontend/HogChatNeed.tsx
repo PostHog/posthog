@@ -1,5 +1,7 @@
 import './hogChatEvent.scss'
+import './hogKnowledge.scss'
 
+import { router } from 'kea-router'
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 
 import { IconCheck, IconMinus } from '@posthog/icons'
@@ -35,6 +37,8 @@ import { HogButtonCard } from './HogButtonCard'
 import { HogChatTasks } from './HogChatTasks'
 import { HogClampText } from './HogClampText'
 import type { HogNeedAnswer } from './hogNeedAnswer'
+import { isPostHogAccessNeed } from './hogPermissionValues'
+import { hogUrl } from './hogSections'
 import { HogShowDetails } from './HogShowDetails'
 
 const MESSAGE_ONLY = new Set(['change_live', 'change_retry', 'budget', 'scout'])
@@ -192,6 +196,7 @@ export function HogChatNeed({
     const pullRequest = need.kind === 'change_live' ? change?.build_result?.pr_url : undefined
     const note = detail ?? (need.kind === 'change_retry' ? change?.build_result?.reason : undefined)
     const stepLine = need.kind === 'change_retry' ? change?.step : undefined
+    const accessRequest = isPostHogAccessNeed(need)
     const shown = need.options.filter((option) => !(typed && option.input === 'text'))
     const options = [
         ...shown.filter((option) => option.emphasis !== 'quiet'),
@@ -233,6 +238,20 @@ export function HogChatNeed({
                 )}
                 {stepLine && <p className="HogsNeed__detail HogsNeed__detail--line">{stepLine}</p>}
                 {note && <p className="HogsNeed__detail">{note}</p>}
+                {accessRequest && (
+                    <p className="HogsNeed__detail">
+                        Always allow sets this to Allow in{' '}
+                        <button
+                            type="button"
+                            className="HogsTextLink"
+                            data-attr="hogs-need-access-rules"
+                            onClick={() => router.actions.push(hogUrl(hog, 'rules'))}
+                        >
+                            Permissions
+                        </button>
+                        .
+                    </p>
+                )}
                 {body && !editing && !bare && (
                     <HogShowDetails attr="hogs-need-details">
                         <QuillAssistantMarkdown content={body} id={`${id}-body`} />

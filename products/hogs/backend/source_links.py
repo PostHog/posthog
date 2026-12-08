@@ -7,6 +7,10 @@ from django.conf import settings
 _REPLY_URL = re.compile(r"""https?://[^\s<>()\[\]"']+""")
 
 
+def connection_key(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:64] or "server"
+
+
 def _origin(parts: SplitResult) -> tuple[str, str, int]:
     return parts.scheme, (parts.hostname or "").rstrip("."), parts.port or (443 if parts.scheme == "https" else 80)
 

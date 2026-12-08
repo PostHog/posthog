@@ -39,7 +39,7 @@ import { hogCommandLogic } from './hogCommandLogic'
 import { HogComposerFrame } from './HogComposerFrame'
 import { HogDecisionOption } from './HogDecisionOption'
 import { hogLogic } from './hogLogic'
-import { actionName } from './hogRules'
+import { actionName } from './hogPermissionValues'
 import { hogRunsLogic } from './hogRunsLogic'
 import { type HogSectionProps, hogUrl } from './hogSections'
 import { hogSettingsLogic } from './hogSettingsLogic'
@@ -449,7 +449,9 @@ export function HogTaskDetail(props: HogSectionProps & { task: HogTaskApi }): JS
                             />
                             <span>
                                 Always allow {actionName(alwaysAction.kind)}
-                                <small>Adds a rule for every action of this kind in this Hog, not only this one.</small>
+                                <small>
+                                    Sets this to Allow in Permissions for every action of this kind, not only this one.
+                                </small>
                             </span>
                         </label>
                     )}

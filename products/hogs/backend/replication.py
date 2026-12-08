@@ -17,6 +17,7 @@ from posthog.models import User
 from products.hogs.backend.board import apply_board_action
 from products.hogs.backend.budget import BudgetUsed, chat_budget_reply, weekly_limit
 from products.hogs.backend.chat import notice_thread, start_turn
+from products.hogs.backend.connectors import permission_connector
 from products.hogs.backend.domain import transition
 from products.hogs.backend.files import choose_revision
 from products.hogs.backend.github import selected_repositories
@@ -125,6 +126,8 @@ def apply_command(
         return {"status": "applied", "id": command_id, "topic": topic_id, "revision": receipt.revision}
 
     kind = command["kind"]
+    if kind == "SetPermission":
+        command["by_agent"] = agent_task_id is not None
     if agent_task_id is not None:
         rule = (
             command["rule"]
@@ -179,6 +182,11 @@ def apply_command(
         },
         goal_insight=insight,
     )
+    if kind == "SetPermission" and command["key"].startswith("connector:"):
+        if topic is None:
+            raise ValidationError("This Hog is unavailable.")
+        service_name = permission_connector(topic, command["key"], command["value"], state)
+        state["activity"][-1]["text"] = f"{service_name}: {command['value']}"
     if agent_task_id and topic and previous_state and len(state["activity"]) > len(previous_state["activity"]):
         notice = state["activity"][-1]
         notice["actor"] = "Agent"
@@ -192,6 +200,8 @@ def apply_command(
                 thread = expect_thread(state, thread_id)
                 if kind == "AddRule":
                     thread.setdefault("setup_rules", []).append(command["rule"]["id"])
+                if kind == "SetPermission":
+                    thread.setdefault("setup_rules", []).append(str(command_id))
                 if kind == "AddGoal":
                     thread.setdefault("setup_goals", []).append(state["topic"]["goals"][-1]["id"])
                 if kind == "AddFact" and fact_only:

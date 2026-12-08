@@ -10,7 +10,7 @@ from posthog.models.user_integration import UserGitHubIntegration, UserIntegrati
 
 from products.hogs.backend.models import BoardRun, Topic
 from products.hogs.backend.topic_domain.context import build_repository_keys
-from products.hogs.backend.topic_domain.rules import valid_repository
+from products.hogs.backend.topic_domain.rules import REPOSITORY_SCOPE, permission_overrides, valid_repository
 
 
 def selected_repositories(state: dict[str, Any]) -> list[str]:
@@ -52,11 +52,15 @@ def repository_catalog(owner_id: int) -> dict[str, Any]:
 def repository_suggestion(candidate: object, state: dict) -> str | dict:
     if not isinstance(candidate, str) or not valid_repository(candidate):
         return "Handled"
-    if any(name.lower() == candidate.lower() for name in selected_repositories(state)):
+    asking = permission_overrides(state).get(REPOSITORY_SCOPE, {}).get("value") == "Ask"
+    linked = any(name.lower() == candidate.lower() for name in selected_repositories(state))
+    if linked and (not asking or any(name.lower() == candidate.lower() for name in build_repository_keys(state))):
         return "Handled"
     return {
         "NeedsYou": {
-            "reason": f"Link {candidate} so I can open pull requests there?",
+            "reason": f"Allow me to work in {candidate}?"
+            if linked
+            else f"Link {candidate} so I can open pull requests there?",
             "suggestions": [{"LinkRepository": {"repository": candidate, "previous": None}}, "Leave"],
         }
     }

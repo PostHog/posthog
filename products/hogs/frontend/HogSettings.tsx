@@ -65,8 +65,6 @@ export function HogSettings({
     const [confirm, setConfirm] = useState(false)
     const nameId = useId()
     const appearanceId = useId()
-    const posthogChangesId = useId()
-    const posthogChangesHintId = useId()
     const commandLogic = hogCommandLogic({ project, hog: topic.id, intent: 'settings' })
     const { busy, error } = useValues(commandLogic)
     const { runCommand: run } = useAsyncActions(commandLogic)
@@ -141,6 +139,7 @@ export function HogSettings({
                             <div className="HogsSettings__row">
                                 <Input
                                     id={nameId}
+                                    size="sm"
                                     value={name}
                                     onChange={(e) => setName(e.target.value)}
                                     maxLength={HOG_NAME_MAX_LENGTH}
@@ -199,56 +198,6 @@ export function HogSettings({
                                 </p>
                             )}
                         </form>
-                        <div
-                            className="HogsSettings__field"
-                            role="group"
-                            aria-labelledby={posthogChangesId}
-                            aria-describedby={posthogChangesHintId}
-                        >
-                            <div className="flex items-center justify-between gap-2">
-                                <span id={posthogChangesId} className="HogsSettings__label">
-                                    PostHog changes
-                                </span>
-                                <Button
-                                    variant="link"
-                                    size="sm"
-                                    onClick={() => {
-                                        onClose()
-                                        router.actions.push(hogUrl(topic.id, 'rules'))
-                                    }}
-                                >
-                                    Rules
-                                </Button>
-                            </div>
-                            <div className="flex flex-wrap gap-2">
-                                {(
-                                    [
-                                        ['ask_first', 'Ask first'],
-                                        ['allow_all', 'Allow all'],
-                                    ] as const
-                                ).map(([value, label]) => {
-                                    const selected = (topic.posthog_changes ?? 'ask_first') === value
-                                    return (
-                                        <Button
-                                            key={value}
-                                            variant={selected ? 'primary' : 'outline'}
-                                            aria-pressed={selected}
-                                            disabled={busy || snapshot.state.archived}
-                                            onClick={() => {
-                                                if (!selected) {
-                                                    void run({ kind: 'SetPostHogChanges', posthog_changes: value })
-                                                }
-                                            }}
-                                        >
-                                            {label}
-                                        </Button>
-                                    )
-                                })}
-                            </div>
-                            <p id={posthogChangesHintId} className="HogsSettings__hint">
-                                Allow all lets this Hog make available PostHog changes without asking.
-                            </p>
-                        </div>
                         <div className="HogsSettings__field" role="group" aria-labelledby={appearanceId}>
                             <span id={appearanceId} className="HogsSettings__label">
                                 Appearance

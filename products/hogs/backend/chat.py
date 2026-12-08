@@ -41,8 +41,13 @@ from products.hogs.backend.tasks import schedule_topic_reconciliation
 from products.hogs.backend.topic_domain.commands import timestamp
 from products.hogs.backend.topic_domain.common import title_line
 from products.hogs.backend.topic_domain.needs import open_needs, reply_context
-from products.hogs.backend.topic_domain.rules import REPOSITORY_SCOPE, repository_scope
-from products.hogs.backend.topic_domain.tasks import FOLLOW_UP_APPROVAL, decide
+from products.hogs.backend.topic_domain.rules import (
+    REPOSITORY_SCOPE,
+    compatible_rules,
+    permission_choice,
+    repository_scope,
+)
+from products.hogs.backend.topic_domain.tasks import FOLLOW_UP_APPROVAL
 from products.hogs.backend.topic_domain.threads import all_threads, find_thread
 from products.product_analytics.backend.facade.api import viewable_saved_queries
 from products.tasks.backend.facade import access, api, usage
@@ -506,7 +511,7 @@ def plain_chat_reply(reply: str) -> str:
 
 def mission_recap(topic: Topic, thread: dict) -> str:
     rules = []
-    for rule in topic.state["topic"]["rules"]:
+    for rule in compatible_rules(topic.state):
         if rule["id"] not in thread.get("setup_rules", []):
             continue
         kind = rule["effect"].get("Deny")
@@ -889,7 +894,7 @@ def _close_turns(
                 and (item.get("delegated") or {}).get("turn") in turn_ids
                 for item in topic.state["tasks"]
             )
-            verdict, _ = decide(topic.state["topic"]["rules"], {"kind": "start-follow-up"})
+            verdict, _ = permission_choice(topic.state, "start-follow-up")
             if held:
                 reply = FOLLOW_UP_APPROVAL if verdict == "Ask" else FOLLOW_UP_WAITING
             else:

@@ -47,7 +47,6 @@ import { HogAnswerReveal } from './HogAnswerReveal'
 import { budgetUsedNotice } from './hogBudget'
 import { hogBudgetLogic } from './hogBudgetLogic'
 import { HogButtonCard } from './HogButtonCard'
-import { HogChatArrival } from './HogChatArrival'
 import { HogChatComposer } from './HogChatComposer'
 import { chatEvent } from './hogChatEvent'
 import { HogChatFinding } from './HogChatFinding'
@@ -334,11 +333,7 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                 <HogChatFollowSent sent={sent} />
                 <ChatMessageScroller className="HogsChat__scroller flex-1">
                     <ChatMessageScrollerViewport tabIndex={0} className="HogsChat__transcript">
-                        <ChatMessageScrollerContent
-                            aria-label="Messages"
-                            className="HogsChat__column HogsChat__content pt-8 pb-2"
-                        >
-                            <HogChatArrival ids={latestArrivals} order={rows.map((row) => row.id)} />
+                        <ChatMessageScrollerContent aria-label="Messages" className="HogsChat__column pt-8 pb-2">
                             {!messages.length && (
                                 <div className="HogsChatIntro">
                                     <span className="HogsChatIntro__title">
@@ -359,8 +354,6 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                     !event && message.proposal
                                         ? snapshot.state.goal_proposals?.[message.proposal]
                                         : undefined
-                                const arrived =
-                                    !message.fromUser && row.messages.some((entry) => arrivals.has(entry.id))
                                 const findingCard = event?.kind === 'finding'
                                 const needCard = message.need && message.need.kind !== 'proposal' && (
                                     <HogChatNeed
@@ -390,7 +383,6 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                         id={row.id}
                                         tabIndex={-1}
                                         data-selected={targetRow === row.id || undefined}
-                                        data-arrived={arrived || undefined}
                                         data-need={asking || undefined}
                                         data-turn={turns[index] || undefined}
                                         data-tapped={tapped === row.id || undefined}

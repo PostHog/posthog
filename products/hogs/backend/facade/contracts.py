@@ -95,6 +95,12 @@ class HogResearchBasis(LabeledStrEnum):
     BOTH = "both", "Data and an owner statement"
 
 
+class HogPermissionValue(LabeledStrEnum):
+    ALLOW = "Allow", "Allow"
+    ASK = "Ask", "Ask"
+    DENY = "Deny", "Deny"
+
+
 class HogChatEditKind(LabeledStrEnum):
     MISSION = "SetMission", "Save an ongoing mission"
     EDIT_GOAL = "EditGoal", "Edit a goal"
@@ -109,6 +115,7 @@ class HogChatEditKind(LabeledStrEnum):
     RENAME = "RenameTopic", "Rename the Hog"
     ICON = "SetTopicIcon", "Set the Hog's portrait"
     BUDGET = "SetBudget", "Set a lower weekly budget"
+    PERMISSION = "SetPermission", "Make a permission stricter"
 
 
 @frozen

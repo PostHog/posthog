@@ -22,7 +22,7 @@ const placeholders: Record<ComposerSection, string> = {
     mission: 'Tell it how the mission should change',
     facts: 'Tell it something it should know',
     sources: 'Link a dashboard, flag or channel',
-    rules: 'Ask which actions need your approval',
+    rules: 'Ask about these permissions',
     needs: 'Ask, or tell it what to do',
 }
 

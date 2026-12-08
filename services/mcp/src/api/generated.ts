@@ -64046,11 +64046,11 @@ export namespace Schemas {
       /** Allow, Ask, or Deny for an action Hogs can enforce. */
       effect: HogRuleEffect;
       /**
-         * Task whose approval created the rule.
+         * Task whose approval set the permission.
          * @nullable
          */
       from_task: string | null;
-      /** When the rule was added. */
+      /** When the permission was set. */
       created_at: string;
     }
 
@@ -64160,7 +64160,7 @@ export namespace Schemas {
       edited_draft?: string | null;
       /** Also add a rule that allows this kind of action. */
       always: boolean;
-      /** ID for the rule that always creates. Generate a new one. */
+      /** ID for the permission set by Always allow. Generate a new one. */
       rule_id: string;
       /** Command kind. */
       kind: HogApproveCommandKind;
@@ -64367,6 +64367,62 @@ export namespace Schemas {
      * Current Scout run IDs by Hog ID, independent of the change cursor.
      */
     export type HogChangesLiveScouts = {[key: string]: string[]};
+
+    /**
+     * * `Allow` - Allow
+     * * `Ask` - Ask
+     * * `Deny` - Deny
+     */
+    export type HogPermissionValueEnum = typeof HogPermissionValueEnum[keyof typeof HogPermissionValueEnum];
+
+
+    export const HogPermissionValueEnum = {
+      Allow: 'Allow',
+      Ask: 'Ask',
+      Deny: 'Deny',
+    } as const;
+
+    export interface HogPermissionRow {
+      /** Stable permission key. */
+      key: string;
+      /** Action label to show to the person. */
+      label: string;
+      /** Permission before group overrides.
+       *
+       * * `Allow` - Allow
+       * * `Ask` - Ask
+       * * `Deny` - Deny */
+      value: HogPermissionValueEnum;
+      /** Permission that applies now, including group overrides.
+       *
+       * * `Allow` - Allow
+       * * `Ask` - Ask
+       * * `Deny` - Deny */
+      effective_value: HogPermissionValueEnum;
+      /** Permission when unset.
+       *
+       * * `Allow` - Allow
+       * * `Ask` - Ask
+       * * `Deny` - Deny */
+      default: HogPermissionValueEnum;
+      /** Repository names covered by this permission. */
+      detail?: string[];
+      /** Explanation to display next to this permission. */
+      note?: string;
+      /** Whether this permission is managed somewhere else. */
+      locked?: boolean;
+    }
+
+    export interface HogPermissionGroup {
+      /** Stable permission group key. */
+      key: string;
+      /** Group heading to show to the person. */
+      label: string;
+      /** Permissions in display order. */
+      rows: HogPermissionRow[];
+      /** Settings link for the connected service. */
+      href?: string;
+    }
 
     export interface HogIcon {
       /** Portrait name, such as 'classic' or 'wizard'. */
@@ -65626,6 +65682,8 @@ export namespace Schemas {
     export type HogTopicStateRemovedRules = {[key: string]: [string, number, HogRule]};
 
     export interface HogTopicState {
+      /** Permissions grouped for display. */
+      permissions: HogPermissionGroup[];
       /** Name, mission and knowledge of the Hog. */
       topic: HogTopic;
       /** Findings by trigger ID. */
@@ -66011,7 +66069,35 @@ export namespace Schemas {
       kind: HogSetBudgetCommandKind;
     }
 
-    export type HogChatEditCommand = HogSetMissionCommand | HogEditGoalCommand | HogSetGoalRoleCommand | HogSetGoalRhythmCommand | HogRemoveGoalCommand | HogDismissGoalRhythmCommand | HogAcceptGoalBaselineCommand | HogRemoveFactCommand | HogRestoreFactCommand | HogRemoveContextSourceCommand | HogRenameTopicCommand | HogSetTopicIconCommand | HogSetBudgetCommand;
+    /**
+     * Command kind.
+     */
+    export type HogSetPermissionCommandKind = typeof HogSetPermissionCommandKind[keyof typeof HogSetPermissionCommandKind];
+
+
+    export const HogSetPermissionCommandKind = {
+      SetPermission: 'SetPermission',
+    } as const;
+
+    /**
+     * Set one permission.
+     */
+    export interface HogSetPermissionCommand {
+      /** Stable permission key from the Hog. */
+      key: string;
+      /** New permission value.
+       *
+       * * `Allow` - Allow
+       * * `Ask` - Ask
+       * * `Deny` - Deny */
+      value: HogPermissionValueEnum;
+      /** Linked repository names for a repository limit. */
+      detail?: string[];
+      /** Command kind. */
+      kind: HogSetPermissionCommandKind;
+    }
+
+    export type HogChatEditCommand = HogSetMissionCommand | HogEditGoalCommand | HogSetGoalRoleCommand | HogSetGoalRhythmCommand | HogRemoveGoalCommand | HogDismissGoalRhythmCommand | HogAcceptGoalBaselineCommand | HogRemoveFactCommand | HogRestoreFactCommand | HogRemoveContextSourceCommand | HogRenameTopicCommand | HogSetTopicIconCommand | HogSetBudgetCommand | HogSetPermissionCommand;
 
     export interface HogChatEdit {
       /** ID for this change. Reuse it when retrying. */
@@ -66688,7 +66774,7 @@ export namespace Schemas {
       kind: HogSetRoutineCommandKind;
     }
 
-    export type HogCommand = HogCreateTopicCommand | HogCreateTopicWithoutSortCommand | HogRenameTopicCommand | HogSetTopicIconCommand | HogArchiveTopicCommand | HogUnarchiveTopicCommand | HogDeleteTopicCommand | HogDeleteTaskCommand | HogArchiveThreadCommand | HogMarkVisitedCommand | HogDeleteFileCommand | HogRestoreFactCommand | HogRestoreRuleCommand | HogSetReportVerdictCommand | HogAddConfiguredTaskCommand | HogAnswerCommand | HogApproveCommand | HogDeclineFollowUpCommand | HogSendBackCommand | HogCancelRunCommand | HogMoveTaskCommand | HogStartTaskCommand | HogStartTaskWithInputCommand | HogSetMissionCommand | HogAddGoalCommand | HogSetGoalInsightCommand | HogEditGoalCommand | HogDismissGoalRhythmCommand | HogSetGoalDirectionCommand | HogSetGoalRoleCommand | HogSetGoalRhythmCommand | HogApproveProposalCommand | HogDeclineProposalCommand | HogAcceptGoalBaselineCommand | HogRemoveGoalCommand | HogSetPostHogChangesCommand | HogSetBudgetCommand | HogAddRuleCommand | HogRemoveRuleCommand | HogAddContextSourceCommand | HogRemoveContextSourceCommand | HogReceiveReportCommand | HogMarkSeenCommand | HogAddFactCommand | HogRemoveFactCommand | HogChatCommand | HogResolveNeedCommand | HogStopWorkCommand | HogSetRoutineCommand;
+    export type HogCommand = HogCreateTopicCommand | HogCreateTopicWithoutSortCommand | HogRenameTopicCommand | HogSetTopicIconCommand | HogArchiveTopicCommand | HogUnarchiveTopicCommand | HogDeleteTopicCommand | HogDeleteTaskCommand | HogArchiveThreadCommand | HogMarkVisitedCommand | HogDeleteFileCommand | HogRestoreFactCommand | HogRestoreRuleCommand | HogSetReportVerdictCommand | HogAddConfiguredTaskCommand | HogAnswerCommand | HogApproveCommand | HogDeclineFollowUpCommand | HogSendBackCommand | HogCancelRunCommand | HogMoveTaskCommand | HogStartTaskCommand | HogStartTaskWithInputCommand | HogSetMissionCommand | HogAddGoalCommand | HogSetGoalInsightCommand | HogEditGoalCommand | HogDismissGoalRhythmCommand | HogSetGoalDirectionCommand | HogSetGoalRoleCommand | HogSetGoalRhythmCommand | HogApproveProposalCommand | HogDeclineProposalCommand | HogAcceptGoalBaselineCommand | HogRemoveGoalCommand | HogSetPermissionCommand | HogSetPostHogChangesCommand | HogSetBudgetCommand | HogAddRuleCommand | HogRemoveRuleCommand | HogAddContextSourceCommand | HogRemoveContextSourceCommand | HogReceiveReportCommand | HogMarkSeenCommand | HogAddFactCommand | HogRemoveFactCommand | HogChatCommand | HogResolveNeedCommand | HogStopWorkCommand | HogSetRoutineCommand;
 
     export interface HogCommandEnvelope {
       /** Command ID. Reuse it when you retry the same command. */
@@ -72531,41 +72617,9 @@ export namespace Schemas {
     }
 
     /**
-     * * `start-follow-up` - start-follow-up
-     * * `user-reply` - user-reply
-     * * `topic-reply` - topic-reply
-     * * `slack-reply` - slack-reply
-     * * `slack-post-general` - slack-post-general
-     * * `github-reply` - github-reply
-     * * `linear-reply` - linear-reply
-     * * `jira-reply` - jira-reply
-     * * `gitlab-reply` - gitlab-reply
-     * * `posthog-reply` - posthog-reply
-     * * `github-other-repositories` - github-other-repositories
-     */
-    export type HogsContextAddActionEnum = typeof HogsContextAddActionEnum[keyof typeof HogsContextAddActionEnum];
-
-
-    export const HogsContextAddActionEnum = {
-      StartFollowUp: 'start-follow-up',
-      UserReply: 'user-reply',
-      TopicReply: 'topic-reply',
-      SlackReply: 'slack-reply',
-      SlackPostGeneral: 'slack-post-general',
-      GithubReply: 'github-reply',
-      LinearReply: 'linear-reply',
-      JiraReply: 'jira-reply',
-      GitlabReply: 'gitlab-reply',
-      PosthogReply: 'posthog-reply',
-      GithubOtherRepositories: 'github-other-repositories',
-    } as const;
-
-    export const HogsContextAddAction = {...HogsContextAddActionEnum,...BlankEnum,} as const
-    /**
      * * `mission` - mission
      * * `goal` - goal
      * * `fact` - fact
-     * * `rule` - rule
      * * `connector` - connector
      * * `repository_access` - repository access
      * * `posthog_access` - PostHog access
@@ -72577,24 +72631,9 @@ export namespace Schemas {
       Mission: 'mission',
       Goal: 'goal',
       Fact: 'fact',
-      Rule: 'rule',
       Connector: 'connector',
       RepositoryAccess: 'repository_access',
       PosthogAccess: 'posthog_access',
-    } as const;
-
-    /**
-     * * `ask` - ask
-     * * `allow` - allow
-     * * `deny` - deny
-     */
-    export type HogsRuleEffectEnum = typeof HogsRuleEffectEnum[keyof typeof HogsRuleEffectEnum];
-
-
-    export const HogsRuleEffectEnum = {
-      Ask: 'ask',
-      Allow: 'allow',
-      Deny: 'deny',
     } as const;
 
     export interface HogsContextAdd {
@@ -72603,7 +72642,6 @@ export namespace Schemas {
        * * `mission` - mission
        * * `goal` - goal
        * * `fact` - fact
-       * * `rule` - rule
        * * `connector` - connector
        * * `repository_access` - repository access
        * * `posthog_access` - PostHog access */
@@ -72625,7 +72663,7 @@ export namespace Schemas {
        * * `routines` - routines */
       connector_for?: ConnectorForEnum;
       /**
-         * For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner/repository. Leave it empty for a connection request. For PostHog access, use the write area ID.
+         * For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner/repository. Leave it empty for a connection request. For PostHog access, use the write area ID.
          * @maxLength 500
          */
       text: string;
@@ -72660,26 +72698,6 @@ export namespace Schemas {
        * * `week` - Week
        * * `month` - Month */
       period?: CalendarUnitEnum;
-      /** Rule only: ask first, allow, or deny.
-       *
-       * * `ask` - ask
-       * * `allow` - allow
-       * * `deny` - deny */
-      effect?: HogsRuleEffectEnum;
-      /** Required for a rule. For one repository only, use github-other-repositories and deny.
-       *
-       * * `start-follow-up` - start-follow-up
-       * * `user-reply` - user-reply
-       * * `topic-reply` - topic-reply
-       * * `slack-reply` - slack-reply
-       * * `slack-post-general` - slack-post-general
-       * * `github-reply` - github-reply
-       * * `linear-reply` - linear-reply
-       * * `jira-reply` - jira-reply
-       * * `gitlab-reply` - gitlab-reply
-       * * `posthog-reply` - posthog-reply
-       * * `github-other-repositories` - github-other-repositories */
-      action?: typeof HogsContextAddAction[keyof typeof HogsContextAddAction];
     }
 
     export interface HogsConversationBinding {
@@ -73013,7 +73031,7 @@ export namespace Schemas {
          * @nullable
          */
       run_id: string | null;
-      /** started: the task runs now. needs_approval: a rule asks the person to approve new tasks, so the task waits in Needs you and has no run yet. budget_used: the task waits in Needs you because the weekly budget is used.
+      /** started: the task runs now. needs_approval: the task waits in Needs you for the person's approval. budget_used: the task waits in Needs you because the weekly budget is used.
        *
        * * `started` - started
        * * `needs_approval` - needs_approval
@@ -73083,8 +73101,10 @@ export namespace Schemas {
       goals: HogGoal[];
       /** Facts saved for this Hog. */
       facts: HogFact[];
-      /** Rules that limit the Hog's actions. */
+      /** Compatibility list of saved permissions. */
       rules: HogRule[];
+      /** Current permissions and the keys used to set them. */
+      permissions: HogPermissionGroup[];
       /** Resources linked to this Hog. */
       context_sources: HogContextSource[];
       /** External service connection status. */

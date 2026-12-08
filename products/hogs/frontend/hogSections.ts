@@ -2,6 +2,7 @@ import { stripMarkdown } from 'lib/utils/markdown'
 import { urls } from 'scenes/urls'
 
 import type { HogFactApi, HogSnapshotApi, HogTopicStateApi } from './generated/api.schemas'
+import { changedPermissions } from './hogPermissionValues'
 import { needTitle, reportThreads, reviewThreads, unopenedScoutReports, visibleTask } from './hogWorkState'
 
 export const sections = {
@@ -13,7 +14,7 @@ export const sections = {
     mission: 'Mission and goals',
     facts: 'Facts',
     sources: 'Sources',
-    rules: 'Rules',
+    rules: 'Permissions',
 } as const
 
 export type HogSection = keyof typeof sections | 'chat'
@@ -110,6 +111,6 @@ export function sectionItems(context: HogTopicStateApi, section: keyof typeof se
         case 'sources':
             return topic.context_sources.map((source) => ({ id: source.id, label: source.label || source.key }))
         case 'rules':
-            return topic.rules.map((rule) => ({ id: rule.id, label: rule.text }))
+            return changedPermissions(context).map((row) => ({ id: row.key, label: `${row.label}: ${row.value}` }))
     }
 }

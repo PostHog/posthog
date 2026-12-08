@@ -284,12 +284,6 @@ const hogsTopicAddContext = (): ToolBase<ReturnType<typeof HogsTopicAddContextSc
         if (params.period !== undefined) {
             body['period'] = params.period
         }
-        if (params.effect !== undefined) {
-            body['effect'] = params.effect
-        }
-        if (params.action !== undefined) {
-            body['action'] = params.action
-        }
         const result = await context.api.request<Schemas.HogsContext>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/hogs/topics/${encodeURIComponent(String(params.id))}/context/`,

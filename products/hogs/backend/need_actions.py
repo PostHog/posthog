@@ -111,6 +111,8 @@ def _task_action(topic: Topic, key: UUID, need: dict, action: str, payload: dict
                 },
             },
         )
+        if context.approve_repository_permission(topic.state, repository, str(key), timestamp(timezone.now())):
+            topic.save_internal_state()
         send_task_message(
             topic.team_id,
             topic.owner_id,
@@ -436,25 +438,22 @@ def _perform(
             chat = need["resource"] == "posthog_chat"
             anchor = _thread(topic.state, source) if chat else _task(topic.state, source)
             area = anchor.pop("posthog_access_request")["area"]
-            label = POSTHOG_WRITE_AREAS[area][0].lower()
+            area_label = POSTHOG_WRITE_AREAS[area][0]
+            label = area_label.lower()
             at = timestamp(timezone.now())
+            context.set_permission(
+                topic.state,
+                f"{POSTHOG_ACCESS_PREFIX}{area}",
+                "Allow" if action == "allow" else "Deny",
+                None,
+                str(key),
+                at,
+            )
             if action == "allow":
-                context.add_rule(
-                    topic.state,
-                    {
-                        "id": str(key),
-                        "text": f"Allow changes to {label}.",
-                        "effect": {"Allow": f"{POSTHOG_ACCESS_PREFIX}{area}"},
-                        "from_task": None if chat else source,
-                        "created_at": at,
-                    },
-                    at,
-                )
-                line = f"Allowed changes to {label}."
+                line = f"{area_label}: Allow"
                 prompt = f"The person allowed changes to {label}. Continue the original request."
             else:
-                topic.state.setdefault("posthog_denials", {})[area] = at
-                line = f"Denied changes to {label}."
+                line = f"{area_label}: Deny"
                 prompt = f"The person declined changes to {label}. Continue the original request without those changes."
             topic.save_internal_state()
             if chat:

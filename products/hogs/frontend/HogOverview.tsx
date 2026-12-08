@@ -92,6 +92,8 @@ export function HogOverview({
                             ? (files ?? []).map(({ path }) => ({ id: path, label: path }))
                             : sectionItems(context, key)
                     const filesUnknown = key === 'files' && (!files || !!filesWarning)
+                    const fixedList = key === 'rules'
+                    const count = filesUnknown || fixedList ? '' : items.length
                     const filesFailed = key === 'files' && (!!filesError || !!filesWarning)
                     const missionLink = key === 'mission' && !!context.topic.mission
                     const busyLabel = activity(context, key, liveTasks)
@@ -114,7 +116,7 @@ export function HogOverview({
                                                 title={busyLabel}
                                             />
                                         )}
-                                        {filesUnknown ? '' : items.length}
+                                        {count}
                                     </small>
                                 </LinkPrimitive>
                                 {filesFailed && (

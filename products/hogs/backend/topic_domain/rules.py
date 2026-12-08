@@ -65,3 +65,82 @@ def repository_scope(text: str) -> str | None:
         return None
     name = text.removeprefix(REPOSITORY_PREFIX).removesuffix(REPOSITORY_SUFFIX)
     return name if valid_repository(name) else None
+
+
+PERMISSION_LABELS = {
+    "start-follow-up": "Start follow-up tasks",
+    REPOSITORY_SCOPE: "Work in other repositories",
+    "user-reply": "Reply in your inbox",
+    "topic-reply": "Reply to other Hogs",
+    "slack-reply": "Reply in Slack",
+    "slack-post-general": "Post in Slack #general",
+    "github-reply": "Reply on GitHub",
+    "linear-reply": "Reply in Linear",
+    "jira-reply": "Reply in Jira",
+    "gitlab-reply": "Reply in GitLab",
+    "posthog-reply": "Reply in PostHog",
+    **{f"{POSTHOG_ACCESS_PREFIX}{area}": label for area, (label, _) in POSTHOG_WRITE_AREAS.items()},
+}
+
+
+def permission_label(key: str) -> str:
+    return PERMISSION_LABELS.get(key) or f"Reply in {key.removesuffix('-reply').replace('-', ' ').replace('_', ' ')}"
+
+
+def permission_overrides(state: dict) -> dict:
+    topic = state.get("topic", {})
+    if "permissions" in topic:
+        return topic["permissions"]
+    entries = {}
+    for rule in topic.get("rules", []):
+        if not enforced_rule(rule):
+            continue
+        value, key = next(iter(rule["effect"].items()))
+        item = {"value": value, "id": rule["id"], "at": rule.get("created_at", topic.get("created_at", ""))}
+        if key == REPOSITORY_SCOPE:
+            item["detail"] = [repository_scope(rule["text"])]
+        entries[key] = item
+    for area, at in state.get("posthog_denials", {}).items():
+        key = f"{POSTHOG_ACCESS_PREFIX}{area}"
+        if key in PERMISSION_LABELS and (key not in entries or at >= entries[key]["at"]):
+            entries[key] = {"value": "Deny", "id": None, "at": at}
+    return entries
+
+
+def permission_choice(state: dict, key: str) -> tuple[str, str | None]:
+    row = permission_overrides(state).get(key, {})
+    return row.get("value", "Allow" if key == REPOSITORY_SCOPE else "Ask"), row.get("id")
+
+
+def allows_all_posthog_changes(state: dict) -> bool:
+    return state.get("topic", {}).get("posthog_changes") == "allow_all"
+
+
+def effective_permission_value(state: dict, key: str) -> str:
+    value, _ = permission_choice(state, key)
+    if value != "Deny" and key.startswith(POSTHOG_ACCESS_PREFIX) and allows_all_posthog_changes(state):
+        return "Allow"
+    return value
+
+
+def compatible_rules(state: dict) -> list[dict]:
+    topic = state.get("topic", {})
+    if "permissions" not in topic:
+        return topic.get("rules", [])
+    result = []
+    for key, row in topic["permissions"].items():
+        if not enforced_action(key) or row.get("id") is None:
+            continue
+        text = f"{permission_label(key)}: {row['value']}"
+        if key == REPOSITORY_SCOPE and row.get("detail"):
+            text = f"{REPOSITORY_PREFIX}{', '.join(row['detail'])}{REPOSITORY_SUFFIX}"
+        result.append(
+            {
+                "id": row["id"],
+                "text": text,
+                "effect": {row["value"]: key},
+                "from_task": None,
+                "created_at": row["at"],
+            }
+        )
+    return result

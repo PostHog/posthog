@@ -43,6 +43,7 @@ from products.hogs.backend.tasks.tasks import check_topic_goals, reconcile_goal_
 from products.hogs.backend.topic_domain import research, tasks
 from products.hogs.backend.topic_domain.common import error_text
 from products.hogs.backend.topic_domain.needs import budget_current, hold_for_budget
+from products.hogs.backend.topic_domain.rules import permission_choice
 from products.hogs.backend.topic_domain.threads import conversation_event
 from products.product_analytics.backend.facade.api import viewable_saved_queries
 from products.signals.backend.facade import api as signals
@@ -658,11 +659,11 @@ def accept_record(
 
 @transaction.atomic
 def start_followup(topic: Topic, finding: dict, brief: str, *, approved: bool = False) -> str:
-    verdict, _ = tasks.decide(topic.state["topic"]["rules"], {"kind": "start-follow-up"})
+    verdict, _ = permission_choice(topic.state, "start-follow-up")
     if verdict == "Deny":
         raise ValidationError(research.BLOCKED)
     if verdict != "Allow" and not approved:
-        raise ValidationError("The follow-up rule requires approval.")
+        raise ValidationError("This Hog needs approval to start follow-up work.")
     reason = research_budget_reason(topic)
     if reason == BUDGET_USED:
         raise BudgetUsed(reason)
@@ -916,7 +917,7 @@ def _retry_waiting_continuations(topic: Topic) -> None:
 def _advance_held_checks(topic: Topic) -> None:
     lock_owner(topic.owner_id)
     topic.refresh_from_db(fields=["state", "revision", "archived", "deleted"])
-    verdict, _ = tasks.decide(topic.state["topic"]["rules"], {"kind": "start-follow-up"})
+    verdict, _ = permission_choice(topic.state, "start-follow-up")
     if topic.archived or topic.deleted or verdict != "Allow":
         return
     revisions = {goal["id"]: goal["revision"] for goal in topic.state["topic"]["goals"]}

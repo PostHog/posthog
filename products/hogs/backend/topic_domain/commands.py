@@ -275,6 +275,12 @@ COMMANDS = {
     ),
     "RemoveGoal": fields(goal=identifier, promote=nullable(identifier, omit=True)),
     "SetBudget": fields(weekly_usd=weekly_budget),
+    "SetPermission": fields(
+        key=lambda value: bounded_text(value, 120),
+        value=variants("Allow", "Ask", "Deny"),
+        detail=nullable(many(text), omit=True),
+        by_agent=default(flag, False),
+    ),
     "SetPostHogChanges": fields(posthog_changes=variants("ask_first", "allow_all")),
     "AddRule": fields(rule=rule),
     "RemoveRule": fields(rule=identifier),

@@ -6,8 +6,14 @@ from posthog.temporal.oauth import resolve_scopes
 
 from products.hogs.backend.budget import task_budget_refusal
 from products.hogs.backend.github import linked_repositories, proposal_repository
-from products.hogs.backend.topic_domain.rules import POSTHOG_ACCESS_PREFIX, POSTHOG_WRITE_AREAS, enforced_rule
-from products.hogs.backend.topic_domain.tasks import decide
+from products.hogs.backend.topic_domain.rules import (
+    POSTHOG_ACCESS_PREFIX,
+    POSTHOG_WRITE_AREAS,
+    allows_all_posthog_changes,
+    compatible_rules,
+    effective_permission_value,
+    enforced_action,
+)
 from products.tasks.backend.facade.profiles import (
     DrivePolicy,
     GithubAccess,
@@ -36,18 +42,23 @@ START_ASK_DECISION = "Call hogs-task-start at once without asking; Hogs holds th
 
 def rule_instructions(state: dict) -> str:
     effective = {}
-    for rule in (state.get("topic") or {}).get("rules", []):
-        if not enforced_rule(rule):
-            continue
+    for rule in compatible_rules(state):
         effect, kind = next(iter(rule["effect"].items()))
-        effective[kind] = (effect, rule["text"])
+        if enforced_action(kind):
+            effective[kind] = (effect, rule["text"])
+    if allows_all_posthog_changes(state):
+        effective = {
+            key: rule
+            for key, rule in effective.items()
+            if not key.startswith(POSTHOG_ACCESS_PREFIX) or rule[0] == "Deny"
+        }
     if not effective:
-        return "This Hog has no rules."
+        return "This Hog uses the default permissions."
     lines = []
     for kind, (effect, text) in effective.items():
         decision = START_ASK_DECISION if (effect, kind) == ("Ask", "start-follow-up") else RULE_DECISIONS[effect]
         lines.append(f"- {decision}, action kind `{kind}`: {text}")
-    return "Current rules for this Hog:\n" + "\n".join(lines)
+    return "Current permissions for this Hog:\n" + "\n".join(lines)
 
 
 def routine_model_instructions(model: str, effort: str | None) -> str:
@@ -86,20 +97,18 @@ def run_scopes(
     *,
     excluded: frozenset[str] | set[str] = frozenset(),
 ) -> list[str]:
-    topic = state.get("topic", {})
-    if topic.get("posthog_changes") == "allow_all":
-        legacy = CONNECTED_CHAT_SCOPES if profile.key == HOGS_CONNECTED_CHAT.key else HOGS_MCP_SCOPES
-        return [scope for scope in legacy if scope not in excluded]
-    grants = {
-        scope
+    available = [scope for scope in resolve_scopes(profile.mcp_scopes) if scope not in excluded]
+    write_permissions = {
+        scope: effective_permission_value(state, f"{POSTHOG_ACCESS_PREFIX}{area}")
         for area, (_, scopes) in POSTHOG_WRITE_AREAS.items()
-        if decide(topic.get("rules", []), {"kind": f"{POSTHOG_ACCESS_PREFIX}{area}"})[0] == "Allow"
         for scope in scopes
     }
+    if allows_all_posthog_changes(state):
+        return [scope for scope in available if write_permissions.get(scope) != "Deny"]
     return [
         scope
-        for scope in HOGS_MCP_SCOPES
-        if scope not in excluded and (scope.endswith(":read") or scope in OWN_WORK_SCOPES or scope in grants)
+        for scope in available
+        if scope.endswith(":read") or scope in OWN_WORK_SCOPES or write_permissions.get(scope) == "Allow"
     ]
 
 
@@ -168,7 +177,6 @@ HOGS_CONNECTED_CHAT = replace(
     key="hogs.connected-chat",
     personal_mcp=True,
     mcp_store_servers=True,
-    mcp_scopes=[*CONNECTED_CHAT_SCOPES, *(scope for _, scopes in POSTHOG_WRITE_AREAS.values() for scope in scopes)],
     default_mcp_scopes=CONNECTED_CHAT_SCOPES,
 )
 HOGS_PERSON_BOARD = replace(HOGS, key="hogs.person-board", personal_mcp=True, mcp_store_servers=True)

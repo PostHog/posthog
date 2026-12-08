@@ -274,32 +274,6 @@ small > .HogsTime {
     animation: HogsTurn__highlight 2.4s ease-out;
 }
 
-.HogsChat__content {
-    position: relative;
-    isolation: isolate;
-}
-
-.HogsChatArrival {
-    position: absolute;
-    right: calc(var(--hogs-gutter) - 8px);
-    left: calc(var(--hogs-gutter) - 8px);
-    z-index: -1;
-    pointer-events: none;
-    border-radius: 10px;
-    animation: HogsArrival__glow 2.4s ease-out forwards;
-}
-
-@keyframes HogsArrival__glow {
-    0%,
-    30% {
-        background: color-mix(in oklab, var(--color-accent) 14%, transparent);
-    }
-
-    100% {
-        background: transparent;
-    }
-}
-
 @keyframes HogsTurn__highlight {
     0%,
     30% {

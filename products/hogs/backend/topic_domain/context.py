@@ -5,7 +5,16 @@ from typing import Any
 from rest_framework.exceptions import ValidationError
 
 from .common import ALREADY_DONE, lookup, record
-from .rules import REPOSITORY_SCOPE, UNSUPPORTED_RULE, enforced_rule, repository_scope
+from .rules import (
+    REPOSITORY_SCOPE,
+    UNSUPPORTED_RULE,
+    enforced_action,
+    enforced_rule,
+    permission_label,
+    permission_overrides,
+    repository_scope,
+    valid_repository,
+)
 from .threads import all_threads, require_thread
 
 JsonObject = dict[str, Any]
@@ -150,11 +159,59 @@ def _restore_fact(state: JsonObject, fact_id: str, now: str) -> None:
     record(state, now, "User", {"Fact": fact_id}, "Restored fact.", [{"FactAdded": fact_id}])
 
 
+def set_permission(
+    state: JsonObject, key: str, value: str, detail: list[str] | None, change_id: str, now: str, *, agent: bool = False
+) -> None:
+    if not enforced_action(key) and not key.startswith("connector:"):
+        raise ValidationError("Choose an available permission.")
+    if key != REPOSITORY_SCOPE or value == "Allow":
+        detail = None
+    if detail is not None and not all(valid_repository(repo) for repo in detail):
+        raise ValidationError("Enter repositories as owner/repository.")
+    entries = dict(permission_overrides(state))
+    if any(row.get("id") == change_id for row in entries.values()) or _seen_change(state, "RuleAdded", change_id):
+        raise ValidationError(ALREADY_DONE)
+    old = entries.get(key, {})
+    if agent:
+        values = {"Allow": 0, "Ask": 1, "Deny": 2}
+        current = old.get("value", "Allow" if key == REPOSITORY_SCOPE else "Ask")
+        if value == "Allow" or key.startswith("connector:"):
+            raise ValidationError("Only the person can allow this permission.")
+        narrower = values[value] > values[current] or (key == "start-follow-up" and value == "Ask" and not old)
+        if key == REPOSITORY_SCOPE and current != "Allow":
+            previous = {repo.casefold() for repo in old.get("detail", [])}
+            proposed = {repo.casefold() for repo in detail or []}
+            narrower = (narrower and proposed <= previous) or (value == current and proposed < previous)
+        if not narrower:
+            raise ValidationError("Only the person can make this permission less strict.")
+    item = {"id": change_id, "value": value, "at": now}
+    if detail is not None:
+        item["detail"] = list(dict.fromkeys(detail))
+    entries[key] = item
+    state["topic"]["permissions"] = entries
+    state["topic"].pop("rules", None)
+    state.pop("removed_rules", None)
+    state.pop("posthog_denials", None)
+    record(
+        state,
+        now,
+        "Agent" if agent else "User",
+        {"Rule": change_id},
+        f"{permission_label(key)}: {value}",
+        [{"RuleAdded": change_id}],
+    )
+
+
 def add_rule(state: JsonObject, rule: JsonObject, now: str) -> None:
     if not enforced_rule(rule):
         raise ValidationError(UNSUPPORTED_RULE)
-    rules = state["topic"]["rules"]
     rule_id = rule["id"]
+    if "permissions" in state["topic"]:
+        value, key = next(iter(rule["effect"].items()))
+        detail = [repository_scope(rule["text"])] if key == REPOSITORY_SCOPE else None
+        set_permission(state, key, value, detail, rule_id, now)
+        return
+    rules = state["topic"]["rules"]
     if any(item["id"] == rule_id for item in rules) or _seen_change(state, "RuleRemoved", rule_id):
         raise ValidationError(ALREADY_DONE)
     if rule.get("from_task") is not None:
@@ -174,6 +231,16 @@ def _rule_removal_cutoff(now: str) -> str:
 
 
 def _remove_rule(state: JsonObject, rule_id: str, now: str) -> None:
+    if "permissions" in state["topic"]:
+        entries = state["topic"]["permissions"]
+        key = next((key for key, row in entries.items() if row.get("id") == rule_id), None)
+        if key is None:
+            raise ValidationError("This permission has changed.")
+        entries.pop(key)
+        record(
+            state, now, "User", {"Rule": rule_id}, f"Reset {permission_label(key).lower()}.", [{"RuleRemoved": rule_id}]
+        )
+        return
     rules = state["topic"]["rules"]
     rule = lookup(rules, rule_id, "rule")
     index = rules.index(rule)
@@ -248,10 +315,22 @@ def github_repository_keys(state: JsonObject) -> list[str]:
 
 def build_repository_keys(state: JsonObject) -> list[str]:
     linked = github_repository_keys(state)
-    for rule in reversed(state["topic"]["rules"]):
-        if rule["effect"] == {"Deny": REPOSITORY_SCOPE} and (name := repository_scope(rule["text"])):
-            return [repo for repo in linked if repo.casefold() == name.casefold()]
-    return linked
+    row = permission_overrides(state).get(REPOSITORY_SCOPE, {})
+    if row.get("value", "Allow") == "Allow":
+        return linked
+    detail = {repo.casefold() for repo in row.get("detail", [])}
+    return [repo for repo in linked if repo.casefold() in detail]
+
+
+def approve_repository_permission(state: JsonObject, repo: str, change_id: str, now: str) -> bool:
+    row = permission_overrides(state).get(REPOSITORY_SCOPE, {})
+    if row.get("value") != "Ask":
+        return False
+    detail = row.get("detail", [])
+    if repo.casefold() in {name.casefold() for name in detail}:
+        return False
+    set_permission(state, REPOSITORY_SCOPE, "Ask", [*detail, repo], change_id, now)
+    return True
 
 
 def select_github_repository(state: JsonObject, previous: str | None, new_id: str, repo: str, now: str) -> bool:
@@ -310,6 +389,18 @@ def apply(state: JsonObject, command: JsonObject, now: str, *, change_id: str | 
             mission = command["mission"]
             _topic_changed(state, now, f"Set the mission to “{mission}”.")
             state["activity"][-1]["change"] = {"kind": "mission_set", "id": change_id, "mission": mission}
+        case "SetPermission":
+            if change_id is None:
+                raise ValidationError("Use a request ID for permission changes.")
+            set_permission(
+                state,
+                command["key"],
+                command["value"],
+                command.get("detail"),
+                change_id,
+                now,
+                agent=command.get("by_agent", False),
+            )
         case "SetPostHogChanges":
             state["topic"]["posthog_changes"] = command["posthog_changes"]
             _topic_changed(state, now, "Changed PostHog permissions.")

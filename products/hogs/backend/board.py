@@ -62,6 +62,7 @@ from products.hogs.backend.topic_domain.common import title_line
 from products.hogs.backend.topic_domain.context import build_repository_keys
 from products.hogs.backend.topic_domain.needs import hold_for_budget
 from products.hogs.backend.topic_domain.research import continue_research, followup_finding, record_implementation
+from products.hogs.backend.topic_domain.rules import compatible_rules
 from products.hogs.backend.topic_domain.threads import conversation_event, find_thread
 from products.tasks.backend.facade import api
 from products.tasks.backend.facade.profiles import TaskProfile, TaskRunOptions
@@ -288,7 +289,7 @@ def resume_run(
         if updated is None:
             raise ValidationError("This task is no longer available.")
     rules = rule_instructions(topic.state)
-    if topic.state["topic"]["rules"]:
+    if compatible_rules(topic.state):
         text = f"{rules}\n\n{text}"
     result = api.run_task(
         previous.task_id,
@@ -357,7 +358,6 @@ def send_task_message(
     model: str | None,
     *,
     message_id: UUID | None = None,
-    person_message: bool = False,
 ) -> None:
     lock_owner(owner_id)
     owner = User.objects.get(pk=owner_id)
@@ -393,8 +393,6 @@ def send_task_message(
             raise ValidationError("The task is still stopping. Send your message again in a moment.")
         if model and model != run.state.get("model"):
             raise ValidationError("Wait for the current run to finish before changing its model.")
-        if person_message:
-            item["posthog_person_requested_at"] = timestamp(timezone.now())
         topic.state.setdefault("board_followup_receipts", {})[key] = fingerprint
         topic.state.setdefault("pending_board_followups", {})[key] = {
             "run_id": str(job.run_id),
@@ -428,9 +426,6 @@ def send_task_message(
         )
     if job.parent_turn_id:
         check_child_capacity(topic)
-    if person_message:
-        item["posthog_person_requested_at"] = timestamp(timezone.now())
-        topic.save_internal_state()
     if resume_board_run(topic, owner, job, text, model=model, by_person=not (question and job.parent_turn_id)) is None:
         raise ValidationError("Couldn’t resume the task.")
     topic.state.setdefault("board_followup_receipts", {})[key] = fingerprint
@@ -498,7 +493,7 @@ def build_repository(topic: Topic, state: dict, item: dict) -> str:
     if proposal.get("status") != "approved" or not repository:
         raise ValidationError("Approve this change on a linked repository before starting the task.")
     if repository not in build_repository_keys(state):
-        raise ValidationError("This repository is outside the scope of your rule or is no longer linked.")
+        raise ValidationError("This repository is outside the allowed scope or is no longer linked.")
     return checked_repositories(topic, state, (repository,))[0]
 
 
@@ -570,8 +565,6 @@ def create_board_run(
     report_check = item.get("report_check")
     person_started = bool(item.get("mcp_person_started"))
     profile, scopes = _board_profile_and_scopes(state, item)
-    if person_started:
-        item["posthog_person_requested_at"] = timestamp(timezone.now())
     created = api.create_and_run_task(
         team=topic.team,
         user_id=topic.owner_id,
@@ -672,7 +665,7 @@ def apply_board_action(
             raise ValidationError(reason)
         repository = state["goal_proposals"][command["proposal"]]["where"].removeprefix("repository:")
         if repository not in build_repository_keys(state):
-            raise ValidationError("The proposal's repository is outside the scope of your rule or is no longer linked.")
+            raise ValidationError("The proposal's repository is outside the allowed scope or is no longer linked.")
         try:
             return start_run(topic, state, command["proposal"], clone=(repository,))
         except ValueError as error:

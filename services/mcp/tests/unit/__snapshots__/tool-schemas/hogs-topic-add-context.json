@@ -1,33 +1,6 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
-        "action": {
-            "anyOf": [
-                {
-                    "description": "* `start-follow-up` - start-follow-up\n* `user-reply` - user-reply\n* `topic-reply` - topic-reply\n* `slack-reply` - slack-reply\n* `slack-post-general` - slack-post-general\n* `github-reply` - github-reply\n* `linear-reply` - linear-reply\n* `jira-reply` - jira-reply\n* `gitlab-reply` - gitlab-reply\n* `posthog-reply` - posthog-reply\n* `github-other-repositories` - github-other-repositories",
-                    "enum": [
-                        "start-follow-up",
-                        "user-reply",
-                        "topic-reply",
-                        "slack-reply",
-                        "slack-post-general",
-                        "github-reply",
-                        "linear-reply",
-                        "jira-reply",
-                        "gitlab-reply",
-                        "posthog-reply",
-                        "github-other-repositories"
-                    ],
-                    "type": "string"
-                },
-                {
-                    "enum": [""],
-                    "type": "string"
-                }
-            ],
-            "default": "",
-            "description": "Required for a rule. For one repository only, use github-other-repositories and deny.\n\n* `start-follow-up` - start-follow-up\n* `user-reply` - user-reply\n* `topic-reply` - topic-reply\n* `slack-reply` - slack-reply\n* `slack-post-general` - slack-post-general\n* `github-reply` - github-reply\n* `linear-reply` - linear-reply\n* `jira-reply` - jira-reply\n* `gitlab-reply` - gitlab-reply\n* `posthog-reply` - posthog-reply\n* `github-other-repositories` - github-other-repositories"
-        },
         "better_when": {
             "description": "Required for a goal. Use up if a higher value is better or down if a lower value is better.\n\n* `up` - Higher is better\n* `down` - Lower is better",
             "enum": ["up", "down"],
@@ -41,12 +14,6 @@
         },
         "connector_server_id": {
             "description": "For a connection request, give the service ID from the Hog's connection status list.",
-            "type": "string"
-        },
-        "effect": {
-            "default": "ask",
-            "description": "Rule only: ask first, allow, or deny.\n\n* `ask` - ask\n* `allow` - allow\n* `deny` - deny",
-            "enum": ["ask", "allow", "deny"],
             "type": "string"
         },
         "fact_only": {
@@ -64,8 +31,8 @@
             "type": "string"
         },
         "kind": {
-            "description": "Save context or ask the person for connector, repository, or PostHog access.\n\n* `mission` - mission\n* `goal` - goal\n* `fact` - fact\n* `rule` - rule\n* `connector` - connector\n* `repository_access` - repository access\n* `posthog_access` - PostHog access",
-            "enum": ["mission", "goal", "fact", "rule", "connector", "repository_access", "posthog_access"],
+            "description": "Save context or ask the person for connector, repository, or PostHog access.\n\n* `mission` - mission\n* `goal` - goal\n* `fact` - fact\n* `connector` - connector\n* `repository_access` - repository access\n* `posthog_access` - PostHog access",
+            "enum": ["mission", "goal", "fact", "connector", "repository_access", "posthog_access"],
             "type": "string"
         },
         "origin": {
@@ -96,7 +63,7 @@
             "type": "string"
         },
         "text": {
-            "description": "For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner/repository. Leave it empty for a connection request. For PostHog access, use the write area ID.",
+            "description": "For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner/repository. Leave it empty for a connection request. For PostHog access, use the write area ID.",
             "maxLength": 500,
             "type": "string"
         }

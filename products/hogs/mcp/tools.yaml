@@ -56,7 +56,7 @@ tools:
             destructive: false
             idempotent: true
         title: Read a Hog
-        description: Read one Hog with its mission, conversation task ID, goals, facts, rules and sources. Read context.mcp_servers for external-service connection status, allowed uses and direct links. Pass result_path to read one routine result.
+        description: Read one Hog with its mission, conversation task ID, goals, facts, permissions and sources. Read context.permissions for editable actions. Read context.mcp_servers for external-service connection status, allowed uses and direct links. Pass result_path to read one routine result.
     hogs-scout-create:
         operation: hogs_topics_create_scout
         enabled: true
@@ -104,7 +104,7 @@ tools:
             destructive: false
             idempotent: true
         title: Save context or request access on this Hog
-        description: Save a mission, goal, fact, or standing rule, or request access. For an external service, read context.mcp_servers first, then use kind connector, connector_server_id and connector_for. Save a mission as one sentence naming the area to own. Save a standing limit as a rule only when it matches an action. Save other standing instructions as facts. For one repository only, use kind rule, action github-other-repositories, effect deny, and text owner/repository. Request repository access separately with kind repository_access and text owner/repository. For PostHog write access use kind posthog_access and text feature_flags, experiments, dashboards, cohorts, surveys, actions, or annotations. For a goal, use the saved insight's short ID, role, direction, and requested period. Give the goal a short name without numbers. For a fact the person just stated, use origin owner_said and use fact_only only if they asked for nothing else. For data you checked, use origin data and give an evidence link or source name.
+        description: Save a mission, goal or fact, or request access. For an external service, read context.mcp_servers first, then use kind connector, connector_server_id and connector_for. Save a mission as one sentence naming the area to own. Use the Hog edit tool to make a permission stricter. Save other standing instructions as facts. Request repository access separately with kind repository_access and text owner/repository. For PostHog write access use kind posthog_access and text feature_flags, experiments, dashboards, cohorts, surveys, actions, or annotations. For a goal, use the saved insight's short ID, role, direction, and requested period. Give the goal a short name without numbers. For a fact the person just stated, use origin owner_said and use fact_only only if they asked for nothing else. For data you checked, use origin data and give an evidence link or source name.
     hogs-topic-edit:
         operation: hogs_topics_edit_in_chat
         enabled: true
@@ -116,7 +116,7 @@ tools:
             destructive: true
             idempotent: true
         title: Edit a Hog from its chat
-        description: Make a change the person requested in the active conversation. Use SetMission when the person gives the Hog an ongoing responsibility. Leave the mission alone for one-time questions and tasks. Use EditGoal to save the goal text, insight and direction together, optionally specifying a new period. Promote a different primary in the same RemoveGoal when other goals remain. Reuse the request ID for retries. Only the person can raise or remove a weekly limit in settings.
+        description: Make a change the person requested in the active conversation. Use SetPermission to make a permission stricter. Only the person can allow access. Use SetMission when the person gives the Hog an ongoing responsibility. Leave the mission alone for one-time questions and tasks. Use EditGoal to save the goal text, insight and direction together, optionally specifying a new period. Promote a different primary in the same RemoveGoal when other goals remain. Reuse the request ID for retries. Only the person can raise or remove a weekly limit in settings.
     hogs-proposal-respond:
         operation: hogs_topics_respond_to_proposal
         enabled: true
@@ -140,7 +140,7 @@ tools:
             destructive: false
             idempotent: true
         title: Pass a reply to the open request
-        description: Use the request ID and offered option only when this is the person's first reply to the only open request and they clearly gave that answer. For a task or goal research question pass answer as the option. Hogs uses the person's own message. For a clear decline of the only open proposal, pass decline on any reply. The person approves proposals on the card and directly authorizes changes to budget, rules, access, or model.
+        description: Use the request ID and offered option only when this is the person's first reply to the only open request and they clearly gave that answer. For a task or goal research question pass answer as the option. Hogs uses the person's own message. For a clear decline of the only open proposal, pass decline on any reply. The person approves proposals on the card and directly authorizes changes to budget, permissions, access, or model.
     hogs-stop-work:
         operation: hogs_topics_stop_work
         enabled: true

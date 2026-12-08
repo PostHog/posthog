@@ -26,6 +26,7 @@ from products.hogs.backend.topic_domain import research, tasks
 from products.hogs.backend.topic_domain.commands import timestamp
 from products.hogs.backend.topic_domain.common import split_question
 from products.hogs.backend.topic_domain.context import build_repository_keys
+from products.hogs.backend.topic_domain.rules import permission_choice
 from products.hogs.backend.topic_domain.threads import all_threads, expect_thread, find_thread, threads_by_id
 from products.signals.backend.facade.reports import may_read_reports
 from products.tasks.backend.facade import api
@@ -358,17 +359,17 @@ def finish(topic: Topic, turn: ChatTurn, thread: dict, *, status: str, output: d
             proposal = _proposal(topic, thread, next_step["product_change"])
             topic.state.setdefault("goal_proposals", {})[proposal["id"]] = proposal
         else:
-            reply += " Your rule blocks follow-up work."
+            reply += " Permissions block follow-up work."
     elif step in (HogReportStep.LOOK_DEEPER, HogReportStep.ASK_PERSON):
         text = next_step["text"]
         if step == HogReportStep.ASK_PERSON:
             question, details = split_question(text)
             reaction.update(need="report_question", question=question, details=details)
         elif research.rule_blocked(topic.state):
-            reply += " Your rule blocks follow-up work."
+            reply += " Permissions block follow-up work."
         else:
             reaction.update(need="report_check", question=text)
-            verdict, _ = tasks.decide(topic.state["topic"]["rules"], {"kind": "start-follow-up"})
+            verdict, _ = permission_choice(topic.state, "start-follow-up")
             if verdict == "Allow":
                 try:
                     start_check(topic, thread, at)
@@ -395,7 +396,7 @@ def finish(topic: Topic, turn: ChatTurn, thread: dict, *, status: str, output: d
 @transaction.atomic
 def start_check(topic: Topic, thread: dict, at: str) -> None:
     if research.rule_blocked(topic.state):
-        raise ValidationError("Your rule blocks follow-up work.")
+        raise ValidationError("Permissions block follow-up work.")
     if reason := research_budget_reason(topic):
         raise BudgetUsed(reason)
     reaction = thread["report_reaction"]

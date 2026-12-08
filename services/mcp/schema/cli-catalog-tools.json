@@ -28978,14 +28978,6 @@
                 {
                     "param": "period",
                     "key": "period"
-                },
-                {
-                    "param": "effect",
-                    "key": "effect"
-                },
-                {
-                    "param": "action",
-                    "key": "action"
                 }
             ],
             "injectBody": {},

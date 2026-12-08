@@ -8,13 +8,15 @@ from .commands import timestamp
 from .common import split_question
 from .context import build_repository_keys, github_repository_keys
 from .research import PROPOSAL_QUESTION, first_person_message_after, has_report_basis
-from .rules import POSTHOG_WRITE_AREAS
+from .rules import POSTHOG_ACCESS_PREFIX, POSTHOG_WRITE_AREAS, REPOSITORY_SCOPE, permission_choice, permission_overrides
 from .threads import all_threads, conversation_event, has_threads, threads_by_id
 
 CLOSED = "This no longer needs a reply."
 BUTTONS = "Use the options on the card in chat."
 PRIMARY_NEED_KINDS = {"approval", "proposal", "review", "goal_check"}
-ALWAYS_HINT = "Approves this task and lets me start future follow-ups without asking. You can remove the rule in Rules."
+ALWAYS_HINT = (
+    "Approves this task and lets me start future follow-ups without asking. You can change this under Permissions."
+)
 
 
 def option(name: str, label: str, input_type: str | None = None, *, person_only: bool = True) -> dict:
@@ -260,6 +262,8 @@ def _repository(review: dict) -> str | None:
 
 
 def _satisfied_repositories(state: dict) -> set[str]:
+    if permission_overrides(state).get(REPOSITORY_SCOPE, {}).get("value") == "Ask":
+        return {name.casefold() for name in build_repository_keys(state)}
     repositories = {name.casefold() for name in github_repository_keys(state)}
     for thread in all_threads(state):
         need = thread.get("need", {})
@@ -586,6 +590,13 @@ def _identity(state: dict, candidate: dict) -> str:
 def _candidates(state: dict, now: datetime) -> Iterator[dict]:
     repositories = _satisfied_repositories(state)
     for spec in _need_specs(state, now):
+        if spec["resource"] in {"posthog_chat", "posthog_task"}:
+            anchors = all_threads(state) if spec["resource"] == "posthog_chat" else state["tasks"]
+            area = next(
+                anchor["posthog_access_request"]["area"] for anchor in anchors if anchor["id"] == spec["source"]
+            )
+            if permission_choice(state, f"{POSTHOG_ACCESS_PREFIX}{area}")[0] != "Ask":
+                continue
         if repository := spec.get("repository"):
             if repository in repositories:
                 continue

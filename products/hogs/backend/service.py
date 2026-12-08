@@ -23,7 +23,10 @@ from products.hogs.backend import replication, scouts
 from products.hogs.backend.board import stop_jobs
 from products.hogs.backend.budget import week_spend
 from products.hogs.backend.chat import related_turns, stop_turn
-from products.hogs.backend.connectors import status as connector_status
+from products.hogs.backend.connectors import (
+    list_member_connectors,
+    status as connector_status,
+)
 from products.hogs.backend.domain import transition
 from products.hogs.backend.facade.contracts import ChangesPage, CommandOutcome, FileData, TopicBudget, TopicDetails
 from products.hogs.backend.files import write_file
@@ -33,6 +36,7 @@ from products.hogs.backend.goal_status import goal_status
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.model_selection import available_chat_models, resolve_run_model
 from products.hogs.backend.models import BoardRun, ChatTurn, CommandReceipt, FileRevision, Topic
+from products.hogs.backend.permissions import permission_groups
 from products.hogs.backend.report_access import may_read_report
 from products.hogs.backend.routines import sync_routine_status
 from products.hogs.backend.scout_registry import scout_team_id
@@ -41,8 +45,10 @@ from products.hogs.backend.topic_domain import research
 from products.hogs.backend.topic_domain.common import error_text
 from products.hogs.backend.topic_domain.inbox import notice_line
 from products.hogs.backend.topic_domain.needs import project_needs
+from products.hogs.backend.topic_domain.rules import compatible_rules
 from products.hogs.backend.topic_domain.threads import all_threads
 from products.hogs.backend.topic_domain.timeline import first_unseen
+from products.mcp_store.backend.facade.contracts import MemberServerStatus
 from products.signals.backend.facade import api as signals
 from products.tasks.backend.facade.api import get_task_run_completed_at, task_owned_by_user
 
@@ -226,7 +232,10 @@ def _snapshots(
     for topic in topics:
         if scout_run_ids := live_scouts.get(str(topic.pk)):
             live[topic.pk]["scouts"] = scout_run_ids
-    return [{**_snapshot(topic, include_scouts), "live": cast(JsonValue, live[topic.pk])} for topic in topics]
+    connections = list_member_connectors(topics[0])
+    return [
+        {**_snapshot(topic, include_scouts, connections), "live": cast(JsonValue, live[topic.pk])} for topic in topics
+    ]
 
 
 def _plain_outcomes(outcomes: list[Any]) -> list[Any]:
@@ -391,7 +400,8 @@ def _plain_state(state: dict) -> dict:
             for row in state.get("activity", [])
         ],
         "topic": {
-            **topic,
+            **{key: value for key, value in topic.items() if key != "permissions"},
+            "rules": compatible_rules(state),
             "goals": [
                 {
                     "id": goal["id"],
@@ -418,6 +428,7 @@ def _plain_state(state: dict) -> dict:
             "budget": topic.get("budget", {"weekly_usd": None}),
             "posthog_changes": topic.get("posthog_changes", "ask_first"),
         },
+        "removed_rules": state.get("removed_rules", {}),
         "threads": threads,
         "tasks": tasks,
         "pending_goal_research": [
@@ -446,10 +457,15 @@ def _plain_state(state: dict) -> dict:
     }
 
 
-def _snapshot(topic: Topic, include_scouts: bool) -> dict[str, JsonValue]:
+def _snapshot(
+    topic: Topic, include_scouts: bool, connectors: tuple[MemberServerStatus, ...] | None = None
+) -> dict[str, JsonValue]:
     snapshot = replication.snapshot(topic)
     state = snapshot["state"]
     snapshot["state"] = _plain_state(_without_restricted_reports(topic, state, include_scouts))
+    snapshot["state"]["permissions"] = permission_groups(
+        state, connector_status(topic, connectors) if not topic.deleted else []
+    )
     snapshot["first_unseen"] = first_unseen(
         snapshot["state"], state.get("last_visited_at", state["topic"]["created_at"])
     )
@@ -695,9 +711,11 @@ def topic_context(
     team_id: int, owner_id: int, topic_id: UUID, conversation: UUID | None, include_scouts: bool = False
 ) -> dict[str, JsonValue]:
     topic = get_object_or_404(_active_topics(team_id, owner_id, conversation), pk=topic_id)
-    state = topic_snapshot(team_id, owner_id, topic_id, include_scouts)["state"]
+    connections = list_member_connectors(topic)
+    state = _snapshot(topic, include_scouts, connections)["state"]
     context = {k: state["topic"][k] for k in ("goals", "facts", "rules", "context_sources")}
-    context["mcp_servers"] = connector_status(topic)
+    context["permissions"] = state["permissions"]
+    context["mcp_servers"] = connector_status(topic, connections)
     context["goal_status"] = goal_status(topic)
     context["open_proposals"] = [
         {"id": row["id"], "step": row["step"]}

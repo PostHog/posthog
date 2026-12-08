@@ -29,17 +29,14 @@ export const hogsTopicsAddContextBodySourceLabelMax = 120
 export const hogsTopicsAddContextBodyInsightShortIdDefault = ``
 export const hogsTopicsAddContextBodyInsightShortIdMax = 12
 
-export const hogsTopicsAddContextBodyEffectDefault = `ask`
-export const hogsTopicsAddContextBodyActionDefault = ``
-
 export const HogsTopicsAddContextBody = /* @__PURE__ */ zod.object({
     kind: zod
-        .enum(['mission', 'goal', 'fact', 'rule', 'connector', 'repository_access', 'posthog_access'])
+        .enum(['mission', 'goal', 'fact', 'connector', 'repository_access', 'posthog_access'])
         .describe(
-            '\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule\n\* `connector` - connector\n\* `repository_access` - repository access\n\* `posthog_access` - PostHog access'
+            '\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `connector` - connector\n\* `repository_access` - repository access\n\* `posthog_access` - PostHog access'
         )
         .describe(
-            'Save context or ask the person for connector, repository, or PostHog access.\n\n\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `rule` - rule\n\* `connector` - connector\n\* `repository_access` - repository access\n\* `posthog_access` - PostHog access'
+            'Save context or ask the person for connector, repository, or PostHog access.\n\n\* `mission` - mission\n\* `goal` - goal\n\* `fact` - fact\n\* `connector` - connector\n\* `repository_access` - repository access\n\* `posthog_access` - PostHog access'
         ),
     origin: zod
         .enum(['owner_said', 'data'])
@@ -67,7 +64,7 @@ export const HogsTopicsAddContextBody = /* @__PURE__ */ zod.object({
         .string()
         .max(hogsTopicsAddContextBodyTextMax)
         .describe(
-            'For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For the github-other-repositories rule, give just owner\/repository. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner\/repository. Leave it empty for a connection request. For PostHog access, use the write area ID.'
+            'For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the context sentence or GitHub repository as owner\/repository. Leave it empty for a connection request. For PostHog access, use the write area ID.'
         ),
     source_url: zod
         .string()
@@ -108,36 +105,6 @@ export const HogsTopicsAddContextBody = /* @__PURE__ */ zod.object({
         .optional()
         .describe(
             'Goal only: use day, week, or month if the person asked for it. Otherwise omit it.\n\n\* `day` - Day\n\* `week` - Week\n\* `month` - Month'
-        ),
-    effect: zod
-        .enum(['ask', 'allow', 'deny'])
-        .describe('\* `ask` - ask\n\* `allow` - allow\n\* `deny` - deny')
-        .default(hogsTopicsAddContextBodyEffectDefault)
-        .describe('Rule only: ask first, allow, or deny.\n\n\* `ask` - ask\n\* `allow` - allow\n\* `deny` - deny'),
-    action: zod
-        .union([
-            zod
-                .enum([
-                    'start-follow-up',
-                    'user-reply',
-                    'topic-reply',
-                    'slack-reply',
-                    'slack-post-general',
-                    'github-reply',
-                    'linear-reply',
-                    'jira-reply',
-                    'gitlab-reply',
-                    'posthog-reply',
-                    'github-other-repositories',
-                ])
-                .describe(
-                    '\* `start-follow-up` - start-follow-up\n\* `user-reply` - user-reply\n\* `topic-reply` - topic-reply\n\* `slack-reply` - slack-reply\n\* `slack-post-general` - slack-post-general\n\* `github-reply` - github-reply\n\* `linear-reply` - linear-reply\n\* `jira-reply` - jira-reply\n\* `gitlab-reply` - gitlab-reply\n\* `posthog-reply` - posthog-reply\n\* `github-other-repositories` - github-other-repositories'
-                ),
-            zod.enum(['']),
-        ])
-        .default(hogsTopicsAddContextBodyActionDefault)
-        .describe(
-            'Required for a rule. For one repository only, use github-other-repositories and deny.\n\n\* `start-follow-up` - start-follow-up\n\* `user-reply` - user-reply\n\* `topic-reply` - topic-reply\n\* `slack-reply` - slack-reply\n\* `slack-post-general` - slack-post-general\n\* `github-reply` - github-reply\n\* `linear-reply` - linear-reply\n\* `jira-reply` - jira-reply\n\* `gitlab-reply` - gitlab-reply\n\* `posthog-reply` - posthog-reply\n\* `github-other-repositories` - github-other-repositories'
         ),
 })
 
@@ -277,6 +244,20 @@ export const HogsTopicsEditInChatBody = /* @__PURE__ */ zod.object({
                     kind: zod.enum(['SetBudget']).describe('Command kind.'),
                 })
                 .describe('Set the Hog’s weekly budget.'),
+            zod
+                .object({
+                    key: zod.string().describe('Stable permission key from the Hog.'),
+                    value: zod
+                        .enum(['Allow', 'Ask', 'Deny'])
+                        .describe('\* `Allow` - Allow\n\* `Ask` - Ask\n\* `Deny` - Deny')
+                        .describe('New permission value.\n\n\* `Allow` - Allow\n\* `Ask` - Ask\n\* `Deny` - Deny'),
+                    detail: zod
+                        .array(zod.string())
+                        .optional()
+                        .describe('Linked repository names for a repository limit.'),
+                    kind: zod.enum(['SetPermission']).describe('Command kind.'),
+                })
+                .describe('Set one permission.'),
         ])
         .describe('The change requested by the person.'),
 })
@@ -530,20 +511,20 @@ export const hogsV1CommandsBodyCommandsItemCommandOneTwosevenTextMax = 90
 
 export const hogsV1CommandsBodyCommandsItemCommandOneTwosevenInsightShortIdMax = 12
 
-export const hogsV1CommandsBodyCommandsItemCommandOneThreeeightRuleOneEffectAllowTwoRegExp = new RegExp(
+export const hogsV1CommandsBodyCommandsItemCommandOneThreenineRuleOneEffectAllowTwoRegExp = new RegExp(
     '^[a-z0-9][a-z0-9_-]{0,69}-reply$'
 )
-export const hogsV1CommandsBodyCommandsItemCommandOneThreeeightRuleOneEffectAskTwoRegExp = new RegExp(
+export const hogsV1CommandsBodyCommandsItemCommandOneThreenineRuleOneEffectAskTwoRegExp = new RegExp(
     '^[a-z0-9][a-z0-9_-]{0,69}-reply$'
 )
-export const hogsV1CommandsBodyCommandsItemCommandOneThreeeightRuleOneEffectDenyTwoRegExp = new RegExp(
+export const hogsV1CommandsBodyCommandsItemCommandOneThreenineRuleOneEffectDenyTwoRegExp = new RegExp(
     '^[a-z0-9][a-z0-9_-]{0,69}-reply$'
 )
-export const hogsV1CommandsBodyCommandsItemCommandOneFourzeroByAgentDefault = false
-export const hogsV1CommandsBodyCommandsItemCommandOneFoursixQueueDefault = false
-export const hogsV1CommandsBodyCommandsItemCommandOneFoursevenTextMax = 32000
+export const hogsV1CommandsBodyCommandsItemCommandOneFouroneByAgentDefault = false
+export const hogsV1CommandsBodyCommandsItemCommandOneFoursevenQueueDefault = false
+export const hogsV1CommandsBodyCommandsItemCommandOneFoureightTextMax = 32000
 
-export const hogsV1CommandsBodyCommandsItemCommandOneFournineRoutineOneEnabledDefault = true
+export const hogsV1CommandsBodyCommandsItemCommandOneFivezeroRoutineOneEnabledDefault = true
 export const hogsV1CommandsBodyCommandsItemSteerDefault = false
 
 export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
@@ -778,7 +759,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                 always: zod.boolean().describe('Also add a rule that allows this kind of action.'),
                                 rule_id: zod
                                     .uuid()
-                                    .describe('ID for the rule that always creates. Generate a new one.'),
+                                    .describe('ID for the permission set by Always allow. Generate a new one.'),
                                 kind: zod.enum(['Approve']).describe('Command kind.'),
                             })
                             .describe('Approve the action a task waits on.'),
@@ -994,6 +975,22 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                             .describe('Remove a goal and promote a replacement if needed.'),
                         zod
                             .object({
+                                key: zod.string().describe('Stable permission key from the Hog.'),
+                                value: zod
+                                    .enum(['Allow', 'Ask', 'Deny'])
+                                    .describe('\* `Allow` - Allow\n\* `Ask` - Ask\n\* `Deny` - Deny')
+                                    .describe(
+                                        'New permission value.\n\n\* `Allow` - Allow\n\* `Ask` - Ask\n\* `Deny` - Deny'
+                                    ),
+                                detail: zod
+                                    .array(zod.string())
+                                    .optional()
+                                    .describe('Linked repository names for a repository limit.'),
+                                kind: zod.enum(['SetPermission']).describe('Command kind.'),
+                            })
+                            .describe('Set one permission.'),
+                        zod
+                            .object({
                                 posthog_changes: zod
                                     .enum(['ask_first', 'allow_all'])
                                     .describe('\* `ask_first` - ask_first\n\* `allow_all` - allow_all')
@@ -1039,7 +1036,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                                         zod
                                                             .string()
                                                             .regex(
-                                                                hogsV1CommandsBodyCommandsItemCommandOneThreeeightRuleOneEffectAllowTwoRegExp
+                                                                hogsV1CommandsBodyCommandsItemCommandOneThreenineRuleOneEffectAllowTwoRegExp
                                                             ),
                                                     ])
                                                     .optional(),
@@ -1061,7 +1058,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                                         zod
                                                             .string()
                                                             .regex(
-                                                                hogsV1CommandsBodyCommandsItemCommandOneThreeeightRuleOneEffectAskTwoRegExp
+                                                                hogsV1CommandsBodyCommandsItemCommandOneThreenineRuleOneEffectAskTwoRegExp
                                                             ),
                                                     ])
                                                     .optional(),
@@ -1083,7 +1080,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                                         zod
                                                             .string()
                                                             .regex(
-                                                                hogsV1CommandsBodyCommandsItemCommandOneThreeeightRuleOneEffectDenyTwoRegExp
+                                                                hogsV1CommandsBodyCommandsItemCommandOneThreenineRuleOneEffectDenyTwoRegExp
                                                             ),
                                                     ])
                                                     .optional(),
@@ -1092,10 +1089,10 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                         from_task: zod
                                             .uuid()
                                             .nullable()
-                                            .describe('Task whose approval created the rule.'),
+                                            .describe('Task whose approval set the permission.'),
                                         created_at: zod.iso
                                             .datetime({ offset: true })
-                                            .describe('When the rule was added.'),
+                                            .describe('When the permission was set.'),
                                     })
                                     .describe('The rule.'),
                                 kind: zod.enum(['AddRule']).describe('Command kind.'),
@@ -1126,7 +1123,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                     .describe('The source.'),
                                 by_agent: zod
                                     .boolean()
-                                    .default(hogsV1CommandsBodyCommandsItemCommandOneFourzeroByAgentDefault)
+                                    .default(hogsV1CommandsBodyCommandsItemCommandOneFouroneByAgentDefault)
                                     .describe('Whether the agent linked the source.'),
                                 kind: zod.enum(['AddContextSource']).describe('Command kind.'),
                             })
@@ -1236,7 +1233,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                 task_id: zod.uuid().describe('ID for the chat answer task. Generate a new one.'),
                                 queue: zod
                                     .boolean()
-                                    .default(hogsV1CommandsBodyCommandsItemCommandOneFoursixQueueDefault)
+                                    .default(hogsV1CommandsBodyCommandsItemCommandOneFoursevenQueueDefault)
                                     .describe('Queue the message behind the running reply.'),
                                 need_id: zod
                                     .uuid()
@@ -1251,7 +1248,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                 option: zod.string().describe('ID of the selected option.'),
                                 text: zod
                                     .string()
-                                    .max(hogsV1CommandsBodyCommandsItemCommandOneFoursevenTextMax)
+                                    .max(hogsV1CommandsBodyCommandsItemCommandOneFoureightTextMax)
                                     .optional()
                                     .describe('Answer, note, edited draft, or repository name.'),
                                 model: zod.string().optional().describe('Available model selected for a retry.'),
@@ -1285,7 +1282,7 @@ export const HogsV1CommandsBody = /* @__PURE__ */ zod.object({
                                         enabled: zod
                                             .boolean()
                                             .default(
-                                                hogsV1CommandsBodyCommandsItemCommandOneFournineRoutineOneEnabledDefault
+                                                hogsV1CommandsBodyCommandsItemCommandOneFivezeroRoutineOneEnabledDefault
                                             )
                                             .describe('Whether the routine runs on its trigger.'),
                                     })

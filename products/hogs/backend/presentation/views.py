@@ -36,6 +36,7 @@ from products.hogs.backend.presentation.replica_serializers import (
     HogGoalSerializer,
     HogGoalTrendSerializer,
     HogNeedResponseSerializer,
+    HogPermissionGroupSerializer,
     HogProposalResponseSerializer,
     HogRuleSerializer,
     HogScoutSerializer,
@@ -47,8 +48,6 @@ from products.signals.backend.facade.source_scouts import cron_schedule_error
 from products.tasks.backend.facade import agent_run_starts, contracts
 from products.tasks.backend.facade.profiles import TaskRunOptionsError
 from products.workflows.backend.facade.api import can_edit_workflows
-
-_RULE_OPTIONS = api.rule_options()
 
 
 class HogReportProductChangeSerializer(serializers.Serializer):
@@ -121,16 +120,9 @@ class HogsContextKind(models.TextChoices):
     MISSION = "mission", "mission"
     GOAL = "goal", "goal"
     FACT = "fact", "fact"
-    RULE = "rule", "rule"
     CONNECTOR = "connector", "connector"
     REPOSITORY_ACCESS = "repository_access", "repository access"
     POSTHOG_ACCESS = "posthog_access", "PostHog access"
-
-
-class HogsRuleEffect(models.TextChoices):
-    ASK = "ask", "ask"
-    ALLOW = "allow", "allow"
-    DENY = "deny", "deny"
 
 
 class HogsContextAddSerializer(serializers.Serializer):
@@ -162,7 +154,6 @@ class HogsContextAddSerializer(serializers.Serializer):
         allow_blank=True,
         help_text=(
             "For a mission, name the area to own in one sentence of at most 120 characters. Save limits separately. "
-            "For the github-other-repositories rule, give just owner/repository. "
             "For a goal, use one clause of at most 90 characters without numbers. For other kinds, enter the "
             "context sentence or GitHub repository as owner/repository. Leave it empty for a connection request. "
             "For PostHog access, use the write area ID."
@@ -208,19 +199,6 @@ class HogsContextAddSerializer(serializers.Serializer):
         required=False,
         help_text="Goal only: use day, week, or month if the person asked for it. Otherwise omit it.",
     )
-    effect = serializers.ChoiceField(
-        choices=HogsRuleEffect.choices,
-        required=False,
-        default="ask",
-        help_text="Rule only: ask first, allow, or deny.",
-    )
-    action = serializers.ChoiceField(
-        choices=_RULE_OPTIONS.actions,
-        required=False,
-        allow_blank=True,
-        default="",
-        help_text="Required for a rule. For one repository only, use github-other-repositories and deny.",
-    )
 
     def validate(self, attrs: dict) -> dict:
         if attrs["kind"] != "connector" and not attrs["text"].strip():
@@ -229,8 +207,6 @@ class HogsContextAddSerializer(serializers.Serializer):
             raise serializers.ValidationError("Choose owner_said or data for the fact’s origin.")
         if attrs["kind"] == "goal" and not attrs["insight_short_id"]:
             raise serializers.ValidationError("Choose a saved insight in this project.")
-        if attrs["kind"] == "rule" and not attrs["action"]:
-            raise serializers.ValidationError(_RULE_OPTIONS.unsupported_message)
         return attrs
 
 
@@ -326,8 +302,8 @@ class HogsTaskStartOutcomeSerializer(serializers.Serializer):
     status = serializers.ChoiceField(
         choices=HogsTaskStartStatus.choices,
         help_text=(
-            "started: the task runs now. needs_approval: a rule asks the person to approve new tasks, so the task "
-            "waits in Needs you and has no run yet. budget_used: the task waits in Needs you because the weekly budget is used."
+            "started: the task runs now. needs_approval: the task waits in Needs you for the person's approval. "
+            "budget_used: the task waits in Needs you because the weekly budget is used."
         ),
     )
     reason = serializers.CharField(required=False, help_text="Why the task could not start.")
@@ -511,7 +487,10 @@ class HogsWorkflowMcpSerializer(serializers.Serializer):
 class HogsTopicContextSerializer(serializers.Serializer):
     goals = HogGoalSerializer(many=True, help_text="Goals saved for this Hog.")
     facts = HogFactSerializer(many=True, help_text="Facts saved for this Hog.")
-    rules = HogRuleSerializer(many=True, help_text="Rules that limit the Hog's actions.")
+    rules = HogRuleSerializer(many=True, help_text="Compatibility list of saved permissions.")
+    permissions = HogPermissionGroupSerializer(
+        many=True, help_text="Current permissions and the keys used to set them."
+    )
     context_sources = HogContextSourceSerializer(many=True, help_text="Resources linked to this Hog.")
     mcp_servers = HogsMcpServerSerializer(many=True, help_text="External service connection status.")
     goal_status = HogsGoalStatusSerializer(many=True, help_text="Latest status for each goal.")
@@ -828,8 +807,8 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             better_when=data.get("better_when"),
             role=data.get("role"),
             period=data.get("period"),
-            effect=data["effect"],
-            action=data["action"],
+            effect="ask",
+            action="",
             source_url=data["source_url"],
             source_label=data["source_label"],
             origin=data.get("origin", "data"),

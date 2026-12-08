@@ -15,6 +15,7 @@ from products.hogs.backend.facade.contracts import (
     HogGoalRole,
     HogGoalTrendDirection,
     HogGoalTrendUnit,
+    HogPermissionValue,
     HogResearchBasis,
 )
 from products.tasks.backend.facade.run_config import REASONING_EFFORTS, RuntimeAdapter
@@ -288,8 +289,8 @@ class HogRuleSerializer(serializers.Serializer):
     effect = replica_fields.HogRuleEffectField(
         help_text="Allow, Ask, or Deny for an action Hogs can enforce.",
     )
-    from_task = serializers.UUIDField(allow_null=True, help_text="Task whose approval created the rule.")
-    created_at = serializers.DateTimeField(help_text="When the rule was added.")
+    from_task = serializers.UUIDField(allow_null=True, help_text="Task whose approval set the permission.")
+    created_at = serializers.DateTimeField(help_text="When the permission was set.")
 
 
 class HogContextSourceSerializer(serializers.Serializer):
@@ -556,7 +557,32 @@ class HogScoutSerializer(serializers.Serializer):
     reports = HogScoutReportSerializer(many=True, help_text="Reports the scout filed.")
 
 
+class HogPermissionRowSerializer(serializers.Serializer):
+    key = serializers.CharField(help_text="Stable permission key.")
+    label = serializers.CharField(help_text="Action label to show to the person.")
+    value = serializers.ChoiceField(choices=HogPermissionValue.choices, help_text="Permission before group overrides.")
+    effective_value = serializers.ChoiceField(
+        choices=HogPermissionValue.choices, help_text="Permission that applies now, including group overrides."
+    )
+    default = serializers.ChoiceField(choices=HogPermissionValue.choices, help_text="Permission when unset.")
+    detail = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+        help_text="Repository names covered by this permission.",
+    )
+    note = serializers.CharField(required=False, help_text="Explanation to display next to this permission.")
+    locked = serializers.BooleanField(required=False, help_text="Whether this permission is managed somewhere else.")
+
+
+class HogPermissionGroupSerializer(serializers.Serializer):
+    key = serializers.CharField(help_text="Stable permission group key.")
+    label = serializers.CharField(help_text="Group heading to show to the person.")
+    rows = HogPermissionRowSerializer(many=True, help_text="Permissions in display order.")
+    href = serializers.CharField(required=False, help_text="Settings link for the connected service.")
+
+
 class HogTopicStateSerializer(serializers.Serializer):
+    permissions = HogPermissionGroupSerializer(many=True, help_text="Permissions grouped for display.")
     topic = HogTopicSerializer(help_text="Name, mission and knowledge of the Hog.")
     goal_findings = serializers.DictField(child=HogGoalFindingSerializer(), help_text="Findings by trigger ID.")
     goal_proposals = serializers.DictField(child=HogGoalProposalSerializer(), help_text="Proposals by ID.")
@@ -738,7 +764,7 @@ _COMMAND_SERIALIZERS: dict[str, type[serializers.Serializer]] = {
             "Edited draft to send instead of the agent's draft.", allow_null=True, allow_blank=True, required=False
         ),
         always=_flag("Also add a rule that allows this kind of action."),
-        rule_id=_id("ID for the rule that always creates. Generate a new one."),
+        rule_id=_id("ID for the permission set by Always allow. Generate a new one."),
     ),
     "DeclineFollowUp": _command(
         "DeclineFollowUp",
@@ -844,6 +870,15 @@ _COMMAND_SERIALIZERS: dict[str, type[serializers.Serializer]] = {
         "Remove a goal and promote a replacement if needed.",
         goal=_id("Goal ID."),
         promote=serializers.UUIDField(required=False, allow_null=True, help_text="Secondary goal to promote."),
+    ),
+    "SetPermission": _command(
+        "SetPermission",
+        "Set one permission.",
+        key=serializers.CharField(help_text="Stable permission key from the Hog."),
+        value=serializers.ChoiceField(choices=HogPermissionValue.choices, help_text="New permission value."),
+        detail=serializers.ListField(
+            child=serializers.CharField(), required=False, help_text="Linked repository names for a repository limit."
+        ),
     ),
     "SetPostHogChanges": _command(
         "SetPostHogChanges",
