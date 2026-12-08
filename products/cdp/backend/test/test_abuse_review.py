@@ -251,13 +251,20 @@ class TestAbuseReview(AbuseClassificationTestCase):
         legacy_secret = "legacy.mapping-token.0042x"
         rotated_key = "sk_live_rotated0042"
         webhook_token = "discord-webhook-token-0042"
+        receiver_password = "receiver-password-0042"
         destination = self.create_destination(
             # A secret input keeps its compiled bytecode, whose strings are ordinary names.
             inputs={
                 "url": {"value": "https://hooks.example.com/orders"},
                 "api_key": {"value": SECRET_VALUE, "bytecode": ["_H", 1, 32, "properties"]},
-                # The Discord template does not mark the webhook URL secret, though its path is the credential.
-                "webhookUrl": {"value": f"https://discord.com/api/webhooks/1234567890/{webhook_token}"},
+                # A non-secret input, as the Discord template's webhook URL is, though its path is the credential.
+                "body": {
+                    "value": {
+                        "webhook": f"https://discord.com/api/webhooks/1234567890/{webhook_token}",
+                        "fallback": f"https:\\\\discord.com\\api\\webhooks\\1\\{webhook_token}",
+                        "receiver": f"https://ops:{receiver_password}@34.117.0.5/hook?token={webhook_token}",
+                    }
+                },
             },
             # Only top-level secrets move to the encrypted field, so an older mapping keeps its secret in plain text.
             mappings=[
@@ -324,6 +331,7 @@ class TestAbuseReview(AbuseClassificationTestCase):
         assert legacy_secret not in serialized
         assert rotated_key not in serialized
         assert webhook_token not in serialized
+        assert receiver_password not in serialized
         assert "https://hooks.example.com/[path hidden]" in serialized
         assert "api.stripe.com" in serialized
 
@@ -362,6 +370,7 @@ class TestAbuseReview(AbuseClassificationTestCase):
             ("url_label", "https://google.example.org/hook", "metadata.google.internal"),
             ("whole_host", "metadata.google.internal", "metadata.google.internal"),
             ("address_dns_label", "169-254-169-254", "169-254-169-254.nip.io"),
+            ("ideographic_full_stops", "evilcorpx", "probe\u3002evilcorpx\u3002com"),
         ]
     )
     def test_a_planted_secret_cannot_hide_a_host_from_history(self, _name: str, decoy: str, host: str) -> None:
@@ -373,12 +382,14 @@ class TestAbuseReview(AbuseClassificationTestCase):
             masking=None,
         )
         self.log(destination, "updated", changes=[{"field": "hog", "after": f"fetch('http://{host}/x')"}])
-        self.log(destination, "tested", context={"hog": "return event", "request_origins": [f"http://{host}"]})
+        # The worker records the host as Node's URL parser normalizes it.
+        origin = f"http://{host.replace(chr(0x3002), '.')}"
+        self.log(destination, "tested", context={"hog": "return event", "request_origins": [origin]})
 
         case = self.case_of(destination)
 
         assert case["history"][-2]["hosts"] == [host]
-        assert case["history"][-1]["request_origins"] == [f"http://{host}"]
+        assert case["history"][-1]["request_origins"] == [origin]
 
     def test_a_short_secret_token_is_hidden_from_history_hosts_and_test_origins(self) -> None:
         token = "ab12cd34"

@@ -68,7 +68,10 @@ _HISTORY_VALUE_FIELDS = frozenset({"hog", "enabled"})
 # A URL in the inputs, filters or mappings. A webhook URL such as Discord's or Zapier's carries its credential in the
 # path, and its template does not mark the input secret.
 _CONFIG_URL = re.compile(
-    r"(?P<scheme>[a-z][a-z0-9+.-]*://)(?P<authority>[^\s\"'`<>()/\\?#]*)(?P<rest>[/\\?#][^\s\"'`<>]*)?", re.IGNORECASE
+    # Node reads `https:\\host` and `https:/host` as `https://host`. A Liquid tag in a path can hold spaces.
+    r"(?P<scheme>https?:[/\\]+|[a-z][a-z0-9+.-]*://)(?P<authority>[^\s\"'`<>/\\?#]*)"
+    r"(?P<rest>[/\\?#](?:\{\{.*?\}\}|\{%.*?%\}|[^\s\"'`<>])*)?",
+    re.IGNORECASE,
 )
 _PATH_HIDDEN = "/[path hidden]"
 _USERINFO_HIDDEN = "[userinfo]@"
@@ -236,20 +239,19 @@ def _without_url_credentials(value: JsonValue) -> JsonValue:
 
 
 def _shown_url(url: re.Match[str]) -> str:
-    """The scheme and host of a URL, with its path, query and userinfo hidden unless the host names a target on its
-    own. The path of an internal address is evidence, and the path of a public webhook can be its credential."""
-    authority = url["authority"]
+    """The scheme and host of a URL. The path shows only for a flagged host or an address DNS name, where it is
+    evidence of a probe. A public receiver, even on a raw address, can carry its credential in the path. A password
+    never shows, and a username only when it names a target itself."""
+    userinfo, at, host_and_port = url["authority"].rpartition("@")
     try:
-        parts = urlsplit(f"http://{authority}")
-        host = parts.hostname or ""
+        host = urlsplit(f"http://{host_and_port}").hostname or ""
     except ValueError:
         host = ""
-    if host and rules.shows_its_target(host):
-        return url.group()
-    userinfo, at, host_and_port = authority.rpartition("@")
+    path_is_evidence = bool(host) and (rules.is_flagged_host(host) or rules.in_address_dns_domain(host))
     username = userinfo.partition(":")[0]
     shown_userinfo = f"{username}@" if username and rules.shows_its_target(username) else _USERINFO_HIDDEN
-    return url["scheme"] + (shown_userinfo if at else "") + host_and_port + (_PATH_HIDDEN if url["rest"] else "")
+    shown_rest = url["rest"] if path_is_evidence else _PATH_HIDDEN
+    return url["scheme"] + (shown_userinfo if at else "") + host_and_port + (shown_rest if url["rest"] else "")
 
 
 def _rule_evidence(content: HogFunctionContent, rule_hits: tuple[rules.Rule, ...]) -> tuple[rules.RuleEvidence, ...]:
@@ -329,10 +331,11 @@ def _redacted_test_origins(rows: list[ActivityLog], secrets: list[str]) -> list[
     secret once. An origin whose host names its target on its own stays whole, so a decoy cannot hide it."""
     listed = [_test_context(row).get("request_origins") for row in rows]
     origins = [[str(origin) for origin in entry] if isinstance(entry, list) else None for entry in listed]
-    hideable = [origin for entry in origins if entry for origin in entry if not _shows_its_target(origin)]
+    kept = {origin for entry in origins if entry for origin in entry if _shows_its_target(origin)}
+    hideable = [origin for entry in origins if entry for origin in entry if origin not in kept]
     redacted = iter(redact_secrets_in_origins(hideable, secrets) if hideable else [])
     return [
-        None if entry is None else [origin if _shows_its_target(origin) else next(redacted) for origin in entry]
+        None if entry is None else [origin if origin in kept else next(redacted) for origin in entry]
         for entry in origins
     ]
 
@@ -447,7 +450,9 @@ def _redacted_host(host: str, secrets: set[str]) -> str:
     its target on its own is never hidden, so a decoy cannot hide where earlier versions sent requests."""
     if rules.shows_its_target(host):
         return host
-    lowered = host.lower().split(".")
+    # Node maps the ideographic full stops to dots, so they separate labels too.
+    labels = _LABEL_SEPARATOR.split(host)
+    lowered = [label.lower() for label in labels]
     hideable = 1 if len(lowered) == 1 else len(lowered) - 2
     starts = [sum(len(label) + 1 for label in lowered[:index]) for index in range(hideable)]
     joined = ".".join(lowered)
@@ -460,7 +465,9 @@ def _redacted_host(host: str, secrets: set[str]) -> str:
                 index for index, start in enumerate(starts) if start < end and found < start + len(lowered[index])
             )
             found = joined.find(secret, found + 1)
-    return ".".join(_REDACTED_HOST if index in hidden else label for index, label in enumerate(host.split(".")))
+    if not hidden:
+        return host
+    return ".".join(_REDACTED_HOST if index in hidden else label for index, label in enumerate(labels))
 
 
 def _shown_origins(redacted: list[str]) -> tuple[str, ...]:

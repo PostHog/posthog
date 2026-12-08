@@ -1245,9 +1245,14 @@ def shows_its_target(host: str) -> bool:
         or host.replace(".", "").isdigit()
         or is_flagged_host(host)
         or _runtime_ipv4(canonical) is not None
-        or _in_domains(canonical, _ADDRESS_DNS_DOMAINS)
+        or in_address_dns_domain(host)
         or _EMBEDDED_DOTTED_IPV4.search(canonical) is not None
     )
+
+
+def in_address_dns_domain(host: str) -> bool:
+    """Whether a host is under a public domain that resolves a name to the address written in it, as `nip.io` does."""
+    return _in_domains(canonicalize_host(host), _ADDRESS_DNS_DOMAINS)
 
 
 def _flagged_first(hosts: Iterable[str]) -> tuple[str, ...]:
