@@ -15,6 +15,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from posthog.api.capture import CaptureInternalResult
+from posthog.models import ActivityLog
 from posthog.models.comment import Comment
 from posthog.models.tag import Tag
 from posthog.models.tagged_item import TaggedItem
@@ -23,6 +24,7 @@ from posthog.models.team import Team
 
 from products.conversations.backend.ai.human_outcome import record_human_outcome
 from products.conversations.backend.api.internal import CONVERSATIONS_TICKETS_PURPOSE
+from products.conversations.backend.cache import get_cached_unread_count, set_cached_unread_count
 from products.conversations.backend.events import build_ticket_tag_added_event
 from products.conversations.backend.models import (
     ConversationDeliveryPart,
@@ -84,6 +86,40 @@ class TestTicketMessageSignals(BaseTest):
             item_context={"author_type": "AI", "is_private": is_private, **(item_context or {})},
             deleted=deleted,
         )
+
+    @parameterized.expand(
+        [
+            ("customer_message_on_resolved", Status.RESOLVED, "customer", Status.OPEN),
+            ("team_message_on_resolved", Status.RESOLVED, "team", Status.RESOLVED),
+            ("private_note_on_resolved", Status.RESOLVED, "private_note", Status.RESOLVED),
+            ("customer_message_on_hold", Status.ON_HOLD, "customer", Status.ON_HOLD),
+        ]
+    )
+    def test_only_a_customer_message_reopens_a_resolved_ticket(
+        self, mock_on_commit, _name, status_before, author, expected_status
+    ):
+        Ticket.objects.filter(id=self.ticket.id).update(status=status_before)
+
+        if author == "customer":
+            self._create_customer_message()
+        else:
+            self._create_team_message(is_private=author == "private_note")
+
+        self.ticket.refresh_from_db()
+        assert self.ticket.status == expected_status
+
+    def test_reopening_records_the_status_change_and_drops_the_cached_unread_count(self, mock_on_commit):
+        Ticket.objects.filter(id=self.ticket.id).update(status=Status.RESOLVED)
+        set_cached_unread_count(self.team.id, 0)
+
+        self._create_customer_message()
+
+        [entry] = ActivityLog.objects.filter(team_id=self.team.id, scope="Ticket", item_id=str(self.ticket.id))
+        assert entry.user is None
+        assert [(c["field"], c["before"], c["after"]) for c in entry.detail["changes"]] == [
+            ("status", "resolved", "open")
+        ]
+        assert get_cached_unread_count(self.team.id) is None
 
     def test_customer_message_updates_stats(self, mock_on_commit):
         comment = self._create_customer_message("Hello from customer")

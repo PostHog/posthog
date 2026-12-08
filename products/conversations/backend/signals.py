@@ -32,6 +32,7 @@ from .models import ConversationDeliveryPart, EmailOutboxMessage, Ticket
 from .models.constants import WORKFLOW_AUTHOR_TYPE, Channel
 from .services.delivery import enqueue_slack_body_delivery
 from .services.messages import visible_ticket_messages
+from .services.ticket_reopen import reopen_resolved_ticket_on_customer_message
 from .tasks.email import send_email_reply
 from .tasks.github import post_reply_to_github
 from .tasks.slack import wake_delivery_part
@@ -185,6 +186,7 @@ def update_ticket_on_message(sender, instance: Comment, created: bool, **kwargs)
     Update ticket stats when a new message is created.
     - Increment message_count, update last_message_at/text (only for non-private messages)
     - Increment unread_customer_count for team messages (only for non-private messages)
+    - Reopen a resolved ticket when the customer writes again
 
     Private messages are excluded from denormalized stats to prevent leaking
     to widget via last_message_text and to keep message_count accurate for customers.
@@ -257,6 +259,12 @@ def update_ticket_on_message(sender, instance: Comment, created: bool, **kwargs)
             update_fields["unread_customer_count"] = F("unread_customer_count") + 1
 
         Ticket.objects.filter(id=item_id, team_id=team_id).update(**update_fields)
+
+        if not is_team_message:
+            try:
+                reopen_resolved_ticket_on_customer_message(team_id=team_id, ticket_id=item_id)
+            except Exception as e:
+                capture_exception(e, {"ticket_id": item_id})
 
         # Emit analytics events and invalidate cache
         try:
