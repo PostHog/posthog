@@ -117,7 +117,7 @@ function DashboardHeader({
                     {parts.switcher && (
                         <SwitcherMenu
                             trigger={
-                                <Button size="icon-sm" aria-label="Switch dashboard">
+                                <Button size="icon-sm" aria-label="Switch dashboard" tooltip="Switch dashboard">
                                     <ChevronsUpDownIcon />
                                 </Button>
                             }

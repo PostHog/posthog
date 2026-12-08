@@ -698,7 +698,7 @@ A list that can be wider than its space goes in a `TabsScroller`. It scrolls sid
 
 - Every crumb shrinks when the trail runs out of room, and its `BreadcrumbText` truncates.
 - Mark a parent crumb `collapsible` to let it drop its words and keep its icon while the trail is `collapsed`, as a `PageHeader` title is below 768px. Unmarked crumbs never change.
-- The last item is the page. Use `BreadcrumbPage` for a fixed name, or an `EditableText` from `@posthog/quill-components` with `render={<h1 aria-current="page" />}` for a name the user can change. `BreadcrumbPage` sets `aria-current` itself.
+- The last item is the page. In a `PageHeader` it is an `EditableText` from `@posthog/quill-components` with `render={<h1 aria-current="page" />}`, with or without `onSave`, so it is the page's heading. Elsewhere use `BreadcrumbPage`, which sets `aria-current` itself.
 
 ### Accordion
 

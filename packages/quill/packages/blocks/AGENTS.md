@@ -77,9 +77,10 @@ Rules:
   - Below 576px, "Menu" keeps only its icon and moves beside the last action, which is the only one the title row keeps. Put every other action in the menus too, so it stays reachable.
   - Below 576px, the `PageHeaderAction` children of `PageHeaderTabActions` move into a ⋮ menu. Other children of it hide at that width.
 - The tabs scroll sideways when the row runs out of room. They only pick a value: render the selected tab's content below the header, or route to it.
-- Give `PageHeaderTabs` an `aria-label` that names the set of tabs, such as "Dashboard sections". It goes to the tab list, with `activateOnFocus` and `loopFocus`.
+- Give `PageHeaderTabs` an `aria-label` that names the set of tabs, such as "Dashboard sections". `PageHeaderTabs` passes `aria-label`, `activateOnFocus` and `loopFocus` to the tab list.
 - `PageHeader` renders a `<header>`. Put it inside the page's `<main>`, so it is the page's header and not a second banner for the whole app.
-- Write the menus as `SearchableMenubarMenu` children of `PageHeaderMenus`, the name with `EditableText` and the switcher with `SwitcherMenu`.
+- Write the menus as `SearchableMenubarMenu` children of `PageHeaderMenus`, and the switcher with `SwitcherMenu`.
+- Write the name as an `EditableText` with `render={<h1 aria-current="page" />}`, and the description as an `EditableText` in `PageHeaderDescription`. Leave out `onSave` where nobody can change the text, so a fixed name looks the same and is still the page's heading.
 
 ## Maintenance
 

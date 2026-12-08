@@ -156,7 +156,7 @@ Use it beside a page's name in a `PageHeader` title, after the name, to move to 
 ```tsx
 <SwitcherMenu
   trigger={
-    <Button size="icon-sm" aria-label="Switch dashboard">
+    <Button size="icon-sm" aria-label="Switch dashboard" tooltip="Switch dashboard">
       <ChevronsUpDownIcon />
     </Button>
   }
@@ -174,7 +174,8 @@ Rules:
 - Item values are unique across every group and action.
 - The menu filters the items by label as the user types, and never hides the actions. When no item matches, `emptyText` shows as a status row above them. A list searched on the server passes `onSearchChange`, and the menu then shows `groups` as they come.
 - Picking the current item only closes the menu. Picking an action runs its `onSelect`.
-- The trigger takes an `aria-label` that says what it switches, such as "Switch dashboard". The trigger is a combobox, so its text is the current value and does not name it. The popup takes its name from the trigger, and the search takes its name from `searchPlaceholder`.
+- The trigger takes an `aria-label` that says what it switches, such as "Switch dashboard". The trigger is a combobox, so its text is the current value and does not name it. An icon-only trigger also takes a `tooltip` with the same string. The popup takes its name from the trigger, and the search takes its name from `searchPlaceholder`.
+- An item takes an `icon` before its label and `trailing` after it, such as a badge.
 
 ## DataTable
 
