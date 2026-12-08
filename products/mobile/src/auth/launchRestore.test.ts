@@ -279,6 +279,20 @@ describe('launch restore', () => {
         expect(launched).toBe('pending')
     })
 
+    test('signing out of every account removes an old session that the launch could not read', async () => {
+        legacySessionUnreadableWithBobActive()
+        const first = launch().auth
+        await first.useAuthStore.getState().restore()
+
+        await first.useAuthStore.getState().signOutAll()
+        mockUnreadable.clear()
+        const { auth } = launch()
+        await auth.useAuthStore.getState().restore()
+
+        expect(auth.useAuthStore.getState()).toMatchObject({ status: 'signed_out', activeAccountKey: null })
+        expect(mockSecureItems.has(LEGACY_ITEM)).toBe(false)
+    })
+
     test('a removal that failed before is finished at launch instead of restoring the account', async () => {
         storeSlot('ada')
         storeSlot('bob')

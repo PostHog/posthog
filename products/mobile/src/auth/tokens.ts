@@ -384,6 +384,15 @@ async function migrateLegacySession(
     return { index, read: true }
 }
 
+/**
+ * Deletes the item of the single-account app. A launch that could not read it leaves it in place, and a later launch
+ * that can read it would import it as the active account, so signing out of every account must remove it too. Throws
+ * when storage fails.
+ */
+export async function retireLegacySession(): Promise<void> {
+    await serializeStorage(() => deleteItem(LEGACY_SESSION_KEY))
+}
+
 export interface LoadedAccounts {
     /** The account that was active at the last run. Null when none was, or when its slot is gone or unreadable. */
     active: StoredSession | null

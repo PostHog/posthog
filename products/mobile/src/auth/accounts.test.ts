@@ -798,27 +798,60 @@ describe('several accounts on one device', () => {
         expect(useAuthStore.getState().accounts.some((account) => account.key === ada)).toBe(false)
     })
 
-    test('a sign out that cannot update the account index keeps the account and its slot', async () => {
-        const ada = await signIn(US, 'ada')
-        await signIn(EU, 'bob')
-        const write = jest.spyOn(SecureStore, 'setItemAsync').mockImplementation(async (key, value) => {
-            if (key === 'posthog_mobile_accounts') {
+    test.each([
+        { name: 'an inactive account', target: 'ada' },
+        { name: 'the active account', target: 'bob' },
+    ] as const)('a sign out of $name that cannot update the account index keeps it signed in', async ({ target }) => {
+        const keys = { ada: await signIn(US, 'ada'), bob: await signIn(EU, 'bob') }
+        const key = keys[target]
+        const write = jest.spyOn(SecureStore, 'setItemAsync').mockImplementation(async (item, value) => {
+            if (item === 'posthog_mobile_accounts') {
                 throw new Error('Storage unavailable')
             }
-            mockSecureItems.set(key, value)
+            mockSecureItems.set(item, value)
         })
 
         try {
-            await expect(useAuthStore.getState().signOutAccount(ada)).rejects.toThrow(
+            await expect(useAuthStore.getState().signOutAccount(key)).rejects.toThrow(
                 "Couldn't remove this account from the phone."
             )
         } finally {
             write.mockRestore()
         }
 
-        expect(useAuthStore.getState().accounts.some((account) => account.key === ada)).toBe(true)
-        expect(JSON.parse(mockSecureItems.get('posthog_mobile_accounts') ?? '{}').keys).toContain(ada)
-        expect(slot(ada)).not.toBeNull()
+        expect(useAuthStore.getState()).toMatchObject({ status: 'signed_in', activeAccountKey: keys.bob })
+        expect(useAuthStore.getState().accounts.some((account) => account.key === key)).toBe(true)
+        expect(JSON.parse(mockSecureItems.get('posthog_mobile_accounts') ?? '{}').keys).toContain(key)
+        expect(slot(key)).not.toBeNull()
+        expect(revoked()).toEqual([])
+    })
+
+    test('signing out of every account revokes each inactive account even when the index fails after the active one', async () => {
+        const ada = await signIn(US, 'ada')
+        const adaRefresh = getSessionTokens()?.refreshToken
+        const carol = await signIn(US, 'carol')
+        const carolRefresh = getSessionTokens()?.refreshToken
+        const bob = await signIn(EU, 'bob')
+        const write = jest.spyOn(SecureStore, 'setItemAsync').mockImplementation(async (item, value) => {
+            // The index can still drop the active account, then storage fails for the rest.
+            if (item === 'posthog_mobile_accounts' && !mockSecureItems.has(`posthog_mobile_session.${bob}`)) {
+                throw new Error('Storage unavailable')
+            }
+            mockSecureItems.set(item, value)
+        })
+
+        try {
+            await useAuthStore.getState().signOutAll()
+        } finally {
+            write.mockRestore()
+        }
+
+        expect(revoked()).toEqual(expect.arrayContaining([adaRefresh, carolRefresh]))
+        expect(useAuthStore.getState()).toMatchObject({
+            status: 'signed_out',
+            accounts: [],
+            pendingSlotRemovals: [ada, carol],
+        })
     })
 
     test('an expired active account keeps only its name, activates no other account, and its sign out clears the notice', async () => {

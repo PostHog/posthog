@@ -42,6 +42,7 @@ import {
     type LoadedAccounts,
     loadAccounts,
     readAccountSession,
+    retireLegacySession,
     type SessionIdentity,
     type SessionTokens,
     type StoredSession,
@@ -139,6 +140,8 @@ export interface AuthState {
 }
 
 const RESTORE_REFRESH_MARGIN_MS = 60_000
+
+const ACCOUNT_NOT_REMOVED = "Couldn't remove this account from the phone. Try again."
 
 /** Refresh at launch or on foreground when the access token has less than this left, so the home screen widget's copy stays valid. */
 const FOREGROUND_REFRESH_MARGIN_MS = 24 * 60 * 60_000
@@ -764,11 +767,21 @@ export const useAuthStore = create<AuthState>()(
                 if (status === 'signed_out') {
                     return
                 }
-                if (status === 'signed_in') {
-                    await runSignOutTasks()
-                }
+                const recoveries = status === 'signed_in' ? await runSignOutTasks() : []
+
                 // A refresh in flight rotates the token, so the revocation must wait for the pair it stores.
-                await settleAccountRefresh(getSessionAccountKey())
+                const key = getSessionAccountKey()
+                await settleAccountRefresh(key)
+
+                // Before the revocation, as for an inactive account: while the index still names the slot, a reinstall
+                // on iOS would restore the account, so it must stay signed in with credentials that work.
+                if (key && (await forgetAccountSlot(key)) === 'failed') {
+                    for (const recover of recoveries) {
+                        recover()
+                    }
+                    throw new Error(ACCOUNT_NOT_REMOVED)
+                }
+
                 const tokens = getSessionTokens()
                 const owner = getSessionIdentity()
                 if (tokens?.kind === 'oauth' && tokens.refreshToken && owner?.clientId) {
@@ -802,8 +815,13 @@ export const useAuthStore = create<AuthState>()(
                 await runTasksOrThrow(inactiveSignOutTasks, refOf(account))
             }
 
-            const signOutInactive = async (account: StoredAccount, prepared = false): Promise<void> => {
-                if (!prepared) {
+            /**
+             * `afterActive`: a sign out of every account has ended the active session, so a failure here would stop the
+             * loop with the later accounts still signed in and no screen left to show it. An index that cannot be
+             * updated then records the slot for the next launch to delete, and the refresh token is still revoked.
+             */
+            const signOutInactive = async (account: StoredAccount, afterActive = false): Promise<void> => {
+                if (!afterActive) {
                     await prepareInactiveSignOut(account)
                 }
                 await settleAccountRefresh(account.key)
@@ -811,10 +829,10 @@ export const useAuthStore = create<AuthState>()(
                 // Before the revocation: while the index still names the slot, a reinstall on iOS would restore the
                 // account, so it must stay with credentials that work.
                 const forgotten = await forgetAccountSlot(account.key)
-                if (forgotten === 'failed') {
-                    throw new Error("Couldn't remove this account from the phone. Try again.")
+                if (forgotten === 'failed' && !afterActive) {
+                    throw new Error(ACCOUNT_NOT_REMOVED)
                 }
-                if (forgotten === 'unlisted') {
+                if (forgotten !== 'removed') {
                     set((state) => ({
                         pendingSlotRemovals: [...without(state.pendingSlotRemovals, account.key), account.key],
                     }))
@@ -1258,6 +1276,11 @@ export const useAuthStore = create<AuthState>()(
                         const inactive = get().accounts.filter((account) => account.key !== get().activeAccountKey)
                         for (const account of inactive) {
                             await prepareInactiveSignOut(account)
+                        }
+                        try {
+                            await retireLegacySession()
+                        } catch {
+                            throw new Error("Couldn't remove the accounts from the phone. Try again.")
                         }
                         await signOutActive(false)
                         for (const account of get().accounts) {
