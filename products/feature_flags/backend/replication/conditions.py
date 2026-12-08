@@ -121,6 +121,12 @@ def _assign_sent_ids(
     if len(stored_ids) != len(stored_groups):
         raise ValueError("Each release condition needs one condition ID.")
     stored_by_id = dict(zip(stored_ids, stored_groups))
+    # Each definition is serialized once, so a save with many conditions stays linear.
+    definitions = [_definition(group) for group in groups]
+    stored_definitions = {stored_id: _definition(group) for stored_id, group in stored_by_id.items()}
+    stored_ids_by_definition: defaultdict[tuple[str, Any], deque[str]] = defaultdict(deque)
+    for stored_id in stored_ids:
+        stored_ids_by_definition[stored_definitions[stored_id]].append(stored_id)
     ids: list[str | None] = [None] * len(groups)
     claimed: set[str] = set()
 
@@ -129,22 +135,17 @@ def _assign_sent_ids(
         claimed.add(condition_id)
 
     for index, sent_id in enumerate(sent_ids):
-        if sent_id in stored_by_id and _definition(stored_by_id[sent_id]) == _definition(groups[index]):
+        if sent_id in stored_definitions and stored_definitions[sent_id] == definitions[index]:
             claim(index, sent_id)
     # A client that reorders conditions can send the IDs in their old order. A condition identical to a stored
     # one takes that condition's ID, so a stale ID can't move a rollout to another condition.
-    for index, group in enumerate(groups):
+    for index, definition in enumerate(definitions):
         if ids[index] is None:
-            match = next(
-                (
-                    stored_id
-                    for stored_id, stored_group in zip(stored_ids, stored_groups)
-                    if stored_id not in claimed and _definition(stored_group) == _definition(group)
-                ),
-                None,
-            )
-            if match is not None:
-                claim(index, match)
+            candidates = stored_ids_by_definition[definition]
+            while candidates and candidates[0] in claimed:
+                candidates.popleft()
+            if candidates:
+                claim(index, candidates.popleft())
     stale: list[int] = []
     for index, sent_id in enumerate(sent_ids):
         if ids[index] is not None or sent_id not in stored_by_id:
@@ -189,7 +190,8 @@ def assign_condition_ids(
             raise ValueError("Send one condition ID for each release condition.")
         if stored_ids is None:
             return [new_condition_id() for _ in groups]
-        known = [condition_id for condition_id in sent_ids if condition_id in set(stored_ids)]
+        stored_id_set = set(stored_ids)
+        known = [condition_id for condition_id in sent_ids if condition_id in stored_id_set]
         if len(set(known)) != len(known):
             raise ValueError("Each release condition needs its own condition ID.")
         ids = _assign_sent_ids(groups, stored_groups=stored_groups, stored_ids=stored_ids, sent_ids=sent_ids)

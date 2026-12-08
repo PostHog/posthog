@@ -123,6 +123,7 @@ import {
 } from 'products/feature_flags/frontend/generated/api'
 import type {
     CopyFlagsDependencyRequirementsResponseApi,
+    FeatureFlagApi,
     FeatureFlagStatusResponseApi,
 } from 'products/feature_flags/frontend/generated/api.schemas'
 import {
@@ -996,6 +997,7 @@ async function copyNewFlagToAdditionalProjects(
 // KLUDGE: Payloads are returned in a <variant-key>: <payload> mapping.
 // This doesn't work for forms because variant-keys can be updated too which would invalidate the dictionary entry.
 // If a multivariant flag is returned, the payload dictionary will be transformed to be <variant-key-index>: <payload>
+// A flag that replicates also gets each condition's ID as its sort key, see `keyConditionsByConditionId`.
 export const variantKeyToIndexFeatureFlagPayloads = (loadedFlag: FeatureFlagType): FeatureFlagType => {
     const flag = keyConditionsByConditionId(loadedFlag)
     if (!isV1FeatureFlagConfig(flag.filters) || !flag.filters.multivariate) {
@@ -1017,7 +1019,8 @@ export const variantKeyToIndexFeatureFlagPayloads = (loadedFlag: FeatureFlagType
     }
 }
 
-type WithConditionIds = { condition_ids?: (string | null)[] | null }
+// FeatureFlagType doesn't carry the replication fields, so the condition IDs are read through the generated type.
+type WithConditionIds = Pick<FeatureFlagApi, 'condition_ids'>
 
 // A flag that replicates has one ID per release condition. Each condition keeps its ID as its sort key in the
 // editor, so a save after a reorder, an edit or a new condition sends each ID with its own condition.

@@ -67,7 +67,6 @@ import {
 } from './defaultReleaseConditionsLogic'
 import { detectFeatureFlagChanges } from './featureFlagConfirmationLogic'
 import {
-    conditionIdsOfGroups,
     convertIndexBasedPayloadsToVariantKeys,
     dependencyActionLabel,
     dependencyDisabledReason,
@@ -188,24 +187,6 @@ describe('payload conversion helpers', () => {
         ],
     ])('converts multivariate payloads %s', (_label, vars, payloads, expected) => {
         expect(convertIndexBasedPayloadsToVariantKeys(vars, payloads)).toEqual(expected)
-    })
-
-    it('sends each condition ID with its own condition after a reorder, and null for a new condition', () => {
-        const loaded = variantKeyToIndexFeatureFlagPayloads({
-            condition_ids: ['id-email', 'id-country'],
-            filters: {
-                groups: [
-                    { properties: [{ key: 'email' }], rollout_percentage: 100, variant: null },
-                    { properties: [{ key: 'country' }], rollout_percentage: 100, variant: null },
-                ],
-                multivariate: null,
-                payloads: {},
-            },
-        } as unknown as FeatureFlagType)
-        const [email, country] = loaded.filters.groups ?? []
-        const edited = [country, email, { properties: [], rollout_percentage: 0, variant: null, sort_key: 'new-uuid' }]
-
-        expect(conditionIdsOfGroups(edited, ['id-email', 'id-country'])).toEqual(['id-country', 'id-email', null])
     })
 
     it('keeps boolean flag payload handling unchanged', () => {
@@ -1264,6 +1245,42 @@ describe('featureFlagLogic', () => {
             } finally {
                 toastSpy.mockRestore()
                 openSpy.mockRestore()
+            }
+        })
+    })
+
+    describe('saveFeatureFlag condition IDs', () => {
+        it('sends each condition ID with its own condition after a reorder, and null for a new condition', async () => {
+            const update = jest.spyOn(api, 'update').mockResolvedValue(MOCK_FEATURE_FLAG)
+            try {
+                const loaded = variantKeyToIndexFeatureFlagPayloads({
+                    ...MOCK_FEATURE_FLAG,
+                    condition_ids: ['id-email', 'id-country'],
+                    filters: {
+                        groups: [
+                            { properties: [{ key: 'email' }], rollout_percentage: 100, variant: null },
+                            { properties: [{ key: 'country' }], rollout_percentage: 100, variant: null },
+                        ],
+                        multivariate: null,
+                        payloads: {},
+                    },
+                } as unknown as FeatureFlagType)
+                const [email, country] = loaded.filters.groups ?? []
+                const added = { properties: [], rollout_percentage: 0, variant: null, sort_key: 'new-uuid' }
+
+                await expectLogic(logic, () => {
+                    logic.actions.saveFeatureFlag({
+                        ...loaded,
+                        filters: { ...loaded.filters, groups: [country, email, added] },
+                    })
+                }).toDispatchActions(['saveFeatureFlagSuccess'])
+
+                expect(update).toHaveBeenCalledWith(
+                    expect.any(String),
+                    expect.objectContaining({ condition_ids: ['id-country', 'id-email', null] })
+                )
+            } finally {
+                update.mockRestore()
             }
         })
     })

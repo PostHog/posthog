@@ -17,7 +17,6 @@ def replicated_parts_of(flag: FeatureFlag) -> list[str]:
 
 
 def enqueue_sync(flag_id: int, *, acting_user_id: int | None = None, replica_ids: list[int] | None = None) -> None:
-    """Sync the replicas of a source once the current transaction commits."""
     from products.feature_flags.backend.tasks import (
         sync_feature_flag_replicas,  # noqa: PLC0415 — the task module loads the flag API, which imports this module
     )
@@ -81,7 +80,6 @@ def detach_rows(row_ids: Sequence[int], *, release_sources: bool = True) -> list
 
 
 def detach_replicas_of_sources(source_flag_ids: Collection[int]) -> None:
-    """Turn every replica of these source flags into a normal flag, for example when the sources are deleted."""
     if not source_flag_ids:
         return
     detach_rows(

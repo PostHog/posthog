@@ -19,7 +19,11 @@ from products.feature_flags.backend.encrypted_flag_payloads import REDACTED_PAYL
 from products.feature_flags.backend.facade.enums import FeatureFlagReplicaStatus, FeatureFlagReplicatedPart
 from products.feature_flags.backend.facade.replication_contracts import SourceSave, SourceSavePlan
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.feature_flags.backend.models.replication import FeatureFlagReplica, FeatureFlagReplicationLink
+from products.feature_flags.backend.models.replication import (
+    FeatureFlagReplica,
+    FeatureFlagReplicationLink,
+    all_replicated_parts,
+)
 from products.feature_flags.backend.replication.access import (
     approval_policy_covers_flags,
     approval_policy_error,
@@ -30,7 +34,6 @@ from products.feature_flags.backend.replication.access import (
 )
 from products.feature_flags.backend.replication.blockers import flag_used_by_experiment, replication_blockers
 from products.feature_flags.backend.replication.conditions import (
-    ALL_REPLICATED_PARTS,
     AmbiguousConditionsError,
     assign_condition_ids,
     new_condition_id,
@@ -43,6 +46,8 @@ from products.feature_flags.backend.replication.replicas import detach_rows
 
 # The error code a client reads to offer the take over of an existing flag.
 TAKE_OVER_REQUIRED_CODE = "replication_take_over_required"
+
+TARGETS_CHANGED_ERROR = "These projects changed meanwhile. Reload the flag and try again."
 
 
 def _rows(flag: FeatureFlag | None) -> list[FeatureFlagReplica]:
@@ -263,7 +268,7 @@ def plan_source_save(flag: FeatureFlag | None, save: SourceSave, *, team: Team, 
     elif stored_parts is not None:
         parts = stored_parts
     else:
-        parts = ordered_parts(ALL_REPLICATED_PARTS)
+        parts = all_replicated_parts()
 
     added: dict[int, int | None] = {}
     if save.replicate_to:
@@ -295,7 +300,7 @@ def plan_source_save(flag: FeatureFlag | None, save: SourceSave, *, team: Team, 
 def apply_source_save(flag: FeatureFlag, plan: SourceSavePlan, *, user: User | None) -> list[int]:
     """Store the projects a saved flag replicates to, and the parts they keep in sync. Returns the rows to sync after
     the commit: the new ones, and the attached ones that sync other parts now."""
-    parts = plan.replicated_parts if plan.replicated_parts is not None else ordered_parts(ALL_REPLICATED_PARTS)
+    parts = plan.replicated_parts if plan.replicated_parts is not None else all_replicated_parts()
     try:
         with transaction.atomic():
             if plan.added:
@@ -309,9 +314,7 @@ def apply_source_save(flag: FeatureFlag, plan: SourceSavePlan, *, user: User | N
                     .values_list("target_team_id", flat=True)
                 )
                 if linked != set(plan.added):
-                    raise ValidationError(
-                        {"replicate_to": "These projects changed meanwhile. Reload the flag and try again."}
-                    )
+                    raise ValidationError({"replicate_to": TARGETS_CHANGED_ERROR})
             if plan.removed:
                 # A save that replaces every project still replicates, so the source keeps its condition IDs.
                 detach_rows(plan.removed, release_sources=not plan.added)
@@ -337,7 +340,5 @@ def apply_source_save(flag: FeatureFlag, plan: SourceSavePlan, *, user: User | N
             ]
     except IntegrityError as error:
         # Another save added the same project at the same time.
-        raise ValidationError(
-            {"replicate_to": "These projects changed meanwhile. Reload the flag and try again."}
-        ) from error
+        raise ValidationError({"replicate_to": TARGETS_CHANGED_ERROR}) from error
     return changed + [row.pk for row in new_rows]

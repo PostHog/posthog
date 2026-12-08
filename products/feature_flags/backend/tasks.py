@@ -1,5 +1,4 @@
 import time
-from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache as django_cache
@@ -8,7 +7,7 @@ from django.db.models import Count, F, Func, IntegerField, Max, Sum, TextField
 from django.db.models.functions import Cast
 
 import structlog
-from celery import shared_task
+from celery import Task, shared_task
 from prometheus_client import Gauge
 
 from posthog.hogql import ast
@@ -758,7 +757,7 @@ SYNC_REPLICAS_MAX_RETRIES = 5
 )
 @skip_team_scope_audit
 def sync_feature_flag_replicas(
-    self: Any, flag_id: int, acting_user_id: int | None = None, replica_ids: list[int] | None = None
+    self: Task, flag_id: int, acting_user_id: int | None = None, replica_ids: list[int] | None = None
 ) -> None:
     """Write a source flag into its replicas. Targets that fail on an unexpected error retry with backoff."""
     final_attempt = self.request.retries >= SYNC_REPLICAS_MAX_RETRIES
