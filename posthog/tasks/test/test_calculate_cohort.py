@@ -1084,6 +1084,36 @@ class TestCohortCalculationTasks(APIBaseTest):
         self.assertEqual(REGISTRY.get_sample_value("cohorts_total"), 2)
         self.assertEqual(REGISTRY.get_sample_value("cohorts_stale", {"hours": "48"}), 2)
 
+    @patch("posthog.tasks.calculate_cohort.increment_version_and_enqueue_calculate_cohort")
+    def test_overlapping_run_does_not_enqueue_a_claimed_cohort(self, mock_increment: MagicMock) -> None:
+        stale = timezone.now() - relativedelta(minutes=MAX_AGE_MINUTES + 1)
+        first = Cohort.objects.create(team_id=self.team.pk, last_calculation=stale - relativedelta(minutes=1))
+        second = Cohort.objects.create(team_id=self.team.pk, last_calculation=stale)
+
+        def other_run_claims_second(cohort: Cohort, *, initiating_user: None) -> None:
+            Cohort.objects.filter(pk=second.pk).update(is_calculating=True)
+
+        mock_increment.side_effect = other_run_claims_second
+
+        enqueue_cohorts_to_calculate(2)
+
+        self.assertEqual([call.args[0].pk for call in mock_increment.call_args_list], [first.pk])
+
+    @patch(
+        "posthog.tasks.calculate_cohort.increment_version_and_enqueue_calculate_cohort",
+        side_effect=Exception("broker unavailable"),
+    )
+    def test_failed_enqueue_releases_the_claim(self, mock_increment: MagicMock) -> None:
+        cohort = Cohort.objects.create(
+            team_id=self.team.pk,
+            last_calculation=timezone.now() - relativedelta(minutes=MAX_AGE_MINUTES + 1),
+        )
+
+        enqueue_cohorts_to_calculate(1)
+
+        cohort.refresh_from_db()
+        self.assertEqual((cohort.is_calculating, cohort.errors_calculating), (False, 1))
+
     def _backfillable_cohort(self) -> Cohort:
         return Cohort.objects.create(
             team=self.team,

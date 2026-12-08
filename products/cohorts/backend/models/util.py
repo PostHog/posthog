@@ -1213,6 +1213,14 @@ def get_nested_cohort_ids(cohort: Cohort) -> set[int]:
     return ids
 
 
+def claim_cohort_for_calculation(cohort_id: int) -> bool:
+    """Mark a cohort as calculating. Returns False when a calculation already claimed it.
+
+    The check and the write are one conditional UPDATE, so of two concurrent callers only one gets True.
+    """
+    return Cohort.objects.filter(pk=cohort_id, is_calculating=False).update(is_calculating=True) == 1
+
+
 def get_all_cohort_dependencies(
     cohort: Cohort,
     using_database: str = "default",

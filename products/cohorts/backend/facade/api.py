@@ -20,6 +20,7 @@ from posthog.models.person.util import get_persons_by_distinct_ids
 from posthog.models.team import Team
 from posthog.tasks.calculate_cohort import insert_cohort_from_query, schedule_static_cohort_count_refresh
 
+from products.cohorts.backend.models import util as cohort_util
 from products.cohorts.backend.models.cohort import Cohort, CohortType, ImportResolution
 from products.cohorts.backend.models.util import list_cohort_member_ids, remove_static_cohort_members
 
@@ -101,6 +102,11 @@ def create_empty_static_cohort(*, team_id: int, name: str, description: str, cre
         team_id=team_id, name=name, description=description, is_static=True, count=0, created_by_id=created_by_id
     )
     return CohortRef(id=cohort.id, team_id=cohort.team_id, created_by_id=created_by_id, is_static=True, deleted=False)
+
+
+def claim_cohort_for_calculation(*, cohort_id: int) -> bool:
+    """Mark a cohort as calculating. Returns False when a calculation already claimed it."""
+    return cohort_util.claim_cohort_for_calculation(cohort_id)
 
 
 def add_person_to_static_cohort(*, team_id: int, cohort_id: int, person_uuid: str) -> bool:
