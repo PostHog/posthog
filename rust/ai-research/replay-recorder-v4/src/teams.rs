@@ -16,7 +16,7 @@ const TEAMS: &str = "
     FROM posthog_team t
     LEFT JOIN posthog_organization o ON o.id = t.organization_id
     WHERE t.session_recording_opt_in = true
-      AND t.session_recording_retention_period IN ('30d', '90d', '1y', '5y')
+      AND t.session_recording_retention_period IN ('30d', '90d', '6m', '1y', '5y')
 ";
 
 /// After this many failed refreshes in a row the list is too old to show opt-outs, so the cache admits no team.

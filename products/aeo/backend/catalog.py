@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from django.core.cache import caches
-from django.db import connection
+from django.db import connection, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
 
@@ -35,6 +35,7 @@ from products.aeo.backend.facade.contracts import (
     SuggestedCompetitor,
 )
 from products.aeo.backend.models import AEOBrand, AEOCheckCitation, AEOCitationCheck
+from products.aeo.backend.run_stats import request_all_run_stats, request_run_stats
 from products.aeo.backend.stored_results import bump_data_version_on_commit
 from products.ml_inference.backend.facade.contracts import DEFAULT_DECISION_MODEL
 
@@ -152,9 +153,17 @@ def _recompute_branded_prompts(team_id: int, domains: list[str], *, whole_histor
     checks = AEOCitationCheck.objects.for_team(team_id, canonical=True)
     if not whole_history:
         checks = checks.filter(prompt_branded__isnull=True)
+    # The runs are read before the updates fill the nulls, and asked for in the same transaction, so a
+    # stats write that starts in between waits for the new split.
+    run_ids = None if whole_history else list(checks.values_list("run_id", flat=True).distinct())
     branded = branded_filter(domains)
-    checks.filter(branded).exclude(prompt_branded=True).update(prompt_branded=True)
-    checks.exclude(branded).exclude(prompt_branded=False).update(prompt_branded=False)
+    with transaction.atomic():
+        checks.filter(branded).exclude(prompt_branded=True).update(prompt_branded=True)
+        checks.exclude(branded).exclude(prompt_branded=False).update(prompt_branded=False)
+        if run_ids is None:
+            request_all_run_stats(team_id)
+        else:
+            request_run_stats(team_id, run_ids)
 
 
 def _recompute_with(team_id: int, domains: list[str]) -> _Recomputed:
@@ -165,7 +174,16 @@ def _recompute_with(team_id: int, domains: list[str]) -> _Recomputed:
     stale = (
         checks.filter(check_failed=False)
         .exclude(own_domains_key=key, names_brand__isnull=False)
-        .only("id", "cited_urls", "cited", "target_urls", "target_best_position", "own_domains_key", "answer_text")
+        .only(
+            "id",
+            "run_id",
+            "cited_urls",
+            "cited",
+            "target_urls",
+            "target_best_position",
+            "own_domains_key",
+            "answer_text",
+        )
         .order_by("id")
     )
     changed = 0
@@ -188,13 +206,16 @@ def _recompute_with(team_id: int, domains: list[str]) -> _Recomputed:
                 check.brand_sentiment = None
                 check.brand_sentiment_score = None
                 check.brand_sentiment_sentences = None
+                check.brand_sentiment_labeler = None
                 rescored.append(check)
             else:
                 kept.append(check)
             rekeyed = rekeyed or check.own_domains_key != key
             check.own_domains_key = key
             changed += citations_moved
-        _write_recomputed(checks, rescored, kept)
+        with transaction.atomic():
+            _write_recomputed(checks, rescored, kept)
+            request_run_stats(team_id, {check.run_id for check in page})
     return _Recomputed(changed=changed, rekeyed=rekeyed)
 
 
@@ -219,7 +240,7 @@ def _recompute_check(check: AEOCitationCheck, domains: list[str]) -> bool:
 
 
 _CITATION_FIELDS = ["cited", "target_urls", "target_best_position", "own_domains_key", "names_brand"]
-_SENTIMENT_FIELDS = ["brand_sentiment", "brand_sentiment_score", "brand_sentiment_sentences"]
+_SENTIMENT_FIELDS = ["brand_sentiment", "brand_sentiment_score", "brand_sentiment_sentences", "brand_sentiment_labeler"]
 
 
 def _write_recomputed(

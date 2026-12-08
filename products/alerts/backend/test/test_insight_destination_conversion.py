@@ -27,7 +27,7 @@ from products.alerts_platform.backend.facade.api import (
     list_alert_destinations,
 )
 from products.alerts_platform.backend.facade.contracts import AlertDestinationData, AlertEventKind, NewAlertDestination
-from products.alerts_platform.backend.facade.enums import PlatformAlertOwner
+from products.alerts_platform.backend.facade.enums import DeliveryPath, PlatformAlertOwner
 from products.cdp.backend.facade.models import HogFunction
 from products.cdp.backend.templates.fixtures import template_pagerduty, template_slack, template_webhook
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
@@ -168,16 +168,31 @@ class TestConvertInsightAlertDestinations(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("team_keeps_the_legacy_body", True, False, "legacy_webhook_body"),
-            ("alert_sends_on_hog_functions_for_a_customized_destination", False, True, "legacy_webhook_body"),
-            ("alertmanager_body_already_sent_natively", False, False, None),
+            ("team_keeps_the_legacy_body", True, False, None, "legacy_webhook_body"),
+            ("alert_sends_on_hog_functions_for_a_customized_destination", False, True, None, "legacy_webhook_body"),
+            ("alertmanager_body_already_sent_natively", False, False, None, None),
+            ("firing_started_on_hog_functions", False, False, DeliveryPath.HOG_FUNCTION, "legacy_webhook_body"),
+            ("firing_started_natively", False, False, DeliveryPath.NATIVE, None),
         ]
     )
     def test_a_webhook_converts_only_where_its_receiver_already_gets_the_native_body(
-        self, _name: str, team_keeps_legacy_body: bool, has_customized: bool, outcome: str | None
+        self,
+        _name: str,
+        team_keeps_legacy_body: bool,
+        has_customized: bool,
+        firing_path: DeliveryPath | None,
+        outcome: str | None,
     ) -> None:
         (alert_id,) = self._alerts(1)
         webhook_ids = self._add_stock_destination(alert_id, "webhook/", WEBHOOK)
+        if firing_path is not None:
+            with team_scope(self.team.id):
+                platform_testing.start_firing(
+                    self._copy_id(alert_id),
+                    team_id=self.team.id,
+                    at=timezone.now() - timedelta(hours=1),
+                    delivered_via=firing_path,
+                )
         if has_customized:
             (slack_id,) = self._add_stock_destination(alert_id, "", self.slack)
             edited = self.client.patch(
@@ -205,11 +220,12 @@ class TestConvertInsightAlertDestinations(ClickhouseTestMixin, APIBaseTest):
             terraform_alert,
             pagerduty_alert,
             firing_alert,
+            notified_alert,
             emitting_alert,
             duplicated_alert,
             refused_alert,
             captured_events_alert,
-        ) = self._alerts(8)
+        ) = self._alerts(9)
         customized_ids = self._add_stock_destination(customized_alert, "", self.slack)
         edited = self.client.patch(
             f"/api/projects/{self.team.id}/hog_functions/{customized_ids[0]}/",
@@ -224,6 +240,7 @@ class TestConvertInsightAlertDestinations(ClickhouseTestMixin, APIBaseTest):
         assert read.status_code == status.HTTP_200_OK, read.json()
         pagerduty_ids = self._add_stock_destination(pagerduty_alert, "pagerduty/", PAGERDUTY)
         firing_ids = self._add_stock_destination(firing_alert, "", self.slack)
+        notified_ids = self._add_stock_destination(notified_alert, "", self.slack)
         emitting_ids = self._add_stock_destination(emitting_alert, "", self.slack)
         (duplicated_id,) = self._add_stock_destination(duplicated_alert, "", self.slack)
         duplicate = HogFunction.objects.get(id=duplicated_id)
@@ -251,6 +268,12 @@ class TestConvertInsightAlertDestinations(ClickhouseTestMixin, APIBaseTest):
                 ),
             )
             platform_testing.start_firing(self._copy_id(firing_alert), team_id=self.team.id, at=timezone.now())
+            platform_testing.start_firing(
+                self._copy_id(notified_alert),
+                team_id=self.team.id,
+                at=timezone.now() - timedelta(hours=1),
+                notified_at=timezone.now() - timedelta(minutes=1),
+            )
             platform_testing.record_legacy_emission(
                 self._copy_id(emitting_alert), team_id=self.team.id, at=timezone.now() - timedelta(minutes=1)
             )
@@ -269,7 +292,7 @@ class TestConvertInsightAlertDestinations(ClickhouseTestMixin, APIBaseTest):
             (customized_alert, customized_ids, "customized"),
             (terraform_alert, terraform_ids, "terraform_held"),
             (pagerduty_alert, pagerduty_ids, "pagerduty_not_native"),
-            (firing_alert, firing_ids, "firing"),
+            (notified_alert, notified_ids, "recently_emitted"),
             (emitting_alert, emitting_ids, "recently_emitted"),
             (duplicated_alert, [duplicated_id, str(duplicate.pk)], "partly_enabled"),
             (refused_alert, refused_ids, "refused"),
@@ -277,6 +300,8 @@ class TestConvertInsightAlertDestinations(ClickhouseTestMixin, APIBaseTest):
             assert (str(alert_id), outcome) in printed, out
             assert self._live(hog_function_ids) == len(hog_function_ids), outcome
 
+        assert str(firing_alert) not in out
+        assert self._live(firing_ids) == 0
         assert self._live(captured_ids) == 1
         assert str(captured_events_alert) not in out
 

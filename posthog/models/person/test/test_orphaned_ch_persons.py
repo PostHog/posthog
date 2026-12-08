@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 from uuid import uuid4
 
@@ -9,6 +9,7 @@ from parameterized import parameterized
 from personhog.types.v1 import person_pb2
 
 from posthog.clickhouse.client import sync_execute
+from posthog.kafka_client.client import ProduceResult
 from posthog.management.commands.fix_orphaned_ch_persons import (
     _log_result,
     run as run_orphan_repair,
@@ -22,13 +23,13 @@ from posthog.models.person.deletion import (
     tombstone_orphaned_ch_persons,
 )
 from posthog.models.person.util import (
+    TOMBSTONE_DELIVERY_TIMEOUT_SECONDS,
     create_person as create_person_in_ch,
     create_person_distinct_id,
     get_person_tombstones,
-    tombstone_persons_in_postgres,
 )
 from posthog.personhog_client.fake_client import get_active_fake
-from posthog.test.persons import create_person
+from posthog.test.persons import create_person, tombstone_person
 
 
 class TestOrphanedCHPersonRepair(ClickhouseTestMixin, BaseTest):
@@ -96,7 +97,7 @@ class TestOrphanedCHPersonRepair(ClickhouseTestMixin, BaseTest):
         self, _name: str, ch_max_version: int, raised_to: int | None
     ):
         person = create_person(team=self.team, distinct_ids=["did-t"], properties={})
-        [written] = tombstone_persons_in_postgres(self.team.pk, [person.uuid])
+        written = tombstone_person(self.team.pk, person.uuid)
         if ch_max_version:
             create_person_in_ch(uuid=str(person.uuid), team_id=self.team.pk, version=ch_max_version, is_deleted=False)
         # The fake still reads tombstoned persons, so the orphan is built the way a real read reports it.
@@ -109,6 +110,29 @@ class TestOrphanedCHPersonRepair(ClickhouseTestMixin, BaseTest):
         assert self._stored(str(person.uuid)) == (True, version)
         assert self._ch_person_state(str(person.uuid)) == (1, version)
         assert self._ch_mapping_state("did-t")[1:] == (1, written.distinct_ids[0].version)
+
+    @parameterized.expand([("delivered", True), ("timed_out", False)])
+    def test_waits_once_for_kafka_delivery(self, _name: str, delivered: bool):
+        persons = [create_person(team=self.team, distinct_ids=[f"did-{i}"], properties={}) for i in range(2)]
+        for person in persons:
+            tombstone_person(self.team.pk, person.uuid)
+        orphans = [OrphanedPerson(uuid=str(p.uuid), ch_max_version=0, created_at=p.created_at) for p in persons]
+        pending = ProduceResult(topic="clickhouse_person")
+        producer = MagicMock()
+        if delivered:
+            producer.flush.side_effect = lambda timeout: pending.set_result(None, None)
+
+        with (
+            patch("posthog.models.person.deletion.PERSONHOG_BATCH_SIZE", 1),
+            patch("posthog.models.person.util.publish_person_tombstone", return_value=[pending]),
+            patch("posthog.models.person.util.get_producer", return_value=producer),
+            nullcontext() if delivered else self.assertRaises(Exception),
+        ):
+            tombstone_orphaned_ch_persons(self.team.pk, orphans, dry_run=False)
+
+        # Both person topics resolve to this one producer, so it is flushed once, inside the delivery timeout.
+        producer.flush.assert_called_once()
+        assert 0 < producer.flush.call_args.args[0] <= TOMBSTONE_DELIVERY_TIMEOUT_SECONDS
 
     def test_live_person_reported_as_orphan_by_a_lagging_read_is_left_alone(self):
         person = create_person(team=self.team, distinct_ids=["did-l"], properties={})
@@ -386,7 +410,7 @@ class TestOrphanedCHPersonRepair(ClickhouseTestMixin, BaseTest):
 
     def _tombstoned_person_with_stored_distinct_id(self, distinct_id: str) -> str:
         person = create_person(team=self.team, distinct_ids=[distinct_id], properties={})
-        tombstone_persons_in_postgres(self.team.pk, [person.uuid])
+        tombstone_person(self.team.pk, person.uuid)
         orphan = OrphanedPerson(uuid=str(person.uuid), ch_max_version=0, created_at=person.created_at)
         tombstone_orphaned_ch_persons(self.team.pk, [orphan], dry_run=False)
         return str(person.uuid)
@@ -470,7 +494,7 @@ class TestOrphanedCHPersonRepair(ClickhouseTestMixin, BaseTest):
 
     def test_erasure_treats_a_mapping_deleted_in_the_persons_db_as_unconfirmed_while_clickhouse_shows_it_live(self):
         person = create_person(team=self.team, distinct_ids=["did-t"], properties={})
-        tombstone_persons_in_postgres(self.team.pk, [person.uuid])
+        tombstone_person(self.team.pk, person.uuid)
         assert self._ch_mapping_state("did-t")[1] == 0
 
         plan = plan_orphan_data_erasure(self.team.pk, [str(person.uuid)])

@@ -1,7 +1,9 @@
 from typing import cast
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlencode
+from uuid import UUID, uuid4
 
 from django.core.cache import cache
+from django.utils.crypto import get_random_string
 
 from rest_framework.exceptions import ValidationError
 from rest_framework.request import Request
@@ -12,6 +14,7 @@ from posthog.api.github_callback.types import (
     GITHUB_UNIFIED_AUTHORIZE_PENDING_PREFIX,
     FlowKind,
     GitHubAuthorizeState,
+    github_oauth_authorize_url,
     team_id_from_next_url,
 )
 from posthog.dataclasses import frozen
@@ -60,6 +63,32 @@ def store_unified_authorize_state(state: GitHubAuthorizeState, *, ttl: int | Non
     timeout = ttl or GITHUB_AUTHORIZE_STATE_CACHE_TTL_SECONDS
     cache.set(unified_authorize_cache_key(state.token), state.cache_payload(), timeout=timeout)
     cache.set(unified_authorize_pending_cache_key(state.user_id), state.token, timeout=timeout)
+
+
+def build_oauth_discover_authorize_url(
+    *,
+    user_id: int,
+    originating_organization_id: UUID | None,
+    connect_from: str | None,
+    next_url: str | None,
+    flow_id: UUID | None = None,
+    choose_account: bool = False,
+) -> str:
+    token = get_random_string(48)
+    store_unified_authorize_state(
+        GitHubAuthorizeState(
+            token=token,
+            flow=FlowKind.OAUTH_DISCOVER,
+            flow_id=flow_id or uuid4(),
+            user_id=user_id,
+            originating_organization_id=originating_organization_id,
+            connect_from=connect_from,
+            next_url=next_url,
+        )
+    )
+    return github_oauth_authorize_url(
+        urlencode({"token": token, "source": "user_integration"}), choose_account=choose_account
+    )
 
 
 def has_team_management_access(user: User, team: Team) -> bool:

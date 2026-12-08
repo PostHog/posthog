@@ -279,12 +279,13 @@ export function createInputsFailureResult(
     if (invocationId) {
         invocation.id = invocationId
     }
+    const message = sanitizeLogMessage([error.message], getConfiguredSensitiveValues(hogFunction))
     return createInvocationResult<CyclotronJobInvocationHogFunction>(
         invocation,
         {},
         {
-            error: error.message,
-            logs: [{ level: 'error', timestamp: DateTime.now(), message: `Error building inputs: ${error.message}` }],
+            error: message,
+            logs: [{ level: 'error', timestamp: DateTime.now(), message: `Error building inputs: ${message}` }],
         }
     )
 }

@@ -1,4 +1,11 @@
-from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType, frozen
+from typing import Any
+
+from products.warehouse_sources.sources.sdk import (
+    DependentEndpointConfig,
+    IncrementalField,
+    IncrementalFieldType,
+    frozen,
+)
 
 BASE_URL = "https://api.scarf.sh"
 LIST_PAGE_SIZE = 100
@@ -28,6 +35,20 @@ class ScarfEndpointConfig:
     end_date_exclusive: bool = False
     params: tuple[tuple[str, str], ...] = ()
     partition_key: str | None = None
+    # A per-package list, read once for each package the parent list returns.
+    fanout: DependentEndpointConfig | None = None
+    # The per-package routes answer a bare array paged by the last id, not a page with a next link.
+    paged_by_last_id: bool = False
+    page_size: int = LIST_PAGE_SIZE
+
+    # The fan-out helper reads these. Fan-out lists have no server-side time filter, so they are full refresh.
+    @property
+    def incremental_fields(self) -> list[Any]:
+        return []
+
+    @property
+    def default_incremental_field(self) -> str | None:
+        return None
 
 
 ENDPOINTS: dict[str, ScarfEndpointConfig] = {
@@ -42,6 +63,49 @@ ENDPOINTS: dict[str, ScarfEndpointConfig] = {
         path="/v2/tracking-pixels/{owner}",
         description="Tracking pixels the account or organization owns.",
         primary_keys=["id"],
+    ),
+    "collections": ScarfEndpointConfig(
+        name="collections",
+        path="/v2/collections/{owner}",
+        description="Collections that group container images under one public domain and name pattern.",
+        primary_keys=["id"],
+    ),
+    "organization_members": ScarfEndpointConfig(
+        name="organization_members",
+        path="/v2/organizations/{owner}/members",
+        description="Members of the organization and their roles. Only an organization owner has members.",
+        primary_keys=["user_id"],
+    ),
+    "package_domains": ScarfEndpointConfig(
+        name="package_domains",
+        path="/v2/packages/{owner}/{package_id}/domains",
+        description="Custom domains of each package.",
+        primary_keys=["package_id", "id"],
+        fanout=DependentEndpointConfig(
+            parent_name="packages",
+            resolve_param="package_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "package_id"},
+            parent_params={"per_page": LIST_PAGE_SIZE},
+        ),
+    ),
+    "package_routes": ScarfEndpointConfig(
+        name="package_routes",
+        path="/v2/packages/{owner}/{package_id}/routes",
+        description="Download routes of each file package, from the public path to the file location.",
+        primary_keys=["package_id", "id"],
+        fanout=DependentEndpointConfig(
+            parent_name="packages",
+            resolve_param="package_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "package_id"},
+            # Only file packages have routes.
+            parent_params={"per_page": LIST_PAGE_SIZE, "type": "file"},
+            child_params={"per_page": LIST_PAGE_SIZE},
+        ),
+        paged_by_last_id=True,
     ),
     "package_events": ScarfEndpointConfig(
         name="package_events",

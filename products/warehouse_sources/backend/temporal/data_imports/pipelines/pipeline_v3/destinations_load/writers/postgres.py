@@ -157,8 +157,7 @@ def connect_configuration_error_detail(err: BaseException) -> str | None:
 
 
 def connect_retry_detail(err: BaseException) -> str | None:
-    """What to show the customer, in place of the client's own message, when retries of a
-    transient connect failure run out, or None to keep that message."""
+    """Return what the customer must fix when connect retries for a timeout or closed handshake run out."""
     if isinstance(err, psycopg.errors.ConnectionTimeout):
         return CONNECT_TIMEOUT_DETAIL
     if isinstance(err, psycopg.OperationalError):
@@ -329,12 +328,15 @@ class PostgresDestinationWriter:
                 # The client's host check refused the address. Its message hides which check failed.
                 if isinstance(err.__cause__, ValueError):
                     raise DestinationConfigurationError(self._ctx.destination_name, str(err)) from err
-                # Still retried, since a timeout or a dropped connection can clear on its own. The
-                # client's own message names the host and port and gives no next step.
-                retry_detail = connect_retry_detail(err.__cause__) if err.__cause__ else None
-                if retry_detail is not None:
-                    raise PostgreSQLConnectionError(retry_detail) from err
-                detail = connect_configuration_error_detail(err.__cause__) if err.__cause__ else None
+                # client.connect already retried timeouts and closed handshakes up to its attempt
+                # limit; once all of them fail, raise DestinationConfigurationError so the batch
+                # stops retrying, surfaces the detail on destination health, and pauses after
+                # repeated runs.
+                detail = (
+                    (connect_retry_detail(err.__cause__) or connect_configuration_error_detail(err.__cause__))
+                    if err.__cause__
+                    else None
+                )
                 if detail is not None:
                     raise DestinationConfigurationError(self._ctx.destination_name, detail) from err
                 raise

@@ -5,6 +5,15 @@ export type TraceCellStatus = TraceCellLoad<unknown>['status']
 
 export type CellLoads<T> = ReadonlyMap<string, TraceCellLoad<T>>
 
+// A row's cells are read right after the row lands, so a row with no entry yet is about to load.
+export function statusOf(load: TraceCellLoad<unknown> | null | undefined): TraceCellStatus {
+    return load?.status ?? 'loading'
+}
+
+export function valueOf<T>(load: TraceCellLoad<T> | null | undefined): T | null {
+    return load?.status === 'ready' ? load.value : null
+}
+
 // A value on screen stays there while it is read again, as the rows do on a reload.
 export function withRequested<T>(loads: CellLoads<T>, ids: string[]): CellLoads<T> {
     const next = new Map(loads)

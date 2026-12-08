@@ -199,7 +199,7 @@ async def suggest_utm_mappings(
     if attribution.total_events_unmatched > 0 and not source_suggestions:
         notes.append(
             f"{attribution.total_events_unmatched} events with unmatched utm_source were seen "
-            f"in the last {lookback_days} days but none had a token matching a known alias. "
+            f"in the last {lookback_days} days but none had both a token matching a known alias and that platform's paid signals. "
             "The raw values are listed under `raw_unmatched_samples` for the LLM/user to review "
             "manually — many will be 'organic', 'direct', test campaigns, or partner traffic that "
             "should NOT be mapped to ad platforms."

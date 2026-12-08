@@ -7,7 +7,7 @@ const meta: Meta<typeof TrendSparkline> = {
     title: 'Scenes-App/AI observability/Diagnostics/Trend sparkline',
     component: TrendSparkline,
     parameters: { testOptions: { snapshotBrowsers: [] } },
-    args: { series: [12, 15, 9, 20, 22, 25, 31] },
+    args: { series: [12, 15, 9, 20, 22, 25, 31], lastBucketPartial: false },
     decorators: [withWidth(360)],
 }
 export default meta
@@ -15,6 +15,8 @@ export default meta
 type Story = StoryObj<typeof TrendSparkline>
 
 export const Rising: Story = {}
+
+export const PartialLastDay: Story = { args: { lastBucketPartial: true } }
 
 export const Flat: Story = { args: { series: [0, 0, 0, 0, 0, 0, 0] } }
 

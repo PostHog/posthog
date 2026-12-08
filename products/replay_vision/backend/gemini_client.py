@@ -1,17 +1,61 @@
 """Replay Vision's Gemini client. Every call goes through the AI gateway; there is no direct route to Google."""
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
 
 from google.genai import (
     Client as RawGenAIClient,
     errors,
     types,
 )
+from pydantic import BaseModel, ValidationError
 
 from posthog.llm.gateway_client import GatewayNotConfiguredError, ai_gateway_headers, build_gemini_client
 
+from products.replay_vision.backend.models.replay_scanner import ScannerModel
+
 AI_PRODUCT = "replay_vision"
+
+# The models Replay Vision's own helper calls use; the model that watches a recording is the scanner's own choice.
+FAST_TEXT_MODEL = ScannerModel.GEMINI_3_5_FLASH_LITE.value
+REASONING_TEXT_MODEL = ScannerModel.GEMINI_3_8_FLASH.value
+# The self-hosted decision model behind the PII check and search reranking; it bills no credits.
+DECISION_MODEL = "posthog/hogference/jeeves-0.1"
+
+OutputFailure = Literal["output_truncated", "empty_response", "invalid_response"]
+
+
+class StructuredOutputError(Exception):
+    """A text call answered, but not with JSON the schema accepts; `reason` says which way it fell short."""
+
+    def __init__(self, reason: OutputFailure) -> None:
+        super().__init__(reason)
+        self.reason: OutputFailure = reason
+
+
+def json_output_config(schema: type[BaseModel], **kwargs: Any) -> types.GenerateContentConfig:
+    """Config for a call that must answer with JSON matching `schema`."""
+    return types.GenerateContentConfig(
+        response_mime_type="application/json", response_json_schema=schema.model_json_schema(), **kwargs
+    )
+
+
+def hit_output_cap(response: Any) -> bool:
+    """Whether the model stopped because it ran out of output budget, leaving the JSON unfinished."""
+    candidates = getattr(response, "candidates", None) or []
+    return any(getattr(candidate, "finish_reason", None) == types.FinishReason.MAX_TOKENS for candidate in candidates)
+
+
+def parse_json_output[T: BaseModel](response: types.GenerateContentResponse, schema: type[T]) -> T:
+    """Validate a structured answer, raising `StructuredOutputError` when it is cut off, empty or malformed."""
+    # Truncated JSON parses as invalid, but the cause is the output budget rather than the model writing nonsense.
+    truncated = hit_output_cap(response)
+    if not response.text:
+        raise StructuredOutputError("output_truncated" if truncated else "empty_response")
+    try:
+        return schema.model_validate_json(response.text)
+    except ValidationError as e:
+        raise StructuredOutputError("output_truncated" if truncated else "invalid_response") from e
 
 
 def replay_gemini_client(*, properties: Mapping[str, Any] | None = None) -> "ReplayGemini":

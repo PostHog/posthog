@@ -186,7 +186,6 @@ class TestSandboxScopes(SimpleTestCase):
         assert view.dangerously_get_required_scopes(APIRequestFactory().generic(method, "/"), view) == [scope]
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 @patch(WORKFLOW)
 class TestSandboxAPI(APIBaseTest):
     def setUp(self) -> None:
@@ -200,7 +199,7 @@ class TestSandboxAPI(APIBaseTest):
         self.client.logout()
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
 
-    def test_post_locks_the_sandbox_to_business_knowledge(self, _ff, _workflow) -> None:
+    def test_post_locks_the_sandbox_to_business_knowledge(self, _workflow) -> None:
         source = KnowledgeSource.objects.unscoped().create(
             team_id=self.team.id,
             name="Refunds",
@@ -299,13 +298,13 @@ class TestSandboxAPI(APIBaseTest):
             ("write", "business_knowledge:write", status.HTTP_201_CREATED),
         ]
     )
-    def test_asking_needs_write_scope(self, _ff, _workflow, _name: str, scope: str, expected: int) -> None:
+    def test_asking_needs_write_scope(self, _workflow, _name: str, scope: str, expected: int) -> None:
         self._auth_with_pak([scope])
         response = self.client.post(self.url, {"question": "Where is the refund policy?"}, format="json")
         assert response.status_code == expected, response.content
 
     @parameterized.expand([("declined", False), ("undecided", None)])
-    def test_ai_data_processing_required_to_ask(self, _ff, _workflow, _name: str, approval: bool | None) -> None:
+    def test_ai_data_processing_required_to_ask(self, _workflow, _name: str, approval: bool | None) -> None:
         self.organization.is_ai_data_processing_approved = approval
         self.organization.save(update_fields=["is_ai_data_processing_approved"])
         response = self.client.post(self.url, {"question": "Can I get a refund?"}, format="json")
@@ -313,7 +312,7 @@ class TestSandboxAPI(APIBaseTest):
         assert "AI data processing" in response.json()["detail"]
         assert not Task.objects.filter(origin_product=Task.OriginProduct.BUSINESS_KNOWLEDGE).exists()
 
-    def test_other_owner_and_team_are_hidden(self, _ff, _workflow) -> None:
+    def test_other_owner_and_team_are_hidden(self, _workflow) -> None:
         started = self.client.post(self.url, {"question": "Can I get a refund?"}, format="json")
         task_id = started.json()["task_id"]
         other = User.objects.create_user(email="other@example.com", password="password", first_name="Other")
@@ -349,7 +348,6 @@ class TestSandboxAPI(APIBaseTest):
     )
     def test_terminal_runs(
         self,
-        _ff,
         _workflow,
         _name: str,
         run_status: str,
@@ -373,7 +371,7 @@ class TestSandboxAPI(APIBaseTest):
             assert body["reply"] is None
             assert error_snippet in body["error"]
 
-    def test_get_reports_an_exact_docs_search_call(self, _ff, _workflow) -> None:
+    def test_get_reports_an_exact_docs_search_call(self, _workflow) -> None:
         started = self.client.post(self.url, {"question": "Can I get a refund?"}, format="json")
         log = "\n".join(
             [
@@ -392,7 +390,7 @@ class TestSandboxAPI(APIBaseTest):
             {"tool": BK_SEARCH_TOOL, "input": f"call {BK_SEARCH_TOOL} " + json.dumps({"query": "refunds"})}
         ]
 
-    def test_finished_run_reads_its_log_once(self, _ff, _workflow) -> None:
+    def test_finished_run_reads_its_log_once(self, _workflow) -> None:
         started = self.client.post(self.url, {"question": "Can I get a refund?"}, format="json")
         TaskRun.objects.filter(id=started.json()["run_id"]).update(
             status=TaskRun.Status.COMPLETED, output={"reply": "Yes, within 30 days.", "sources": []}
@@ -408,7 +406,7 @@ class TestSandboxAPI(APIBaseTest):
         assert first["searches"] == second["searches"]
         assert len(second["searches"]) == 1
 
-    def test_a_finished_run_starts_a_new_sandbox(self, _ff, _workflow) -> None:
+    def test_a_finished_run_starts_a_new_sandbox(self, _workflow) -> None:
         started = self.client.post(self.url, {"question": "Can I get a refund?"}, format="json")
         assert started.status_code == status.HTTP_201_CREATED, started.content
         TaskRun.objects.filter(id=started.json()["run_id"]).update(
@@ -421,7 +419,7 @@ class TestSandboxAPI(APIBaseTest):
         assert "resume_from_run_id" not in second.state
         assert Task.objects.filter(origin_product=Task.OriginProduct.BUSINESS_KNOWLEDGE).count() == 2
 
-    def test_blank_question_is_rejected(self, _ff, _workflow) -> None:
+    def test_blank_question_is_rejected(self, _workflow) -> None:
         response = self.client.post(self.url, {"question": "   "}, format="json")
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
@@ -436,9 +434,8 @@ class TestSandboxAdmissionRace(TransactionTestCase):
         )
         self.url = f"/api/projects/{self.team.id}/business_knowledge/sandbox/"
 
-    @patch("posthoganalytics.feature_enabled", return_value=True)
     @patch(WORKFLOW)
-    def test_concurrent_posts_create_one_task(self, _workflow, _ff) -> None:
+    def test_concurrent_posts_create_one_task(self, _workflow) -> None:
         barrier = threading.Barrier(2)
         statuses: list[int] = []
 

@@ -75,6 +75,24 @@ describe("run launch", () => {
       ]);
     });
 
+    // A cloud run always gets its policy from the backend, so a missing or
+    // malformed one is a fault, and falling back would drop a tool-only run's shell ban.
+    it.each<[string, string | undefined]>([
+      ["missing", undefined],
+      ["malformed", "{"],
+    ])("refuses a cloud run whose server policy is %s", (_, policy) => {
+      expect(() =>
+        readRunLaunch(
+          sources({
+            env: {
+              POSTHOG_TASK_RUN_ID: "run-1",
+              ...(policy ? { POSTHOG_TASK_RUN_POLICY: policy } : {}),
+            },
+          }),
+        ),
+      ).toThrow("run policy");
+    });
+
     it.each<[string, TaskRun | null, string | null]>([
       ["the recorded kind", runWithState({ snapshot_kind: "warm" }), "warm"],
       ["absent when the run has none", runWithState({}), "absent"],

@@ -1149,7 +1149,7 @@ def get_shared_metrics(
     way.
     """
     # A link counts as reuse only when it points at an experiment the caller can see and that is
-    # not deleted. `deleted` is nullable, so `exclude(deleted=True)` keeps the nulls.
+    # not deleted.
     live_link = Q(experimenttosavedmetric__experiment__in=experiments.exclude(deleted=True).values("pk"))
     secondary_link = Q(experimenttosavedmetric__metadata__type="secondary")
 

@@ -17,7 +17,7 @@ from products.stamphog.backend.models import StamphogRepoConfig
 logger = structlog.get_logger(__name__)
 
 TRIGGER_LABEL_COLOR = "f54e00"
-TRIGGER_LABEL_DESCRIPTION = "Ask Stamphog to review this pull request"
+TRIGGER_LABEL_DESCRIPTION = "Ask auto-approval to review this pull request"
 
 
 @shared_task(ignore_result=True)

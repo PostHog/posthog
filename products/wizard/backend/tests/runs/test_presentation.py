@@ -11,6 +11,7 @@ from django.test import override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
+from pydantic import JsonValue
 from rest_framework import status
 
 from posthog.llm.wizard_blocklist import WIZARD_BLOCKED_DETAIL
@@ -99,6 +100,7 @@ class TestWizardRunViewSet(APIBaseTest):
                 "started_at": response.json()["started_at"],
                 "finished_at": None,
                 "deadline_at": None,
+                "app_selection": None,
             },
         )
 
@@ -539,6 +541,92 @@ class TestWizardRunViewSet(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["status"], "cancelled")
         cancel_workflow.assert_called_once_with(UUID(created["id"]))
+
+    def _waiting_cloud_run(self) -> str:
+        with (
+            patch(
+                "products.wizard.backend.logic.runs.repository_access.repo_selection.repository_accessible_via_integration",
+                return_value=True,
+            ),
+            patch(
+                "products.wizard.backend.logic.runs.repository_access.repo_selection.resolve_team_github_integration_id",
+                return_value=123,
+            ),
+        ):
+            created = self.client.post(
+                self._url(), self._cloud_payload(idempotency_key="pick-a-app"), format="json"
+            ).json()
+        option: dict[str, JsonValue] = {
+            "framework": "nextjs",
+            "framework_name": "Next.js",
+            "eligible": True,
+            "exclusion_reason": None,
+            "exclusion_label": None,
+            "is_main_app": False,
+            "pickable": False,
+            "is_run_app": False,
+        }
+        wizard_facade.record_app_discovery_result(
+            self.team.id,
+            UUID(created["id"]),
+            {
+                "program_id": "posthog-integration",
+                "selection": {
+                    "apps": [
+                        {**option, "path": "apps/web", "is_main_app": True},
+                        {**option, "path": "apps/api"},
+                        {**option, "path": "packages/ui", "eligible": False, "exclusion_reason": "library"},
+                    ],
+                    "default_app": "apps/web",
+                    "has_choice": True,
+                },
+                "nothing_to_set_up": None,
+            },
+        )
+        return created["id"]
+
+    def test_the_creator_picks_the_app_of_a_waiting_cloud_run(self) -> None:
+        run_id = self._waiting_cloud_run()
+        waiting = self.client.get(self._url(run_id)).json()["app_selection"]
+
+        with patch("products.wizard.backend.temporal.client.signal_app_picked") as signal:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(self._url(f"{run_id}/app_selection/"), {"app_path": "apps/api"})
+            again = self.client.post(self._url(f"{run_id}/app_selection/"), {"app_path": "apps/web"})
+
+        self.assertEqual((waiting["selected_app"], waiting["default_app"]), (None, "apps/web"))
+        self.assertIsNotNone(waiting["expires_at"])
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        selection = response.json()["app_selection"]
+        self.assertEqual(
+            (selection["selected_app"], selection["picked_by"], selection["expires_at"]),
+            ("apps/api", "person", None),
+        )
+        signal.assert_called_once_with(UUID(run_id))
+        self.assertEqual(again.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(again.json()["code"], "selection_not_pending")
+
+    @parameterized.expand(
+        [
+            ("a_app_the_program_cannot_use", "creator", "packages/ui", status.HTTP_400_BAD_REQUEST),
+            ("a_app_that_is_not_listed", "creator", "apps/admin", status.HTTP_400_BAD_REQUEST),
+            ("another_user", "teammate", "apps/api", status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_a_pick_is_refused_for(self, _name: str, who: str, app: str, expected: int) -> None:
+        run_id = self._waiting_cloud_run()
+        if who == "teammate":
+            self.client.force_login(User.objects.create_and_join(self.organization, "teammate@posthog.com", None))
+
+        with patch("products.wizard.backend.temporal.client.signal_app_picked") as signal:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(self._url(f"{run_id}/app_selection/"), {"app_path": app})
+
+        self.assertEqual(response.status_code, expected)
+        signal.assert_not_called()
+        selection = WizardRun.objects.for_team(self.team.id).get(id=run_id).app_selection
+        assert selection is not None
+        self.assertIsNone(selection["selected_app"])
 
     @patch("products.wizard.backend.logic.artifacts.service.object_storage.write")
     def test_list_run_artifacts(self, _write) -> None:

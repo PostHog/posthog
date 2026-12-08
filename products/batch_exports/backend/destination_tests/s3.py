@@ -1,17 +1,18 @@
 import collections.abc
 
+from posthog.storage.customer_s3 import (
+    AWSCredentials,
+    InvalidCredentialsError,
+    PolicyStatement,
+    get_credentials_using_user_aws_role,
+    s3_client,
+)
+
 from products.batch_exports.backend.destination_tests.base import (
     DestinationTest,
     DestinationTestStep,
     DestinationTestStepResult,
     Status,
-)
-from products.batch_exports.backend.service import AWSCredentials
-from products.batch_exports.backend.temporal.destinations.s3_batch_export import (
-    InvalidCredentialsError,
-    PolicyStatement,
-    get_credentials_using_user_aws_role,
-    s3_client,
 )
 
 
@@ -280,7 +281,7 @@ class AwsS3DestinationTest(DestinationTest):
 
         integration = kwargs.get("integration", None)
         if integration is not None:
-            self.organization_id = integration.team.organization_id
+            self.organization_id = integration["organization_id"]
 
     @property
     def steps(self) -> collections.abc.Sequence[DestinationTestStep]:

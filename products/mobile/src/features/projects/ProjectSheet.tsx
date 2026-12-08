@@ -1,10 +1,15 @@
-import { type ReactElement, type ReactNode, useEffect, useMemo, useState } from 'react'
-import { ActivityIndicator, ScrollView, Text, TextInput, View } from 'react-native'
+import { type ReactElement, type ReactNode, useEffect, useState } from 'react'
+import { ActivityIndicator, Keyboard, ScrollView, Text, TextInput, View } from 'react-native'
+
+import { recentProjects } from '@/auth/account'
 import { type AuthProject, useAuthStore } from '@/auth/authStore'
 import { DEMO_PROJECT_NAME } from '@/demo/briefings'
 import { useDemoMode } from '@/demo/demoMode'
+import { Avatar } from '@/ui/Avatar'
 import { FloatingCard } from '@/ui/FloatingCard'
 import { CheckIcon } from '@/ui/icons/CheckIcon'
+import { ChevronLeftIcon } from '@/ui/icons/ChevronLeftIcon'
+import { ChevronRightIcon } from '@/ui/icons/ChevronRightIcon'
 import { CloseIcon } from '@/ui/icons/CloseIcon'
 import { SearchIcon } from '@/ui/icons/SearchIcon'
 import { Pressable44 } from '@/ui/Pressable44'
@@ -14,7 +19,7 @@ import { usePickerCardStyle } from '@/ui/usePickerCardStyle'
 import { useSceneDimensions } from '@/ui/useSceneDimensions'
 import { topOffset, useScreenInsets } from '@/ui/useScreenInsets'
 
-import { filterProjects, groupByOrganization } from './projectList'
+import { filterProjects } from './projectList'
 
 interface ProjectSheetProps {
     visible: boolean
@@ -27,13 +32,13 @@ const DEMO_PROJECT: AuthProject = { id: 0, name: DEMO_PROJECT_NAME, organization
 const DEMO_PROJECTS = [DEMO_PROJECT]
 
 interface ProjectRowProps {
-    compact?: boolean
+    compact: boolean
     project: AuthProject
     selected: boolean
     onPress: () => void
 }
 
-function ProjectRow({ compact = false, project, selected, onPress }: ProjectRowProps): ReactElement {
+function ProjectRow({ compact, project, selected, onPress }: ProjectRowProps): ReactElement {
     const styles = useStyles()
     const colors = useColors()
     return (
@@ -41,14 +46,22 @@ function ProjectRow({ compact = false, project, selected, onPress }: ProjectRowP
             onPress={onPress}
             accessibilityRole="radio"
             accessibilityState={{ checked: selected }}
-            accessibilityLabel={project.name}
+            accessibilityLabel={[project.name, project.organizationName].filter(Boolean).join(', ')}
             pressedBackground={colors.background}
             style={[styles.row, compact && { minHeight: 44 }]}
             testID={`project-sheet-${project.id}`}
         >
-            <Text style={styles.rowLabel} numberOfLines={1}>
-                {project.name}
-            </Text>
+            {project.organizationName ? <Avatar name={project.organizationName} seed={project.organizationId} /> : null}
+            <View style={styles.labels}>
+                <Text style={styles.rowLabel} numberOfLines={1}>
+                    {project.name}
+                </Text>
+                {project.organizationName ? (
+                    <Text style={styles.subtitle} numberOfLines={1}>
+                        {project.organizationName}
+                    </Text>
+                ) : null}
+            </View>
             {selected ? <CheckIcon size={iconSizes.control} /> : null}
         </Pressable44>
     )
@@ -59,23 +72,43 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
     const { colors, scheme } = useTheme()
     const insets = useScreenInsets()
     const { height: windowHeight } = useSceneDimensions()
-    const compact = windowHeight < 480
     const top = topOffset(insets, 120)
-    const cardHeight = Math.max(320, Math.round((windowHeight - top) * 0.52))
-    const cardStyle = usePickerCardStyle(top, cardHeight)
+    const compact = windowHeight < 480
+    const cardStyle = usePickerCardStyle(top, Math.min(490, Math.max(300, windowHeight * 0.59)))
     const demo = useDemoMode((state) => state.enabled)
     const storeProjects = useAuthStore((state) => state.projects)
     const storeProjectId = useAuthStore((state) => state.projectId)
+    const history = useAuthStore((state) => state.recentProjectIds)
+    const organizations = useAuthStore((state) => state.organizations)
     const accountLoading = useAuthStore((state) => state.accountLoading)
     const accountError = useAuthStore((state) => state.accountError)
     const reloadAccount = useAuthStore((state) => state.reloadAccount)
     const [query, setQuery] = useState('')
+
+    const [page, setPage] = useState<'recent' | 'organizations' | 'projects'>('recent')
+    const [organizationId, setOrganizationId] = useState<string | null>(null)
+
+    function navigate(next: typeof page): void {
+        Keyboard.dismiss()
+        setQuery('')
+        setPage(next)
+    }
+
+    function back(): void {
+        if (page === 'recent') {
+            onClose()
+        } else {
+            navigate(page === 'projects' ? 'organizations' : 'recent')
+        }
+    }
 
     useEffect(() => {
         if (!visible) {
             return
         }
         setQuery('')
+        setPage('recent')
+        setOrganizationId(null)
         // Picks up a project created on the web since launch.
         if (!demo && !useAuthStore.getState().accountLoading) {
             void reloadAccount()
@@ -84,9 +117,32 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
 
     const projects = demo ? DEMO_PROJECTS : storeProjects
     const projectId = demo ? DEMO_PROJECT.id : storeProjectId
-    const showOrganizations = useMemo(() => groupByOrganization(projects).length > 1, [projects])
-    const trimmed = query.trim()
-    const groups = useMemo(() => groupByOrganization(filterProjects(projects, query)), [projects, query])
+    const needle = query.trim().toLowerCase()
+    const organization = organizations.find((item) => item.id === organizationId)
+    const title =
+        page === 'recent'
+            ? 'Switch project'
+            : page === 'organizations'
+              ? 'Organizations'
+              : (organization?.name ?? 'Projects')
+    const searchLabel =
+        page === 'recent'
+            ? 'Find an organization or project'
+            : page === 'organizations'
+              ? 'Find an organization'
+              : 'Find a project'
+    const showingRecent = page === 'recent' && !needle
+    const matchingOrganizations = organizations.filter((item) => item.name.toLowerCase().includes(needle))
+    let listedProjects: AuthProject[] = []
+    if (showingRecent) {
+        listedProjects = recentProjects(projects, [projectId, ...(demo ? [] : history)])
+    } else if (page === 'projects') {
+        listedProjects = projects.filter(
+            (project) => project.organizationId === organizationId && project.name.toLowerCase().includes(needle)
+        )
+    } else if (page === 'recent') {
+        listedProjects = filterProjects(projects, query)
+    }
 
     const pick = (project: AuthProject): void => {
         if (project.id === projectId) {
@@ -123,7 +179,7 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
                 {retry}
             </View>
         )
-    } else if (projects.length === 0) {
+    } else if (projects.length === 0 && page === 'recent') {
         content = (
             <Text style={styles.empty}>
                 Your account has no projects you can open. Create one in PostHog on the web.
@@ -132,30 +188,42 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
     } else {
         content = (
             <>
-                {groups.flatMap((group) => [
-                    ...(showOrganizations
-                        ? [
-                              <Text
-                                  key={`org-${group.id}`}
-                                  style={[type.eyebrow, styles.organization]}
-                                  numberOfLines={1}
-                              >
-                                  {group.name.toUpperCase()}
-                              </Text>,
-                          ]
-                        : []),
-                    ...group.projects.map((project) => (
-                        <ProjectRow
-                            compact={compact}
-                            key={project.id}
-                            project={project}
-                            selected={project.id === projectId}
-                            onPress={() => pick(project)}
-                        />
-                    )),
-                ])}
-                {groups.length === 0 && trimmed ? (
-                    <Text style={styles.empty}>No projects match "{trimmed}"</Text>
+                {showingRecent ? <Text style={[type.eyebrow, styles.organization]}>RECENT PROJECTS</Text> : null}
+                {page === 'organizations'
+                    ? matchingOrganizations.map((item) => (
+                          <Pressable44
+                              key={item.id}
+                              accessibilityLabel={item.name}
+                              style={styles.row}
+                              pressedBackground={colors.background}
+                              onPress={() => {
+                                  setOrganizationId(item.id)
+                                  navigate('projects')
+                              }}
+                          >
+                              <Avatar name={item.name} seed={item.id} />
+                              <Text style={[styles.rowLabel, styles.labels]} numberOfLines={1}>
+                                  {item.name}
+                              </Text>
+                              <ChevronRightIcon size={iconSizes.inline} />
+                          </Pressable44>
+                      ))
+                    : listedProjects.map((project) => (
+                          <ProjectRow
+                              compact={compact}
+                              key={project.id}
+                              project={project}
+                              selected={project.id === projectId}
+                              onPress={() => pick(project)}
+                          />
+                      ))}
+                {page === 'organizations' && matchingOrganizations.length === 0 ? (
+                    <Text style={styles.empty}>No organizations match your search.</Text>
+                ) : null}
+                {page !== 'organizations' && listedProjects.length === 0 ? (
+                    <Text style={styles.empty}>
+                        {needle ? 'No projects match your search.' : 'No accessible projects.'}
+                    </Text>
                 ) : null}
                 {demo ? (
                     <Text style={styles.note}>
@@ -174,14 +242,21 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
     return (
         <FloatingCard
             visible={visible}
-            onClose={onClose}
-            accessibilityLabel="Project"
+            onClose={back}
+            accessibilityLabel={title}
             testID="project-sheet"
             style={[styles.card, compact && styles.cardCompact, cardStyle]}
         >
             <View style={compact ? styles.controlsCompact : undefined}>
                 <View style={[styles.header, compact && styles.headerCompact]}>
-                    <Text style={styles.title}>Project</Text>
+                    {page !== 'recent' ? (
+                        <Pressable44 accessibilityLabel="Back" style={styles.close} onPress={back}>
+                            <ChevronLeftIcon size={iconSizes.control} />
+                        </Pressable44>
+                    ) : null}
+                    <Text style={styles.title} numberOfLines={1}>
+                        {title}
+                    </Text>
                     <Pressable44
                         onPress={onClose}
                         accessibilityLabel="Close"
@@ -196,22 +271,35 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
                     <TextInput
                         value={query}
                         onChangeText={setQuery}
-                        placeholder="Find a project…"
+                        placeholder={`${searchLabel}…`}
                         placeholderTextColor={colors.tertiary}
                         keyboardAppearance={scheme}
-                        autoFocus
-                        autoCorrect={false}
                         disableFullscreenUI
+                        autoCorrect={false}
                         autoCapitalize="none"
                         style={styles.input}
-                        accessibilityLabel="Search projects"
+                        accessibilityLabel={searchLabel}
                         testID="project-search"
                     />
                 </View>
             </View>
-            <ScrollView style={[styles.list, compact && { marginTop: 2 }]} keyboardShouldPersistTaps="handled">
+            <ScrollView
+                key={page}
+                style={[styles.list, compact && { marginTop: 2 }]}
+                keyboardShouldPersistTaps="handled"
+            >
                 {content}
             </ScrollView>
+            {showingRecent && !demo && organizations.length > 0 ? (
+                <Pressable44
+                    style={[styles.row, styles.browse]}
+                    pressedBackground={colors.background}
+                    onPress={() => navigate('organizations')}
+                >
+                    <Text style={[styles.rowLabel, styles.labels]}>Browse organizations</Text>
+                    <ChevronRightIcon size={iconSizes.inline} />
+                </Pressable44>
+            ) : null}
         </FloatingCard>
     )
 }
@@ -234,6 +322,7 @@ const useStyles = createStyles(({ colors }) => ({
         height: 44,
         marginTop: 0,
     },
+
     card: {
         left: 14,
         right: 14,
@@ -244,9 +333,11 @@ const useStyles = createStyles(({ colors }) => ({
     header: {
         flexDirection: 'row',
         alignItems: 'center',
+        gap: 8,
         justifyContent: 'space-between',
     },
     title: {
+        flexShrink: 1,
         ...type.sheetTitle,
         color: colors.ink,
     },
@@ -296,11 +387,12 @@ const useStyles = createStyles(({ colors }) => ({
         borderRadius: radii.card,
     },
     rowLabel: {
-        ...type.label,
+        ...type.bodyStrong,
         color: colors.ink,
-        flex: 1,
-        minWidth: 0,
     },
+    labels: { flex: 1, minWidth: 0 },
+    subtitle: { ...type.meta, color: colors.secondary },
+    browse: { borderTopWidth: 1, borderTopColor: colors.border, borderRadius: 0, marginTop: 4 },
     loading: {
         paddingVertical: 20,
     },

@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Provider } from 'kea'
 
@@ -29,6 +29,7 @@ describe('GitHubRepositoryCombobox', () => {
                                     name: firstPage ? 'archived' : 'active',
                                     full_name: firstPage ? 'example-org/archived' : 'example-org/active',
                                     archived: firstPage,
+                                    private: firstPage,
                                 },
                             ],
                             has_more: firstPage && hasMore,
@@ -76,16 +77,18 @@ describe('GitHubRepositoryCombobox', () => {
         expect(onChange).toHaveBeenCalledWith('example-org/active')
     })
 
-    it('loads later pages without a load-more click when loadAll is set', async () => {
+    it('loads later pages without a load-more click when loadAll is set, labelling each visibility', async () => {
         hasMore = true
         render(
             <Provider>
-                <GitHubRepositoryCombobox integrationId={123} value="" onChange={jest.fn()} loadAll />
+                <GitHubRepositoryCombobox integrationId={123} value="" onChange={jest.fn()} loadAll showVisibility />
             </Provider>
         )
         await userEvent.click(screen.getByRole('combobox'))
-        expect(await screen.findByText('example-org/archived')).toBeVisible()
-        expect(await screen.findByText('example-org/active')).toBeVisible()
+        const privateRepo = await screen.findByText('example-org/archived')
+        const publicRepo = await screen.findByText('example-org/active')
+        expect(within(privateRepo.parentElement as HTMLElement).getByText('Private')).toBeVisible()
+        expect(within(publicRepo.parentElement as HTMLElement).getByText('Public')).toBeVisible()
         expect(screen.queryByText('Load more')).not.toBeInTheDocument()
     })
 

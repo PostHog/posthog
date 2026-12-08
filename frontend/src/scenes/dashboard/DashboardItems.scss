@@ -18,11 +18,13 @@
         display: none;
     }
 
-    &.dashboard-layout-gesture {
-        .DashboardGridBackground {
-            display: block;
-        }
+    &.dashboard-layout-gesture .DashboardGridBackground {
+        display: block;
+    }
 
+    // Only a drag needs the drop space. Adding it on resize grows every band above the tile,
+    // which pushes the tile away from the pointer at resize start and back again on release.
+    &.dashboard-tile-drag {
         // Dragging is bounded to the grid's clientHeight, so padding (counted only under content-box)
         // opens room below the last tile to drop it into a new row.
         .dashboard-drop-space-end {

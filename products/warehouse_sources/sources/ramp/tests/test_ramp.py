@@ -111,18 +111,20 @@ class TestCheckEndpointAccess:
 
 class TestGetRows:
     @pytest.mark.parametrize(
-        "endpoint, incremental, expected_from_date, expected_page_size, expected_sort_mode",
+        "endpoint, incremental, cursor_param, expected_cursor, expected_page_size, expected_sort_mode",
         [
-            ("transactions", True, "2024-01-02T00:00:00Z", PAGE_SIZE, "desc"),
-            ("transfers", True, "2024-01-02T00:00:00Z", PAGE_SIZE, None),
-            ("statements", True, "2024-01-02T00:00:00Z", 10, None),
-            ("transfers", False, None, PAGE_SIZE, None),
-            ("statements", False, None, 10, None),
-            ("locations", False, None, PAGE_SIZE, "asc"),
+            ("transactions", True, "from_date", "2024-01-02T00:00:00Z", PAGE_SIZE, "desc"),
+            ("transfers", True, "from_date", "2024-01-02T00:00:00Z", PAGE_SIZE, None),
+            ("statements", True, "from_date", "2024-01-02T00:00:00Z", 10, None),
+            ("receipts", True, "created_after", "2024-01-02T00:00:00Z", PAGE_SIZE, None),
+            ("transfers", False, "from_date", None, PAGE_SIZE, None),
+            ("statements", False, "from_date", None, 10, None),
+            ("receipts", False, "created_after", None, PAGE_SIZE, None),
+            ("locations", False, "from_date", None, PAGE_SIZE, "asc"),
         ],
     )
     def test_request_shaping_and_sort_mode(
-        self, endpoint, incremental, expected_from_date, expected_page_size, expected_sort_mode
+        self, endpoint, incremental, cursor_param, expected_cursor, expected_page_size, expected_sort_mode
     ):
         result = _source(
             endpoint,
@@ -133,7 +135,7 @@ class TestGetRows:
 
         assert result.raised is None
         data_requests = [request for request in result.requests if request.path.endswith(f"/{endpoint}")]
-        assert data_requests[0].param("from_date") == expected_from_date
+        assert data_requests[0].param(cursor_param) == expected_cursor
         assert data_requests[0].param("page_size") == str(expected_page_size)
         assert result.response is not None
         assert result.response.sort_mode == expected_sort_mode
@@ -146,6 +148,11 @@ class TestGetRows:
             ("entities", "entities", "entities:read"),
             ("transfers", "transfers", "transfers:read"),
             ("statements", "statements", "statements:read"),
+            ("cashbacks", "cashbacks", "cashbacks:read"),
+            ("accounting_fields", "accounting/fields", "accounting:read"),
+            ("receipts", "receipts", "receipts:read"),
+            ("item_receipts", "item-receipts", "item_receipts:read"),
+            ("spend_programs", "spend-programs", "spend_programs:read"),
         ],
     )
     def test_endpoints_mint_only_their_own_scope_and_walk_pages(self, endpoint, path, scope):
@@ -230,3 +237,34 @@ class TestGetRows:
         token_request = next(request for request in result.requests if request.path.endswith("/token"))
         token_body = parse_qs((token_request.body or b"").decode())
         assert token_body["scope"] == ["vendors:read"]
+
+    def test_accounting_field_options_fan_out_over_fields_by_ramp_id(self):
+        script = route(
+            {
+                "/token": [_token()],
+                "/developer/v1/accounting/fields": [
+                    _page(
+                        [{"ramp_id": "f1", "id": "ERP-1"}],
+                        next_url="https://api.ramp.com/developer/v1/accounting/fields?start=f1",
+                    ),
+                    _page([{"ramp_id": "f2", "id": None}]),
+                ],
+                "/developer/v1/accounting/field-options": [
+                    _page(
+                        [{"ramp_id": "o1", "value": "Marketing"}],
+                        next_url="https://api.ramp.com/developer/v1/accounting/field-options?field_id=f1&start=o1",
+                    ),
+                    _page([{"ramp_id": "o2", "value": "Sales"}]),
+                    _page([{"ramp_id": "o3", "value": "North"}]),
+                ],
+            }
+        )
+        config = RampSourceConfig(environment="production", client_id="cid", client_secret="sec")
+        result = SourceDriver(RampSource(), config).run("accounting_field_options", script)
+
+        assert result.raised is None
+        assert [(row["field_id"], row["ramp_id"]) for row in result.rows] == [("f1", "o1"), ("f1", "o2"), ("f2", "o3")]
+        option_requests = [request for request in result.requests if request.path.endswith("/field-options")]
+        assert [request.param("field_id") for request in option_requests] == ["f1", "f1", "f2"]
+        token_request = next(request for request in result.requests if request.path.endswith("/token"))
+        assert parse_qs((token_request.body or b"").decode())["scope"] == ["accounting:read"]

@@ -14,7 +14,7 @@ from products.signals.backend.personal_ranking.candidates import Candidate, Need
 from products.signals.backend.personal_ranking.config import PersonalRankingConfig
 from products.signals.backend.personal_ranking.inbox_activity import InboxActivityBlock
 
-PROMPT_VERSION = 12
+PROMPT_VERSION = 13
 
 Tier = Literal["top", "worth_a_look", "later"]
 TIERS: tuple[Tier, ...] = get_args(Tier)
@@ -24,6 +24,11 @@ _NEEDS_YOU_LABELS: dict[NeedsYouKind, str] = {
     "suggested_reviewer": "suggested reviewer",
     "claimed": "claimed by them",
     "waiting_on_input": "waiting on their input",
+}
+_REVIEW_DECISION_LABELS: dict[str, str] = {
+    "approved": "approved",
+    "changes_requested": "changes requested",
+    "review_required": "review required",
 }
 _THEME_LIMIT = 12
 _PRODUCT_LIMIT = 10
@@ -133,8 +138,11 @@ To pick and order the best {config.rank_top}:
 - Prefer the reports that match their themes, the objects they own or watch, and the products they work in.{working_now_rule}
 - Most candidates name them as suggested reviewer, so that fact alone does not move a report up.
 - The status in a report's first line, such as `pending_input`, is the report's own state, not a fact about this person. A report with no `needs you` line does not need them, whatever its status.
-- Use the ranking model's lift as evidence of value. Prefer lift to the raw probability. A report with an open pull request is cheap to finish.
-- Old reports with no activity and reports far from their work go last.
+- Use the ranking model's lift as evidence of value. Prefer lift to the raw probability.
+- The PR field in a report's first line gives the state of its pull request, then its review decision, then `conflict` or `CI failing` when GitHub reports them. A PR field with no `conflict` or `CI failing` says nothing about them.
+- A report with an open pull request is cheap to finish. An approved pull request that is not merged is the cheapest work in the inbox, so it moves up however old the report is.
+- An approved pull request with `conflict` or `CI failing` is stuck, not finished. It moves up most when it is claimed by them or names them as suggested reviewer, and its next step names what blocks it, as in "Resolve the conflict and merge."
+- Old reports with no activity and reports far from their work go last. This does not apply to a report with an approved open pull request.
 - When the person has a focus, it outranks their usual themes.
 
 Output:
@@ -229,13 +237,21 @@ def _scores(candidate: Candidate) -> str | None:
     )
 
 
+def _pull_request(candidate: Candidate) -> str:
+    if not candidate.pull_request_state:
+        return "no PR"
+    facts = [f"PR {candidate.pull_request_state}"]
+    if review := _REVIEW_DECISION_LABELS.get(candidate.review_decision or ""):
+        facts.append(review)
+    if candidate.pull_request_conflict:
+        facts.append("conflict")
+    if candidate.pull_request_ci_failing:
+        facts.append("CI failing")
+    return ", ".join(facts)
+
+
 def render_candidate(candidate: Candidate, now: datetime.datetime) -> str:
-    header = [
-        candidate.ref,
-        candidate.priority or "no priority",
-        candidate.status,
-        f"PR {candidate.pull_request_state}" if candidate.pull_request_state else "no PR",
-    ]
+    header = [candidate.ref, candidate.priority or "no priority", candidate.status, _pull_request(candidate)]
     source = ", ".join(candidate.source_products)
     if candidate.scout_name:
         source = f"{source} (scout {candidate.scout_name})" if source else f"scout {candidate.scout_name}"

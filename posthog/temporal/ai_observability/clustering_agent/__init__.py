@@ -1,20 +1,13 @@
-"""Shared machinery for LangGraph cluster-labeling agents across analysis levels.
-
-The trace/generation labeling agent (``trace_clustering/labeling_agent``) and the
-evaluation labeling agent (``evaluation_clustering/labeling_agent``) are
-structurally parallel — same ReAct loop, same ChatOpenAI guardrails, same
-default-label fallback. This package holds the mechanics both would otherwise
-duplicate; the level-specific prompts, tools, and state TypedDicts live with
-each individual agent so per-level prompt iteration stays local.
-"""
+"""Labeling helpers for trace and generation clusters."""
 
 from collections.abc import Mapping
 
 from langchain_openai import ChatOpenAI
 
 from posthog.temporal.ai_observability.llm_endpoint import build_flex_first_chat_client
-from posthog.temporal.ai_observability.trace_clustering.constants import NOISE_CLUSTER_ID
 from posthog.temporal.ai_observability.trace_clustering.models import ClusterLabel
+
+from products.ai_observability.backend.facade.clustering_runtime import NOISE_CLUSTER_ID
 
 
 def get_labeling_llm(
@@ -29,8 +22,7 @@ def get_labeling_llm(
 ) -> ChatOpenAI:
     """Return a ChatOpenAI client for cluster labeling.
 
-    Shared by the trace and evaluation labeling agents. Routes through the
-    ai-gateway when configured; see
+    Routes through the ai-gateway when configured; see
     ``posthog.temporal.ai_observability.llm_endpoint``. Enforces the same
     guardrail as before: AI features only run in Cloud or local DEBUG builds.
 
@@ -61,9 +53,7 @@ def fill_missing_labels(
 
     If the agent hit its iteration cap, some clusters may have no label yet.
     This fills in sensible defaults so downstream emission never crashes on
-    missing keys. Level-specific callers can override the outlier copy —
-    e.g. the evaluation agent uses domain terminology like "Uncategorized
-    evaluations" instead of the generic trace wording.
+    missing keys.
     """
     result: dict[int, ClusterLabel] = {}
     for cluster_id, size in cluster_sizes.items():

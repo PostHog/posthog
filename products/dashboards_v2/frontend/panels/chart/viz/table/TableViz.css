@@ -1,0 +1,6 @@
+.TableViz {
+    --quill-table-sticky-bg: var(--tile-bg, var(--card));
+
+    flex: 1 1 0%;
+    min-height: 0;
+}

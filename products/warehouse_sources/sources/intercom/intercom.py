@@ -49,10 +49,12 @@ class IntercomResumeConfig:
     # Search fan-outs (conversation_parts, contact_notes, ...): parents in the page at `cursor`
     # whose children are already yielded.
     completed_conversation_ids: list[str] = dataclasses.field(default_factory=list)
-    # company_segments: every company id that sorts at or before this one is already yielded.
+    # company_segments, company_notes: every company id that sorts at or before this one is already yielded.
     last_company_id: str | None = None
     # Page-number list endpoints: the next page to fetch.
     page: int | None = None
+    # office_hours_exceptions: every schedule id that sorts at or before this one is already yielded.
+    last_office_hours_schedule_id: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -493,27 +495,36 @@ def _fetch_handling_events(session: Session, conversation: dict[str, Any]) -> li
     return events
 
 
-_CONTACT_NOTES_MAX_PAGES = 100
+_NOTES_MAX_PAGES = 100
 
 
-def _fetch_contact_notes(session: Session, contact: dict[str, Any]) -> list[dict[str, Any]]:
-    page_size = INTERCOM_ENDPOINTS["contact_notes"].page_size
+def _fetch_notes(session: Session, parent: str, parent_id: str, page_size: int) -> list[dict[str, Any]]:
     notes: list[dict[str, Any]] = []
     page = 1
     while True:
-        payload = _intercom_get(
-            session, f"/contacts/{contact['id']}/notes", params={"page": page, "per_page": page_size}
-        )
+        payload = _intercom_get(session, f"/{parent}/{parent_id}/notes", params={"page": page, "per_page": page_size})
         notes.extend(payload.get("data") or [])
         pages = payload.get("pages") or {}
         # Stop unless the response confirms it served the requested page, so a version that
         # ignores `page` cannot return the first page again.
         if pages.get("page") != page or page >= (pages.get("total_pages") or 0):
             return notes
-        if page >= _CONTACT_NOTES_MAX_PAGES:
-            logger.warning("intercom_contact_notes_page_cap_reached", contact_id=contact["id"], pages=page)
+        if page >= _NOTES_MAX_PAGES:
+            logger.warning("intercom_notes_page_cap_reached", parent=parent, parent_id=parent_id, pages=page)
             return notes
         page += 1
+
+
+def _fetch_contact_notes(session: Session, contact: dict[str, Any]) -> list[dict[str, Any]]:
+    return _fetch_notes(session, "contacts", contact["id"], INTERCOM_ENDPOINTS["contact_notes"].page_size)
+
+
+def _fetch_company_segments(session: Session, company_id: str) -> list[dict[str, Any]]:
+    return _intercom_get(session, f"/companies/{company_id}/segments").get("data") or []
+
+
+def _fetch_company_notes(session: Session, company_id: str) -> list[dict[str, Any]]:
+    return _fetch_notes(session, "companies", company_id, INTERCOM_ENDPOINTS["company_notes"].page_size)
 
 
 def _conversation_parts_generator(
@@ -710,13 +721,14 @@ def _drain_company_ids(session: Session, after_page: Callable[[], None] | None =
     raise AssertionError("unreachable")
 
 
-def _company_segments_generator(
+def _company_children_generator(
     session: Session,
     resumable_source_manager: ResumableSourceManager[IntercomResumeConfig] | None = None,
-) -> Iterator[dict[str, Any]]:
-    """Walk all companies and yield each attached segment with `company_id`
-    injected. Full refresh — Intercom has no server-side timestamp filter on
-    either parent or child.
+    fetch_children: Callable[[Session, str], list[dict[str, Any]]] = _fetch_company_segments,
+) -> Iterator[list[dict[str, Any]]]:
+    """Walk all companies and yield the rows `fetch_children` returns for each one
+    (segments by default) with `company_id` injected. Full refresh — Intercom has
+    no server-side timestamp filter on either parent or child.
 
     The scroll is drained up front rather than interleaved with the per-company
     segment fetches: Intercom expires an idle companies scroll after ~1 minute,
@@ -740,18 +752,56 @@ def _company_segments_generator(
         if last_company_id is not None and company_id <= last_company_id:
             continue
         try:
-            payload = _intercom_get(session, f"/companies/{company_id}/segments")
+            children = fetch_children(session, company_id)
         except HTTPError as exc:
             if not _is_not_found(exc):
                 raise
             logger.warning("intercom_company_not_found", company_id=company_id)
-        else:
-            for seg in payload.get("data", []) or []:
-                seg["company_id"] = company_id
-                yield seg
+            children = []
+        for child in children:
+            child["company_id"] = company_id
+        # The children of one company are yielded as one item, so the cursor staged before it
+        # covers exactly that item.
         if resumable_source_manager is not None:
             resumable_source_manager.save_state(IntercomResumeConfig(last_company_id=company_id))
-            # Most companies have no segments, so the fan-out can make many requests between rows.
+        if children:
+            yield children
+        if resumable_source_manager is not None:
+            # Most companies have no segments or notes, so the fan-out can make many requests between rows.
+            resumable_source_manager.safe_point()
+
+
+def _office_hours_exceptions_generator(
+    session: Session,
+    resumable_source_manager: ResumableSourceManager[IntercomResumeConfig] | None = None,
+) -> Iterator[list[dict[str, Any]]]:
+    """Yield the exceptions of every office hours schedule, with `office_hours_schedule_id` set.
+
+    Neither list is paged. The schedule ids are sorted so that a resume skips every
+    schedule that sorts at or before the saved one."""
+    resume = _load_resume_state(resumable_source_manager)
+    last_schedule_id = resume.last_office_hours_schedule_id if resume is not None else None
+    schedules = _intercom_get(session, INTERCOM_ENDPOINTS["office_hours_schedules"].path).get("data") or []
+    for schedule_id in sorted(str(schedule["id"]) for schedule in schedules):
+        if last_schedule_id is not None and schedule_id <= last_schedule_id:
+            continue
+        try:
+            exceptions = (
+                _intercom_get(session, f"/office_hours_schedules/{schedule_id}/office_hours_exceptions").get("data")
+                or []
+            )
+        except HTTPError as exc:
+            if not _is_not_found(exc):
+                raise
+            logger.warning("intercom_office_hours_schedule_not_found", office_hours_schedule_id=schedule_id)
+            exceptions = []
+        for exception in exceptions:
+            exception["office_hours_schedule_id"] = schedule_id
+        if resumable_source_manager is not None:
+            resumable_source_manager.save_state(IntercomResumeConfig(last_office_hours_schedule_id=schedule_id))
+        if exceptions:
+            yield exceptions
+        if resumable_source_manager is not None:
             resumable_source_manager.safe_point()
 
 
@@ -807,7 +857,7 @@ def _substream_items(
     db_incremental_field_last_value: Optional[Any],
     resumable_source_manager: ResumableSourceManager[IntercomResumeConfig] | None = None,
     cursor_manager: SourceCursorManager[IntercomConversationCursor] | None = None,
-) -> Iterator[dict[str, Any]]:
+) -> Iterator[dict[str, Any]] | Iterator[list[dict[str, Any]]]:
     if endpoint == "conversation_parts":
         if not incremental_field:
             # Substream still works without an incremental field — we just
@@ -835,7 +885,11 @@ def _substream_items(
             parent="contacts",
         )
     if endpoint == "company_segments":
-        return _company_segments_generator(session, resumable_source_manager)
+        return _company_children_generator(session, resumable_source_manager)
+    if endpoint == "company_notes":
+        return _company_children_generator(session, resumable_source_manager, fetch_children=_fetch_company_notes)
+    if endpoint == "office_hours_exceptions":
+        return _office_hours_exceptions_generator(session, resumable_source_manager)
     raise ValueError(f"Unknown Intercom substream endpoint: {endpoint}")
 
 

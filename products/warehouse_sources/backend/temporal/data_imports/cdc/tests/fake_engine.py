@@ -63,6 +63,7 @@ class FakeCDCStreamReader:
         self._key_change_columns: dict[str, frozenset[str]] = {}
         self._last_commit_position: str | None = None
         self.last_rows_consumed = 0
+        self.reconnected = False
 
     def connect(self) -> None:
         return None

@@ -720,7 +720,7 @@ def _get_offset_rows(
         start = _resolve_window_start(config, should_use_incremental_field, db_incremental_field_last_value)
         window_start = _format_datetime(start) if start is not None else None
 
-    params: dict[str, Any] = {"limit": config.page_size}
+    params: dict[str, Any] = {**config.params, "limit": config.page_size}
     if config.window_param and window_start:
         params[config.window_param] = window_start
 

@@ -45,7 +45,17 @@ UPLOAD_MEDIA_PURPOSES = [*MEDIA_PURPOSES, *UPLOAD_ONLY_MEDIA_PURPOSES]
 # These uploads must never be served through the unauthenticated /uploaded_media route.
 # Their owning product provides an authenticated download endpoint instead.
 MEDIA_PURPOSE_DESKTOP_FEEDBACK = "desktop_feedback"
-PRIVATE_MEDIA_PURPOSES = frozenset({MEDIA_PURPOSE_DESKTOP_FEEDBACK})
+# A document a support team member sends on a widget ticket, whose customer has no login.
+# It is unsent from the upload until a ticket message links it.
+MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT = "conversations_private_attachment"
+MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT = "conversations_unsent_private_attachment"
+PRIVATE_MEDIA_PURPOSES = frozenset(
+    {
+        MEDIA_PURPOSE_DESKTOP_FEEDBACK,
+        MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT,
+        MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT,
+    }
+)
 
 # A pending row older than this is abandoned: the presigned URL it was created for expires in
 # minutes, so nothing can complete it, and nothing else revisits it. Generous because the only

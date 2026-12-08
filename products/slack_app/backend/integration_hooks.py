@@ -23,7 +23,7 @@ def before_integration_delete(row: IntegrationRecord) -> None:
         default_integration_id=None
     )
     SlackChannelSettings.objects.filter(
-        default_integration_id__isnull=True, default_repository__isnull=True, untagged_question_mode__isnull=True
+        **{f"{field}__isnull": True for field in SlackChannelSettings.SETTING_FIELDS}
     ).delete()
 
 

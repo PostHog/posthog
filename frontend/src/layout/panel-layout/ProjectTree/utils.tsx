@@ -463,6 +463,7 @@ export function convertFileSystemEntryToTreeDataItem({
         const newRootNodes: TreeDataItem[] = []
         let lastCategory: string | null = null
         for (const node of rootNodes) {
+            // oxlint-disable-next-line react-doctor/js-cache-property-access
             if (node.record?.category && node.record.category !== lastCategory) {
                 newRootNodes.push({
                     id: `${node.id}-category`,

@@ -181,6 +181,20 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "summary_template_results": "The filled-in template sections, each with its name, type, content, and whether AI generated it.",
         },
     },
+    "call_action_items": {
+        "description": "Follow-up tasks extracted from or added to a call, one row per action item. Requires the AI Assist add-on.",
+        "docs_url": "https://developer.aircall.io/api-references/#retrieve-action-items",
+        "columns": {
+            "call_id": "Identifier of the call this action item belongs to.",
+            "id": "Identifier of the action item.",
+            "content": "Text of the action item.",
+            "ai_generated": "Whether AI generated the action item, rather than a user.",
+            "created_at": "Time the action item was created, as an ISO 8601 timestamp in UTC.",
+            "created_by": "Identifier of the user who created the action item. Absent for an AI-generated item.",
+            "updated_at": "Time the action item was last updated, as an ISO 8601 timestamp in UTC.",
+            "updated_by": "Identifier of the user who last updated the action item.",
+        },
+    },
     "campaigns": {
         "description": "An outbound calling Campaign that dials a list of contacts with human agents or an AI Voice Agent.",
         "docs_url": "https://developer.aircall.io/api-references/#campaign",

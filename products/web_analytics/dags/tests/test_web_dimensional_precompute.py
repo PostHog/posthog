@@ -21,6 +21,7 @@ from products.analytics_platform.backend.lazy_computation.lazy_computation_execu
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
 from products.web_analytics.backend.hogql_queries.web_dimensional_precompute import (
     DEFAULT_ROLLOUT_TEAM_IDS_BY_REGION,
+    DIMENSIONAL_TTL_SECONDS,
     SELECTED_TEAM_IDS_ENV_VAR,
     dimensional_team_ids,
     dimensional_ttl_schedule,
@@ -29,12 +30,13 @@ from products.web_analytics.dags.web_dimensional_precompute import (
     BOUNCES_TABLE,
     PRECOMPUTE_CHUNK_DAYS,
     PRECOMPUTE_WINDOW_DAYS,
+    SCHEDULE_INTERVAL_MINUTES,
     STATS_TABLE,
     DimensionalPrecomputeRun,
     TimeSpan,
-    check_web_dimensional_precompute_coverage_op,
+    check_web_dimensional_precompute_coverage,
     chunk_ranges,
-    ensure_web_dimensional_precompute_op,
+    ensure_web_dimensional_precompute,
     precompute_window,
     summarize_coverage,
     team_window,
@@ -266,7 +268,7 @@ class TestEnsureWebDimensionalPrecomputeOp(APIBaseTest):
         t1 = self._make_team("A")
         t2 = self._make_team("B")
         with patch.dict(os.environ, {SELECTED_TEAM_IDS_ENV_VAR: f"{t1.pk},{t2.pk}"}):
-            result = ensure_web_dimensional_precompute_op(dagster.build_op_context())
+            result = ensure_web_dimensional_precompute(dagster.build_op_context())
 
         assert (result.teams, result.failures, result.team_ids) == (2, 0, (t1.pk, t2.pk))
         assert set(result.sample_job_ids) == {
@@ -310,7 +312,7 @@ class TestEnsureWebDimensionalPrecomputeOp(APIBaseTest):
             patch(_SINGLE_CHUNK, 7),
             patch.dict(os.environ, {SELECTED_TEAM_IDS_ENV_VAR: f"{t1.pk}"}),
         ):
-            ensure_web_dimensional_precompute_op(dagster.build_op_context())
+            ensure_web_dimensional_precompute(dagster.build_op_context())
         chunks = [(s, e) for _t, s, e in (c.args for c in stats_mock.call_args_list)]
         assert len(chunks) > 1
         # A read needs both tables for a day, so each chunk builds both before the next, newest first.
@@ -344,7 +346,7 @@ class TestEnsureWebDimensionalPrecomputeOp(APIBaseTest):
         stats_mock.side_effect = stats_side_effect
 
         with patch.dict(os.environ, {SELECTED_TEAM_IDS_ENV_VAR: f"{t1.pk},{t2.pk}"}):
-            result = ensure_web_dimensional_precompute_op(dagster.build_op_context())
+            result = ensure_web_dimensional_precompute(dagster.build_op_context())
 
         assert (result.teams, result.failures) == (2, 1)
         assert (t1.pk, STATS_TABLE) not in result.sample_job_ids
@@ -358,7 +360,7 @@ class TestEnsureWebDimensionalPrecomputeOp(APIBaseTest):
     def test_no_enrolled_team_is_a_noop(self, _name, allowlist, stats_mock, bounces_mock):
         # A non-existent team id in the allowlist is logged and skipped, not fatal.
         with patch.dict(os.environ, {SELECTED_TEAM_IDS_ENV_VAR: allowlist}):
-            result = ensure_web_dimensional_precompute_op(dagster.build_op_context())
+            result = ensure_web_dimensional_precompute(dagster.build_op_context())
         assert (result.teams, result.failures, result.team_ids) == (0, 0, ())
         stats_mock.assert_not_called()
         bounces_mock.assert_not_called()
@@ -367,6 +369,9 @@ class TestEnsureWebDimensionalPrecomputeOp(APIBaseTest):
         tags = web_dimensional_precompute_job.tags
         assert tags["owner"] == "team-analytics"
         assert "dagster/max_runtime" in tags
+
+    def test_current_day_job_expires_before_the_next_run(self):
+        assert DIMENSIONAL_TTL_SECONDS["0d"] < SCHEDULE_INTERVAL_MINUTES * 60
 
 
 class TestCheckWebDimensionalPrecomputeCoverageOp(APIBaseTest):
@@ -417,9 +422,9 @@ class TestCheckWebDimensionalPrecomputeCoverageOp(APIBaseTest):
         with time_machine.travel(_NOW, tick=False):
             if expect_failure:
                 with pytest.raises(dagster.Failure, match=f"team={self.team.pk} table={BOUNCES_TABLE}"):
-                    check_web_dimensional_precompute_coverage_op(dagster.build_op_context(), run)
+                    check_web_dimensional_precompute_coverage(dagster.build_op_context(), run)
             else:
-                check_web_dimensional_precompute_coverage_op(dagster.build_op_context(), run)
+                check_web_dimensional_precompute_coverage(dagster.build_op_context(), run)
 
     def test_table_without_a_ready_result_this_run_fails(self):
         stats_job = self._create_jobs("stats-hash", 10)
@@ -427,7 +432,7 @@ class TestCheckWebDimensionalPrecomputeCoverageOp(APIBaseTest):
         run = self._run({(self.team.pk, STATS_TABLE): str(stats_job.id)}, failures=1)
 
         with time_machine.travel(_NOW, tick=False), pytest.raises(dagster.Failure, match=BOUNCES_TABLE):
-            check_web_dimensional_precompute_coverage_op(dagster.build_op_context(), run)
+            check_web_dimensional_precompute_coverage(dagster.build_op_context(), run)
 
     def test_team_without_sessions_history_in_the_window_is_not_checked(self):
         # The writer builds nothing for a sessions v3 team in a region the v3 backfill has not reached, so the
@@ -442,7 +447,7 @@ class TestCheckWebDimensionalPrecomputeCoverageOp(APIBaseTest):
             ),
             override_settings(CLOUD_DEPLOYMENT="EU"),
         ):
-            check_web_dimensional_precompute_coverage_op(dagster.build_op_context(), self._run({}))
+            check_web_dimensional_precompute_coverage(dagster.build_op_context(), self._run({}))
 
     @patch(_SINGLE_CHUNK, PRECOMPUTE_WINDOW_DAYS)
     def test_run_crossing_utc_midnight_checks_the_writers_day(self):
@@ -464,9 +469,9 @@ class TestCheckWebDimensionalPrecomputeCoverageOp(APIBaseTest):
             ),
             patch.dict(os.environ, {SELECTED_TEAM_IDS_ENV_VAR: str(self.team.pk)}),
         ):
-            run = ensure_web_dimensional_precompute_op(dagster.build_op_context())
+            run = ensure_web_dimensional_precompute(dagster.build_op_context())
 
         assert (run.window.end, run.current_day) == (datetime(2026, 10, 20, tzinfo=UTC), date(2026, 10, 19))
 
         with time_machine.travel(writer_now + timedelta(minutes=15), tick=False):
-            check_web_dimensional_precompute_coverage_op(dagster.build_op_context(), run)
+            check_web_dimensional_precompute_coverage(dagster.build_op_context(), run)

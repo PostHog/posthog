@@ -153,9 +153,8 @@ class AnomalyScoringTickPlan:
     picked_train: int = 0
     scored_stale_model: int = 0
     stale_candidates: int = 0
-    train_backlog_soft: int = 0
-    train_backlog_hard: int = 0
-    older_version_models: int = 0
+    unpicked_train_soft: int = 0
+    unpicked_train_hard: int = 0
     active: int = 0
     active_reasons: dict[str, int] | None = None
     enrolled_teams: int = 0
@@ -225,11 +224,8 @@ class AnomalyScoringTickResult:
     # and the due train candidates left unpicked.
     scored_stale_model: int = 0
     stale_candidates: int = 0
-    train_backlog_soft: int = 0
-    train_backlog_hard: int = 0
-    # Active insights whose stored model was fit with older detector settings, and still scores with them. It falls
-    # to zero as the train pass refits the models after a detector change.
-    older_version_models: int = 0
+    unpicked_train_soft: int = 0
+    unpicked_train_hard: int = 0
     # Active insights of the eligible teams, and how many of them have each activity reason.
     active: int = 0
     active_reasons: dict[str, int] | None = None
@@ -309,9 +305,8 @@ def plan_tick(limit: int | None, now: datetime.datetime) -> AnomalyScoringTickPl
         picked_train=selection.picked_train,
         scored_stale_model=selection.scored_stale_model,
         stale_candidates=selection.stale_candidates,
-        train_backlog_soft=selection.train_backlog_soft,
-        train_backlog_hard=selection.train_backlog_hard,
-        older_version_models=selection.older_version_models,
+        unpicked_train_soft=selection.unpicked_train_soft,
+        unpicked_train_hard=selection.unpicked_train_hard,
         active=selection.active,
         active_reasons=selection.active_reasons,
         enrolled_teams=selection.enrolled_teams,
@@ -722,9 +717,8 @@ def capture_tick(result: AnomalyScoringTickResult) -> None:
         picked_train=result.picked_train,
         scored_stale_model=result.scored_stale_model,
         stale_candidates=result.stale_candidates,
-        train_backlog_soft=result.train_backlog_soft,
-        train_backlog_hard=result.train_backlog_hard,
-        older_version_models=result.older_version_models,
+        unpicked_train_soft=result.unpicked_train_soft,
+        unpicked_train_hard=result.unpicked_train_hard,
         active=result.active,
         active_reasons=result.active_reasons,
         enrolled_teams=result.enrolled_teams,
@@ -775,9 +769,8 @@ def capture_tick(result: AnomalyScoringTickResult) -> None:
             "picked_train": result.picked_train,
             "scored_stale_model": result.scored_stale_model,
             "stale_candidates": result.stale_candidates,
-            "train_backlog_soft": result.train_backlog_soft,
-            "train_backlog_hard": result.train_backlog_hard,
-            "older_version_models": result.older_version_models,
+            "unpicked_train_soft": result.unpicked_train_soft,
+            "unpicked_train_hard": result.unpicked_train_hard,
             "active_insights": result.active,
             **{f"active_{reason}": count for reason, count in (result.active_reasons or {}).items()},
             "enrolled_teams": result.enrolled_teams,
@@ -899,9 +892,8 @@ class AnomalyScoringTickWorkflow:
             picked_train=plan.picked_train,
             scored_stale_model=plan.scored_stale_model,
             stale_candidates=plan.stale_candidates,
-            train_backlog_soft=plan.train_backlog_soft,
-            train_backlog_hard=plan.train_backlog_hard,
-            older_version_models=plan.older_version_models,
+            unpicked_train_soft=plan.unpicked_train_soft,
+            unpicked_train_hard=plan.unpicked_train_hard,
             active=plan.active,
             active_reasons=plan.active_reasons,
             enrolled_teams=plan.enrolled_teams,

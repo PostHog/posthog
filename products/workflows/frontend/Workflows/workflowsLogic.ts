@@ -638,6 +638,12 @@ export const workflowsLogic = kea<workflowsLogicType>([
         loadWorkflowsFailure: ({ error }) => {
             lemonToast.error(`Failed to load workflows: ${error || 'Unknown error'}`)
         },
+        toggleWorkflowStatusFailure: ({ error, errorObject }) => {
+            // initKea leaves a 400 on this action to this listener, so it is not reported as an exception.
+            if (errorObject?.status === 400) {
+                lemonToast.error(errorObject.detail || error, { capturedMessage: 'Workflow status change rejected' })
+            }
+        },
         deleteSelectedWorkflows: () => {
             const ids = Array.from(values.selectedArchivedWorkflowIds)
             if (ids.length === 0) {

@@ -1,16 +1,19 @@
+from posthog.exceptions import ApprovedChangeNotApplied
+
+
 class ApprovalException(Exception):
     """Base exception for approval-related errors"""
 
     pass
 
 
-class PreconditionFailed(ApprovalException):
+class PreconditionFailed(ApprovalException, ApprovedChangeNotApplied):
     """Raised when preconditions for applying a change no longer hold"""
 
     pass
 
 
-class ApplyFailed(ApprovalException):
+class ApplyFailed(ApprovalException, ApprovedChangeNotApplied):
     """Raised when applying an approved change fails"""
 
     pass

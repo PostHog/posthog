@@ -65,7 +65,7 @@ class StytchSource(ResumableSource[StytchSourceConfig, StytchResumeConfig]):
 
 You can find both under [API keys](https://stytch.com/dashboard/api-keys) in your Stytch dashboard. Live credentials (`project-live-...`) sync from `api.stytch.com`; test credentials (`project-test-...`) sync your test environment's data from `test.stytch.com`.
 
-Every Stytch project is either a consumer project or a B2B project, and the two have separate tables. The `users` and `sessions` tables are only available for consumer projects. The `organizations`, `members`, `sso_connections`, `organization_connected_apps` and `member_connected_apps` tables are only available for B2B projects. The `rbac_policy` table works for both.""",
+Every Stytch project is either a consumer project or a B2B project, and the two have separate tables. The `users`, `sessions` and `user_connected_apps` tables are only available for consumer projects. The `organizations`, `members`, `sso_connections`, `organization_connected_apps`, `member_connected_apps`, `scim_connections` and `scim_groups` tables are only available for B2B projects. The `rbac_policy`, `connected_apps` and `m2m_clients` tables work for both.""",
             iconPath="/static/services/stytch.png",
             docsUrl="https://posthog.com/docs/cdp/sources/stytch",
             releaseStatus=ReleaseStatus.GA,

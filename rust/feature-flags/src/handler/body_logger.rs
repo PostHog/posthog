@@ -15,6 +15,7 @@ use crate::api::instance_setting::{constance_key, fetch_instance_setting_raw_val
 use crate::api::types::{FlagDetails, FlagDetailsV4, FlagsResponse};
 use crate::config::BodyLogTeams;
 use crate::metrics::consts::FLAG_BODY_LOG_REFRESH_TOTAL;
+use crate::utils::token_log::redact_secret_keys;
 use arc_swap::ArcSwap;
 use bytes::Bytes;
 use common_types::TeamId;
@@ -239,6 +240,7 @@ impl BodyLogger {
         let (truncated, request_truncated, request_original_size_bytes) =
             truncate_body(&decoded, self.request_max_bytes);
         let request_body = String::from_utf8_lossy(truncated);
+        let request_body = redact_secret_keys(&request_body);
         let (response_flags_body, total, logged) =
             serialize_filtered_response(response, &patterns, serves_v4);
 
@@ -670,12 +672,18 @@ mod tests {
             logger.log_response(
                 Uuid::nil(),
                 Some(42),
-                Some(Bytes::from_static(b"{\"token\":\"phc_abc\"}")),
+                Some(Bytes::from_static(
+                    b"{\"token\":\"phc_abc\",\"distinct_id\":\"phx_abcdefghijklmnop\"}",
+                )),
                 &resp,
                 false,
             );
         });
 
+        assert!(
+            !captured.contains("phx_abcdefghijklmnop"),
+            "expected the secret key to be redacted: {captured}"
+        );
         assert!(
             captured.contains("flags_body_log"),
             "expected target in log line: {captured}"

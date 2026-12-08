@@ -19,6 +19,7 @@ from products.experiments.backend.health.checks.flag_state import OTHER_EXPERIME
 from products.experiments.backend.health.context import (
     ConditionSetTraffic,
     ExperimentOnFlag,
+    ExposureEvents,
     HealthContext,
     PauseHistory,
     load_health_context,
@@ -477,6 +478,54 @@ class TestFlagState(TestCase):
                     "running_but_no_rollout",
                     ExperimentHealthFindingSeverity.WARNING,
                     "The experiment is running, but no new users are being exposed",
+                ),
+            ),
+            (
+                "running_zero_rollout_custom_exposure_event",
+                replace(
+                    _context(RUNNING, active=True, filters=ZERO_ROLLOUT, traffic=_traffic(0)),
+                    exposure_events=ExposureEvents(
+                        custom_event="pricing_viewed",
+                        required_flag_key=None,
+                        variant_property="$feature/flag",
+                        flag_key_filters=(),
+                    ),
+                ),
+                (
+                    "running_but_no_rollout",
+                    ExperimentHealthFindingSeverity.WARNING,
+                    "The experiment is running, but its feature flag has a 0% rollout",
+                ),
+            ),
+            (
+                "running_zero_rollout_exposure_action",
+                replace(
+                    _context(RUNNING, active=True, filters=ZERO_ROLLOUT, traffic=_traffic(0)),
+                    exposure_events=ExposureEvents(
+                        custom_event=None,
+                        required_flag_key=None,
+                        variant_property="$feature/flag",
+                        flag_key_filters=(),
+                        action="Viewed pricing",
+                    ),
+                ),
+                (
+                    "running_but_no_rollout",
+                    ExperimentHealthFindingSeverity.WARNING,
+                    "The experiment is running, but its feature flag has a 0% rollout",
+                ),
+            ),
+            (
+                "running_zero_rollout_warehouse_native_exposures",
+                replace(
+                    _context(RUNNING, active=True, filters=ZERO_ROLLOUT, traffic=_traffic(0)),
+                    warehouse_native_exposures=True,
+                    exposure_events=None,
+                ),
+                (
+                    "running_but_no_rollout",
+                    ExperimentHealthFindingSeverity.WARNING,
+                    "The experiment is running, but its feature flag has a 0% rollout",
                 ),
             ),
         ]

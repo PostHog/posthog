@@ -37,6 +37,7 @@ async fn pool() -> Option<PgPool> {
             bytecode jsonb,
             inputs jsonb,
             encrypted_inputs text,
+            filters jsonb,
             execution_order smallint CHECK (execution_order >= 0)
         )",
     )

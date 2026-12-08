@@ -80,6 +80,13 @@
         background-color: var(--fill-hover);
     }
 
+    /* The row keyboard input acts on takes the same ring as a highlighted menu row. */
+    .quill-item--variant-menu[data-highlighted] {
+        color: var(--foreground);
+        background-color: var(--fill-hover);
+        box-shadow: var(--quill-row-ring);
+    }
+
     /* Semantic tones, orthogonal to variant. Each sets a tint (pastel surface) + accent
        (readable foreground) pair, applied via shared rules below. */
     .quill-item--tone-info {

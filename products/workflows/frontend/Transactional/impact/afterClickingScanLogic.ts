@@ -12,7 +12,7 @@ import type { TeamPublicType, TeamType } from '~/types'
 import { transactionalEmailLogImpactSessionsRetrieve } from 'products/messaging/frontend/generated/api'
 import type { TransactionalEmailImpactSessionsApi } from 'products/messaging/frontend/generated/api.schemas'
 import {
-    environmentVisionQuotaRetrieve,
+    visionQuotaRetrieve,
     visionRequestsCreate,
     visionRequestsRetrieve,
 } from 'products/replay_vision/frontend/generated/api'
@@ -75,10 +75,9 @@ function scanErrorMessage(error: unknown, polling: boolean): string {
 }
 
 function sessionAnswer(session: ObservationRequestSessionApi): SessionAnswer | null {
-    const output = session.scanner_result?.model_output as Record<string, unknown> | null | undefined
-    const verdict = output?.verdict
-    return verdict === 'yes' || verdict === 'no' || verdict === 'inconclusive'
-        ? { sessionId: session.session_id, verdict, reasoning: String(output?.reasoning ?? '') }
+    const output = session.scanner_result?.model_output
+    return output && 'verdict' in output
+        ? { sessionId: session.session_id, verdict: output.verdict, reasoning: output.reasoning }
         : null
 }
 
@@ -262,7 +261,7 @@ export const afterClickingScanLogic = kea<afterClickingScanLogicType>([
             {
                 loadQuota: async (_: void, breakpoint): Promise<VisionQuotaApi | 'unavailable'> => {
                     try {
-                        return await environmentVisionQuotaRetrieve(String(values.currentTeamId))
+                        return await visionQuotaRetrieve(String(values.currentTeamId))
                     } catch {
                         return 'unavailable'
                     } finally {

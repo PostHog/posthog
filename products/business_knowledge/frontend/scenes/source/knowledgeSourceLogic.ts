@@ -42,7 +42,7 @@ import {
     type TextSourceFormValues,
     type UrlSourceFormValues,
     editUrlSourceValuesFromSource,
-    splitGlobs,
+    updateUrlSourcePayload,
     validateText,
     validateUrl,
 } from '../../sourceFormUtils'
@@ -468,20 +468,7 @@ export const knowledgeSourceLogic: LogicWrapper<knowledgeSourceLogicType> = kea<
                 if (!current) {
                     return
                 }
-                const editIncludeGlobs = splitGlobs(vals.include_globs)
-                const payload: UpdateSourcePayload = {
-                    name: vals.name,
-                    url: vals.url,
-                    crawl_mode: vals.crawl_mode,
-                    refresh_interval: vals.refresh_interval,
-                    always_include: vals.always_include,
-                    ...(vals.crawl_mode !== 'single' && {
-                        ...(editIncludeGlobs.length > 0 && { include_globs: editIncludeGlobs }),
-                        exclude_globs: splitGlobs(vals.exclude_globs),
-                        max_pages: vals.max_pages,
-                        max_depth: vals.max_depth,
-                    }),
-                }
+                const payload = updateUrlSourcePayload(vals)
                 try {
                     const updated = await updateSource(props.id, payload)
                     lemonToast.success(`"${updated.name}" updated`)

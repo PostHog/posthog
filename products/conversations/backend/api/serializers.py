@@ -3,6 +3,8 @@
 from typing import Any
 from urllib.parse import urlparse
 
+from django.core.files.uploadedfile import UploadedFile
+
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
@@ -12,6 +14,10 @@ from posthog.security.url_validation import has_ambiguous_authority
 
 from products.conversations.backend.models import TicketAssignment
 from products.conversations.backend.models.constants import Status
+from products.conversations.backend.services.widget_attachments import (
+    WIDGET_ATTACHMENT_MAX_BYTES,
+    WIDGET_MAX_ATTACHMENTS_PER_MESSAGE,
+)
 
 
 class TicketAssignmentSerializer(serializers.ModelSerializer):
@@ -141,14 +147,26 @@ class WidgetMessageSerializer(WidgetAuthSerializer):
     """Serializer for incoming widget messages."""
 
     distinct_id = serializers.CharField(required=False, max_length=400, help_text="PostHog distinct_id")
-    message = serializers.CharField(required=True, max_length=10000, help_text="Message content")
+    message = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=10000,
+        help_text="Message content. Optional when the message has attachments.",
+    )
+    attachment_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        required=False,
+        max_length=WIDGET_MAX_ATTACHMENTS_PER_MESSAGE,
+        help_text="IDs of files uploaded to the widget attachments endpoint by this same session or identity. "
+        "Each ID can go on one message only.",
+    )
     traits = serializers.DictField(required=False, default=dict, help_text="Customer traits")
     session_id = serializers.CharField(required=False, max_length=64, allow_null=True, help_text="PostHog session ID")
     session_context = serializers.DictField(
         required=False, default=dict, help_text="Session context (replay URL, current URL, etc.)"
     )
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         data = super().validate(data)
         has_session = "widget_session_id" in data
         has_identity = "identity_distinct_id" in data and "identity_hash" in data
@@ -156,13 +174,18 @@ class WidgetMessageSerializer(WidgetAuthSerializer):
             data["distinct_id"] = data["identity_distinct_id"]
         elif has_session and not has_identity and "distinct_id" not in data:
             raise serializers.ValidationError("distinct_id is required when using widget_session_id")
+        if not data.get("message") and not data.get("attachment_ids"):
+            raise serializers.ValidationError({"message": "Message content is required"})
         return data
 
-    def validate_message(self, value):
-        """Ensure message is not empty after stripping."""
-        if not value or not value.strip():
-            raise serializers.ValidationError("Message content is required")
+    def validate_message(self, value: str) -> str:
         return value.strip()
+
+    def validate_attachment_ids(self, value: list[Any]) -> list[str]:
+        attachment_ids = [str(attachment_id) for attachment_id in value]
+        if len(set(attachment_ids)) != len(attachment_ids):
+            raise serializers.ValidationError("Each attachment ID can appear only once.")
+        return attachment_ids
 
     def validate_traits(self, value: dict[str, Any]) -> dict[str, Any]:
         return _sanitize_context(
@@ -180,6 +203,29 @@ class WidgetMessageSerializer(WidgetAuthSerializer):
             max_key_length=100,
             max_value_length=2000,  # URLs can be long
         )
+
+
+class WidgetAttachmentUploadSerializer(WidgetAuthSerializer):
+    """Serializer for a file a customer uploads before sending it on a message."""
+
+    file = serializers.FileField(allow_empty_file=False, help_text="The file to attach. An image or a PDF.")
+
+    def validate_file(self, value: UploadedFile) -> UploadedFile:
+        if value.size is not None and value.size > WIDGET_ATTACHMENT_MAX_BYTES:
+            raise serializers.ValidationError(
+                f"Attachments must be under {WIDGET_ATTACHMENT_MAX_BYTES // (1024 * 1024)} MiB.",
+                code="file_too_large",
+            )
+        return value
+
+
+class WidgetAttachmentSerializer(serializers.Serializer):
+    """An uploaded file that waits for a message. It has no URL, because the file is not served yet."""
+
+    id = serializers.CharField(help_text="ID to send in a message's attachment_ids. It expires after one hour.")
+    name = serializers.CharField(help_text="File name with unsafe characters removed.")
+    content_type = serializers.CharField(help_text="Content type read from the file's bytes.")
+    size = serializers.IntegerField(help_text="File size in bytes.")
 
 
 class WidgetMessagesQuerySerializer(WidgetAuthSerializer):

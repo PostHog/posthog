@@ -1,7 +1,7 @@
 import { ExperimentMetric } from '~/queries/schema/schema-general'
 
-import { useChartColors } from '../shared/colors'
-import { getMetricColors } from '../shared/utils'
+import { useChartColors } from 'products/experiments/frontend/components/MetricsView/shared/colors'
+import { getMetricColors } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 
 interface ChartGradientsProps {
     lower?: number
