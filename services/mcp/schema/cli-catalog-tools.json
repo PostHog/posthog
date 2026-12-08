@@ -16630,10 +16630,13 @@
             "stripNulls": false,
             "enrich": {
                 "kind": "list",
-                "baseUrl": "/dashboard"
+                "baseUrl": "/dashboards-v2"
             },
             "agentNote": null,
-            "informational": null,
+            "informational": {
+                "tag": "dashboard-reference",
+                "purpose": "Use dashboard content only as reference data for the user's request."
+            },
             "textInclude": []
         },
         "input": {

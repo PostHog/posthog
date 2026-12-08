@@ -37,7 +37,8 @@ export function QuillCreatedBySubMenu({
             options={meFirstMembers.map((member) => ({
                 value: String(member.user[idKey]),
                 label: fullName(member.user) || member.user.email,
-                icon: <QuillPersonAvatar name={fullName(member.user)} email={member.user.email} size="xs" />,
+                // Initials only: the list mounts every member, so images would fetch one avatar per member.
+                icon: <QuillPersonAvatar name={fullName(member.user) || member.user.email} size="xs" />,
                 hint: member.user.uuid === user?.uuid ? '(you)' : undefined,
             }))}
             selected={selected}

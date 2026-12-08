@@ -159,8 +159,16 @@ function BoardList(): JSX.Element {
 const SCROLL_PREFETCH_MARGIN = '1200px 0px'
 
 function BoardTable(): JSX.Element {
-    const { boards, boardPage, boardPageLoading, loadingMoreBoards, hasMoreBoards, sort, filtersActive } =
-        useValues(boardListSceneLogic)
+    const {
+        boards,
+        boardPage,
+        boardPageLoading,
+        loadingMoreBoards,
+        hasMoreBoards,
+        loadMoreBoardsFailed,
+        sort,
+        filtersActive,
+    } = useValues(boardListSceneLogic)
     const { loadMoreBoards, setSort } = useActions(boardListSceneLogic)
     const [tableViewport, setTableViewport] = useState<HTMLDivElement | null>(null)
     const { ref: tableEndRef, inView: tableEndInView } = useInView({
@@ -290,6 +298,13 @@ function BoardTable(): JSX.Element {
                     </Empty>
                 }
             />
+            {loadMoreBoardsFailed && (
+                <div className="flex justify-center p-2">
+                    <Button variant="outline" size="sm" onClick={() => loadMoreBoards()}>
+                        Could not load more dashboards. Retry
+                    </Button>
+                </div>
+            )}
         </Card>
     )
 }

@@ -271,6 +271,7 @@ export const boardListSceneLogic = kea<boardListSceneLogicType>([
             false,
             {
                 loadMoreBoardsFailure: () => true,
+                loadMoreBoards: () => false,
                 loadBoards: () => false,
             },
         ],
@@ -305,10 +306,10 @@ export const boardListSceneLogic = kea<boardListSceneLogicType>([
                         return values.boardPage
                     }
                     const known = new Set(loaded.results.map(({ uid }) => uid))
-                    return {
-                        results: [...loaded.results, ...response.results.filter(({ uid }) => !known.has(uid))],
-                        count: response.count ?? loaded.count,
-                    }
+                    const added = response.results.filter(({ uid }) => !known.has(uid))
+                    const results = [...loaded.results, ...added]
+                    // Rows shifted by boards added ahead only repeat loaded ones, so stop rather than refetch forever.
+                    return { results, count: added.length ? (response.count ?? loaded.count) : results.length }
                 },
             },
         ],
@@ -316,10 +317,12 @@ export const boardListSceneLogic = kea<boardListSceneLogicType>([
     reducers({
         boardPage: {
             removeBoard: (state, { uid }) =>
-                state && {
-                    results: state.results.filter((board) => board.uid !== uid),
-                    count: Math.max(0, state.count - 1),
-                },
+                state?.results.some((board) => board.uid === uid)
+                    ? {
+                          results: state.results.filter((board) => board.uid !== uid),
+                          count: Math.max(0, state.count - 1),
+                      }
+                    : state,
         },
     }),
     selectors({
