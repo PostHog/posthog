@@ -940,6 +940,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             const result = await makeResolver().resolve(makeProps())
 
             expect(result.toolFeatureFlags?.[flag]).toBe(false)
+            expect(result.toolFeatureFlags?.[MCP_EXEC_SKILLS_FEATURE_FLAG]).toBe(true)
         } finally {
             vi.unstubAllEnvs()
         }
