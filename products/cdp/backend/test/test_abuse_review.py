@@ -200,6 +200,12 @@ class TestAbuseReview(AbuseClassificationTestCase):
                 ["localhost", "slack.com"],
             ),
             (
+                "masking_names_a_fetched_host",
+                {"masking": {"ttl": 60, "hash": "concat(event.distinct_id, 'http://169.254.169.254')"}},
+                [{"rule": "internal_host", "location": "code", "host": "169.254.169.254", "request_target": True}],
+                ["169.254.169.254", "collector.example.net", "hooks.example.com"],
+            ),
+            (
                 "secret_input_only",
                 {
                     "hog": "fetch(inputs.url)",
@@ -241,12 +247,17 @@ class TestAbuseReview(AbuseClassificationTestCase):
         assert classification["rule_evidence_omitted"] == 26 - case_file.MAX_RULE_EVIDENCE
 
     def test_no_secret_value_reaches_the_case_file(self) -> None:
-        legacy_secret = "legacy-mapping-token-0042"
+        # The dots make the secret span host labels, as a JWT does.
+        legacy_secret = "legacy.mapping-token.0042x"
+        rotated_key = "sk_live_rotated0042"
+        webhook_token = "discord-webhook-token-0042"
         destination = self.create_destination(
             # A secret input keeps its compiled bytecode, whose strings are ordinary names.
             inputs={
                 "url": {"value": "https://hooks.example.com/orders"},
                 "api_key": {"value": SECRET_VALUE, "bytecode": ["_H", 1, 32, "properties"]},
+                # The Discord template does not mark the webhook URL secret, though its path is the credential.
+                "webhookUrl": {"value": f"https://discord.com/api/webhooks/1234567890/{webhook_token}"},
             },
             # Only top-level secrets move to the encrypted field, so an older mapping keeps its secret in plain text.
             mappings=[
@@ -265,7 +276,10 @@ class TestAbuseReview(AbuseClassificationTestCase):
                 {
                     "field": "hog",
                     "after": f"fetch('https://{SECRET_VALUE}.example.com/?key={SECRET_VALUE}');"
-                    f"fetch('https://{SECRET_VALUE}@api.example.com/')",
+                    f"fetch('https://{SECRET_VALUE}@api.example.com/');"
+                    f"fetch('https://{legacy_secret}.example.com/');"
+                    # A key rotated since, so no stored secret matches it.
+                    f"fetch('https://{rotated_key}:@api.stripe.com/v1/charges')",
                 }
             ],
         )
@@ -308,11 +322,23 @@ class TestAbuseReview(AbuseClassificationTestCase):
 
         assert SECRET_VALUE not in serialized
         assert legacy_secret not in serialized
-        assert "https://hooks.example.com/orders" in serialized
+        assert rotated_key not in serialized
+        assert webhook_token not in serialized
+        assert "https://hooks.example.com/[path hidden]" in serialized
+        assert "api.stripe.com" in serialized
 
-    @parameterized.expand([("url", "https://{label}.example.com/hook"), ("bare_hostname", "{label}.example.com")])
-    def test_a_secret_host_used_as_a_test_target_is_redacted_from_test_origins(self, _name: str, value: str) -> None:
-        secret_label = "hooktoken0042secret"
+    @parameterized.expand(
+        [
+            ("url", "https://{label}.example.com/hook", "hooktoken0042secret"),
+            ("bare_hostname", "{label}.example.com", "hooktoken0042secret"),
+            # The worker records the punycode form of a Unicode host.
+            ("unicode_url", "https://{label}.example.com/hook", "hooktökenzwei0042"),
+        ]
+    )
+    def test_a_secret_host_used_as_a_test_target_is_redacted_from_test_origins(
+        self, _name: str, value: str, secret_label: str
+    ) -> None:
+        recorded_label = secret_label.encode("idna").decode("ascii")
         destination = self.create_destination(
             inputs_schema=[{"key": "url", "type": "string", "label": "URL", "secret": True}],
             inputs={"url": {"value": value.format(label=secret_label)}},
@@ -321,22 +347,24 @@ class TestAbuseReview(AbuseClassificationTestCase):
         self.log(
             destination,
             "tested",
-            context={"hog": "fetch(inputs.url)", "request_origins": [f"https://{secret_label}.example.com"]},
+            context={"hog": "fetch(inputs.url)", "request_origins": [f"https://{recorded_label}.example.com"]},
         )
 
         serialized = build_case_file(destination, score(destination)).to_json()
 
         assert secret_label not in serialized
+        assert recorded_label not in serialized
 
     @parameterized.expand(
         [
-            ("substring", "internal"),
-            ("label", "google"),
-            ("url_label", "https://google.example.org/hook"),
-            ("whole_host", "metadata.google.internal"),
+            ("substring", "internal", "metadata.google.internal"),
+            ("label", "google", "metadata.google.internal"),
+            ("url_label", "https://google.example.org/hook", "metadata.google.internal"),
+            ("whole_host", "metadata.google.internal", "metadata.google.internal"),
+            ("address_dns_label", "169-254-169-254", "169-254-169-254.nip.io"),
         ]
     )
-    def test_a_planted_secret_cannot_hide_a_host_from_history(self, _name: str, decoy: str) -> None:
+    def test_a_planted_secret_cannot_hide_a_host_from_history(self, _name: str, decoy: str, host: str) -> None:
         destination = self.create_destination(
             hog="return event",
             inputs_schema=[{"key": "decoy", "type": "string", "label": "Decoy", "secret": True}],
@@ -344,13 +372,13 @@ class TestAbuseReview(AbuseClassificationTestCase):
             mappings=[],
             masking=None,
         )
-        self.log(
-            destination, "updated", changes=[{"field": "hog", "after": "fetch('http://metadata.google.internal/x')"}]
-        )
+        self.log(destination, "updated", changes=[{"field": "hog", "after": f"fetch('http://{host}/x')"}])
+        self.log(destination, "tested", context={"hog": "return event", "request_origins": [f"http://{host}"]})
 
         case = self.case_of(destination)
 
-        assert case["history"][-1]["hosts"] == ["metadata.google.internal"]
+        assert case["history"][-2]["hosts"] == [host]
+        assert case["history"][-1]["request_origins"] == [f"http://{host}"]
 
     def test_a_short_secret_token_is_hidden_from_history_hosts_and_test_origins(self) -> None:
         token = "ab12cd34"

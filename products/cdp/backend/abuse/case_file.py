@@ -38,7 +38,10 @@ MAX_ORIGIN_CHARS = 300
 # Room for the function's config, which `build_state` caps at the Jev state limit, and a short history.
 MAX_CASE_FILE_CHARS = 100_000
 _TRUNCATED_MARKER = " [truncated]"
-_HOSTNAME = re.compile(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)+", re.IGNORECASE)
+# Unicode word characters too, because the worker records a Unicode host in punycode and the origin redactor
+# matches a secret label in both forms. The ideographic full stops separate labels as the dot does.
+_HOSTNAME = re.compile(r"[\w-]+(?:[.\u3002\uff0e\uff61][\w-]+)+")
+_LABEL_SEPARATOR = re.compile(r"[.\u3002\uff0e\uff61]")
 _REDACTED_HOST = "[secret]"
 # A history host label is hidden when it holds a stored secret this long, the origin redactor's own threshold.
 # Shorter values are bytecode numbers or common words.
@@ -62,6 +65,14 @@ _VISIBLE_CONTROLS = {code: 0x2400 + code for code in range(0x20) if chr(code) no
 # Only these fields of an update show their new value. The activity log masks the inputs, but not every field that
 # can hold a secret: the default of a secret input sits unmasked in the inputs schema.
 _HISTORY_VALUE_FIELDS = frozenset({"hog", "enabled"})
+# A URL in the inputs, filters or mappings. A webhook URL such as Discord's or Zapier's carries its credential in the
+# path, and its template does not mark the input secret.
+_CONFIG_URL = re.compile(
+    r"(?P<scheme>[a-z][a-z0-9+.-]*://)(?P<authority>[^\s\"'`<>()/\\?#]*)(?P<rest>[/\\?#][^\s\"'`<>]*)?", re.IGNORECASE
+)
+_PATH_HIDDEN = "/[path hidden]"
+_USERINFO_HIDDEN = "[userinfo]@"
+_VERBATIM_CONFIG_FIELDS = frozenset({"code", "masking"})
 
 
 @frozen
@@ -175,7 +186,11 @@ def build_case_file(hog_function: HogFunction, scored: ScoredHogFunction) -> Cas
 
 def _function_under_review(hog_function: HogFunction, scored: ScoredHogFunction) -> FunctionUnderReview:
     content = content_of(hog_function, hog_function.template)
-    config, truncated = build_state(content)
+    state, truncated = build_state(content)
+    config = {
+        key: value if key in _VERBATIM_CONFIG_FIELDS else _without_url_credentials(value)
+        for key, value in state.items()
+    }
     hosts = _capped_hosts(rules.named_hosts(content))
     targets = _capped_hosts(rules.request_hosts(content))
     evidence = _rule_evidence(content, scored.rule_hits)
@@ -208,6 +223,33 @@ def _function_under_review(hog_function: HogFunction, scored: ScoredHogFunction)
             failure=None if scored.failure is None else scored.failure.value,
         ),
     )
+
+
+def _without_url_credentials(value: JsonValue) -> JsonValue:
+    if isinstance(value, str):
+        return _CONFIG_URL.sub(_shown_url, value)
+    if isinstance(value, dict):
+        return {key: _without_url_credentials(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_without_url_credentials(item) for item in value]
+    return value
+
+
+def _shown_url(url: re.Match[str]) -> str:
+    """The scheme and host of a URL, with its path, query and userinfo hidden unless the host names a target on its
+    own. The path of an internal address is evidence, and the path of a public webhook can be its credential."""
+    authority = url["authority"]
+    try:
+        parts = urlsplit(f"http://{authority}")
+        host = parts.hostname or ""
+    except ValueError:
+        host = ""
+    if host and rules.shows_its_target(host):
+        return url.group()
+    userinfo, at, host_and_port = authority.rpartition("@")
+    username = userinfo.partition(":")[0]
+    shown_userinfo = f"{username}@" if username and rules.shows_its_target(username) else _USERINFO_HIDDEN
+    return url["scheme"] + (shown_userinfo if at else "") + host_and_port + (_PATH_HIDDEN if url["rest"] else "")
 
 
 def _rule_evidence(content: HogFunctionContent, rule_hits: tuple[rules.Rule, ...]) -> tuple[rules.RuleEvidence, ...]:
@@ -274,10 +316,30 @@ def _history(hog_function: HogFunction) -> _History:
         *values,
     ]
     origin_secrets = [*stored, *_url_secret_labels(stored)]
+    host_secrets = {secret.lower() for secret in origin_secrets if len(secret) >= _MIN_SECRET_LABEL_CHARS}
+    origins = _redacted_test_origins(rows, origin_secrets)
     return _History(
-        entries=tuple(_history_entry(row, origin_secrets) for row in rows),
+        entries=tuple(_history_entry(row, host_secrets, origins[index]) for index, row in enumerate(rows)),
         omitted=max(total - MAX_HISTORY_ENTRIES, 0),
     )
+
+
+def _redacted_test_origins(rows: list[ActivityLog], secrets: list[str]) -> list[list[str] | None]:
+    """The request origins of each test, redacted in one pass so the redactor builds its pattern of every stored
+    secret once. An origin whose host names its target on its own stays whole, so a decoy cannot hide it."""
+    listed = [_test_context(row).get("request_origins") for row in rows]
+    origins = [[str(origin) for origin in entry] if isinstance(entry, list) else None for entry in listed]
+    hideable = [origin for entry in origins if entry for origin in entry if not _shows_its_target(origin)]
+    redacted = iter(redact_secrets_in_origins(hideable, secrets) if hideable else [])
+    return [
+        None if entry is None else [origin if _shows_its_target(origin) else next(redacted) for origin in entry]
+        for entry in origins
+    ]
+
+
+def _shows_its_target(origin: str) -> bool:
+    host = _origin_host(origin)
+    return bool(host) and rules.shows_its_target(host)
 
 
 def _plaintext_mapping_secrets(hog_function: HogFunction) -> list[JsonValue]:
@@ -322,7 +384,7 @@ def _url_secret_labels(values: list[str]) -> list[str]:
         except ValueError:
             continue
         if _HOSTNAME.fullmatch(host):
-            labels.extend(host.split(".")[:-2])
+            labels.extend(_LABEL_SEPARATOR.split(host)[:-2])
     return labels
 
 
@@ -351,7 +413,7 @@ def _test_context(row: ActivityLog) -> dict[str, JsonValue]:
     return context if isinstance(context, dict) else {}
 
 
-def _history_entry(row: ActivityLog, secrets: list[str]) -> HistoryEntry:
+def _history_entry(row: ActivityLog, secrets: set[str], origins: list[str] | None) -> HistoryEntry:
     detail = row.detail if isinstance(row.detail, dict) else {}
     changes = [change for change in detail.get("changes") or [] if isinstance(change, dict)]
     new_values = {
@@ -360,50 +422,49 @@ def _history_entry(row: ActivityLog, secrets: list[str]) -> HistoryEntry:
     test = _test_context(row)
     code = test.get("hog") if test else new_values.get("hog")
     enabled = new_values.get("enabled")
-    origins = test.get("request_origins")
-    shown_origins = _redacted_origins(origins, secrets) if isinstance(origins, list) else None
-    hosts = _redacted_hosts(rules.hosts_named_in(code), secrets) if isinstance(code, str) else ()
+    # Cut before the redaction, which costs a pass over every stored secret for each host. Flagged hosts lead the
+    # list, so the cut keeps them.
+    named = rules.hosts_named_in(code) if isinstance(code, str) else ()
+    hosts = tuple(_redacted_host(host, secrets) for host in named[:MAX_HOSTS_PER_FUNCTION])
     mocked = test.get("mock_async_functions")
     return HistoryEntry(
         activity=row.activity,
         at=row.created_at,
         changed_fields=tuple(str(change.get("field")) for change in changes if change.get("field")),
-        hosts=tuple(_visible(host) for host in hosts[:MAX_HOSTS_PER_FUNCTION]),
-        hosts_omitted=max(len(hosts) - MAX_HOSTS_PER_FUNCTION, 0),
+        hosts=tuple(_visible(host) for host in hosts),
+        hosts_omitted=max(len(named) - MAX_HOSTS_PER_FUNCTION, 0),
         enabled=enabled if isinstance(enabled, bool) else None,
-        request_origins=shown_origins,
-        request_origins_omitted=max(len(origins) - MAX_ORIGINS_PER_TEST, 0) if isinstance(origins, list) else 0,
+        request_origins=None if origins is None else _shown_origins(origins),
+        request_origins_omitted=0 if origins is None else max(len(origins) - MAX_ORIGINS_PER_TEST, 0),
         mocked_async_functions=mocked if isinstance(mocked, bool) else None,
     )
 
 
-def _redacted_hosts(hosts: tuple[str, ...], secrets: list[str]) -> tuple[str, ...]:
-    """Each host with the labels that hold a stored secret hidden, as the origin redactor hides them. The function's
-    owner chooses the secret values, so a stored value could be a decoy that names a probe's target. Labels are
-    hidden only left of the last two, and addresses and hosts that a rule flags are never hidden, so a decoy cannot
-    hide where earlier versions sent requests. A URL username is hidden whole."""
-    known = {secret.lower() for secret in secrets if len(secret) >= _MIN_SECRET_LABEL_CHARS}
-    return tuple(_redacted_host(host, known) for host in hosts)
-
-
 def _redacted_host(host: str, secrets: set[str]) -> str:
-    if ":" in host or host.replace(".", "").isdigit() or rules.is_flagged_host(host):
+    """The host with every label that a stored secret overlaps hidden, as the origin redactor hides them. A secret
+    with a dot in it, such as a JWT, spans labels. The function's owner chooses the secret values, so a stored value
+    could be a decoy that names a probe's target. Labels are hidden only left of the last two, and a host that names
+    its target on its own is never hidden, so a decoy cannot hide where earlier versions sent requests."""
+    if rules.shows_its_target(host):
         return host
-    parts = host.split(".")
-    if len(parts) == 1:
-        return _REDACTED_HOST if _holds_secret(host, secrets) else host
-    shown = [_REDACTED_HOST if _holds_secret(part, secrets) else part for part in parts[:-2]]
-    return ".".join([*shown, *parts[-2:]])
+    lowered = host.lower().split(".")
+    hideable = 1 if len(lowered) == 1 else len(lowered) - 2
+    starts = [sum(len(label) + 1 for label in lowered[:index]) for index in range(hideable)]
+    joined = ".".join(lowered)
+    hidden: set[int] = set()
+    for secret in secrets:
+        found = joined.find(secret)
+        while found != -1:
+            end = found + len(secret)
+            hidden.update(
+                index for index, start in enumerate(starts) if start < end and found < start + len(lowered[index])
+            )
+            found = joined.find(secret, found + 1)
+    return ".".join(_REDACTED_HOST if index in hidden else label for index, label in enumerate(host.split(".")))
 
 
-def _holds_secret(label: str, secrets: set[str]) -> bool:
-    lowered = label.lower()
-    return any(secret in lowered for secret in secrets)
-
-
-def _redacted_origins(origins: list[JsonValue], secrets: list[str]) -> tuple[str, ...]:
-    # Redacted before the cut: the redactor matches only a whole origin, and a cut can split a secret.
-    redacted = redact_secrets_in_origins([str(origin) for origin in origins], secrets)
+def _shown_origins(redacted: list[str]) -> tuple[str, ...]:
+    # Cut after the redaction: the redactor matches only a whole origin, and a cut can split a secret.
     ranked = sorted(redacted, key=lambda origin: not rules.is_flagged_host(_origin_host(origin)))
     return tuple(_cut(origin, MAX_ORIGIN_CHARS) for origin in ranked[:MAX_ORIGINS_PER_TEST])
 

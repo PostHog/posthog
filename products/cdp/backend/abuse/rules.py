@@ -181,6 +181,7 @@ _ADDRESS_DNS_DOMAINS = frozenset(
     }
 )
 _EMBEDDED_IPV4 = re.compile(r"(?<![0-9])[0-9]{1,3}(?:[.-][0-9]{1,3}){3}(?![0-9])|(?:^|\.)[0-9a-f]{8}(?:\.|$)")
+_EMBEDDED_DOTTED_IPV4 = re.compile(r"(?<![0-9])[0-9]{1,3}(?:[.-][0-9]{1,3}){3}(?![0-9])")
 # A DNS name whose last label starts with a letter, so neither the host nor its top-level label reads as an address.
 _PUBLIC_DNS_NAME = re.compile(r"(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?")
 # The bundled public suffix list, so no lookup goes out and no cache file is written. A `.localhost` name or a cluster
@@ -1127,6 +1128,11 @@ def _hosts_in(texts: Iterable[str]) -> Iterator[str]:
 
 
 def _url_hosts(text: str) -> Iterator[str]:
+    yield from (name for name, _is_username in _url_names(text))
+
+
+def _url_names(text: str) -> Iterator[tuple[str, bool]]:
+    """Each URL host, and each URL username, which says so."""
     for layer in _decoded_layers(text):
         for scheme in _SCHEME.finditer(layer):
             authority = _AUTHORITY.match(layer, scheme.end())
@@ -1137,10 +1143,10 @@ def _url_hosts(text: str) -> Iterator[str]:
             except ValueError:
                 continue
             if parts.hostname:
-                yield parts.hostname
+                yield parts.hostname, False
             # `http://169.254.169.254@example.com` connects to example.com, but probes how a parser reads userinfo.
             if parts.username:
-                yield parts.username
+                yield parts.username, True
 
 
 def _decoded_layers(text: str) -> Iterator[str]:
@@ -1214,12 +1220,34 @@ _MAX_NAMED_HOST_CHARS = 253
 def named_hosts(content: HogFunctionContent) -> tuple[str, ...]:
     """The hosts of the URLs in the code, the inputs and the masking hash, for a reviewer to read. Hosts that a
     rule flags come first, so a list cut to length keeps them however many other hosts the code names."""
-    return _flagged_first(_hosts_in(_texts(content)))
+    return _flagged_first(_shown_hosts_in(_texts(content)))
 
 
 def hosts_named_in(text: str) -> tuple[str, ...]:
     """The hosts of the URLs in one piece of code, hosts that a rule flags first."""
-    return _flagged_first(_hosts_in([text]))
+    return _flagged_first(_shown_hosts_in([text]))
+
+
+def _shown_hosts_in(texts: Iterable[str]) -> Iterator[str]:
+    # A URL username is usually a credential, as in `https://sk_live_x:@api.stripe.com`. A reviewer sees one only
+    # when it names a target itself, which is the probe of how a parser reads userinfo.
+    for text in texts:
+        yield from (name for name, is_username in _url_names(text) if not is_username or shows_its_target(name))
+
+
+def shows_its_target(host: str) -> bool:
+    """Whether a host on its own says where a request goes: an address, a name that writes an address in it, or a
+    host that a rule flags. A bare eight-hex label counts only under an address DNS domain, because elsewhere it is
+    as likely a token as the hex form of an address."""
+    canonical = canonicalize_host(host)
+    return (
+        ":" in host
+        or host.replace(".", "").isdigit()
+        or is_flagged_host(host)
+        or _runtime_ipv4(canonical) is not None
+        or _in_domains(canonical, _ADDRESS_DNS_DOMAINS)
+        or _EMBEDDED_DOTTED_IPV4.search(canonical) is not None
+    )
 
 
 def _flagged_first(hosts: Iterable[str]) -> tuple[str, ...]:
@@ -1256,7 +1284,8 @@ def rule_evidence(content: HogFunctionContent) -> tuple[RuleEvidence, ...]:
     for location, key, value in _located_values(content):
         reaches_request = key is None or url_inputs is None or key in url_inputs
         for host in sorted(set(_hosts_in(_strings(value)))):
-            is_target = reaches_request and host in targets
+            # The masking hash runs before the function and sends nothing, whatever the code fetches.
+            is_target = reaches_request and host in targets and location != "masking"
             for rule in _host_rules(host, is_target=is_target, is_reference=reaches_request):
                 if rule in matched:
                     shown = host[:_MAX_NAMED_HOST_CHARS]
@@ -1270,7 +1299,7 @@ def rule_evidence(content: HogFunctionContent) -> tuple[RuleEvidence, ...]:
 def request_hosts(content: HogFunctionContent) -> tuple[str, ...]:
     """The hosts the rules count as request targets: literal `fetch` URLs, and the inputs that can reach a URL.
     Hosts that a rule flags come first."""
-    return _flagged_first(_hosts_in(_request_targets(content, _template_url_inputs(content))))
+    return _flagged_first(_shown_hosts_in(_request_targets(content, _template_url_inputs(content))))
 
 
 def _host_rules(host: str, *, is_target: bool, is_reference: bool) -> Iterator[Rule]:
