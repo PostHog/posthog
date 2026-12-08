@@ -4,6 +4,9 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime
 from typing import Any
 
+import pytest
+import time_machine
+
 from parameterized import parameterized
 
 from products.warehouse_sources.sources.elevenlabs._config import ElevenLabsSourceConfig
@@ -11,6 +14,7 @@ from products.warehouse_sources.sources.elevenlabs.elevenlabs import (
     ElevenLabsResumeConfig,
     _build_params,
     _to_unix_seconds,
+    get_endpoint_permissions,
     validate_credentials,
 )
 from products.warehouse_sources.sources.elevenlabs.settings import ELEVENLABS_ENDPOINTS
@@ -488,3 +492,145 @@ class TestSourceResponse:
         else:
             assert response.partition_keys == [partition_key]
             assert response.partition_mode == "datetime"
+
+
+_NOW = datetime(2026, 12, 8, 15, 30, tzinfo=UTC)
+_NOW_MS = int(_NOW.timestamp() * 1000)
+_DAY_MS = 86_400_000
+_USAGE_PATH = "/v1/workspace/analytics/query/usage-by-product-over-time"
+
+
+def _usage_table(rows: list[list[Any]]) -> dict[str, Any]:
+    return {
+        "columns": ["timestamp", "product_type", "credits"],
+        "column_types": ["DateTime", "String", "Float"],
+        "column_units": [None, None, "credits"],
+        "rows": rows,
+    }
+
+
+def _ms(day: date) -> int:
+    return int(datetime(day.year, day.month, day.day, tzinfo=UTC).timestamp() * 1000)
+
+
+class TestUsageDaily:
+    @pytest.fixture(autouse=True)
+    def _frozen_now(self) -> Any:
+        with time_machine.travel(_NOW, tick=False):
+            yield
+
+    @parameterized.expand(
+        [
+            # The watermark day minus the two-day lookback, at UTC midnight: one window up to now.
+            ("incremental", True, date(2026, 12, 7), _ms(date(2026, 12, 5)), 1),
+            # No watermark walks every window from the API's 2020-01-01 floor.
+            ("full_refresh", False, None, _ms(date(2020, 1, 1)), 82),
+        ]
+    )
+    def test_windows_cover_start_to_now_without_overlap(
+        self, _name: str, incremental: bool, last_value: date | None, first_start: int, window_count: int
+    ) -> None:
+        result = _driver().run(
+            "usage_daily",
+            always(ScriptedResponse(json=_usage_table([]))),
+            incremental_field="date",
+            should_use_incremental_field=incremental,
+            db_incremental_field_last_value=last_value,
+        )
+
+        assert result.raised is None
+        bodies = [request.json() for request in result.requests]
+        assert {request.method for request in result.requests} == {"POST"}
+        assert {request.path for request in result.requests} == {_USAGE_PATH}
+        assert len(bodies) == window_count
+        assert bodies[0]["start_time"] == first_start
+        assert bodies[-1]["end_time"] == _NOW_MS
+        for previous, following in zip(bodies, bodies[1:]):
+            assert following["start_time"] == previous["end_time"] + 1
+        assert all(
+            (body["interval_seconds"], body["group_by"], body["time_zone"]) == (86400, ["product_type"], "UTC")
+            for body in bodies
+        )
+
+    @parameterized.expand(
+        [
+            ("zoneless_string", "2026-12-07 00:00:00", "product_type_value", "2026-12-07", "product_type_value"),
+            ("iso_with_zone", "2026-12-07T00:00:00Z", "tts", "2026-12-07", "tts"),
+            ("epoch_millis", _ms(date(2026, 12, 7)), "tts", "2026-12-07", "tts"),
+            # A null key column would never match on merge, so it becomes "".
+            ("null_product", "2026-12-07 00:00:00", None, "2026-12-07", ""),
+        ]
+    )
+    def test_table_rows_become_one_row_per_day_and_product(
+        self, _name: str, bucket: Any, product: Any, expected_date: str, expected_product: str
+    ) -> None:
+        result = _driver().run(
+            "usage_daily",
+            [ScriptedResponse(json=_usage_table([[bucket, product, 12.5]]))],
+            incremental_field="date",
+            db_incremental_field_last_value=date(2026, 12, 8),
+        )
+
+        assert result.raised is None
+        assert result.rows == [
+            {"timestamp": bucket, "product_type": expected_product, "credits": 12.5, "date": expected_date}
+        ]
+        assert result.response is not None
+        assert result.response.primary_keys == ["date", "product_type"]
+        assert result.response.sort_mode is None
+
+    def test_a_table_without_a_datetime_column_fails_loud(self) -> None:
+        body = {"columns": ["product_type"], "column_types": ["String"], "column_units": [None], "rows": [["tts"]]}
+        result = _driver().run(
+            "usage_daily",
+            [ScriptedResponse(json=body)],
+            incremental_field="date",
+            db_incremental_field_last_value=date(2026, 12, 8),
+        )
+
+        assert isinstance(result.raised, ValueError)
+
+    def test_resumes_from_the_saved_window_and_stages_the_next_one(self) -> None:
+        resumed_start = _NOW_MS - 40 * _DAY_MS
+        result = _driver().run(
+            "usage_daily",
+            always(ScriptedResponse(json=_usage_table([["2026-11-01 00:00:00", "tts", 1.0]]))),
+            resume_state=ElevenLabsResumeConfig(cursor=str(resumed_start)),
+            incremental_field="date",
+            should_use_incremental_field=False,
+        )
+
+        assert result.raised is None
+        assert result.requests[0].json()["start_time"] == resumed_start
+        second_start = resumed_start + 31 * _DAY_MS
+        assert result.committed_states[0] == ElevenLabsResumeConfig(cursor=str(second_start))
+
+    @parameterized.expand(
+        [
+            ("granted", ScriptedResponse(json=_usage_table([])), None),
+            ("missing_permission_401", ScriptedResponse(status=401, json=_MISSING_PERMISSION_BODY), "denied"),
+            ("forbidden", ScriptedResponse(status=403), "denied"),
+            # A server error says nothing about the key's permissions.
+            ("server_error", ScriptedResponse(status=500), None),
+        ]
+    )
+    def test_endpoint_permissions_flag_only_a_denied_usage_table(
+        self, _name: str, answer: ScriptedResponse, expected: str | None
+    ) -> None:
+        with scripted_network(always(answer)) as network:
+            permissions = get_endpoint_permissions("k", ["history", "usage_daily"])
+
+        assert permissions["history"] is None
+        if expected is None:
+            assert permissions["usage_daily"] is None
+        else:
+            assert "workspace_analytics_full_read" in (permissions["usage_daily"] or "")
+        assert {(request.method, request.path) for request in network.requests_log} == {("POST", _USAGE_PATH)}
+
+    def test_schema_probe_posts_a_one_day_window(self) -> None:
+        with scripted_network([ScriptedResponse(json=_usage_table([]))]) as network:
+            assert validate_credentials("k", "usage_daily") == (True, None)
+
+        request = network.requests_log[0]
+        assert (request.method, request.path) == ("POST", _USAGE_PATH)
+        assert request.json()["end_time"] - request.json()["start_time"] == _DAY_MS

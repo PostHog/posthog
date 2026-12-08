@@ -5,6 +5,7 @@ from products.warehouse_sources.sources.elevenlabs.elevenlabs import (
     MISSING_PERMISSION_SYNC_MESSAGE,
     ElevenLabsResumeConfig,
     elevenlabs_source,
+    get_endpoint_permissions as get_elevenlabs_endpoint_permissions,
     validate_credentials as validate_elevenlabs_credentials,
 )
 from products.warehouse_sources.sources.elevenlabs.settings import ELEVENLABS_ENDPOINTS, ENDPOINTS, INCREMENTAL_FIELDS
@@ -67,6 +68,7 @@ Grant the following read permissions when creating the key:
 - **Models**
 - **Workspace** (members and groups)
 - **User** (subscription)
+- **Workspace analytics** (`workspace_analytics_full_read`, for daily usage)
 """,
             iconPath="/static/services/elevenlabs.svg",
             docsUrl="https://posthog.com/docs/cdp/sources/elevenlabs",
@@ -114,7 +116,7 @@ Grant the following read permissions when creating the key:
     ) -> list[SourceSchema]:
         def _build_schema(endpoint: str) -> SourceSchema:
             endpoint_config = ELEVENLABS_ENDPOINTS[endpoint]
-            has_incremental = endpoint_config.incremental_param is not None
+            has_incremental = endpoint_config.incremental_field is not None
             return SourceSchema(
                 name=endpoint,
                 supports_incremental=has_incremental,
@@ -137,6 +139,11 @@ Grant the following read permissions when creating the key:
         api_version: str | None = None,
     ) -> tuple[bool, str | None]:
         return validate_elevenlabs_credentials(config.api_key, schema_name)
+
+    def get_endpoint_permissions(
+        self, config: "ElevenLabsSourceConfig", team_id: int, endpoints: list[str], api_version: str | None = None
+    ) -> dict[str, str | None]:
+        return get_elevenlabs_endpoint_permissions(config.api_key, endpoints)
 
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[ElevenLabsResumeConfig]:
         return ResumableSourceManager[ElevenLabsResumeConfig](inputs, ElevenLabsResumeConfig)
