@@ -48,6 +48,11 @@ class TestEmailDocumentRenderer(SimpleTestCase):
             ("crash", 'sys.stderr.write("TypeError: boom"); sys.exit(1)', EmailDocumentRenderError),
             ("not_json", 'print("Segmentation fault")', EmailDocumentRenderError),
             ("not_an_object", "print(json.dumps([1]))", EmailDocumentRenderError),
+            (
+                "renders_too_large",
+                'print(json.dumps({"html": "x" * 5_000_001, "text": "", "design": {"emailDocument": {}}}))',
+                InvalidEmailDocument,
+            ),
         ]
     )
     def test_failures(self, _name, code, error) -> None:

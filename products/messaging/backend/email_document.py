@@ -22,6 +22,8 @@ RENDER_TIMEOUT_SECONDS = 15
 # document, and a deep tree breaks Python's own copies of it, so anything far past a real email is refused up front.
 MAX_DOCUMENT_BYTES = 100_000
 MAX_DOCUMENT_DEPTH = 64
+# A page style repeats into every block, so a small document can render far larger than itself.
+MAX_RENDERED_BYTES = 5_000_000
 
 
 def document_size_problem(value: Any, *, check_size: bool = True) -> str | None:
@@ -67,6 +69,8 @@ def render_email_document(doc: dict[str, Any]) -> RenderedEmailDocument:
         raise EmailDocumentRenderError(f"The email renderer didn't run: {e}") from e
     if result.returncode != 0:
         raise EmailDocumentRenderError(result.stderr.decode(errors="replace").strip()[:500] or "unknown error")
+    if len(result.stdout) > MAX_RENDERED_BYTES:
+        raise InvalidEmailDocument([f"The email renders larger than {MAX_RENDERED_BYTES // 1_000_000} MB."])
     try:
         output = json.loads(result.stdout)
     except ValueError as e:
