@@ -58,6 +58,33 @@ pub const ROUTER_CLIENT_CALL_DURATION_MS: &str = "personhog_router_client_call_d
 /// correct only for low-rate callers; see `with_channels`.
 pub const DEFAULT_ROUTER_CHANNELS: usize = 1;
 
+/// Without PINGs, a router pod that goes away without closing its connections
+/// leaves each call on them waiting for its own timeout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Keepalive {
+    pub interval: Duration,
+    pub timeout: Duration,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChannelSettings {
+    pub http2_windows: Http2Windows,
+    pub keepalive: Option<Keepalive>,
+}
+
+impl ChannelSettings {
+    fn apply_to_endpoint(self, endpoint: Endpoint) -> Endpoint {
+        let endpoint = self.http2_windows.apply_to_endpoint(endpoint);
+        match self.keepalive {
+            Some(Keepalive { interval, timeout }) => endpoint
+                .http2_keep_alive_interval(interval)
+                .keep_alive_timeout(timeout)
+                .keep_alive_while_idle(true),
+            None => endpoint,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct RouterClient {
     /// One tonic channel is one TCP connection, and a Kubernetes Service
@@ -110,12 +137,29 @@ impl RouterClient {
         channels: usize,
         http2_windows: Http2Windows,
     ) -> Result<Self, tonic::transport::Error> {
+        Self::with_channel_settings(
+            router_url,
+            request_timeout,
+            channels,
+            ChannelSettings {
+                http2_windows,
+                keepalive: None,
+            },
+        )
+    }
+
+    pub fn with_channel_settings(
+        router_url: &str,
+        request_timeout: Duration,
+        channels: usize,
+        settings: ChannelSettings,
+    ) -> Result<Self, tonic::transport::Error> {
         let clients = (0..channels.max(1))
             .map(|_| {
                 let endpoint = Endpoint::from_shared(router_url.to_string())?
                     .connect_timeout(CONNECT_TIMEOUT)
                     .tcp_nodelay(true);
-                let channel = http2_windows.apply_to_endpoint(endpoint).connect_lazy();
+                let channel = settings.apply_to_endpoint(endpoint).connect_lazy();
                 Ok(PersonHogServiceClient::new(channel))
             })
             .collect::<Result<Vec<_>, tonic::transport::Error>>()?;
@@ -144,8 +188,13 @@ impl RouterClient {
     }
 
     fn request<T>(&self, message: T) -> Request<T> {
+        self.request_within(message, self.request_timeout)
+    }
+
+    /// `grpc-timeout` also bounds the router's own retries of the call.
+    fn request_within<T>(&self, message: T, timeout: Duration) -> Request<T> {
         let mut request = Request::new(message);
-        request.set_timeout(self.request_timeout);
+        request.set_timeout(timeout);
         if let Some(name) = self.client_name {
             request
                 .metadata_mut()
@@ -239,15 +288,13 @@ impl RouterClient {
 
     /// Everything flag evaluation reads about one visitor. A named person is routed to a
     /// follower of their partition, so the call then carries the routing headers.
+    /// `timeout` is per call, because a flag request bounds it by its own deadline.
     pub async fn get_flag_context(
         &self,
         request: GetFlagContextRequest,
+        timeout: Duration,
     ) -> Result<GetFlagContextResponse, Status> {
-        let (team_id, person_id) = (request.team_id, request.person_id);
-        let mut request = self.request(request);
-        if let Some(person_id) = person_id {
-            stamp_person_routing_headers(&mut request, team_id, person_id);
-        }
+        let request = self.build_flag_context_request(request, timeout);
         Self::timed("GetFlagContext", self.client().get_flag_context(request)).await
     }
 
@@ -255,8 +302,9 @@ impl RouterClient {
     pub async fn resolve_person_ids(
         &self,
         request: ResolvePersonIdsRequest,
+        timeout: Duration,
     ) -> Result<ResolvePersonIdsResponse, Status> {
-        let request = self.request(request);
+        let request = self.request_within(request, timeout);
         Self::timed(
             "ResolvePersonIds",
             self.client().resolve_person_ids(request),
@@ -347,6 +395,19 @@ impl RouterClient {
         let (team_id, person_id) = (request.team_id, request.person_id);
         let mut request = self.request(request);
         stamp_person_routing_headers(&mut request, team_id, person_id);
+        request
+    }
+
+    fn build_flag_context_request(
+        &self,
+        request: GetFlagContextRequest,
+        timeout: Duration,
+    ) -> Request<GetFlagContextRequest> {
+        let (team_id, person_id) = (request.team_id, request.person_id);
+        let mut request = self.request_within(request, timeout);
+        if let Some(person_id) = person_id {
+            stamp_person_routing_headers(&mut request, team_id, person_id);
+        }
         request
     }
 
@@ -484,6 +545,37 @@ mod tests {
                 .get(READ_CONSISTENCY_HEADER)
                 .map(|value| value.to_str().unwrap()),
             opt_in
+        );
+    }
+
+    #[rstest]
+    #[case::named_person(Some(42), Some("42"))]
+    #[case::no_person(None, None)]
+    #[tokio::test]
+    async fn a_flag_context_carries_its_own_timeout_and_names_only_a_known_person(
+        #[case] person_id: Option<i64>,
+        #[case] person_header: Option<&str>,
+    ) {
+        let request = client().build_flag_context_request(
+            GetFlagContextRequest {
+                team_id: 7,
+                person_id,
+                ..Default::default()
+            },
+            Duration::from_millis(250),
+        );
+        let metadata = request.metadata();
+
+        assert_eq!(metadata.get("grpc-timeout").unwrap(), "250000u");
+        assert_eq!(
+            metadata
+                .get(PERSON_ID_HEADER)
+                .map(|value| value.to_str().unwrap()),
+            person_header
+        );
+        assert_eq!(
+            metadata.get(TEAM_ID_HEADER).is_some(),
+            person_header.is_some()
         );
     }
 
