@@ -73,14 +73,18 @@ class TestCheckSuiteActivities(BaseTest):
             "check_type": CheckType.NOT_NULL,
             "column_name": "customer_id",
             "fingerprint": uuid4().hex,
+            "created_by": self.user,
         }
         return DataQualityCheck.objects.for_team(self.team.id).create(**{**defaults, **kwargs})
 
     def _prepare(self, **kwargs) -> PreparedSuite:
         schedule_enabled = kwargs.pop("schedule_enabled", True)
+        trigger = kwargs.pop("trigger", SuiteRunTrigger.MANUAL)
+        if trigger == SuiteRunTrigger.MANUAL:
+            kwargs.setdefault("created_by_id", self.user.id)
         inputs = RunCheckSuiteInputs(
             team_id=self.team.id,
-            trigger=kwargs.pop("trigger", SuiteRunTrigger.MANUAL),
+            trigger=trigger,
             saved_query_ids=kwargs.pop("saved_query_ids", [str(self.view.id)]),
             **kwargs,
         )

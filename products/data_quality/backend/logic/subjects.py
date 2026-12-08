@@ -11,6 +11,9 @@ from uuid import UUID
 
 from posthog.schema import DatabaseSerializedFieldType
 
+from posthog.hogql.database.database import Database
+from posthog.hogql.database.models import DatabaseField, ExpressionField, SavedQuery
+
 from products.data_catalog.backend.facade import api as data_catalog_facade
 from products.data_catalog.backend.facade.enums import HOGQL_DEFINITION_KIND
 from products.data_modeling.backend.facade import api as data_modeling_facade
@@ -233,6 +236,16 @@ def posthog_table_column_is_selectable(subject_uuid: str | UUID, column_name: st
     if column_type is None:
         return False
     return not tail or column_type == DatabaseSerializedFieldType.JSON.value
+
+
+def reads_only_the_subject(database: Database, subject: SubjectRef, column_name: str) -> bool:
+    table = database.get_table(subject.queryable_name)
+    if isinstance(table, SavedQuery):
+        return False
+    if not column_name:
+        return True
+    field = table.fields.get(column_name.split(".")[0])
+    return isinstance(field, DatabaseField) and not isinstance(field, ExpressionField)
 
 
 def _missing(kind: SubjectType, subject_uuid: str | UUID) -> SubjectRef:

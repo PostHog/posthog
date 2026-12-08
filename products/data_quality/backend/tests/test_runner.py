@@ -48,7 +48,7 @@ class TestCheckRunner(BaseTest):
             team=self.team, name="orders", query={"kind": "HogQLQuery", "query": "SELECT 1 AS customer_id"}
         )
         self.suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
-            team=self.team, trigger=SuiteRunTrigger.MANUAL
+            team=self.team, trigger=SuiteRunTrigger.MANUAL, created_by=self.user
         )
 
     def _materialize_view(self) -> None:
@@ -321,6 +321,7 @@ class TestCheckRunner(BaseTest):
     def test_warehouse_access_control_is_enforced_only_for_user_initiated_runs(
         self, _name, trigger: SuiteRunTrigger, with_user: bool, expected_bypass: bool
     ) -> None:
+        self._materialize_view()
         suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
             team=self.team, trigger=trigger, created_by=self.user if with_user else None
         )
@@ -381,24 +382,39 @@ class TestCheckRunner(BaseTest):
 
     @parameterized.expand(
         [
-            ("dotted_view_column", SubjectType.VIEW, "customer.email", True),
-            ("table_column_it_does_not_list", SubjectType.TABLE, "customer", True),
-            ("table_column_it_lists", SubjectType.TABLE, "customer_id", False),
+            ("stored_table_column", SubjectType.TABLE, CheckType.NOT_NULL, "customer_id", False),
+            ("unknown_table_column", SubjectType.TABLE, CheckType.NOT_NULL, "customer", True),
+            ("dotted_table_column", SubjectType.TABLE, CheckType.NOT_NULL, "customer.email", True),
+            ("row_count_ignores_its_column", SubjectType.TABLE, CheckType.ROW_COUNT, "customer.email", False),
+            ("non_materialized_view", SubjectType.VIEW, CheckType.NOT_NULL, "customer_id", True),
         ]
     )
-    def test_an_automated_column_check_runs_as_its_author_when_the_column_can_leave_the_subject(
-        self, _name: str, subject_type: SubjectType, column_name: str, runs_as_author: bool
+    def test_an_automated_check_runs_as_its_author_unless_it_reads_only_its_subject(
+        self, _name: str, subject_type: SubjectType, check_type: CheckType, column_name: str, runs_as_author: bool
     ) -> None:
-        self._materialize_view()
         suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
             team=self.team, trigger=SuiteRunTrigger.SCHEDULED
+        )
+        table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name="customers_raw",
+            format=DataWarehouseTable.TableFormat.Parquet,
+            url_pattern="s3://bucket/customers_raw",
+            columns={"customer_id": "String"},
         )
         subject = (
             {"saved_query_id": self.view.id}
             if subject_type == SubjectType.VIEW
-            else {"saved_query_id": None, "table": self.view.table}
+            else {"saved_query_id": None, "table": table, "subject_name": table.name}
         )
-        check = self._check(subject_type=subject_type, column_name=column_name, created_by=self.user, **subject)
+        check = self._check(
+            subject_type=subject_type,
+            check_type=check_type,
+            column_name=column_name,
+            config={"min": 0} if check_type == CheckType.ROW_COUNT else {},
+            created_by=self.user,
+            **subject,
+        )
 
         with patch(RUNNER_QUERY, return_value=_Response(["failure_count", "observed_value"], [0, 0])) as query:
             run_check(check, suite_run, self.team)

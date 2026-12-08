@@ -59,7 +59,7 @@ class TestDataQualityNotifications(BaseTest):
             team=self.team, name="orders", query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"}
         )
         self.suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
-            team=self.team, trigger=SuiteRunTrigger.MANUAL
+            team=self.team, trigger=SuiteRunTrigger.MANUAL, created_by=self.user
         )
 
     def _check(self, **kwargs) -> DataQualityCheck:
@@ -71,6 +71,7 @@ class TestDataQualityNotifications(BaseTest):
             "check_type": CheckType.NOT_NULL,
             "column_name": "customer_id",
             "fingerprint": uuid4().hex,
+            "created_by": self.user,
         }
         return DataQualityCheck.objects.for_team(self.team.id).create(**{**defaults, **kwargs})
 

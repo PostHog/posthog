@@ -8,6 +8,7 @@ check must not take down the rest of its suite.
 """
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum, auto
@@ -34,10 +35,11 @@ from ..facade.enums import CheckRunStatus, SubjectStatus, SubjectType, SuiteRunT
 from ..models import DataQualityCheck, DataQualitySuiteRun
 from .compiler import compile_check, related_subject_ref
 from .contracts import CompiledCheck, Evaluation, SubjectRef
+from .registry import get_spec
 from .run_records import record_check_run
 from .staged_audit import StagedSubjectOverride, build_staged_database, replayable_failing_rows_query
 from .subject_access import check_type_reads_beyond_subject, pin_referenced_subjects
-from .subjects import resolve_subject, subject_column_type
+from .subjects import reads_only_the_subject, resolve_subject
 from .types.common import within_bounds
 
 QUERY_TYPE = "data_quality_check"
@@ -127,7 +129,12 @@ class _Authorization:
     bypass: bool
 
 
-def _authorize(check: DataQualityCheck, suite_run: DataQualitySuiteRun) -> _Authorization | None:
+SERVICE_AUTHORIZATION = _Authorization(run_as=None, bypass=True)
+
+
+def _authorize(
+    check: DataQualityCheck, suite_run: DataQualitySuiteRun, reads_only_its_subject: Callable[[], bool]
+) -> _Authorization | None:
     """How a run's query must execute so HogQL enforces the right warehouse access control.
 
     A check that reads beyond its declared subject -- ``custom_sql`` runs arbitrary HogQL,
@@ -144,32 +151,38 @@ def _authorize(check: DataQualityCheck, suite_run: DataQualitySuiteRun) -> _Auth
       authorize against, returning ``None`` errors the run rather than bypassing the ACL.
     """
     if suite_run.trigger == SuiteRunTrigger.MANUAL:
-        if suite_run.created_by is None and _needs_a_principal(check):
+        if suite_run.created_by is None and _needs_a_principal(check, reads_only_its_subject):
             return None
         return _Authorization(run_as=suite_run.created_by, bypass=suite_run.created_by is None)
-    if not _needs_a_principal(check):
-        return _Authorization(run_as=None, bypass=True)
+    if not _needs_a_principal(check, reads_only_its_subject):
+        return SERVICE_AUTHORIZATION
     principal = check.definition_author or check.created_by
     if principal is None:
         return None
     return _Authorization(run_as=principal, bypass=False)
 
 
-def _needs_a_principal(check: DataQualityCheck) -> bool:
+def _needs_a_principal(check: DataQualityCheck, reads_only_its_subject: Callable[[], bool]) -> bool:
     """Whether the run must execute as a user rather than under the service bypass."""
     return (
         check_type_reads_beyond_subject(check.check_type)
         or check.subject_type == SubjectType.POSTHOG_TABLE
-        or _column_can_leave_subject(check)
+        or not reads_only_its_subject()
     )
 
 
-def _column_can_leave_subject(check: DataQualityCheck) -> bool:
-    if "." in check.column_name:
-        return True
-    if not check.column_name or check.subject_type != SubjectType.TABLE or check.subject_uuid is None:
+def _reads_only_its_subject(
+    check: DataQualityCheck,
+    subject: SubjectRef,
+    team: Team,
+    staged: StagedSubjectOverride | None,
+    cache: "dict[Any, Database | None] | None",
+) -> bool:
+    database = _database(team, staged, SERVICE_AUTHORIZATION, cache)
+    if database is None:
         return False
-    return subject_column_type(check.team_id, check.subject_type, check.subject_uuid, check.column_name) is None
+    column_name = check.column_name if get_spec(check.check_type).requires_column else ""
+    return reads_only_the_subject(database, subject, column_name)
 
 
 def _database(
@@ -228,7 +241,7 @@ def staged_subject_is_reachable(
     Independent of which user a check executes as, so a batch settles it once. Shares the runner's
     cache, so the database built here is the one the service-bypass runs reuse.
     """
-    return _database(team, staged, _Authorization(run_as=None, bypass=True), cache) is not None
+    return _database(team, staged, SERVICE_AUTHORIZATION, cache) is not None
 
 
 def _execute(
@@ -251,7 +264,9 @@ def _execute(
     check.subject_status = SubjectStatus.ACTIVE
     check.subject_name = subject.name
 
-    authorization = _authorize(check, suite_run)
+    authorization = _authorize(
+        check, suite_run, lambda: _reads_only_its_subject(check, subject, team, staged, database_cache)
+    )
     if authorization is None:
         return CheckOutcome(
             status=CheckRunStatus.ERRORED,

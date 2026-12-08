@@ -46,7 +46,7 @@ from products.data_quality.backend.logic.subject_access import (
 )
 from products.data_quality.backend.logic.subjects import resolve_subject
 from products.data_quality.backend.models import DataQualityCheck, DataQualityCheckRun, DataQualitySuiteRun
-from products.data_tools.backend.facade.models import DataWarehouseJoin
+from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
 
 
@@ -442,7 +442,16 @@ class TestMetricSubjectAccess(BaseTest):
         assert outcome.status == "errored"
         assert subject.name in outcome.error
 
-    def test_an_automated_column_check_cannot_follow_a_join_into_a_denied_table(self) -> None:
+    @parameterized.expand(
+        [
+            ("join", "table", "revenue.amount"),
+            ("saved_expression", "table", "revenue_amount"),
+            ("view_source", "view", "amount"),
+        ]
+    )
+    def test_an_automated_column_check_cannot_read_a_denied_table_beyond_its_subject(
+        self, _name: str, subject_type: str, column_name: str
+    ) -> None:
         orders = DataWarehouseTable.objects.create(
             team=self.team,
             name="orders",
@@ -458,13 +467,21 @@ class TestMetricSubjectAccess(BaseTest):
             joining_table_key="amount",
             field_name="revenue",
         )
+        DataWarehouseExpression.objects.for_team(self.team.id).create(
+            team=self.team, table_name="orders", field_name="revenue_amount", expression="revenue.amount"
+        )
+        revenue_view = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="revenue_view",
+            query={"kind": "HogQLQuery", "query": "SELECT amount FROM revenue_rows"},
+        )
         check, _ = upsert_check(
             team=self.team,
             user=self.user,
-            subject_type="table",
-            subject_uuid=str(orders.id),
+            subject_type=subject_type,
+            subject_uuid=str(orders.id if subject_type == "table" else revenue_view.id),
             check_type="not_null",
-            column_name="revenue.amount",
+            column_name=column_name,
             config={},
         )
         suite = DataQualitySuiteRun.objects.for_team(self.team.id).create(team=self.team, trigger="scheduled")
