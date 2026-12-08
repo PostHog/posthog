@@ -14,6 +14,7 @@ import { BillingProductV2AddonType } from '~/types'
 import { isProductVariantSecondary } from './billing-utils'
 import { BillingAddonFeaturesList } from './BillingAddonFeaturesList'
 import { BillingProductAddonActions } from './BillingProductAddonActions'
+import { BillingProductLinkButton } from './BillingProductLinkButton'
 import { billingProductLogic } from './billingProductLogic'
 import { DATA_PIPELINES_CUTOFF_DATE } from './constants'
 import { ProductPricingModal } from './ProductPricingModal'
@@ -76,6 +77,7 @@ export const BillingProductAddon = ({ addon }: { addon: BillingProductV2AddonTyp
                     <div>
                         <div className="flex gap-x-2 items-center mt-0 mb-2 ">
                             <h4 className="leading-5 mb-1 font-bold">{addon.name}</h4>
+                            <BillingProductLinkButton productType={addon.type} />
                             {addon.inclusion_only ? (
                                 <div className="flex gap-x-2">
                                     <Tooltip
