@@ -166,9 +166,12 @@ class TestMailtrapImport(_MailtrapTestCase):
         with patch.object(mailtrap, "MAX_SUPPRESSION_BYTES", 2000), self.assertRaises(ImportTooLarge):
             runs.run_step(self.team.id, run.id, "suppressions", attempt=1)
 
-    def test_someone_opted_back_in_in_posthog_is_reported_not_counted_as_already_opted_out(self) -> None:
+    @parameterized.expand([("same_spelling", "dan@example.com"), ("other_capitals", "Dan@Example.com")])
+    def test_someone_opted_back_in_in_posthog_is_reported_not_counted_as_already_opted_out(
+        self, _name: str, identifier: str
+    ) -> None:
         MessageRecipientPreference.objects.create(
-            team=self.team, identifier="dan@example.com", preferences={"$all": "OPTED_IN"}
+            team=self.team, identifier=identifier, preferences={"$all": "OPTED_IN"}
         )
 
         run = self._run(["opt_outs"])

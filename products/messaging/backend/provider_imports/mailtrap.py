@@ -15,6 +15,7 @@ from functools import partial
 from typing import Any, Literal
 
 from django.db import transaction
+from django.db.models.functions import Lower, Trim
 from django.utils.dateparse import parse_datetime
 
 from posthog.dataclasses import frozen
@@ -57,7 +58,7 @@ from products.messaging.backend.provider_imports.mailtrap_templates import Conve
 from products.messaging.backend.services.imported_data import (
     ImportedSuppression,
     code_email_keys,
-    import_opt_outs,
+    import_opt_outs_changed,
     import_suppressions,
 )
 from products.messaging.backend.services.mailtrap_client import (
@@ -467,18 +468,21 @@ def _save_suppressions(
         if entry.suppression
     ]
     result = import_suppressions(context.team_id, suppressions, context.created_by_id)
-    opted_out = import_opt_outs(context.team_id, unsubscribed, context.created_by_id)
+    changed = import_opt_outs_changed(context.team_id, unsubscribed, context.created_by_id)
     opted_in = _opted_in(context.team_id, unsubscribed)
+    opted_out = len(changed)
     return SavedPage(
         imported=result.total_added + opted_out,
-        warnings=_opted_in_warnings(opted_in),
+        warnings=_opted_in_warnings(len(opted_in)),
         counts={
             "bounced": result.added.get(SuppressionSource.BOUNCE, 0),
             "complained": result.added.get(SuppressionSource.COMPLAINT, 0),
             "manual": result.added.get(SuppressionSource.MANUAL, 0),
             "opted_out": opted_out,
-            "kept_opted_in": opted_in,
-            "already_present": 0 if replayed else result.already_present + len(unsubscribed) - opted_out - opted_in,
+            "kept_opted_in": len(opted_in),
+            "already_present": 0
+            if replayed
+            else result.already_present + len(unsubscribed.keys() - changed - opted_in),
             "invalid": invalid,
             "unknown_type": unknown,
         },
@@ -521,26 +525,32 @@ def _save_opt_outs(context: ImportContext, contacts: list[dict[str, Any]]) -> Sa
         for contact in contacts
         if contact.get("status") == "unsubscribed" and (email := exact_email(contact.get("email")))
     }
-    changed = import_opt_outs(context.team_id, unsubscribed, context.created_by_id)
+    changed = import_opt_outs_changed(context.team_id, unsubscribed, context.created_by_id)
     opted_in = _opted_in(context.team_id, unsubscribed)
     return SavedPage(
-        imported=changed,
+        imported=len(changed),
         counts={
-            "opted_out": changed,
-            "kept_opted_in": opted_in,
-            "already_present": len(unsubscribed) - changed - opted_in,
+            "opted_out": len(changed),
+            "kept_opted_in": len(opted_in),
+            "already_present": len(unsubscribed.keys() - changed - opted_in),
             "invalid": sum(1 for contact in contacts if exact_email(contact.get("email")) is None),
         },
-        warnings=_opted_in_warnings(opted_in),
+        warnings=_opted_in_warnings(len(opted_in)),
     )
 
 
-def _opted_in(team_id: int, emails: Iterable[str]) -> int:
-    """How many of these addresses opted in to all email in PostHog, which an imported opt-out leaves as it is."""
-    preferences = MessageRecipientPreference.objects.filter(team_id=team_id, identifier__in=list(emails))
-    return preferences.filter(
-        **{f"preferences__{ALL_MESSAGE_PREFERENCE_CATEGORY_ID}": PreferenceStatus.OPTED_IN}
-    ).count()
+def _opted_in(team_id: int, emails: Iterable[str]) -> set[str]:
+    """Which of these addresses opted in to all email in PostHog, which an imported opt-out leaves as it is. A person
+    can have opted in under other capitals, so the match ignores them."""
+    by_normalized = {normalized: email for email in emails if (normalized := normalized_email(email))}
+    matched = (
+        MessageRecipientPreference.objects.filter(team_id=team_id)
+        .annotate(normalized=Lower(Trim("identifier")))
+        .filter(normalized__in=list(by_normalized))
+        .filter(**{f"preferences__{ALL_MESSAGE_PREFERENCE_CATEGORY_ID}": PreferenceStatus.OPTED_IN})
+        .values_list("normalized", flat=True)
+    )
+    return {by_normalized[normalized] for normalized in matched}
 
 
 def _opted_in_warnings(opted_in: int) -> tuple[str, ...]:
