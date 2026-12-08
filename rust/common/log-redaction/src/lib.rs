@@ -459,7 +459,11 @@ fn cookie_value_end(text: &str, from: usize, quoted: bool) -> usize {
     while let Some((offset, ch)) = chars.next() {
         let closes_quote = ch == '\''
             && ((text[..from + offset].ends_with('"')
-                || text[..from + offset].ends_with(REDACTED))
+                || text[..from + offset]
+                    .strip_suffix(REDACTED)
+                    .is_some_and(|before| {
+                        before.ends_with(|c: char| c.is_whitespace() || matches!(c, '=' | ':'))
+                    }))
                 && starts_field_name(&text.as_bytes()[from + offset + 1..], 0, true)
                 || chars.peek().is_none_or(|&(_, after)| {
                     after.is_whitespace() || matches!(after, ',' | ';' | ':' | ')' | ']' | '}')
