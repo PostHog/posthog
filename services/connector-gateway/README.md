@@ -15,11 +15,11 @@ The worker has no database, Redis, Kafka, ClickHouse or Temporal access, and it 
 
 Each call is an Arrow Flight `DoAction`:
 
-- The action type is a `ConnectorAction` value, for example `source.validate_credentials`.
-- The body is an encoded `ActionRequest` (JSON, at most 1 MiB).
-- The one result is an encoded `ActionResponse` (JSON, at most 16 MiB).
+- The action type is a `ConnectorAction` value, for example `source.validate`.
+- The body is an encoded `ActionRequest` (JSON, at most 1 MiB), with the typed args model of the action.
+- The one result is an encoded `ActionResponse` (JSON, at most 16 MiB), with the typed result model of the action or an error.
 
-The contract is `products/warehouse_sources/backend/connector_gateway/contract.py`.
+The contract is the package `products/warehouse_sources/backend/connector_gateway/contract/`. `table.py` holds `ACTIONS`.
 The worker imports it only through `products/warehouse_sources/backend/facade/connector_gateway.py`.
 
 The worker checks each call in this order:
@@ -27,22 +27,30 @@ The worker checks each call in this order:
 1. The body size. pyarrow does not expose gRPC's receive size limit, and Arrow sets it to unlimited, so gRPC has already buffered the message at this point. The router enforces `MAX_REQUEST_BYTES` before it forwards a call, and the deployment must let only the router reach the Flight port.
 2. The worker is not draining.
 3. The `authorization: Bearer <token>` header holds a valid scoped service token, and the token's body hash matches the body.
-4. The body decodes with the contract.
+4. The body decodes with the contract: size, then version, then action, then the action's models.
 5. The token's team, action and request id match the body.
-6. The action type, the `x-connector-action` header and the body name the same action. When the `x-request-id` header is present, it matches the body.
+6. The action type matches the body, and `check_routing_headers` accepts the `x-connector-action`, `x-request-id` and `x-connector-idempotent` headers.
 7. A handler exists for the action.
 8. A call slot is free, and the worker did not start draining. The slot is held until the response is encoded.
 9. The deadline has not passed when the handler would start.
 
-A failure before the handler runs returns an error with `retry_safe: true`.
-A failure in the handler returns `source_error` (the handler raised `ActionFailed`) or `internal` (any other exception), with `retry_safe: false`.
-An `internal` error carries the exception type and a fixed message, because the exception text can hold config values.
-The worker never logs a request body, a response body or a config value.
+A busy or draining worker (checks 2 and 8) does not return a response.
+It fails the call with gRPC `UNAVAILABLE` (`FlightUnavailableError`) and the status details `connector-gateway-refused:busy` or `connector-gateway-refused:draining`.
+The router retries a call on another worker only when it reads one of these markers, for every action.
+Any other failure before the handler runs returns a `TransportError` with `retry_safe: true`.
+A handler returns the action's result model. Its failures map like this:
+
+- `ClassifiedSourceError(SourceError)`: the `SourceError` it holds.
+- `TokenRefreshRequired`: a `TokenRefreshError`, so Django refreshes the token and sends the call again.
+- Any other exception: a `SourceError` with code `unexpected`, the exception type and a fixed message, because the exception text can hold config values.
+- A result model of another action, or a response over 16 MiB: a `TransportError` of kind `internal`.
+  The worker never logs a request body, a response body or a config value.
 
 ### Deadline
 
 pyarrow cannot read the gRPC deadline, so the router sends the remaining budget in the `x-connector-deadline-ms` header.
-The worker uses the smallest of that budget, the request's `deadline_seconds` and the action's `timeout_seconds`.
+The worker uses the smallest of that budget, the request's `deadline_seconds` and the action's hard cap (`max_timeout_seconds`).
+The action's `timeout_seconds` is only the default deadline that Django sends.
 Without the header, it uses the smaller of the last two.
 
 ### Authentication
@@ -80,16 +88,16 @@ So a pod that inherits a shared environment still cannot reach those stores thro
 
 ## Layout
 
-| Path                                    | What it holds                                                              |
-| --------------------------------------- | -------------------------------------------------------------------------- |
-| `worker/server.py`                      | The Flight server and `main()`                                             |
-| `worker/actions/__init__.py`            | The handler registry (`REGISTRY`), the `Deadline` and `ActionFailed` types |
-| `worker/dispatch.py`                    | The `Dispatcher` interface and `InlineDispatcher`                          |
-| `worker/probes.py`                      | The HTTP server for `/_liveness`, `/_readiness` and `/metrics`             |
-| `worker/state.py`                       | Readiness, draining and the call slots                                     |
-| `worker/settings.py`                    | The worker's runtime config, read from the environment                     |
-| `worker/metrics.py`                     | The Prometheus metrics                                                     |
-| `posthog/settings/connector_gateway.py` | The Django settings, used where a handler needs Django                     |
+| Path                                    | What it holds                                                                       |
+| --------------------------------------- | ----------------------------------------------------------------------------------- |
+| `worker/server.py`                      | The Flight server and `main()`                                                      |
+| `worker/actions/__init__.py`            | The handler registry (`REGISTRY`), the `Deadline` and `ClassifiedSourceError` types |
+| `worker/dispatch.py`                    | The `Dispatcher` interface and `InlineDispatcher`                                   |
+| `worker/probes.py`                      | The HTTP server for `/_liveness`, `/_readiness` and `/metrics`                      |
+| `worker/state.py`                       | Readiness, draining and the call slots                                              |
+| `worker/settings.py`                    | The worker's runtime config, read from the environment                              |
+| `worker/metrics.py`                     | The Prometheus metrics                                                              |
+| `posthog/settings/connector_gateway.py` | The Django settings, used where a handler needs Django                              |
 
 The Flight process stays light: it does not set up Django or import sources.
 `InlineDispatcher` runs handlers in the Flight process, for tests and local runs.
@@ -97,59 +105,10 @@ The Flight process stays light: it does not set up Django or import sources.
 
 ## Run it locally
 
-### With `hogli start`
-
-Turn on the `connector_gateway` intent with `hogli dev:setup`, then run `hogli start`.
-The intent is off by default.
-It starts two processes, `connector-gateway-worker` and `connector-gateway-router`, and gives the `backend` process the router's address.
-The first start builds the router with cargo, so it takes a few minutes.
-The worker needs no database.
-
-| Process                    | Port   | Serves                                                             |
-| -------------------------- | ------ | ------------------------------------------------------------------ |
-| `connector-gateway-router` | `8815` | Flight. This is `CONNECTOR_GATEWAY_URL` (`grpc://127.0.0.1:8815`). |
-| `connector-gateway-router` | `9112` | `/_readiness`, `/_liveness`, `/metrics`                            |
-| `connector-gateway-worker` | `8816` | Flight. Only the router calls it.                                  |
-| `connector-gateway-worker` | `8094` | `/_liveness`, `/_readiness`, `/metrics`                            |
-
-These ports differ from the defaults because `8001` is the port of the Django metrics exporter.
-All the ports are on `127.0.0.1`, and `bin/connector-gateway-dev-env` lists them.
-
-The router, the worker and web must hold the same token key.
-In local development the key is `local-dev-connector-gateway-jwt-secret`.
-Only the dev config sets it: `bin/connector-gateway-dev-env` holds it, the two gateway processes source it, and the `backend` process sources it when the intent is on.
-No Python or Rust code has a default key, so a deployed service refuses to start without `CONNECTOR_GATEWAY_JWT_SECRETS`.
-To use another key, export `CONNECTOR_GATEWAY_JWT_SECRETS` before `hogli start`. Use at least 32 bytes.
-
-Local runs use plaintext gRPC, as the default deployment does, and keep the token check on.
-The dev config never sets `CONNECTOR_GATEWAY_INSECURE_DEV`.
-The router also gets `ROUTER_REPLICAS=1` and `TEAM_CONCURRENCY_CAP=60`, so one team may have 60 calls in flight.
-To try TLS, export the TLS variables of the worker and the router before `hogli start`, for example `CONNECTOR_GATEWAY_TLS_CERT_FILE` and `GRPC_TLS_CERT_PATH`.
-The dev config passes them through.
-
-The `backend` process also gets `CONNECTOR_GATEWAY_URL` and the key as plain environment variables.
-Nothing in web reads them yet, because the Django setting and the caller that uses them come in a later PR.
-Until then only the router and the worker use the key.
-Developers who do not turn the intent on get none of this.
-
-### Smoke test
-
-With both processes running, send a `health` action through the router:
-
-```bash
-PYTHONPATH=. python services/connector-gateway/smoke.py
-```
-
-The script reads `CONNECTOR_GATEWAY_URL` and `CONNECTOR_GATEWAY_JWT_SECRETS` (the dev values when they are unset).
-It mints a token for a `health` call, sends it to the router, and prints the worker's answer.
-A token that fails the router's checks gets `UNAUTHENTICATED`, and a router with no worker gets `UNAVAILABLE`.
-
-### The worker alone
-
 From the repo root:
 
 ```bash
-CONNECTOR_GATEWAY_JWT_SECRETS=local-dev-connector-gateway-jwt-secret \
+CONNECTOR_GATEWAY_JWT_SECRETS=local-dev-connector-gateway-jwt \
 PYTHONPATH=.:services/connector-gateway \
 python -m worker.server
 ```
@@ -171,9 +130,9 @@ python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://12
 | `CONNECTOR_GATEWAY_HTTP_HOST`          | `0.0.0.0` | The probe server's bind address                                               |
 | `CONNECTOR_GATEWAY_HTTP_PORT`          | `8001`    | The probe server's port                                                       |
 | `CONNECTOR_GATEWAY_CAPACITY`           | `4`       | Calls that run at the same time. A call over the limit gets `busy`.           |
-| `CONNECTOR_GATEWAY_DRAIN_SECONDS`      | `30`      | How long the worker waits for calls in flight after SIGTERM. A finite number. |
-| `CONNECTOR_GATEWAY_TLS_CERT_FILE`      | none      | The listener's PEM certificate chain. Required unless the dev flag is set.    |
-| `CONNECTOR_GATEWAY_TLS_KEY_FILE`       | none      | The listener's PEM private key. Required with the certificate.                |
+| `CONNECTOR_GATEWAY_DRAIN_SECONDS`      | `115`     | How long the worker waits for calls in flight after SIGTERM. A finite number. |
+| `CONNECTOR_GATEWAY_TLS_CERT_FILE`      | none      | The listener's PEM certificate chain. Optional: unset serves plaintext gRPC.  |
+| `CONNECTOR_GATEWAY_TLS_KEY_FILE`       | none      | The listener's PEM private key. Set together with the certificate.            |
 | `CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE` | none      | When set, require a client certificate signed by this CA.                     |
 | `CONNECTOR_GATEWAY_INSECURE_DEV`       | off       | A local-run flag. Off in every deployment. Refused unless `DEBUG` is on.      |
 
@@ -186,7 +145,7 @@ python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://12
 
 ## Metrics
 
-- `connector_gateway_action_total{action,source_type,outcome}`: calls. `outcome` is `ok` or a `GatewayErrorKind`.
+- `connector_gateway_action_total{action,source_type,outcome}`: calls. `outcome` is `ok`, a `TransportErrorKind`, `source_error` or `token_refresh`.
 - `connector_gateway_action_duration_seconds{action,outcome}`: call duration.
 - `connector_gateway_in_flight`: calls that run now.
 - `connector_gateway_capacity`: calls that can run at the same time.

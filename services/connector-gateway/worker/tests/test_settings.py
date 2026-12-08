@@ -1,6 +1,8 @@
 import pytest
 
-from ..settings import SettingsError, WorkerSettings
+from products.warehouse_sources.backend.facade.connector_gateway import ACTIONS
+
+from ..settings import DEFAULT_DRAIN_SECONDS, SettingsError, WorkerSettings
 
 TLS_ENV = {
     "CONNECTOR_GATEWAY_JWT_SECRETS": "key",
@@ -44,6 +46,11 @@ def test_from_env_defaults() -> None:
     settings = WorkerSettings.from_env({**TLS_ENV, "CONNECTOR_GATEWAY_CAPACITY": ""})
 
     assert (settings.flight_port, settings.http_port, settings.capacity) == (8815, 8001, 4)
+    assert settings.drain_seconds == DEFAULT_DRAIN_SECONDS
+
+
+def test_default_drain_covers_the_longest_action_hard_cap() -> None:
+    assert DEFAULT_DRAIN_SECONDS > max(spec.max_timeout_seconds for spec in ACTIONS.values())
 
 
 KEYS_ENV = {"CONNECTOR_GATEWAY_JWT_SECRETS": "key"}

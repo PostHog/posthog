@@ -11,7 +11,8 @@ DEFAULT_HOST = "0.0.0.0"
 DEFAULT_FLIGHT_PORT = 8815
 DEFAULT_HTTP_PORT = 8001
 DEFAULT_CAPACITY = 4
-DEFAULT_DRAIN_SECONDS = 30.0
+# Covers the longest hard cap in the contract (110 s), so a call in flight can finish after SIGTERM.
+DEFAULT_DRAIN_SECONDS = 115.0
 INSECURE_DEV_NAME = "CONNECTOR_GATEWAY_INSECURE_DEV"
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 
