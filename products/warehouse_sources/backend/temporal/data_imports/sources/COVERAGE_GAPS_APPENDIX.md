@@ -3036,7 +3036,7 @@ Note: developers.maxio.com is an APIMatic SPA that returns a 121-byte shell to c
 
 ## ChartHop — gaps
 
-Today (11): `changes`, `comp_bands`, `compensation_history`, `group_types`, `groups`, `job_codes`, `job_levels`, `jobs`, `persons`, `time_off`, `time_off_policies`
+Today (14): `changes`, `comp_bands`, `comp_reviews`, `compensation_history`, `goals`, `group_types`, `groups`, `job_codes`, `job_levels`, `jobs`, `persons`, `stock_grants`, `time_off`, `time_off_policies`
 
 Diffed against: <https://api.charthop.com/swagger.json>
 
@@ -3044,10 +3044,10 @@ Diffed against: <https://api.charthop.com/swagger.json>
 - [ ] `/v1/org/{orgId}/timeoff/policy/balances` — accrued vs used balance per person per policy - the number HR actually reports on (high) — the vendor spec declares no response schema for this path (one of 7 bare `{"type": "object"}` GETs out of 556) and it takes no `limit`/`from` pagination params, so the row shape, the id fields, and how the walk terminates are all unverifiable; left open pending a real response sample
 - [x] `/v1/org/{orgId}/change/compensation-history` — compensation change history per person, the analytical spine for pay-equity and raise analysis (high)
 - [x] `/v1/org/{orgId}/band` — comp band lookup that resolves the band a job/job_level sits in (high)
-- [ ] `/v1/org/{orgId}/timeoff-ledger/data` — per-entry accrual/usage ledger behind the balances (medium)
-- [ ] `/v1/org/{orgId}/comp-review` — compensation review cycles and their in-cycle changes (medium)
-- [ ] `/v1/org/{orgId}/stockgrant` — equity grants per person - missing half of total compensation (medium)
-- [ ] `/v1/org/{orgId}/goal and /goal-progress` — performance goals and their progress over time (medium)
+- [ ] `/v1/org/{orgId}/timeoff-ledger/data` — per-entry accrual/usage ledger behind the balances (medium) — Skipped: a required fromDate/untilDate report window with no `from`/`limit` paging, free-form rows shaped by the `fields` param with no id, and a 202 while the snapshot builds; not a pageable list.
+- [x] `/v1/org/{orgId}/comp-review` — compensation review cycles and their in-cycle changes (medium) — built as `comp_reviews`; the per-cycle `/in-cycle/changes` view is not a paged list and is not synced
+- [x] `/v1/org/{orgId}/stockgrant` — equity grants per person - missing half of total compensation (medium)
+- [x] `/v1/org/{orgId}/goal and /goal-progress` — performance goals and their progress over time (medium) — built `/goal` as `goals`; `/goal-progress` Skipped: it takes only `limit` and no cursor param, so a walk cannot go past the first page.
 - [ ] `/v1/org/{orgId}/assessment` — performance review cycles and calibration participants (medium)
 - [ ] `/v1/org/{orgId}/form-response` — survey/form responses (engagement, onboarding, offboarding) keyed to persons (medium)
 - [ ] `/v1/user` — lookup mapping ChartHop user accounts to person ids for adoption analysis (medium)
