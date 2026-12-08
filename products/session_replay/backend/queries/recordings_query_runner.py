@@ -42,17 +42,11 @@ if TYPE_CHECKING:
 MAX_COLLECTION_SESSION_IDS = 1000
 
 # Two lookups on the sort keys; joining persons onto person_distinct_ids reads all of the team's persons.
-# Without a LIMIT the default 100-row cap would drop people from a larger page.
-PERSON_LOOKUP_LIMIT = 10000
-PERSON_IDS_QUERY = (
-    "SELECT distinct_id, person_id FROM person_distinct_ids WHERE distinct_id IN {distinct_ids} "
-    f"LIMIT {PERSON_LOOKUP_LIMIT}"
-)
+PERSON_IDS_QUERY = "SELECT distinct_id, person_id FROM person_distinct_ids WHERE distinct_id IN {distinct_ids}"
 # A client can send any string as `email`, and one person's value repeats on every row of a page, so cap it.
 PERSON_EMAILS_QUERY = (
     "SELECT id, if(JSONType(properties, 'email') = 'String' AND length(properties.email) <= 254, "
-    "properties.email, NULL) FROM persons WHERE id IN {person_ids} "
-    f"LIMIT {PERSON_LOOKUP_LIMIT}"
+    "properties.email, NULL) FROM persons WHERE id IN {person_ids}"
 )
 
 
@@ -218,8 +212,13 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
             results[i] = recording.model_copy(update={"email": email if isinstance(email, str) and email else None})
 
     def _hogql_rows(self, query: str, **placeholders: list[str]) -> list[Any]:
+        select = parse_select(query)
+        assert isinstance(select, ast.SelectQuery)
+        # Without one the default 100-row cap drops people from a larger page; a distinct id can map to a
+        # person more than once, so leave room for duplicates.
+        select.limit = ast.Constant(value=2 * sum(len(values) for values in placeholders.values()))
         return execute_hogql_query(
-            parse_select(query),
+            select,
             self.team,
             placeholders={key: ast.Constant(value=value) for key, value in placeholders.items()},
             limit_context=LimitContext.QUERY,
