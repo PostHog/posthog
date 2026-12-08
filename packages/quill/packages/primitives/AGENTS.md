@@ -608,6 +608,8 @@ Same shell as Dialog (shared `quill-dialog__*` styles) but `role="alertdialog"`,
 
 Destructive items (`variant="destructive"` on DropdownMenuItem/ContextMenuItem/MenubarItem) forward straight to Button's `destructive` variant, so a delete row in a menu reads exactly like a standalone destructive Button: a red fill at rest, brighter on hover or keyboard highlight. The item owns that mapping — don't pass a Button variant through `render` to restyle a menu item.
 
+An item that goes somewhere is a link: pass the app's link or an `<a>` through `render`, as `render={<Link to={url} />}`, with no `Button` around it. The item keeps the row's look and stays a link, so a middle-click opens it in a new tab. A link to another site, such as the docs, opens in a new tab with `target="_blank"` and `rel="noopener noreferrer"`, and starts with an `ExternalLinkIcon`. The same holds for ContextMenuItem and MenubarItem.
+
 A row with a second line takes `description`; the row grows to fit, and the description lines up past a leading icon. Mark a trailing icon with `data-icon="inline-end"`, or the description indents as if the icon led the row. Any item, sub trigger, checkbox or radio item takes `tooltip` and `disabledReason`; both open beside the row, and `disabledReason` also disables it. A disabled row ignores the pointer, so don't hand-wrap it in a Tooltip yourself.
 
 ```tsx

@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 
+import { Button } from '@posthog/quill-primitives'
+
 import {
     SearchableMenubar,
     SearchableMenubarCheckboxItem,
@@ -39,6 +41,10 @@ function LockMenu({ kind, onRun }: { kind: LockKind; onRun: () => void }): React
                 <SearchableMenubarItem>Export</SearchableMenubarItem>
                 {/* eslint-disable-next-line react/forbid-elements -- quill has no router, so a link item renders a plain anchor */}
                 <SearchableMenubarItem render={<a href="/insights" />}>Open insights</SearchableMenubarItem>
+                {/* eslint-disable-next-line react/forbid-elements -- quill has no router, so a link item renders a plain anchor */}
+                <SearchableMenubarItem render={<Button size="row" left render={<a href="/alerts" />} />}>
+                    Open alerts
+                </SearchableMenubarItem>
             </SearchableMenubarMenu>
             <SearchableMenubarMenu label="Edit">
                 {kind === 'item' && (
@@ -130,12 +136,21 @@ describe('SearchableMenubar', () => {
         }
     )
 
-    it('keeps a link item a link in the search results', async () => {
+    it.each([
+        { query: 'export', label: 'Export', tag: 'BUTTON', href: null, type: 'button' },
+        { query: 'insights', label: 'Open insights', tag: 'A', href: '/insights', type: null },
+        { query: 'alerts', label: 'Open alerts', tag: 'A', href: '/alerts', type: null },
+    ])('keeps the $label search result a menu row', async ({ query, label, tag, href, type }) => {
         render(<LockMenu kind="item" onRun={() => {}} />)
 
-        await searchFromFile('insights')
-        const result = await screen.findByText('Open insights')
+        await searchFromFile(query)
+        const result = (await screen.findByText(label)).closest('[role=menuitem]')
 
-        expect(result.closest('a')?.getAttribute('href')).toBe('/insights')
+        // The row's Button marks the element it renders with its size, so a result without it has lost the row's look.
+        expect(result?.tagName).toBe(tag)
+        expect(result?.getAttribute('data-size')).toBe('row')
+        expect(result?.getAttribute('href')).toBe(href)
+        // type="button" on a link means Base UI handled it as a native button, which a link is not.
+        expect(result?.getAttribute('type')).toBe(type)
     })
 })

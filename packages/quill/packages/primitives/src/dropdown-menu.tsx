@@ -4,7 +4,7 @@ import { Menu as MenuPrimitive } from '@base-ui/react/menu'
 import { ChevronRightIcon } from 'lucide-react'
 import * as React from 'react'
 
-import { Button } from './button'
+import { Button, isButtonElement } from './button'
 import { CheckboxIndicator } from './checkbox'
 import { InputGroup, InputGroupInput } from './input-group'
 import { Kbd } from './kbd'
@@ -137,7 +137,18 @@ const DropdownMenuItem = React.forwardRef<
             variant?: 'default' | 'destructive'
         }
 >(function DropdownMenuItem(
-    { className, inset, variant = 'default', disabled, tooltip, disabledReason, description, children, ...props },
+    {
+        className,
+        inset,
+        variant = 'default',
+        disabled,
+        tooltip,
+        disabledReason,
+        description,
+        render,
+        children,
+        ...props
+    },
     ref
 ) {
     const described = hasTooltipContent(description)
@@ -154,10 +165,17 @@ const DropdownMenuItem = React.forwardRef<
                 described && 'quill-menu-item--described',
                 className
             )}
-            // The default render is a real <button>; only declare nativeButton when the
-            // caller hasn't overridden render (their element may not be a button).
-            nativeButton={!('render' in props)}
-            render={<Button variant={variant} size="row" className="[&_kbd]:ml-auto" left />}
+            // A caller's element, such as a link, renders inside the row's Button, so the item keeps the row's look.
+            // A caller's own Button or a render function is the whole row already, so it replaces the row's Button.
+            // An explicit `render={undefined}`, as a search result passes, changes nothing.
+            nativeButton={render === undefined}
+            render={
+                typeof render === 'function' || isButtonElement(render) ? (
+                    render
+                ) : (
+                    <Button variant={variant} size="row" className="[&_kbd]:ml-auto" left render={render} />
+                )
+            }
             {...props}
         >
             {described ? <MenuItemBody description={description}>{children}</MenuItemBody> : children}

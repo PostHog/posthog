@@ -4,7 +4,7 @@ import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu
 import { ChevronRightIcon } from 'lucide-react'
 import * as React from 'react'
 
-import { Button } from './button'
+import { Button, isButtonElement } from './button'
 import { CheckboxIndicator } from './checkbox'
 import { Kbd } from './kbd'
 import { cn } from './lib/utils'
@@ -94,7 +94,7 @@ const ContextMenuItem = React.forwardRef<
         inset?: boolean
         variant?: 'default' | 'destructive'
     }
->(function ContextMenuItem({ className, inset, variant = 'default', children, ...props }, ref) {
+>(function ContextMenuItem({ className, inset, variant = 'default', render, children, ...props }, ref) {
     return (
         <ContextMenuPrimitive.Item
             ref={ref}
@@ -106,10 +106,16 @@ const ContextMenuItem = React.forwardRef<
                 inset && 'quill-menu-item--inset',
                 className
             )}
-            // The default render is a real <button>; only declare nativeButton when the
-            // caller hasn't overridden render (their element may not be a button).
-            nativeButton={!('render' in props)}
-            render={<Button variant={variant} size="row" left />}
+            // A caller's element, such as a link, renders inside the row's Button, so the item keeps the row's look.
+            // A caller's own Button or a render function is the whole row already, so it replaces the row's Button.
+            nativeButton={render === undefined}
+            render={
+                typeof render === 'function' || isButtonElement(render) ? (
+                    render
+                ) : (
+                    <Button variant={variant} size="row" left render={render} />
+                )
+            }
             {...props}
         >
             {children}
