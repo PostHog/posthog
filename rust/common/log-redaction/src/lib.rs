@@ -424,8 +424,8 @@ fn starts_field(rest: &str) -> bool {
 }
 
 // A cookie header holds several cookies, so the pairs after the first value go too. A `'` before
-// a space, punctuation, a `name: ` field or the end closes a quoted log string, as does one after
-// a `"` or `[REDACTED]`. In a `'`-quoted header, one before a `name:` field closes it too.
+// a space, punctuation, a `name: ` field or the end closes a quoted log string, as does one
+// between a `"` or `[REDACTED]` and a `name:`. In a `'`-quoted header, so does one before `|name:`.
 fn cookie_pairs_end(text: &str, from: usize, quoted: bool) -> usize {
     let bytes = text.as_bytes();
     let mut at = from;
@@ -458,12 +458,16 @@ fn cookie_value_end(text: &str, from: usize, quoted: bool) -> usize {
     let mut chars = text[from..].char_indices().peekable();
     while let Some((offset, ch)) = chars.next() {
         let closes_quote = ch == '\''
-            && (text[..from + offset].ends_with('"')
-                || text[..from + offset].ends_with(REDACTED)
+            && ((text[..from + offset].ends_with('"')
+                || text[..from + offset].ends_with(REDACTED))
+                && starts_field_name(&text.as_bytes()[from + offset + 1..], 0)
                 || chars.peek().is_none_or(|&(_, after)| {
                     after.is_whitespace() || matches!(after, ',' | ';' | ':' | ')' | ']' | '}')
                 })
-                || starts_field_name(&text.as_bytes()[from + offset + 1..], !quoted));
+                || starts_field_name(
+                    &text.as_bytes()[from + offset + 1..],
+                    if quoted { 1 } else { 9 },
+                ));
         if closes_quote || ch.is_whitespace() || matches!(ch, ';' | ',' | '"' | '\\') {
             return from + offset;
         }
@@ -471,7 +475,7 @@ fn cookie_value_end(text: &str, from: usize, quoted: bool) -> usize {
     text.len()
 }
 
-fn starts_field_name(rest: &[u8], spaced: bool) -> bool {
+fn starts_field_name(rest: &[u8], unspaced_lead: usize) -> bool {
     let lead = rest
         .iter()
         .take(9)
@@ -492,7 +496,7 @@ fn starts_field_name(rest: &[u8], spaced: bool) -> bool {
         .count();
     name < 49
         && rest.get(lead + name) == Some(&b':')
-        && (lead > 0 && !spaced
+        && (lead >= unspaced_lead
             || rest
                 .get(lead + name + 1)
                 .is_some_and(u8::is_ascii_whitespace))
