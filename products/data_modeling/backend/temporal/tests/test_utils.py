@@ -1,3 +1,5 @@
+from django.test import override_settings
+
 from parameterized import parameterized
 
 from products.data_modeling.backend.temporal.activities.utils import strip_hostname_from_error
@@ -61,8 +63,37 @@ class TestStripHostnameFromError:
                 "Received from chi-server.local:8443 - SSL error",
                 "Received from [host] - SSL error",
             ),
+            (
+                "Code: 499. DB::Exception: Failed to read s3('https://warehouse-bucket.s3.amazonaws.com/dlt/team_1_model_abc/modeling/my_view/*.parquet', 'Parquet'): Access Denied",
+                "Code: 499. DB::Exception: Failed to read s3('[internal storage]', 'Parquet'): Access Denied",
+            ),
+            (
+                "Cannot open https://warehouse-bucket.s3.us-east-1.amazonaws.com/team_1/part-0.parquet (from chi-01.local:9000)",
+                "Cannot open [internal storage] (from [host])",
+            ),
+            (
+                "Cannot open https://s3.us-east-1.amazonaws.com/warehouse-bucket/team_1/part-0.parquet: timeout",
+                "Cannot open [internal storage]: timeout",
+            ),
+            (
+                'deltaLake("s3://warehouse-bucket/team_1_model_abc/modeling/my_view") failed',
+                'deltaLake("[internal storage]") failed',
+            ),
+            (
+                "Cannot open https://storage.example.com/dlt/team_1/part-0.parquet",
+                "Cannot open [internal storage]",
+            ),
+            (
+                "Access Denied: s3('https://customer-bucket.s3.amazonaws.com/exports/*.parquet') and s3://warehouse-bucket-copy/exports/a.parquet",
+                "Access Denied: s3('https://customer-bucket.s3.amazonaws.com/exports/*.parquet') and s3://warehouse-bucket-copy/exports/a.parquet",
+            ),
         ]
     )
     def test_strip_hostname_patterns(self, input_error: str, expected_output: str) -> None:
-        result = strip_hostname_from_error(input_error)
+        with override_settings(
+            BUCKET_URL="s3://warehouse-bucket",
+            DATAWAREHOUSE_BUCKET="warehouse-bucket",
+            DATAWAREHOUSE_BUCKET_DOMAIN="storage.example.com",
+        ):
+            result = strip_hostname_from_error(input_error)
         assert result == expected_output

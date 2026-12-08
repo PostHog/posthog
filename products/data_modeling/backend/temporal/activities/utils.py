@@ -1,8 +1,10 @@
 import re
 import datetime as dt
 from typing import TYPE_CHECKING, NoReturn
+from urllib.parse import urlparse
 from uuid import UUID
 
+from django.conf import settings
 from django.db import transaction
 
 from structlog.contextvars import bind_contextvars
@@ -254,18 +256,48 @@ _HOSTNAME_FROM_PATTERN = re.compile(r"\(from\s+[^\s\)]+:\d+\)")
 _HOSTNAME_RECEIVED_PATTERN = re.compile(r"Received from\s+[^\s:]+:\d+")
 
 
-def strip_hostname_from_error(error_message: str) -> str:
-    """Strip hostname/IP information from error messages to avoid exposing internal infrastructure.
+_INTERNAL_STORAGE_PLACEHOLDER = "[internal storage]"
+# A URL ends at whitespace, a quote, a comma or a closing bracket, which is how ClickHouse delimits
+# the arguments of the `s3(...)` and `deltaLake(...)` calls it echoes. The lookbehind leaves the
+# punctuation that ends a clause, as in "Cannot open <url>: timeout", in the message.
+_URL_REST = r"""[^\s'"`,)\]]*(?<![.:;])"""
 
-    This is used to sanitize error messages before showing them to users, while the original
-    error message with the hostname should still be logged internally for debugging.
+
+def _internal_storage_url_pattern() -> re.Pattern[str] | None:
+    """Match URLs that point at the warehouse bucket this deployment writes to.
+
+    Only that bucket is matched. The URL of a bucket the user connected themselves stays in the
+    error, because it tells them which of their own resources the query could not read.
+    """
+    buckets = {urlparse(settings.BUCKET_URL or "").netloc, settings.DATAWAREHOUSE_BUCKET or ""} - {""}
+    prefixes: list[str] = []
+    for bucket in sorted(buckets):
+        name = re.escape(bucket)
+        prefixes.append(rf"s3a?://{name}(?![\w.-])")
+        prefixes.append(rf"https?://{name}\.s3[\w.-]*\.amazonaws\.com")
+        prefixes.append(rf"https?://s3[\w.-]*\.amazonaws\.com/{name}(?![\w.-])")
+    if settings.DATAWAREHOUSE_BUCKET_DOMAIN:
+        prefixes.append(rf"https?://{re.escape(settings.DATAWAREHOUSE_BUCKET_DOMAIN)}(?![\w.-])")
+    if not prefixes:
+        return None
+    return re.compile(rf"(?:{'|'.join(prefixes)}){_URL_REST}", re.IGNORECASE)
+
+
+def strip_hostname_from_error(error_message: str) -> str:
+    """Strip internal infrastructure details from an error message before a user sees it.
+
+    The original message should still be logged internally for debugging.
 
     Common patterns stripped:
     - "(from chi-xxx.svc.cluster.local:9000)" -> "(from [host])"
     - "Received from chi-xxx.svc.cluster.local:9000" -> "Received from [host]"
+    - A URL in the warehouse bucket -> "[internal storage]"
     """
     result = _HOSTNAME_FROM_PATTERN.sub("(from [host])", error_message)
     result = _HOSTNAME_RECEIVED_PATTERN.sub("Received from [host]", result)
+    storage_urls = _internal_storage_url_pattern()
+    if storage_urls is not None:
+        result = storage_urls.sub(_INTERNAL_STORAGE_PLACEHOLDER, result)
     return result
 
 
