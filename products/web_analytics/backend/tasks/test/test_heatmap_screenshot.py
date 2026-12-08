@@ -36,8 +36,8 @@ from products.web_analytics.backend.tasks.heatmap_screenshot import (
 
 BROWSERLESS_SETTINGS = {
     "HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED": True,
-    "HEATMAP_BROWSERLESS_URL": "wss://production-sfo.browserless.io/chromium",
-    "HEATMAP_BROWSERLESS_TOKEN": "secret-token",
+    "HEATMAP_BROWSERLESS_ISOLATED_URL": "wss://production-sfo.browserless.io/chromium",
+    "HEATMAP_BROWSERLESS_ISOLATED_TOKEN": "secret-token",
     "HEATMAP_BROWSERLESS_TIMEOUT_MS": 180000,
     "HEATMAP_BROWSERLESS_CONNECT_TIMEOUT_MS": 30000,
 }
@@ -331,16 +331,21 @@ class TestHeatmapScreenshotTask(APIBaseTest):
         assert self.captured_events[-1]["properties"]["error_type"] == "BrowserlessTransientError"
         assert self.captured_events[-1]["properties"]["failure_type"] == "browserless_timeout"
 
-    @override_settings(HEATMAP_BROWSERLESS_URL="")
-    def test_unconfigured_url_marks_failed_permanently(self) -> None:
+    @parameterized.expand([("no_fleet", ""), ("legacy_fleet", "https://browserless.example.com")])
+    @override_settings(HEATMAP_BROWSERLESS_ISOLATED_URL="")
+    @patch("products.web_analytics.backend.tasks.heatmap_screenshot.browserless_request")
+    def test_requires_an_isolated_fleet(self, _name: str, legacy_url: str, mock_browserless: MagicMock) -> None:
         heatmap = self._make_heatmap()
+        mock_browserless.return_value = _make_response()
 
-        with self.assertRaises(BrowserlessPermanentError):
+        with self.settings(HEATMAP_BROWSERLESS_URL=legacy_url), self.assertRaises(BrowserlessPermanentError):
             generate_heatmap_screenshot(heatmap.id)
 
         heatmap.refresh_from_db()
         assert heatmap.status == SavedHeatmap.Status.FAILED
         assert "not configured" in (heatmap.exception or "")
+        assert not HeatmapSnapshot.objects.filter(heatmap=heatmap).exists()
+        mock_browserless.assert_not_called()
 
     def test_resolve_widths_caps_render_fan_out(self) -> None:
         # A heatmap created before the serializer cap (or via regenerate) can carry an unbounded
@@ -409,6 +414,7 @@ class TestBrowserlessScreenshotRequest(SimpleTestCase):
         assert body["blockConsentModals"] is True
         assert "cookies" not in body
         assert "blockAds" not in body
+        assert mock_browserless.call_args.kwargs["allow_redirects"] is False
         # (connect, read) timeout tuple wired from settings
         assert mock_browserless.call_args.kwargs["timeout"] == (30.0, 210.0)
 
@@ -470,7 +476,7 @@ class TestBrowserlessScreenshotRequest(SimpleTestCase):
 
     @parameterized.expand(["non_200", "request_raises"])
     @override_settings(
-        HEATMAP_BROWSERLESS_TOKEN="secret-token",
+        HEATMAP_BROWSERLESS_ISOLATED_TOKEN="secret-token",
         HEATMAP_BROWSERLESS_TIMEOUT_MS=180000,
         HEATMAP_BROWSERLESS_CONNECT_TIMEOUT_MS=30000,
     )
@@ -583,13 +589,14 @@ class TestHeatmapScreenshotCookies(SimpleTestCase):
 
 # Pure-function tests for the Browserless URL helpers — no DB, so they run on SimpleTestCase.
 class TestBrowserlessUrlHelpers(SimpleTestCase):
-    @override_settings(HEATMAP_BROWSERLESS_URL="")
+    @override_settings(HEATMAP_BROWSERLESS_ISOLATED_URL="")
     def test_build_screenshot_url_returns_none_when_unset(self) -> None:
         assert _build_browserless_screenshot_url() is None
 
     @override_settings(
-        HEATMAP_BROWSERLESS_URL="wss://production-sfo.browserless.io/chromium",
-        HEATMAP_BROWSERLESS_TOKEN="t",
+        HEATMAP_BROWSERLESS_ISOLATED_URL="wss://production-sfo.browserless.io/chromium",
+        HEATMAP_BROWSERLESS_ISOLATED_TOKEN="t",
+        HEATMAP_BROWSERLESS_TOKEN="legacy-token",
         HEATMAP_BROWSERLESS_TIMEOUT_MS=180000,
     )
     def test_build_screenshot_url_builds_https_endpoint(self) -> None:
@@ -597,6 +604,7 @@ class TestBrowserlessUrlHelpers(SimpleTestCase):
         assert url is not None
         assert url.startswith("https://production-sfo.browserless.io/screenshot?")
         assert "token=t" in url
+        assert "legacy-token" not in url
         assert "timeout=180000" in url
 
     @parameterized.expand(
@@ -610,15 +618,17 @@ class TestBrowserlessUrlHelpers(SimpleTestCase):
         # In-network Browserless (e.g. hobby's http://browserless:3000) serves plain http; only
         # secure or schemeless URLs are forced to https.
         with override_settings(
-            HEATMAP_BROWSERLESS_URL=base, HEATMAP_BROWSERLESS_TOKEN="t", HEATMAP_BROWSERLESS_TIMEOUT_MS=180000
+            HEATMAP_BROWSERLESS_ISOLATED_URL=base,
+            HEATMAP_BROWSERLESS_ISOLATED_TOKEN="t",
+            HEATMAP_BROWSERLESS_TIMEOUT_MS=180000,
         ):
             url = _build_browserless_screenshot_url()
         assert url is not None
         assert url.startswith(expected)
 
     @override_settings(
-        HEATMAP_BROWSERLESS_URL="wss://localhost:3000/chromium",
-        HEATMAP_BROWSERLESS_TOKEN="t",
+        HEATMAP_BROWSERLESS_ISOLATED_URL="wss://localhost:3000/chromium",
+        HEATMAP_BROWSERLESS_ISOLATED_TOKEN="t",
         HEATMAP_BROWSERLESS_TIMEOUT_MS=180000,
     )
     def test_build_screenshot_url_preserves_non_default_port(self) -> None:
@@ -628,8 +638,8 @@ class TestBrowserlessUrlHelpers(SimpleTestCase):
         assert url.startswith("https://localhost:3000/screenshot?")
 
     @override_settings(
-        HEATMAP_BROWSERLESS_URL="wss://production-sfo.browserless.io/chromium   # region nearest your worker",
-        HEATMAP_BROWSERLESS_TOKEN="t",
+        HEATMAP_BROWSERLESS_ISOLATED_URL="wss://production-sfo.browserless.io/chromium   # region nearest your worker",
+        HEATMAP_BROWSERLESS_ISOLATED_TOKEN="t",
         HEATMAP_BROWSERLESS_TIMEOUT_MS=180000,
     )
     def test_build_screenshot_url_strips_inline_comment_and_whitespace(self) -> None:

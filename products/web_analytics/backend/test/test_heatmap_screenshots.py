@@ -781,7 +781,7 @@ class TestBrowserlessEgressBudget(SimpleTestCase):
         browserless_request.side_effect = BrowserlessEgressBudgetExhausted("Browserless egress budget exhausted")
 
         with self.settings(
-            HEATMAP_BROWSERLESS_TOKEN="t",
+            HEATMAP_BROWSERLESS_ISOLATED_TOKEN="t",
             HEATMAP_BROWSERLESS_CONNECT_TIMEOUT_MS=1000,
             HEATMAP_BROWSERLESS_TIMEOUT_MS=30000,
             HEATMAP_BROWSERLESS_BLOCK_ADS=False,
@@ -801,7 +801,7 @@ class TestBrowserlessEgressBudget(SimpleTestCase):
         browserless_request.side_effect = BrowserlessEgressBudgetExhausted("spent")
 
         with self.settings(
-            HEATMAP_BROWSERLESS_TOKEN="t",
+            HEATMAP_BROWSERLESS_ISOLATED_TOKEN="t",
             HEATMAP_BROWSERLESS_CONNECT_TIMEOUT_MS=1000,
             HEATMAP_BROWSERLESS_TIMEOUT_MS=30000,
             HEATMAP_BROWSERLESS_BLOCK_ADS=False,

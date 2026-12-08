@@ -359,7 +359,7 @@ def generate_heatmap_screenshot(self: Task, screenshot_id: str) -> None:
 def _build_browserless_screenshot_url() -> str | None:
     # Read settings at call time (not import) so override_settings works in tests.
     # Strip whitespace + any inline comment a bash-sourced .env left in the value.
-    base_url = settings.HEATMAP_BROWSERLESS_URL.split("#", 1)[0].strip()
+    base_url = settings.HEATMAP_BROWSERLESS_ISOLATED_URL.split("#", 1)[0].strip()
     parsed = urlsplit(base_url) if base_url else None
     host = parsed.hostname if parsed else None
     if not parsed or not host:
@@ -369,7 +369,10 @@ def _build_browserless_screenshot_url() -> str | None:
     # Keep a plain-http scheme for in-network Browserless (e.g. hobby's http://browserless:3000);
     # anything else (https/wss/missing) goes over https.
     scheme = "http" if parsed.scheme in ("http", "ws") else "https"
-    params = {"token": settings.HEATMAP_BROWSERLESS_TOKEN, "timeout": str(settings.HEATMAP_BROWSERLESS_TIMEOUT_MS)}
+    params = {
+        "token": settings.HEATMAP_BROWSERLESS_ISOLATED_TOKEN,
+        "timeout": str(settings.HEATMAP_BROWSERLESS_TIMEOUT_MS),
+    }
     return f"{scheme}://{netloc}/screenshot?{urlencode(params)}"
 
 
@@ -515,12 +518,13 @@ def _browserless_screenshot(
         response = browserless_request(
             "POST",
             endpoint_url,
-            token=settings.HEATMAP_BROWSERLESS_TOKEN,
+            token=settings.HEATMAP_BROWSERLESS_ISOLATED_TOKEN,
             source=source,
             endpoint="screenshot",
             priority=priority,
             json=body,
             timeout=timeout,
+            allow_redirects=False,
         )
     except BrowserlessEgressBudgetExhausted as e:
         # Transient by nature: the budget refills on its own, so the existing retry path is the
@@ -687,7 +691,10 @@ def render_page(
 ) -> bytes:
     endpoint_url = _build_browserless_screenshot_url()
     if not endpoint_url:
-        raise BrowserlessPermanentError("Browserless screenshot URL is not configured", cause="not_configured")
+        raise BrowserlessPermanentError(
+            "Heatmap screenshot rendering is not configured. Contact your PostHog administrator.",
+            cause="not_configured",
+        )
     config = TeamHeatmapConfig.objects.filter(team_id=team_id).first()
     secret = config.screenshot_secret if config else None
     allowed_hostnames = config.allowed_hostnames if config else []

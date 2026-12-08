@@ -217,6 +217,8 @@ services:
             BROWSERLESS_TOKEN: ${BROWSERLESS_SECRET:-$POSTHOG_SECRET}
             HEATMAP_BROWSERLESS_URL: 'http://browserless:3000'
             HEATMAP_BROWSERLESS_TOKEN: ${BROWSERLESS_SECRET:-$POSTHOG_SECRET}
+            HEATMAP_BROWSERLESS_ISOLATED_URL: ${HEATMAP_BROWSERLESS_ISOLATED_URL:-}
+            HEATMAP_BROWSERLESS_ISOLATED_TOKEN: ${HEATMAP_BROWSERLESS_ISOLATED_TOKEN:-}
             HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED: ${HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED:-false}
             <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture, *recording-storage]
             # Point Django at the Rust feature-flags container; the setting
@@ -981,6 +983,8 @@ services:
             BROWSERLESS_TOKEN: ${BROWSERLESS_SECRET:-$POSTHOG_SECRET}
             HEATMAP_BROWSERLESS_URL: 'http://browserless:3000'
             HEATMAP_BROWSERLESS_TOKEN: ${BROWSERLESS_SECRET:-$POSTHOG_SECRET}
+            HEATMAP_BROWSERLESS_ISOLATED_URL: ${HEATMAP_BROWSERLESS_ISOLATED_URL:-}
+            HEATMAP_BROWSERLESS_ISOLATED_TOKEN: ${HEATMAP_BROWSERLESS_ISOLATED_TOKEN:-}
             HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED: ${HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED:-false}
             # This worker runs the recording deletion Temporal activities, which call
             # recording-api. Without the URL and RECORDING_API_JWT_SECRET, those activities fail

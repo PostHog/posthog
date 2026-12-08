@@ -25,6 +25,19 @@ A background consumer should run `BATCH`, so that it is shed first and leaves he
 Signals Lighthouse audits (`products/signals/backend/scout_harness/tools/lighthouse.py`) run `BATCH` for that reason: an audit holds a session for tens of seconds where a screenshot holds one for a few.
 A denied call raises `BrowserlessEgressBudgetExhausted`; the heatmap caller maps it to its existing retryable error, under its own failure cause, so a busy fleet is not read as a broken one.
 
+## Heatmap renderer network policy
+
+Set `HEATMAP_BROWSERLESS_ISOLATED_URL` only after you verify the Browserless fleet enforces public-only browser egress.
+The policy must check destinations at connection time, including redirects and subresources.
+It must deny access to non-public IPv4 and IPv6 addresses, including loopback, link-local addresses, and private services on the browser's own network.
+Do not allow direct connections that bypass the policy.
+The bundled Browserless container does not meet this requirement by default.
+
+Without this setting, PostHog does not send heatmap screenshot requests to Browserless.
+This applies to on-demand renders, prewarming, and screenshot history.
+Set `HEATMAP_BROWSERLESS_ISOLATED_TOKEN` to the isolated fleet's token if it requires one.
+`HEATMAP_BROWSERLESS_URL` and `HEATMAP_BROWSERLESS_TOKEN` remain legacy defaults for Lighthouse.
+
 ## Rate-limit headers
 
 Browserless documents none, and a live response from the hosted fleet carries no `X-RateLimit-*` and no `Retry-After`.
