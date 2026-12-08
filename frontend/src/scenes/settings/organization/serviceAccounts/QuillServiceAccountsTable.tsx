@@ -26,6 +26,7 @@ import type { ServiceAccountApi } from '~/generated/core/api.schemas'
 
 import { QuillCreateServiceAccountModal } from './QuillCreateServiceAccountModal'
 import { ServiceAccountsLogicProps, serviceAccountsLogic } from './serviceAccountsLogic'
+import { accountStatusAction, confirmAccountStatusChange } from './serviceAccountStatus'
 
 export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Element {
     const logic = serviceAccountsLogic(props)
@@ -91,12 +92,20 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
                             >
                                 Manage service account
                             </DropdownMenuItem>
+                            <DropdownMenuItem
+                                variant={row.original.is_active ? 'destructive' : 'default'}
+                                onClick={() =>
+                                    confirmAccountStatusChange(props.organizationId, row.original, () => loadAccounts())
+                                }
+                            >
+                                {accountStatusAction(row.original)}
+                            </DropdownMenuItem>
                         </DropdownMenuContent>
                     </DropdownMenu>
                 ),
             },
         ],
-        []
+        [props.organizationId, loadAccounts]
     )
 
     return (

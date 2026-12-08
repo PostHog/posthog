@@ -55,7 +55,11 @@ const meta: Meta<typeof ServiceAccountsTable> = {
                     },
                 ],
             },
-            post: { '/api/organizations/:organization_id/service_accounts/': [201, account] },
+            post: {
+                '/api/organizations/:organization_id/service_accounts/': [201, account],
+                '/api/organizations/:organization_id/service_accounts/:id/disable/': { ...account, is_active: false },
+                '/api/organizations/:organization_id/service_accounts/:id/enable/': account,
+            },
         }),
     ],
 }
@@ -128,3 +132,24 @@ export const DeleteKey: Story = {
 export const QuillEditKey: Story = { ...EditKey, render: QuillDetails.render, parameters: QuillDetails.parameters }
 export const QuillRollKey: Story = { ...RollKey, render: QuillDetails.render, parameters: QuillDetails.parameters }
 export const QuillDeleteKey: Story = { ...DeleteKey, render: QuillDetails.render, parameters: QuillDetails.parameters }
+
+export const ChangeAccountStatus: Story = {
+    ...Details,
+    play: async ({ canvasElement }) => {
+        const page = within(canvasElement)
+        for (const action of ['Disable', 'Enable']) {
+            const name = `${action} service account`
+            await userEvent.click(await page.findByRole('button', { name }))
+            const dialog = within(await within(document.body).findByRole('dialog'))
+            await userEvent.click(await dialog.findByRole('button', { name }))
+            await page.findByRole('button', {
+                name: action === 'Disable' ? 'Enable service account' : 'Disable service account',
+            })
+        }
+    },
+}
+export const QuillChangeAccountStatus: Story = {
+    ...ChangeAccountStatus,
+    render: QuillDetails.render,
+    parameters: QuillDetails.parameters,
+}

@@ -22,6 +22,7 @@ import { ServiceAccountKeyActions } from './ServiceAccountKeyActions'
 import { ServiceAccountKeyModal } from './ServiceAccountKeyModal'
 import { ServiceAccountLogicProps, serviceAccountLogic } from './serviceAccountLogic'
 import { serviceAccountResourceType } from './serviceAccountResourceType'
+import { accountStatusAction, confirmAccountStatusChange } from './serviceAccountStatus'
 
 export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element {
     const logic = serviceAccountLogic(props)
@@ -34,7 +35,7 @@ export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element
         keysLoadFailed,
         createKeyDisabledReason,
     } = useValues(logic)
-    const { loadAccount, loadApiKeys, startKeyCreation, startKeyEdit } = useActions(logic)
+    const { loadAccount, loadAccountSuccess, loadApiKeys, startKeyCreation, startKeyEdit } = useActions(logic)
     const { currentOrganization } = useValues(organizationLogic)
     return (
         <SceneContent className="pb-8">
@@ -63,6 +64,16 @@ export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element
                             <span className="text-muted">
                                 Created <TZLabel time={account.created_at} />
                             </span>
+                            <LemonButton
+                                type="secondary"
+                                size="small"
+                                className="ml-auto"
+                                onClick={() =>
+                                    confirmAccountStatusChange(props.organizationId, account, loadAccountSuccess)
+                                }
+                            >
+                                {accountStatusAction(account)}
+                            </LemonButton>
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <h2 className="m-0">API keys</h2>

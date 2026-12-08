@@ -36,6 +36,7 @@ import { QuillServiceAccountKeyActions } from './QuillServiceAccountKeyActions'
 import { ServiceAccountKeyModal } from './ServiceAccountKeyModal'
 import { ServiceAccountLogicProps, serviceAccountLogic } from './serviceAccountLogic'
 import { serviceAccountResourceType } from './serviceAccountResourceType'
+import { accountStatusAction, confirmAccountStatusChange } from './serviceAccountStatus'
 
 export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element {
     const logic = serviceAccountLogic(props)
@@ -48,7 +49,7 @@ export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.El
         keysLoadFailed,
         createKeyDisabledReason,
     } = useValues(logic)
-    const { loadAccount, loadApiKeys, startKeyCreation, startKeyEdit } = useActions(logic)
+    const { loadAccount, loadAccountSuccess, loadApiKeys, startKeyCreation, startKeyEdit } = useActions(logic)
     const { currentOrganization } = useValues(organizationLogic)
     const columns = useMemo<ColumnDef<ServiceAccountAPIKeyApi>[]>(
         () => [
@@ -221,6 +222,16 @@ export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.El
                             <Text size="xs" variant="muted" render={<span />}>
                                 Created <TZLabel time={account.created_at} />
                             </Text>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                className="ml-auto"
+                                onClick={() =>
+                                    confirmAccountStatusChange(props.organizationId, account, loadAccountSuccess)
+                                }
+                            >
+                                {accountStatusAction(account)}
+                            </Button>
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <Heading render={<h2 className="m-0" />}>API keys</Heading>
