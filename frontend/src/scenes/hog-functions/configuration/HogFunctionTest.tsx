@@ -153,8 +153,15 @@ export const HogFunctionTestEditor = ({
 }
 
 export function HogFunctionTest(): JSX.Element {
-    const { logicProps, canLoadSampleGlobals, hogFunction, template, configuration, inputsDiff } =
-        useValues(hogFunctionConfigurationLogic)
+    const {
+        logicProps,
+        canLoadSampleGlobals,
+        hogFunction,
+        template,
+        configuration,
+        inputsDiff,
+        hiddenPropertiesDisabledReason,
+    } = useValues(hogFunctionConfigurationLogic)
     const isDataWarehouse = configuration?.filters?.source === 'data-warehouse-table'
     const {
         isTestInvocationSubmitting,
@@ -339,7 +346,8 @@ export function HogFunctionTest(): JSX.Element {
                                         onClick={submitTestInvocation}
                                         loading={isTestInvocationSubmitting}
                                         disabledReason={
-                                            inputsDiff ? 'Accept or reject the suggested inputs first' : undefined
+                                            hiddenPropertiesDisabledReason ??
+                                            (inputsDiff ? 'Accept or reject the suggested inputs first' : undefined)
                                         }
                                     >
                                         Test function

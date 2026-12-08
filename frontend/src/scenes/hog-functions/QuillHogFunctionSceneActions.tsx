@@ -24,6 +24,7 @@ export function QuillHogFunctionSceneActions(): JSX.Element {
         willChangeEnabledOnSave,
         hogFunction,
         inputsDiff,
+        hiddenPropertiesDisabledReason,
     } = useValues(hogFunctionConfigurationLogic)
     const { duplicate, deleteHogFunction, resetForm, submitConfiguration } = useActions(hogFunctionConfigurationLogic)
 
@@ -63,11 +64,12 @@ export function QuillHogFunctionSceneActions(): JSX.Element {
                 onClick={submitConfiguration}
                 loading={isConfigurationSubmitting}
                 disabledReason={
-                    inputsDiff
+                    hiddenPropertiesDisabledReason ??
+                    (inputsDiff
                         ? 'Accept or reject the suggested inputs first'
                         : !configurationChanged && hogFunction
                           ? 'No changes'
-                          : undefined
+                          : undefined)
                 }
             >
                 {template ? 'Create' : 'Save'}

@@ -10519,6 +10519,10 @@
                 {
                     "param": "execution_order",
                     "key": "execution_order"
+                },
+                {
+                    "param": "allowed_hidden_properties",
+                    "key": "allowed_hidden_properties"
                 }
             ],
             "injectBody": {},
@@ -11041,6 +11045,10 @@
                 {
                     "param": "base_updated_at",
                     "key": "base_updated_at"
+                },
+                {
+                    "param": "allowed_hidden_properties",
+                    "key": "allowed_hidden_properties"
                 }
             ],
             "injectBody": {},
@@ -19168,6 +19176,10 @@
                 {
                     "param": "execution_order",
                     "key": "execution_order"
+                },
+                {
+                    "param": "allowed_hidden_properties",
+                    "key": "allowed_hidden_properties"
                 }
             ],
             "injectBody": {},
@@ -19382,6 +19394,10 @@
                 {
                     "param": "base_updated_at",
                     "key": "base_updated_at"
+                },
+                {
+                    "param": "allowed_hidden_properties",
+                    "key": "allowed_hidden_properties"
                 }
             ],
             "injectBody": {},

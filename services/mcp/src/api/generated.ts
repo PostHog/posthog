@@ -65447,6 +65447,23 @@ export namespace Schemas {
       tokens: number;
     }
 
+    export interface HogFunctionAllowedHiddenProperty {
+      /** The property's name. */
+      name: string;
+      /** Whether it is an event, person, group or session property.
+       *
+       * * `event` - Event
+       * * `person` - Person
+       * * `group` - Group
+       * * `session` - Session */
+      type: PropertyDefinitionTypeNameEnum;
+      /**
+         * For a group property, the group type it belongs to.
+         * @nullable
+         */
+      group_type_index?: number | null;
+    }
+
     export interface HogFunction {
       readonly id: string;
       /** Function type: destination, site_destination, internal_destination, source_webhook, warehouse_source_webhook, site_app, transformation, or transformation_log.
@@ -65530,6 +65547,20 @@ export namespace Schemas {
       readonly draft_updated_at: string | null;
       /** Optimistic concurrency: the updated_at (or draft_updated_at when editing a staged draft) you last read. If the stored side is newer, the write fails with 409 instead of overwriting the concurrent edit. Omit to overwrite unconditionally. */
       base_updated_at?: string;
+      /**
+         * The properties hidden by property access rules that this destination still receives. Null receives every property. A member who can't see some properties can only use destinations that don't receive them. Their new destinations default to the hidden properties they can see themselves.
+         * @nullable
+         */
+      allowed_hidden_properties?: HogFunctionAllowedHiddenProperty[] | null;
+    }
+
+    export interface HogFunctionHiddenProperties {
+      /** Every property that a property access rule hides from at least one member. Empty for members who see everything while destinations don't strip hidden properties in this project. */
+      hidden_properties: HogFunctionAllowedHiddenProperty[];
+      /** The properties hidden from you. Destinations you use can't receive them. */
+      hidden_from_you: HogFunctionAllowedHiddenProperty[];
+      /** Whether you can create destinations and change the ones that don't receive properties hidden from you. */
+      can_use_destinations: boolean;
     }
 
     /**
@@ -100092,6 +100123,11 @@ export namespace Schemas {
       readonly draft_updated_at?: string | null;
       /** Optimistic concurrency: the updated_at (or draft_updated_at when editing a staged draft) you last read. If the stored side is newer, the write fails with 409 instead of overwriting the concurrent edit. Omit to overwrite unconditionally. */
       base_updated_at?: string;
+      /**
+         * The properties hidden by property access rules that this destination still receives. Null receives every property. A member who can't see some properties can only use destinations that don't receive them. Their new destinations default to the hidden properties they can see themselves.
+         * @nullable
+         */
+      allowed_hidden_properties?: HogFunctionAllowedHiddenProperty[] | null;
     }
 
     /**

@@ -70,6 +70,10 @@ def drop_action_on_workers(team_id: int, action_id: int):
     publish_message("drop-action", {"teamId": team_id, "actionId": action_id})
 
 
+def reload_hidden_properties_on_workers(team_id: int) -> None:
+    publish_message("reload-hidden-properties", {"teamId": team_id})
+
+
 def reload_hog_functions_on_workers(team_id: int, hog_function_ids: list[str]):
     logger.info(f"Reloading hog functions {hog_function_ids} on workers")
     publish_message("reload-hog-functions", {"teamId": team_id, "hogFunctionIds": hog_function_ids})

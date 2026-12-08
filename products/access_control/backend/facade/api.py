@@ -56,11 +56,13 @@ from ..models.access_control import AccessControl
 from ..models.property_access_control import PropertyAccessControl
 from ..models.team_access_control_config import TeamAccessControlConfig
 from ..property_access_control import (
+    get_hidden_properties_for_team as _get_hidden_properties_for_team,
     get_non_writable_property_names as _get_non_writable_property_names,
     get_property_access_levels as _get_property_access_levels,
     get_restricted_properties_with_group_type_index_for_team as _get_restricted_properties_with_group_type_index_for_team,
     get_restricted_property_names as _get_restricted_property_names,
     has_restricted_properties_in_organization as _has_restricted_properties_in_organization,
+    hidden_properties_changed as _hidden_properties_changed,
     is_property_access_control_enabled,
 )
 from . import contracts
@@ -156,6 +158,26 @@ def get_restricted_properties_with_group_type_index_for_team(
 ) -> set[RestrictedProperty]:
     """Return property restrictions for a user and team."""
     return _get_restricted_properties_with_group_type_index_for_team(user=user, team_id=team_id)
+
+
+def get_hidden_properties_for_team(*, team_id: int) -> set[RestrictedProperty]:
+    """Return the properties that any rule in the project hides from anyone."""
+    return _get_hidden_properties_for_team(team_id=team_id)
+
+
+def on_hidden_properties_changed(handler: Callable[[int], None], *, dispatch_uid: str) -> None:
+    """Run `handler(team_id)` when a rule starts hiding a property of the team that no rule hid before.
+
+    It runs inside the transaction that saves the rule.
+
+    For a product that keeps something that depends on which properties are hidden, such as how far back a
+    member may read a destination's logs.
+    """
+
+    def receive(*, team_id: int, **_kwargs: Any) -> None:
+        handler(team_id)
+
+    _hidden_properties_changed.connect(receive, weak=False, dispatch_uid=dispatch_uid)
 
 
 def get_restricted_property_names(*, team_id: int, user: User | None, property_type: int) -> set[str]:

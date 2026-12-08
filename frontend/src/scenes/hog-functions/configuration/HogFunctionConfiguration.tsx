@@ -33,6 +33,7 @@ import {
     HogFunctionConfigurationClearChangesButton,
     HogFunctionConfigurationSaveButton,
 } from './components/HogFunctionConfigurationButtons'
+import { HogFunctionHiddenProperties } from './components/HogFunctionHiddenProperties'
 import { HogFunctionInputs } from './components/HogFunctionInputs'
 import { HogFunctionSourceWebhookInfo } from './components/HogFunctionSourceWebhookInfo'
 import { HogFunctionSourceWebhookTest } from './components/HogFunctionSourceWebhookTest'
@@ -231,6 +232,7 @@ export function HogFunctionConfiguration({
 
                                 {type === 'source_webhook' && <HogFunctionSourceWebhookInfo />}
                                 {showFilters && <HogFunctionFilters />}
+                                <HogFunctionHiddenProperties />
                                 {type === 'transformation_log' && <HogFunctionLogFilters />}
                                 {survey && <SurveyResponseKeysReference questions={survey.questions} />}
                                 {showExpectedVolume ? <HogFunctionEventEstimates /> : null}

@@ -97,6 +97,7 @@ import { QueryContext } from '~/queries/types'
 import type { ScopeObjectEnumApi } from 'products/access_control/frontend/generated/api.schemas'
 import { AlertType } from 'products/alerts/frontend/types'
 import type { BatchExportApi } from 'products/batch_exports/frontend/generated/api.schemas'
+import type { HogFunctionAllowedHiddenPropertyApi } from 'products/cdp/frontend/generated/api.schemas'
 import type { CohortApi, CohortRealtimeReadinessApi } from 'products/cohorts/frontend/generated/api.schemas'
 import type { DashboardTileGroupApi } from 'products/dashboards/frontend/generated/api.schemas'
 import {
@@ -7368,6 +7369,8 @@ export type HogFunctionType = {
     draft_updated_at?: string | null
     /** Incremented every time the live config changes. */
     version?: number
+    /** The restricted properties it receives. Null means all of them. */
+    allowed_hidden_properties?: HogFunctionAllowedHiddenPropertyApi[] | null
 }
 
 export type HogFunctionDraftType = Partial<

@@ -50,7 +50,14 @@ describe('HogFunctionConfiguration', () => {
     it('sends a secret header entered in the destination editor when creating the destination', async () => {
         const create = recordRequests([201, { id: 'new-destination', name: TEMPLATE.name, type: 'destination' }])
         useMocks({
-            get: { '/api/projects/:team_id/hog_function_templates/:id/': TEMPLATE },
+            get: {
+                '/api/projects/:team_id/hog_function_templates/:id/': TEMPLATE,
+                '/api/projects/:team_id/hog_functions/hidden_properties/': {
+                    hidden_properties: [],
+                    hidden_from_you: [],
+                    can_use_destinations: true,
+                },
+            },
             post: { '/api/projects/:team_id/hog_functions/': create.handler },
         })
         initKeaTests()

@@ -72,6 +72,9 @@ const cdpFunctionsCreate = (): ToolBase<ReturnType<typeof CdpFunctionsCreateSche
         if (params.execution_order !== undefined) {
             body['execution_order'] = params.execution_order
         }
+        if (params.allowed_hidden_properties !== undefined) {
+            body['allowed_hidden_properties'] = params.allowed_hidden_properties
+        }
         const result = await context.api.request<Schemas.HogFunction>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/hog_functions/`,
@@ -387,6 +390,9 @@ const cdpFunctionsPartialUpdate = (): ToolBase<
         }
         if (params.base_updated_at !== undefined) {
             body['base_updated_at'] = params.base_updated_at
+        }
+        if (params.allowed_hidden_properties !== undefined) {
+            body['allowed_hidden_properties'] = params.allowed_hidden_properties
         }
         const result = await context.api.request<Schemas.HogFunction>({
             method: 'PATCH',
