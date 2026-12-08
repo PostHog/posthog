@@ -99,11 +99,14 @@ def export_platform_alert_events_to_s3() -> None:
     export_platform_alert_events_day()
 
 
-def days_to_export(scheduled_at: datetime) -> list[date]:
+def run_requests(scheduled_at: datetime) -> list[dagster.RunRequest]:
     today = scheduled_at.date()
-    if scheduled_at.hour in REWRITE_PREVIOUS_DAY_HOURS_UTC:
-        return [today - timedelta(days=1), today]
-    return [today]
+    days = [today - timedelta(days=1), today] if scheduled_at.hour in REWRITE_PREVIOUS_DAY_HOURS_UTC else [today]
+    return [
+        # Dagster drops a request whose run key it has seen, so the key carries the tick.
+        dagster.RunRequest(partition_key=day.isoformat(), run_key=f"{day.isoformat()}@{scheduled_at.isoformat()}")
+        for day in days
+    ]
 
 
 # No skip_if_already_running: a skipped 00:20 or 06:20 tick would lose the end of the previous day for good.
@@ -115,10 +118,5 @@ def days_to_export(scheduled_at: datetime) -> list[date]:
 )
 @skip_on_kill_switch
 def platform_alert_events_export_schedule(context: dagster.ScheduleEvaluationContext) -> list[dagster.RunRequest]:
-    scheduled_at = context.scheduled_execution_time
-    assert scheduled_at is not None
-    return [
-        # Dagster drops a request whose run key it has seen, so the key carries the tick.
-        dagster.RunRequest(partition_key=day.isoformat(), run_key=f"{day.isoformat()}@{scheduled_at.isoformat()}")
-        for day in days_to_export(scheduled_at)
-    ]
+    assert context.scheduled_execution_time is not None
+    return run_requests(context.scheduled_execution_time)

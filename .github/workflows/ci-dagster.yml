@@ -228,6 +228,9 @@ jobs:
                         - 'ee/hogai/**'
                         # --- Only the products that DAGs actually import from ---
                         - 'products/access_control/backend/facade/**/*.py'
+                        - 'products/alerts_platform/backend/facade/**/*.py'
+                        - 'products/alerts_platform/backend/logic/platform_alert_events.py'
+                        - 'products/alerts_platform/backend/models/platform_alert_events_sql.py'
                         - 'products/analytics_platform/backend/**/*.py'
                         - 'products/cohorts/backend/**/*.py'
                         - 'products/data_modeling/backend/**/*.py'

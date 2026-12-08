@@ -21,7 +21,7 @@ from posthog.dataclasses import frozen
 from posthog.settings import TEST
 
 # What a Dagster schedule function may return.
-ScheduleResult = Union[dagster.SkipReason, dagster.RunRequest, None]
+ScheduleResult = Union[dagster.SkipReason, dagster.RunRequest, list[dagster.RunRequest], None]
 
 
 def dagster_tags(

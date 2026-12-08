@@ -4,15 +4,11 @@ from datetime import UTC, date, datetime
 
 import pytest
 
-import dagster
 from clickhouse_driver import Client
 from parameterized import parameterized
 
-from posthog.clickhouse.cluster import ClickhouseCluster, Query
-from posthog.dags.export_platform_alert_events_to_s3 import (
-    platform_alert_events_export_schedule,
-    platform_alert_events_select,
-)
+from posthog.clickhouse.cluster import ClickhouseCluster
+from posthog.dags.export_platform_alert_events_to_s3 import platform_alert_events_select, run_requests
 
 DAY = date(2026, 12, 5)
 CONFIGURATION_ID = uuid.UUID("00000000-0000-0000-0000-00000000c0f1")
@@ -64,7 +60,9 @@ def test_export_keeps_one_row_per_insight_check_of_the_day_without_breaches(clus
         ],
     )
 
-    rows, column_types = cluster.any_host(Query(platform_alert_events_select(DAY), with_column_types=True)).result()
+    rows, column_types = cluster.any_host(
+        lambda client: client.execute(platform_alert_events_select(DAY), with_column_types=True)
+    ).result()
     columns = [name for name, _ in column_types]
     by_key = {row[columns.index("evaluation_key")]: dict(zip(columns, row)) for row in rows}
 
@@ -86,14 +84,11 @@ def test_export_keeps_one_row_per_insight_check_of_the_day_without_breaches(clus
     ]
 )
 def test_schedule_rewrites_the_days_still_receiving_checks(_name: str, tick: datetime, expected: list[str]) -> None:
-    requests = platform_alert_events_export_schedule(dagster.build_schedule_context(scheduled_execution_time=tick))
-
-    assert [request.partition_key for request in requests] == expected
+    assert [request.partition_key for request in run_requests(tick)] == expected
 
 
 def test_schedule_gives_each_rewrite_of_a_day_its_own_run_key() -> None:
     def run_keys(tick: datetime) -> set[str | None]:
-        context = dagster.build_schedule_context(scheduled_execution_time=tick)
-        return {request.run_key for request in platform_alert_events_export_schedule(context)}
+        return {request.run_key for request in run_requests(tick)}
 
     assert not run_keys(datetime(2026, 12, 7, 14, 20, tzinfo=UTC)) & run_keys(datetime(2026, 12, 7, 15, 20, tzinfo=UTC))
