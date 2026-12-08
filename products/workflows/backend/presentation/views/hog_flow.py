@@ -1988,8 +1988,16 @@ def _needs_document_render(value: dict) -> bool:
     return "html" not in value and has_email_document(design if isinstance(design, dict) else None)
 
 
-def _prerender_key(value: dict, previous: dict | None) -> str:
-    return hashlib.sha256(json.dumps([value, previous], sort_keys=True, default=str).encode()).hexdigest()
+def _fingerprint(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _prerender_key(value: dict, previous: dict | None, fingerprints: dict[int, str]) -> str:
+    """What a render is reused by. A stored email can be large and several steps can share one, so its fingerprint is
+    taken once per save."""
+    if id(previous) not in fingerprints:
+        fingerprints[id(previous)] = _fingerprint(previous)
+    return _fingerprint([value, fingerprints[id(previous)]])
 
 
 def _check_render_deadline(context: dict) -> None:
@@ -2012,6 +2020,7 @@ def _prerender_email_documents(workflow: Any, actions: list[dict], *, from_draft
     """Each document-only email in `actions`, rendered against `workflow`, keyed by what it was rendered from. A
     locked write uses these instead of starting node processes while it holds the workflow's row."""
     pending: dict[str, tuple[dict, dict | None]] = {}
+    fingerprints: dict[int, str] = {}
     for step in actions:
         value = _document_email_value(step) if isinstance(step, dict) else None
         if value is None or not _needs_document_render(value):
@@ -2020,7 +2029,7 @@ def _prerender_email_documents(workflow: Any, actions: list[dict], *, from_draft
         if depth_problem:
             raise serializers.ValidationError({"actions": depth_problem})
         previous = _stored_action_email_value(workflow, step.get("id"), from_draft=from_draft)
-        pending.setdefault(_prerender_key(value, previous), (value, previous))
+        pending.setdefault(_prerender_key(value, previous, fingerprints), (value, previous))
     _refuse_too_many_document_renders(len(pending))
     prerendered: dict[str, Any] = {}
     budget: dict = {}
@@ -2651,7 +2660,9 @@ class HogFlowActionSerializer(serializers.Serializer):
             if prerendered is not None and _needs_document_render(email):
                 # A locked write takes the render made before the lock; one that no longer matches means the
                 # workflow moved in between.
-                rendered = prerendered.get(_prerender_key(email, previous_email))
+                rendered = prerendered.get(
+                    _prerender_key(email, previous_email, self.context.setdefault("_stored_fingerprints", {}))
+                )
                 if rendered is None:
                     raise StaleWorkflowUpdateError()
                 if isinstance(rendered, serializers.ValidationError):
@@ -2673,7 +2684,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                             initial.get("actions") if isinstance(initial, dict) else initial
                         )
                     _refuse_too_many_document_renders(self.context["_document_render_count"])
-                    key = _prerender_key(email, previous_email)
+                    key = _prerender_key(email, previous_email, self.context.setdefault("_stored_fingerprints", {}))
                     if key not in rendered_documents:
                         _refuse_too_many_document_renders(len(rendered_documents) + 1)
                         _check_render_deadline(self.context)
