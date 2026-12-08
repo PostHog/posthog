@@ -5,38 +5,42 @@ from typing import Any
 import pytest
 from unittest.mock import patch
 
-from django.core.exceptions import ImproperlyConfigured
-
-from products.warehouse_sources.backend.connector_gateway.codecs import (
-    HostChecks,
-    decode_accounts,
-    decode_connection_metadata,
-    decode_credential_check,
-    decode_endpoint_permissions,
-    decode_host_checks,
-    decode_optional_schema,
-    decode_preview_result,
-    decode_schemas,
-)
 from products.warehouse_sources.backend.connector_gateway.contract import (
     ACTIONS,
-    ActionRequest,
+    AccountKind,
+    ActionArgs,
+    ConnectionMetadataArgs,
+    ConnectionMetadataResult,
     ConnectorAction,
-    GatewayErrorKind,
+    DescribeSchemaArgs,
+    DiscoverSchemasArgs,
+    EndpointPermissionsArgs,
+    ListAccountsArgs,
+    PreviewResourceArgs,
+    PreviewResourceResult,
     ResolvedConfig,
+    SourceErrorCode,
     TeamContext,
     TokenRefreshRequired,
+    ValidateArgs,
+    ValidateResult,
+    build_request,
 )
 from products.warehouse_sources.backend.connector_gateway.source_actions import (
     MAX_PREVIEW_BYTES,
     PREVIEW_TOO_LARGE_MESSAGE,
-    SourceActionResult,
+    SourceActionOutcome,
     run_source_action,
+)
+from products.warehouse_sources.backend.connector_gateway.source_models import (
+    accounts_from_contract,
+    preview_from_contract,
+    schema_from_contract,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.integration_accounts import (
     IntegrationAccount,
+    IntegrationAccountListingError,
 )
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import HostNotAllowedError
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.temporal.data_imports.sources.custom.preview_result import PreviewResult
@@ -60,6 +64,9 @@ class FakeSource:
 
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {"password authentication failed": None}
+
+    def is_unreachable_validation_error(self, error: str) -> bool:
+        return "unreachable" in error
 
     def validate_credentials(
         self, config: Any, team_id: int, schema_name: str | None = None, api_version: str | None = None, **extra: Any
@@ -101,20 +108,6 @@ class FakeSource:
     def get_connection_metadata(self, config: Any, team_id: int, require_ssl: bool = False) -> dict[str, Any]:
         return {"ssl": require_ssl, "team": team_id}
 
-    def ssh_tunnel_is_valid(self, config: Any, team_id: int) -> tuple[bool, str | None]:
-        return config.ssh_ok, None if config.ssh_ok else "SSH tunnel host is required"
-
-    def is_database_host_valid(
-        self,
-        host: str,
-        team_id: int,
-        using_ssh_tunnel: bool = False,
-        *,
-        port: int | None = None,
-        source_type: str | None = None,
-    ) -> tuple[bool, str | None]:
-        return host != "private.example.com", f"{host}|{using_ssh_tunnel}|{port}|{source_type}"
-
     def get_oauth_accounts(
         self, integration_id: int, team_id: int, search: str | None = None
     ) -> list[IntegrationAccount]:
@@ -145,6 +138,9 @@ class BareSource:
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {}
 
+    def is_unreachable_validation_error(self, error: str) -> bool:
+        return False
+
 
 @pytest.fixture
 def registered_source() -> Iterator[Callable[[Any], None]]:
@@ -156,162 +152,127 @@ def registered_source() -> Iterator[Callable[[Any], None]]:
         yield register
 
 
-def _call(action: ConnectorAction, args: dict[str, Any], **job_inputs: Any) -> SourceActionResult:
-    inputs = {"valid": True, "ssh_ok": True, "host": "db.example.com", **job_inputs}
-    request = ActionRequest(
-        request_id="req-1",
+def _call(
+    action: ConnectorAction,
+    args: ActionArgs | None = None,
+    *,
+    source_type: str = SOURCE_TYPE,
+    api_version: str | None = "pinned",
+    **job_inputs: Any,
+) -> SourceActionOutcome:
+    inputs = {"valid": True, "host": "db.example.com", **job_inputs}
+    request = build_request(
         action=action,
-        team=TeamContext(team_id=7, organization_id="org-1", region="us", managed_warehouse_target=None),
-        config=ResolvedConfig(source_type=SOURCE_TYPE, job_inputs=inputs, integrations=[], api_version="pinned"),
-        args=args,
-        deadline_seconds=ACTIONS[action].timeout_seconds,
+        args=args if args is not None else ACTIONS[action].args_model(),
+        request_id="req-1",
+        team=TeamContext(team_id=7, organization_id="org-1", region="us"),
+        config=ResolvedConfig(source_type=source_type, job_inputs=inputs, api_version=api_version),
     )
     return run_source_action(request)
 
 
-SSH_FAILURE = (False, "SSH tunnel host is required")
 ALL_ACTIONS_CASES = [
     pytest.param(
-        ConnectorAction.SOURCE_VALIDATE_CREDENTIALS,
-        {"schema_name": "orders"},
+        ConnectorAction.SOURCE_VALIDATE,
+        ValidateArgs(schema_name="orders"),
         {},
-        decode_credential_check,
+        lambda r: (r.valid, r.message),
         (True, "7|orders|pinned|[]"),
         id="validate_uses_the_pin_of_the_config",
     ),
     pytest.param(
-        ConnectorAction.SOURCE_VALIDATE_CREDENTIALS,
-        {"api_version": "explicit", "source_id": "s1", "owner_user_id": 3},
+        ConnectorAction.SOURCE_VALIDATE,
+        ValidateArgs(source_id="s1", owner_user_id=3),
         {},
-        decode_credential_check,
-        (True, "7|None|explicit|[('owner_user_id', 3), ('source_id', 's1')]"),
+        lambda r: (r.valid, r.message),
+        (True, "7|None|pinned|[('owner_user_id', 3), ('source_id', 's1')]"),
         id="validate_passes_the_custom_source_arguments_only_when_set",
     ),
     pytest.param(
-        ConnectorAction.SOURCE_VALIDATE_CREDENTIALS,
-        {},
+        ConnectorAction.SOURCE_VALIDATE,
+        ValidateArgs(),
         {"valid": False},
-        decode_credential_check,
+        lambda r: (r.valid, r.message),
         (False, "7|None|pinned|[]"),
         id="a_rejection_is_a_result_not_an_error",
     ),
     pytest.param(
-        ConnectorAction.SOURCE_VALIDATE_CREDENTIALS,
-        {"access_method": "warehouse", "schema_name": "orders", "require_ssl": True},
+        ConnectorAction.SOURCE_VALIDATE,
+        ValidateArgs(access_method="warehouse", schema_name="orders", require_ssl=True),
         {},
-        decode_credential_check,
+        lambda r: (r.valid, r.message),
         (True, "warehouse|orders|pinned|True"),
         id="validate_for_an_access_method",
     ),
     pytest.param(
-        ConnectorAction.SOURCE_GET_SCHEMAS,
-        {"names": ["orders"], "force_refresh": True, "api_version": "explicit"},
+        ConnectorAction.SOURCE_DISCOVER_SCHEMAS,
+        DiscoverSchemasArgs(names=["orders"], force_refresh=True),
         {},
-        decode_schemas,
-        [_schema("orders", "True|explicit")],
+        lambda r: [schema_from_contract(schema) for schema in r.schemas],
+        [_schema("orders", "True|pinned")],
         id="schemas",
     ),
     pytest.param(
-        ConnectorAction.SOURCE_GET_SCHEMAS,
+        ConnectorAction.SOURCE_DISCOVER_SCHEMAS,
+        DiscoverSchemasArgs(),
         {},
-        {},
-        decode_schemas,
+        lambda r: [schema_from_contract(schema) for schema in r.schemas],
         [_schema("everything", "False|pinned")],
         id="schemas_use_the_pin_of_the_config",
     ),
     pytest.param(
-        ConnectorAction.SOURCE_DESCRIBE_PINNED_SCHEMA,
-        {"name": "orders", "schema_metadata": {"source_repository": "acme/shop"}},
+        ConnectorAction.SOURCE_DESCRIBE_SCHEMA,
+        DescribeSchemaArgs(name="orders", schema_metadata={"source_repository": "acme/shop"}),
         {},
-        decode_optional_schema,
+        lambda r: schema_from_contract(r.source_schema) if r.source_schema else None,
         _schema("orders", schema_metadata={"source_repository": "acme/shop"}),
         id="a_pinned_schema",
     ),
     pytest.param(
-        ConnectorAction.SOURCE_DESCRIBE_PINNED_SCHEMA,
-        {"name": "orders", "schema_metadata": {}},
+        ConnectorAction.SOURCE_DESCRIBE_SCHEMA,
+        DescribeSchemaArgs(name="orders", schema_metadata={}),
         {},
-        decode_optional_schema,
+        lambda r: r.source_schema,
         None,
         id="no_pinned_schema",
     ),
     pytest.param(
         ConnectorAction.SOURCE_GET_ENDPOINT_PERMISSIONS,
-        {"endpoints": ["orders", "denied"]},
+        EndpointPermissionsArgs(endpoints=["orders", "denied"]),
         {},
-        decode_endpoint_permissions,
+        lambda r: r.permissions,
         {"orders": None, "denied": "no access on pinned"},
-        id="endpoint_permissions",
-    ),
-    pytest.param(
-        ConnectorAction.SOURCE_GET_ENDPOINT_PERMISSIONS,
-        {"endpoints": ["denied"]},
-        {},
-        decode_endpoint_permissions,
-        {"denied": "no access on pinned"},
         id="endpoint_permissions_use_the_pin_of_the_config",
     ),
     pytest.param(
         ConnectorAction.SOURCE_GET_CONNECTION_METADATA,
-        {"require_ssl": True},
+        ConnectionMetadataArgs(require_ssl=True),
         {},
-        decode_connection_metadata,
+        lambda r: r.metadata,
         {"ssl": True, "team": 7},
         id="connection_metadata",
     ),
     pytest.param(
-        ConnectorAction.SOURCE_HOST_CHECKS,
-        {"port": 5432, "source_type": "Postgres"},
+        ConnectorAction.SOURCE_LIST_ACCOUNTS,
+        ListAccountsArgs(kind=AccountKind.OAUTH, integration_id=4, search="acme"),
         {},
-        decode_host_checks,
-        HostChecks(ssh_tunnel=(True, None), host=(True, "db.example.com|False|5432|Postgres")),
-        id="host_checks_use_the_host_of_the_config",
-    ),
-    pytest.param(
-        ConnectorAction.SOURCE_HOST_CHECKS,
-        {"host": "private.example.com", "using_ssh_tunnel": True},
-        {},
-        decode_host_checks,
-        HostChecks(ssh_tunnel=(True, None), host=(False, "private.example.com|True|None|None")),
-        id="a_rejected_host",
-    ),
-    pytest.param(
-        ConnectorAction.SOURCE_HOST_CHECKS,
-        {},
-        {"ssh_ok": False},
-        decode_host_checks,
-        HostChecks(ssh_tunnel=SSH_FAILURE, host=None),
-        id="a_failed_tunnel_check_ends_the_checks",
-    ),
-    pytest.param(
-        ConnectorAction.SOURCE_HOST_CHECKS,
-        {"check_ssh_tunnel": False},
-        {"ssh_ok": False},
-        decode_host_checks,
-        HostChecks(ssh_tunnel=None, host=(True, "db.example.com|False|None|None")),
-        id="the_tunnel_check_can_be_skipped",
-    ),
-    pytest.param(
-        ConnectorAction.SOURCE_LIST_OAUTH_ACCOUNTS,
-        {"integration_id": 4, "search": "acme"},
-        {},
-        decode_accounts,
+        lambda r: accounts_from_contract(r.accounts),
         [IntegrationAccount(value="4", display_name="acme", badges=("Active",))],
         id="oauth_accounts",
     ),
     pytest.param(
-        ConnectorAction.SOURCE_LIST_CREDENTIAL_ACCOUNTS,
+        ConnectorAction.SOURCE_LIST_ACCOUNTS,
+        ListAccountsArgs(kind=AccountKind.CREDENTIAL),
         {},
-        {},
-        decode_accounts,
+        lambda r: accounts_from_contract(r.accounts),
         [IntegrationAccount(value="acct", display_name="pinned", group="db.example.com")],
         id="credential_accounts",
     ),
     pytest.param(
         ConnectorAction.SOURCE_PREVIEW_RESOURCE,
-        {"resource_name": "users", "max_rows": 2, "owner_user_id": 9},
+        PreviewResourceArgs(resource_name="users", max_rows=2, owner_user_id=9),
         {},
-        decode_preview_result,
+        lambda r: preview_from_contract(r),
         PreviewResult(
             rows=[{"resource": "users", "owner": 9}] * 2,
             row_count=2,
@@ -323,21 +284,22 @@ ALL_ACTIONS_CASES = [
 ]
 
 
-@pytest.mark.parametrize(("action", "args", "job_inputs", "decode", "expected"), ALL_ACTIONS_CASES)
-def test_a_handler_runs_the_source_method_with_the_args_and_returns_the_encoded_result(
+@pytest.mark.parametrize(("action", "args", "job_inputs", "read", "expected"), ALL_ACTIONS_CASES)
+def test_an_action_runs_the_source_method_with_the_args_and_returns_the_result_model(
     registered_source: Callable[[Any], None],
     action: ConnectorAction,
-    args: dict[str, Any],
+    args: ActionArgs,
     job_inputs: dict[str, Any],
-    decode: Callable[[Any], Any],
+    read: Callable[[Any], Any],
     expected: Any,
 ) -> None:
     registered_source(FakeSource())
 
-    response = _call(action, args, **job_inputs)
+    outcome = _call(action, args, **job_inputs)
 
-    assert response.failure is None, response.failure
-    assert decode(response.result) == expected
+    assert outcome.error is None
+    assert type(outcome.result) is ACTIONS[action].result_model
+    assert read(outcome.result) == expected
 
 
 def test_every_source_action_is_covered_by_the_cases() -> None:
@@ -345,192 +307,284 @@ def test_every_source_action_is_covered_by_the_cases() -> None:
 
 
 @pytest.mark.parametrize(
-    ("action", "args"),
-    [
-        (ConnectorAction.SOURCE_LIST_OAUTH_ACCOUNTS, {"integration_id": 4}),
-        (ConnectorAction.SOURCE_LIST_CREDENTIAL_ACCOUNTS, {}),
-        (ConnectorAction.SOURCE_PREVIEW_RESOURCE, {"resource_name": "users"}),
-    ],
+    ("message", "unreachable"),
+    [("the host is unreachable", True), ("the password is wrong", False)],
 )
-def test_a_source_without_the_method_raises_not_implemented_for_the_web_process_to_handle(
-    registered_source: Callable[[Any], None], action: ConnectorAction, args: dict[str, Any]
+def test_a_rejected_validation_says_whether_only_the_network_path_failed(
+    registered_source: Callable[[Any], None], message: str, unreachable: bool
 ) -> None:
-    registered_source(BareSource())
-
-    error = _call(action, args).failure
-
-    assert error is not None
-    assert (error.kind, error.exception_type) == (GatewayErrorKind.SOURCE_ERROR, "builtins.NotImplementedError")
-
-
-def test_a_source_without_connection_metadata_returns_none(registered_source: Callable[[Any], None]) -> None:
-    registered_source(BareSource())
-
-    response = _call(ConnectorAction.SOURCE_GET_CONNECTION_METADATA, {})
-
-    assert response.failure is None and decode_connection_metadata(response.result) is None
-
-
-def test_a_source_without_an_access_method_check_raises_type_error(registered_source: Callable[[Any], None]) -> None:
-    registered_source(BareSource())
-
-    error = _call(ConnectorAction.SOURCE_VALIDATE_CREDENTIALS, {"access_method": "warehouse"}).failure
-
-    assert error is not None
-    assert (error.kind, error.exception_type) == (GatewayErrorKind.SOURCE_ERROR, "builtins.TypeError")
-
-
-@pytest.mark.parametrize(
-    ("error", "kind", "exception_type", "expected"),
-    [
-        pytest.param(
-            ValueError("password authentication failed for user 'x'"),
-            GatewayErrorKind.SOURCE_ERROR,
-            "builtins.ValueError",
-            True,
-            id="a_known_customer_error_is_expected",
-        ),
-        pytest.param(OSError("connection reset"), GatewayErrorKind.SOURCE_ERROR, "builtins.OSError", False, id="other"),
-        pytest.param(
-            HostNotAllowedError("host resolves to a private address"),
-            GatewayErrorKind.HOST_NOT_ALLOWED,
-            "products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins.HostNotAllowedError",
-            True,
-            id="host_guard",
-        ),
-        pytest.param(
-            ImproperlyConfigured("settings.DATABASES is improperly configured"),
-            GatewayErrorKind.INTERNAL,
-            "django.core.exceptions.ImproperlyConfigured",
-            False,
-            id="database_use",
-        ),
-    ],
-)
-def test_a_source_exception_keeps_its_class_and_text_in_the_error(
-    registered_source: Callable[[Any], None],
-    error: Exception,
-    kind: GatewayErrorKind,
-    exception_type: str,
-    expected: bool,
-) -> None:
-    class Failing(FakeSource):
+    class Rejecting(FakeSource):
         def validate_credentials(self, *args: Any, **kwargs: Any) -> tuple[bool, str | None]:
-            raise error
+            return False, message
 
-    registered_source(Failing())
+    registered_source(Rejecting())
 
-    response = _call(ConnectorAction.SOURCE_VALIDATE_CREDENTIALS, {})
+    result = _call(ConnectorAction.SOURCE_VALIDATE).result
 
-    assert response.failure is not None
-    assert (response.failure.kind, response.failure.exception_type, response.failure.expected) == (
-        kind,
-        exception_type,
-        expected,
-    )
-    assert str(error) in response.failure.message
-
-
-def test_a_token_refresh_inside_a_wrapping_exception_asks_django_to_refresh(
-    registered_source: Callable[[Any], None],
-) -> None:
-    class Failing(FakeSource):
-        def get_schemas(self, *args: Any, **kwargs: Any) -> list[SourceSchema]:
-            try:
-                raise TokenRefreshRequired(5)
-            except TokenRefreshRequired as refresh:
-                raise RuntimeError("the vendor call failed") from refresh
-
-    registered_source(Failing())
-
-    response = _call(ConnectorAction.SOURCE_GET_SCHEMAS, {})
-
-    assert response.failure is not None
-    assert response.failure.kind == GatewayErrorKind.TOKEN_REFRESH_REQUIRED
+    assert isinstance(result, ValidateResult)
+    assert (result.valid, result.message, result.unreachable) == (False, message, unreachable)
 
 
 @pytest.mark.parametrize(
-    ("action", "args", "job_inputs", "source_type"),
+    ("action", "args", "code", "message"),
     [
         pytest.param(
-            ConnectorAction.SOURCE_GET_SCHEMAS, {"names": "orders"}, {}, SOURCE_TYPE, id="arg_of_the_wrong_type"
+            ConnectorAction.SOURCE_LIST_ACCOUNTS,
+            ListAccountsArgs(kind=AccountKind.OAUTH, integration_id=4),
+            SourceErrorCode.NOT_SUPPORTED,
+            f"Source type {SOURCE_TYPE} does not support listing OAuth accounts",
+            id="oauth_accounts",
         ),
-        pytest.param(ConnectorAction.SOURCE_LIST_OAUTH_ACCOUNTS, {}, {}, SOURCE_TYPE, id="missing_required_arg"),
-        pytest.param(ConnectorAction.SOURCE_GET_SCHEMAS, {}, {}, "NoSuchSource", id="unknown_source_type"),
+        pytest.param(
+            ConnectorAction.SOURCE_LIST_ACCOUNTS,
+            ListAccountsArgs(kind=AccountKind.CREDENTIAL),
+            SourceErrorCode.NOT_SUPPORTED,
+            f"Source type {SOURCE_TYPE} does not support listing accounts from credentials",
+            id="credential_accounts",
+        ),
+        pytest.param(
+            ConnectorAction.SOURCE_PREVIEW_RESOURCE,
+            PreviewResourceArgs(resource_name="users"),
+            SourceErrorCode.NOT_SUPPORTED,
+            f"Preview is not supported for source type '{SOURCE_TYPE}'.",
+            id="preview",
+        ),
     ],
 )
-def test_a_request_the_worker_cannot_serve_is_a_bad_request(
+def test_a_source_without_the_method_answers_with_the_not_supported_message_of_the_view(
     registered_source: Callable[[Any], None],
     action: ConnectorAction,
-    args: dict[str, Any],
-    job_inputs: dict[str, Any],
-    source_type: str,
+    args: ActionArgs,
+    code: SourceErrorCode,
+    message: str,
 ) -> None:
+    registered_source(BareSource())
+
+    outcome = _call(action, args)
+
+    assert outcome.error is not None
+    assert (outcome.error.code, outcome.error.user_message, outcome.error.http_status) == (code, message, 400)
+
+
+def test_a_source_without_connection_metadata_gives_none(registered_source: Callable[[Any], None]) -> None:
+    registered_source(BareSource())
+
+    result = _call(ConnectorAction.SOURCE_GET_CONNECTION_METADATA).result
+
+    assert isinstance(result, ConnectionMetadataResult)
+    assert result.metadata is None
+
+
+def test_a_source_without_an_access_method_check_is_an_invalid_check(registered_source: Callable[[Any], None]) -> None:
+    registered_source(BareSource())
+
+    outcome = _call(ConnectorAction.SOURCE_VALIDATE, ValidateArgs(access_method="warehouse"))
+
+    assert outcome.error is not None
+    assert outcome.error.code == SourceErrorCode.INVALID_CREDENTIALS
+    assert outcome.error.exception_type == "builtins.TypeError"
+
+
+@pytest.mark.parametrize(
+    ("action", "args", "raised", "code"),
+    [
+        pytest.param(
+            ConnectorAction.SOURCE_VALIDATE,
+            ValidateArgs(),
+            RuntimeError("boom"),
+            SourceErrorCode.INVALID_CREDENTIALS,
+            id="validate",
+        ),
+        pytest.param(
+            ConnectorAction.SOURCE_DISCOVER_SCHEMAS,
+            DiscoverSchemasArgs(),
+            OSError("connection timed out"),
+            SourceErrorCode.CONNECTION_TIMEOUT,
+            id="discover",
+        ),
+        pytest.param(
+            ConnectorAction.SOURCE_DESCRIBE_SCHEMA,
+            DescribeSchemaArgs(name="orders", schema_metadata={"a": 1}),
+            OSError("no route to host"),
+            SourceErrorCode.HOST_UNREACHABLE,
+            id="describe",
+        ),
+        pytest.param(
+            ConnectorAction.SOURCE_GET_ENDPOINT_PERMISSIONS,
+            EndpointPermissionsArgs(endpoints=["a"]),
+            RuntimeError("forbidden"),
+            SourceErrorCode.PERMISSION_DENIED,
+            id="permissions",
+        ),
+        pytest.param(
+            ConnectorAction.SOURCE_GET_CONNECTION_METADATA,
+            ConnectionMetadataArgs(),
+            RuntimeError("password authentication failed"),
+            SourceErrorCode.INVALID_CREDENTIALS,
+            id="metadata",
+        ),
+        pytest.param(
+            ConnectorAction.SOURCE_LIST_ACCOUNTS,
+            ListAccountsArgs(kind=AccountKind.OAUTH, integration_id=4),
+            IntegrationAccountListingError("Reconnect the integration."),
+            SourceErrorCode.ACCOUNT_LISTING_FAILED,
+            id="oauth_accounts",
+        ),
+        pytest.param(
+            ConnectorAction.SOURCE_PREVIEW_RESOURCE,
+            PreviewResourceArgs(resource_name="users"),
+            ValueError("Manifest has no resources"),
+            SourceErrorCode.INVALID_INPUT,
+            id="preview",
+        ),
+    ],
+)
+def test_a_failure_of_the_source_method_is_classified_by_the_rules_of_its_action(
+    registered_source: Callable[[Any], None],
+    action: ConnectorAction,
+    args: ActionArgs,
+    raised: Exception,
+    code: SourceErrorCode,
+) -> None:
+    class Failing(FakeSource):
+        def _fail(self, *args: Any, **kwargs: Any) -> Any:
+            raise raised
+
+        validate_credentials = _fail
+        get_schemas = _fail
+        describe_pinned_schema = _fail
+        get_endpoint_permissions = _fail
+        get_connection_metadata = _fail
+        get_oauth_accounts = _fail
+        preview_resource = _fail
+
+    registered_source(Failing())
+
+    outcome = _call(action, args)
+
+    assert outcome.result is None
+    assert outcome.error is not None and outcome.error.code == code
+
+
+def test_an_exception_that_no_rule_names_reaches_the_dispatcher(registered_source: Callable[[Any], None]) -> None:
+    class Failing(FakeSource):
+        def get_oauth_accounts(self, *args: Any, **kwargs: Any) -> list[IntegrationAccount]:
+            raise RuntimeError("internal bug")
+
+    registered_source(Failing())
+
+    with pytest.raises(RuntimeError, match="internal bug"):
+        _call(ConnectorAction.SOURCE_LIST_ACCOUNTS, ListAccountsArgs(kind=AccountKind.OAUTH, integration_id=4))
+
+
+def test_a_token_refresh_that_a_connector_asks_for_is_raised_for_django(
+    registered_source: Callable[[Any], None],
+) -> None:
+    class NeedsRefresh(FakeSource):
+        def get_schemas(self, *args: Any, **kwargs: Any) -> list[SourceSchema]:
+            raise TokenRefreshRequired(5)
+
+    registered_source(NeedsRefresh())
+
+    with pytest.raises(TokenRefreshRequired) as raised:
+        _call(ConnectorAction.SOURCE_DISCOVER_SCHEMAS)
+
+    assert raised.value.integration_id == 5
+
+
+def test_an_unknown_source_type_is_invalid_input(registered_source: Callable[[Any], None]) -> None:
     registered_source(FakeSource())
-    request = ActionRequest(
-        request_id="req-1",
-        action=action,
-        team=TeamContext(team_id=7, organization_id="org-1", region="us", managed_warehouse_target=None),
-        config=ResolvedConfig(source_type=source_type, job_inputs=job_inputs, integrations=[], api_version=None),
-        args=args,
-        deadline_seconds=ACTIONS[action].timeout_seconds,
+
+    outcome = _call(ConnectorAction.SOURCE_DISCOVER_SCHEMAS, source_type="NoSuchSource")
+
+    assert outcome.error is not None
+    assert (outcome.error.code, outcome.error.user_message) == (
+        SourceErrorCode.INVALID_INPUT,
+        "Unknown source type: NoSuchSource",
     )
 
-    response = run_source_action(request)
 
-    assert response.failure is not None
-    assert response.failure.kind == GatewayErrorKind.BAD_REQUEST
-
-
-def test_the_account_list_needs_no_parsed_config(registered_source: Callable[[Any], None]) -> None:
+def test_the_credential_account_list_asks_for_a_complete_form_when_the_config_does_not_parse(
+    registered_source: Callable[[Any], None],
+) -> None:
     class NoConfigYet(FakeSource):
         def parse_config(self, job_inputs: dict[str, Any]) -> SimpleNamespace:
             raise ValueError("instagram_account_id is required")
 
     registered_source(NoConfigYet())
 
-    listed = _call(ConnectorAction.SOURCE_LIST_OAUTH_ACCOUNTS, {"integration_id": 4})
-    discovered = _call(ConnectorAction.SOURCE_GET_SCHEMAS, {})
+    outcome = _call(ConnectorAction.SOURCE_LIST_ACCOUNTS, ListAccountsArgs(kind=AccountKind.CREDENTIAL))
 
-    assert listed.failure is None
-    assert discovered.failure is not None and discovered.failure.kind == GatewayErrorKind.BAD_REQUEST
+    assert outcome.error is not None
+    assert (outcome.error.code, outcome.error.user_message, outcome.error.http_status) == (
+        SourceErrorCode.INVALID_INPUT,
+        "Fill in the credentials above to list accounts.",
+        400,
+    )
+    assert "instagram_account_id" in outcome.error.detail
+
+
+def test_the_oauth_account_list_needs_no_parsed_config(registered_source: Callable[[Any], None]) -> None:
+    class NoConfigYet(FakeSource):
+        def parse_config(self, job_inputs: dict[str, Any]) -> SimpleNamespace:
+            raise ValueError("instagram_account_id is required")
+
+    registered_source(NoConfigYet())
+
+    listed = _call(ConnectorAction.SOURCE_LIST_ACCOUNTS, ListAccountsArgs(kind=AccountKind.OAUTH, integration_id=4))
+    discovered = _call(ConnectorAction.SOURCE_DISCOVER_SCHEMAS)
+
+    assert listed.error is None
+    assert discovered.error is not None and discovered.error.code == SourceErrorCode.INVALID_INPUT
 
 
 @pytest.mark.parametrize(
     ("action", "args", "refused"),
     [
-        pytest.param(ConnectorAction.SOURCE_VALIDATE_CREDENTIALS, {}, True, id="validation_adopts_the_secrets"),
-        pytest.param(ConnectorAction.SOURCE_PREVIEW_RESOURCE, {"resource_name": "users"}, True, id="preview"),
-        pytest.param(ConnectorAction.SOURCE_GET_SCHEMAS, {}, False, id="schema_discovery_reads_no_row"),
+        pytest.param(ConnectorAction.SOURCE_VALIDATE, ValidateArgs(), True, id="validation_adopts_the_secrets"),
+        pytest.param(
+            ConnectorAction.SOURCE_PREVIEW_RESOURCE, PreviewResourceArgs(resource_name="users"), True, id="preview"
+        ),
+        pytest.param(
+            ConnectorAction.SOURCE_DISCOVER_SCHEMAS, DiscoverSchemasArgs(), False, id="discovery_reads_no_row"
+        ),
     ],
 )
 def test_a_custom_source_with_an_oauth2_pointer_is_refused_only_where_the_row_is_needed(
-    registered_source: Callable[[Any], None], action: ConnectorAction, args: dict[str, Any], refused: bool
+    registered_source: Callable[[Any], None], action: ConnectorAction, args: ActionArgs, refused: bool
 ) -> None:
     custom = FakeSource()
     custom.source_type = ExternalDataSourceType.CUSTOM
     registered_source(custom)
 
-    response = _call(action, args, auth_oauth2_integration_id="3f2c")
+    outcome = _call(action, args, auth_oauth2_integration_id="3f2c")
 
-    assert (response.failure is not None) is refused
+    assert (outcome.error is not None) is refused
     if refused:
-        assert response.failure is not None and response.failure.kind == GatewayErrorKind.BAD_REQUEST
+        assert outcome.error is not None and outcome.error.code == SourceErrorCode.NOT_SUPPORTED
 
 
+@pytest.mark.parametrize(
+    "character, count",
+    [
+        ("x", MAX_PREVIEW_BYTES),
+        # Three UTF-8 bytes per character: the character count stays below the limit, the byte count does not.
+        ("世", MAX_PREVIEW_BYTES // 3 + 1),
+        # Four UTF-8 bytes per character.
+        ("😀", MAX_PREVIEW_BYTES // 4 + 1),
+    ],
+)
 def test_a_preview_over_the_response_limit_returns_a_message_instead_of_the_rows(
-    registered_source: Callable[[Any], None],
+    registered_source: Callable[[Any], None], character: str, count: int
 ) -> None:
     class HugePreview(FakeSource):
         def preview_resource(self, *args: Any, **kwargs: Any) -> PreviewResult:
-            rows = [{"blob": "x" * MAX_PREVIEW_BYTES}]
+            rows = [{"blob": character * count}]
             return PreviewResult(rows=rows, row_count=1, columns=[{"name": "blob", "type": "string"}], error=None)
 
     registered_source(HugePreview())
 
-    response = _call(ConnectorAction.SOURCE_PREVIEW_RESOURCE, {"resource_name": "users"})
+    outcome = _call(ConnectorAction.SOURCE_PREVIEW_RESOURCE, PreviewResourceArgs(resource_name="users"))
 
-    assert response.failure is None
-    assert decode_preview_result(response.result) == PreviewResult(
-        rows=[], row_count=0, columns=[], error=PREVIEW_TOO_LARGE_MESSAGE
-    )
+    assert outcome.error is None
+    assert outcome.result == PreviewResourceResult(rows=[], row_count=0, columns=[], error=PREVIEW_TOO_LARGE_MESSAGE)

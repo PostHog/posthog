@@ -23,29 +23,26 @@ from django.test import SimpleTestCase
 import psycopg
 from psycopg import sql
 
-from products.warehouse_sources.backend.connector_gateway.codecs import (
-    decode_connection_metadata,
-    decode_credential_check,
-    decode_host_checks,
-    decode_schemas,
-)
 from products.warehouse_sources.backend.connector_gateway.contract import (
     ACTIONS,
-    ActionRequest,
+    ActionArgs,
     ActionResponse,
+    ConnectionMetadataArgs,
+    ConnectionMetadataResult,
     ConnectorAction,
-    GatewayErrorKind,
+    DiscoverSchemasArgs,
+    DiscoverSchemasResult,
     ResolvedConfig,
+    SourceError,
+    SourceErrorCode,
     TeamContext,
+    ValidateArgs,
+    ValidateResult,
+    build_request,
     decode_response,
     encode_request,
 )
-from products.warehouse_sources.backend.connector_gateway.source_args import (
-    GetConnectionMetadataArgs,
-    GetSchemasArgs,
-    HostChecksArgs,
-    ValidateCredentialsArgs,
-)
+from products.warehouse_sources.backend.connector_gateway.source_models import schema_from_contract
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 from products.warehouse_sources.backend.types import ExternalDataSourceType
 
@@ -73,20 +70,18 @@ def _run_runner(payload: dict[str, Any]) -> Any:
     return json.loads(completed.stdout.strip().splitlines()[-1])
 
 
-def _request(
-    action: ConnectorAction, source_type: str, job_inputs: dict[str, Any], args: dict[str, Any]
-) -> ActionRequest:
-    return ActionRequest(
-        request_id=f"req-{uuid.uuid4().hex[:8]}",
+def _request(action: ConnectorAction, source_type: str, job_inputs: dict[str, Any], args: ActionArgs) -> Any:
+    return build_request(
         action=action,
-        team=TeamContext(team_id=TEAM_ID, organization_id="org-1", region="us", managed_warehouse_target=None),
-        config=ResolvedConfig(source_type=source_type, job_inputs=job_inputs, integrations=[], api_version=None),
         args=args,
+        request_id=f"req-{uuid.uuid4().hex[:8]}",
+        team=TeamContext(team_id=TEAM_ID, organization_id="org-1", region="us"),
+        config=ResolvedConfig(source_type=source_type, job_inputs=job_inputs),
         deadline_seconds=ACTIONS[action].timeout_seconds,
     )
 
 
-def _dispatch(requests: list[ActionRequest], *, allow_hosts: list[str]) -> list[ActionResponse]:
+def _dispatch(requests: list[Any], *, allow_hosts: list[str]) -> list[ActionResponse]:
     outcomes = _run_runner(
         {
             "mode": "requests",
@@ -102,10 +97,9 @@ class TestWorkerSettings(SimpleTestCase):
         outcome = _run_runner({"mode": "orm_probe"})
 
         error = decode_response(outcome["response"].encode()).error
-        assert error is not None
-        assert error.kind == GatewayErrorKind.INTERNAL
-        assert error.exception_type == "django.core.exceptions.ImproperlyConfigured"
-        assert "has no database" in error.message
+        assert isinstance(error, SourceError)
+        assert error.code == SourceErrorCode.UNEXPECTED
+        assert error.exception_type == "ImproperlyConfigured"
         assert {event["kind"] for event in outcome["events"]} == {"database"}
 
     def test_no_source_reads_the_database_before_it_tries_the_network(self) -> None:
@@ -121,7 +115,13 @@ class TestWorkerSettings(SimpleTestCase):
             for name, result in ran.items()
             if any(event["kind"] == "database" for event in result["events"])
         }
-        failed = {name: result for name, result in ran.items() if result["outcome"] in {"internal", "crashed"}}
+        failed = {
+            name: result
+            for name, result in ran.items()
+            if result["outcome"] == "crashed"
+            or result["outcome"].startswith("transport:")
+            or result["outcome"] == "source:unexpected"
+        }
 
         assert touched_database == {}
         assert failed == {}
@@ -189,23 +189,20 @@ class TestPostgresEndToEnd(SimpleTestCase):
         self.database = self.enterContext(_local_postgres_database(password="correct-" + secrets.token_hex(6)))
         self.allow_hosts = [self.database["host"]]
 
-    def _request(self, action: ConnectorAction, args: dict[str, Any], **job_inputs: Any) -> ActionRequest:
+    def _request(self, action: ConnectorAction, args: ActionArgs, **job_inputs: Any) -> Any:
         return _request(action, "Postgres", {**self.database, **job_inputs}, args)
+
+    def _validated(self, response: ActionResponse) -> tuple[bool, str | None]:
+        assert isinstance(response.result, ValidateResult)
+        return response.result.valid, response.result.message
 
     def test_validating_credentials_gives_the_same_answer_as_the_source(self) -> None:
         wrong = {"password": "wrong-password"}
         requests = [
-            self._request(ConnectorAction.SOURCE_VALIDATE_CREDENTIALS, ValidateCredentialsArgs().as_args()),
-            self._request(ConnectorAction.SOURCE_VALIDATE_CREDENTIALS, ValidateCredentialsArgs().as_args(), **wrong),
-            self._request(
-                ConnectorAction.SOURCE_VALIDATE_CREDENTIALS,
-                ValidateCredentialsArgs(schema_name="orders").as_args(),
-            ),
-            self._request(
-                ConnectorAction.SOURCE_VALIDATE_CREDENTIALS,
-                ValidateCredentialsArgs(access_method="direct", require_ssl=False).as_args(),
-                **wrong,
-            ),
+            self._request(ConnectorAction.SOURCE_VALIDATE, ValidateArgs()),
+            self._request(ConnectorAction.SOURCE_VALIDATE, ValidateArgs(), **wrong),
+            self._request(ConnectorAction.SOURCE_VALIDATE, ValidateArgs(schema_name="orders")),
+            self._request(ConnectorAction.SOURCE_VALIDATE, ValidateArgs(access_method="direct"), **wrong),
         ]
         expected = [
             self.source.validate_credentials(
@@ -221,39 +218,47 @@ class TestPostgresEndToEnd(SimpleTestCase):
 
         responses = _dispatch(requests, allow_hosts=self.allow_hosts)
 
-        assert [decode_credential_check(response.result) for response in responses] == expected
+        assert [self._validated(response) for response in responses] == expected
         assert expected[0] == (True, None)
         assert expected[1][0] is False and expected[1][1]
 
-    def test_getting_schemas_gives_the_same_schemas_as_the_source(self) -> None:
+    def test_discovering_schemas_gives_the_same_schemas_as_the_source(self) -> None:
         config = self.source.parse_config(self.database)
         expected_all = self.source.get_schemas(config, TEAM_ID)
         expected_one = self.source.get_schemas(config, TEAM_ID, names=["orders"])
 
         responses = _dispatch(
             [
-                self._request(ConnectorAction.SOURCE_GET_SCHEMAS, GetSchemasArgs().as_args()),
-                self._request(ConnectorAction.SOURCE_GET_SCHEMAS, GetSchemasArgs(names=["orders"]).as_args()),
+                self._request(ConnectorAction.SOURCE_DISCOVER_SCHEMAS, DiscoverSchemasArgs()),
+                self._request(ConnectorAction.SOURCE_DISCOVER_SCHEMAS, DiscoverSchemasArgs(names=["orders"])),
             ],
             allow_hosts=self.allow_hosts,
         )
 
-        assert decode_schemas(responses[0].result) == expected_all
-        assert decode_schemas(responses[1].result) == expected_one
+        results = [response.result for response in responses]
+        assert all(isinstance(result, DiscoverSchemasResult) for result in results)
+        assert [schema_from_contract(s) for s in results[0].schemas] == expected_all  # type: ignore[union-attr]
+        assert [schema_from_contract(s) for s in results[1].schemas] == expected_one  # type: ignore[union-attr]
         assert sorted(schema.name for schema in expected_all) == ["customers", "orders"]
         assert [schema.name for schema in expected_one] == ["orders"]
 
-    def test_the_connection_metadata_and_the_host_checks_give_the_same_answers_as_the_source(self) -> None:
+    def test_the_connection_metadata_gives_the_same_answer_as_the_source(self) -> None:
         config = self.source.parse_config(self.database)
-        responses = _dispatch(
-            [
-                self._request(ConnectorAction.SOURCE_GET_CONNECTION_METADATA, GetConnectionMetadataArgs().as_args()),
-                self._request(ConnectorAction.SOURCE_HOST_CHECKS, HostChecksArgs().as_args()),
-            ],
+
+        (response,) = _dispatch(
+            [self._request(ConnectorAction.SOURCE_GET_CONNECTION_METADATA, ConnectionMetadataArgs())],
             allow_hosts=self.allow_hosts,
         )
 
-        assert decode_connection_metadata(responses[0].result) == self.source.get_connection_metadata(config, TEAM_ID)
-        checks = decode_host_checks(responses[1].result)
-        assert checks.ssh_tunnel == self.source.ssh_tunnel_is_valid(config, TEAM_ID)
-        assert checks.host == self.source.is_database_host_valid(config.host, TEAM_ID, using_ssh_tunnel=False)
+        assert isinstance(response.result, ConnectionMetadataResult)
+        assert response.result.metadata == self.source.get_connection_metadata(config, TEAM_ID)
+
+    def test_a_wrong_password_in_schema_discovery_is_classified_as_invalid_credentials(self) -> None:
+        (response,) = _dispatch(
+            [self._request(ConnectorAction.SOURCE_DISCOVER_SCHEMAS, DiscoverSchemasArgs(), password="wrong-password")],
+            allow_hosts=self.allow_hosts,
+        )
+
+        assert isinstance(response.error, SourceError)
+        assert (response.error.code, response.error.http_status) == (SourceErrorCode.INVALID_CREDENTIALS, 400)
+        assert "wrong-password" not in response.error.user_message

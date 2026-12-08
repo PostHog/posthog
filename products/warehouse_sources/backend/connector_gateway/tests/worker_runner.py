@@ -10,7 +10,7 @@ It reads one JSON object from stdin and writes one JSON object to stdout:
 - `{"mode": "requests", "requests": [<encoded ActionRequest>, ...], "allow_hosts": [...]}` returns the encoded
   responses. The calls can reach this machine and the hosts in `allow_hosts`.
 - `{"mode": "orm_probe"}` calls a source that reads the database, and returns its encoded response and events.
-- `{"mode": "sweep"}` calls `source.validate_credentials` once for each registered source type with a
+- `{"mode": "sweep"}` runs the `source.validate` action once for each registered source type with a
   placeholder config, and reports what each call did.
 """
 
@@ -100,6 +100,8 @@ from products.warehouse_sources.backend.facade.connector_gateway import (  # noq
     ConnectorAction,
     ResolvedConfig,
     TeamContext,
+    ValidateArgs,
+    build_request,
     decode_request,
     encode_response,
 )
@@ -149,12 +151,12 @@ def run_orm_probe() -> dict:
             return True, None
 
     cast("dict[str, Any]", SourceRegistry._sources)["GatewayOrmProbe"] = OrmProbe()
-    request = ActionRequest(
+    request = build_request(
+        action=ConnectorAction.SOURCE_VALIDATE,
+        args=ValidateArgs(),
         request_id="probe",
-        action=ConnectorAction.SOURCE_VALIDATE_CREDENTIALS,
-        team=TeamContext(team_id=1, organization_id="org", region="us", managed_warehouse_target=None),
-        config=ResolvedConfig(source_type="GatewayOrmProbe", job_inputs={}, integrations=[], api_version=None),
-        args={},
+        team=TeamContext(team_id=1, organization_id="org", region="us"),
+        config=ResolvedConfig(source_type="GatewayOrmProbe", job_inputs={}),
         deadline_seconds=10.0,
     )
     return dispatch(request)
@@ -194,14 +196,14 @@ def run_sweep() -> dict[str, dict]:
         if job_inputs is None:
             report[str(source_type)] = {"outcome": "no_config"}
             continue
-        request = ActionRequest(
+        request = build_request(
+            action=ConnectorAction.SOURCE_VALIDATE,
+            args=ValidateArgs(),
             request_id="sweep",
-            action=ConnectorAction.SOURCE_VALIDATE_CREDENTIALS,
-            team=TeamContext(team_id=1, organization_id="org", region="us", managed_warehouse_target=None),
+            team=TeamContext(team_id=1, organization_id="org", region="us"),
             config=ResolvedConfig(
-                source_type=str(source_type), job_inputs=job_inputs, integrations=[], api_version=None
+                source_type=str(source_type), job_inputs=json.loads(json.dumps(job_inputs, default=str))
             ),
-            args={},
             deadline_seconds=30.0,
         )
         signal.alarm(SOURCE_TIME_LIMIT_SECONDS)
@@ -215,9 +217,8 @@ def run_sweep() -> dict[str, dict]:
         response = json.loads(outcome["response"])
         error = response["error"]
         report[str(source_type)] = {
-            "outcome": "ok" if error is None else error["kind"],
-            "exception_type": None if error is None else error["exception_type"],
-            "message": None if error is None else error["message"][:300],
+            "outcome": "ok" if error is None else f"{error['category']}:{error.get('code') or error.get('kind')}",
+            "exception_type": None if error is None else error.get("exception_type"),
             "events": outcome["events"],
         }
     return report

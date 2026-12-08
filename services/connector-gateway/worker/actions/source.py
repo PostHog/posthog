@@ -1,46 +1,29 @@
-"""The handler of every `source.*` action. The product reads the args, runs the source and encodes the result."""
+"""The handler of every `source.*` action. The product reads the args, runs the source and builds the result."""
 
 from collections.abc import Iterable
 from typing import Any
 
-from products.warehouse_sources.backend.facade.connector_gateway import (
-    ActionRequest,
-    ConnectorAction,
-    GatewayErrorKind,
-    JsonValue,
-)
+from products.warehouse_sources.backend.facade.connector_gateway import ActionRequest, ActionResult, ConnectorAction
 
-from . import ActionFailed, ActionRegistry, Deadline
+from . import ActionRegistry, ClassifiedSourceError, Deadline
 
 SOURCE_ACTIONS = [action for action in ConnectorAction if str(action).startswith("source.")]
 
 
-def run_source_action(request: ActionRequest) -> Any:
+def run_in_product(request: ActionRequest) -> Any:
     # The Flight process imports this module to fill the registry. This facade loads Django and the source
     # classes, which the Flight process must not load, so it is imported on the first call.
-    from products.warehouse_sources.backend.facade.connector_gateway_sources import (  # noqa: PLC0415
-        run_source_action as run_in_product,
-    )
+    from products.warehouse_sources.backend.facade.connector_gateway_sources import run_source_action  # noqa: PLC0415
 
-    return run_in_product(request)
+    return run_source_action(request)
 
 
-def handle_source_action(request: ActionRequest, deadline: Deadline) -> JsonValue:
-    # A call that waited for the process (the product runs one source call at a time per process) can arrive late.
-    if deadline.expired() or deadline.is_cancelled():
-        raise ActionFailed(
-            f"{request.action} did not start before its deadline", kind=GatewayErrorKind.TIMEOUT, expected=True
-        )
-    outcome = run_source_action(request)
-    failure = outcome.failure
-    if failure is not None:
-        raise ActionFailed(
-            failure.message,
-            kind=failure.kind,
-            expected=failure.expected,
-            exception_type=failure.exception_type,
-            enum_code=failure.enum_code,
-        )
+def handle_source_action(request: ActionRequest, deadline: Deadline) -> ActionResult:
+    outcome = run_in_product(request)
+    if outcome.error is not None:
+        raise ClassifiedSourceError(outcome.error)
+    if outcome.result is None:
+        raise ValueError(f"{request.action} gave neither a result nor an error")
     return outcome.result
 
 

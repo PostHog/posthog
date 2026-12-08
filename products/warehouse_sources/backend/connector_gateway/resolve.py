@@ -3,13 +3,12 @@
 Django reads the source's job inputs and every integration row that the inputs point at, refreshes an
 OAuth token that would expire before the call can end, and sends the values with the call. The service
 installs the snapshots with `SnapshotBackend`. When a connector in the service still needs a new token,
-the service answers `token_refresh_required`, and Django calls `refresh_integrations` and sends the call
+the service answers with a `TokenRefreshError`, and Django calls `refresh_integrations` and sends the call
 again one time.
 """
 
 import copy
 from collections.abc import Collection, Mapping
-from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -75,7 +74,8 @@ def resolve_config(
     source = SourceRegistry.get_source(source_type)
     ids = _pointed_integration_ids(source.oauth_pointer_paths, job_inputs)
     records = IntegrationManager.any.get_many(team.id, ids)
-    expires_within_seconds = ACTIONS[action].timeout_seconds + REFRESH_MARGIN_SECONDS
+    # Django may send any deadline up to the hard cap of the action, so the token must outlive that cap.
+    expires_within_seconds = ACTIONS[action].max_timeout_seconds + REFRESH_MARGIN_SECONDS
     return ResolvedConfig(
         source_type=str(source_type),
         job_inputs=copy.deepcopy(dict(job_inputs)),
@@ -97,23 +97,10 @@ def resolve_source_config(source: ExternalDataSource, *, action: ConnectorAction
     )
 
 
-def snapshot_integrations(
-    team_id: int, integration_ids: Collection[int], *, action: ConnectorAction
-) -> list[IntegrationSnapshot]:
-    """Snapshots of the integration rows a call names directly, such as the integration of a destination test.
-
-    A row that does not exist gets no snapshot, as in `resolve_config`.
-    """
-    ids = list(dict.fromkeys(integration_ids))
-    records = IntegrationManager.any.get_many(team_id, ids)
-    expires_within_seconds = ACTIONS[action].timeout_seconds + REFRESH_MARGIN_SECONDS
-    return [_snapshot(_refreshed_if_expiring(records[id], expires_within_seconds)) for id in ids if id in records]
-
-
 def refresh_integrations(
     team_id: int, config: ResolvedConfig, *, integration_ids: Collection[int] | None = None
 ) -> ResolvedConfig:
-    """`config` with new OAuth tokens, after the service answered `token_refresh_required`.
+    """`config` with new OAuth tokens, after the service answered with a `TokenRefreshError`.
 
     Refreshes the rows in `integration_ids`, or every OAuth row of `config` when it is None. A row
     refreshes only while it still stores the token that the service held, so a row that another
@@ -134,7 +121,7 @@ def refresh_integrations(
         if _stored_access_token(record) == (snapshot.sensitive_config.get("access_token") or ""):
             record = OauthIntegration(record).refresh_access_token()
         snapshots.append(_snapshot(record))
-    return replace(config, integrations=snapshots)
+    return config.model_copy(update={"integrations": snapshots})
 
 
 def _managed_warehouse_endpoint(organization_id: str, source_type: str | None) -> ManagedWarehouseEndpoint | None:
