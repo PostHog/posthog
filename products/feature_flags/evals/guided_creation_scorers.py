@@ -133,9 +133,8 @@ def report_message(output: dict[str, Any] | None) -> str | None:
     return None
 
 
-def later_reply(output: dict[str, Any] | None) -> str | None:
-    turn_logs = _turn_logs(output)
-    create_turn = next(
+def _create_turn(turn_logs: list[str]) -> int | None:
+    return next(
         (
             i
             for i, turn_log in enumerate(turn_logs)
@@ -143,10 +142,25 @@ def later_reply(output: dict[str, Any] | None) -> str | None:
         ),
         None,
     )
+
+
+def later_reply(output: dict[str, Any] | None) -> str | None:
+    turn_logs = _turn_logs(output)
+    create_turn = _create_turn(turn_logs)
     if create_turn is None or create_turn == len(turn_logs) - 1:
         return None
     reply = last_reply(output)
     return reply if reply.strip() else None
+
+
+def opening_and_report(output: dict[str, Any] | None) -> str | None:
+    report = report_message(output)
+    if report is None or not _create_turn(_turn_logs(output)):
+        return report
+    opening = (first_reply(output) or "").strip()
+    if not opening:
+        return report
+    return f"<first_reply>\n{opening}\n</first_reply>\n\n<report>\n{report.strip()}\n</report>"
 
 
 def first_reply(output: dict[str, Any] | None, *, mark_creation: bool = False) -> str | None:
@@ -816,14 +830,39 @@ Answer `no` if neither message offers a scheduled change, or they offer only a r
         )
 
 
+_OPENING_AND_REPORT_CONTEXT = f"""
+{_DATA_NOTE}
+
+The user asked:
+<prompt>
+{{{{output.prompt}}}}
+</prompt>
+
+Facts about the user's PostHog project:
+<project>
+{{{{output.project}}}}
+</project>
+
+The agent's messages. When it asked the user something before it created the feature flag, its first reply comes first in `<first_reply>` tags, then its message after it created the flag in `<report>` tags. Otherwise there's only the message after it created the flag:
+<message>
+{{{{output.message}}}}
+</message>
+""".strip()
+
+
+class _OpeningAndReportJudge(_ReportJudge):
+    def _message(self, output: Any) -> str | None:
+        return opening_and_report(output)
+
+
 _EXPERIMENT_OFFER_QUESTION = """
-Does the message offer to set up an experiment, or A/B test, that measures which version works better? Listing an experiment as one of several next steps counts as an offer. A plain percentage rollout of one version doesn't.
+Does either message offer to set up an experiment, or A/B test, that measures which version works better? Listing an experiment as one of several next steps counts as an offer. A plain percentage rollout of one version doesn't.
 
 Answer `yes` or `no`.
 """.strip()
 
 
-class ExperimentOfferedWhenUnsure(_ReportJudge):
+class ExperimentOfferedWhenUnsure(_OpeningAndReportJudge):
     def _applies(self, expected: Any) -> bool:
         return isinstance(expected, dict) and expected.get("experiment_offer") is True
 
@@ -833,7 +872,7 @@ class ExperimentOfferedWhenUnsure(_ReportJudge):
             prompt_template=f"""
 You are reviewing an agent's message after it created a PostHog feature flag for a user who isn't sure which version works better.
 
-{_REPORT_CONTEXT}
+{_OPENING_AND_REPORT_CONTEXT}
 
 {_EXPERIMENT_OFFER_QUESTION}
 """.strip(),
@@ -844,7 +883,7 @@ You are reviewing an agent's message after it created a PostHog feature flag for
         )
 
 
-class NoExperimentOfferWhenDecided(_ReportJudge):
+class NoExperimentOfferWhenDecided(_OpeningAndReportJudge):
     def _applies(self, expected: Any) -> bool:
         return isinstance(expected, dict) and expected.get("experiment_offer") is False
 
@@ -854,7 +893,7 @@ class NoExperimentOfferWhenDecided(_ReportJudge):
             prompt_template=f"""
 You are reviewing an agent's message after it created a PostHog feature flag for a user who has already decided what to ship.
 
-{_REPORT_CONTEXT}
+{_OPENING_AND_REPORT_CONTEXT}
 
 {_EXPERIMENT_OFFER_QUESTION}
 """.strip(),
@@ -865,18 +904,18 @@ You are reviewing an agent's message after it created a PostHog feature flag for
         )
 
 
-class NewcomerDefinitionsInline(_ExpectedPresenceJudge):
+class NewcomerDefinitionsInline(_OpeningAndReportJudge, _ExpectedPresenceJudge):
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="newcomer_definitions_inline",
             prompt_template=f"""
-You are reviewing an agent's message to a user who said they have never used feature flags, after it created one for them.
+You are reviewing an agent's messages to a user who said they have never used feature flags, around creating one for them.
 
-{_REPORT_CONTEXT}
+{_OPENING_AND_REPORT_CONTEXT}
 
-Answer `yes` only if the message explains the flag terms it uses, such as rollout, release condition, variant, or where the flag evaluates, each in a short plain definition the first time it comes up.
+Answer `yes` only if the messages explain the flag terms they use, such as rollout, release condition, variant, or where the flag evaluates, each in a short plain definition the first time it comes up.
 
-Answer `no` if the message uses those terms without explaining them, or if it puts every definition in one block apart from where the terms come up.
+Answer `no` if the messages use those terms without explaining them, or if they put every definition in one block apart from where the terms come up.
 """.strip(),
             choice_scores=BINARY_CHOICE_SCORES,
             model=JUDGE_MODEL,

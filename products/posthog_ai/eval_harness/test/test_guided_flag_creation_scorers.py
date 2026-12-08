@@ -589,6 +589,40 @@ def test_other_report_judges_read_only_the_create_turn():
     assert _judge(NewcomerDefinitionsInline(), output).score == 0.0
 
 
+OPENING_JUDGES = [
+    (ExperimentOfferedWhenUnsure(), {"experiment_offer": True}),
+    (NoExperimentOfferWhenDecided(), {"experiment_offer": False}),
+    (NewcomerDefinitionsInline(), {"newcomer_definitions_inline": True}),
+]
+
+
+@pytest.mark.parametrize("scorer,expected", OPENING_JUDGES)
+def test_opening_judges_read_the_first_reply_when_the_flag_comes_later(scorer, expected):
+    output = _two_turn_output(
+        [_text("Want an A/B test to compare them? A rollout is the share of users who get it.")],
+        [_create(), _text("Created it, and it's off.")],
+        last_message="Created it, and it's off.",
+    )
+
+    prepared = scorer._prepare(output, expected)
+
+    assert prepared["output"]["message"] == (
+        "<first_reply>\nWant an A/B test to compare them? A rollout is the share of users who get it.\n</first_reply>\n\n"
+        "<report>\nCreated it, and it's off.\n</report>"
+    )
+
+
+@pytest.mark.parametrize("scorer,expected", OPENING_JUDGES)
+def test_opening_judges_read_only_the_report_when_the_flag_comes_first(scorer, expected):
+    output = _two_turn_output(
+        [_create(), _text("Created it, and it's off.")], [_text("Anything else?")], last_message="Anything else?"
+    )
+
+    prepared = scorer._prepare(output, expected)
+
+    assert prepared["output"]["message"] == "Created it, and it's off."
+
+
 def test_no_experiment_offer_judge_scores_a_yes_as_a_fail():
     assert NoExperimentOfferWhenDecided().choice_scores == {"yes": 0.0, "no": 1.0}
 
