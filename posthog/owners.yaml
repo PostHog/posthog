@@ -22,6 +22,8 @@ rules:
       owners: team-analytics-platform
     - match: ['/cli_notices.py', '/test/test_cli_notices.py']
       owners: team-growth
+    - match: '/workload_identity/test/test_authorization_grant.py'
+      owners: team-growth
     - match: '/clickhouse/hcl/'
       owners: clickhouse
     - match:
