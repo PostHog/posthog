@@ -143,6 +143,14 @@ class PrecomputeOutcome:
     mode: PrecomputeMode
     reason: PrecomputeBlocker | None = None
 
+    @property
+    def fully_served(self) -> bool:
+        return self.mode == "served" and self.reason is None
+
+    @property
+    def partly_served(self) -> bool:
+        return self.mode == "served" and self.reason is not None
+
 
 @dataclass(frozen=True)
 class TrendsActorsDateWindow:

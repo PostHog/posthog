@@ -765,6 +765,14 @@ class TestAsServedDecision(BaseTest):
                 ),
                 (False, None, 1),
             ),
+            (
+                "stored_day_missing_from_the_live_result",
+                _stored(
+                    PrecomputeAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER})),
+                    {datetime(2024, 1, 12): 5.0, _EARLIER: 18.0, _LATER: 30.0},
+                ),
+                (False, None, 1),
+            ),
             ("nothing_would_be_served", _stored(PrecomputeAsServed(settled_hours=6)), (None, "not_served", 0)),
             (
                 "stored_buckets_only_before_the_checked_days",

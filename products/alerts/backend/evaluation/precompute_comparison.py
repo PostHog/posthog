@@ -85,6 +85,10 @@ class ShadowComparison:
     as_served_split_bucket: bool | None = None
     as_served_settled_hours: float | None = None
 
+    @property
+    def compared_values(self) -> bool:
+        return self.outcome in ("match", "mismatch", "partial")
+
 
 def effective_trends_runner(
     team: Team, query: TrendsQuery, filters_override: dict | None, user: User | None
@@ -166,8 +170,8 @@ class RequestedComparison:
         """
         live = self.calculation_result.result
         try:
-            if self.outcome.mode == "served" and (
-                self.outcome.reason is None or not precompute_shadow_enabled(self.alert.team)
+            if self.outcome.fully_served or (
+                self.outcome.partly_served and not precompute_shadow_enabled(self.alert.team)
             ):
                 self._record_without_query(ShadowComparison(outcome="served"), live_duration_ms)
                 return None
@@ -204,17 +208,13 @@ class RequestedComparison:
             live_cached=self.calculation_result.is_cached,
             live_duration_ms=live_duration_ms,
             not_served_reason=self._not_served_reason,
-            partly_served=self._partly_served,
+            partly_served=self.outcome.partly_served,
         )
 
     @property
     def _not_served_reason(self) -> str | None:
         reason = self.outcome.reason
         return reason.value if self.outcome.mode != "live" and reason is not None else None
-
-    @property
-    def _partly_served(self) -> bool:
-        return self.outcome.mode == "served" and self.outcome.reason is not None
 
     def _request(self, series: dict[str, Any], live_duration_ms: int | None) -> PrecomputeComparisonRequest:
         return PrecomputeComparisonRequest(
@@ -229,7 +229,7 @@ class RequestedComparison:
             live_cached=self.calculation_result.is_cached,
             live_duration_ms=live_duration_ms,
             not_served_reason=self._not_served_reason,
-            partly_served=self._partly_served,
+            partly_served=self.outcome.partly_served,
             threshold=self._threshold,
         )
 
@@ -298,9 +298,9 @@ def _compare_in(
     except QuerySlotFull:
         return ShadowComparison(outcome="unavailable", reason="no_query_slot")
     comparison = compare_precomputed_values(precomputed, [{"days": request.live_days, "data": request.live_values}])
-    if request.partly_served and comparison.outcome in ("match", "mismatch", "partial"):
+    if request.partly_served and comparison.compared_values:
         return ShadowComparison(outcome="served", freshly_built=comparison.freshly_built, features=comparison.features)
-    if comparison.outcome not in ("match", "mismatch", "partial") or not isinstance(precomputed, PrecomputedValues):
+    if not comparison.compared_values or not isinstance(precomputed, PrecomputedValues):
         return comparison
     return _with_decision(team, request, precomputed, comparison)
 
