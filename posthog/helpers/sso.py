@@ -113,6 +113,21 @@ def _with_error_code(url: str, error_code: str, error_detail: str | None = None)
     return f"{path}{joiner}{urlencode(params)}{fragment_separator}{fragment}"
 
 
+def account_link_failure_redirect_url(request: HttpRequest, error_code: str, error_message: str) -> str | None:
+    """Where a failed account link started from a signed-in page returns, or None for any other flow.
+
+    /login is wrong for it: the frontend bounces a signed-in user off that route and drops the error.
+    The account-connected page reads `error` and `error_message`, not the login page's parameters.
+    """
+    next_url = get_safe_next_url(getattr(request, "session", {}).get("next"), request)
+    if not next_url or not next_url.startswith("/account-connected/"):
+        return None
+    joiner = "&" if "?" in next_url else "?"
+    # next_url is a same-origin path validated by get_safe_next_url, and the params are urlencoded
+    # nosemgrep: python.flask.security.audit.directly-returned-format-string.directly-returned-format-string
+    return f"{next_url}{joiner}{urlencode({'error': error_code, 'error_message': error_message})}"
+
+
 def sso_failure_redirect_url(
     request: HttpRequest, error_code: str, is_reauth: bool | None = None, *, error_detail: str | None = None
 ) -> str:

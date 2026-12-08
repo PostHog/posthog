@@ -61,7 +61,11 @@ from posthog.helpers.impersonation import (
     get_original_user_id_from_session,
     record_impersonation_block,
 )
-from posthog.helpers.sso import sso_failure_redirect_url
+from posthog.helpers.sso import (
+    IMPERSONATED_SOCIAL_LINK_ERROR,
+    account_link_failure_redirect_url,
+    sso_failure_redirect_url,
+)
 from posthog.helpers.user_devices import set_known_device_cookie
 from posthog.ingress.verify.schemes import hmac_sha256_signature, signatures_match
 from posthog.ip_restrictions import enforce_ip_restrictions, get_restriction_client_ip
@@ -1815,6 +1819,13 @@ class SocialAuthExceptionMiddleware:
         # The library text gives the person no next step, so the login page shows its own copy for this code.
         if isinstance(exception, (AuthStateMissing, AuthStateForbidden)):
             return redirect(sso_failure_redirect_url(request, "oauth_state_invalid"))
+
+        if isinstance(exception, AuthFailed) and exception.args[:1] == (IMPERSONATED_SOCIAL_LINK_ERROR,):
+            link_failure_url = account_link_failure_redirect_url(
+                request, "impersonation_blocked", IMPERSONATED_SOCIAL_LINK_ERROR
+            )
+            if link_failure_url:
+                return redirect(link_failure_url)
 
         # Handle any other social auth exception by passing the error detail to the frontend
         if isinstance(exception, AuthException):

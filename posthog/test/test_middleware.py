@@ -4,6 +4,7 @@ import hashlib
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any, cast
+from urllib.parse import urlencode
 
 import pytest
 import time_machine
@@ -13,6 +14,7 @@ from unittest.mock import MagicMock, Mock, patch
 from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
+from django.contrib.sessions.backends.signed_cookies import SessionStore as SignedCookieSessionStore
 from django.core.cache import cache
 from django.db import connection, transaction
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
@@ -51,6 +53,7 @@ from posthog.clickhouse.query_tagging import get_query_tags
 from posthog.client_build_middleware import ClientBuildSkewMiddleware
 from posthog.constants import AvailableFeature
 from posthog.helpers.impersonation import IMPERSONATION_BLOCKED_METRIC
+from posthog.helpers.sso import IMPERSONATED_SOCIAL_LINK_ERROR
 from posthog.ip_restrictions import enforce_ip_restrictions, get_ip_restriction_denial
 from posthog.middleware import (
     ActivityLoggingMiddleware,
@@ -3140,6 +3143,36 @@ class TestSocialAuthExceptionMiddleware(SimpleTestCase):
         assert isinstance(response, HttpResponseRedirect)
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
         self.assertEqual(response.url, expected_url)
+
+    @parameterized.expand(
+        [
+            (
+                "signed_in_github_link",
+                "/account-connected/github-login?provider=github",
+                "/account-connected/github-login?provider=github&"
+                + urlencode({"error": "impersonation_blocked", "error_message": IMPERSONATED_SOCIAL_LINK_ERROR}),
+            ),
+            (
+                "other_flow",
+                None,
+                "/login?"
+                + urlencode({"error_code": "social_login_failure", "error_detail": IMPERSONATED_SOCIAL_LINK_ERROR}),
+            ),
+        ]
+    )
+    def test_impersonation_refusal_returns_to_the_page_that_shows_it(self, _name, next_url, expected_url):
+        request = self.factory.get("/complete/github/")
+        session = SignedCookieSessionStore()
+        if next_url:
+            session["next"] = next_url
+        request.session = session
+
+        response = self.middleware.process_exception(
+            request, AuthFailed(_social_auth_backend(), IMPERSONATED_SOCIAL_LINK_ERROR)
+        )
+
+        assert isinstance(response, HttpResponseRedirect)
+        assert response.url == expected_url
 
     @parameterized.expand(
         [

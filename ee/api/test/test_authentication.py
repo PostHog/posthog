@@ -47,6 +47,7 @@ from structlog.testing import capture_logs
 
 from posthog.api.authentication import (
     _identity_provider_identity,
+    social_auth_refused_during_impersonation,
     social_identity_matches_session,
     social_require_idp_email_verification,
 )
@@ -2180,7 +2181,7 @@ class TestEEAuthenticationAPI(APILicensedTest):
             user=self.user,
         )
 
-    def test_github_account_link_is_refused_during_impersonation(self):
+    def test_social_auth_is_refused_during_impersonation_before_any_identity_write(self):
         session = self.client.session
         session["next"] = "/account-connected/github-login?provider=github&connect_from=posthog_code"
         session[la_settings.USER_SESSION_FLAG] = "signed-staff-pk"
@@ -2196,15 +2197,14 @@ class TestEEAuthenticationAPI(APILicensedTest):
             patch("posthog.helpers.impersonation.posthoganalytics.default_client", metrics_client),
             self.assertRaisesMessage(AuthFailed, IMPERSONATED_SOCIAL_LINK_ERROR),
         ):
-            social_identity_matches_session(
-                strategy,
-                backend=SimpleNamespace(name="github"),
-                details={"email": "github@example.com"},
-                user=self.user,
-            )
+            social_auth_refused_during_impersonation(strategy, backend=SimpleNamespace(name="github"))
 
         metrics_client.metrics.count.assert_called_once_with(
             IMPERSONATION_BLOCKED_METRIC, 1, attributes={"target": "social_link"}
+        )
+        pipeline = list(settings.SOCIAL_AUTH_PIPELINE)
+        assert pipeline.index("posthog.api.authentication.social_auth_refused_during_impersonation") < pipeline.index(
+            "social_core.pipeline.social_auth.social_uid"
         )
 
     @parameterized.expand(

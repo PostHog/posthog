@@ -1713,6 +1713,14 @@ def _is_signed_in_github_account_link(strategy: DjangoStrategy, backend: BaseAut
     )
 
 
+def social_auth_refused_during_impersonation(strategy: DjangoStrategy, backend: Any, *args: Any, **kwargs: Any) -> None:
+    request = strategy.request
+    # A provider identity linked here stays after impersonation ends and signs in as the user without it.
+    if request and is_impersonated_session(request):
+        record_impersonation_block("social_link")
+        raise AuthFailed(backend, IMPERSONATED_SOCIAL_LINK_ERROR)
+
+
 def social_identity_matches_session(
     strategy: DjangoStrategy,
     backend: Any,
@@ -1724,11 +1732,6 @@ def social_identity_matches_session(
     request = strategy.request
     if not request or not request.user.is_authenticated:
         return
-
-    # A provider identity linked here stays after impersonation ends and signs in as the user without it.
-    if is_impersonated_session(request):
-        record_impersonation_block("social_link")
-        raise AuthFailed(backend, IMPERSONATED_SOCIAL_LINK_ERROR)
 
     if social is not None or _is_signed_in_github_account_link(strategy, backend):
         return
