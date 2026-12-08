@@ -65,6 +65,8 @@ export const DashboardV2BoardsListParams = () => zod.object({
         ),
 })
 
+export const dashboardV2BoardsListQueryCreatedByMax = 4000
+
 export const dashboardV2BoardsListQueryLimitMax = 100
 
 export const dashboardV2BoardsListQueryOrderDefault = `-last_viewed_at`
@@ -72,7 +74,11 @@ export const dashboardV2BoardsListQueryOrderDefault = `-last_viewed_at`
 export const dashboardV2BoardsListQuerySearchMax = 400
 
 export const DashboardV2BoardsListQueryParams = () => zod.object({
-    created_by: zod.string().optional().describe('Only boards created by these users: comma-separated user UUIDs.'),
+    created_by: zod
+        .string()
+        .max(dashboardV2BoardsListQueryCreatedByMax)
+        .optional()
+        .describe('Only boards created by these users: comma-separated user UUIDs.'),
     limit: zod
         .number()
         .max(dashboardV2BoardsListQueryLimitMax)

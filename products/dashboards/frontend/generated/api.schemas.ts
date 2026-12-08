@@ -12188,6 +12188,7 @@ export const DashboardTemplatesListScope = {
 export type DashboardV2BoardsListParams = {
     /**
      * Only boards created by these users: comma-separated user UUIDs.
+     * @maxLength 4000
      */
     created_by?: string
     /**
