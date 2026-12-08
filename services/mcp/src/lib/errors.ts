@@ -511,15 +511,14 @@ const PERSONAL_API_KEY_DOCS_URL = 'https://posthog.com/docs/api#how-to-authentic
 
 // Keyed by the reasons `BillingRoleDenied` in ee/api/billing.py sends. Another call does not change a role, so the
 // agent stops. A billing denial with no reason, such as a project filter, stays generic because a retry can succeed.
+// Only the `/api/billing/` routes send these reasons, and they read the organization of the user's current project in
+// the PostHog app, not the organization the MCP has selected. So the stop names only the tools on those routes.
 const BILLING_ROLE_DENIAL_STOP_INSTRUCTIONS = new Map<string, string>([
     [
         'billing_usage_spend_access_required',
-        'Do not call billing-usage-get, billing-spend-get, billing-overview-get, or other billing tools that need billing usage and spend access or full billing access, again for this organization. Billing tools that any member can read still work.',
+        'Do not call billing-usage-get, billing-spend-get, or billing-overview-get again.',
     ],
-    [
-        'billing_access_required',
-        'Do not call billing-overview-get, or other billing tools that need full billing access, again for this organization.',
-    ],
+    ['billing_access_required', 'Do not call billing-overview-get again.'],
 ])
 
 export function formatPermissionErrorMessage(error: PostHogPermissionError): string {
@@ -558,11 +557,13 @@ export function formatPermissionErrorMessage(error: PostHogPermissionError): str
         return [
             'PostHog API permission denied',
             '',
-            `The request to ${callTarget} was rejected with HTTP 403. Your PostHog user's role in this organization does not give this billing access. Another call, another API key or OAuth token for the same user, or more scopes do not fix this.`,
+            `The request to ${callTarget} was rejected with HTTP 403. The user's role does not give this billing access in the organization of their current project in the PostHog app. Another call, another API key or OAuth token for the same user, or more scopes do not fix this.`,
             '',
-            `${billingStopInstruction} The tool descriptions say which access each tool needs. Call these tools again only after a switch to another organization, or if the user says that their access changed.`,
+            `${billingStopInstruction} These tools read that organization, not the one the MCP has selected, so switch-organization does not change the result. Call them again only if the user says that their access changed or that they changed their current project in the PostHog app.`,
             '',
-            'Tell the user that someone with billing access in this organization, such as an owner, can run this request or change their role.',
+            'The organization billing tools, such as billing-spend-summary-get, read the organization the MCP has selected. If that is a different organization, they can still work.',
+            '',
+            'Tell the user that someone with billing access in the organization of their current project, such as an owner, can run this request or change their role.',
         ].join('\n')
     }
 

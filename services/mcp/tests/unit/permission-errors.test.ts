@@ -113,12 +113,9 @@ describe('formatPermissionErrorMessage', () => {
     it.each([
         [
             'billing_usage_spend_access_required',
-            'Do not call billing-usage-get, billing-spend-get, billing-overview-get',
+            'Do not call billing-usage-get, billing-spend-get, or billing-overview-get again.',
         ],
-        [
-            'billing_access_required',
-            'Do not call billing-overview-get, or other billing tools that need full billing access',
-        ],
+        ['billing_access_required', 'Do not call billing-overview-get again.'],
     ])('tells the agent to stop calling billing tools after a %s denial', (reason, stopInstruction) => {
         const text = formatPermissionErrorMessage(
             new PostHogPermissionError({
@@ -130,8 +127,10 @@ describe('formatPermissionErrorMessage', () => {
         )
 
         expect(text).toContain(stopInstruction)
-        expect(text).toContain('someone with billing access in this organization')
-        expect(text).toContain('again only after a switch to another organization')
+        expect(text).toContain('someone with billing access in the organization of their current project')
+        expect(text).toContain('switch-organization does not change the result')
+        expect(text).toContain('read the organization the MCP has selected')
+        expect(text).not.toContain('again for this organization')
         expect(text).not.toContain('have access to this project')
     })
 
