@@ -21,7 +21,8 @@ _STORY_FILE = re.compile(r"\.stories\.[jt]sx?$")
 
 
 def _fails_in_ci(path: str) -> bool:
-    # A story that Storybook loads runs as a visual regression test, so it fails in CI like a test does.
+    # Storybook runs stories as visual regression tests, so a story fails in CI like a test does.
+    # The match is by file name, so a story outside the main Storybook's roots needs a team as well.
     # `runner_for_path` leaves stories out because it feeds the per-runner test census.
     return runner_for_path(path) is not None or _STORY_FILE.search(path) is not None
 

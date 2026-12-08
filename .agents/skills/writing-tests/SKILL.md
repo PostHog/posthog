@@ -53,7 +53,7 @@ When that test's harness can't observe the outcome, the setup differs, so write 
 
 Search for the nearest test first; question 2 has no answer without it.
 
-A new test file needs a team owner, because ownership routes its failures and flakes.
+A new test or story file needs a team owner, because ownership routes its failures and flakes.
 Put it next to the code it tests, inside `products/<name>/` when one product owns the behavior, so it inherits that owner.
 Check with `hogli owners:who <path>`.
 When no team owns the path, name the team responsible for the behavior it checks in the nearest `owners.yaml`, not the team of a helper it imports.
