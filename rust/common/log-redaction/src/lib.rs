@@ -329,7 +329,12 @@ fn assignment(
         && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len)
     {
         // A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
-        let scanned = cookie_pairs_end(text, end);
+        let mut scanned = cookie_pairs_end(text, end);
+        if text[..name.start()].ends_with('\'') {
+            if let Some(closing) = text[end..scanned].find('\'') {
+                scanned = end + closing;
+            }
+        }
         end = if value_start >= *rewound_end {
             open_pair_start(text, value_start, scanned).unwrap_or(scanned)
         } else {
@@ -500,7 +505,8 @@ fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
     let ends_value = bytes.get(end).is_none_or(|&after| {
         after.is_ascii_whitespace() || matches!(after, b';' | b',' | b'"' | b'\'' | b'\\')
     });
-    (bytes[at..].starts_with(close) && ends_value).then_some(end)
+    let unspaced = !bytes[from..at].iter().any(u8::is_ascii_whitespace);
+    (bytes[at..].starts_with(close) && (ends_value || unspaced)).then_some(end)
 }
 
 fn skip_while(text: &str, from: usize, keep: impl Fn(char) -> bool) -> usize {

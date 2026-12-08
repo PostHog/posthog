@@ -44,7 +44,7 @@ _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 # A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
 # any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string.
 # A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
-_COOKIE_QUOTED = r"(?:\"[^\"\\;,\r\n]*+(?:\\(?:[0-7]{3}|[\"\\])[^\"\\;,\r\n]*+)*+\"(?![^\s;,\"'\\])|\\\"[^\"\\;,\r\n]*+\\\"(?![^\s;,\"'\\])|\\?\"(?=[^\s;,\"'\\]))"
+_COOKIE_QUOTED = r"(?:\"[^\"\\;,\r\n]*+(?:\\(?:[0-7]{3}|[\"\\])[^\"\\;,\r\n]*+)*+\"(?![^\s;,\"'\\])|\\\"[^\"\\;,\r\n]*+\\\"(?![^\s;,\"'\\])|\\?\"[^\"\s;,\\]*+\\?\"|\\?\"(?=[^\s;,\"'\\]))"
 _COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?![\s,;:)\]}]|\Z))*+"
 _COOKIE_REST = re.compile(
     rf"(?:(?<==){_COOKIE_QUOTED})?+{_COOKIE_UNQUOTED}(?:(?:;[ \t]*+)++[^\s;=,\"'<>\\]++={_COOKIE_QUOTED}?+{_COOKIE_UNQUOTED})*+"
@@ -126,6 +126,9 @@ def _redact_assignments(text: str) -> str:
             # A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
             rest = _COOKIE_REST.match(text, value.end())
             scanned = rest.end() if rest else value.end()
+            if text[match.start("name") - 1 : match.start("name")] == "'":
+                closing = text.find("'", value.end(), scanned)
+                scanned = scanned if closing < 0 else closing
             pair_start = _open_pair_start(text, position, scanned) if position >= rewound_end else None
             end = scanned if pair_start is None else pair_start
             if end < scanned:

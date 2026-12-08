@@ -6,6 +6,8 @@
         ["api_token: fake-apiKEY= sent", "api_token: [REDACTED] sent"],
         ["password=\" integration_service_instance_with_a_very_long_name_access_token:fake-opaque\"", "password=\" [REDACTED]\""],
         ["Cookie: theme=\"cut \"password\": fake-secret sent", "Cookie: theme=\"cut \"password\": [REDACTED] sent"],
+        ["'Cookie: sid=fake-session'|Authorization: Basic ZmFrZTpmYWtl", "'Cookie: [REDACTED]'|Authorization: Basic [REDACTED]"],
+        ["Cookie: theme=\"compact\"x; JSESSIONID=fake-session", "Cookie: [REDACTED]"],
         ["https://user@example.com/a", "https://example.com/a"],
         [" \nhttps://user:pw@example.com/x", " \nhttps://example.com/x"],
         ["http://user:p@ss@[::1/path", "http://[::1/path"],
