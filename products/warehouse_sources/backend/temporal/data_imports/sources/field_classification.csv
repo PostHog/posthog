@@ -599,6 +599,7 @@ Gumloop,,,,,,gumloop
 Gumroad,access_token,,,,,gumroad
 Guru,username api_token,,,,,guru
 Gusto,environment client_id client_secret refresh_token,,,,,gusto
+Hail,api_key,,,,,hail
 Harness,api_key account_id organization_id project_id region,,,,,harness
 HarnessCcm,,,,,,harness-ccm
 HarnessSei,,,,,,harness-sei

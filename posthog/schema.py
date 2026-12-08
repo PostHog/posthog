@@ -37034,6 +37034,13 @@ class TraceSpansAggregationQuery(BaseModel):
     modifiers: HogQLQueryModifiers | None = Field(default=None, description="Modifiers used when performing the query")
     response: TraceSpansAggregationQueryResponse | None = None
     serviceNames: list[str] | None = None
+    sessionId: constr(max_length=200) | None = Field(
+        default=None,
+        description=(
+            "Only include spans whose session id attribute, under any of the team's"
+            " session id keys, matches this value."
+        ),
+    )
     tags: QueryLogTags | None = None
     version: float | None = Field(default=None, description="version of the node, used for schema migrations")
 
@@ -37088,6 +37095,13 @@ class TraceSpansAttributeBreakdownQuery(BaseModel):
     )
     response: TraceSpansAttributeBreakdownQueryResponse | None = None
     serviceNames: list[str] | None = None
+    sessionId: constr(max_length=200) | None = Field(
+        default=None,
+        description=(
+            "Only include spans whose session id attribute, under any of the team's"
+            " session id keys, matches this value."
+        ),
+    )
     tags: QueryLogTags | None = None
     version: float | None = Field(default=None, description="version of the node, used for schema migrations")
 
@@ -37137,6 +37151,13 @@ class TraceSpansQuery(BaseModel):
     response: TraceSpansQueryResponse | None = None
     rootSpans: bool | None = None
     serviceNames: list[str] | None = None
+    sessionId: constr(max_length=200) | None = Field(
+        default=None,
+        description=(
+            "Only include spans whose session id attribute, under any of the team's"
+            " session id keys, matches this value."
+        ),
+    )
     statusCodes: list[int] | None = None
     tags: QueryLogTags | None = None
     traceId: str | None = None
@@ -37167,6 +37188,13 @@ class TraceSpansTreeQuery(BaseModel):
         ),
     )
     serviceNames: list[str] | None = None
+    sessionId: constr(max_length=200) | None = Field(
+        default=None,
+        description=(
+            "Only include spans whose session id attribute, under any of the team's"
+            " session id keys, matches this value."
+        ),
+    )
     spanName: str = Field(
         ...,
         description=(

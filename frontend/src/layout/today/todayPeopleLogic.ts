@@ -4,11 +4,8 @@ import { router } from 'kea-router'
 import { subscriptions } from 'kea-subscriptions'
 import posthog from 'posthog-js'
 
-import api from 'lib/api'
-import { FEATURE_FLAGS } from 'lib/constants'
 import { GroupsAccessStatus } from 'lib/introductions/groupsAccessLogic'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
-import { hogql } from 'lib/utils/hogql'
 import { isUnderPath, removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
@@ -84,23 +81,17 @@ function staticRow(key: TodayPeopleStaticRowKey, href?: string, paths?: string[]
 }
 
 /**
- * The Accounts row and the group type rows. Accounts is a Customer analytics idea, so without that flag every group
- * type keeps its own name. With it there is one Accounts row: the Customer analytics accounts page with
- * customer-analytics-csp, which also covers the account group type's pages, else the account group type itself.
+ * The Accounts row and the group type rows. With customer-analytics-csp, Accounts is the Customer analytics accounts
+ * page and also covers the account group type's pages. Without it there is no Accounts row and every group type
+ * keeps its own name.
  */
 function accountAndGroupRows(
     featureFlags: FeatureFlagsSet,
     groupTypeIndex: GroupTypeIndex | null,
     groupTabs: GroupTab[]
 ): TodayPeopleRow[] {
-    const customerAnalytics = !!featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS]
     const accountsPage = TODAY_PEOPLE_ROWS.accounts.enabled(featureFlags)
-    const accountTab = customerAnalytics ? groupTabs.find((tab) => tab.key === `groups-${groupTypeIndex}`) : undefined
-    const accounts = accountsPage
-        ? staticRow('accounts', undefined, [urls.customerAnalyticsAccounts(), ...(accountTab ? [accountTab.url] : [])])
-        : accountTab
-          ? staticRow('accounts', accountTab.url)
-          : null
+    const accountTab = accountsPage ? groupTabs.find((tab) => tab.key === `groups-${groupTypeIndex}`) : undefined
     const groups = groupTabs
         .filter((tab) => tab !== accountTab)
         .map(
@@ -112,7 +103,15 @@ function accountAndGroupRows(
                 paths: [tab.url],
             })
         )
-    return [...(accounts ? [accounts] : []), ...groups]
+    return accountsPage
+        ? [
+              staticRow('accounts', undefined, [
+                  urls.customerAnalyticsAccounts(),
+                  ...(accountTab ? [accountTab.url] : []),
+              ]),
+              ...groups,
+          ]
+        : groups
 }
 
 /**
@@ -303,29 +302,13 @@ export const todayPeopleLogic = kea<todayPeopleLogicType>([
                         return {}
                     }
                     const id = String(projectId)
-                    const { featureFlags, accountsGroupTypeIndex } = values
-                    const customerAnalytics = !!featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS]
-                    const accountsCount = async (): Promise<number | undefined> => {
-                        if (customerAnalytics && featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP]) {
-                            return (await accountsList(id, { limit: 1 })).count
-                        }
-                        if (!customerAnalytics || accountsGroupTypeIndex === null) {
-                            return undefined
-                        }
-                        const response = await api.queryHogQL<[number][]>(
-                            hogql`SELECT count() FROM groups WHERE index = ${accountsGroupTypeIndex}`,
-                            {
-                                scene: 'TodayPeopleSidebar',
-                                productKey: 'customer_analytics',
-                                name: 'today_people_accounts_count',
-                            }
-                        )
-                        return response.results?.[0]?.[0]
-                    }
+                    const { featureFlags } = values
                     const [accounts, cohorts, journeys] = await Promise.allSettled([
-                        accountsCount(),
+                        TODAY_PEOPLE_ROWS.accounts.enabled(featureFlags)
+                            ? accountsList(id, { limit: 1 }).then((response) => response.count)
+                            : undefined,
                         cohortsList(id, { limit: 1 }).then((response) => response.count),
-                        customerAnalytics && featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_JOURNEYS]
+                        TODAY_PEOPLE_ROWS.journeys.enabled(featureFlags)
                             ? customerJourneysList(id, { limit: 1 }).then((response) => response.count)
                             : undefined,
                     ])

@@ -168,6 +168,25 @@ A domain whose callers go through a vendor SDK hooks the SDK instead (see `slack
 Every client is token-agnostic: the caller passes its own credentials.
 Response handling, such as what to do on a 403 or 429, stays with the caller.
 
+### Callers that may wait
+
+`transport/patient.py` holds `PatientCaller`, exported from `posthog.egress.transport`, an opt-in loop around one `<domain>_request` call for a caller that may wait: a background job, an import step, or a Temporal activity.
+It waits and sends again when the budget sheds the call, retries a connection that never opened, and a 5xx only for a call that is safe to resend, with a capped, fully jittered backoff, and waits for a 429 as long as the vendor asks.
+When a 429 or a 5xx asks for a wait over the policy's cap, the call fails at once with `RequestedWaitTooLong`, which carries the requested seconds, so the caller or its task retries later instead of sending inside the vendor's window.
+`read_retry_after` in `transport/retry_after.py` reads that wait from `Retry-After`, as seconds or an HTTP-date.
+A domain whose vendor sends its own reset header passes its own reader as `RateLimitWaits.read_wait_seconds`.
+A `PatiencePolicy` sets every count and cap, and the caller passes the `sleep` it may use.
+A policy with `deadline_seconds` stops with `WaitPastDeadline` when a wait would end past that many seconds from the start of the call.
+A caller whose deadline spans many calls, or covers waits that the caller owns, passes a `sleep` that stops at it instead.
+A redirect and any other 4xx go back to the caller at once.
+A 5xx, a read timeout, or a connection dropped after the request went out is not retried either, because the vendor may have run the call, and a retry could repeat a write or spend a paid call twice. A policy for a caller whose calls are all reads, or carry the vendor's idempotency key, sets `safe_to_resend`. `max_sends` caps the sends of one call across 5xx retries and 429 waits together.
+An error that leaves the loop names only the error type and the HTTP status, never the URL, a header or the body.
+`PatientCaller.admit` runs only the budget waits, for a caller that wraps a typed client such as Firecrawl's `scrape`.
+`read_capped_body` reads a streamed body up to a byte cap.
+
+Do not use it in a web request: a person is waiting, so that caller sheds or fails fast instead.
+The limiter itself still never sleeps.
+
 The `vendor-api-hosts-go-through-egress` semgrep rule in `.semgrep/rules/devex/` fails CI on any string in `common/`, `ee/`, `posthog/` or `products/`, outside `posthog/egress/`, that names the API host of a domain, whatever client would send it.
 So the host lives only in a private constant in the domain's `transport.py`, such as `_API_URL`, and a `<domain>_request` helper takes a path, such as `/v1/search`.
 The helper joins the two with `api_url` from `transport/transport.py`, which refuses a path that does not start with `/` or that names a host.

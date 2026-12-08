@@ -80,6 +80,7 @@ from posthog.api.routing import PathParameter, TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import ErrorResponseSerializer, action
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
+from posthog.caching.refused_value_client import decode_cached_value, encode_cached_value
 from posthog.dns_hosts import lookup_dns_host
 from posthog.domain_connect import (
     DomainConnectSigningKeyMissing,
@@ -2184,11 +2185,11 @@ class IntegrationViewSet(
                 previous = redis_client.get(redis_key)
                 if previous is None or redis_client.pttl(redis_key) <= 0:
                     return
-                data = client.decode(previous)
+                data = decode_cached_value(client, previous, redis_key)
                 channels_by_id = {item["id"]: item for item in data["channels"]}
                 if not mutate(channels_by_id):
                     return
-                updated = client.encode({**data, "channels": list(channels_by_id.values())})
+                updated = encode_cached_value(client, {**data, "channels": list(channels_by_id.values())}, redis_key)
                 # Compare the encoded value so concurrent lookups and list refreshes cannot lose writes.
                 if redis_client.eval(
                     """
