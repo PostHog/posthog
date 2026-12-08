@@ -822,7 +822,9 @@ class TestSurvey(APIBaseTest):
             "introScreenHeader": "Bienvenido",
             "introScreenDescription": "Dos preguntas rápidas",
             "introScreenButtonText": "Comenzar",
+            "submitButtonText": "Enviar",
             "backButtonText": "Atrás",
+            "skipButtonText": "Omitir",
         }
 
         result = get_survey_api_translations(
@@ -1094,7 +1096,9 @@ class TestSurvey(APIBaseTest):
             ("introScreenHeader",),
             ("introScreenDescription",),
             ("introScreenButtonText",),
+            ("submitButtonText",),
             ("backButtonText",),
+            ("skipButtonText",),
         ]
     )
     def test_appearance_translations_are_persisted_and_sanitized(self, field: str):
@@ -2749,6 +2753,63 @@ class TestSurvey(APIBaseTest):
         )
         assert FeatureFlag.objects.get(id=targeting_flag_id).active is False
         assert FeatureFlag.objects.get(id=internal_flag_id).active is False
+
+    @parameterized.expand([("patch_start_date", False), ("launch_action", True)])
+    def test_starting_a_survey_checks_the_runtime_of_its_targeting_flag_dependencies(self, _name, use_launch):
+        survey = self.client.post(
+            f"/api/projects/{self.team.id}/surveys/",
+            data={
+                "name": "survey with targeting",
+                "type": "popover",
+                "targeting_flag_filters": {
+                    "groups": [
+                        {
+                            "variant": None,
+                            "rollout_percentage": None,
+                            "properties": [
+                                {"key": "billing_plan", "value": ["cloud"], "operator": "exact", "type": "person"}
+                            ],
+                        }
+                    ],
+                },
+            },
+            format="json",
+        ).json()
+        targeting_flag = FeatureFlag.objects.get(id=survey["targeting_flag"]["id"])
+        dependency = FeatureFlag.objects.create(
+            team=self.team, key="client-only", evaluation_runtime="client", filters={"groups": []}
+        )
+        FeatureFlag.objects.filter(pk=targeting_flag.pk).update(
+            filters={
+                "groups": [
+                    {
+                        "properties": [
+                            {
+                                "key": str(dependency.id),
+                                "type": "flag",
+                                "value": "true",
+                                "operator": "flag_evaluates_to",
+                            }
+                        ],
+                        "rollout_percentage": 100,
+                    }
+                ]
+            },
+            evaluation_runtime="server",
+        )
+
+        if use_launch:
+            response = self.client.post(f"/api/projects/{self.team.id}/surveys/{survey['id']}/launch/")
+        else:
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/surveys/{survey['id']}/",
+                data={"start_date": datetime.now() - timedelta(days=1)},
+            )
+
+        assert response.status_code == 400, response.json()
+        assert "client-side only" in str(response.json())
+        assert FeatureFlag.objects.get(pk=targeting_flag.pk).active is False
+        assert Survey.objects.get(id=survey["id"]).start_date is None
 
     def test_unrelated_patch_to_stopped_survey_keeps_flags_inactive(self):
         survey_with_targeting = self.client.post(

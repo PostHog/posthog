@@ -9,9 +9,7 @@ static NO_PERSON_UPDATE_EVENTS: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| HashSet::from(["$exception", "$$heatmap"]));
 
 /// Properties that change too often to be worth a person update on their
-/// own. Copied from FILTERED_PERSON_UPDATE_PROPERTIES in
-/// nodejs/src/common/persons/person-property-utils.ts, which links back;
-/// the two lists must stay identical while both backends run.
+/// own. They still land with an update that another change makes worthwhile.
 static FILTERED_PERSON_UPDATE_PROPERTIES: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     HashSet::from([
         "$current_url",
@@ -62,9 +60,8 @@ pub struct PropertyUpdates {
 
 /// Compute property changes from event data without modifying the existing person properties.
 ///
-/// Mirrors the TypeScript `refineEventOps`, filtered-property promotion
-/// included: the classification must be byte-identical across backends
-/// or shadow comparison reads the drift as divergence.
+/// Ingestion projects the same property changes for later events in its
+/// batch (`projectEventOps` in nodejs), but only this decides what is written.
 pub fn compute_event_property_updates(
     event_name: &str,
     set_properties: &Value,

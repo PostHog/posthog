@@ -25,6 +25,7 @@ from posthog.ingress.dispatch.dispatcher import WebhookDispatcher
 from posthog.ingress.dispatch.loading import reset_consumer_registry
 from posthog.ingress.dispatch.registry import ConsumerRegistry
 from posthog.ingress.github.provider import SPECS, build_github_provider
+from posthog.ingress.posthog_docs.provider import SPECS as POSTHOG_DOCS_SPECS
 from posthog.ingress.views import build_webhook_view
 from posthog.models.integration import Integration
 from posthog.redis import get_client
@@ -92,7 +93,9 @@ def writer_env(team, user):
 def github_webhook_view():
     reset_consumer_registry()
     caches[INGRESS_DEDUP_CACHE_ALIAS].clear()
-    dispatcher = WebhookDispatcher(ConsumerRegistry(providers=SPECS, consumers=WEBHOOK_CONSUMERS))
+    dispatcher = WebhookDispatcher(
+        ConsumerRegistry(providers=(*SPECS, *POSTHOG_DOCS_SPECS), consumers=WEBHOOK_CONSUMERS)
+    )
     with (
         patch("posthog.ingress.views.get_dispatcher", return_value=dispatcher),
         override_settings(GITHUB_WEBHOOK_SECRET=WEBHOOK_SECRET),

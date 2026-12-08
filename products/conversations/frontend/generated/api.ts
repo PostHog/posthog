@@ -23,6 +23,7 @@ import type {
     ConfigIdApi,
     ConversationsEmailStatusRetrieveParams,
     ConversationsMacrosListParams,
+    ConversationsTicketsAiHandoffCountsRetrieveParams,
     ConversationsTicketsAttachmentsCreateBody,
     ConversationsTicketsExternalIssueSearchRetrieveParams,
     ConversationsTicketsListParams,
@@ -755,7 +756,8 @@ export const getConversationsTicketsAttachmentsCreateUrl = (projectId: string, i
  * Upload a file to put in a reply to this ticket.
  *
  * Images are validated and shown inline. Other files are stored as they are and
- * served as a download. Widget tickets do not accept file attachments yet.
+ * served as a download. A document on a widget ticket is private: its URL needs a signed-in
+ * team member, and the widget gives the customer a short-lived link.
  */
 export const conversationsTicketsAttachmentsCreate = async (
     projectId: string,
@@ -772,6 +774,28 @@ export const conversationsTicketsAttachmentsCreate = async (
         ...options,
         method: 'POST',
         body: formData,
+    })
+}
+
+export const getConversationsTicketsAttachmentsRetrieveUrl = (projectId: string, id: string, mediaId: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/attachments/${mediaId}/`
+}
+
+/**
+ * Download a private document from this ticket.
+ *
+ * A document is served only while a message on this ticket links it, and only when the
+ * author of that message uploaded it.
+ */
+export const conversationsTicketsAttachmentsRetrieve = async (
+    projectId: string,
+    id: string,
+    mediaId: string,
+    options?: RequestInit
+): Promise<unknown> => {
+    return apiMutator<unknown>(getConversationsTicketsAttachmentsRetrieveUrl(projectId, id, mediaId), {
+        ...options,
+        method: 'GET',
     })
 }
 
@@ -1000,24 +1024,45 @@ export const conversationsTicketsReplyCreate = async (
     })
 }
 
-export const getConversationsTicketsAiHandoffCountsRetrieveUrl = (projectId: string) => {
-    return `/api/projects/${projectId}/conversations/tickets/ai_handoff_counts/`
+export const getConversationsTicketsAiHandoffCountsRetrieveUrl = (
+    projectId: string,
+    params?: ConversationsTicketsAiHandoffCountsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/conversations/tickets/ai_handoff_counts/?${stringifiedParams}`
+        : `/api/projects/${projectId}/conversations/tickets/ai_handoff_counts/`
 }
 
 /**
  * Count the tickets the AI agent has handed to a teammate, by what each one needs.
  *
- * Counts only tickets the caller can see. Returns zeros when support is turned off.
+ * Counts only tickets the caller can see. The filter params narrow every count, so the
+ * counts match a list request that passes the same params. Returns zeros when support is
+ * turned off.
  * @summary Count AI handoffs
  */
 export const conversationsTicketsAiHandoffCountsRetrieve = async (
     projectId: string,
+    params?: ConversationsTicketsAiHandoffCountsRetrieveParams,
     options?: RequestInit
 ): Promise<TicketAiHandoffCountsResponseApi> => {
-    return apiMutator<TicketAiHandoffCountsResponseApi>(getConversationsTicketsAiHandoffCountsRetrieveUrl(projectId), {
-        ...options,
-        method: 'GET',
-    })
+    return apiMutator<TicketAiHandoffCountsResponseApi>(
+        getConversationsTicketsAiHandoffCountsRetrieveUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
 }
 
 export const getConversationsTicketsBulkUpdateStatusCreateUrl = (projectId: string) => {

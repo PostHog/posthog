@@ -11,11 +11,10 @@ import { InsightShortId } from '~/types'
 import { definitionField } from '../dataCatalogMetricSceneLogic'
 import type { DataCatalogMetricApi } from '../generated/api.schemas'
 import { NO_RUNNABLE_DEFINITION_REASON } from '../metricSceneActions'
-import type { DataCatalogMetricRunResult } from './MetricDefinition'
 import { QuillMarkdownDefinitionEditor } from './QuillMarkdownDefinitionEditor'
 import { QuillMetricCallout } from './QuillMetricCallout'
 import { QuillMetricCodeBlock, renderQuillMetricCodeBlock } from './QuillMetricCodeBlock'
-import { QuillMetricRunResult } from './QuillMetricRunResult'
+import { DataCatalogMetricRunResult, QuillMetricRunResult } from './QuillMetricRunResult'
 import { QuillRunMetricWithAIButton } from './QuillRunMetricWithAIButton'
 
 export interface QuillMetricDefinitionProps {
