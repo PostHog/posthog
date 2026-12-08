@@ -8,7 +8,7 @@ from django.conf import settings
 import structlog
 from dateutil.relativedelta import relativedelta
 from opentelemetry import trace
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from posthog.schema import (
     EventMatchScope,
@@ -203,6 +203,9 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
         now: datetime | None = None,
         **_,
     ) -> None:
+        if query.scope is not None:
+            # Only RecordingsQueryRunner resolves a scope; listing it here would return every recording instead.
+            raise ValidationError({"scope": "This endpoint can't list a scoped query. Use the query API instead."})
         self._now = now
         self._user = user
         self._throw_on_timeout = throw_on_timeout
@@ -1039,7 +1042,7 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
 
     def _bypass_date_window(self) -> bool:
         # the replay-page list opts in so explicitly selected sessions are not hidden by the
-        # default date range. comment-derived session_ids (see session_recording_api) stay windowed,
+        # default date range. comment-derived session_ids (see the recordings list view) stay windowed,
         # and event/person subqueries still scan within the date range either way.
         return (
             self._bypass_date_window_for_session_ids

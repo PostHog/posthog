@@ -31,7 +31,7 @@ from products.workflows.backend.models.hog_flow.hog_flow import (
 )
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.models.hog_flow_schedule import SCHEDULED_TRIGGER_TYPES
-from products.workflows.backend.services.ab_tests import refuse_ab_test_go_live
+from products.workflows.backend.services.ab_tests import launch_ab_tests, published_ab_test_configs
 from products.workflows.backend.services.action_redirects import compute_action_redirects
 from products.workflows.backend.services.batch_jobs import broadcast_is_locked, rate_limit_change_unpaces_batch
 from products.workflows.backend.services.broadcast_shape import require_broadcast_shape
@@ -88,7 +88,17 @@ def create_workflow(
         )
         if "actions" in data:
             data["encrypted_inputs"] = strip_secrets_from_content(data, template_cache={})
-        instance = HogFlow.objects.create(team_id=team_id, created_by_id=user_id, **data)
+        instance = HogFlow(team_id=team_id, created_by_id=user_id, **data)
+        if instance.status == HogFlow.State.ACTIVE:
+            instance.actions = launch_ab_tests(
+                team_id=team_id,
+                user_id=user_id,
+                workflow_id=str(instance.id),
+                workflow_name=instance.name or "Workflow",
+                actions=instance.actions,
+                edges=instance.edges,
+            )
+        instance.save(force_insert=True)
         if instance.status == HogFlow.State.ACTIVE:
             record_conversion_goals(instance.team_id, instance.pk, [instance.conversion])
         if tags:
@@ -176,7 +186,12 @@ def _parse_stamp(raw: Optional[str]) -> Optional[datetime]:
 
 
 def _save_live(
-    instance: HogFlow, validated_data: dict, template_cache: Optional[TemplateCache] = None, **overrides: object
+    instance: HogFlow,
+    validated_data: dict,
+    template_cache: Optional[TemplateCache] = None,
+    *,
+    user_id: Optional[int] = None,
+    **overrides: object,
 ) -> None:
     # Move secret function inputs out of the live `actions` into
     # encrypted_inputs when the write carries actions (a metadata-only update must not touch stored
@@ -195,12 +210,20 @@ def _save_live(
         )
     previous_conversion = instance.conversion
     was_active = instance.status == HogFlow.State.ACTIVE
+    published = published_ab_test_configs(instance.actions)
     for attr, value in data.items():
         setattr(instance, attr, value)
     if instance.status == HogFlow.State.ACTIVE:
         require_sandbox_runtime(instance.actions)
-        # Rechecked under the row lock: a status-only enable validated the actions read before it.
-        refuse_ab_test_go_live(instance.actions)
+        instance.actions = launch_ab_tests(
+            team_id=instance.team_id,
+            user_id=user_id,
+            workflow_id=str(instance.id),
+            workflow_name=instance.name or "Workflow",
+            actions=instance.actions,
+            edges=instance.edges,
+            published=published,
+        )
     instance.save()
     # Runs start only while a workflow is active. The outgoing goal is stamped too: runs that started under it
     # keep it after this save replaces it or pauses the workflow.
@@ -279,6 +302,7 @@ def save_validated_workflow(
     hog_flow_id: UUID,
     validated_data: dict | None = None,
     validate: Callable[[WorkflowEditState], dict[str, Any] | None] | None = None,
+    user_id: Optional[int] = None,
 ) -> None:
     """Write a workflow's validated fields to the live row, with no draft routing, revision bump or
     follow-ups. For callers outside a request: enabling a workflow and the bytecode refresh."""
@@ -289,7 +313,7 @@ def save_validated_workflow(
         data = validate(to_edit_state(locked)) if validate is not None else validated_data
         if data is None:
             return
-        _save_live(locked, _track_disabled_from_active(locked, data))
+        _save_live(locked, _track_disabled_from_active(locked, data), user_id=user_id)
 
 
 def _track_disabled_from_active(before: HogFlow, validated_data: dict) -> dict:
@@ -575,6 +599,10 @@ def update_workflow(
             )
         ):
             raise WorkflowStale()
+        # A status write with no actions was checked against the graph it saw. If the status moved since, another
+        # write changed the graph, and it may hold an A/B step this status would launch without experiment checks.
+        if "status" in validated_data and "actions" not in validated_data and before_update.status != validated_status:
+            raise WorkflowStale()
         # A batch launched since validation may have taken a raised cap from the stored rate limit.
         if "email_sending_rate_limit" in validated_data and rate_limit_change_unpaces_batch(
             team_id=team_id,
@@ -639,7 +667,7 @@ def update_workflow(
                 base_live = _parse_stamp(base_live_updated_at)
                 if base_live and before_update.updated_at and before_update.updated_at > base_live:
                     raise WorkflowStale()
-                _save_live(instance, _track_disabled_from_active(before_update, remaining))
+                _save_live(instance, _track_disabled_from_active(before_update, remaining), user_id=user_id)
         else:
             validated_data = _derive_from_locked_graph(before_update, validated_data, requested_exit_condition)
             if keeps_live_sensitivity:
@@ -649,10 +677,17 @@ def update_workflow(
             _refresh_action_redirects(instance, before_update, validated_data.get("actions"))
             bump = _stage_revision_bump(instance, before_update, validated_data)
             if clears_staged_draft:
-                _save_live(instance, validated_data, draft=None, draft_updated_at=None, draft_encrypted_inputs=None)
+                _save_live(
+                    instance,
+                    validated_data,
+                    user_id=user_id,
+                    draft=None,
+                    draft_updated_at=None,
+                    draft_encrypted_inputs=None,
+                )
                 unstage_workflow_proposals(team_id=instance.team_id, hog_flow_id=instance.pk)
             else:
-                _save_live(instance, validated_data)
+                _save_live(instance, validated_data, user_id=user_id)
             if bump:
                 _append_revisions(team_id, user_id, instance, before_update)
             _delete_schedules_on_unscheduled_trigger(before_update, instance)
@@ -719,7 +754,7 @@ def edit_workflow_content(
             if changes_graph:
                 _refresh_action_redirects(locked, before_update, validated_data.get("actions"))
             bump = _stage_revision_bump(locked, before_update, validated_data)
-            _save_live(locked, validated_data)
+            _save_live(locked, validated_data, user_id=user_id)
             if bump:
                 _append_revisions(team_id, user_id, locked, before_update)
             if changes_graph:
@@ -768,7 +803,7 @@ def apply_email_utm_defaults(
             actions = rehydrate_flow_secrets(plan.actions, locked.encrypted_inputs or {})
             validated_data = validate_live(to_edit_state(locked), actions)
             bump = _stage_revision_bump(locked, before_update, validated_data, template_cache)
-            _save_live(locked, validated_data, template_cache)
+            _save_live(locked, validated_data, template_cache, user_id=user_id)
             if bump:
                 _append_revisions(team_id, user_id, locked, before_update, template_cache)
 
@@ -813,7 +848,7 @@ def publish_draft(
         # Validation recovered the draft's secrets (from the merged live+draft encrypted maps), and
         # the save re-splits them into the live encrypted_inputs column. The draft's own secret
         # column is then cleared alongside the draft.
-        _save_live(locked, validated_data)
+        _save_live(locked, validated_data, user_id=user_id)
         if bump:
             _append_revisions(team_id, user_id, locked, before_update)
         locked.draft = None

@@ -78,6 +78,7 @@ from products.managed_warehouse.backend.facade.query_labels import (
     MANAGED_WAREHOUSE_QUERY_STATUS_LABEL_PREFIX,
 )
 from products.product_analytics.backend.facade.models import Insight, InsightVariable
+from products.session_replay.backend.facade.contracts import REPLAY_EMAILS_QUERY_STATUS_LABEL
 from products.warehouse_sources.backend.facade.models import MANAGED_WAREHOUSE_SOURCE_PREFIX, ExternalDataSource
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
@@ -2199,6 +2200,13 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
     def test_a_span_result_is_readable_only_with_tracing_access(self, access_level: str, expected: int):
         AccessControl.objects.create(resource="tracing", team=self.team, access_level=access_level)
         assert self._retrieve().status_code == expected
+
+    @parameterized.expand([("restricted", {"email"}, 403), ("allowed", set(), 200)])
+    def test_a_replay_result_naming_emails_rechecks_email_access(self, _name: str, restricted: set, expected: int):
+        with patch(
+            "products.session_replay.backend.logic.recordings.restricted_property_names", return_value=restricted
+        ):
+            assert self._retrieve(labels=[REPLAY_EMAILS_QUERY_STATUS_LABEL]).status_code == expected
 
     @parameterized.expand(
         [

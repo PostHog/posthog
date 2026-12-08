@@ -27,6 +27,7 @@ export function ScannerScoutSlackDestination({
             slack ? { ...destinations, slack: { ...slack, thread_reports: true } } : { ...destinations, slack: null }
         )
     const { slackIntegrations, integrationsLoading } = useValues(integrationsLogic)
+    // oxlint-disable-next-line react-doctor/rendering-hoist-jsx
     const header = <span className="text-xs text-default">Slack</span>
 
     if (!slackIntegrations?.length) {

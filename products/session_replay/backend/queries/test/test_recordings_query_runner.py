@@ -119,14 +119,19 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         open_key = RecordingsQueryRunner(query=RecordingsQuery(), team=self.team, user=self.user).get_cache_key()
 
         with patch(
-            "products.session_replay.backend.queries.recordings_query_runner.restricted_property_names",
+            "products.session_replay.backend.logic.recordings.restricted_property_names",
             return_value={"email"},
         ):
             runner = RecordingsQueryRunner(query=RecordingsQuery(), team=self.team, user=self.user)
             assert [recording.email for recording in runner.calculate().results] == [None]
             assert runner.get_cache_key() != open_key
+            # Polling the stored result by id only rechecks email access when the run names people by email.
+            assert runner.query_status_labels() is None
+        assert RecordingsQueryRunner(query=RecordingsQuery(), team=self.team, user=self.user).query_status_labels()
 
     def _scope(self, kind: str) -> RecordingsQueryScope:
+        if kind == "empty":
+            return RecordingsQueryScope()
         if kind in ("saved_filter", "unreachable_saved_filter"):
             saved = SessionRecordingPlaylist.objects.create(
                 team=self.team,
@@ -152,6 +157,7 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             ("collection", ["old"]),
             ("unreachable_collection", []),
             ("unreachable_saved_filter", []),
+            ("empty", []),
         ]
     )
     def test_scope_narrows_the_list(self, kind: str, expected: list[str]):

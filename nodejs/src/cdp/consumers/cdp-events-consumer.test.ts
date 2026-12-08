@@ -9,6 +9,7 @@ import { GroupReadRepository } from '~/common/groups/repositories/group-reposito
 import { DependencyUnavailableError } from '~/common/utils/db/error'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
+import { waitForExpect } from '~/tests/helpers/expectations'
 
 import { createCdpConsumerDeps } from '../../../tests/helpers/cdp'
 import {
@@ -181,6 +182,26 @@ describe('CdpEventsConsumer', () => {
                 expect(mockQueueInvocations).toHaveBeenCalledWith([expect.objectContaining({ teamId: team.id })])
             }
         )
+
+        it('fails the batch only once a hog flow lookup that hangs while the team lookup fails has settled', async () => {
+            const teamError = new DependencyUnavailableError('query_wait_timeout', 'Postgres', new Error('timeout'))
+            jest.spyOn(processor['deps'].teamManager, 'getTeam').mockRejectedValueOnce(teamError)
+            let releaseHogFlows: () => void = () => {}
+            const hogFlowLookup = jest
+                .spyOn(processor['hogFlowManager'], 'getHogFlowsForTeam')
+                .mockImplementationOnce(() => new Promise((resolve) => (releaseHogFlows = () => resolve([]))))
+            let settled = false
+            const batch = handleBatch([createKafkaMessage(createIncomingEvent(team.id, {}))]).finally(() => {
+                settled = true
+            })
+
+            await waitForExpect(() => expect(hogFlowLookup).toHaveBeenCalled())
+            await new Promise((resolve) => setImmediate(resolve))
+            expect(settled).toBe(false)
+
+            releaseHogFlows()
+            await expect(batch).rejects.toBe(teamError)
+        })
     })
 
     describe('general event processing', () => {
@@ -1255,6 +1276,82 @@ describe('CdpEventsConsumer', () => {
                 await expect(
                     processor.processBatch(globals, () => Promise.reject(new Error('dead-letter write failed')))
                 ).rejects.toThrow('dead-letter write failed')
+
+                const { invocations } = await processor.processBatch(globals)
+                expect(invocations).toHaveLength(1)
+            })
+
+            it('parks a malformed message once when its batch fails on a dependency and is read again', async () => {
+                await insertHogFunction({
+                    ...HOG_EXAMPLES.simple_fetch,
+                    ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                    ...HOG_FILTERS_EXAMPLES.no_filters,
+                })
+                jest.spyOn(processor['hogFunctionManager'], 'getHogFunctionsForTeam').mockRejectedValueOnce(
+                    new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
+                )
+                const batch = [
+                    createKafkaMessage('not json at all'),
+                    createKafkaMessage(createIncomingEvent(team.id, {}), { offset: 1 }),
+                ]
+
+                await expect(handleBatch(batch)).rejects.toThrow('Postgres is down')
+                await handleBatch(batch)
+
+                expect(mockProducerObserver.getProducedKafkaMessagesForTopic('cdp_events_dlq_test')).toHaveLength(1)
+            })
+
+            it('logs a filter error once when its batch fails on a dependency and is read again', async () => {
+                await insertHogFunction({
+                    ...HOG_EXAMPLES.input_printer,
+                    ...HOG_INPUTS_EXAMPLES.secret_inputs,
+                    ...HOG_FILTERS_EXAMPLES.broken_filters,
+                })
+                jest.spyOn(processor['hogFlowPipeline'], 'loadHogFlowsForTeams').mockRejectedValueOnce(
+                    new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
+                )
+                const batch = [createKafkaMessage(createIncomingEvent(team.id, {}))]
+
+                await expect(handleBatch(batch)).rejects.toThrow('Postgres is down')
+                await handleBatch(batch)
+
+                expect(mockProducerObserver.getProducedKafkaMessagesForTopic('log_entries_test')).toHaveLength(1)
+            })
+
+            it('bills an event once when its batch fails on a dependency and is read again', async () => {
+                await insertHogFunction({
+                    ...HOG_EXAMPLES.simple_fetch,
+                    ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                    ...HOG_FILTERS_EXAMPLES.no_filters,
+                })
+                jest.spyOn(processor['hogFlowPipeline'], 'loadHogFlowsForTeams').mockRejectedValueOnce(
+                    new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
+                )
+                const batch = [createKafkaMessage(createIncomingEvent(team.id, {}))]
+
+                await expect(handleBatch(batch)).rejects.toThrow('Postgres is down')
+                await handleBatch(batch)
+
+                const billed = mockProducerObserver
+                    .getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
+                    .filter(({ value }: any) => value.metric_name === 'billable_invocation')
+                    .reduce((sum: number, { value }: any) => sum + value.count, 0)
+                expect(billed).toBe(1)
+            })
+
+            it('releases the masking claims of a destination when the workflow build fails on a dependency', async () => {
+                await insertHogFunction({
+                    ...HOG_EXAMPLES.simple_fetch,
+                    ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                    ...HOG_FILTERS_EXAMPLES.no_filters,
+                    ...HOG_MASK_EXAMPLES.all,
+                })
+                const globals = await processor._parseKafkaBatch([createKafkaMessage(createIncomingEvent(team.id, {}))])
+                jest.spyOn(processor['hogFlowPipeline'], 'loadHogFlowsForTeams').mockRejectedValueOnce(
+                    new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
+                )
+
+                await expect(processor.processBatch(globals)).rejects.toThrow('Postgres is down')
 
                 const { invocations } = await processor.processBatch(globals)
                 expect(invocations).toHaveLength(1)

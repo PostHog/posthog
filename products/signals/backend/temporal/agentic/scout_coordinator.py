@@ -67,6 +67,7 @@ from products.signals.backend.scout_harness.limits import (
     DUE_GRACE_SECONDS,
     dispatch_ticks_per_interval,
 )
+from products.signals.backend.scout_harness.run_gates import organization_can_run_tasks
 from products.signals.backend.scout_harness.spend_limits import has_spend_limit, over_spend_limit_config_ids
 
 # Per-team cap resolution + the flag-payload read live in the temporalio-free `team_limits` module
@@ -643,7 +644,8 @@ def _collect_planned_runs(
     key, or a malformed list) leave every background config as it is.
 
     Background configs are dispatched only through `_collect_background_runs`, never through the
-    participating-team loop, so the consent check and each lane's kill switch gate every one.
+    participating-team loop, so the consent and organization checks and each lane's kill switch
+    gate every one.
 
     `start_delay_spread_seconds` is the window the start delays of the planned runs spread across.
     0 gives every run no delay.
@@ -677,12 +679,16 @@ def _collect_planned_runs(
             lane_team_ids[lane.skill_name] = listed_team_ids
     paused_by_team = _breaker_paused_configs_by_team()
     skipped_without_consent = 0
+    skipped_in_unrunnable_organization = 0
     # Due configs that carry a spend limit. Read together after the loop, so a tick with no limits
     # anywhere runs no spend query.
     spend_limit_candidates: list[SignalScoutConfig] = []
     reconcile_by_team = operational_configs_needing_reconcile() if enrollment.wildcard else {}
     release_exposures: list[WithheldReleaseExposure] = []
     for team, needs_seed in _participating_teams(enrollment, reconcile_team_ids=set(reconcile_by_team)):
+        if not organization_can_run_tasks(team.organization):
+            skipped_in_unrunnable_organization += 1
+            continue
         # Scouts held back from this team via the `withheld_skills` denylist (resolved most-
         # specific-first from this team's `team_configs` entry, then the fleet `default_team_config`):
         # skip seeding the skill, skip seeding/enabling a config, and skip dispatch.
@@ -781,6 +787,11 @@ def _collect_planned_runs(
         logger.info(
             "signals_scout coordinator: skipped teams without AI data processing consent",
             team_count=skipped_without_consent,
+        )
+    if skipped_in_unrunnable_organization:
+        logger.info(
+            "signals_scout coordinator: skipped teams whose organization is deactivated or pending deletion",
+            team_count=skipped_in_unrunnable_organization,
         )
     try:
         capture_withheld_release_exposures(release_exposures)
@@ -1416,6 +1427,7 @@ def _reconcile_background_configs(
         team
         for team in Team.objects.filter(id__in=listed_team_ids).select_related("organization").order_by("id")
         if _ai_data_processing_approved(team)
+        and organization_can_run_tasks(team.organization)
         and background.skill_name not in _resolve_withheld_skills(team.id, team_configs, default_team_config)
     ]
     _resume_background_configs(background, eligible, team_configs, default_team_config)
@@ -1599,12 +1611,13 @@ def _collect_background_runs(
     *,
     start_delay_spread_seconds: int = 0,
 ) -> tuple[list[_BackgroundDueRun], list[SignalScoutConfig]]:
-    """Due runs for background configs on listed teams whose organization approved AI data processing,
-    and the due configs that carry a spend limit, so the caller reads their spend with the rest.
+    """Due runs for background configs on listed teams whose organization approved AI data processing
+    and can run tasks, and the due configs that carry a spend limit, so the caller reads their spend
+    with the rest.
 
-    Checks consent again at dispatch, because an organization can withdraw it after its config was
-    created. Breaker-paused background configs get their probes here too, so no background run
-    skips the consent check.
+    Checks consent and organization state again at dispatch, because an organization can withdraw
+    consent or be deactivated after its config was created. Breaker-paused background configs get
+    their probes here too, so no background run skips either check.
 
     With `background.backoff` set, a config is due at its backed-off interval. Engagement since its
     previous run makes it due at the band interval again, before the stamp stores level 0.
@@ -1649,7 +1662,11 @@ def _collect_background_runs(
         else set()
     )
     for config in configs:
-        if config.team_id not in live_team_ids or not _ai_data_processing_approved(config.team):
+        if (
+            config.team_id not in live_team_ids
+            or not _ai_data_processing_approved(config.team)
+            or not organization_can_run_tasks(config.team.organization)
+        ):
             continue
         if background.skill_name in _resolve_withheld_skills(config.team_id, team_configs, default_team_config):
             continue

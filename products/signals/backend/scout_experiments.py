@@ -11,7 +11,8 @@ hash bucket and are not in this registry.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
@@ -42,6 +43,12 @@ class ExperimentVaries(StrEnum):
     SKILL_BODY = "skill_body"
 
 
+class ScoutPromptSection(StrEnum):
+    REPORT_WRITING_STYLE = "report_writing_style"
+    RESEARCH_WRITING_STYLE = "research_writing_style"
+    IMPLEMENTATION_WRITING_STYLE = "implementation_writing_style"
+
+
 @frozen
 class ScoutExperiment:
     flag_key: str
@@ -51,6 +58,7 @@ class ScoutExperiment:
     description: str
     # Empty means every scout in the fleet.
     scouts: frozenset[str] = frozenset()
+    prompt_sections: Mapping[ScoutPromptSection, Mapping[str, str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.flag_key:
@@ -61,6 +69,8 @@ class ScoutExperiment:
             raise ValueError(f"Scout experiment {self.flag_key} needs a variant other than {CONTROL_VARIANT!r}")
         if len(set(self.variants)) != len(self.variants):
             raise ValueError(f"Scout experiment {self.flag_key} repeats a variant")
+        if any(variants.keys() - self.variants for variants in self.prompt_sections.values()):
+            raise ValueError(f"Scout experiment {self.flag_key} has prompt text for an undeclared variant")
 
     def applies_to(self, skill_name: str) -> bool:
         return not self.scouts or skill_name in self.scouts
@@ -110,10 +120,63 @@ def validated_registry(*experiments: ScoutExperiment) -> tuple[ScoutExperiment, 
     duplicates = sorted({flag_key for flag_key in flag_keys if flag_keys.count(flag_key) > 1})
     if duplicates:
         raise ValueError(f"Scout experiments share a flag key: {', '.join(duplicates)}")
+    sections = [section for experiment in experiments for section in experiment.prompt_sections]
+    if len(sections) != len(set(sections)):
+        raise ValueError("Scout experiments share a prompt section")
     return experiments
 
 
-SCOUT_EXPERIMENTS: tuple[ScoutExperiment, ...] = validated_registry()
+_PLAIN_WRITING_STYLE = "Write everything you produce in plain, direct language."
+_POSTHOG_VOICE_WRITING_STYLE = (
+    "Write everything you produce the way a PostHog engineer tells a colleague what they found: direct, friendly, "
+    "plain words. Say what happened and what to do next. No jargon, no hype, no clever phrasing. Use sentence case "
+    "and no em-dashes."
+)
+
+SCOUT_EXPERIMENTS: tuple[ScoutExperiment, ...] = validated_registry(
+    ScoutExperiment(
+        flag_key="scout-report-writing-style",
+        variants=(CONTROL_VARIANT, "plain", "posthog-voice"),
+        unit=ExperimentUnit.PROJECT,
+        varies=ExperimentVaries.PROMPT_SECTION,
+        description="Simplified Technical English against plain language in reports, research and implementation",
+        prompt_sections={
+            ScoutPromptSection.REPORT_WRITING_STYLE: {
+                "plain": "- **Style:** write the title and summary in plain, direct language.",
+                "posthog-voice": (
+                    "- **Style:** write the title and summary the way a PostHog engineer tells a colleague what they "
+                    "found: direct, friendly, plain words. Say what happened and what to do next. No jargon, no hype, "
+                    "no clever phrasing. Use sentence case and no em-dashes."
+                ),
+            },
+            ScoutPromptSection.RESEARCH_WRITING_STYLE: {
+                "plain": _PLAIN_WRITING_STYLE,
+                "posthog-voice": _POSTHOG_VOICE_WRITING_STYLE,
+            },
+            ScoutPromptSection.IMPLEMENTATION_WRITING_STYLE: {
+                "plain": _PLAIN_WRITING_STYLE,
+                "posthog-voice": _POSTHOG_VOICE_WRITING_STYLE,
+            },
+        },
+    ),
+)
+
+
+def experiment_prompt_text(
+    resolution: ScoutExperimentResolution | None,
+    section: ScoutPromptSection,
+    *,
+    default: str,
+) -> str | None:
+    """Return late text for an exposed arm, or None to keep the default in place."""
+    if resolution is None:
+        return None
+
+    exposed_variants = {assignment.flag_key: assignment.variant for assignment in resolution.exposed}
+    for experiment in SCOUT_EXPERIMENTS:
+        if section in experiment.prompt_sections and experiment.flag_key in exposed_variants:
+            return experiment.prompt_sections[section].get(exposed_variants[experiment.flag_key], default)
+    return None
 
 
 def assignment_from_flag_response(experiment: ScoutExperiment, response: object) -> ScoutExperimentAssignment:

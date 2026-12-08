@@ -19,14 +19,13 @@ from posthog.hogql.query import execute_hogql_query
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.clickhouse.workload import Workload
 from posthog.hogql_queries.query_runner import AnalyticsQueryRunner
-from posthog.taxonomy.property_access import restricted_property_names
 from posthog.types import AnyPropertyFilter
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.authorization.backend.facade import api as authorization_api
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
-from products.event_definitions.backend.models import PropertyDefinition
+from products.session_replay.backend.facade.contracts import REPLAY_EMAILS_QUERY_STATUS_LABEL
 from products.session_replay.backend.logic import recordings
 from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 
@@ -77,7 +76,11 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
         required: list[AnyPropertyFilter] = []
         if scope is None:
             return self.query, required
-        query = self.query
+        # The listing refuses a query that still carries a scope, since it can't resolve one.
+        query = self.query.model_copy(update={"scope": None})
+        if not (scope.saved_filter or scope.collection):
+            # A scope whose id went missing matches nothing rather than every recording.
+            return query.model_copy(update={"session_ids": []}), required
         if scope.saved_filter:
             saved = recordings.saved_filter_recordings_query(self.team, scope.saved_filter, self.user)
             if saved is None:
@@ -122,12 +125,10 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
 
     @cached_property
     def _email_restricted(self) -> bool:
-        # A run with no signed-in user, such as a shared notebook, can't be checked against that user's access.
-        return (
-            self.user is None
-            or self.user.is_anonymous
-            or "email" in restricted_property_names(self.team, self.user, PropertyDefinition.Type.PERSON)
-        )
+        return recordings.email_restricted(self.team, self.user)
+
+    def query_status_labels(self) -> list[str] | None:
+        return None if self._email_restricted else [REPLAY_EMAILS_QUERY_STATUS_LABEL]
 
     def _listing(self) -> SessionRecordingListFromQuery:
         return SessionRecordingListFromQuery(
