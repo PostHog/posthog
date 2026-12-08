@@ -2323,15 +2323,15 @@ describe('EmailService', () => {
             const [email] = await mailDevAPI.getEmails()
             expect(email.text).toBe('Your code is 482913')
         })
-        it('should send a video link that Liquid filled with a javascript url as plain content', async () => {
+        it('should send a link that Liquid filled with a javascript url as plain content', async () => {
             invocation.queueParameters = createEmailParams({
-                html: '<body><a href=" JavaScript:alert(1)" data-ph-web-url target="_blank">Watch</a></body>',
+                html: '<body><a href=" JavaScript:alert(1)" target="_blank">Watch</a></body>',
             })
             const result = await service.executeSendEmail(invocation)
             expect(result.error).toBeUndefined()
             await waitForExpect(async () => expect(mailDevAPI.getEmails()).resolves.toHaveLength(1))
             const [email] = await mailDevAPI.getEmails()
-            expect(email.html).toContain('<a  data-ph-web-url target="_blank">Watch</a>')
+            expect(email.html).toContain('<a data-ph-blocked-href=" JavaScript:alert(1)" target="_blank">Watch</a>')
         })
         it.each([
             ['a plain recipient name', 'Test User'],

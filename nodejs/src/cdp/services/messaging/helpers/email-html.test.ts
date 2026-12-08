@@ -1,96 +1,70 @@
-import { removeNonWebUrls } from './email-html'
+import { tagEmailLinks } from './email-html'
 
-describe('removeNonWebUrls', () => {
+describe('tagEmailLinks', () => {
     it.each<{ case: string; html: string; expected: string }>([
+        ...[
+            'https://example.com/a?b=1&amp;c=2',
+            'mailto:hello@example.com',
+            'tel:+15555550100',
+            'myapp://open/1',
+            '#top',
+            ' ht\ttps://example.com',
+            '',
+        ].map((href) => ({
+            case: `keeps the link ${JSON.stringify(href)}`,
+            html: `<a href="${href}" target="_blank">x</a>`,
+            expected: `<a href="${href}" target="_blank">x</a>`,
+        })),
+        ...[
+            ' JavaScript:alert(1)',
+            'java\tscript:alert(1)',
+            'java&#x73;cript:alert(1)',
+            'vbscript:msgbox(1)',
+            '\x01javascript:alert(1)',
+            'javascript&colon;alert(1)',
+            'java&Tab;script:alert(1)',
+            '&#106avascript:alert(1)',
+            ' \n DATA:text/html,x',
+        ].map((href) => ({
+            case: `turns off the link ${JSON.stringify(href)}`,
+            html: `<a href="${href}" target="_blank">x</a>`,
+            expected: `<a data-ph-blocked-href="${href}" target="_blank">x</a>`,
+        })),
         {
-            case: 'a marked https link',
-            html: '<a href="https://example.com/v?a=1&amp;b=2" data-ph-web-url>x</a>',
-            expected: '<a href="https://example.com/v?a=1&amp;b=2" data-ph-web-url>x</a>',
-        },
-        {
-            case: 'a marked http image',
-            html: '<img src="http://example.com/t.png" data-ph-web-url />',
-            expected: '<img src="http://example.com/t.png" data-ph-web-url />',
-        },
-        {
-            case: 'an https link that a browser still reads through a leading space and a tab',
-            html: '<a href=" ht\ttps://example.com/v" data-ph-web-url>x</a>',
-            expected: '<a href=" ht\ttps://example.com/v" data-ph-web-url>x</a>',
-        },
-        {
-            case: 'a javascript link with a leading space and mixed case',
-            html: '<a href=" JavaScript:alert(1)" data-ph-web-url target="_blank">x</a>',
-            expected: '<a  data-ph-web-url target="_blank">x</a>',
-        },
-        {
-            case: 'a javascript link split by a tab',
-            html: "<a href='java\tscript:alert(1)' data-ph-web-url>x</a>",
-            expected: '<a  data-ph-web-url>x</a>',
-        },
-        {
-            case: 'an entity-encoded javascript link',
-            html: '<a href="java&#x73;cript:alert(1)" data-ph-web-url>x</a>',
-            expected: '<a  data-ph-web-url>x</a>',
-        },
-        {
-            case: 'a data link',
-            html: '<a href="data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;" data-ph-web-url>x</a>',
-            expected: '<a  data-ph-web-url>x</a>',
-        },
-        {
-            case: 'an empty link',
-            html: '<a href="" data-ph-web-url>x</a>',
-            expected: '<a  data-ph-web-url>x</a>',
-        },
-        {
-            case: 'a thumbnail in a cell background and an Outlook fill',
-            html: '<td background="javascript:alert(1)" data-ph-web-url bgcolor="#000000"><!--[if mso]><v:fill type="frame" src="data:image/png;base64,AA" data-ph-web-url color="#000000" /><![endif]--></td>',
+            case: 'keeps a data image and turns off a script image, background and Outlook fill',
+            html: '<img src="data:image/png;base64,AA" /><img src="javascript:alert(1)" /><td background=" javascript:alert(1)"><v:fill src="vbscript:x" /></td>',
             expected:
-                '<td  data-ph-web-url bgcolor="#000000"><!--[if mso]><v:fill type="frame"  data-ph-web-url color="#000000" /><![endif]--></td>',
+                '<img src="data:image/png;base64,AA" /><img data-ph-blocked-src="javascript:alert(1)" /><td data-ph-blocked-background=" javascript:alert(1)"><v:fill data-ph-blocked-src="vbscript:x" /></td>',
         },
         {
-            case: 'a link after a comment that holds a quote',
-            html: '<!-- <a title=" --><a href="javascript:alert(1)" data-ph-web-url>x</a>',
-            expected: '<!-- <a title=" --><a  data-ph-web-url>x</a>',
-        },
-        {
-            case: 'a link inside the branch that every email app but Outlook reads',
-            html: '<!--[if !mso]><!--><a href="javascript:alert(1)" data-ph-web-url>x</a><!--<![endif]--><a href="https://example.com" data-ph-web-url>y</a>',
+            case: 'turns off unquoted, SVG and Outlook button links, and one written straight after a quoted value',
+            html: '<area href=javascript:alert(1)><a title="t"href="javascript:alert(1)">x</a><svg><a xlink:href="javascript:alert(1)">x</a></svg><!--[if mso]><v:roundrect href="javascript:alert(1)"></v:roundrect><![endif]-->',
             expected:
-                '<!--[if !mso]><!--><a  data-ph-web-url>x</a><!--<![endif]--><a href="https://example.com" data-ph-web-url>y</a>',
+                '<area data-ph-blocked-href=javascript:alert(1)><a title="t"data-ph-blocked-href="javascript:alert(1)">x</a><svg><a data-ph-blocked-xlink:href="javascript:alert(1)">x</a></svg><!--[if mso]><v:roundrect data-ph-blocked-href="javascript:alert(1)"></v:roundrect><![endif]-->',
         },
         {
-            case: 'a link after a style block that holds a quote',
-            html: `<style>p:before{content:"<b x='"}</style><a href="javascript:alert(1)" data-ph-web-url>x</a>`,
-            expected: `<style>p:before{content:"<b x='"}</style><a  data-ph-web-url>x</a>`,
-        },
-        {
-            case: 'a link between two SVG titles, where a title is not raw text',
-            html: '<svg><title /></svg><a href="javascript:alert(1)" data-ph-web-url>x</a><svg><title>t</title></svg>',
-            expected: '<svg><title /></svg><a  data-ph-web-url>x</a><svg><title>t</title></svg>',
-        },
-        {
-            case: 'a link after HTML inside SVG, whose style text holds a CDATA opener',
-            html: '<svg><foreignObject><div><style>p{content:"<![CDATA["}</style></div></foreignObject></svg><a href="javascript:alert(1)" data-ph-web-url>x</a><p>]]></p>',
+            case: 'turns off a link after a self-closed style in MathML that is not HTML',
+            html: '<math><annotation-xml encoding="application/xml"><style /></annotation-xml></math><a href="javascript:alert(1)">x</a><style>p{}</style>',
             expected:
-                '<svg><foreignObject><div><style>p{content:"<![CDATA["}</style></div></foreignObject></svg><a  data-ph-web-url>x</a><p>]]></p>',
+                '<math><annotation-xml encoding="application/xml"><style /></annotation-xml></math><a data-ph-blocked-href="javascript:alert(1)">x</a><style>p{}</style>',
         },
         {
-            case: 'a link after CDATA directly inside an SVG description, which stays SVG',
-            html: '<svg><desc><![CDATA[><style>]]></desc></svg><a href="javascript:alert(1)" data-ph-web-url>x</a><style>p{}</style>',
-            expected: '<svg><desc><![CDATA[><style>]]></desc></svg><a  data-ph-web-url>x</a><style>p{}</style>',
+            case: 'turns off a link after an end tag that HTML ignores and a CDATA opener',
+            html: '<svg><foreignObject><div><p></div><![CDATA[<a href="javascript:alert(1)">x</a>]]>',
+            expected:
+                '<svg><foreignObject><div><p></div><![CDATA[<a data-ph-blocked-href="javascript:alert(1)">x</a>]]>',
         },
         {
-            case: 'an unmarked link whose text holds the marker name',
-            html: '<a title="data-ph-web-url" href="javascript:alert(1)">x</a><img src="javascript:alert(2)" data-ph-web-url />',
-            expected: '<a title="data-ph-web-url" href="javascript:alert(1)">x</a><img  data-ph-web-url />',
+            case: 'turns off a link after a comment that holds a quote',
+            html: '<!-- <a title=" --><a href="javascript:alert(1)">x</a>',
+            expected: '<!-- <a title=" --><a data-ph-blocked-href="javascript:alert(1)">x</a>',
         },
         {
-            case: 'an unmarked link, which the editor already checked',
-            html: '<a href="javascript:alert(1)">x</a><a href="mailto:a@example.com" data-ph-web-url>y</a>',
-            expected: '<a href="javascript:alert(1)">x</a><a  data-ph-web-url>y</a>',
+            case: 'renames inside a value without joining the text around it into a new link',
+            html: '<a href="src=javascript:x" javascript:alert(1)">x</a>',
+            expected: '<a href="data-ph-blocked-src=javascript:x" javascript:alert(1)">x</a>',
         },
     ])('$case', ({ html, expected }) => {
-        expect(removeNonWebUrls(html)).toEqual(expected)
+        expect(tagEmailLinks(html, null, null)).toEqual(expected)
     })
 })
