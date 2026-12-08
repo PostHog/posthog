@@ -6,13 +6,14 @@ Its positions are zero-padded transaction numbers, so shared code that assumed a
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from products.warehouse_sources.backend.temporal.data_imports.cdc.adapters import CDCSourceAdapter
 from products.warehouse_sources.backend.temporal.data_imports.cdc.errors import CDCErrorInfo
+from products.warehouse_sources.backend.temporal.data_imports.cdc.target import CDCTarget
 from products.warehouse_sources.backend.temporal.data_imports.cdc.tests.conformance_kit import (
     RowChange,
     SourceDatabase,
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
     from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+    from products.warehouse_sources.backend.temporal.data_imports.sources.common.config import Config
 
 _STREAM_NAME = "fake_stream"
 # Raised by the adapter methods that only setup, the sweeper and repair call, so a test that starts
@@ -153,7 +155,16 @@ class FakeCDCAdapter:
     def __init__(self, db: SourceDatabase) -> None:
         self._db = db
 
-    def create_reader(self, source: ExternalDataSource) -> CDCStreamReader:
+    def resolve_target(self, source: ExternalDataSource) -> CDCTarget:
+        return CDCTarget(
+            source_id=str(source.id),
+            source_type=source.source_type,
+            team_id=source.team_id,
+            config=cast("Config", None),
+            require_ssl=False,
+        )
+
+    def create_reader(self, target: CDCTarget) -> CDCStreamReader:
         return FakeCDCStreamReader(self._db)
 
     def position_to_seq(self, position_serialized: str) -> int:
@@ -163,12 +174,12 @@ class FakeCDCAdapter:
         return _position(self._db.head)
 
     @contextmanager
-    def management_connection(self, source: ExternalDataSource, connect_timeout: int = 15) -> Iterator[Any]:
+    def management_connection(self, target: CDCTarget, connect_timeout: int = 15) -> Iterator[Any]:
         yield self._db
 
     def validate_prerequisites(
         self,
-        source: ExternalDataSource,
+        target: CDCTarget,
         management_mode: Literal["posthog", "self_managed"],
         tables: list[str],
         schema: str,
@@ -176,13 +187,13 @@ class FakeCDCAdapter:
     ) -> list[str]:
         raise NotImplementedError(_NOT_EXERCISED)
 
-    def drop_stream(self, conn: Any, source: ExternalDataSource) -> None:
+    def drop_stream(self, conn: Any, target: CDCTarget) -> None:
         raise NotImplementedError(_NOT_EXERCISED)
 
-    def stream_exists(self, conn: Any, source: ExternalDataSource) -> bool:
+    def stream_exists(self, conn: Any, target: CDCTarget) -> bool:
         raise NotImplementedError(_NOT_EXERCISED)
 
-    def get_lag(self, conn: Any, source: ExternalDataSource) -> CDCLag | None:
+    def get_lag(self, conn: Any, target: CDCTarget) -> CDCLag | None:
         raise NotImplementedError(_NOT_EXERCISED)
 
     def is_slot_invalidation_error(self, exc: BaseException) -> bool:
@@ -194,13 +205,19 @@ class FakeCDCAdapter:
     def customer_fixable_error_message(self, exc: BaseException) -> str | None:
         raise NotImplementedError(_NOT_EXERCISED)
 
+    def setup_error_message(self, exc: BaseException) -> str:
+        raise NotImplementedError(_NOT_EXERCISED)
+
     def classify_error(self, exc: BaseException) -> CDCErrorInfo | None:
         return None
 
-    def recreate_stream(self, source: ExternalDataSource, tables: list[str]) -> dict[str, Any]:
+    def recreate_stream(self, target: CDCTarget, tables: list[str]) -> dict[str, Any]:
         return {"cdc_consistent_point": _position(self._db.recreate_stream())}
 
-    def parse_cdc_config(self, source: ExternalDataSource) -> CDCConfig:
+    def parse_cdc_config(self, target: CDCTarget) -> CDCConfig:
+        return self.parse_cdc_settings(target.cdc_settings)
+
+    def parse_cdc_settings(self, cdc_settings: Mapping[str, Any]) -> CDCConfig:
         return FakeCDCConfig(
             enabled=True,
             management_mode="posthog",
@@ -209,25 +226,25 @@ class FakeCDCAdapter:
             auto_drop_slot=True,
         )
 
-    def setup_resources(self, source: ExternalDataSource, payload: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    def setup_resources(self, target: CDCTarget, payload: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
         raise NotImplementedError(_NOT_EXERCISED)
 
-    def cleanup_resources(self, source: ExternalDataSource) -> None:
+    def cleanup_resources(self, target: CDCTarget) -> None:
         raise NotImplementedError(_NOT_EXERCISED)
 
-    def get_status(self, source: ExternalDataSource) -> dict[str, Any]:
+    def get_status(self, target: CDCTarget) -> dict[str, Any]:
         raise NotImplementedError(_NOT_EXERCISED)
 
     def capture_resources_present(self, status: Mapping[str, Any]) -> bool:
         raise NotImplementedError(_NOT_EXERCISED)
 
-    def add_table(self, source: ExternalDataSource, schema: str, table: str) -> None:
+    def add_table(self, target: CDCTarget, schema: str, table: str, active_cdc_tables: Sequence[str]) -> None:
         raise NotImplementedError(_NOT_EXERCISED)
 
-    def remove_table(self, source: ExternalDataSource, schema: str, table: str) -> None:
+    def remove_table(self, target: CDCTarget, schema: str, table: str) -> None:
         raise NotImplementedError(_NOT_EXERCISED)
 
-    def manages_capture_set(self, source: ExternalDataSource) -> bool:
+    def manages_capture_set(self, cdc_settings: Mapping[str, Any]) -> bool:
         raise NotImplementedError(_NOT_EXERCISED)
 
 
