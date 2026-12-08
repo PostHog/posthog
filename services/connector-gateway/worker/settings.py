@@ -4,15 +4,24 @@ import os
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Literal, cast
 
-from products.warehouse_sources.backend.facade.connector_gateway import JWT_SECRETS_NAME, parse_signing_keys
+from products.warehouse_sources.backend.facade.connector_gateway import ACTIONS, JWT_SECRETS_NAME, parse_signing_keys
 
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_FLIGHT_PORT = 8815
 DEFAULT_HTTP_PORT = 8001
 DEFAULT_CAPACITY = 4
-# Covers the longest hard cap in the contract (110 s), so a call in flight can finish after SIGTERM.
-DEFAULT_DRAIN_SECONDS = 115.0
+# A draining worker waits for the longest deadline that any action accepts, plus time for the forkserver to kill a
+# call at that deadline and for the worker to send its answer.
+DRAIN_MARGIN_SECONDS = 5.0
+DEFAULT_DRAIN_SECONDS = max(spec.max_timeout_seconds for spec in ACTIONS.values()) + DRAIN_MARGIN_SECONDS
+DEFAULT_WARMUPS = ("http", "postgres")
+DEFAULT_CHILD_MEMORY_HEADROOM_MB = 1024
+DEFAULT_CHILD_OPEN_FILES = 256
+
+Isolation = Literal["forkserver", "inline"]
+_ISOLATIONS: tuple[Isolation, ...] = ("forkserver", "inline")
 INSECURE_DEV_NAME = "CONNECTOR_GATEWAY_INSECURE_DEV"
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 
@@ -31,6 +40,15 @@ class WorkerSettings:
     capacity: int = DEFAULT_CAPACITY
     drain_seconds: float = DEFAULT_DRAIN_SECONDS
     jwt_keys: list[str] = field(repr=False)
+    # `forkserver` runs each call in its own child process. `inline` runs it in the Flight process, for local runs
+    # on a machine without Linux.
+    isolation: Isolation = "forkserver"
+    forkservers: int = 1
+    # Set up Django and import every source before the first call. Tests turn it off.
+    load_sources: bool = True
+    warmups: tuple[str, ...] = DEFAULT_WARMUPS
+    child_memory_headroom_mb: int = DEFAULT_CHILD_MEMORY_HEADROOM_MB
+    child_open_files: int = DEFAULT_CHILD_OPEN_FILES
     # PEM files for the Flight listener. With neither set, the listener is plaintext gRPC, and the network policy
     # and the per-call token protect the hop. With both set, it serves TLS.
     tls_cert_file: str | None = None
@@ -48,6 +66,12 @@ class WorkerSettings:
             raise SettingsError(f"capacity must be at least 1, got {self.capacity}")
         if not math.isfinite(self.drain_seconds) or self.drain_seconds < 0:
             raise SettingsError(f"drain_seconds must be a finite number of 0 or more, got {self.drain_seconds}")
+        if self.isolation not in _ISOLATIONS:
+            raise SettingsError(f"isolation must be one of {_ISOLATIONS}, got {self.isolation!r}")
+        if self.forkservers < 1:
+            raise SettingsError(f"forkservers must be at least 1, got {self.forkservers}")
+        if self.child_memory_headroom_mb < 1 or self.child_open_files < 1:
+            raise SettingsError("child_memory_headroom_mb and child_open_files must be at least 1")
         self._check_tls()
 
     @property
@@ -74,6 +98,14 @@ class WorkerSettings:
             capacity=_int(environ, "CONNECTOR_GATEWAY_CAPACITY", DEFAULT_CAPACITY),
             drain_seconds=_float(environ, "CONNECTOR_GATEWAY_DRAIN_SECONDS", DEFAULT_DRAIN_SECONDS),
             jwt_keys=parse_signing_keys(environ.get(JWT_SECRETS_NAME, "")),
+            isolation=cast(Isolation, environ.get("CONNECTOR_GATEWAY_ISOLATION") or "forkserver"),
+            forkservers=_int(environ, "CONNECTOR_GATEWAY_FORKSERVERS", 1),
+            load_sources=_flag(environ, "CONNECTOR_GATEWAY_LOAD_SOURCES", True),
+            warmups=_names(environ, "CONNECTOR_GATEWAY_WARMUPS", DEFAULT_WARMUPS),
+            child_memory_headroom_mb=_int(
+                environ, "CONNECTOR_GATEWAY_CHILD_MEMORY_HEADROOM_MB", DEFAULT_CHILD_MEMORY_HEADROOM_MB
+            ),
+            child_open_files=_int(environ, "CONNECTOR_GATEWAY_CHILD_OPEN_FILES", DEFAULT_CHILD_OPEN_FILES),
             tls_cert_file=environ.get("CONNECTOR_GATEWAY_TLS_CERT_FILE") or None,
             tls_key_file=environ.get("CONNECTOR_GATEWAY_TLS_KEY_FILE") or None,
             tls_client_ca_file=environ.get("CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE") or None,
@@ -104,3 +136,23 @@ def _float(environ: Mapping[str, str], name: str, default: float) -> float:
 
 def _bool(environ: Mapping[str, str], name: str) -> bool:
     return environ.get(name, "").strip().lower() in _TRUE_VALUES
+
+
+def _flag(environ: Mapping[str, str], name: str, default: bool) -> bool:
+    # Unlike `_bool`, a value that is not a boolean is an error, because this flag turns a default on.
+    value = environ.get(name)
+    if value is None or value == "":
+        return default
+    if value.lower() in ("1", "true", "yes"):
+        return True
+    if value.lower() in ("0", "false", "no"):
+        return False
+    raise SettingsError(f"{name} must be true or false, got {value!r}")
+
+
+def _names(environ: Mapping[str, str], name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    # Unset means the default. Set and empty means none.
+    value = environ.get(name)
+    if value is None:
+        return default
+    return tuple(part.strip() for part in value.split(",") if part.strip())
