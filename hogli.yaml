@@ -1399,3 +1399,7 @@ environment:
         bin_script: merge-objectstorage-hobby
         description: 'Copy the old hobby objectstorage volume into the single object store'
         hidden: true
+    celery_with_temporal_worker:
+        bin_script: celery_with_temporal_worker.py
+        description: 'Run the Celery and Temporal Django workers from one preloaded parent (hobby)'
+        hidden: true

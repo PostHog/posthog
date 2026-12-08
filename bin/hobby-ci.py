@@ -568,6 +568,10 @@ runcmd:
         if services_error:
             return False, services_error
 
+        temporal_error = self.check_temporal_worker()
+        if temporal_error:
+            return False, temporal_error
+
         mmdb_error = self.check_mmdb_loads()
         if mmdb_error:
             return False, mmdb_error
@@ -926,7 +930,7 @@ runcmd:
                     print(f"✅ Trace found after {attempt} poll(s)", flush=True)
                     return (
                         True,
-                        "Preflight healthy; required services running; MMDB loaded; Kafka retention set; feature flag evaluated; events, person property set through internal capture, log, exception issue, session recording, and trace ingested successfully",
+                        "Preflight healthy; required services running; Temporal workflow completed; MMDB loaded; Kafka retention set; feature flag evaluated; events, person property set through internal capture, log, exception issue, session recording, and trace ingested successfully",
                     )
                 if query_resp.status_code != 200:
                     print(f"   Poll {attempt}: trace HTTP {query_resp.status_code}", flush=True)
@@ -994,6 +998,19 @@ runcmd:
                 return f"{problem} (after {timeout_seconds}s)"
             print(f"   {problem}", flush=True)
             time.sleep(poll_interval)
+
+    def check_temporal_worker(self) -> str | None:
+        print("Checking the Temporal worker...", flush=True)
+        inputs = shlex.quote(json.dumps({"wait_for": 0.1}))
+        result = self.run_ssh_command(
+            "cd /hobby && docker-compose exec -T worker timeout -k 5 90 "
+            f"python3 manage.py execute_temporal_workflow wait {inputs} --temporal-host temporal --max-attempts 1",
+            timeout=100,
+        )
+        if result["exit_code"] != 0:
+            return f"Temporal workflow did not complete: {result['stderr'][:200]}"
+        print("Temporal worker completed the test workflow", flush=True)
+        return None
 
     def check_mmdb_loads(self) -> str | None:
         """Return an error naming each GeoIP service that cannot open the MMDB, or None."""
@@ -1328,7 +1345,7 @@ runcmd:
 
         # Restart services with new images
         print("🔄 Restarting services...")
-        result = self.run_ssh_command("cd /hobby && docker-compose up -d", timeout=300)
+        result = self.run_ssh_command("cd /hobby && docker-compose up -d --remove-orphans", timeout=300)
         if result["exit_code"] != 0:
             raise RuntimeError(f"Failed to restart services: {result['stderr']}")
         print("✅ Services restarted")

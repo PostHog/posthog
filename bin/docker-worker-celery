@@ -11,6 +11,8 @@ help () {
   echo "  --with-scheduler      start RedBeat, the Celery scheduler (deprecates --with-beat)"
   echo "  --with-embedded-scheduler"
   echo "                        run RedBeat inside the worker instead, sharing its memory"
+  echo "  --with-embedded-temporal-worker"
+  echo "                        run the Temporal Django worker beside Celery, sharing one copy of Django"
   echo "  --concurrency=<N>     start N workers (overrides env var WEB_CONCURRENCY)"
   echo
   echo "Advanced Celery options (disabled by default):"
@@ -21,6 +23,7 @@ help () {
 
 with_scheduler=false
 with_embedded_scheduler=false
+with_embedded_temporal_worker=false
 with_gossip=true
 with_heartbeat=false
 with_mingle=false
@@ -36,6 +39,10 @@ while test $# -gt 0; do
       ;;
     --with-embedded-scheduler)
       with_embedded_scheduler=true
+      shift
+      ;;
+    --with-embedded-temporal-worker)
+      with_embedded_temporal_worker=true
       shift
       ;;
     --with-beat) # Deprecated since the name is too similar to "heartbeat"
@@ -60,6 +67,12 @@ while test $# -gt 0; do
       ;;
   esac
 done
+
+if [ "$with_embedded_temporal_worker" == "true" ] && [ "$with_scheduler" == "true" ]; then
+  # The launcher replaces this shell, so nothing would stop or restart a separate scheduler.
+  echo "--with-embedded-temporal-worker needs --with-embedded-scheduler, not --with-scheduler" >&2
+  exit 1
+fi
 
 # Forward SIGTERM to all background jobs and wait for them to finish.
 # Without the explicit wait, bash (PID 1) exits immediately after the
@@ -107,11 +120,22 @@ if [[ -z "${CELERY_WORKER_QUEUES}" ]]; then
   source ./bin/celery-queues.env
 fi
 
+./bin/migrate-check
+
+if [ "$with_embedded_temporal_worker" == "true" ]; then
+  echo
+  echo "celery_with_temporal_worker.py ${FLAGS[*]}"
+  echo
+  # The launcher replaces this shell as the container's main process. It then receives the stop
+  # signal itself, passes it to both workers and reaps orphaned processes.
+  trap - EXIT
+  export CELERY_WORKER_QUEUES
+  exec python3 ./bin/celery_with_temporal_worker.py ${FLAGS[*]}
+fi
+
 echo
 echo "celery -A posthog worker ${FLAGS[*]}"
 echo
-
-./bin/migrate-check
 
 CELERY_WORKER_QUEUES=$CELERY_WORKER_QUEUES celery -A posthog worker ${FLAGS[*]} &
 

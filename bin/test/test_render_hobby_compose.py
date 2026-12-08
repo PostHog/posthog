@@ -96,7 +96,6 @@ printf '%s\n' "$${ELAPSED}s"
         for service in (
             "web",
             "worker",
-            "temporal-django-worker",
             "cymbal",
             "cymbal-resolution",
             "feature-flags",

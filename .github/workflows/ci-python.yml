@@ -617,6 +617,12 @@ jobs:
                         [ "$RUN_BIN_SCRIPTS" = "true" ] || { echo "bin/ unchanged — skipping"; exit 0; }
                         pytest bin/test/test_granian_shared_socket.py bin/test/test_granian_preload.py -v --junitxml=junit-granian-shared-socket.xml
 
+                  - name: Run combined worker launcher tests
+                    shell: bash
+                    run: |
+                        [ "$RUN_BIN_SCRIPTS" = "true" ] || { echo "bin/ unchanged — skipping"; exit 0; }
+                        pytest bin/test/test_celery_with_temporal_worker.py -v --junitxml=junit-combined-worker.xml
+
                   - name: Run content digest cross-check tests
                     shell: bash
                     run: |
@@ -637,6 +643,7 @@ jobs:
                       junit-query-performance-ai.xml
                       junit-pr-approval-agent-*.xml
                       junit-content-digest.xml
+                      junit-combined-worker.xml
 
             - name: Upload test results for dependency detection
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
