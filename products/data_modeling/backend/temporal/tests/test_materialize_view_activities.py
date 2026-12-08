@@ -933,7 +933,7 @@ class TestQualityBlockMaterializationActivity:
         system_props = anode.properties.get("system", {})
         assert system_props["last_run_status"] == DataModelingJobStatus.FAILED
         expected_error = (
-            "Not published: 2 data quality checks failed. The previous version keeps serving until the checks pass."
+            "Not published: data quality checks failed. The previous version keeps serving until the checks pass."
         )
         assert system_props["last_run_error"] == expected_error
         assert job.status == DataModelingJob.Status.FAILED
@@ -1005,7 +1005,7 @@ class TestQualityBlockMaterializationActivity:
         system_props = anode.properties.get("system", {})
         assert system_props["last_run_status"] == DataModelingJobStatus.FAILED
         assert system_props["last_run_error"] == (
-            "Not published: 1 data quality check failed. The previous version keeps serving until the checks pass."
+            "Not published: data quality checks failed. The previous version keeps serving until the checks pass."
         )
 
 
@@ -1115,7 +1115,7 @@ class TestNodeSuspension:
             "Abandoned: the materialization workflow is no longer running",
             "QueueEmpty: Application error",
             "Preempted: a new DAG run started before this job completed",
-            "Not published: 2 data quality checks failed. The previous version keeps serving until the checks pass.",
+            "Not published: data quality checks failed. The previous version keeps serving until the checks pass.",
             "InvalidMessageFormat: Arrow stream contains bytes that are not an IPC message: 'garbage'",
             "InvalidMessageFormat: Encapsulated IPC message format must begin with continuation bytes, received: 'b'",
             "This model has been suspended after 5 consecutive failed materializations. "

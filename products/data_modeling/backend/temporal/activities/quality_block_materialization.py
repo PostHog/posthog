@@ -58,9 +58,8 @@ def _quality_error(inputs: QualityBlockMaterializationInputs, saved_query_id: st
             LOGGER.exception("Could not summarize materialization data quality failures")
 
     if details is None:
-        checks = "check" if inputs.blocking_failures == 1 else "checks"
         return (
-            f"{QUALITY_BLOCKED_ERROR_PREFIX} {inputs.blocking_failures} data quality {checks} failed. "
+            f"{QUALITY_BLOCKED_ERROR_PREFIX} data quality checks failed. "
             "The previous version keeps serving until the checks pass."
         )
     if inputs.blocking_failures == 1:
