@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
+from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 import time_machine
@@ -2049,6 +2050,18 @@ class TestScoutHarnessConfigWriteScopesAPI(APIBaseTest):
         assert config.allowed_mcp_tools is None
         assert response.json()["attr"] == "allowed_mcp_tools"
 
+    def test_tool_list_in_a_form_body_is_refused_without_the_flag(self) -> None:
+        config = self._config()
+        with patch("posthoganalytics.feature_enabled", return_value=False):
+            response = self.client.patch(
+                self._detail_url(str(config.id)),
+                data=urlencode({"allowed_mcp_tools[0]": "insight-get"}),
+                content_type="application/x-www-form-urlencoded",
+            )
+        assert response.status_code == status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, response.content
+        config.refresh_from_db()
+        assert config.allowed_mcp_tools is None
+
     @parameterized.expand(
         [
             ({"allowed_mcp_tools": []},),
@@ -2382,6 +2395,20 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
         assert SignalScoutConfig.objects.filter(skill_name="signals-scout-hygiene").exists() is (
             expected == status.HTTP_201_CREATED
         )
+
+    def test_a_form_body_upsert_on_a_locked_scout_is_refused(self) -> None:
+        config = self._config(lifecycle_locked=True)
+        self._authored_by(self._other_member())
+
+        response = self.client.post(
+            self._list_url(),
+            data=urlencode({"skill_name": "signals-scout-hygiene"}),
+            content_type="application/x-www-form-urlencoded",
+        )
+
+        assert response.status_code == status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, response.content
+        config.refresh_from_db()
+        assert (config.enabled, config.emit, config.lifecycle_locked) == (True, True, True)
 
     @parameterized.expand(
         [

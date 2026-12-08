@@ -40,6 +40,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import exceptions, serializers, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.parsers import JSONParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -4038,6 +4039,8 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
 
     serializer_class = SignalScoutConfigSerializer
     authentication_classes = [SessionAuthentication, PersonalAPIKeyAuthentication, OAuthAccessTokenAuthentication]
+    # JSON only: the access checks read the raw body, so it must parse it the way the serializers do.
+    parser_classes = [JSONParser]
     # Every action resolves `_canonical_team_id`, so the rows read and written belong to the
     # parent project even on a child-environment URL — and config writes drive spend and the
     # sandbox network posture, so authorization must anchor to the data-owning team.
