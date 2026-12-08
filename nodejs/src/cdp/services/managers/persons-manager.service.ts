@@ -32,8 +32,7 @@ const fromKey = (key: string): PersonGetArgs => {
     return { teamId: Number(teamId), id: idParts.join(':') }
 }
 
-// Postgres text cannot hold NUL, so no person matches such an id, and the
-// replica answers a query that carries one with INTERNAL, failing the whole load.
+// Postgres text refuses NUL, so no person has such an id, and a distinct_id lookup with one fails the load.
 const fromValidKeys = (keys: string[]): PersonGetArgs[] =>
     keys.map(fromKey).filter(({ teamId, id }) => isValidTeamId(teamId) && !id.includes('\u0000'))
 
