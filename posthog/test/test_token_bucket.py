@@ -1,14 +1,21 @@
+import time
+import socket
+from typing import Any
+
 import time_machine
 from unittest.mock import MagicMock, patch
 
+from django.conf import settings
 from django.test import SimpleTestCase
 
+import redis
 from fakeredis import FakeRedis
 from parameterized import parameterized
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from posthog.redis import TEST_clear_clients
 from posthog.token_bucket import (
+    REDIS_BREAKER_SECONDS,
     BucketDecision,
     BucketUnavailable,
     Budget,
@@ -125,22 +132,64 @@ class TestTokenBucket(SimpleTestCase):
         assert other_key.allowed
         assert refilled.allowed
 
-    def test_a_full_local_store_never_resets_a_spent_bucket(self) -> None:
+    def test_a_stalled_redis_answers_from_the_local_bucket_within_the_deadline(self) -> None:
+        stalled = socket.socket()
+        stalled.bind(("127.0.0.1", 0))
+        stalled.listen()
+        self.addCleanup(stalled.close)
+
+        def client(*_args: Any, socket_timeout: float | None = None, **_kwargs: Any) -> redis.Redis:
+            timeout = settings.REDIS_SOCKET_TIMEOUT_SECONDS if socket_timeout is None else socket_timeout
+            return redis.Redis(port=stalled.getsockname()[1], socket_timeout=timeout, socket_connect_timeout=timeout)
+
+        TEST_reset_scripts()
+        with patch("posthog.token_bucket.get_client", side_effect=client):
+            started = time.monotonic()
+            decision = consume_or_local("bucket:stalled", ONE_PER_SECOND, fallback=ONE_PER_SECOND)
+            elapsed = time.monotonic() - started
+
+        assert decision.allowed
+        assert elapsed < 2
+
+    def test_after_a_redis_failure_the_local_bucket_answers_until_one_probe_finds_redis_back(self) -> None:
+        script = MagicMock(side_effect=RedisConnectionError("down"))
+        redis_client = MagicMock()
+        redis_client.register_script.return_value = script
+        TEST_reset_scripts()
+        with (
+            patch("posthog.token_bucket.get_client", return_value=redis_client),
+            time_machine.travel("2026-01-01 00:00:00", tick=False) as frozen,
+        ):
+            consume_or_local("bucket:breaker", ONE_PER_SECOND, fallback=ONE_PER_SECOND)
+            frozen.shift(REDIS_BREAKER_SECONDS - 1)
+            consume_or_local("bucket:breaker", ONE_PER_SECOND, fallback=ONE_PER_SECOND)
+            calls_in_window = script.call_count
+            frozen.shift(2)
+            script.side_effect = None
+            script.return_value = [1, 7, 0, 3000]
+            probe = consume_or_local("bucket:breaker", ONE_PER_SECOND, fallback=ONE_PER_SECOND)
+            consume_or_local("bucket:breaker", ONE_PER_SECOND, fallback=ONE_PER_SECOND)
+
+        assert calls_in_window == 1
+        assert probe.remaining == 7
+        assert script.call_count == 3
+
+    def test_a_full_local_store_drops_refilled_then_least_recently_used_buckets_and_never_shares_one(self) -> None:
         buckets = LocalBuckets(max_keys=2)
         one = Budget(burst=1, per_hour=1)
         fast = Budget(burst=1, per_hour=3600)
         with time_machine.travel("2026-01-01 00:00:00", tick=False) as frozen:
-            spent = buckets.consume("bucket:spent", one)
-            buckets.consume("bucket:other", one)
-            newcomers = [buckets.consume(key, one) for key in ("sender:1:a", "project:1", "sender:1:b", "sender:2:a")]
-            frozen.shift(5)
-            # A fast-refilling newcomer can't evict a bucket that refills slower and is still spent.
+            buckets.consume("sender:1:a", one)
             buckets.consume("pace:1", fast)
-            again = buckets.consume("bucket:spent", one)
+            frozen.shift(5)
+            # The refilled pace bucket goes first, so the spent sender bucket survives.
+            buckets.consume("sender:2:a", one)
+            kept = buckets.consume("sender:1:a", one)
+            # Projects 8 and 66 used to land in the same shared bucket once the store was full.
+            newcomers = [buckets.consume(key, one) for key in ("sender:8:a", "sender:66:a")]
 
-        assert spent.allowed
-        assert [d.allowed for d in newcomers] == [True, True, False, True]
-        assert not again.allowed
+        assert not kept.allowed
+        assert [d.allowed for d in newcomers] == [True, True]
 
     @parameterized.expand(
         [

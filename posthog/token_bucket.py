@@ -24,8 +24,8 @@ from __future__ import annotations
 
 import math
 import time
-import zlib
 import threading
+from collections import OrderedDict
 from typing import TYPE_CHECKING
 
 import structlog
@@ -220,18 +220,6 @@ def peek(key: str, budget: Budget) -> BucketDecision | BucketUnavailable:
     )
 
 
-_LOCAL_OVERFLOW_KEY = "__local_overflow__"
-_LOCAL_OVERFLOW_SLOTS = 256
-
-
-# A full store has nothing safe to drop, so a new key shares a bucket instead of resetting anyone's. The slot comes from
-# the key's scope (its second part, such as the project), so projects rarely share one and the store stays bounded.
-def _overflow_key(key: str) -> str:
-    limit, _, rest = key.partition(":")
-    scope = rest.split(":", 1)[0]
-    return f"{_LOCAL_OVERFLOW_KEY}:{limit}:{zlib.crc32(scope.encode()) % _LOCAL_OVERFLOW_SLOTS}"
-
-
 class LocalBuckets:
     """Token buckets held in this process, for when Redis can't answer.
 
@@ -242,8 +230,8 @@ class LocalBuckets:
     def __init__(self, max_keys: int = 10_000) -> None:
         self._max_keys = max_keys
         self._lock = threading.Lock()
-        # key -> (tokens, updated_at, full_at)
-        self._buckets: dict[str, tuple[float, float, float]] = {}
+        # key -> (tokens, updated_at, full_at), least recently used first
+        self._buckets: OrderedDict[str, tuple[float, float, float]] = OrderedDict()
         # No bucket is full before this, so a full store skips the scan until then.
         self._next_full_at = 0.0
 
@@ -254,7 +242,8 @@ class LocalBuckets:
             if key not in self._buckets and len(self._buckets) >= self._max_keys:
                 self._evict_full(now)
                 if len(self._buckets) >= self._max_keys:
-                    key = _overflow_key(key)
+                    # Every bucket is still spent, so the one idle longest starts over rather than sharing a bucket.
+                    self._buckets.popitem(last=False)
             tokens, updated_at, _full_at = self._buckets.get(key, (float(budget.burst), now, now))
             now = max(now, updated_at)
             tokens = min(float(budget.burst), tokens + max(0.0, now - updated_at) * budget.refill_per_second)
@@ -262,6 +251,7 @@ class LocalBuckets:
             if allowed:
                 tokens -= 1
             self._buckets[key] = (tokens, now, now + (budget.burst - tokens) / budget.refill_per_second)
+            self._buckets.move_to_end(key)
         return BucketDecision(
             allowed=allowed,
             remaining=math.floor(tokens),
@@ -286,20 +276,70 @@ class LocalBuckets:
 
 _local_buckets = LocalBuckets()
 
+# consume_or_local reads Redis inside requests that a stalled Redis would otherwise hold for the default 20 seconds.
+REDIS_DEADLINE_SECONDS = 0.25
+# After a failure, requests use the local buckets this long before one request tries Redis again.
+REDIS_BREAKER_SECONDS = 10
+_breaker_lock = threading.Lock()
+_redis_retry_at = 0.0
+_fast_consume_script: Script | None = None
+
+
+def _deadline_consume_script() -> Script:
+    global _fast_consume_script
+    if _fast_consume_script is None:
+        client = get_client(socket_timeout=REDIS_DEADLINE_SECONDS, socket_connect_timeout=REDIS_DEADLINE_SECONDS)
+        _fast_consume_script = client.register_script(_CONSUME_LUA)
+    return _fast_consume_script
+
+
+def _may_try_redis(now: float) -> bool:
+    global _redis_retry_at
+    with _breaker_lock:
+        if now < _redis_retry_at:
+            return False
+        if _redis_retry_at:
+            # This request probes, and the others keep to the local buckets until it answers.
+            _redis_retry_at = now + REDIS_BREAKER_SECONDS
+        return True
+
+
+def _record_redis(ok: bool, now: float) -> None:
+    global _redis_retry_at
+    with _breaker_lock:
+        _redis_retry_at = 0.0 if ok else now + REDIS_BREAKER_SECONDS
+
 
 def consume_or_local(key: str, budget: Budget, *, fallback: Budget) -> BucketDecision:
     """Charge the Redis bucket, or a per-process ``fallback`` bucket when Redis can't answer.
 
     For limits that should stay open through a Redis outage without becoming unlimited.
     """
-    decision = consume(key, budget)
-    if isinstance(decision, BucketUnavailable):
+    now = time.time()
+    if not _may_try_redis(now):
         return _local_buckets.consume(key, fallback)
-    return decision
+    try:
+        allowed, remaining, retry_after_ms, reset_ms = _deadline_consume_script()(
+            keys=[key], args=[budget.burst, budget.refill_per_second, 1, int(now * 1000)]
+        )
+    except RedisError as e:
+        logger.warning("token_bucket_unavailable", key=key, operation="consume_or_local", error=str(e))
+        _record_redis(False, now)
+        return _local_buckets.consume(key, fallback)
+    _record_redis(True, now)
+    return BucketDecision(
+        allowed=bool(allowed),
+        remaining=int(remaining),
+        limit=budget.burst,
+        retry_after=math.ceil(retry_after_ms / 1000),
+        reset=math.ceil(reset_ms / 1000),
+    )
 
 
 def TEST_reset_scripts() -> None:
     """Drop cached script bindings so tests that swap the redis client re-register."""
-    global _registered_scripts
+    global _registered_scripts, _fast_consume_script, _redis_retry_at
     _registered_scripts = None
+    _fast_consume_script = None
+    _redis_retry_at = 0.0
     _local_buckets.clear()
