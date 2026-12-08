@@ -1,11 +1,9 @@
 import { createMockJobQueue } from '~/tests/helpers/mocks/job-queue.mock'
-import { mockProducerObserver } from '~/tests/helpers/mocks/producer.mock'
 
 import { DateTime } from 'luxon'
 import { register } from 'prom-client'
 
 import { HogFlow } from '~/cdp/schema/hogflow'
-import { KAFKA_HOG_INVOCATION_RESULTS } from '~/common/config/kafka-topics'
 import { InternalPersonWithDistinctId, PersonReadRepository } from '~/common/persons/repositories/person-repository'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
@@ -17,9 +15,7 @@ import { createTeam, createTestTeamFixture, getTeam } from '~/tests/helpers/sql'
 import { Hub, InternalPerson, Team } from '../../types'
 import { FixtureHogFlowBuilder } from '../_tests/builders/hogflow.builder'
 import { createHogFlowInvocationContext, hideHogFlowsFromReplica, insertHogFlow } from '../_tests/fixtures-hogflows'
-import { EMAIL_STATUS_OUTPUT } from '../outputs/outputs'
 import { createFrequencyCapValkeyPool } from '../services/messaging/frequency-cap-valkey-pool'
-import { decodeInvocationGlobals } from '../services/monitoring/hog-invocation-results.service'
 import {
     CyclotronJobInvocation,
     CyclotronJobInvocationHogFlow,
@@ -811,15 +807,6 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             return values?.find((v) => v.labels.stage === 'hog_flow_dispatch')?.value ?? 0
         }
 
-        const setOrganizationActive = async (isActive: boolean | null): Promise<void> => {
-            await hub.postgres.query(
-                PostgresUse.COMMON_WRITE,
-                'UPDATE posthog_organization SET is_active = $1 WHERE id = $2',
-                [isActive, team.organization_id],
-                'setOrganizationActive'
-            )
-        }
-
         it.each<[string, boolean | null, number]>([
             ['off', false, 0],
             ['shadow', false, 1],
@@ -828,7 +815,12 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             ['enforce', true, 0],
             ['enforce', null, 0],
         ])('runs it in %s mode when the organization has is_active %s', async (mode, isActive, counted) => {
-            await setOrganizationActive(isActive)
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = $1 WHERE id = $2',
+                [isActive, team.organization_id],
+                'setOrganizationActive'
+            )
             const countBefore = await deactivatedWorkCount()
             const worker = new CdpCyclotronWorkerHogFlow(
                 { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: mode },
@@ -843,162 +835,36 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 }),
             ])
 
-            expect(results.map((x) => [x.finished, x.canceled ?? false, x.error])).toEqual([[true, false, undefined]])
-            expect(results[0].metrics.map((x) => x.metric_name)).toContain('succeeded')
+            expect(results).toMatchObject([{ finished: true }])
+            expect(results[0].canceled).toBeFalsy()
+            expect(results[0].error).toBeUndefined()
             expect((await deactivatedWorkCount()) - countBefore).toEqual(counted)
         })
 
-        describe('in enforce mode when the organization is deactivated', () => {
-            let worker: CdpCyclotronWorkerHogFlow
-            let activeFlow: HogFlow
-
-            const runOf = (hogFlow: HogFlow, context: Partial<HogFlowInvocationContext> = {}): CyclotronJobInvocation =>
-                createSerializedHogFlowInvocation(hogFlow, {
-                    event: { distinct_id: 'distinct_A_1', properties: { foo: 'bar' } } as any,
-                    ...context,
-                })
-            const dequeuedIds = (): string[] =>
-                jest.mocked(jobQueue.dequeueInvocations).mock.calls.flatMap(([dequeued]) => dequeued.map((x) => x.id))
-            const resultRowsOf = (id: string): any[] =>
-                mockProducerObserver
-                    .getProducedKafkaMessagesForTopic(KAFKA_HOG_INVOCATION_RESULTS)
-                    .map((x) => x.value)
-                    .filter((row) => row.invocation_id === id)
-            const recordTerminalFailure = (): jest.SpyInstance =>
-                jest.spyOn(worker['invocationResultsService'].invocationResultsRowsService, 'recordTerminalFailure')
-
-            beforeEach(async () => {
-                await setOrganizationActive(false)
-                const { team: activeTeam } = await createTestTeamFixture(hub.postgres)
-                activeFlow = await insertHogFlow(
-                    hub.postgres,
-                    new FixtureHogFlowBuilder()
-                        .withTeamId(activeTeam.id)
-                        .withStatus('active')
-                        .withSimpleWorkflow()
-                        .build()
-                )
-                worker = new CdpCyclotronWorkerHogFlow(
-                    { ...hub, HOG_INVOCATION_RESULTS_ENABLED: true, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'enforce' },
-                    createCdpConsumerDeps(hub),
-                    jobQueue
-                )
-                worker['skippedRunRetryDelaysMs'] = [1, 1]
-                await worker.organizationAdmission.refreshSnapshot()
+        it('cancels it in enforce mode before any action runs when the organization is deactivated', async () => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            const countBefore = await deactivatedWorkCount()
+            const worker = new CdpCyclotronWorkerHogFlow(
+                { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'enforce' },
+                createCdpConsumerDeps(hub),
+                jobQueue
+            )
+            await worker.organizationAdmission.refreshSnapshot()
+            const invocation = createSerializedHogFlowInvocation(hogFlows[0], {
+                event: { distinct_id: 'distinct_A_1', properties: { foo: 'bar' } } as any,
             })
 
-            it('ends the run as failed with a row that holds none of its state, and runs the rest of its batch', async () => {
-                const countBefore = await deactivatedWorkCount()
-                const skipped = runOf(hogFlows[0], {
-                    event: {
-                        uuid: 'e0a4d2a5-0000-4000-8000-000000000001',
-                        distinct_id: 'distinct_A_1',
-                        properties: { reset_code: 'decrypted-api-key' },
-                    } as any,
-                    personId: 'f0a4d2a5-0000-4000-8000-000000000001',
-                    currentAction: {
-                        id: 'function_1',
-                        startedAtTimestamp: 1,
-                        hogFunctionState: { vmState: { stack: ['decrypted-api-key'] } },
-                    } as any,
-                    variables: { token: 'decrypted-api-key' },
-                })
-                const active = runOf(activeFlow)
+            const results = await worker.processInvocations([invocation])
 
-                const results = await worker.processInvocations([skipped, active])
-                await worker.skippedRunsSettled()
-
-                expect(results.map((x) => [x.invocation.id, x.finished, x.canceled ?? false, x.error])).toEqual([
-                    [active.id, true, false, undefined],
-                ])
-                const rows = resultRowsOf(skipped.id)
-                expect(
-                    rows.map((row) => [row.function_kind, row.status, row.error_kind, row.event_uuid, row.person_id])
-                ).toEqual([
-                    [
-                        'hog_flow',
-                        'failed',
-                        'organization_deactivated',
-                        'e0a4d2a5-0000-4000-8000-000000000001',
-                        'f0a4d2a5-0000-4000-8000-000000000001',
-                    ],
-                ])
-                const stored = JSON.stringify({
-                    ...rows[0],
-                    invocation_globals: await decodeInvocationGlobals(rows[0].invocation_globals),
-                })
-                expect(stored).not.toContain('vmState')
-                expect(stored).not.toContain('decrypted-api-key')
-                expect(dequeuedIds()).toEqual([skipped.id])
-                expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
-            })
-
-            it('runs the active runs of its batch while the failed row waits for the broker', async () => {
-                const acknowledged = Promise.withResolvers<'recorded'>()
-                recordTerminalFailure().mockReturnValueOnce(acknowledged.promise)
-                const skipped = runOf(hogFlows[0])
-                const active = runOf(activeFlow)
-
-                const results = await worker.processInvocations([skipped, active])
-                const dequeuedBeforeAck = dequeuedIds()
-                acknowledged.resolve('recorded')
-                await worker.skippedRunsSettled()
-
-                expect(results.map((x) => [x.invocation.id, x.finished])).toEqual([[active.id, true]])
-                expect(dequeuedBeforeAck).toEqual([])
-                expect(dequeuedIds()).toEqual([skipped.id])
-            })
-
-            it('retries a failed row write and ends the run once it is written', async () => {
-                const record = recordTerminalFailure().mockResolvedValueOnce('produce_failed')
-                const skipped = runOf(hogFlows[0])
-
-                await worker.processInvocations([skipped])
-                await worker.skippedRunsSettled()
-
-                expect(record).toHaveBeenCalledTimes(2)
-                expect(jobQueue.heartbeatInvocations).toHaveBeenCalledWith([skipped])
-                expect(resultRowsOf(skipped.id).map((row) => row.error_kind)).toEqual(['organization_deactivated'])
-                expect(dequeuedIds()).toEqual([skipped.id])
-            })
-
-            it('keeps a run queued when its row cannot be built', async () => {
-                recordTerminalFailure().mockResolvedValue('unbuildable')
-                const skipped = runOf(hogFlows[0])
-
-                await worker.processInvocations([skipped])
-                await worker.skippedRunsSettled()
-
-                expect(dequeuedIds()).toEqual([])
-                expect(
-                    jest
-                        .mocked(jobQueue.deferInvocations)
-                        .mock.calls.flatMap(([deferred]) => deferred.map((x) => x.invocation.id))
-                ).toEqual([skipped.id])
-            })
-
-            it('keeps a transactional email run queued when its email status produce is rejected', async () => {
-                const outputs = worker['invocationResultsService'].emailStatusService['outputs']
-                const produce = outputs.produce.bind(outputs)
-                jest.spyOn(outputs, 'produce').mockImplementation((output: any, message: any) =>
-                    output === EMAIL_STATUS_OUTPUT ? Promise.reject(new Error('broker down')) : produce(output, message)
-                )
-                const skipped = runOf(hogFlows[0], {
-                    event: { event: '$transactional_email', distinct_id: 'distinct_A_1', properties: {} } as any,
-                })
-
-                await worker.processInvocations([skipped])
-                await worker.skippedRunsSettled()
-
-                expect(dequeuedIds()).toEqual([])
-                expect(
-                    jest
-                        .mocked(jobQueue.deferInvocations)
-                        .mock.calls.flatMap(([deferred]) =>
-                            deferred.map((x) => ({ id: x.invocation.id, keepStoredState: x.keepStoredState }))
-                        )
-                ).toEqual([{ id: skipped.id, keepStoredState: true }])
-            })
+            expect(results.map((x) => [x.invocation.id, x.finished, x.canceled])).toEqual([[invocation.id, true, true]])
+            expect(results[0].logs.map((x) => x.message)).toEqual(['Run canceled: the organization is deactivated'])
+            expect((results[0].invocation as CyclotronJobInvocationHogFlow).hogFlow?.id).toBe(hogFlows[0].id)
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
         })
 
         it('cancels a run of an archived workflow in shadow mode as before, and does not count it', async () => {

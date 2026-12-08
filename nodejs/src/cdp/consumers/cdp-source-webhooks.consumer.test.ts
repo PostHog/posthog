@@ -37,6 +37,7 @@ import {
 } from '../consumers/cdp-source-webhooks.consumer'
 import { CyclotronJobQueuePostgresV2 } from '../services/job-queue/job-queue-postgres-v2'
 import { HogWatcherState } from '../services/monitoring/hog-watcher.service'
+import { OrganizationAdmission } from '../services/organization-admission'
 import { compileHog } from '../templates/compiler'
 import { compileInputs } from '../templates/test/test-helpers'
 import { PosthogJwtAudience } from '../utils/jwt-utils'
@@ -335,6 +336,25 @@ describe('SourceWebhooksConsumer', () => {
                 })
                 expect(internalEvents.headers).toMatchObject({ 'Content-Type': 'application/json' })
                 expect(internalEvents.method).toBe('POST')
+            })
+
+            it('does not run the webhook of a deactivated organization in enforce mode', async () => {
+                const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
+                api['cdpSourceWebhooksConsumer']['hogExecutorAsync']['organizationAdmission'] = admission
+                await hub.postgres.query(
+                    PostgresUse.COMMON_WRITE,
+                    'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                    [team.organization_id],
+                    'setOrganizationActive'
+                )
+                await admission.refreshSnapshot()
+
+                const res = await doPostRequest({ body: { event: 'my-event', distinct_id: 'test-distinct-id' } })
+                await waitForBackgroundTasks()
+
+                expect(res.status).toEqual(200)
+                expect(mockInternalFetch).not.toHaveBeenCalled()
+                expect(getLogs()).toEqual(['Run canceled: the organization is deactivated'])
             })
 
             it('should log custom errors', async () => {

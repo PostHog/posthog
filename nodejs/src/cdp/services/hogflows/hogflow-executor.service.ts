@@ -23,7 +23,7 @@ import {
     isEmailQueue,
 } from '../../types'
 import { convertToHogFunctionFilterGlobal, filterFunctionInstrumented } from '../../utils/hog-function-filtering'
-import { createInvocationResult } from '../../utils/invocation-utils'
+import { createCanceledInvocationResult, createInvocationResult } from '../../utils/invocation-utils'
 import {
     COHORT_MEMBERSHIP_CHANGED_EVENT,
     COHORT_MEMBERSHIP_VERSION_PROPERTY,
@@ -34,6 +34,7 @@ import { HogExecutorExecuteAsyncOptions } from '../hog-executor-async.service'
 import { EmailStatusService } from '../messaging/email-status.service'
 import { EmailValidationService } from '../messaging/email-validation.service'
 import { RecipientPreferencesService } from '../messaging/recipient-preferences.service'
+import { OrganizationAdmission } from '../organization-admission'
 import { CdpUsageReporterService } from '../usage/cdp-usage-reporter.service'
 import { ABTestAssignmentService } from './ab-test-assignment.service'
 import { ABTestHandler } from './actions/ab_test'
@@ -165,6 +166,7 @@ export function createHogFlowInvocation(
 export class HogFlowExecutorService {
     private readonly actionHandlers: Record<HogFlowAction['type'], ActionHandler>
     private readonly duplicateObserver: HogFlowDuplicateObserverService | null
+    private readonly organizationAdmission?: OrganizationAdmission
     private readonly hogFlowFunctionsService: HogFlowFunctionsService
     private readonly cohortMembershipRepository: CohortMembershipRepository
 
@@ -182,6 +184,7 @@ export class HogFlowExecutorService {
         options: {
             awaitedStepsEnabled?: boolean
             abTestAssignments?: ABTestAssignmentService | null
+            organizationAdmission?: OrganizationAdmission
             sandboxEmail?: {
                 enabled: boolean
                 send?: SandboxEmailStep | null
@@ -192,6 +195,7 @@ export class HogFlowExecutorService {
         this.hogFlowFunctionsService = hogFlowFunctionsService
         this.cohortMembershipRepository = cohortMembershipRepository
         this.duplicateObserver = duplicateObserver ?? null
+        this.organizationAdmission = options.organizationAdmission
         const hogFunctionHandler = new HogFunctionHandler(
             hogFlowFunctionsService,
             recipientPreferencesService,
@@ -348,6 +352,13 @@ export class HogFlowExecutorService {
     async execute(
         invocation: CyclotronJobInvocationHogFlow
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
+        if (this.organizationAdmission?.cancels(invocation.teamId, 'hog_flow_dispatch')) {
+            return createCanceledInvocationResult(
+                invocation,
+                'Run canceled: the organization is deactivated',
+                invocation.hogFlow
+            ) as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
+        }
         let result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow> | null = null
         const metrics: MinimalAppMetric[] = []
         const logs: MinimalLogEntry[] = []

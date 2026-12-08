@@ -116,7 +116,11 @@ export class OrganizationAdmission {
         return this.refreshing
     }
 
-    public skips(deactivated: boolean, stage: AdmissionStage): boolean {
+    public cancels(teamId: number, stage: AdmissionStage): boolean {
+        return this.skips(this.deactivatedTeams([teamId], stage).has(teamId), stage)
+    }
+
+    private skips(deactivated: boolean, stage: AdmissionStage): boolean {
         if (this.mode !== 'enforce' || !deactivated) {
             return false
         }

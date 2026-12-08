@@ -13,6 +13,7 @@ import { HogFunctionType } from '~/cdp/types'
 import { setupExpressApp } from '~/common/api/router'
 import { GroupReadRepository } from '~/common/groups/repositories/group-repository.interface'
 import { closeHub, createHub } from '~/common/utils/db/hub'
+import { PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
@@ -262,6 +263,48 @@ describe('BatchExportHogFunctionService', () => {
                     }),
                 ])
             )
+        })
+    })
+
+    describe('in enforce mode', () => {
+        let enforcingApi: CdpApi
+        let enforcingApp: express.Application
+        let enforcingServer: Server
+
+        beforeAll(() => {
+            enforcingApi = new CdpApi(
+                { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'enforce' },
+                createCdpConsumerDeps(hub),
+                {
+                    hogQueue: createMockJobQueue(),
+                    hogflowQueue: createMockJobQueue(),
+                }
+            )
+            enforcingApp = setupExpressApp()
+            enforcingApp.use('/', enforcingApi.router())
+            enforcingServer = enforcingApp.listen(0, () => {})
+        })
+
+        afterAll(async () => {
+            await enforcingApi.stop()
+            enforcingServer.close()
+        })
+
+        it('cancels the run of a deactivated organization without calling the destination', async () => {
+            enforcingApi['hogFunctionManager']['onHogFunctionsReloaded'](team.id, [hogFunction.id])
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            await enforcingApi['hogExecutorAsync']['organizationAdmission']!.refreshSnapshot()
+
+            const res = await supertest(enforcingApp).post(invocationUrl()).send({ clickhouse_event: clickhouseEvent })
+
+            expect(res.status).toEqual(200)
+            expect(res.body.logs.map((x: any) => x.message)).toEqual(['Run canceled: the organization is deactivated'])
+            expect(mockFetch).not.toHaveBeenCalled()
         })
     })
 

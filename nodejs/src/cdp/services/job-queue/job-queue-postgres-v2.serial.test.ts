@@ -451,27 +451,6 @@ describe('CyclotronJobQueuePostgresV2 on Cyclotron Postgres', () => {
         expect(late.sum).toBeGreaterThanOrEqual(60)
     })
 
-    it('defers a job without writing its decoded state when asked to keep the stored state', async () => {
-        const queue = await startQueue()
-        const id = await enqueue(queue)
-        const storedState = async (): Promise<Buffer> =>
-            (await db.query('SELECT state FROM cyclotron_jobs WHERE id = $1', [id])).rows[0].state
-        const before = await storedState()
-        const consumer = await consume(queue, queueName)
-        const [first] = await consumer.claimed()
-
-        await queue.deferInvocations([
-            {
-                invocation: { ...first, state: { ...first.state, variables: { decoded: 'secret' } } },
-                scheduledAt: new Date(Date.now() + 60_000),
-                keepStoredState: true,
-            },
-        ])
-
-        expect(await jobRow(id)).toMatchObject({ status: 'available' })
-        expect(await storedState()).toEqual(before)
-    })
-
     it.each([
         ['on', true],
         ['off', false],

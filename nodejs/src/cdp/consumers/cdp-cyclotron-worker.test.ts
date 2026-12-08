@@ -802,7 +802,7 @@ describe('CdpCyclotronWorker', () => {
             expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
         })
 
-        it('skips each invocation of a deactivated organization in enforce mode, ends it as failed, and runs the rest of its batch', async () => {
+        it('cancels each invocation of a deactivated organization in enforce mode before it runs, and runs the rest of its batch', async () => {
             await setOrganizationActive(false)
             const activeTeam = (await createTestTeamFixture(hub.postgres)).team
             const activeFn = await insertHogFunction(
@@ -818,7 +818,13 @@ describe('CdpCyclotronWorker', () => {
                 const { hogFunction: _unloaded, ...rest } = createExampleInvocation(hogFunction, globals)
                 return { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction
             }
-            const skipped = [queuedFor(fn), queuedFor(fn)]
+            const skipped = [
+                queuedFor(fn),
+                {
+                    ...queuedFor(fn),
+                    queueParameters: { type: 'fetch', url: 'https://example.com/resumed', method: 'POST' },
+                },
+            ] as CyclotronJobInvocationHogFunction[]
             const active = queuedFor(activeFn)
             const countBefore = await deactivatedWorkCount()
 
@@ -827,22 +833,11 @@ describe('CdpCyclotronWorker', () => {
 
             const results = await worker.processInvocations([...skipped, active])
 
-            expect(results.map((x) => [x.invocation.id, x.finished, x.error])).toEqual([[active.id, true, undefined]])
+            expect(results.map((x) => [x.invocation.id, x.finished, !!x.canceled])).toEqual([
+                ...skipped.map((x) => [x.id, true, true]),
+                [active.id, true, false],
+            ])
             expect(mockFetch).toHaveBeenCalledTimes(1)
-            expect(
-                mockProducerObserver
-                    .getProducedKafkaMessagesForTopic(KAFKA_HOG_INVOCATION_RESULTS)
-                    .map((x) => x.value)
-                    .filter((row) => skipped.some((invocation) => invocation.id === row.invocation_id))
-                    .map((row) => [row.invocation_id, row.status, row.error_kind])
-                    .sort()
-            ).toEqual(skipped.map((invocation) => [invocation.id, 'failed', 'organization_deactivated']).sort())
-            expect(
-                jest
-                    .mocked(jobQueue.dequeueInvocations)
-                    .mock.calls.flatMap(([dequeued]) => dequeued.map((x) => x.id))
-                    .sort()
-            ).toEqual(skipped.map((x) => x.id).sort())
             expect((await deactivatedWorkCount()) - countBefore).toEqual(2)
         })
 

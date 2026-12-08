@@ -1139,7 +1139,7 @@ describe('Workflows E2E (postgres-v2)', () => {
             await hogflowWorker.start()
         })
 
-        it('ends the run as failed with its run and email status rows, and runs an active organization', async () => {
+        it('cancels the run with its run and email status rows, and runs an active organization', async () => {
             const deactivatedFlow = await createWorkflowFlow(workflow('https://example.com/deactivated'))
             await hub.postgres.query(
                 PostgresUse.COMMON_WRITE,
@@ -1161,7 +1161,7 @@ describe('Workflows E2E (postgres-v2)', () => {
 
             await waitForExpect(async () => {
                 const statusById = Object.fromEntries((await queryCyclotronJobs()).map((j: any) => [j.id, j.status]))
-                expect(statusById).toEqual({ [skippedId]: 'failed', [ranId]: 'completed' })
+                expect(statusById).toEqual({ [skippedId]: 'canceled', [ranId]: 'completed' })
             }, 10000)
             await waitForExpect(() => {
                 expect(
@@ -1169,15 +1169,15 @@ describe('Workflows E2E (postgres-v2)', () => {
                         .getProducedKafkaMessagesForTopic(KAFKA_HOG_INVOCATION_RESULTS)
                         .map((m: any) => m.value)
                         .filter((row: any) => row.invocation_id === skippedId)
-                        .map((row: any) => [row.status, row.error_kind])
-                ).toEqual([['failed', 'organization_deactivated']])
+                        .map((row: any) => row.status)
+                ).toEqual(['canceled'])
                 expect(
                     mockProducerObserver
                         .getProducedKafkaMessagesForTopic(KAFKA_EMAIL_STATUS)
                         .map((m: any) => m.value)
                         .filter((row: any) => row.message_id === skippedId)
                         .map((row: any) => [row.status, row.reason])
-                ).toEqual([['failed', 'workflow_unavailable']])
+                ).toEqual([['failed', 'canceled']])
             }, 5000)
             expect(mockFetch.mock.calls.map(([url]) => url)).toEqual(['https://example.com/active'])
         })
