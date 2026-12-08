@@ -29,6 +29,7 @@ EXPECTED_TASK_NAMES = {
     "products.conversations.backend.tasks.post_reply_to_github",
     "products.conversations.backend.tasks.create_github_issue",
     "products.conversations.backend.tasks.emit_ticket_tag_added",
+    "products.conversations.backend.tasks.refresh_customer_pull_request_statuses",
 }
 
 

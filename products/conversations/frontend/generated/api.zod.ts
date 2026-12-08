@@ -542,6 +542,21 @@ export const ConversationsTicketsExternalReferencesCreateBody = /* @__PURE__ */ 
 })
 
 /**
+ * Share a linked pull request with the customer of the ticket, or stop sharing it.
+ *
+ * The customer sees the pull request's title and current status on their own ticket, never its link.
+ * To share a pull request, the caller needs access to the integration it was linked with.
+ */
+export const ConversationsTicketsExternalReferencesPartialUpdateBody = /* @__PURE__ */ zod.object({
+    shared_with_customer: zod
+        .boolean()
+        .optional()
+        .describe(
+            "True to show this pull request's title and status to the customer of the ticket, false to stop. Only a linked pull request can be shared."
+        ),
+})
+
+/**
  * Add a private note to a ticket.
  *
  * The note is visible to your team only. The request has no privacy field, so this

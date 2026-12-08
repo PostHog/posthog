@@ -98,6 +98,15 @@ export function WidgetSection(): JSX.Element {
         })
     }
 
+    function handleSharePullRequestStatusChange(checked: boolean): void {
+        updateCurrentTeam({
+            conversations_settings: {
+                ...currentTeam?.conversations_settings,
+                share_linked_pull_request_status: checked,
+            },
+        })
+    }
+
     function handleCollectNameChange(checked: boolean): void {
         updateCurrentTeam({
             conversations_settings: {
@@ -125,6 +134,7 @@ export function WidgetSection(): JSX.Element {
                 onWidgetPositionChange={handleWidgetPositionChange}
                 onRequireEmailChange={handleRequireEmailChange}
                 onCollectNameChange={handleCollectNameChange}
+                onSharePullRequestStatusChange={handleSharePullRequestStatusChange}
                 onGreetingInputChange={setGreetingInputValue}
                 onSaveGreeting={saveGreetingText}
                 onPlaceholderTextChange={setPlaceholderTextValue}
@@ -318,6 +328,26 @@ export function WidgetSection(): JSX.Element {
                                         </div>
                                     </>
                                 )}
+                            </LemonCard>
+                        </SceneSection>
+                        <SceneSection title="Linked pull requests" className="mt-8" titleSize="sm">
+                            <LemonCard hoverEffect={false} className="px-4 py-3">
+                                <div className="flex items-center gap-4 py-2 justify-between">
+                                    <div>
+                                        <label className="font-medium">Share status with customers</label>
+                                        <p className="text-xs text-muted-alt mb-2">
+                                            Customers see the title and status of every pull request linked to their
+                                            ticket. When this is off, agents can share individual pull requests from a
+                                            ticket.
+                                        </p>
+                                    </div>
+                                    <LemonSwitch
+                                        checked={
+                                            !!currentTeam?.conversations_settings?.share_linked_pull_request_status
+                                        }
+                                        onChange={handleSharePullRequestStatusChange}
+                                    />
+                                </div>
                             </LemonCard>
                         </SceneSection>
                         <div className="pt-8">

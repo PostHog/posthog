@@ -847,6 +847,8 @@ export interface ConversationsSettings {
               channel_name?: string | null
           }[]
         | null
+    /** Customers see the title and status of every pull request linked to their ticket. */
+    share_linked_pull_request_status?: boolean
     github_enabled?: boolean
     github_integration_id?: number | null
     github_repos?: string[] | null

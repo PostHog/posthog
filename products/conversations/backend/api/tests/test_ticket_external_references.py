@@ -1,7 +1,8 @@
+import uuid
 from typing import Any
 
 from posthog.test.base import APIBaseTest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from parameterized import parameterized
 
@@ -16,6 +17,7 @@ from posthog.models.utils import generate_random_token_personal
 from products.access_control.backend.facade.testing import create_access_control
 from products.conversations.backend.models import Ticket, TicketExternalReference
 from products.conversations.backend.models.constants import Channel, Status
+from products.conversations.backend.tasks.customer_pull_requests import refresh_customer_pull_request_statuses
 
 
 class TestTicketExternalReferencesAPI(APIBaseTest):
@@ -146,11 +148,12 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
         assert response.status_code == 400
         assert sent_to_github == []
 
-    @parameterized.expand([("search",), ("link",)])
+    @parameterized.expand([("search",), ("link",), ("share",)])
     @patch(
         "products.access_control.backend.facade.user_access_control.UserAccessControl.access_controls_supported", True
     )
     def test_member_denied_the_integration_cannot_use_it(self, operation: str) -> None:
+        pull_request = self._link({"repository": "web", "number": 44, "resource_type": "pull_request"}).json()
         member = User.objects.create_and_join(
             self.organization, "support-agent@example.com", "test", level=OrganizationMembership.Level.MEMBER
         )
@@ -163,6 +166,10 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
             response = self.client.get(
                 f"/api/projects/{self.team.id}/conversations/tickets/external_issue_search/",
                 {"integration_id": str(self.github.id), "repository": "web"},
+            )
+        elif operation == "share":
+            response = self.client.patch(
+                f"{self._url()}{pull_request['id']}/", {"shared_with_customer": True}, content_type="application/json"
             )
         else:
             response = self._link({"repository": "web", "number": 42})
@@ -177,11 +184,18 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
             ("create_with_integration_scope", "post", ["ticket:write", "integration:read"], 201),
             ("statuses_ticket_scope_only", "statuses", ["ticket:read"], 403),
             ("statuses_with_integration_scope", "statuses", ["ticket:read", "integration:read"], 200),
+            ("share_ticket_scope_only", "share", ["ticket:write"], 403),
+            ("share_with_integration_scope", "share", ["ticket:write", "integration:read"], 200),
         ]
     )
     def test_api_key_needs_integration_read_to_use_trackers(
         self, _name: str, method: str, scopes: list[str], expected_status: int
     ) -> None:
+        pull_request = (
+            self._link({"repository": "web", "number": 44, "resource_type": "pull_request"}).json()
+            if method == "share"
+            else None
+        )
         raw_key = generate_random_token_personal()
         PersonalAPIKey.objects.create(
             label="tracker", user=self.user, secure_value=hash_key_value(raw_key), scopes=scopes
@@ -198,6 +212,10 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
         elif method == "statuses":
             # No linked issues, so an allowed read answers without calling a tracker.
             response = self.client.get(f"{self._url()}statuses/")
+        elif pull_request is not None:
+            response = self.client.patch(
+                f"{self._url()}{pull_request['id']}/", {"shared_with_customer": True}, content_type="application/json"
+            )
         else:
             response = self.client.post(
                 self._url(),
@@ -358,3 +376,89 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
         assert response.json() == [
             {"reference_id": gitlab_issue["id"], "category": "done", "label": "Closed", "pull_requests": []}
         ]
+
+    def test_customer_sees_only_shared_pull_requests_without_their_links(self) -> None:
+        self.team.conversations_settings = {"widget_public_token": "widget-token"}
+        self.team.save()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        session_id = str(uuid.uuid4())
+        self.ticket.widget_session_id = session_id
+        self.ticket.save()
+        issue = self._link({"repository": "web", "number": 42}).json()
+        shared = self._link({"repository": "web", "number": 44, "resource_type": "pull_request"}).json()
+        self._link({"repository": "web", "number": 45, "resource_type": "pull_request"})
+        self._link({"repository": "web", "number": 46, "resource_type": "pull_request"})
+        pull_request = {"__typename": "PullRequest", "state": "OPEN", "isDraft": False, "reviewDecision": "APPROVED"}
+        mislabeled_issue = {"__typename": "Issue", "state": "OPEN", "stateReason": None}
+        sent_to_github: list[str] = []
+
+        def fake_github(_self: GitHubIntegrationBase, method: str, path: str, **kwargs: Any) -> MagicMock:
+            sent_to_github.append(path)
+            variables = kwargs["json_body"]["variables"]
+            numbers = {name[1:]: number for name, number in variables.items() if name.startswith("n")}
+            nodes = {
+                f"i{index}": {"issueOrPullRequest": mislabeled_issue if number == 46 else pull_request}
+                for index, number in numbers.items()
+            }
+            return MagicMock(status_code=200, json=lambda: {"data": nodes})
+
+        def customer_view() -> list[dict[str, Any]]:
+            response = self.client.get(
+                f"/api/conversations/v1/widget/messages/{self.ticket.id}?widget_session_id={session_id}",
+                HTTP_X_CONVERSATIONS_TOKEN="widget-token",
+            )
+            assert response.status_code == 200, response.json()
+            return response.json()["linked_pull_requests"]
+
+        def share(reference: dict[str, Any], shared_with_customer: bool) -> Any:
+            return self.client.patch(
+                f"{self._url()}{reference['id']}/",
+                {"shared_with_customer": shared_with_customer},
+                content_type="application/json",
+            )
+
+        def share_all(value: Any) -> Any:
+            return self.client.patch(
+                f"/api/projects/{self.team.id}/",
+                {"conversations_settings": {"share_linked_pull_request_status": value}},
+                content_type="application/json",
+            )
+
+        with (
+            patch.object(GitHubIntegrationBase, "api_request", fake_github),
+            patch.object(refresh_customer_pull_request_statuses, "delay") as queued_refresh,
+        ):
+            nothing_shared = customer_view()
+            issue_share = share(issue, True)
+            pull_request_share = share(shared, True)
+            before_refresh = customer_view()
+            customer_view()
+            sent_to_github_by_views = list(sent_to_github)
+            queued_by_two_views = list(queued_refresh.call_args_list)
+            share_all_as_text = share_all("false")
+            share_all_on = share_all(True)
+            refresh_customer_pull_request_statuses(*queued_by_two_views[0].args)
+            all_shared = customer_view()
+            share_all_off = share_all(False)
+            one_shared = customer_view()
+            share(shared, False)
+            after_unshare = customer_view()
+
+        approved = {"title": "Checkout fails", "status": "Approved", "status_category": "in_progress"}
+        assert nothing_shared == []
+        assert issue_share.status_code == 400, issue_share.json()
+        assert pull_request_share.status_code == 200, pull_request_share.json()
+        assert (pull_request_share.json()["resource_type"], pull_request_share.json()["shared_with_customer"]) == (
+            "pull_request",
+            True,
+        )
+        # The customer gets no link and no repository name, because the repository can be private.
+        assert before_refresh == [{"title": "Checkout fails", "status": None, "status_category": None}]
+        assert sent_to_github_by_views == []
+        assert queued_by_two_views == [call(self.team.id, str(self.ticket.id))]
+        assert share_all_as_text.status_code == 400, share_all_as_text.json()
+        assert (share_all_on.status_code, share_all_off.status_code) == (200, 200)
+        assert all_shared == [approved, approved]
+        assert one_shared == [approved]
+        assert after_unshare == []

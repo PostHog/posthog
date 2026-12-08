@@ -1128,6 +1128,17 @@ export const TicketExternalReferenceProviderEnumApi = {
     Jira: 'jira',
 } as const
 
+/**
+ * * `issue` - Issue
+ * * `pull_request` - Pull request
+ */
+export type ExternalResourceTypeEnumApi = (typeof ExternalResourceTypeEnumApi)[keyof typeof ExternalResourceTypeEnumApi]
+
+export const ExternalResourceTypeEnumApi = {
+    Issue: 'issue',
+    PullRequest: 'pull_request',
+} as const
+
 export interface TicketExternalReferenceApi {
     /** UUID of the link between the ticket and the issue. */
     readonly id: string
@@ -1146,6 +1157,10 @@ export interface TicketExternalReferenceApi {
     readonly title: string
     /** When the issue was linked to the ticket. */
     readonly created_at: string
+    /** Whether the link points at an issue or at a pull request. Only GitHub links can be pull requests. */
+    readonly resource_type: ExternalResourceTypeEnumApi
+    /** Whether an agent shared this pull request with the customer of the ticket. The customer sees its title and status, never its link. Always false for an issue. The project setting that shares all linked pull requests is not reflected here. */
+    readonly shared_with_customer: boolean
 }
 
 export interface ExternalIssueCreateConfigApi {
@@ -1180,17 +1195,6 @@ export interface ExternalIssueCreateConfigApi {
      */
     project_key?: string
 }
-
-/**
- * * `issue` - Issue
- * * `pull_request` - Pull request
- */
-export type ExternalResourceTypeEnumApi = (typeof ExternalResourceTypeEnumApi)[keyof typeof ExternalResourceTypeEnumApi]
-
-export const ExternalResourceTypeEnumApi = {
-    Issue: 'issue',
-    PullRequest: 'pull_request',
-} as const
 
 export interface ExternalIssueIdentifiersApi {
     /**
@@ -1242,6 +1246,11 @@ export interface TicketExternalReferenceCreateRequestApi {
 export interface TicketExternalReferenceErrorApi {
     /** Why the request failed. */
     detail: string
+}
+
+export interface PatchedTicketExternalReferenceUpdateApi {
+    /** True to show this pull request's title and status to the customer of the ticket, false to stop. Only a linked pull request can be shared. */
+    shared_with_customer?: boolean
 }
 
 /**

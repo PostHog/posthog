@@ -1101,6 +1101,7 @@ class TicketViewSet(
         "destroy",
         "create_external_reference",
         "delete_external_reference",
+        "update_external_reference",
     ]
     queryset = Ticket.objects.all()
     serializer_class = TicketSerializer
@@ -1124,8 +1125,12 @@ class TicketViewSet(
                 raise PermissionDenied("Scouts cannot start Support AI runs.")
             if self.action == "send_test":
                 raise PermissionDenied("Scouts cannot create test tickets.")
-            if self.action in {"create_external_reference", "delete_external_reference"}:
-                raise PermissionDenied("Scouts cannot create, link or unlink tracker issues.")
+            if self.action in {
+                "create_external_reference",
+                "delete_external_reference",
+                "update_external_reference",
+            }:
+                raise PermissionDenied("Scouts cannot create, link, unlink or share tracker issues.")
             if self.action in {"update", "partial_update"} and "anonymous_traits" in request.data:
                 raise PermissionDenied("Scouts cannot change customer identity fields.")
 
