@@ -111,8 +111,30 @@ A name that matches only cohorts the user can't read resolves to one of them wit
 Notices never name a cohort the user can't read or give its ID.
 The creator of a cohort keeps access to it, and org admins may query every cohort.
 Unlike system tables, cohort membership fails open: a query with no user (cohort calculation, or a caller that forgets to pass the user), a shared link (`SharedLinkUser`), or a project secret API key (`SyntheticUser`) reads every cohort.
+So the save-time gates (`denied_query_resources`) deny `cohort` when a query reads the members of a cohort that the publisher can't read.
+A query reads them when it names a hidden cohort by id, names it by a name that any hidden cohort has, references a cohort that inlining may expand and whose definition reads a hidden cohort, or names `raw_cohort_people`, `static_cohort_people` or `cohort_people` while some cohort is hidden from the publisher.
+A name that two cohorts the publisher can read also have still counts its hidden matches, because a user who reads fewer of the matches resolves the name to one of them.
+Inlining may expand a cohort whenever the query's `inlineCohortCalculation` mode and the `inline-cohort-calculation` flag allow it, whatever the cohort's calculation speed, because a reader who compiles the query later can find the cohort fast enough.
+This counts even when the publisher's own compile reads the cohort's stored rows.
+A HogQL filter in such a definition, including an event filter of a behavioral filter, counts as a read of every cohort when it contains `IN COHORT`, `NOT IN COHORT`, a `matchesAction` call or a subquery, or doesn't parse, because the scan can't follow what it reads (`HogQLContext.inlined_hogql_may_read_cohort_membership`).
+A behavioral filter compiles its event filters, as a list or as a property group, and the step filters of the action it matches on, into the definition, so the cohort filters and HogQL filters among them count the same way.
+`find_cohort` and `inline_cohort_query` record the hidden cohorts in `HogQLContext.hidden_cohort_ids`, and the resolver records a membership table that the query text or the body of a view that isn't materialized names.
+A cohort lookup that raises anything but a HogQL error sets `HogQLContext.cohort_lookup_failed`, and the gates count that query as reading a hidden cohort, because the failed lookup can't show which cohorts it reads.
+Code that reads membership for a cohort reference sets `JoinExpr.cohort_reference_read` with `mark_cohort_reference_reads`, and the resolver doesn't record a marked join.
+A new membership read that code generates must be marked, or the gates refuse every query that uses it for a member with any cohort restriction.
+A materialization run compiles a view's query with no user, so its table holds the members of every cohort the query reads.
+So `assert_user_can_read_sql` (`posthog/rbac/query_access.py`), which every materialize, run and cadence request calls, refuses a query that reads a hidden cohort by the rules above.
+The check compiles with the team's query modifiers, as the run does, so a team that forces cohort inlining is checked as inlining.
+A cadence request on a view that the same request edits checks the edited query.
+Enabling materialization on a HogQL endpoint runs the same check on the query that the endpoint's saved query stores.
+An insight endpoint stores HogQL printed from the insight, and that text reads membership tables without the marks on generated reads, so the check runs on a ClickHouse compile of the insight's query, which also expands saved expressions and lazy joins.
+An endpoint enable runs the check whenever it writes materialization config: a first enable, a changed query, or a changed data freshness.
+The saved query serializer applies the same check to a query edit on a view that is materialized, that the edit makes materialize, or that a materialized view reads.
+A run of a materialized view inlines the query of each upstream view that isn't materialized, so editing that upstream view changes what the table holds.
+The check runs when the request is made, and the scheduled runs that follow do not repeat it.
+A query edit and a materialize request take the same row lock: the edit rechecks its query when the locked view is materialized, and the enable is refused when the query changed after its read check.
 A static cohort filled from a query runs that query as the cohort's creator. A static cohort filled from a feature flag needs view access to each cohort that the flag or its prerequisite flags name. The refusal does not name the cohort.
-Another member may save that query only when no access rule changes what it reads for them: no rows are dropped and no system table is read.
+Another member may save that query only when no access rule changes what it reads for them: it reads no hidden cohort by the rules above, no other access rule drops rows, and no system table is read.
 
 **Edge case:** object-level access does not override a resource-level deny in HogQL.
 In the app UI you can open a specific dashboard you were granted access to even if the dashboard resource is denied for you; in HogQL the resource-level deny removes `system.dashboards` entirely, so the object grant doesn't help.

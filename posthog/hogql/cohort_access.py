@@ -1,7 +1,14 @@
 import dataclasses
-from typing import TYPE_CHECKING, Optional
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Optional, TypeVar
 
 from posthog.hogql import ast
+from posthog.hogql.database.schema.cohort_people import CohortPeople, RawCohortPeople
+from posthog.hogql.database.schema.static_cohort_people import StaticCohortPeople
+from posthog.hogql.errors import BaseHogQLError
+from posthog.hogql.parser import parse_expr
+from posthog.hogql.visitor import TraversingVisitor
 
 if TYPE_CHECKING:
     from posthog.hogql.context import HogQLContext
@@ -17,12 +24,99 @@ def readable_cohorts(context: "HogQLContext") -> "ObjectIds":
     secret keys are authorized when they are created, so they also read every cohort.
     """
     if context.readable_cohorts is None:
-        context.readable_cohorts = _list_readable_cohorts(context)
+        with cohort_lookups_fail_closed(context):
+            context.readable_cohorts = _list_readable_cohorts(context)
     return context.readable_cohorts
 
 
 def can_read_cohort(context: "HogQLContext", cohort_id: int) -> bool:
     return readable_cohorts(context).allows(str(cohort_id))
+
+
+def reads_hidden_cohort(context: "HogQLContext") -> bool:
+    """Whether a reader who can read every cohort would see the members of a cohort that the query's user can't read.
+    Save-time gates refuse such a query, because a shared link reads every cohort. A membership table that the query
+    names itself, or HogQL in an inlined cohort definition that may read membership, can read any cohort. So each
+    counts whenever some cohort is hidden from the user."""
+    if context.hidden_cohort_ids or context.cohort_lookup_failed:
+        return True
+    reads_any_cohort = context.reads_cohort_membership_directly or context.inlined_hogql_may_read_cohort_membership
+    return reads_any_cohort and readable_cohorts(context).restricts
+
+
+@contextmanager
+def cohort_lookups_fail_closed(context: "HogQLContext") -> Iterator[None]:
+    """Mark the context when a cohort lookup inside the block raises, then let the error propagate. A save-time gate
+    that skips a query whose compile fails still counts the query as reading a hidden cohort, because the failed
+    lookup can't show which cohorts it reads. A HogQL error, such as a cohort that doesn't exist, fails every
+    reader's compile, so it isn't marked."""
+    try:
+        yield
+    except BaseHogQLError:
+        raise
+    except Exception:
+        context.cohort_lookup_failed = True
+        raise
+
+
+def hogql_may_read_cohort_membership(expression: str) -> bool:
+    """Whether a HogQL filter expression may read cohort membership: it names a cohort with `IN COHORT` or holds a
+    subquery. An expression that doesn't parse counts, because its reads can't be shown."""
+    try:
+        node = parse_expr(expression)
+    except Exception:
+        return True
+    finder = _CohortMembershipReadFinder()
+    finder.visit(node)
+    return finder.found
+
+
+class _CohortMembershipReadFinder(TraversingVisitor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.found = False
+
+    def visit_compare_operation(self, node: ast.CompareOperation):
+        if node.op in (ast.CompareOperationOp.InCohort, ast.CompareOperationOp.NotInCohort):
+            self.found = True
+        super().visit_compare_operation(node)
+
+    def visit_call(self, node: ast.Call):
+        # An action's steps can filter on a cohort, and this check can't see the action's definition.
+        if node.name == "matchesAction":
+            self.found = True
+        super().visit_call(node)
+
+    def visit_select_query(self, node: ast.SelectQuery):
+        self.found = True
+
+    def visit_select_set_query(self, node: ast.SelectSetQuery):
+        self.found = True
+
+
+# `cohort_people` is a lazy table that reads `raw_cohort_people`, so the membership guard covers every read with these.
+STORED_COHORT_MEMBERSHIP_TABLES = (RawCohortPeople, StaticCohortPeople)
+COHORT_MEMBERSHIP_TABLES = (*STORED_COHORT_MEMBERSHIP_TABLES, CohortPeople)
+_COHORT_MEMBERSHIP_TABLE_NAMES = frozenset(table().to_printed_hogql() for table in COHORT_MEMBERSHIP_TABLES)
+
+_T_Query = TypeVar("_T_Query", bound=ast.Expr)
+
+
+def mark_cohort_reference_reads(query: _T_Query) -> _T_Query:
+    """`query`, with `cohort_reference_read` set on each join that names a membership table. Code that reads
+    membership for a cohort reference marks its joins, so the resolver doesn't treat them as ones the query text
+    names."""
+    _CohortReferenceReadMarker().visit(query)
+    return query
+
+
+class _CohortReferenceReadMarker(TraversingVisitor):
+    def visit_join_expr(self, node: ast.JoinExpr) -> None:
+        if isinstance(node.table, ast.Field) and ".".join(str(part) for part in node.table.chain) in (
+            _COHORT_MEMBERSHIP_TABLE_NAMES
+        ):
+            node.cohort_reference_read = True
+        super().visit_join_expr(node)
 
 
 def cohort_membership_guard(cohort_id_field: ast.Field, context: "HogQLContext") -> Optional[ast.Expr]:

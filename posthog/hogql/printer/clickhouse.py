@@ -10,6 +10,7 @@ from django.conf import settings as django_settings
 
 from posthog.hogql import ast
 from posthog.hogql.ast import AST, Constant, StringType
+from posthog.hogql.cohort_access import STORED_COHORT_MEMBERSHIP_TABLES
 from posthog.hogql.constants import HogQLDialect, HogQLGlobalSettings, cap_flag_call_memory_settings
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.direct_sql_table import DirectSQLTable
@@ -23,10 +24,8 @@ from posthog.hogql.database.models import (
     Table,
 )
 from posthog.hogql.database.s3_table import DataWarehouseTable, S3Table
-from posthog.hogql.database.schema.cohort_people import RawCohortPeople
 from posthog.hogql.database.schema.events import EVENTS_TABLE_TYPES, EventsTable
 from posthog.hogql.database.schema.flag_evaluations import FlagEvaluationsTable, flag_evaluations_coverage_start
-from posthog.hogql.database.schema.static_cohort_people import StaticCohortPeople
 from posthog.hogql.database.schema.util.where_clause_extractor import (
     extract_uuid_constants,
     get_events_session_id_table_type,
@@ -77,10 +76,6 @@ from posthog.week_start_day import WeekStartDay
 
 if TYPE_CHECKING:
     from posthog.hogql.database.postgres_table import PostgresTable
-
-
-# `cohort_people` is a lazy table that reads `raw_cohort_people`, so these two cover every membership read.
-COHORT_MEMBERSHIP_TABLE_TYPES = (RawCohortPeople, StaticCohortPeople)
 
 
 def _table_filter_type(table_type: ast.TableOrSelectType) -> ast.TableOrSelectType:
@@ -1379,7 +1374,7 @@ class ClickHousePrinter(BasePrinter):
 
         if node_type is None:
             return None
-        if isinstance(table_type.table, COHORT_MEMBERSHIP_TABLE_TYPES):
+        if isinstance(table_type.table, STORED_COHORT_MEMBERSHIP_TABLES):
             return cohort_membership_guard(
                 ast.Field(
                     chain=["cohort_id"],

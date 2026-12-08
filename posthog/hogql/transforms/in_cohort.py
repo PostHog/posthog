@@ -2,6 +2,7 @@ from typing import Literal, Optional, cast
 
 from posthog.hogql import ast
 from posthog.hogql.base import _T_AST
+from posthog.hogql.cohort_access import mark_cohort_reference_reads
 from posthog.hogql.constants import HogQLDialect
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import QueryError
@@ -185,25 +186,29 @@ class MultipleInCohortResolver(TraversingVisitor):
                 # DISTINCT because duplicate membership rows survive in `person_static_cohort` (its sort
                 # key carries a per-row UUID), and each one would fan out through the LEFT JOIN below.
                 parts.append(
-                    parse_select(
-                        """
-                            SELECT DISTINCT person_id AS cohort_person_id, 1 AS matched, cohort_id
-                            FROM static_cohort_people
-                            WHERE {clause}
-                        """,
-                        placeholders={"clause": get_static_cohort_clause()},
+                    mark_cohort_reference_reads(
+                        parse_select(
+                            """
+                                SELECT DISTINCT person_id AS cohort_person_id, 1 AS matched, cohort_id
+                                FROM static_cohort_people
+                                WHERE {clause}
+                            """,
+                            placeholders={"clause": get_static_cohort_clause()},
+                        )
                     )
                 )
 
             if non_inlineable_dynamic:
                 parts.append(
-                    parse_select(
-                        """
-                            SELECT person_id AS cohort_person_id, 1 AS matched, cohort_id
-                            FROM raw_cohort_people
-                            WHERE {clause}
-                        """,
-                        placeholders={"clause": get_dynamic_cohort_clause()},
+                    mark_cohort_reference_reads(
+                        parse_select(
+                            """
+                                SELECT person_id AS cohort_person_id, 1 AS matched, cohort_id
+                                FROM raw_cohort_people
+                                WHERE {clause}
+                            """,
+                            placeholders={"clause": get_dynamic_cohort_clause()},
+                        )
                     )
                 )
 
@@ -344,10 +349,12 @@ class InCohortResolver(TraversingVisitor):
                     sql = "(SELECT person_id, 1 as matched FROM raw_cohort_people WHERE cohort_id = {cohort_id} AND version = {version})"
                 else:
                     sql = "(SELECT person_id, 1 as matched FROM raw_cohort_people WHERE cohort_id = {cohort_id} GROUP BY person_id, cohort_id, version HAVING sum(sign) > 0)"
-                subquery = parse_expr(
-                    sql,
-                    {"cohort_id": ast.Constant(value=cohort_id), "version": ast.Constant(value=version)},
-                    start=None,
+                subquery = mark_cohort_reference_reads(
+                    parse_expr(
+                        sql,
+                        {"cohort_id": ast.Constant(value=cohort_id), "version": ast.Constant(value=version)},
+                        start=None,
+                    )
                 )
 
             new_join = ast.JoinExpr(

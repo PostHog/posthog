@@ -8,6 +8,7 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 
 from posthog.hogql import ast
+from posthog.hogql.cohort_access import mark_cohort_reference_reads
 from posthog.hogql.constants import HogQLQuerySettings
 from posthog.hogql.json_ast import deserialize_ast, serialize_ast
 from posthog.hogql.parser import parse_program, parse_select
@@ -51,6 +52,10 @@ class TestSerializeAst(SimpleTestCase):
                 ),
             ),
             ("columns_replace", parse_select("select columns(* replace (1 as a)) from events")),
+            (
+                "cohort_reference_read",
+                mark_cohort_reference_reads(parse_select("select person_id from static_cohort_people")),
+            ),
             ("enum_member_used_as_a_string", ast.Field(chain=["properties", ast.CompareOperationOp.Eq])),
             ("special_numbers", parse_select("select inf, -inf, 123456789012345678901234567890, 1.5, true, null")),
             ("hogqlx_attributes", parse_select("select <Sparkline data={[1, 2]} type='line' /> from events")),

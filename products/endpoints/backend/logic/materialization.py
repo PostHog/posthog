@@ -13,7 +13,7 @@ from typing import cast
 from django.db import DatabaseError, transaction
 
 import structlog
-from rest_framework.exceptions import APIException, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.request import Request
 
 from posthog.hogql import ast
@@ -34,6 +34,7 @@ from products.data_modeling.backend.facade.api import (
     SchedulingUnavailableError,
     UnsatisfiableFrequencyError,
     UnsupportedFrequencyTargetError,
+    assert_user_can_read_saved_query,
     is_materialization_fresh,
     latest_saved_query_materialization_job,
     link_endpoint_nodes,
@@ -51,6 +52,7 @@ from products.endpoints.backend.materialization_transforms import (
     build_endpoint_hogql,
     convert_insight_query_to_hogql,
     get_reaggregation,
+    prepare_insight_query_for_endpoint,
     transform_query_for_materialization,
 )
 from products.endpoints.backend.metrics import ENDPOINT_MATERIALIZATION_EVENT_TOTAL
@@ -251,7 +253,7 @@ class EndpointMaterializationService:
                     saved_query_id=str(version.saved_query.id),
                     saved_query_name=version.saved_query.name,
                 )
-        except ValidationError:
+        except (ValidationError, PermissionDenied):
             ENDPOINT_MATERIALIZATION_EVENT_TOTAL.labels(action="enable", status="validation_error").inc()
             raise
         except (ExposedHogQLError, MaterializationNotSupportedError) as e:
@@ -301,7 +303,16 @@ class EndpointMaterializationService:
             # immediate first run; a retained enable (e.g. a metadata-only endpoint update
             # re-reconciling materialization) must not restart the workflow.
             newly_materialized = saved_query._state.adding
+            query_before = saved_query.query
+            # A reverted materialization keeps its saved query row, so the row alone doesn't say it still runs.
+            was_materialized = not newly_materialized and bool(saved_query.is_materialized)
+            freshness_before = version.data_freshness_seconds if was_materialized else None
             self._configure_saved_query(saved_query, version, bucket_overrides)
+            # An enable that keeps a running materialization's query and cadence writes no materialization config.
+            # A metadata-only endpoint update makes such an enable when it re-reconciles materialization.
+            if not was_materialized or saved_query.query != query_before or data_freshness_seconds != freshness_before:
+                # Raising here unwinds the saved query written above.
+                self._assert_user_can_materialize(saved_query, version)
             version.enable_materialization(saved_query, bucket_overrides)
 
             # The DAG node must exist before scheduling: the v2 detection and the freshness-target
@@ -362,6 +373,21 @@ class EndpointMaterializationService:
             saved_query.refresh_from_db(fields=["is_materialized"])
             if not saved_query.is_materialized:
                 raise APIException(f"Failed to schedule materialization for endpoint {endpoint.name}.")
+
+    def _assert_user_can_materialize(self, saved_query: DataWarehouseSavedQuery, version: EndpointVersion) -> None:
+        """Raise PermissionDenied unless the user can read everything the version's materialization reads. A
+        materialization run compiles with no user, so its table holds the rows that access rules hide from the user."""
+        if version.query.get("kind") == "HogQLQuery":
+            assert_user_can_read_saved_query(saved_query, self.user)
+        else:
+            # The text printed from an insight reads cohort membership tables without the marks that tell
+            # a generated read from a direct one. The compile as the user keeps them and checks tables too.
+            convert_insight_query_to_hogql(
+                prepare_insight_query_for_endpoint(version.query),
+                self.team,
+                user=self.user,
+                check_hidden_cohort_reads=True,
+            )
 
     def _get_or_build_saved_query(self, version: EndpointVersion) -> DataWarehouseSavedQuery:
         """Find this version's saved query, or build a new (unsaved) one.

@@ -933,6 +933,7 @@ class CloningVisitor(Visitor[Any]):
             table_args=[self.visit(expr) for expr in node.table_args] if node.table_args is not None else None,
             next_join=self.visit(node.next_join),
             table_final=node.table_final,
+            cohort_reference_read=node.cohort_reference_read,
             alias=node.alias,
             column_aliases=node.column_aliases,
             join_type=node.join_type,

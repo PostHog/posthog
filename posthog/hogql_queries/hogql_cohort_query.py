@@ -34,6 +34,7 @@ from posthog.schema import (
 
 from posthog.hogql import ast
 from posthog.hogql.ast import SelectQuery, SelectSetNode, SelectSetQuery
+from posthog.hogql.cohort_access import mark_cohort_reference_reads
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import BaseHogQLError, QueryError
@@ -599,11 +600,13 @@ class HogQLCohortQuery:
         )
         return cast(
             ast.SelectQuery,
-            parse_select(
-                # DISTINCT because `person_static_cohort` can hold repeated rows for the same member
-                # (its sort key includes a per-row UUID), and this select is joined into other queries.
-                "SELECT DISTINCT person_id as id FROM static_cohort_people WHERE cohort_id = {cohort_id} AND team_id = {team_id}",
-                {"cohort_id": ast.Constant(value=cohort.pk), "team_id": ast.Constant(value=self.team.pk)},
+            mark_cohort_reference_reads(
+                parse_select(
+                    # DISTINCT because `person_static_cohort` can hold repeated rows for the same member
+                    # (its sort key includes a per-row UUID), and this select is joined into other queries.
+                    "SELECT DISTINCT person_id as id FROM static_cohort_people WHERE cohort_id = {cohort_id} AND team_id = {team_id}",
+                    {"cohort_id": ast.Constant(value=cohort.pk), "team_id": ast.Constant(value=self.team.pk)},
+                )
             ),
         )
 
@@ -614,9 +617,11 @@ class HogQLCohortQuery:
         cohort_id = parse_and_validate_positive_integer(prop.value, "cohort id")
         return cast(
             ast.SelectQuery,
-            parse_select(
-                "SELECT person_id as id FROM cohort_people WHERE cohort_id = {cohort_id} AND team_id = {team_id}",
-                {"cohort_id": ast.Constant(value=cohort_id), "team_id": ast.Constant(value=self.team.pk)},
+            mark_cohort_reference_reads(
+                parse_select(
+                    "SELECT person_id as id FROM cohort_people WHERE cohort_id = {cohort_id} AND team_id = {team_id}",
+                    {"cohort_id": ast.Constant(value=cohort_id), "team_id": ast.Constant(value=self.team.pk)},
+                )
             ),
         )
 

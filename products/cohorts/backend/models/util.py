@@ -20,6 +20,7 @@ from pydantic import ValidationError as PydanticValidationError
 from rest_framework.exceptions import ValidationError
 
 from posthog.hogql import ast
+from posthog.hogql.cohort_access import reads_hidden_cohort
 from posthog.hogql.constants import (
     MAX_SELECT_RETURNED_ROWS,
     HogQLGlobalSettings,
@@ -1228,11 +1229,11 @@ def get_all_cohort_ids_by_person_uuid(uuid: str, team: Team, *, user: User) -> l
     return [*cohort_ids, *static_cohort_ids]
 
 
-def get_nested_cohort_ids(cohort: Cohort) -> set[int]:
-    """Extract cohort IDs referenced in a cohort's property filters."""
+def get_nested_cohort_ids(cohort: Cohort, types: frozenset[str] = frozenset({"cohort"})) -> set[int]:
+    """Extract the cohort IDs that the cohort's property filters of the given types reference."""
     ids: set[int] = set()
     for prop in cohort.properties.flat:
-        if prop.type == "cohort" and not isinstance(prop.value, list):
+        if prop.type in types and not isinstance(prop.value, list):
             try:
                 ids.add(int(prop.value))
             except (ValueError, TypeError):
@@ -1447,8 +1448,9 @@ def hidden_reads_in_cohort_query(query: dict, *, team: Team, user: User) -> set[
     """What a cohort's source query reads that the user may not see in full. Empty when the user can read everything.
 
     Access rules usually drop rows instead of failing, so the query is compiled as the user and checked for each rule
-    that changed it: an access scope whose rows were filtered, and any system table. A system table can filter rows on
-    rules that record nothing, so every read of one counts. Errors other than an access denial propagate, because a query that can't be compiled can't be checked.
+    that changed it: an access scope whose rows were filtered, a cohort the user can't read whose members it reads, and
+    any system table. A system table can filter rows on rules that record nothing, so every read of one counts. Errors
+    other than an access denial propagate, because a query that can't be compiled can't be checked.
     """
     from products.access_control.backend.facade.user_access_control import UserAccessControlError  # noqa: PLC0415
 
@@ -1463,7 +1465,11 @@ def hidden_reads_in_cohort_query(query: dict, *, team: Team, user: User) -> set[
     assert context.database is not None
     visitor = _SystemTableReads(context.database)
     visitor.visit(prepared)
-    return set(context.access_control_restricted_resources) | visitor.read
+    # The membership guard adds "cohort" for every membership read once the user can't read some cohort.
+    hidden = (set(context.access_control_restricted_resources) - {"cohort"}) | visitor.read
+    if reads_hidden_cohort(context):
+        hidden.add("cohort")
+    return hidden
 
 
 def insert_actors_into_cohort_by_query(

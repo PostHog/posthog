@@ -14,10 +14,12 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.cohorts.backend.models.cohort import Cohort
 from products.data_modeling.backend.facade.api import mark_node_suspended, set_declared_target, suspension_state
 from products.data_modeling.backend.facade.contracts import Bound, SavedQueryFrequencyBounds, TargetBounds
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Edge, Node, NodeType
 from products.data_tools.backend.models.datawarehouse_saved_query_folder import DataWarehouseSavedQueryFolder
+from products.data_warehouse.backend.presentation.views.saved_query.editing import DataWarehouseSavedQuerySerializer
 from products.data_warehouse.backend.presentation.views.saved_query.sync_cadence import _frequency_bounds_payload
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseCredential,
@@ -538,6 +540,197 @@ class TestDataWarehouseSavedQueryFolderAccessControl(WarehouseAccessControlTestM
         ids = [f["id"] for f in response.json()]
         self.assertIn(str(self.folder.id), ids)
         self.assertNotIn(str(other_folder.id), ids)
+
+
+@pytest.mark.ee
+@patch("posthoganalytics.feature_enabled", new=Mock(return_value=True))
+class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
+    resource = "warehouse_objects"
+
+    def setUp(self):
+        super().setUp()
+        self.hidden = Cohort.objects.create(team=self.team, name="Hidden", is_static=True)
+        AccessControl.objects.create(
+            team=self.team, resource="cohort", resource_id=str(self.hidden.pk), access_level="none"
+        )
+        self._create_access_control(self.editor_user, access_level="editor")
+        self.client.force_login(self.editor_user)
+
+    def _view(self, sql: str, *, is_materialized: bool = False) -> DataWarehouseSavedQuery:
+        return DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="cohort_view",
+            query={"kind": "HogQLQuery", "query": sql},
+            created_by=self.user,
+            is_materialized=is_materialized,
+        )
+
+    def _url(self, view: DataWarehouseSavedQuery) -> str:
+        return f"/api/environments/{self.team.pk}/warehouse_saved_queries/{view.id}"
+
+    def _hidden_read(self, via: str) -> str:
+        if via == "membership_table":
+            return f"SELECT person_id FROM cohort_people WHERE cohort_id = {self.hidden.pk}"
+        if via == "jev_source":
+            return (
+                "SELECT person_id, jev(toString(person_id), 'Is this valid?') AS verdict "
+                f"FROM static_cohort_people WHERE cohort_id = {self.hidden.pk} LIMIT 10"
+            )
+        if via == "team_forces_inlining":
+            self.team.modifiers = {"inlineCohortCalculation": "always"}
+            self.team.save()
+            outer = Cohort.objects.create(
+                team=self.team,
+                name="Includes hidden",
+                groups=[{"properties": [{"key": "id", "value": self.hidden.pk, "type": "cohort"}]}],
+            )
+            return f"SELECT id FROM persons WHERE id IN COHORT {outer.pk}"
+        return f"SELECT id FROM persons WHERE id IN COHORT {self.hidden.pk}"
+
+    @parameterized.expand([("membership_table",), ("in_cohort",), ("team_forces_inlining",)])
+    @patch("posthog.hogql.functions.cohort._is_inline_flag_enabled", return_value=False)
+    def test_materialize_is_denied_when_the_query_reads_a_hidden_cohort(self, via, _flag):
+        view = self._view(self._hidden_read(via))
+
+        response = self.client.post(f"{self._url(view)}/materialize/")
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        view.refresh_from_db()
+        assert not view.is_materialized
+
+    @parameterized.expand(
+        [
+            ("materialized", True, {}, "membership_table", status.HTTP_403_FORBIDDEN),
+            ("not_materialized", False, {}, "membership_table", status.HTTP_200_OK),
+            ("edit_sets_a_cadence", False, {"sync_frequency": "24hour"}, "membership_table", status.HTTP_403_FORBIDDEN),
+            ("materialized_team_forces_inlining", True, {}, "team_forces_inlining", status.HTTP_403_FORBIDDEN),
+            ("materialized_jev_source", True, {}, "jev_source", status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    @patch("posthog.hogql.functions.cohort._is_inline_flag_enabled", return_value=False)
+    def test_query_edit_reading_a_hidden_cohort_is_denied_when_it_builds_a_materialized_table(
+        self, _name, is_materialized, extra_body, via, expected_status, _flag
+    ):
+        view = self._view("SELECT 1 AS one", is_materialized=is_materialized)
+        sql = self._hidden_read(via)
+
+        response = self.client.patch(
+            f"{self._url(view)}/",
+            {
+                "query": {"kind": "HogQLQuery", "query": sql},
+                "types": [["person_id", "UUID"]],
+                "edited_history_id": str(view.query_revision),
+                **extra_body,
+            },
+            format="json",
+        )
+
+        assert response.status_code == expected_status, response.content
+        view.refresh_from_db()
+        assert ((view.query or {}).get("query") == sql) == (expected_status == status.HTTP_200_OK)
+
+    def test_query_edit_is_denied_when_the_view_materializes_after_validation(self):
+        view = self._view("SELECT 1 AS one")
+        sql = self._hidden_read("membership_table")
+
+        def materialize_lands_after_validation(_serializer, _attrs, _incremental):
+            DataWarehouseSavedQuery.objects.filter(pk=view.pk).update(is_materialized=True)
+            return False
+
+        with patch.object(
+            DataWarehouseSavedQuerySerializer,
+            "_changes_what_materializes",
+            autospec=True,
+            side_effect=materialize_lands_after_validation,
+        ):
+            response = self.client.patch(
+                f"{self._url(view)}/",
+                {
+                    "query": {"kind": "HogQLQuery", "query": sql},
+                    "types": [["person_id", "UUID"]],
+                    "edited_history_id": str(view.query_revision),
+                },
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        view.refresh_from_db()
+        assert (view.query or {}).get("query") != sql
+
+    def test_query_edit_reading_a_hidden_cohort_is_denied_on_a_view_a_materialized_view_reads(self):
+        upstream = self._view("SELECT 1 AS person_id")
+        downstream = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="downstream_view",
+            query={"kind": "HogQLQuery", "query": "SELECT person_id FROM cohort_view"},
+            created_by=self.user,
+            is_materialized=True,
+        )
+        dag = DAG.objects.create(team=self.team, name="Default")
+        Edge.objects.create(
+            team=self.team,
+            dag=dag,
+            source=Node.objects.create(
+                team=self.team, dag=dag, name=upstream.name, saved_query=upstream, type=NodeType.VIEW
+            ),
+            target=Node.objects.create(
+                team=self.team, dag=dag, name=downstream.name, saved_query=downstream, type=NodeType.MAT_VIEW
+            ),
+        )
+        sql = self._hidden_read("membership_table")
+
+        response = self.client.patch(
+            f"{self._url(upstream)}/",
+            {
+                "query": {"kind": "HogQLQuery", "query": sql},
+                "types": [["person_id", "UUID"]],
+                "edited_history_id": str(upstream.query_revision),
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        upstream.refresh_from_db()
+        assert (upstream.query or {}).get("query") != sql
+
+    @parameterized.expand([("no_cohort_is_hidden",), ("reads_a_readable_cohort_while_another_is_hidden",)])
+    @patch.object(DataWarehouseSavedQuery, "schedule_materialization")
+    @patch("posthog.hogql.functions.cohort._is_inline_flag_enabled", return_value=False)
+    def test_materialize_is_allowed(self, case, _flag, _schedule):
+        if case == "no_cohort_is_hidden":
+            AccessControl.objects.filter(team=self.team, resource="cohort").delete()
+            view = self._view(self._hidden_read("membership_table"))
+        else:
+            visible = Cohort.objects.create(team=self.team, name="Visible", is_static=True)
+            view = self._view(f"SELECT id FROM persons WHERE id IN COHORT {visible.pk}")
+
+        response = self.client.post(f"{self._url(view)}/materialize/")
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        view.refresh_from_db()
+        assert view.is_materialized
+
+    @patch.object(DataWarehouseSavedQuery, "schedule_materialization")
+    @patch("posthog.hogql.functions.cohort._is_inline_flag_enabled", return_value=False)
+    def test_replacing_a_hidden_cohort_read_while_setting_a_cadence_checks_the_new_query(self, _flag, _schedule):
+        view = self._view(self._hidden_read("membership_table"))
+        dag = DAG.objects.create(team=self.team, name="dag")
+        Node.objects.create(team=self.team, dag=dag, name=view.name, saved_query=view, type=NodeType.VIEW)
+
+        response = self.client.patch(
+            f"{self._url(view)}/",
+            {
+                "query": {"kind": "HogQLQuery", "query": "SELECT 1 AS one"},
+                "types": [["one", "Int64"]],
+                "edited_history_id": str(view.query_revision),
+                "sync_frequency": "24hour",
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        view.refresh_from_db()
+        assert view.query["query"] == "SELECT 1 AS one"
 
 
 @pytest.mark.ee

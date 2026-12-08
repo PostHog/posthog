@@ -18,6 +18,7 @@ from rest_framework import exceptions, serializers
 from posthog.schema import ExecutionTarget, HogQLQuery
 
 from posthog.hogql import ast
+from posthog.hogql.cohort_access import reads_hidden_cohort
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import (
     MODELS_NAMESPACE_QUERY_ERROR,
@@ -30,9 +31,10 @@ from posthog.hogql.database.models import SavedQuery, TableNode
 from posthog.hogql.direct_sql.trino_adapter import ensure_read_only_raw_trino_statement
 from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.metadata import get_table_names
+from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.placeholders import FindPlaceholders
-from posthog.hogql.printer import prepare_and_print_ast
+from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing
 from posthog.hogql.resolver import resolve_types
 
 from posthog.api.scoped_related_fields import TeamScopedPrimaryKeyRelatedField
@@ -44,6 +46,7 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, changes_between, log_activity
 from posthog.rate_limit import ModelRenameBurstRateThrottle, ModelRenameSustainedRateThrottle
+from posthog.rbac.query_access import assert_reads_no_hidden_cohort
 
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
 from products.data_modeling.backend.facade import api as modeling_api
@@ -744,9 +747,12 @@ class DataWarehouseSavedQuerySerializer(
             raise serializers.ValidationError(engine.can_materialize.reason)
 
         if sync_frequency and sync_frequency != "never":
-            # Scheduling a view is the same grant as materializing it directly.
+            # Scheduling a view is the same grant as materializing it directly. The schedule runs the query that this
+            # request saves.
+            scheduled = copy.copy(instance)
+            scheduled.query = validated_data.get("query", instance.query)
             modeling_api.assert_user_can_read_saved_query(
-                instance, cast(User, self.context["request"].user), database=self.context.get("database")
+                scheduled, cast(User, self.context["request"].user), database=self.context.get("database")
             )
 
         # Setting a cadence needs the view's DAG node. Clearing one does not, because a direct-connection view
@@ -848,6 +854,10 @@ class DataWarehouseSavedQuerySerializer(
             before_update = copy.copy(locked_instance)
 
             query_changed = "query" in validated_data and validated_data["query"] != locked_instance.query
+            compiled = getattr(self, "_compiled_query_context", None)
+            if query_changed and compiled is not None and locked_instance.is_materialized:
+                # Validation read the view before this lock, so a materialize request may have landed since.
+                assert_reads_no_hidden_cohort(compiled)
 
             if query_changed and not soft_update and locked_instance.query_revision is not None:
                 if _as_uuid(edited_history_id) != locked_instance.query_revision:
@@ -987,8 +997,15 @@ class DataWarehouseSavedQuerySerializer(
                 raise exceptions.ValidationError(detail=f"Invalid query: {err}")
             return query
 
+        team = self.context["get_team"]()
+        # The team's modifiers decide whether a cohort reference inlines, as they do for a materialization run.
         context = HogQLContext(
-            team_id=team_id, user=user, enable_select_queries=True, database=self.context.get("database")
+            team_id=team_id,
+            team=team,
+            user=user,
+            enable_select_queries=True,
+            database=self.context.get("database"),
+            modifiers=create_default_modifiers_for_team(team),
         )
         try:
             select_ast = parse_select(query["query"])
@@ -1007,7 +1024,12 @@ class DataWarehouseSavedQuerySerializer(
             raise exceptions.ValidationError(detail="Filters and placeholder expressions are not allowed in views")
 
         try:
+            source = copy.deepcopy(select_ast)
             self._jev_plan = modeling_api.plan_prompt_jev_on_zero_rows(select_ast, context, self.context["get_team"]())
+            if self._jev_plan is not None:
+                # The plan replaces the source with a temporary table, so the compile below can't record the cohorts
+                # that the source reads. A materialization run executes the source.
+                prepare_ast_for_printing(source, context=context, dialect="clickhouse")
             prepare_and_print_ast(
                 node=self._jev_plan.query if self._jev_plan is not None else select_ast,
                 context=context,
@@ -1025,6 +1047,7 @@ class DataWarehouseSavedQuerySerializer(
                 # We don't want to accidentally expose too much data via errors
                 raise exceptions.ValidationError(detail=f"Unexpected {err.__class__.__name__}")
 
+        self._compiled_query_context = context
         return query
 
     def is_valid(self, *, raise_exception: bool = False) -> bool:
@@ -1049,6 +1072,15 @@ class DataWarehouseSavedQuerySerializer(
         if config is None and self.instance is not None:
             config = self.instance.incremental_config
         incremental = isinstance(config, dict) and bool(config.get("enabled"))
+
+        compiled = getattr(self, "_compiled_query_context", None)
+        if (
+            compiled is not None
+            and reads_hidden_cohort(compiled)
+            and (self._changes_what_materializes(attrs, incremental) or self._feeds_a_materialized_view(attrs))
+        ):
+            # A materialization run compiles the query with no user, so its table holds every cohort's members.
+            assert_reads_no_hidden_cohort(compiled)
 
         query_changed = "query" in attrs or self.instance is None
         output_columns = self._pending_output_columns(query_changed)
@@ -1125,6 +1157,21 @@ class DataWarehouseSavedQuerySerializer(
         if incremental or attrs.get("sync_frequency") not in (None, "never"):
             return True
         return "query" in attrs and self.instance is not None and bool(self.instance.is_materialized)
+
+    def _feeds_a_materialized_view(self, attrs: dict[str, Any]) -> bool:
+        """Whether this write changes the query of a view that a materialized view reads. A run of the
+        materialized view inlines the query of each upstream view that is not materialized."""
+        if "query" not in attrs or self.instance is None:
+            return False
+        downstream_ids = modeling_api.downstream_saved_query_ids(self.instance.team_id, self.instance.id)
+        return (
+            bool(downstream_ids)
+            and DataWarehouseSavedQuery.objects.filter(
+                team_id=self.instance.team_id, id__in=downstream_ids, is_materialized=True
+            )
+            .exclude(deleted=True)
+            .exists()
+        )
 
     def validate_is_test(self, is_test):
         if is_test and not self.context["request"].user.is_staff:
