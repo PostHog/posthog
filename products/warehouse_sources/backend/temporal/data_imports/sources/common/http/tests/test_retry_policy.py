@@ -159,17 +159,27 @@ class TestParseRetryAfter:
 
         assert parse_retry_after(response) == expected
 
+    @parameterized.expand(
+        [
+            # X and Aircall answer 429 with a reset instant and no ``Retry-After``. Without it the
+            # exponential fallback burns the attempt budget inside one rate-limit window.
+            ("x_epoch_seconds", "x-rate-limit-reset", 1_772_798_520, 120.0),
+            ("aircall_epoch_seconds", "X-AircallApi-Reset", 1_772_798_445, 45.0),
+            ("aircall_epoch_milliseconds", "X-AircallApi-Reset", 1_772_798_445_000, 45.0),
+            ("aircall_elapsed", "X-AircallApi-Reset", 1_772_798_395, None),
+            ("aircall_unparseable", "X-AircallApi-Reset", "soon", None),
+        ]
+    )
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.common.http.retry_policy.datetime")
-    def test_parse_retry_after_honors_x_rate_limit_reset(self, mock_datetime) -> None:
-        # X answers 429 with a UNIX epoch reset and no ``Retry-After``. Its windows run 15 minutes,
-        # so without this the exponential fallback burns the attempt budget inside one window.
-        now = datetime(2026, 3, 6, 12, 0, 0, tzinfo=UTC)
-        mock_datetime.now.return_value = now
+    def test_parse_retry_after_honors_epoch_rate_limit_reset(
+        self, _name: str, header: str, header_value: int | str, expected: float | None, mock_datetime
+    ) -> None:
+        mock_datetime.now.return_value = datetime(2026, 3, 6, 12, 0, 0, tzinfo=UTC)
 
         response = _make_response({"title": "Too Many Requests"}, status_code=429)
-        response.headers["x-rate-limit-reset"] = str(int(now.timestamp()) + 120)
+        response.headers[header] = str(header_value)
 
-        assert parse_retry_after(response) == 120
+        assert parse_retry_after(response) == expected
 
     @parameterized.expand(
         [

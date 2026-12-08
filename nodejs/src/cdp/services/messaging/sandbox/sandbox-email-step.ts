@@ -58,9 +58,6 @@ export class SandboxEmailSendStep implements SandboxEmailStep {
             })
         }
         result.invocation.state.currentAction!.sandboxEmailRetries = retries + 1
-        if (attempt.reason === 'ses_transient') {
-            result.invocation.state.currentAction!.sandboxEmailUncertainSends = uncertainSends(invocation) + 1
-        }
         return { retryAt: DateTime.now().plus({ milliseconds: sandboxRetryDelayMs(retries) }) }
     }
 
