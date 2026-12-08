@@ -186,8 +186,14 @@ class TestDataWarehouseSavedQueryAccessControl(WarehouseAccessControlTestMixin):
         self.client.force_login(self.viewer_user)
         self.assertEqual(self.client.get(f"{self._detail_url()}{path}").status_code, status.HTTP_403_FORBIDDEN)
 
-    @parameterized.expand([("activity_log",), ("advanced_activity_logs",)])
-    def test_activity_feed_hides_a_view_the_member_cannot_read(self, feed):
+    @parameterized.expand(
+        [
+            ("activity_log", "viewer", "denied", "none"),
+            ("advanced_activity_logs", "viewer", "denied", "none"),
+            ("activity_log", "none", "readable", "viewer"),
+        ]
+    )
+    def test_activity_feed_hides_a_view_the_member_cannot_read(self, feed, view_access, rule_target, rule_access):
         readable = DataWarehouseSavedQuery.objects.create(
             team=self.team, name="readable_view", query={"kind": "HogQLQuery", "query": "select 1"}
         )
@@ -199,9 +205,10 @@ class TestDataWarehouseSavedQueryAccessControl(WarehouseAccessControlTestMixin):
                 item_id=str(saved_query.id),
                 activity="updated",
             )
-        self._create_access_control(self.viewer_user, access_level="viewer")
+        target = {"denied": self.saved_query, "readable": readable}[rule_target]
+        self._create_access_control(self.viewer_user, access_level=view_access)
         self._create_access_control(
-            self.viewer_user, resource="warehouse_view", resource_id=str(self.saved_query.id), access_level="none"
+            self.viewer_user, resource="warehouse_view", resource_id=str(target.id), access_level=rule_access
         )
         self.client.force_login(self.viewer_user)
 

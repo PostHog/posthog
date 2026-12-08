@@ -5,20 +5,9 @@ from typing import Any, cast
 
 from django.db.models import QuerySet
 
-from posthog.api.advanced_activity_logs.viewset import (
-    apply_organization_scoped_filter,
-    exclude_loop_activity,
-    restrict_canvas_activity,
-    restrict_dashboard_v2_activity,
-    restrict_saved_query_activity,
-)
+from posthog.api.advanced_activity_logs.viewset import apply_organization_scoped_filter, restrict_team_activity
 from posthog.models import Team, User
-from posthog.models.activity_logging.activity_log import (
-    ActivityLog,
-    ActivityScope,
-    apply_activity_visibility_restrictions,
-    field_name_overrides,
-)
+from posthog.models.activity_logging.activity_log import ActivityLog, ActivityScope, field_name_overrides
 from posthog.models.activity_logging.retention import get_activity_log_lookback_restriction
 from posthog.sync import database_sync_to_async
 
@@ -136,11 +125,7 @@ class ActivityLogContext:
         if lookback_date:
             queryset = queryset.filter(created_at__gte=lookback_date)
 
-        queryset = apply_activity_visibility_restrictions(queryset, self._user)
-        queryset = exclude_loop_activity(queryset)
-        queryset = restrict_canvas_activity(queryset, self._team.id, self._user)
-        queryset = restrict_dashboard_v2_activity(queryset, self._team.id, self._user)
-        queryset = restrict_saved_query_activity(queryset, self._team.id, self._user)
+        queryset = restrict_team_activity(queryset, self._team.id, self._user)
 
         if scope:
             queryset = queryset.filter(scope=scope)

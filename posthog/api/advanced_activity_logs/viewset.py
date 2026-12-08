@@ -150,6 +150,15 @@ def restrict_saved_query_activity(queryset: QuerySet[ActivityLog], team_id: int,
     return queryset.exclude(saved_query_rows & Q(item_id__in=hidden_ids))
 
 
+def restrict_team_activity(queryset: QuerySet[ActivityLog], team_id: int, user: User) -> QuerySet[ActivityLog]:
+    """Apply every rule that hides a project's activity rows from this viewer."""
+    queryset = apply_activity_visibility_restrictions(queryset, user)
+    queryset = exclude_loop_activity(queryset)
+    queryset = restrict_canvas_activity(queryset, team_id, user)
+    queryset = restrict_dashboard_v2_activity(queryset, team_id, user)
+    return restrict_saved_query_activity(queryset, team_id, user)
+
+
 def restrict_canvas_activity_for_org(queryset: QuerySet[ActivityLog], organization_id, user) -> QuerySet[ActivityLog]:
     """Org-wide equivalent of `restrict_canvas_activity`. The org route has no single
     `team_id`, so deny canvases hidden by channel visibility or source policy across the
@@ -506,11 +515,7 @@ class ActivityLogViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet, mixins
         if lookback_date:
             queryset = queryset.filter(created_at__gte=lookback_date)
 
-        queryset = apply_activity_visibility_restrictions(queryset, self.request.user)
-        queryset = exclude_loop_activity(queryset)
-        queryset = restrict_canvas_activity(queryset, self.team_id, self.request.user)
-        queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user)
-        queryset = restrict_saved_query_activity(queryset, self.team_id, cast(User, self.request.user))
+        queryset = restrict_team_activity(queryset, self.team_id, cast(User, self.request.user))
 
         return queryset
 
@@ -810,11 +815,7 @@ class AdvancedActivityLogsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         if lookback_date:
             queryset = queryset.filter(created_at__gte=lookback_date)
 
-        queryset = apply_activity_visibility_restrictions(queryset, self.request.user)
-        queryset = exclude_loop_activity(queryset)
-        queryset = restrict_canvas_activity(queryset, self.team_id, self.request.user)
-        queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user)
-        queryset = restrict_saved_query_activity(queryset, self.team_id, cast(User, self.request.user))
+        queryset = restrict_team_activity(queryset, self.team_id, cast(User, self.request.user))
 
         return queryset.order_by(*activity_log_ordering(self.request))
 
