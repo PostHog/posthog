@@ -272,6 +272,40 @@ describe('RateLimiterService', () => {
         })
     })
 
+    describe('chargeWithDebt', () => {
+        const bucket = { key: KEY, capacity: 10, refillPerSecond: 0 }
+
+        it('charges into debt down to the floor, which one bucket of refill repays', async () => {
+            expect(await limiter.chargeWithDebt({ ...bucket, requested: 15 }, -10)).toEqual({
+                charged: 15,
+                balance: -5,
+            })
+            expect(await limiter.chargeWithDebt({ ...bucket, requested: 15 }, -10)).toEqual({
+                charged: 5,
+                balance: -10,
+            })
+            expect(await limiter.chargeWithDebt({ ...bucket, requested: 1 }, -10)).toEqual({ charged: 0, balance: -10 })
+
+            await redis.useClient({ name: 'test-clock' }, (client) => client.hincrby(KEY, 'ts', -20_000))
+            expect(await limiter.claimUpTo({ ...bucket, refillPerSecond: 1, requested: 10 })).toBe(10)
+        })
+
+        it('charges nothing and keeps the debt when an earlier charge left the pool below the floor', async () => {
+            expect(await limiter.chargeWithDebt({ ...bucket, requested: 30 }, -20)).toEqual({
+                charged: 30,
+                balance: -20,
+            })
+
+            expect(await limiter.chargeWithDebt({ ...bucket, requested: 5 }, -10)).toEqual({ charged: 0, balance: -20 })
+        })
+
+        it.each([1, NaN, Infinity, -Infinity])('charges nothing when the floor is %s', async (minBalance) => {
+            expect(await limiter.chargeWithDebt({ ...bucket, requested: 15 }, minBalance)).toBeNull()
+
+            expect(await limiter.claimUpTo({ ...bucket, requested: 10 })).toBe(10)
+        })
+    })
+
     describe('claimAllOrNothingAcross', () => {
         let claims = 0
         const newClaim = () => ({ key: `${KEY}/across/claim-${++claims}`, attempt: 'attempt-1', ttlSeconds: 60 })
@@ -427,6 +461,15 @@ describe('RateLimiterService', () => {
             expect(await testSendClaims(20)).toBe('denied')
 
             expect(await stored()).toMatchObject({ ts: String(ts), pool: '7' })
+        })
+
+        it('keeps the bucket time when the Valkey clock steps backward under worker and test-send claims', async () => {
+            const ts = await seed({ pool: 10, cap: 200, lcap: 200, lrate: 400, msAgo: -5_000 })
+
+            expect(await workerClaims(3)).toBe(3)
+            expect(await testSendClaims(3)).toBe('granted')
+
+            expect(await stored()).toMatchObject({ ts: String(ts), pool: '4' })
         })
 
         it('cold-starts at its own capacity, and the worker adds the rest of its own', async () => {

@@ -388,8 +388,14 @@ const workflowEmailPausedTotal = new Counter({
 
 const sesCopyTokensTotal = new Counter({
     name: 'cdp_email_ses_copy_tokens_total',
-    help: 'Global SES bucket tokens owed by the cc and bcc copies of real sends that SES accepted or may have sent, on top of the one token the dequeue took for each email. outcome is charged when the bucket took them as debt, which slows the next dequeues, shadow when charging is off, and error when the charge failed or lost its Valkey reply, so the copies may or may not have been charged.',
+    help: 'Global SES bucket tokens owed by the cc and bcc copies of real sends that SES accepted or may have sent, on top of the one token the dequeue took for each email. outcome is charged when the bucket took them as debt, which slows the next dequeues, clamped when the bucket already held one full bucket of debt and dropped them, shadow when charging is off, and error when the charge failed or lost its Valkey reply, so the copies may or may not have been charged.',
     labelNames: ['outcome'],
+})
+
+const sesCopyDebtRatio = new Histogram({
+    name: 'cdp_email_ses_copy_debt_ratio',
+    help: 'Debt on the global SES bucket right after a cc and bcc copy charge, as a share of the bucket capacity. 0 means the charge left the bucket at or above empty, and 1 means it reached the floor of one full bucket of debt.',
+    buckets: [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1],
 })
 
 const sesTestSendTokensTotal = new Counter({
@@ -1080,8 +1086,14 @@ export class EmailService {
             return
         }
         const { limiter, key, capacity, refillPerSecond } = this.sesCopyBucket
-        const charged = await limiter.chargeWithDebt({ key, requested: copies, capacity, refillPerSecond })
-        sesCopyTokensTotal.inc({ outcome: charged ? 'charged' : 'error' }, copies)
+        const charge = await limiter.chargeWithDebt({ key, requested: copies, capacity, refillPerSecond }, -capacity)
+        if (!charge) {
+            sesCopyTokensTotal.inc({ outcome: 'error' }, copies)
+            return
+        }
+        sesCopyTokensTotal.inc({ outcome: 'charged' }, charge.charged)
+        sesCopyTokensTotal.inc({ outcome: 'clamped' }, copies - charge.charged)
+        sesCopyDebtRatio.observe(Math.max(0, -charge.balance) / capacity)
     }
 
     private async claimTestSendTokens(recipients: number): Promise<void> {

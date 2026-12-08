@@ -1871,7 +1871,7 @@ describe('EmailService', () => {
                     'the connection drops on a send to as many recipients as SES takes',
                     sesAnswers('drop-connection'),
                     copies(49),
-                    11,
+                    40,
                 ],
                 [
                     'the connection drops on a send to more recipients than SES takes',
@@ -1902,6 +1902,26 @@ describe('EmailService', () => {
                 expect(result.finished).toBe(true)
                 expect(deliveredTo(ses, 'test@example.com')).toHaveLength(1)
                 expect(await tokensLeft(12)).toBe(0)
+            })
+
+            it('drops the copies past one bucket of debt and counts them as clamped', async () => {
+                const tokens = (outcome: string): Promise<number> =>
+                    metricValue('cdp_email_ses_copy_tokens_total', { outcome })
+                const debtRatioSum = (): Promise<number> =>
+                    metricValue('cdp_email_ses_copy_debt_ratio', {}, 'cdp_email_ses_copy_debt_ratio_sum')
+                const [chargedBefore, clampedBefore, debtBefore] = [
+                    await tokens('charged'),
+                    await tokens('clamped'),
+                    await debtRatioSum(),
+                ]
+                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc: copies(25) })
+
+                await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation)
+
+                expect(await tokensLeft(30)).toBe(10)
+                expect(await tokens('charged')).toBe(chargedBefore + 20)
+                expect(await tokens('clamped')).toBe(clampedBefore + 5)
+                expect(await debtRatioSum()).toBe(debtBefore + 1)
             })
 
             it('counts the copies without charging them when no bucket is configured', async () => {
