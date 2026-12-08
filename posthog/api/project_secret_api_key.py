@@ -1,6 +1,7 @@
 from collections.abc import Iterable
 from typing import Any, cast
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
@@ -119,14 +120,31 @@ TOKEN_CANNOT_ISSUE_GATEWAY_KEYS = (
 )
 
 
+SESSION_KEY_ISSUED_AT_REAUTH_KEY = "project_secret_api_key_issued_at_reauth"
+
+
+def _session_reauth_is_unspent(request: Request) -> bool:
+    if not reauth_is_fresh(request.session):
+        return False
+    last_reauth_at = request.session.get(settings.SESSION_LAST_REAUTH_AT_KEY)
+    return request.session.get(SESSION_KEY_ISSUED_AT_REAUTH_KEY) != last_reauth_at
+
+
 def _enforce_caller_may_issue_key(request: Request, scopes: Iterable[str]) -> None:
     if is_impersonated(request):
         raise PermissionDenied(IMPERSONATION_CANNOT_ISSUE_KEYS)
     if isinstance(request.successful_authenticator, SessionAuthentication):
-        if not reauth_is_fresh(request.session):
+        if not _session_reauth_is_unspent(request):
             raise PermissionDenied(STALE_SESSION_CANNOT_ISSUE_KEYS, code="sensitive_action_required_reauth")
     elif "llm_gateway:read" in scopes:
         raise PermissionDenied(TOKEN_CANNOT_ISSUE_GATEWAY_KEYS)
+
+
+def _spend_session_reauth(request: Request) -> None:
+    if isinstance(request.successful_authenticator, SessionAuthentication):
+        last_reauth_at = request.session.get(settings.SESSION_LAST_REAUTH_AT_KEY)
+        assert last_reauth_at is not None
+        request.session[SESSION_KEY_ISSUED_AT_REAUTH_KEY] = last_reauth_at
 
 
 def _enforce_caller_may_grant_scopes(request: Request, view: "ProjectSecretAPIKeyViewSet", scopes: list[str]) -> None:
@@ -250,7 +268,8 @@ class ProjectSecretAPIKeySerializer(serializers.ModelSerializer):
         existing = set(self.instance.scopes or []) if self.instance is not None else set()
         added = [scope for scope in scopes if scope not in existing]
         # Renaming a key or narrowing its scopes issues nothing, so only creating or widening one is gated.
-        if self.instance is None or added:
+        self._issues_key = self.instance is None or bool(added)
+        if self._issues_key:
             _enforce_caller_may_issue_key(self.context["request"], added)
         _enforce_caller_may_grant_scopes(self.context["request"], self.context["view"], added)
         if "llm_gateway:read" in added:
@@ -284,11 +303,18 @@ class ProjectSecretAPIKeySerializer(serializers.ModelSerializer):
                 scopes=validated_data["scopes"],
             )
             project_secret_api_key._value = key_value  # type: ignore
+            _spend_session_reauth(self.context["request"])
             return project_secret_api_key
         except IntegrityError as e:
             if "unique_team_label" in str(e):
                 raise ValidationError(f"Project secret API key with label '{validated_data['label']}' already exists.")
             raise
+
+    def update(self, instance: ProjectSecretAPIKey, validated_data: dict) -> ProjectSecretAPIKey:
+        instance = super().update(instance, validated_data)
+        if getattr(self, "_issues_key", False):
+            _spend_session_reauth(self.context["request"])
+        return instance
 
     def roll(self, project_secret_api_key: ProjectSecretAPIKey) -> ProjectSecretAPIKey:
         key_value = generate_random_token_secret()
@@ -378,4 +404,5 @@ class ProjectSecretAPIKeyViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         _enforce_caller_may_grant_scopes(request, self, scopes)
         serializer = cast(ProjectSecretAPIKeySerializer, self.get_serializer(instance))
         serializer.roll(instance)
+        _spend_session_reauth(request)
         return response.Response(serializer.data, status=status.HTTP_200_OK)
