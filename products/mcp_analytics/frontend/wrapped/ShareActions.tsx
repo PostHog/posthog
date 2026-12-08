@@ -2,8 +2,7 @@ import { useActions, useValues } from 'kea'
 import { useRef, useState } from 'react'
 
 import { IconDownload } from '@posthog/icons'
-import { lemonToast } from '@posthog/lemon-ui'
-import { Button } from '@posthog/quill'
+import { LemonButton, lemonToast } from '@posthog/lemon-ui'
 
 import { downloadBlob } from 'lib/components/ExportButton/exporter'
 import { teamLogic } from 'scenes/teamLogic'
@@ -51,16 +50,16 @@ export function ShareActions(): JSX.Element | null {
                     year={wrapped.year}
                 />
             </div>
-            <Button
-                variant="primary"
-                className="MCPWrapped__button"
+            <LemonButton
+                type="primary"
+                className="MCPWrapped__download"
+                icon={<IconDownload />}
                 onClick={() => void download()}
                 loading={busy}
                 data-attr="mcp-wrapped-share-download"
             >
-                <IconDownload />
                 Download
-            </Button>
+            </LemonButton>
         </div>
     )
 }
