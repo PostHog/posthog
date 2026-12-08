@@ -1016,6 +1016,11 @@ pub struct Config {
     #[envconfig(from = "DEFINITIONS_BILLABLE_CACHE_TTL_SECONDS", default = "3600")]
     pub definitions_billable_cache_ttl_seconds: u64,
 
+    // In-memory memo of whether a personal-key user may read a team's flag definitions.
+    // Nothing evicts an entry early, so the TTL is how long a revoked user keeps access on a pod.
+    #[envconfig(from = "FLAG_DEFINITIONS_ACCESS_CACHE_TTL_SECONDS", default = "60")]
+    pub flag_definitions_access_cache_ttl_seconds: u64,
+
     // Write an S3 hit back into Redis so the next reader for that key is served by Redis
     // instead of paying another S3 read. Applies to the team metadata and remote config
     // hypercaches, which have no in-process cache in front of them. 0 disables.
@@ -1434,6 +1439,7 @@ impl Config {
             team_negative_cache_ttl_seconds: 30,
             definitions_billable_cache_capacity: 100_000,
             definitions_billable_cache_ttl_seconds: 3_600,
+            flag_definitions_access_cache_ttl_seconds: 60,
             hypercache_read_repair_ttl_seconds: 600,
             skip_pg_team_fallback: FlexBool(false),
             service_mode: ServiceMode::All,

@@ -140,14 +140,19 @@ impl FlagAccess {
         }
     }
 
-    /// Django's `has_permission` for a view with `requires_resource_level_access`: access to the
-    /// project, and viewer access to the feature flag resource itself. A grant on single flags
-    /// does not count, because the caller receives every flag.
+    /// Access to the project and viewer access to every feature flag, for a caller that receives
+    /// every flag in one payload. A grant on single flags does not count, and a rule that denies
+    /// the caller one flag refuses the whole request, because the payload cannot omit that flag.
+    /// The refusal ignores flag authorship, which the payload lookup does not know.
     pub fn allows_all_flags(&self) -> bool {
         match self {
             Self::NoMembership => false,
             Self::Unrestricted => true,
-            Self::Rules(rules) => rules.allows_project() && rules.allows_flag_resource_level(),
+            Self::Rules(rules) => {
+                rules.allows_project()
+                    && rules.allows_flag_resource_level()
+                    && rules.allows_every_flag_object()
+            }
         }
     }
 
@@ -316,15 +321,24 @@ impl AccessRules {
         if created_by_id == Some(self.user_id) {
             return true;
         }
-        let flag_id = flag_id.to_string();
+        self.allows_flag_object(&flag_id.to_string())
+    }
+
+    fn allows_flag_object(&self, flag_id: &str) -> bool {
         let object: Vec<Rule<FlagLevel>> = self
             .flag_objects
             .iter()
-            .filter(|(id, _)| *id == flag_id)
+            .filter(|(id, _)| id == flag_id)
             .map(|(_, rule)| *rule)
             .collect();
-        let resource = resource_level(&self.flags);
-        object_level(&object, resource) >= FlagLevel::Viewer
+        object_level(&object, resource_level(&self.flags)) >= FlagLevel::Viewer
+    }
+
+    /// A flag without rules inherits the resource level, which the caller checks separately.
+    fn allows_every_flag_object(&self) -> bool {
+        self.flag_objects
+            .iter()
+            .all(|(flag_id, _)| self.allows_flag_object(flag_id))
     }
 }
 
@@ -360,8 +374,9 @@ pub(crate) async fn project_id_for_team(
 }
 
 /// Remembers, per team and user, whether a personal-key user may read the team's feature flags.
-/// SDKs poll `/flags/definitions` often. A cached answer keeps those polls off Postgres. A
-/// changed access rule takes effect when the entry expires.
+/// SDKs poll `/flags/definitions` often. A cached answer keeps those polls off Postgres.
+/// Nothing evicts an entry early, so a changed access rule takes effect on each pod when its
+/// entry expires, which is up to the cache TTL after the change.
 #[derive(Clone)]
 pub struct FlagDefinitionsAccessCache {
     entries: moka::future::Cache<(i32, i32), bool>,
@@ -500,7 +515,12 @@ mod tests {
     #[case::no_rules(&[], &[], true)]
     #[case::resource_none(&[(Everyone, "none")], &[], false)]
     #[case::resource_none_with_grant_on_one_flag(&[(Everyone, "none")], &[(OTHER_FLAG_ID, Member, "viewer")], false)]
-    #[case::resource_viewer_with_none_on_one_flag(&[(Everyone, "viewer")], &[(FLAG_ID, Member, "none")], true)]
+    #[case::member_none_on_one_flag(&[(Everyone, "viewer")], &[(FLAG_ID, Member, "none")], false)]
+    #[case::everyone_none_on_one_flag(&[], &[(FLAG_ID, Everyone, "none")], false)]
+    #[case::role_none_on_one_flag(&[(Everyone, "viewer")], &[(FLAG_ID, Role, "none")], false)]
+    #[case::none_on_one_of_two_flags(&[], &[(FLAG_ID, Everyone, "viewer"), (OTHER_FLAG_ID, Everyone, "none")], false)]
+    #[case::member_viewer_beats_everyone_none(&[], &[(FLAG_ID, Everyone, "none"), (FLAG_ID, Member, "viewer")], true)]
+    #[case::grants_on_every_flag_object(&[(Everyone, "viewer")], &[(FLAG_ID, Member, "editor"), (OTHER_FLAG_ID, Member, "viewer")], true)]
     fn test_all_flags_access(
         #[case] flags: &[(Subject, &str)],
         #[case] flag_objects: &[(i32, Subject, &str)],

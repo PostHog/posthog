@@ -454,7 +454,7 @@ where
         ),
         flag_definitions_access_cache: FlagDefinitionsAccessCache::new(
             FLAG_DEFINITIONS_ACCESS_CACHE_CAPACITY,
-            std::time::Duration::from_secs(config.auth_token_cache_ttl_seconds),
+            std::time::Duration::from_secs(config.flag_definitions_access_cache_ttl_seconds),
         ),
         cohort_membership_provider,
         auth_token_cache,
