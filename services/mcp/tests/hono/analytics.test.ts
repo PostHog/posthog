@@ -437,10 +437,10 @@ describe('Hono MCP analytics contexts', () => {
             false,
         ],
         [
-            'a forwarded persons read',
+            'a forwarded read of any other route',
             'posthog-connection-forward',
             { id: '1', method: 'GET', path: 'api/projects/7/persons/' },
-            true,
+            false,
         ],
         [
             'an email document edit in a connected project',

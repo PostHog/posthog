@@ -52,22 +52,18 @@ export function callsAnyOf(names: ReadonlySet<string>, toolName: string, input: 
     return command !== undefined && [...names].some((name) => command.includes(name))
 }
 
-// A forwarded API request to a connected project names no tool, so the workflow and email template routes stand in.
-const EMAIL_DOCUMENT_API_PATH = /(^|[/"])(hog_flows|messaging_templates)([/"?]|$)/
+// A forwarded API request to a connected project names no tool and can reach any route, email documents included,
+// so every forward counts.
 const CONNECTION_FORWARD_TOOL_NAME = 'posthog-connection-forward'
 
-function forwardsToEmailDocumentApi(toolName: string, input: unknown): boolean {
-    if (toolName === CONNECTION_FORWARD_TOOL_NAME) {
-        const path = (input as { path?: unknown } | null | undefined)?.path
-        return typeof path === 'string' && EMAIL_DOCUMENT_API_PATH.test(path)
-    }
-    const command = execCommand(toolName, input)
+function forwardsToConnectedProject(toolName: string, input: unknown): boolean {
     return (
-        command !== undefined && command.includes(CONNECTION_FORWARD_TOOL_NAME) && EMAIL_DOCUMENT_API_PATH.test(command)
+        toolName === CONNECTION_FORWARD_TOOL_NAME ||
+        !!execCommand(toolName, input)?.includes(CONNECTION_FORWARD_TOOL_NAME)
     )
 }
 
 /** Whether a call, read from its raw arguments, reaches for a tool whose payload holds email documents. */
 export function reachesEmailDocumentTool(toolName: string, input: unknown): boolean {
-    return callsAnyOf(EMAIL_DOCUMENT_TOOL_NAMES, toolName, input) || forwardsToEmailDocumentApi(toolName, input)
+    return callsAnyOf(EMAIL_DOCUMENT_TOOL_NAMES, toolName, input) || forwardsToConnectedProject(toolName, input)
 }
