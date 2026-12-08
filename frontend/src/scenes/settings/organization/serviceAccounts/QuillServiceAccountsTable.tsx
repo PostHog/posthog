@@ -90,7 +90,7 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
                                 }
                                 data-attr="service-account-manage"
                             >
-                                Manage service account
+                                Manage credentials
                             </DropdownMenuItem>
                             <DropdownMenuItem
                                 variant={row.original.is_active ? 'destructive' : 'default'}

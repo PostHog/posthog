@@ -95,7 +95,7 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                                     placement="bottom-end"
                                     items={[
                                         {
-                                            label: 'Manage service account',
+                                            label: 'Manage credentials',
                                             to: urls.serviceAccount(account.id),
                                             'data-attr': 'service-account-manage',
                                         },

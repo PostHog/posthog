@@ -8,7 +8,7 @@ import { serviceAccountsDisableCreate, serviceAccountsEnableCreate } from '~/gen
 import type { ServiceAccountApi } from '~/generated/core/api.schemas'
 
 export function accountStatusAction(account: ServiceAccountApi): string {
-    return account.is_active ? 'Disable service account' : 'Enable service account'
+    return account.is_active ? 'Disable' : 'Enable'
 }
 
 export function confirmAccountStatusChange(
