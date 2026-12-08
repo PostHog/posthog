@@ -130,6 +130,12 @@ jobs:
                         - '!.semgrep/**'
                         - '!docs/**'
                         - '!services/**'
+                        # Machine-written data, listed here and in semgrep-general's
+                        # --exclude list. They are three of the files the general scan is
+                        # slowest on and it has never reported a finding in them.
+                        - '!pnpm-lock.yaml'
+                        - '!uv.lock'
+                        - '!hoglint.ledger'
                       # Keep these paths aligned with semgrep-devex's scan targets.
                       # The test sleep step can target any changed Python file, so '**/*.py' is listed too.
                       devex:
@@ -448,8 +454,9 @@ jobs:
         needs: changes
         if: needs.changes.outputs.general == 'true'
         runs-on: ubuntu-24.04
-        # The scan itself sits around 12 minutes, so 20 left too little headroom
-        # for a slow runner and the job was tripping the timeout.
+        # A full scan is a couple of minutes now that the generated files are out of it,
+        # so most of the 30-minute budget is headroom for a slow runner and a cold fetch
+        # of the rule packs.
         timeout-minutes: 30
 
         env:
@@ -478,6 +485,12 @@ jobs:
             # .semgrep/rules/security/ gates nothing until it is named here. The jobs
             # that load that whole directory restrict their targets to trees that hold
             # no workflow file.
+            # The three generated files are excluded here rather than in the action: they
+            # are machine-written data, not source. `p/trailofbits` is 84% of a full scan
+            # and those files are most of it. Measured on a 16-vCPU host with --jobs 4,
+            # the pack took 439s over these three files and 50s over every other target
+            # of this job, and the whole rule set reported no finding in any of them.
+            # Keep this list aligned with the `general` path filter, which skips them too.
             - name: Run Semgrep
               uses: ./.github/actions/semgrep-ci
               with:
@@ -505,6 +518,9 @@ jobs:
                       --exclude /.semgrep
                       --exclude /docs
                       --exclude /services
+                      --exclude /pnpm-lock.yaml
+                      --exclude /uv.lock
+                      --exclude /hoglint.ledger
                       --jobs 4
 
     # Devex / hygiene rules. Two passes:
