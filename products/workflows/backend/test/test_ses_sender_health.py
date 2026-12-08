@@ -33,7 +33,11 @@ ERROR_TRACKING_HOST = "https://error-tracking.example.com"
 class TestSesSenderHealth(EmailDomainApiTestCase):
     def deliver_notices(self) -> None:
         self.enterContext(override_settings(EMAIL_HOST="localhost"))
-        self.enterContext(patch("posthoganalytics.feature_enabled", return_value=True))
+        self.enterContext(
+            patch(
+                "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == "real-time-notifications"
+            )
+        )
 
     def sender_config(self, integration_id: int) -> dict:
         response = self.client.get(f"/api/projects/{self.team.id}/integrations/{integration_id}")
