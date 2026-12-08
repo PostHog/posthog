@@ -23,18 +23,18 @@ teams:
         slack: '#team-ai-research'
         # The team keeps bot output out of its own channel, so automation posts here instead.
         notifications: '#bots-ai-research'
+    # Shares a channel with team-warehouse-sources, which keeps the daily stamphog digest out of it.
     batch-exports:
-        slack: '#team-batch-exports'
+        slack: '#team-warehouse-pipelines'
         notifications:
-            flaky_report: '#team-warehouse-pipelines'
+            stamphog: false
     clickhouse:
         slack: '#team-clickhouse'
     conversations:
         slack: '#team-conversations'
         notifications: '#support-conversations'
     hogql:
-        notifications:
-            flaky_report: '#team-hogql'
+        slack: '#team-hogql'
     mcp-analytics:
         slack: '#team-mcp-analytics'
     platform-ux:
@@ -65,8 +65,7 @@ teams:
             mcp_tool_health: '#team-warehouse-pipelines'
             stamphog: false
     team-wizard-docs:
-        notifications:
-            flaky_report: '#team-wizard-and-docs'
+        slack: '#team-wizard-and-docs'
 rules:
     - match: Dockerfile.llm-analytics
       owners: team-ai-observability
