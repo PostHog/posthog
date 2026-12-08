@@ -200,7 +200,7 @@ class ServiceAccountViewSet(
 
     def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
         queryset = operations.service_accounts(self.organization)
-        if self.action in {"create_api_key", "update_api_key", "delete_api_key", "roll_api_key"}:
+        if self.action in {"create_api_key", "update_api_key", "delete_api_key", "roll_api_key", "disable", "enable"}:
             queryset = queryset.select_for_update(of=("self", "user"), no_key=True)
         return queryset
 
@@ -331,17 +331,19 @@ class ServiceAccountViewSet(
 
     @action(methods=["POST"], detail=True)
     @validated_request(responses={200: ServiceAccountSerializer})
+    @transaction.atomic
     def disable(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         membership = self.get_object()
-        membership = operations.set_service_account_active(self.organization, membership.user.uuid, is_active=False)
+        operations.set_service_account_active(membership, is_active=False)
         self._log_account_activity(membership, "disabled")
         return Response(self.get_serializer(membership).data)
 
     @action(methods=["POST"], detail=True)
     @validated_request(responses={200: ServiceAccountSerializer})
+    @transaction.atomic
     def enable(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         membership = self.get_object()
-        membership = operations.set_service_account_active(self.organization, membership.user.uuid, is_active=True)
+        operations.set_service_account_active(membership, is_active=True)
         self._log_account_activity(membership, "enabled")
         return Response(self.get_serializer(membership).data)
 
