@@ -1777,6 +1777,20 @@ class GroupsTypesViewSetTestCase(APIBaseTest):
         super().setUp()
         self.url = f"/api/projects/{self.team.id}/groups_types"
 
+    def _set_member_project_access(self) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        AccessControl.objects.create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.id),
+            access_level="member",
+        )
+
     def test_delete(self):
         group_type_data = {
             "team": self.team,
@@ -1803,6 +1817,20 @@ class GroupsTypesViewSetTestCase(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
+    def test_member_cannot_delete_group_type(self):
+        group_type = create_group_type_mapping(
+            team=self.team, project=self.project, group_type="organization", group_type_index=0
+        )
+        self._set_member_project_access()
+
+        response = self.client.delete(self.url + f"/{group_type.group_type_index}")
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        remaining_indices = [
+            mapping["group_type_index"] for mapping in get_group_types_for_project(self.team.project_id)
+        ]
+        self.assertIn(group_type.group_type_index, remaining_indices)
+
     def test_create_detail_dashboard(self):
         create_group_type_mapping(team=self.team, project=self.project, group_type="organization", group_type_index=0)
 
@@ -1813,6 +1841,29 @@ class GroupsTypesViewSetTestCase(APIBaseTest):
         self.assertEqual(data["group_type"], "organization")
         self.assertEqual(data["group_type_index"], 0)
         self.assertIsNotNone(data["detail_dashboard"])
+
+    def test_member_cannot_create_detail_dashboard(self):
+        self._set_member_project_access()
+        create_group_type_mapping(team=self.team, project=self.project, group_type="organization", group_type_index=0)
+
+        response = self.client.put(self.url + "/create_detail_dashboard", {"group_type_index": 0})
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        group_type = get_group_type_mapping_instance(project_id=self.team.project_id, group_type_index=0)
+        self.assertIsNone(group_type.detail_dashboard_id)
+
+    def test_member_cannot_set_default_columns(self):
+        self._set_member_project_access()
+        create_group_type_mapping(team=self.team, project=self.project, group_type="organization", group_type_index=0)
+
+        response = self.client.put(
+            self.url + "/set_default_columns",
+            {"group_type_index": 0, "default_columns": ["name"]},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        group_type = get_group_type_mapping_instance(project_id=self.team.project_id, group_type_index=0)
+        self.assertIsNone(group_type.default_columns)
 
     def _seed_cache(self):
         """Populate both cache keys with well-formed but stale data so we can verify invalidation."""
@@ -1969,19 +2020,7 @@ class GroupsTypesViewSetTestCase(APIBaseTest):
         group_type = create_group_type_mapping(
             team=self.team, project=self.project, group_type="organization", group_type_index=0
         )
-        self.organization_membership.level = OrganizationMembership.Level.MEMBER
-        self.organization_membership.save()
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
-        ]
-        self.organization.save()
-        # Grant member-level (not admin) project access so the request reaches the serializer
-        AccessControl.objects.create(
-            team=self.team,
-            resource="project",
-            resource_id=str(self.team.id),
-            access_level="member",
-        )
+        self._set_member_project_access()
 
         response = self.client.patch(
             self.url + "/update_metadata",

@@ -1,9 +1,11 @@
 from typing import Any, cast
 
 from rest_framework import serializers, viewsets
+from rest_framework.exceptions import PermissionDenied
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.models import GroupUsageMetric
+from posthog.synthetic_user import SyntheticUser
 
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
@@ -145,5 +147,19 @@ class GroupUsageMetricViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     queryset = GroupUsageMetric.objects.all()
     serializer_class = GroupUsageMetricSerializer
 
+    def _require_project_admin(self) -> None:
+        user_access_control = self.user_access_control
+        if (
+            user_access_control.access_controls_supported
+            and not isinstance(user_access_control.user, SyntheticUser)
+            and not user_access_control.check_access_level_for_object(self.team, "admin")
+        ):
+            raise PermissionDenied()
+
     def perform_create(self, serializer: serializers.BaseSerializer) -> None:
+        self._require_project_admin()
         serializer.save(team=self.team, group_type_index=self.parents_query_dict["group_type_index"])
+
+    def perform_destroy(self, instance: GroupUsageMetric) -> None:
+        self._require_project_admin()
+        super().perform_destroy(instance)

@@ -13,7 +13,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, PolymorphicProxySerializer, extend_schema_field, inline_serializer
 from opentelemetry import trace
 from rest_framework import mixins, request, response, serializers, status, viewsets
-from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 
 from posthog.schema import ProductKey
 
@@ -57,6 +57,7 @@ from posthog.models.group_type_mapping import (
 from posthog.models.user import User
 from posthog.personhog_client.converters import GroupTypeMappingResult
 from posthog.ph_client import feature_enabled_or_false
+from posthog.synthetic_user import SyntheticUser
 from posthog.utils import str_to_bool
 
 from products.access_control.backend.facade import api as access_control_api
@@ -173,6 +174,15 @@ class GroupsTypesViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     sharing_enabled_actions = ["list"]
     lookup_field = "group_type_index"
 
+    def _require_project_admin(self) -> None:
+        user_access_control = self.user_access_control
+        if (
+            user_access_control.access_controls_supported
+            and not isinstance(user_access_control.user, SyntheticUser)
+            and not user_access_control.check_access_level_for_object(self.team, "admin")
+        ):
+            raise PermissionDenied()
+
     @extend_schema(responses={200: GroupTypeSerializer(many=True)})
     def list(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         rows = get_group_types_for_project(self.team.project_id, caller_tag="groups/list")
@@ -226,6 +236,7 @@ class GroupsTypesViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     @extend_schema(request=GroupTypeCreateDetailDashboardSerializer, responses={200: GroupTypeSerializer})
     @action(methods=["PUT"], detail=False)
     def create_detail_dashboard(self, request: request.Request, **kw: Any) -> response.Response:
+        self._require_project_admin()
         try:
             group_type_mapping = get_group_type_mapping_instance(
                 self.team.project_id,
@@ -259,6 +270,7 @@ class GroupsTypesViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         return response.Response(self.get_serializer(group_type_mapping).data)
 
     def destroy(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
+        self._require_project_admin()
         group_type_index = int(kwargs[self.lookup_field])
         try:
             instance = get_group_type_mapping_instance(
@@ -277,6 +289,7 @@ class GroupsTypesViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     @extend_schema(request=GroupTypeSetDefaultColumnsSerializer, responses={200: GroupTypeSerializer})
     @action(methods=["PUT"], detail=False)
     def set_default_columns(self, request: request.Request, **kw: Any) -> response.Response:
+        self._require_project_admin()
         try:
             group_type_mapping = get_group_type_mapping_instance(
                 self.team.project_id,

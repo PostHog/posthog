@@ -30,6 +30,20 @@ class GroupUsageMetricViewSetTestCase(APIBaseTest):
             f"/api/projects/{self.other_team.id}/groups_types/{str(self.other_group_type.group_type_index)}/metrics"
         )
 
+    def _set_member_project_access(self) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        AccessControl.objects.create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.id),
+            access_level="member",
+        )
+
     def assertFields(self, data, metric):
         self.assertEqual(data["id"], str(metric.id))
         self.assertEqual(data["name"], metric.name)
@@ -70,6 +84,14 @@ class GroupUsageMetricViewSetTestCase(APIBaseTest):
         )
         self.assertIsNotNone(metric.bytecode, "Should set bytecode automatically")
 
+    def test_member_cannot_create_metric(self):
+        self._set_member_project_access()
+
+        response = self.client.post(self.url, {"name": "Events", "filters": {"foo": "bar"}})
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertFalse(GroupUsageMetric.objects.filter(team=self.team, name="Events").exists())
+
     def test_retrieve(self):
         metric = self._create_metric()
         url = f"{self.url}/{metric.id}"
@@ -109,6 +131,15 @@ class GroupUsageMetricViewSetTestCase(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(GroupUsageMetric.objects.filter(id=metric.id).exists())
+
+    def test_member_cannot_delete_metric(self):
+        metric = self._create_metric()
+        self._set_member_project_access()
+
+        response = self.client.delete(f"{self.url}/{metric.id}")
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertTrue(GroupUsageMetric.objects.filter(id=metric.id).exists())
 
     def test_partial_update(self):
         metric = self._create_metric()
@@ -203,19 +234,7 @@ class GroupUsageMetricViewSetTestCase(APIBaseTest):
     def test_non_admin_cannot_update_metric(self):
         metric = self._create_metric()
         url = f"{self.url}/{metric.id}"
-        self.organization_membership.level = OrganizationMembership.Level.MEMBER
-        self.organization_membership.save()
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
-        ]
-        self.organization.save()
-        # Grant member-level (not admin) project access so the request reaches the serializer
-        AccessControl.objects.create(
-            team=self.team,
-            resource="project",
-            resource_id=str(self.team.id),
-            access_level="member",
-        )
+        self._set_member_project_access()
 
         response = self.client.patch(url, {"name": "Should not update"})
 
