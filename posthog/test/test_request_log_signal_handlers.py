@@ -89,6 +89,16 @@ class TestRequestLogSignalHandlers(SimpleTestCase):
                 "GET /api/projects/1/aeo_prompts/citations/?domain=<redacted>&url=<redacted>",
             ),
             (
+                "push_log_search",
+                "GET /api/projects/1/transactional_push_log/?search=ada%40example.com&limit=50",
+                "GET /api/projects/1/transactional_push_log/?search=<redacted>&limit=<redacted>",
+            ),
+            (
+                "push_status_by_key",
+                "GET /api/messaging/pushes/status/?idempotency_key=order-42&template_id=0190",
+                "GET /api/messaging/pushes/status/?idempotency_key=<redacted>&template_id=<redacted>",
+            ),
+            (
                 "same_params_kept_elsewhere",
                 "GET /api/projects/1/insights/?search=funnel",
                 "GET /api/projects/1/insights/?search=funnel",

@@ -14,6 +14,9 @@ CREDENTIAL_QUERY_PARAMS = frozenset({"personal_api_key", "token", "access_token"
 # AI visibility reads take a project's unpublished keywords, brands, domains and URLs as plain query params,
 # under more names than a list would keep up with, so every value on those routes is redacted.
 AI_VISIBILITY_PATH_MARKER = "/aeo_"
+# The push log is searched by a person's distinct ID, often an email address, and a push status is read by the
+# idempotency key a customer chose, such as an order number.
+PUSH_PATH_MARKERS = ("/transactional_push_log", "/messaging/pushes")
 _REDACTED = "<redacted>"
 
 
@@ -21,7 +24,7 @@ def redact_credential_query_params(request_line: str) -> str:
     path, separator, query = request_line.partition("?")
     if not separator:
         return request_line
-    redact_every_value = AI_VISIBILITY_PATH_MARKER in path
+    redact_every_value = AI_VISIBILITY_PATH_MARKER in path or any(marker in path for marker in PUSH_PATH_MARKERS)
     params = query.split("&")
     for index, param in enumerate(params):
         name, has_value, _ = param.partition("=")

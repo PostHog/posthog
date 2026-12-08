@@ -607,13 +607,17 @@ def check_transactional_update(template_id: UUID, team_id: int, fields: dict[str
     """Raise when an update would leave a transactional template unable to send. `fields` are validated
     serializer fields, where `message_category` holds a category id."""
     template = MessageTemplate.objects.get(team_id=team_id, id=template_id)
-    if not template.transactional_hog_flow_id or fields.get("deleted"):
+    if not template.transactional_hog_flow_id:
+        return
+    # Checked before a delete too: the push status API trusts the type of a template, deleted or not, to know
+    # which workflow's runs are pushes.
+    if fields.get("type", template.type) != template.type:
+        raise TemplateNotSendable("A transactional template can't change between email and push.")
+    if fields.get("deleted"):
         return
     # A link to a deleted workflow no longer restricts the template. The sync after the update clears it.
     if not _workflow_exists(team_id, template.transactional_hog_flow_id):
         return
-    if fields.get("type", template.type) != template.type:
-        raise TemplateNotSendable("A transactional template can't change between email and push.")
     check_sendable(
         team_id,
         template_type=template.type,
