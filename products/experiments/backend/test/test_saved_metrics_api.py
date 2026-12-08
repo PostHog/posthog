@@ -374,6 +374,91 @@ class TestExperimentSavedMetricsCRUD(APILicensedTest):
         self.assertEqual(response.json()["count"], 2)
         self.assertEqual({row["name"] for row in response.json()["results"]}, {"Open metric", "Own blocked metric"})
 
+    def _create_hidden_metric(self, query: dict) -> ExperimentSavedMetric:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        metric = ExperimentSavedMetric.objects.create(
+            team=self.team,
+            name="Hidden metric",
+            query=query,
+            created_by=self._create_user("hidden-metric-owner@posthog.com"),
+        )
+        AccessControl.objects.create(
+            team=self.team, resource="experiment_saved_metric", resource_id=str(metric.pk), access_level="none"
+        )
+        return metric
+
+    @parameterized.expand(
+        [
+            (
+                "current",
+                {
+                    "kind": "ExperimentMetric",
+                    "metric_type": "mean",
+                    "source": {"kind": "EventsNode", "event": "$pageview"},
+                },
+            ),
+            ("legacy", {"kind": "ExperimentTrendsQuery"}),
+        ]
+    )
+    def test_linking_a_metric_the_user_cannot_view_is_denied(self, _name: str, query: dict) -> None:
+        metric = self._create_hidden_metric(query)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/experiments/",
+            {
+                "name": "Linking experiment",
+                "feature_flag_key": "linking-hidden-metric",
+                "saved_metrics_ids": [{"id": metric.pk, "metadata": {"type": "primary"}}],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
+        self.assertNotIn(metric.name, response.content.decode())
+        self.assertFalse(ExperimentToSavedMetric.objects.filter(saved_metric=metric).exists())
+
+    def test_update_keeps_a_hidden_metric_already_linked_but_cannot_add_one(self) -> None:
+        metric = self._create_hidden_metric(
+            {"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "EventsNode", "event": "$pageview"}}
+        )
+        links = [{"id": metric.pk, "metadata": {"type": "primary"}}]
+        linked_experiment = Experiment.objects.create(
+            team=self.team,
+            name="Linked by its owner",
+            created_by=metric.created_by,
+            feature_flag=FeatureFlag.objects.create(
+                team=self.team, key="linked-by-owner", created_by=metric.created_by
+            ),
+        )
+        ExperimentToSavedMetric.objects.create(
+            experiment=linked_experiment, saved_metric=metric, metadata={"type": "primary"}
+        )
+        own_experiment = Experiment.objects.create(
+            team=self.team,
+            name="Own experiment",
+            created_by=self.user,
+            feature_flag=FeatureFlag.objects.create(team=self.team, key="own-experiment", created_by=self.user),
+        )
+
+        resend = self.client.patch(
+            f"/api/projects/{self.team.id}/experiments/{linked_experiment.pk}/",
+            {"name": "Renamed", "saved_metrics_ids": links},
+            format="json",
+        )
+        add = self.client.patch(
+            f"/api/projects/{self.team.id}/experiments/{own_experiment.pk}/",
+            {"saved_metrics_ids": links},
+            format="json",
+        )
+
+        self.assertEqual(resend.status_code, status.HTTP_200_OK, resend.content)
+        self.assertEqual(add.status_code, status.HTTP_403_FORBIDDEN, add.content)
+        self.assertNotIn(metric.name, add.content.decode())
+        self.assertFalse(ExperimentToSavedMetric.objects.filter(experiment=own_experiment).exists())
+
     def test_create_saved_metric_without_uuid_gets_one_and_can_be_attached(self) -> None:
         response = self.client.post(
             f"/api/projects/{self.team.id}/experiment_saved_metrics/",

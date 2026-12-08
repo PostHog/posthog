@@ -66,6 +66,7 @@ from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.approvals.backend.actions.experiments import LaunchExperimentAction
 from products.approvals.backend.ownership import scope_by_owner_enabled
 from products.approvals.backend.policies import PolicyEngine
@@ -1090,8 +1091,14 @@ class ExperimentService:
                     seen.add(uuid)
 
     @staticmethod
-    def validate_saved_metrics_ids(saved_metrics_ids: list | None, team_id: int) -> None:
-        """Validate saved metric references accepted by the API layer."""
+    def validate_saved_metrics_ids(
+        saved_metrics_ids: list | None, team: Team, *, user: Any, experiment_id: int | None = None
+    ) -> None:
+        """Validate saved metric references accepted by the API layer, and that ``user`` can view each one.
+
+        Metrics already linked to ``experiment_id`` skip the access check, so an update that resends the
+        links a colleague added still goes through.
+        """
         if saved_metrics_ids is None:
             return
 
@@ -1114,10 +1121,13 @@ class ExperimentService:
 
         saved_metrics = ExperimentSavedMetric.objects.filter(
             id__in=[saved_metric["id"] for saved_metric in saved_metrics_ids],
-            team_id=team_id,
+            team_id=team.id,
         )
         if saved_metrics.count() != len(saved_metrics_ids):
             raise ValidationError("Saved metric does not exist or does not belong to this project")
+
+        # Before any message below names a metric, so a denied caller learns nothing about it.
+        ExperimentService._validate_saved_metrics_access(saved_metrics, team, user=user, experiment_id=experiment_id)
 
         # A linked legacy shared metric turns the whole experiment legacy, which hides all of its results.
         legacy_names = sorted(saved_metrics.filter(query__kind__in=LEGACY_METRIC_KINDS).values_list("name", flat=True))
@@ -1125,6 +1135,37 @@ class ExperimentService:
             raise ValidationError(
                 f"Legacy shared metrics can't be added to an experiment: {', '.join(legacy_names)}. "
                 "Use a shared metric of kind 'ExperimentMetric' instead."
+            )
+
+    @staticmethod
+    def _validate_saved_metrics_access(
+        saved_metrics: Iterable[ExperimentSavedMetric], team: Team, *, user: Any, experiment_id: int | None
+    ) -> None:
+        # Synthetic principals (project secret API keys) and userless system writes bypass access control.
+        if not isinstance(user, User):
+            return
+        linked_ids = (
+            set(
+                ExperimentToSavedMetric.objects.filter(experiment_id=experiment_id).values_list(
+                    "saved_metric_id", flat=True
+                )
+            )
+            if experiment_id is not None
+            else set()
+        )
+        denied = UserAccessControl(user=user, team=team).denied_object_ids(
+            "experiment_saved_metric",
+            [
+                (str(saved_metric.id), team.id, saved_metric.created_by_id)
+                for saved_metric in saved_metrics
+                if saved_metric.id not in linked_ids
+            ],
+            "viewer",
+        )
+        if denied:
+            raise PermissionDenied(
+                f"You don't have viewer access to shared metric(s) {', '.join(denied)}. "
+                "Remove them from the experiment, or ask for access."
             )
 
     @staticmethod
@@ -1247,6 +1288,7 @@ class ExperimentService:
         running_time_calculation = running_time_calculation or {}
         self.validate_experiment_metrics(metrics)
         self.validate_experiment_metrics(metrics_secondary)
+        self.validate_saved_metrics_ids(saved_metrics_ids, self.team, user=self.user)
         validate_metric_action_ids(metrics, self.team, user=self.user)
         validate_metric_action_ids(metrics_secondary, self.team, user=self.user)
         validate_metric_action_ids(
@@ -1274,7 +1316,6 @@ class ExperimentService:
             team=self.team,
             user=self.user,
         )
-        self.validate_saved_metrics_ids(saved_metrics_ids, self.team.id)
         is_draft = start_date is None
         self._reject_live_create_under_launch_policy(is_draft)
 
@@ -3755,7 +3796,9 @@ class ExperimentService:
         before_saved_metrics = self._saved_metric_signature(experiment) if should_report_update else frozenset()
 
         if "saved_metrics_ids" in update_data:
-            self.validate_saved_metrics_ids(update_data["saved_metrics_ids"], self.team.id)
+            self.validate_saved_metrics_ids(
+                update_data["saved_metrics_ids"], self.team, user=self.user, experiment_id=experiment.id
+            )
             saved_metric_uuids = self._collect_saved_metric_uuids(update_data["saved_metrics_ids"])
             # A stored inline metric can carry the uuid of a shared metric this update links, for
             # example one promoted from it. Send that list through the uuid assignment below so the

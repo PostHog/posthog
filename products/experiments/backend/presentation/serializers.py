@@ -40,6 +40,7 @@ from posthog.schema import (
 from posthog.api.documentation import FeatureFlagFiltersSchemaSerializer
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.tagged_item import BULK_UPDATE_TAGS_MAX_TAGS, TAG_NAME_MAX_LENGTH
+from posthog.models.user import User
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
@@ -1098,7 +1099,13 @@ class ExperimentSerializer(ExperimentBaseSerializer):
         return None
 
     def validate_saved_metrics_ids(self, value):
-        experiment_validation.validate_saved_metrics_ids(value, team_id=self.context["team_id"])
+        instance = cast(ExperimentUpdateTarget | None, self.instance)
+        experiment_validation.validate_saved_metrics_ids(
+            value,
+            team=self.context["get_team"](),
+            user=user if isinstance(user := self.context["request"].user, User) else None,
+            experiment_id=instance.id if instance is not None else None,
+        )
         return value
 
     def validate_repository(self, value: str | None) -> str | None:
