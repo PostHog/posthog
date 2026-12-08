@@ -1,4 +1,9 @@
-import { htmlBlockPreviewDocument, uploadedImageDataUrls, uploadedImagePaths } from './htmlBlockPreview'
+import {
+    canPreviewImage,
+    htmlBlockPreviewDocument,
+    uploadedImageDataUrls,
+    uploadedImagePaths,
+} from './htmlBlockPreview'
 
 describe('htmlBlockPreviewDocument', () => {
     const appOrigin = 'https://us.posthog.com'
@@ -66,6 +71,18 @@ describe('htmlBlockPreviewDocument', () => {
             '/uploaded_media/2',
             '/uploaded_media/3',
         ])
+    })
+
+    it.each([
+        ['https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg', true],
+        ['https://us.posthog.com/uploaded_media/0d7a2b8e-5c1f-4b2a-9e33-1f2d3c4b5a69', true],
+        ['/uploaded_media/0d7a2b8e-5c1f-4b2a-9e33-1f2d3c4b5a69', true],
+        ['/api/users/@me/?probe=thumb', false],
+        ['https://us.posthog.com/api/projects/@current/', false],
+        ['https://eu.posthog.com./api/users/@me/', false],
+        ['javascript:alert(1)', false],
+    ])('lets the canvas load %s as a video thumbnail: %s', (url, allowed) => {
+        expect(canPreviewImage(url, 'https://us.posthog.com')).toBe(allowed)
     })
 
     it('turns off nested documents, meta refreshes and referrers', () => {

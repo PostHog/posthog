@@ -43,6 +43,21 @@ function previewSources(html: string, appOrigin: string): string {
     return ['data:', ...origins].join(' ')
 }
 
+/**
+ * Whether the editor can load this image without asking PostHog for anything but an uploaded image. A request to any
+ * other PostHog path would carry the viewer's session.
+ */
+export function canPreviewImage(url: string, appOrigin: string): boolean {
+    if (!URL.canParse(url, appOrigin)) {
+        return false
+    }
+    const parsed = new URL(url, appOrigin)
+    const appSite = siteOf(new URL(appOrigin).hostname)
+    const hostname = parsed.hostname.replace(/\.+$/, '')
+    const onPostHog = hostname === appSite || hostname.endsWith(`.${appSite}`)
+    return /^https?:$/.test(parsed.protocol) && (!onPostHog || /^\/uploaded_media\/[0-9a-f-]+$/i.test(parsed.pathname))
+}
+
 /** The path of an uploaded image on the app, or nothing when the url points elsewhere or can't be read. */
 function uploadedImagePath(url: string, appOrigin: string): string | undefined {
     if (!URL.canParse(url, appOrigin)) {

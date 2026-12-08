@@ -7,6 +7,7 @@ import { IconPlay } from '@posthog/icons'
 
 import { EmailBlockStyle } from '../emailDocument'
 import { VIDEO_PLAY_BUTTON_SIZE, playButtonUrl, safeVideoAttrs, videoThumbnail } from '../emailVideo'
+import { canPreviewImage } from '../htmlBlockPreview'
 import { safeEmailLink, safeImage } from '../renderEmailHtml'
 
 export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): JSX.Element {
@@ -16,6 +17,7 @@ export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): 
     const thumbnail = safeImage(videoThumbnail(attrs))
     // A thumbnail with Liquid in it only becomes an address when the email is sent, so the canvas can't load it.
     const liquid = /\{[{%]/.test(thumbnail)
+    const hidden = !!thumbnail && !liquid && !canPreviewImage(thumbnail, window.location.origin)
     const [failed, setFailed] = useState<string | null>(null)
     const onError = (): void => setFailed(thumbnail)
     const padding = style.padding ?? { top: 8, right: 0, bottom: 8, left: 0 }
@@ -40,19 +42,21 @@ export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): 
             }}
         >
             <div contentEditable={false}>
-                {!thumbnail || liquid || failed === thumbnail ? (
+                {!thumbnail || liquid || hidden || failed === thumbnail ? (
                     <div className="email-canvas-image-empty">
                         <IconPlay className="text-2xl" />
                         <span>
                             {liquid
                                 ? 'The thumbnail is filled in when the email is sent.'
-                                : failed && failed === thumbnail
-                                  ? "This thumbnail couldn't be loaded. Recipients may not see it either."
-                                  : attrs.thumbnail.trim()
-                                    ? "Enter a full image link for the thumbnail in the block's settings."
-                                    : attrs.url
-                                      ? "Choose a thumbnail in the block's settings. Only YouTube links get one automatically."
-                                      : "Add a video link in the block's settings"}
+                                : hidden
+                                  ? "The editor can't show this thumbnail. Recipients still get it."
+                                  : failed && failed === thumbnail
+                                    ? "This thumbnail couldn't be loaded. Recipients may not see it either."
+                                    : attrs.thumbnail.trim()
+                                      ? "Enter a full image link for the thumbnail in the block's settings."
+                                      : attrs.url
+                                        ? "Choose a thumbnail in the block's settings. Only YouTube links get one automatically."
+                                        : "Add a video link in the block's settings"}
                         </span>
                     </div>
                 ) : attrs.playButton && safeEmailLink(attrs.url) ? (
