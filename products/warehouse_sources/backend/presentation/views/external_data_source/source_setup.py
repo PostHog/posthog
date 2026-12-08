@@ -47,6 +47,7 @@ from products.warehouse_sources.backend.facade.api import (
     webhook_issues,
 )
 from products.warehouse_sources.backend.facade.connector_cdc import cleanup_cdc_resources
+from products.warehouse_sources.backend.facade.connector_executor import get_executor
 from products.warehouse_sources.backend.facade.contracts import (
     CREDENTIALS_REFERENCE_INPUT_KEY,
     SharedCredentialsEdit,
@@ -2845,7 +2846,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         try:
             # preview_resource runs its own SSRF host check and bounded live read, so no
             # separate validate_credentials probe — the read is the credential check.
-            result = source.preview_resource(
+            result = get_executor(self.team_id).preview_resource(
+                source_type,
                 cast(CustomSourceConfig, source_config),
                 self.team_id,
                 serializer.validated_data["resource_name"],
