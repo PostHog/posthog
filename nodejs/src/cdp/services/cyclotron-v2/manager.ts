@@ -415,6 +415,7 @@ export class CyclotronV2Manager {
         const upsertClause = job.overwriteExisting
             ? `ON CONFLICT (id) DO UPDATE SET
                  status = 'available',
+                 queue_name = EXCLUDED.queue_name,
                  priority = EXCLUDED.priority,
                  scheduled = EXCLUDED.scheduled,
                  lock_id = NULL,
@@ -500,6 +501,7 @@ export class CyclotronV2Manager {
         const upsertClause = overwriteExisting
             ? `ON CONFLICT (id) DO UPDATE SET
                  status = 'available',
+                 queue_name = EXCLUDED.queue_name,
                  priority = EXCLUDED.priority,
                  scheduled = EXCLUDED.scheduled,
                  lock_id = NULL,

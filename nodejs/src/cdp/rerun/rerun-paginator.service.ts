@@ -6,7 +6,10 @@ import { logger } from '~/common/utils/logger'
 
 import { HogFunctionInvocationGlobalsSchema } from '../schema/cyclotron'
 import { CyclotronJobConflictError } from '../services/cyclotron-v2'
-import { createHogFlowInvocation } from '../services/hogflows/hogflow-executor.service'
+import {
+    HOG_FLOW_BATCH_RUN_QUEUE_PRIORITY,
+    createHogFlowInvocation,
+} from '../services/hogflows/hogflow-executor.service'
 import { HogFlowManagerService } from '../services/hogflows/hogflow-manager.service'
 import { CyclotronJobQueuePostgresV2 } from '../services/job-queue/job-queue-postgres-v2'
 import { JobQueue } from '../services/job-queue/job-queue.interface'
@@ -913,6 +916,10 @@ export class RerunPaginatorService {
 
             invocation.id = row.invocation_id
             invocation.parentRunId = row.parent_run_id || null
+            // Only broadcast runs have a parent run.
+            if (invocation.parentRunId) {
+                invocation.queuePriority = HOG_FLOW_BATCH_RUN_QUEUE_PRIORITY
+            }
             invocation.state = {
                 ...invocation.state!,
                 event: eventForFilter,

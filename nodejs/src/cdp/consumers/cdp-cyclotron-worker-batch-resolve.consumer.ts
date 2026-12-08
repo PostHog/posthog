@@ -21,6 +21,7 @@ import {
     AudienceFetchTimeoutError,
     HogFlowBatchPersonQueryService,
 } from '../services/hogflows/hogflow-batch-person-query.service'
+import { HOG_FLOW_BATCH_RUN_QUEUE_PRIORITY } from '../services/hogflows/hogflow-executor.service'
 import { hasSensitiveMessageStep } from '../services/hogflows/hogflow-sensitivity'
 import { RealtimeCohortAudienceService } from '../services/hogflows/realtime-cohort-audience.service'
 import { invocationToV2JobInit } from '../services/job-queue/job-queue-postgres-v2'
@@ -931,7 +932,7 @@ export function buildAccountHogFlowInvocation(params: {
         parentRunId: params.parentRunId,
         filterGlobals,
         queue: 'hogflow' as const,
-        queuePriority: 1,
+        queuePriority: HOG_FLOW_BATCH_RUN_QUEUE_PRIORITY,
         queueScheduledAt: DateTime.now(),
     }
 }
@@ -976,7 +977,7 @@ function buildHogFlowInvocation(params: {
         person: invocationGlobals.person,
         filterGlobals,
         queue: 'hogflow' as const,
-        queuePriority: 1,
+        queuePriority: HOG_FLOW_BATCH_RUN_QUEUE_PRIORITY,
         queueScheduledAt: DateTime.now(),
     }
 }
