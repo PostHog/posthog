@@ -4,14 +4,23 @@ import posthog from 'posthog-js'
 
 import { urls } from 'scenes/urls'
 
+import type { ServiceAccountApi } from '~/generated/core/api.schemas'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import { serviceAccountsLogic } from './serviceAccountsLogic'
 
-const account = {
+const account: ServiceAccountApi = {
     id: '11111111-1111-4111-8111-111111111111',
     name: 'Build runner',
+    user: {
+        id: 2,
+        uuid: '22222222-2222-4222-8222-222222222222',
+        type: 'service_account',
+        first_name: 'Build runner',
+        email: 'user-22222222-2222-4222-8222-222222222222@service.example.com',
+        hedgehog_config: null,
+    },
     is_active: true,
     created_at: '2026-01-01T00:00:00Z',
 }
