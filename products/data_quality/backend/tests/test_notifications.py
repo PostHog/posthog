@@ -685,6 +685,7 @@ class TestDataQualityNotifications(BaseTest):
         run_status: CheckRunStatus = CheckRunStatus.FAILED,
         run_severity: CheckSeverity = CheckSeverity.ERROR,
     ) -> str:
+        assert check.saved_query_id is not None
         job_id = str(uuid4())
         suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
             team=self.team, trigger=SuiteRunTrigger.MATERIALIZATION, data_modeling_job_id=job_id
