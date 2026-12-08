@@ -11,6 +11,7 @@ from rest_framework.test import APIClient
 
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken
 from posthog.models.oauth_provisioning import PartnerTier
+from posthog.models.organization import OrganizationMembership
 from posthog.redis import TEST_clear_clients
 from posthog.token_bucket import Budget, TEST_reset_scripts
 
@@ -244,6 +245,8 @@ class TestPartnerRateLimits(ProvisioningTestBase):
         # quota: with a burst of 1, a 400 followed by a valid request must not
         # 429 the valid one.
         token = self._get_partner_bearer_token()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
 
         with patched_budget(
             RotateCredentialsView,

@@ -47,6 +47,9 @@ from posthog.project_creation_limits import (
 from posthog.tasks.email import send_provisioning_welcome
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 
 from ee.billing.billing_manager import BillingManager
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
@@ -453,6 +456,11 @@ def user_can_access_team(user: User, team: Team) -> bool:
     team in the same org.
     """
     return UserAccessControl(user=user, team=team).check_access_level_for_object(team, required_level="member")
+
+
+def user_can_administer_team(user: User, team: Team) -> bool:
+    """Verify the user has project edit access, the bar the project reset_token endpoint sets."""
+    return authorization.check(resource=Resource.project(team.id), action=Action.EDIT, subject=Subject(user_id=user.pk))
 
 
 def compute_partner_scoped_teams(

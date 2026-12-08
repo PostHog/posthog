@@ -78,6 +78,7 @@ from ee.partners.stripe.api.provisioning.core import (
     resolve_or_create_project_team,
     set_provisioning_service_id,
     user_can_access_team,
+    user_can_administer_team,
 )
 from ee.partners.stripe.api.provisioning.exceptions import Envelope, PreRenderedError, SpecError, render_spec_error
 from ee.partners.stripe.api.provisioning.region_proxy import RegionProxyMixin
@@ -815,6 +816,11 @@ class RotateCredentialsView(StripeResourceAPIView):
         # can rotate its credentials.
         team_id = self.parse_resource_team_id(resource_id, access_token)
         team = self.get_team(team_id, resource_id)
+        # Same bar as the project reset_token endpoint: rotating ends the shared token for everyone.
+        if not user_can_administer_team(user, team):
+            raise SpecError(
+                "forbidden", "Rotating credentials requires project admin access", resource_id=resource_id, status=403
+            )
 
         try:
             # The bearer flow resolves the token outside DRF's session machinery,

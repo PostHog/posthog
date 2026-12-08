@@ -4,6 +4,7 @@ from parameterized import parameterized
 
 from posthog.accessible_teams import AccessibleTeams
 from posthog.models.oauth import OAuthAccessToken
+from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -14,6 +15,29 @@ from ee.api.agentic_provisioning.test.base import ProvisioningTestBase
 
 
 class TestProvisioningRotateCredentials(ProvisioningTestBase):
+    def setUp(self):
+        super().setUp()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+
+    def test_rotate_as_member_without_project_admin_returns_403_and_keeps_credentials(self):
+        token = self._get_bearer_token()
+        assert maybe_create_provisioned_pat(self.user, self.team, self.partner, "query:read")
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        original_api_token = self.team.api_token
+
+        res = self._post_with_bearer(
+            f"/api/agentic/provisioning/resources/{self.team.id}/rotate_credentials",
+            token=token,
+        )
+
+        assert res.status_code == 403
+        assert res.json()["error"]["code"] == "forbidden"
+        self.team.refresh_from_db()
+        assert self.team.api_token == original_api_token
+        assert PersonalAPIKey.objects.filter(user=self.user, provisioned_by=self.partner).exists()
+
     def test_rotate_returns_new_access_configuration(self):
         token = self._get_bearer_token()
         original_api_token = self.team.api_token

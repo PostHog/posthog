@@ -61,7 +61,7 @@ def _token_can_rename_project(access_token: OAuthAccessToken) -> bool:
     return "*" in held_scopes or not scopes_not_covered(held_scopes, [PROJECT_RENAME_SCOPE])
 
 
-def _user_can_administer_team(user: User, team: Team) -> bool:
+def user_can_administer_team(user: User, team: Team) -> bool:
     return authorization.check(resource=Resource.project(team.id), action=Action.EDIT, subject=Subject(user_id=user.pk))
 
 
@@ -190,7 +190,7 @@ def resolve_or_create_project_team(
         if (
             "project_name" in configuration
             and _token_can_rename_project(access_token)
-            and _user_can_administer_team(user, claimed_team)
+            and user_can_administer_team(user, claimed_team)
         ):
             claimed_team.name = configuration["project_name"]
             # The projects API and project picker read Project.name, so it has to change with the

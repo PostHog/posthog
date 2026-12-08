@@ -3,7 +3,7 @@ from parameterized import parameterized
 from posthog.accessible_teams import AccessibleTeams
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken
-from posthog.models.organization import Organization
+from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
 from posthog.models.user import User
@@ -16,6 +16,26 @@ RESOURCES_URL = f"{BASE_PATH}/provisioning/resources"
 
 
 class TestRemoveAndRotate(StripeProvisioningTestBase):
+    def setUp(self):
+        super().setUp()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+
+    def test_rotate_credentials_as_member_without_project_admin_returns_403_and_keeps_credentials(self):
+        token = self._get_bearer_token()
+        assert maybe_create_provisioned_pat(self.user, self.team, self.stripe_app, "query:read")
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        original_api_key = self.team.api_token
+
+        res = self._post_signed_with_bearer(f"{RESOURCES_URL}/{self.team.id}/rotate_credentials", token=token)
+
+        assert res.status_code == 403
+        assert res.json()["error"]["code"] == "forbidden"
+        self.team.refresh_from_db()
+        assert self.team.api_token == original_api_key
+        assert PersonalAPIKey.objects.filter(user=self.user, provisioned_by=self.stripe_app).exists()
+
     def _mint_own_key(self, user: User, like: PersonalAPIKey) -> PersonalAPIKey:
         return mint_personal_api_key(
             user,

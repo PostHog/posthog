@@ -30,6 +30,7 @@ from ee.api.agentic_provisioning.teams import (
     ProjectCreationRefusedError,
     ProjectIdCollisionError,
     resolve_or_create_project_team,
+    user_can_administer_team,
 )
 from ee.api.agentic_provisioning.tokens import (
     lock_application,
@@ -187,6 +188,11 @@ class RotateCredentialsView(BearerResourceAPIView):
         label_prefix = data["label_prefix"]
 
         team = self.get_scoped_team(resource_id, access_token)
+        # Same bar as the project reset_token endpoint: rotating ends the shared token for everyone.
+        if not user_can_administer_team(user, team):
+            raise ProvisioningError(
+                "forbidden", "Rotating credentials requires project admin access", resource_id=resource_id, status=403
+            )
 
         try:
             # Bearer flow resolves the token outside DRF's session machinery,
