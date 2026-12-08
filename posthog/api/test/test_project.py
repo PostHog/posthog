@@ -758,6 +758,40 @@ class TestProjectAPI(team_api_test_factory()):  # type: ignore
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
         assert dashboards_api.home_tab_dashboard_id(team_id=self.team.id) is None
 
+    @parameterized.expand(
+        [
+            ("destination_plan_is_shorter", {"limit": 3, "unit": "month"}, "90d"),
+            ("destination_plan_is_unreadable", {"limit": 3, "unit": 3}, "5y"),
+        ]
+    )
+    def test_change_organization_applies_the_destination_replay_retention_limit(
+        self, _name: str, destination_plan: dict, expected_retention: str
+    ) -> None:
+        other_org, _ = self._create_other_org_and_team(OrganizationMembership.Level.ADMIN)
+        other_org.available_product_features = [
+            {"key": AvailableFeature.SESSION_REPLAY_DATA_RETENTION, "name": "Replay retention", **destination_plan}
+        ]
+        other_org.save()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        self.team.session_recording_retention_period = "5y"
+        self.team.save()
+
+        res = self.client.post(
+            f"/api/projects/{self.team.project.id}/change_organization/", {"organization_id": other_org.id}
+        )
+
+        assert res.status_code == status.HTTP_200_OK, res.json()
+        self.team.refresh_from_db()
+        assert self.team.session_recording_retention_period == expected_retention
+        retention_logged = ActivityLog.objects.filter(
+            organization_id=other_org.id,
+            team_id=self.team.id,
+            scope="Team",
+            detail__changes__contains=[{"field": "session_recording_retention_period", "after": expected_retention}],
+        ).exists()
+        assert retention_logged == (expected_retention != "5y")
+
     def test_member_cannot_create_project_by_default(self):
         self._set_unlimited_projects()
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
