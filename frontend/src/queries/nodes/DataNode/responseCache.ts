@@ -33,7 +33,7 @@ export type InflightQuery = {
 type InflightQueries = {
     byKey: Map<string, InflightQuery>
     /** Queries waiting out their grace period, oldest first, with the function that abandons each one. */
-    released: Map<InflightQuery, () => void>
+    released: Map<InflightQuery, { abandon: () => void; slotPool: object }>
 }
 const inflightQueries = new WeakMap<ReturnType<typeof getContext>, InflightQueries>()
 
@@ -47,15 +47,15 @@ function getInflightQueries(): InflightQueries {
     return queries
 }
 
-/** Abandons the oldest query that no node uses, so a query someone is waiting for can take its slot. */
-export function reclaimReleasedQuery(): boolean {
-    const { released } = getInflightQueries()
-    const oldest = released.entries().next().value
-    if (!oldest) {
-        return false
+/** Abandons the oldest unused query holding a slot in `slotPool` (its load queue or controller), freeing that slot. */
+export function reclaimReleasedQuery(slotPool: object): boolean {
+    for (const entry of getInflightQueries().released.values()) {
+        if (entry.slotPool === slotPool) {
+            entry.abandon()
+            return true
+        }
     }
-    oldest[1]()
-    return true
+    return false
 }
 
 export function responseCacheKey(
@@ -136,7 +136,7 @@ export function getInflightResponse(key: string | null): InflightQuery | null {
 export function trackInflightResponse(
     key: string,
     promise: Promise<AnyResponseType | null>,
-    { queryId, abort, abandon }: { queryId: string; abort: () => void; abandon: () => void }
+    { queryId, abort, abandon, slotPool }: { queryId: string; abort: () => void; abandon: () => void; slotPool: object }
 ): InflightQuery {
     const { byKey, released } = getInflightQueries()
     const retain = retainedResponses.bindSet()
@@ -171,7 +171,7 @@ export function trackInflightResponse(
                 return
             }
             stopGraceTimer()
-            released.set(query, abandonNow)
+            released.set(query, { abandon: abandonNow, slotPool })
             graceTimer = setBackgroundTimeout(abandonNow, ABANDONED_QUERY_GRACE_PERIOD)
         },
         adopt: stopGraceTimer,

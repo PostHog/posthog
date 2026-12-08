@@ -1,5 +1,5 @@
 import { useValues } from 'kea'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 
 import { LemonModal } from '@posthog/lemon-ui'
 import { ChartHoverSync } from '@posthog/quill-charts'
@@ -42,6 +42,7 @@ export function MetricsTableDrilldownModal({
     names,
     dashboardFilters,
     labelValues,
+    resultsKey,
     onClose,
 }: {
     config: MetricsTableWidgetConfig
@@ -49,11 +50,23 @@ export function MetricsTableDrilldownModal({
     dashboardFilters?: MetricsTableDrilldownDashboardFilters | null
     /** The label values of each row in `names`, in the order of the config's group-by labels. */
     labelValues: string[][]
+    /** Changes whenever the table's results change, so charts kept from before a refresh load again. */
+    resultsKey: string
     onClose: () => void
 }): JSX.Element | null {
     const { timezone } = useValues(teamLogic)
     // The default query queue runs serially; bound parallel work to this modal so its charts can load together.
-    const [queryContext] = useState(() => ({ loadQueue: new TaskQueue(3) }))
+    const [loadQueue] = useState(() => new TaskQueue(3))
+    const queryContext = useMemo(
+        () => ({
+            loadQueue,
+            insightProps: {
+                dashboardItemId: `new-metrics-drilldown-${resultsKey}` as const,
+                retainResponseOnUnmount: true,
+            },
+        }),
+        [loadQueue, resultsKey]
+    )
     if (names.length === 0) {
         return null
     }
