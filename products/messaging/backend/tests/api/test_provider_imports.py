@@ -2,6 +2,7 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
+from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework import status
 
 from posthog.constants import AvailableFeature
@@ -9,7 +10,7 @@ from posthog.models.integration import Integration
 from posthog.models.organization import OrganizationMembership
 from posthog.rate_limit import BurstRateThrottle
 from posthog.redis import TEST_clear_clients
-from posthog.token_bucket import Budget
+from posthog.token_bucket import Budget, TEST_reset_scripts
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
@@ -337,8 +338,13 @@ class TestProviderImportsAPI(APIBaseTest):
         assert "can't add sending domains" in responses[0].json()["detail"]
         assert resend.status_code == status.HTTP_200_OK, resend.content
 
+    @parameterized.expand([("redis_up", False), ("redis_down", True)])
     @patch(
         "products.messaging.backend.presentation.views.provider_imports.DOMAIN_CHECK_BUDGET",
+        Budget(burst=2, per_hour=1),
+    )
+    @patch(
+        "products.messaging.backend.presentation.views.provider_imports.DOMAIN_CHECK_FALLBACK_BUDGET",
         Budget(burst=2, per_hour=1),
     )
     @patch(
@@ -346,9 +352,20 @@ class TestProviderImportsAPI(APIBaseTest):
         return_value=DOMAIN_CHECK,
     )
     def test_domain_checks_share_a_project_budget_that_is_on_by_default(
-        self, _check: MagicMock, _mock_client_class: MagicMock, _start_workflow: MagicMock
+        self,
+        _name: str,
+        redis_down: bool,
+        _check: MagicMock,
+        _mock_client_class: MagicMock,
+        _start_workflow: MagicMock,
     ) -> None:
         TEST_clear_clients()
+        TEST_reset_scripts()
+        self.addCleanup(TEST_reset_scripts)
+        if redis_down:
+            broken = MagicMock()
+            broken.register_script.return_value.side_effect = RedisConnectionError("down")
+            self.enterContext(patch("posthog.token_bucket.get_client", return_value=broken))
         body = {"provider": "resend", "api_key": "re_key"}
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}

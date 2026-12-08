@@ -148,7 +148,7 @@ class TestOneClickEmailDomainSetup(EmailDomainConnectTestCase):
         assert self.world.ses.writes == writes_before
         capture_exception.assert_not_called()
 
-    @patch("posthog.api.integration.EMAIL_DOMAIN_CHECK_BUDGET", Budget(burst=2, per_hour=1))
+    @patch("posthog.api.integration.EMAIL_DOMAIN_VERIFY_BUDGET", Budget(burst=2, per_hour=1))
     def test_apply_url_shares_the_verify_budget_and_an_unknown_sender_spends_none_of_it(self) -> None:
         TEST_clear_clients()
         sender = self.create_sender(f"hello@{DOMAIN}")
@@ -163,7 +163,7 @@ class TestOneClickEmailDomainSetup(EmailDomainConnectTestCase):
         assert refused.headers["Retry-After"]
         assert self.world.ses.writes == writes_before
 
-    @patch("posthog.api.integration.EMAIL_DOMAIN_CHECK_BUDGET", Budget(burst=1, per_hour=1))
+    @patch("posthog.api.integration.EMAIL_DOMAIN_VERIFY_BUDGET", Budget(burst=1, per_hour=1))
     @patch(
         "products.access_control.backend.facade.user_access_control.UserAccessControl.access_controls_supported", True
     )

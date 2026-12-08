@@ -8,7 +8,16 @@ from parameterized import parameterized
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from posthog.redis import TEST_clear_clients
-from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, TEST_reset_scripts, consume, peek, refund
+from posthog.token_bucket import (
+    BucketDecision,
+    BucketUnavailable,
+    Budget,
+    TEST_reset_scripts,
+    consume,
+    consume_or_local,
+    peek,
+    refund,
+)
 
 # 1 token per second, so refill math reads directly in seconds.
 ONE_PER_SECOND = Budget(burst=10, per_hour=3600)
@@ -96,6 +105,24 @@ class TestTokenBucket(SimpleTestCase):
             assert isinstance(refund("bucket:down", ONE_PER_SECOND), BucketUnavailable)
             assert isinstance(peek("bucket:down", ONE_PER_SECOND), BucketUnavailable)
         TEST_reset_scripts()
+
+    def test_consume_or_local_falls_back_to_a_bounded_bucket_in_this_process(self) -> None:
+        broken = MagicMock()
+        broken.register_script.return_value.side_effect = RedisConnectionError("down")
+        fallback = Budget(burst=2, per_hour=3600)
+        TEST_reset_scripts()
+        with (
+            patch("posthog.token_bucket.get_client", return_value=broken),
+            time_machine.travel("2026-01-01 00:00:00", tick=False) as frozen,
+        ):
+            decisions = [consume_or_local("bucket:down", ONE_PER_SECOND, fallback=fallback) for _ in range(3)]
+            other_key = consume_or_local("bucket:other", ONE_PER_SECOND, fallback=fallback)
+            frozen.shift(1)
+            refilled = consume_or_local("bucket:down", ONE_PER_SECOND, fallback=fallback)
+
+        assert [(d.allowed, d.retry_after) for d in decisions] == [(True, 0), (True, 0), (False, 1)]
+        assert other_key.allowed
+        assert refilled.allowed
 
     @parameterized.expand(
         [

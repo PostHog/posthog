@@ -21,6 +21,7 @@ from rest_framework import exceptions
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
+from posthog.token_bucket import Budget, consume_or_local
 
 from products.workflows.backend.facade.contracts import (
     EmailDomainCheck,
@@ -423,6 +424,17 @@ def _raise_if_domain_setup_denied(error: ClientError, domain: str) -> None:
         ) from error
 
 
+SES_DOMAIN_VERIFY_PACE = Budget(burst=1, per_hour=3600)
+# Each worker's own pace while Redis is down.
+SES_DOMAIN_VERIFY_FALLBACK_PACE = Budget(burst=1, per_hour=720)
+
+
+class EmailProviderBusy(exceptions.Throttled):
+    default_detail = "Our email provider is busy checking other domains."
+    extra_detail_singular = "Try again in {wait} second."
+    extra_detail_plural = "Try again in {wait} seconds."
+
+
 class SESProvider:
     ses_client: "SESClient"
     ses_v2_client: "SESV2Client"
@@ -748,6 +760,8 @@ class SESProvider:
         if not re.match(DOMAIN_REGEX, domain):
             raise exceptions.ValidationError("Please enter a valid domain or subdomain name.")
 
+        self._pace_domain_verification()
+
         # Start/ensure domain verification (TXT at _amazonses.domain) ---
         verification_token: str | None = None
         try:
@@ -924,6 +938,17 @@ class SESProvider:
             ],
             every_dns_lookup_answered=published.every_lookup_answered,
         )
+
+    def _pace_domain_verification(self) -> None:
+        if not settings.SES_DOMAIN_VERIFY_PACED:
+            return
+        pace = consume_or_local(
+            f"ses_domain_verify_pace:{self._ses_region}",
+            SES_DOMAIN_VERIFY_PACE,
+            fallback=SES_DOMAIN_VERIFY_FALLBACK_PACE,
+        )
+        if not pace.allowed:
+            raise EmailProviderBusy(pace.retry_after)
 
     @property
     def _ses_region(self) -> str:

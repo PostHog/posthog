@@ -4,7 +4,6 @@ from uuid import UUID
 
 from django.db import models
 
-import structlog
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
@@ -20,7 +19,7 @@ from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
 from posthog.permissions import REQUIRED_LEVEL_ACTIONS, TeamMemberStrictManagementPermission, get_authenticator_scopes
 from posthog.scopes.checks import scopes_not_covered
-from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume
+from posthog.token_bucket import Budget, consume_or_local
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
@@ -242,9 +241,6 @@ class DomainSetupCheckSerializer(serializers.Serializer):
     )
 
 
-logger = structlog.get_logger(__name__)
-
-
 class ProviderUnavailable(APIException):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     default_code = "provider_unavailable"
@@ -253,6 +249,8 @@ class ProviderUnavailable(APIException):
 # The check lists every domain in the person's provider account inside the request, for up to 15 seconds. The import
 # window runs one check per key or step change, so a person never needs more than a few a minute.
 DOMAIN_CHECK_BUDGET = Budget(burst=10, per_hour=60)
+# Each worker's own limit while Redis is down.
+DOMAIN_CHECK_FALLBACK_BUDGET = Budget(burst=2, per_hour=60)
 
 
 class DomainCheckThrottled(Throttled):
@@ -437,11 +435,11 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             raise ValidationError(f"{provider.label} can't add sending domains.")
         # After the access check, the default throttles and the step check, so a request they refuse spends none of the
         # budget.
-        match consume(f"email_import_domain_check_rate:{self.team_id}", DOMAIN_CHECK_BUDGET):
-            case BucketDecision(allowed=False, retry_after=retry_after):
-                raise DomainCheckThrottled(retry_after)
-            case BucketUnavailable(error=error):
-                logger.warning("email_import_domain_check_budget_unavailable", team_id=self.team_id, error=error)
+        decision = consume_or_local(
+            f"email_import_domain_check_rate:{self.team_id}", DOMAIN_CHECK_BUDGET, fallback=DOMAIN_CHECK_FALLBACK_BUDGET
+        )
+        if not decision.allowed:
+            raise DomainCheckThrottled(decision.retry_after)
         try:
             check = check_domain_setup(
                 self.team_id,

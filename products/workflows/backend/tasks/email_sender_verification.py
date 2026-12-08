@@ -14,6 +14,7 @@ from posthog.scoping_audit import skip_team_scope_audit
 from posthog.tasks.utils import CeleryQueue
 
 from products.workflows.backend.facade.enums import EmailDomainSetupRecordKind
+from products.workflows.backend.providers.ses import EmailProviderBusy
 from products.workflows.backend.services.email_domain_dns import find_published_records
 from products.workflows.backend.services.email_domain_status import build_email_domain_records
 
@@ -42,6 +43,9 @@ def recheck_pending_email_senders() -> None:
                 continue
             attempted += 1
             verified += EmailIntegration(sender).verify().get("status") == "success"
+        except EmailProviderBusy:
+            # Left for the next run.
+            logger.info("pending email sender recheck paced", integration_id=sender.id)
         except Exception:
             failed += 1
             logger.exception("pending email sender recheck failed", integration_id=sender.id)

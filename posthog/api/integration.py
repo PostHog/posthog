@@ -161,6 +161,7 @@ from posthog.models.integration import (
     resolve_aliased_oauth_kind,
 )
 from posthog.models.integration.auth_types import default_auth_type
+from posthog.models.integration.email import EMAIL_DOMAIN_CHECK_FALLBACK_BUDGET, EmailDomainCheckThrottled
 from posthog.models.integration.github_audit import GitHubAudit
 from posthog.models.integration.stripe import stripe_signing_secret
 from posthog.models.integration.twitter_ads import TwitterAdsIntegration
@@ -178,7 +179,7 @@ from posthog.permissions import (
 )
 from posthog.rate_limit import EmailSenderCreateThrottle, GitHubRepositoryRefreshThrottle, PushTokenImportThrottle
 from posthog.tasks.email import send_integration_access_request
-from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume
+from posthog.token_bucket import Budget, consume_or_local
 from posthog.utils import absolute_uri, is_relative_url
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
@@ -211,16 +212,10 @@ class EmailProviderUnavailable(APIException):
     default_detail = "Couldn't reach the email provider to check this domain. Try again in a moment."
 
 
-# A domain check the person asks for (email/verify, or email/status with refresh) reads SES and DNS inside the request.
-# The default throttles skip the browser, so these project budgets cap it there too. Verify and refresh have separate
-# budgets, and setup asks once per domain, with at most a few domains waiting per organization.
-EMAIL_DOMAIN_CHECK_BUDGET = Budget(burst=30, per_hour=300)
-
-
-class EmailDomainCheckThrottled(Throttled):
-    default_detail = "This project checked its sending domains too many times."
-    extra_detail_singular = "Try again in {wait} second."
-    extra_detail_plural = "Try again in {wait} seconds."
+# email/verify and Domain Connect setup ask SES to verify the domain inside the request. The default throttles skip the
+# browser, so these budgets cap it there too. The per-domain one keeps one sender from using up the project's budget.
+EMAIL_DOMAIN_VERIFY_BUDGET = Budget(burst=30, per_hour=300)
+EMAIL_DOMAIN_VERIFY_PER_DOMAIN_BUDGET = Budget(burst=10, per_hour=60)
 
 
 class SlackIntegrationInactiveError(APIException):
@@ -3221,7 +3216,7 @@ class IntegrationViewSet(
     @action(methods=["POST"], detail=True, url_path="email/verify")
     def email_verify(self, request: Request, **kwargs: Any) -> Response:
         email = self._get_email_integration()
-        self._consume_email_verify_budget()
+        self._consume_email_verify_budget(email.integration.config.get("domain", ""))
         verification_result = email.verify(
             on_domain_verified=lambda: self._report_email_domain_verified(request, email.integration)
         )
@@ -3231,6 +3226,10 @@ class IntegrationViewSet(
         query_serializer=EmailDomainStatusQuerySerializer,
         responses={
             200: EmailDomainStatusSerializer,
+            429: OpenApiResponse(
+                description="The project checked its sending domains too many times and no earlier result is "
+                "recorded. Poll again after Retry-After."
+            ),
             503: OpenApiResponse(
                 description="The email provider could not be reached. The error code is email_provider_unavailable. "
                 "Nothing changed, so poll again."
@@ -3245,30 +3244,20 @@ class IntegrationViewSet(
         instance = self.get_object()
         if instance.kind != "email":
             raise ValidationError("email/status is only supported for email integrations")
-        # Over the budget, a refresh answers from the cached status, so a reader can't lock editors out of it.
-        refresh = request.validated_query_data["refresh"] and self._within_status_refresh_budget()
         try:
-            report = EmailIntegration(instance).status(
-                refresh=refresh,
-            )
+            report = EmailIntegration(instance).status(refresh=request.validated_query_data["refresh"])
         except EmailProviderUnavailableError as error:
             raise EmailProviderUnavailable() from error
         return Response(EmailDomainStatusSerializer(report).data)
 
-    def _consume_email_verify_budget(self) -> None:
-        match consume(f"email_domain_verify_rate:{self.team_id}", EMAIL_DOMAIN_CHECK_BUDGET):
-            case BucketDecision(allowed=False, retry_after=retry_after):
-                raise EmailDomainCheckThrottled(retry_after)
-            case BucketUnavailable(error=error):
-                logger.warning("email_domain_verify_budget_unavailable", team_id=self.team_id, error=error)
-
-    def _within_status_refresh_budget(self) -> bool:
-        match consume(f"email_domain_status_refresh_rate:{self.team_id}", EMAIL_DOMAIN_CHECK_BUDGET):
-            case BucketDecision(allowed=False):
-                return False
-            case BucketUnavailable(error=error):
-                logger.warning("email_domain_status_refresh_budget_unavailable", team_id=self.team_id, error=error)
-        return True
+    def _consume_email_verify_budget(self, domain: str) -> None:
+        for key, budget in (
+            (f"email_domain_verify_domain_rate:{self.team_id}:{domain}", EMAIL_DOMAIN_VERIFY_PER_DOMAIN_BUDGET),
+            (f"email_domain_verify_rate:{self.team_id}", EMAIL_DOMAIN_VERIFY_BUDGET),
+        ):
+            decision = consume_or_local(key, budget, fallback=EMAIL_DOMAIN_CHECK_FALLBACK_BUDGET)
+            if not decision.allowed:
+                raise EmailDomainCheckThrottled(decision.retry_after)
 
     def _report_email_domain_verified(self, request: Request, instance: IntegrationRecord) -> None:
         report_user_action(
@@ -3370,11 +3359,10 @@ class IntegrationViewSet(
             integration_id = data["integration_id"]
             try:
                 # Checked like email/verify, before the budget, so a request that can't edit the sender spends none.
-                self.check_object_permissions(
-                    request, IntegrationManager.email.credentials.get(self.team_id, integration_id)
-                )
+                sender = IntegrationManager.email.credentials.get(self.team_id, integration_id)
+                self.check_object_permissions(request, sender)
                 # Resolving the context runs the same SES verify as email/verify, so it spends the same budget.
-                self._consume_email_verify_budget()
+                self._consume_email_verify_budget(sender.config.get("domain", ""))
                 resolved = resolve_email_context(
                     integration_id,
                     self.team_id,

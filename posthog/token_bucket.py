@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import math
 import time
+import threading
 from typing import TYPE_CHECKING
 
 import structlog
@@ -218,7 +219,59 @@ def peek(key: str, budget: Budget) -> BucketDecision | BucketUnavailable:
     )
 
 
+class LocalBuckets:
+    """Token buckets held in this process, for when Redis can't answer.
+
+    Each worker counts on its own, so the fleet allows workers times the budget. Use a much smaller budget than the
+    Redis one: it bounds an outage instead of reproducing the shared limit.
+    """
+
+    def __init__(self, max_keys: int = 10_000) -> None:
+        self._max_keys = max_keys
+        self._lock = threading.Lock()
+        # key -> (tokens, updated_at)
+        self._buckets: dict[str, tuple[float, float]] = {}
+
+    def consume(self, key: str, budget: Budget) -> BucketDecision:
+        now = time.time()
+        with self._lock:
+            tokens, updated_at = self._buckets.get(key, (float(budget.burst), now))
+            tokens = min(float(budget.burst), tokens + max(0.0, now - updated_at) * budget.refill_per_second)
+            allowed = tokens >= 1
+            if allowed:
+                tokens -= 1
+            if key not in self._buckets and len(self._buckets) >= self._max_keys:
+                self._buckets.clear()
+            self._buckets[key] = (tokens, now)
+        return BucketDecision(
+            allowed=allowed,
+            remaining=math.floor(tokens),
+            limit=budget.burst,
+            retry_after=0 if allowed else math.ceil((1 - tokens) / budget.refill_per_second),
+            reset=math.ceil((budget.burst - tokens) / budget.refill_per_second),
+        )
+
+    def clear(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+
+
+_local_buckets = LocalBuckets()
+
+
+def consume_or_local(key: str, budget: Budget, *, fallback: Budget) -> BucketDecision:
+    """Charge the Redis bucket, or a per-process ``fallback`` bucket when Redis can't answer.
+
+    For limits that should stay open through a Redis outage without becoming unlimited.
+    """
+    decision = consume(key, budget)
+    if isinstance(decision, BucketUnavailable):
+        return _local_buckets.consume(key, fallback)
+    return decision
+
+
 def TEST_reset_scripts() -> None:
     """Drop cached script bindings so tests that swap the redis client re-register."""
     global _registered_scripts
     _registered_scripts = None
+    _local_buckets.clear()
