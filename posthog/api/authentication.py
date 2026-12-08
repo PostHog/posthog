@@ -78,6 +78,7 @@ from posthog.helpers.impersonation import end_impersonation
 from posthog.helpers.sso import (
     GITHUB_EMAIL_LOOKUP_ERROR,
     IDP_SSO_BACKENDS,
+    IMPERSONATED_SOCIAL_LINK_ERROR,
     UNVERIFIED_SOCIAL_EMAIL_ERROR,
     get_safe_next_url,
     idp_authentication_is_fresh,
@@ -1721,10 +1722,14 @@ def social_identity_matches_session(
     **kwargs: Any,
 ) -> None:
     request = strategy.request
-    if not request or not request.user.is_authenticated or social is not None:
+    if not request or not request.user.is_authenticated:
         return
 
-    if _is_signed_in_github_account_link(strategy, backend):
+    # A provider identity linked here stays after impersonation ends and signs in as the user without it.
+    if is_impersonated_session(request):
+        raise AuthFailed(backend, IMPERSONATED_SOCIAL_LINK_ERROR)
+
+    if social is not None or _is_signed_in_github_account_link(strategy, backend):
         return
 
     identity_email = ((details or {}).get("email") or "").lower()

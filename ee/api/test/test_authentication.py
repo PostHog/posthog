@@ -33,6 +33,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
+from loginas import settings as la_settings
 from onelogin.saml2.constants import OneLogin_Saml2_Constants
 from onelogin.saml2.utils import OneLogin_Saml2_Utils
 from parameterized import parameterized
@@ -54,7 +55,12 @@ from posthog.api.saml_signature_screen import screen_saml_response
 from posthog.api.sso import SAML_BROWSER_COOKIE, CustomGoogleOAuth2, MultitenantSAMLAuth
 from posthog.api.test.test_code_based_verification import enable_code_sending, workflows_refuses_the_recipient
 from posthog.constants import AvailableFeature
-from posthog.helpers.sso import GITHUB_EMAIL_LOOKUP_ERROR, IDP_AUTHENTICATION_TTL_SECONDS, UNVERIFIED_SOCIAL_EMAIL_ERROR
+from posthog.helpers.sso import (
+    GITHUB_EMAIL_LOOKUP_ERROR,
+    IDP_AUTHENTICATION_TTL_SECONDS,
+    IMPERSONATED_SOCIAL_LINK_ERROR,
+    UNVERIFIED_SOCIAL_EMAIL_ERROR,
+)
 from posthog.helpers.two_factor_session import CODE_BASED_VERIFICATION_SSO_SESSION_KEY
 from posthog.models import Organization, OrganizationInvite, OrganizationMembership, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
@@ -2172,6 +2178,25 @@ class TestEEAuthenticationAPI(APILicensedTest):
             details={"email": "github@example.com"},
             user=self.user,
         )
+
+    def test_github_account_link_is_refused_during_impersonation(self):
+        session = self.client.session
+        session["next"] = "/account-connected/github-login?provider=github&connect_from=posthog_code"
+        session[la_settings.USER_SESSION_FLAG] = "signed-staff-pk"
+        session.save()
+
+        request = RequestFactory().get("/complete/github/")
+        request.session = session
+        request.user = self.user
+        strategy = load_strategy(request)
+
+        with self.assertRaisesMessage(AuthFailed, IMPERSONATED_SOCIAL_LINK_ERROR):
+            social_identity_matches_session(
+                strategy,
+                backend=SimpleNamespace(name="github"),
+                details={"email": "github@example.com"},
+                user=self.user,
+            )
 
     @parameterized.expand(
         [

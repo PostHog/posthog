@@ -17,6 +17,7 @@ UNVERIFIED_SOCIAL_EMAIL_ERROR = (
     "Your sign-in provider hasn't verified this email address. Verify it with the provider, then sign in again."
 )
 GITHUB_EMAIL_LOOKUP_ERROR = "Couldn't check your email address with GitHub. Wait a minute, then sign in again."
+IMPERSONATED_SOCIAL_LINK_ERROR = "You can't connect a sign-in account while you impersonate a user."
 
 IDP_SSO_BACKENDS = ("saml", "oidc")
 IDP_SIGNUP_CONTINUATION_SESSION_KEY = "idp_signup_continuation"

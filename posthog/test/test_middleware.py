@@ -2247,6 +2247,25 @@ class TestImpersonationBlockedPathsMiddleware(APIBaseTest):
         )
         assert response.json()["code"] == "impersonation_path_blocked"
 
+    @parameterized.expand(
+        [
+            ("register_begin", "/api/webauthn/register/begin/"),
+            ("register_complete", "/api/webauthn/register/complete/"),
+            ("credential_verify", "/api/webauthn/credentials/1/verify/"),
+        ]
+    )
+    def test_impersonation_blocks_passkey_registration(self, _name: str, path: str):
+        self.login_as_other_user()
+
+        assert self.client.get("/api/users/@me/").json()["email"] == "other-user@posthog.com"
+
+        response = self.client.post(path, data={}, content_type="application/json")
+
+        assert response.status_code == 403, (
+            f"expected 403 (impersonation block), got {response.status_code}: {response.content[:200]!r}"
+        )
+        assert response.json()["code"] == "impersonation_path_blocked"
+
 
 @override_settings(ADMIN_PORTAL_ENABLED=True)
 @override_settings(ADMIN_AUTH_GOOGLE_OAUTH2_KEY=None)

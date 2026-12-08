@@ -2171,6 +2171,8 @@ IMPERSONATION_BLOCKED_PATHS: list[str] = [
     "/api/users/",
     "/api/personal_api_keys/",
     "/api/ai_gateway/dev_tokens/",
+    "/api/webauthn/register/",
+    "/api/webauthn/credentials/",
 ]
 
 
