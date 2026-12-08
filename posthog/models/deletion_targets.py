@@ -49,6 +49,7 @@ from posthog.models.event.sql import (
 from posthog.models.flag_evaluations.sql import (
     FLAG_EVALUATIONS_DATA_TABLE,
     FLAG_EVALUATIONS_JSON_DATA_TABLE,
+    FLAG_EVALUATIONS_JSON_TABLE,
     FLAG_EVALUATIONS_SOURCE_EVENT,
     FLAG_EVALUATIONS_TABLE,
     FLAG_EVALUATIONS_TTL_DAYS,
@@ -126,6 +127,10 @@ class DeletionTarget:
     # a named property that the table keeps survives the rewrite. A property removal refuses while a
     # target without it holds rows the request names.
     accepts_property_rewrite: bool = False
+    # True where the table stores properties in native JSON columns, which makes property removal read
+    # and rewrite them as JSON. Independent of hogql_schema: a table can store JSON and still take no
+    # HogQL predicate, as flag evaluations JSON does.
+    stores_native_json_properties: bool = False
     # Whether the person-overrides squash rewrites person_id here. A merge moves a distinct_id to
     # another person, and a later deletion names only the survivor, so a table the squash skips
     # keeps its rows on the absorbed person and no sweep ever matches them (#93035).
@@ -235,6 +240,7 @@ EVENTS_JSON = DeletionTarget(
     node_role=NodeRole.EVENTS,
     hogql_table=EVENTS_HOGQL_TABLE,
     hogql_schema=HogQLSchema.NATIVE_JSON,
+    stores_native_json_properties=True,
     accepts_property_rewrite=True,
     accepts_person_id_rewrite=True,
     # Dual-written from the same events, so its uuids are the legacy table's.
@@ -260,6 +266,27 @@ FLAG_EVALUATIONS = DeletionTarget(
     hogql_table=FLAG_EVALUATIONS_HOGQL_TABLE,
     stored_events=frozenset({FLAG_EVALUATIONS_SOURCE_EVENT}),
     ttl_days=FLAG_EVALUATIONS_TTL_DAYS,
+)
+
+# The same flag calls on the native-JSON events schema, written next to FLAG_EVALUATIONS while both exist.
+# Every sweep treats it like that table, except that property removal rewrites its properties as JSON and
+# resets flag_key, response and request_id. hogql_table stays unset because the HogQL table for
+# FLAG_EVALUATIONS reads String properties. An event removal with a predicate therefore refuses while
+# rows here match its other criteria.
+FLAG_EVALUATIONS_JSON = DeletionTarget(
+    data_table=FLAG_EVALUATIONS_JSON_DATA_TABLE,
+    read_table=FLAG_EVALUATIONS_JSON_TABLE,
+    optional=True,
+    cluster_setting="CLICKHOUSE_FLAGS_CLUSTER",
+    node_role=NodeRole.FLAGS,
+    accepts_property_rewrite=True,
+    accepts_person_id_rewrite=True,
+    stores_native_json_properties=True,
+    stored_events=frozenset({FLAG_EVALUATIONS_SOURCE_EVENT}),
+    ttl_days=FLAG_EVALUATIONS_TTL_DAYS,
+    # The table has the serialization settings that patch parts need, and sweeps the same JSON columns
+    # as sharded_events_json.
+    uses_patch_parts=True,
 )
 
 # Holds the raw prompts and completions that ingestion strips from the events copy of each AI event.
@@ -313,6 +340,7 @@ EVENTS_TARGETS: tuple[DeletionTarget, ...] = (EVENTS, EVENTS_JSON)
 PERSONAL_DATA_TARGETS: tuple[DeletionTarget, ...] = (
     *EVENTS_TARGETS,
     FLAG_EVALUATIONS,
+    FLAG_EVALUATIONS_JSON,
     AI_EVENTS,
     EXPERIMENT_EXPOSURES,
     EXPERIMENT_METRIC_EVENTS,
@@ -342,14 +370,7 @@ PERSON_ID_REWRITE_EXEMPT: frozenset[str] = frozenset()
 #
 # sharded_events_json_recent holds the same recent events in the events_json shape, with the same
 # TTL. It is accepted on the same terms.
-#
-# sharded_flag_evaluations_json is exempt only until the next change in its stack registers it as a
-# sweep target. Migration 0404 creates its consumer only in local development and CI, so no deployed
-# table receives rows before that change lands. The two changes must merge together before any
-# deployment starts its consumer.
-TTL_ONLY_TABLES: frozenset[str] = frozenset(
-    {SHARDED_EVENTS_RECENT_DATA_TABLE(), SHARDED_EVENTS_JSON_RECENT_TABLE, FLAG_EVALUATIONS_JSON_DATA_TABLE}
-)
+TTL_ONLY_TABLES: frozenset[str] = frozenset({SHARDED_EVENTS_RECENT_DATA_TABLE(), SHARDED_EVENTS_JSON_RECENT_TABLE})
 
 
 _TABLE_EXISTS_SQL = "SELECT count() FROM system.tables WHERE database = %(database)s AND name = %(name)s"

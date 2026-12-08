@@ -12,6 +12,7 @@ from posthog.models.deletion_targets import (
     EVENTS_JSON,
     EXPERIMENT_METRIC_EVENTS,
     FLAG_EVALUATIONS,
+    FLAG_EVALUATIONS_JSON,
     DeletionTarget,
     UnreachableTargetError,
     assert_no_unsweepable_rows,
@@ -72,6 +73,7 @@ _REGISTERED_OFF_CLUSTER_TARGETS = [
     pytest.param(EVENTS_JSON, "events", [1, 2], NodeRole.EVENTS, id="events_json"),
     pytest.param(FLAG_EVALUATIONS, "flags", [1], NodeRole.FLAGS, id="flag_evaluations"),
     pytest.param(EXPERIMENT_METRIC_EVENTS, "aux", [1], NodeRole.AUX, id="experiment_metric_events"),
+    pytest.param(FLAG_EVALUATIONS_JSON, "flags", [1], NodeRole.FLAGS, id="flag_evaluations_json"),
 ]
 
 
