@@ -30,6 +30,18 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
                 '{% if variables.PLAN == "Pro" %}A{% elsif variables.PLAN and variables.PLAN != empty and '
                 "variables.PLAN != 0 %}B{% else %}C{% endif %}",
             ),
+            # Brevo's trim markers only remove whitespace, so the condition still guards its section.
+            (
+                "trim_markers",
+                "{%- if params.STAFF -%}staff link{%- endif -%}",
+                "{% if variables.STAFF and variables.STAFF != empty and variables.STAFF != 0 %}staff link{% endif %}",
+            ),
+            # A tag inside a `{# #}` comment is part of the comment, so it can't close the condition early.
+            (
+                "tag_inside_a_comment",
+                "{% if params.STAFF %}{# {% endif %} #}staff link{% endif %}",
+                "{% if variables.STAFF and variables.STAFF != empty and variables.STAFF != 0 %}staff link{% endif %}",
+            ),
             (
                 "negated_condition",
                 "{% if not params.COUPON %}none{% endif %}",
@@ -89,10 +101,18 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
         assert (converted.html, converted.unconvertible) == ("", True)
         assert converted.notes[0].startswith("PostHog can't convert this email, because it has more than 3 Brevo tags")
 
-    def test_a_condition_longer_than_a_tag_can_be_converts_nothing(self) -> None:
-        long_condition = " or ".join(f"params.GROUP_{n}" for n in range(60))
-
-        converted = convert_email("Subject", f"{{% if {long_condition} %}}staff link{{% endif %}}")
+    @parameterized.expand(
+        [
+            (
+                "condition_longer_than_a_tag",
+                "{% if " + " or ".join(f"params.GROUP_{n}" for n in range(60)) + " %}x{% endif %}",
+            ),
+            ("params_rebound", "{% set params = params.recipient %}{% if params.STAFF %}x{% endif %}"),
+            ("comment_never_closes", "{% if params.STAFF %}x{% endif %} {# note"),
+        ]
+    )
+    def test_tags_that_would_change_what_later_tags_mean_convert_nothing(self, _name: str, html: str) -> None:
+        converted = convert_email("Subject", html)
 
         assert (converted.html, converted.unconvertible) == ("", True)
 
@@ -117,6 +137,13 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
                 "{% if variables.A and variables.A != empty and variables.A != 0 %}{% if false %}x{% endif %}y"
                 "{% endif %}",
                 "{% if params.B == 1 %}",
+            ),
+            # Liquid reads `length` on any list, where Brevo looks for a field.
+            (
+                "length_lookup",
+                "{% if params.approval.length %}x{% endif %}",
+                "{% if false %}x{% endif %}",
+                "{% if params.approval.length %}",
             ),
             ("tab_after_the_keyword", "{% if\tcontact.AGE == 3 %}x{% endif %}", "{% if false %}x{% endif %}", None),
             (

@@ -28,14 +28,17 @@ _MAX_TAG_BODY = 500
 # Each tag is kept until the text is written out, so a template with more tags than this isn't converted at all.
 MAX_TAGS = 5000
 _OPENING = re.compile(r"\{[{%]")
+# Brevo also reads `{# ... #}` as a comment, which Liquid doesn't.
+_TAG_OPENING = re.compile(r"\{[{%#]")
+_MAX_COMMENT = 10_000
 # Blocks that change how their content prints, which PostHog doesn't convert, so the whole block is hidden.
 _HIDDEN_BLOCKS = frozenset({"for", "filter", "with", "autoescape", "spaceless", "ifchanged", "block"})
 _BLOCKS = _HIDDEN_BLOCKS | {"comment", "verbatim"}
 # Attributes a mail client only shows as text. Anyone with the project token can set their own person properties, so
 # one of those goes into no other attribute, where it could name a URL the client fetches or opens.
 _TEXT_ATTRIBUTES = frozenset({"title", "alt", "placeholder", "aria-label", "label", "summary", "value"})
-# Liquid reads `size`, `first` and `last` as properties of any list or object, where Brevo finds nothing.
-_SEGMENT = r"(?!(?:size|first|last)\b)[A-Za-z_][\w-]{0,99}"
+# Liquid reads `size`, `first`, `last` and `length` as properties of any list or text, where Brevo finds nothing.
+_SEGMENT = r"(?!(?:size|first|last|length)\b)[A-Za-z_][\w-]{0,99}"
 _CONTACT_PATH = re.compile(rf"contact\.({_SEGMENT})")
 _PARAMS_PATH = re.compile(rf"params\.({_SEGMENT}(?:\.{_SEGMENT}){{0,4}})")
 # A quoted value Liquid reads the same way Brevo does: no tag openings, backslashes or HTML entities in it.
@@ -526,7 +529,7 @@ def _tags(text: str) -> list[_Tag] | None:
     within the length cap, since the section it might guard would print for everyone."""
     tags: list[_Tag] = []
     for tag in _scan(text):
-        if len(tags) >= MAX_TAGS or tag.source == "{%":
+        if len(tags) >= MAX_TAGS or tag.source in ("{%", "{#") or _rebinds_a_value(tag):
             return None
         tags.append(tag)
     # Pairs each opening with its closing in one pass, so a template full of unclosed openings stays quick.
@@ -569,16 +572,39 @@ def _statement_parts(statement: str) -> tuple[str, str]:
     return (parts[0] if parts else "", parts[1].strip() if len(parts) > 1 else "")
 
 
+def _rebinds_a_value(tag: _Tag) -> bool:
+    """A `{% set %}` that replaces `params` or `contact` changes what every later tag reads, which PostHog can't follow."""
+    keyword, argument = _statement_parts(tag.statement or "")
+    target = argument.partition("=")[0].strip()
+    return keyword in ("set", "assign") and target.split(".")[0] in ("params", "contact")
+
+
 def _scan(text: str) -> Iterator[_Tag]:
     position = 0
-    while (opening := _OPENING.search(text, position)) is not None:
+    while (opening := _TAG_OPENING.search(text, position)) is not None:
+        if opening.group(0) == "{#":
+            # A comment prints nothing, and a tag inside it is part of the comment.
+            comment_end = text.find("#}", opening.end(), opening.end() + _MAX_COMMENT)
+            if comment_end < 0:
+                yield _Tag(start=opening.start(), end=opening.end(), source="{#")
+                position = opening.end()
+                continue
+            yield _Tag(
+                start=opening.start(),
+                end=comment_end + 2,
+                source=text[opening.start() : comment_end + 2],
+                block="comment",
+            )
+            position = comment_end + 2
+            continue
         closer = "}}" if opening.group(0) == "{{" else "%}"
         end = _tag_end(text, opening.end(), closer)
         if end is None:
             yield _Tag(start=opening.start(), end=opening.end(), source=opening.group(0))
             position = opening.end()
             continue
-        body = text[opening.end() : end - 2]
+        # Brevo's `{%-` and `-%}` only trim whitespace around the tag, so the tag itself reads the same without them.
+        body = text[opening.end() : end - 2].removeprefix("-").removesuffix("-")
         yield _Tag(
             start=opening.start(),
             end=end,
