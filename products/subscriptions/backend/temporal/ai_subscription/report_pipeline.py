@@ -774,8 +774,8 @@ def _bound_template(spec: EnrichedPromptSpec, execution: PlanExecution, *, fresh
             for binding in spec.template.bindings.values()
         )
         return TemplateBinding(template=spec.template, stale=stale)
-    # Each slot needs exactly one single-row source step: with none it would show a placeholder forever,
-    # and with two it could switch metrics when one fails. A NULL value still binds.
+    # Each slot needs exactly one source step: with none it would show a placeholder forever, and with two
+    # it could switch metrics when one fails. A NULL value still binds.
     bindings: dict[str, SlotBinding] = {}
     missing: list[str] = []
     ambiguous: list[str] = []
@@ -783,13 +783,15 @@ def _bound_template(spec: EnrichedPromptSpec, execution: PlanExecution, *, fresh
         sources = [index for index, values in enumerate(execution.step_values) if slot_id in values.columns]
         if not sources:
             missing.append(slot_id)
-        elif len(sources) == 1 and execution.step_values[sources[0]].single_row is not None:
+        elif len(sources) == 1:
+            # A step that returned several rows this run still binds: the row count comes from event data,
+            # so the slot shows as not computed now instead of freezing the plan without its template.
             bindings[slot_id] = SlotBinding(step_index=sources[0], column=slot_id)
         else:
             ambiguous.append(slot_id)
     if missing or ambiguous:
         logger.warning("ai_report.template_slots_unbound", missing=missing, ambiguous=ambiguous)
-        # A plan that groups rows or splits a slot across steps is frozen for synthesis, so later
+        # A plan that splits a slot across steps is frozen for synthesis, so later
         # deliveries do not compile and plan again only to fail the same way.
         return TemplateBinding(retry=bool(missing))
     return TemplateBinding(template=spec.template.model_copy(update={"bindings": bindings}))

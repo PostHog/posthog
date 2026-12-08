@@ -983,11 +983,24 @@ def validated_report_template(compiled: CompiledTemplate, cleaned_prompt: str) -
         TEMPLATE_SLOT_TOKEN.search(url) for url in _BARE_URL.findall(template.layout)
     ):
         return None
+    if not _slot_code_spans_hold(template.layout):
+        return None
     prompt_lines = [line.strip() for line in cleaned_prompt.splitlines()]
     matched = _matched_prompt_lines(template.layout, prompt_lines)
     if matched is None or _drops_a_template_line(prompt_lines, matched, slot_ids):
         return None
     return template
+
+
+def _slot_code_spans_hold(layout: str) -> bool:
+    """Whether every slot stays inside a code span once filled, when values outside one arrive backticked."""
+    # A stray backtick in the layout can pair with a value's own opening backtick and leave the value as
+    # raw Markdown, so check the layout with each slot already wrapped the way a value would be.
+    in_code = slot_markdown_contexts(layout).in_code
+    wrapped = TEMPLATE_SLOT_TOKEN.sub(
+        lambda match: match.group(0) if match.start() in in_code else f"`{match.group(0)}`", layout
+    )
+    return len(slot_markdown_contexts(wrapped).in_code) == len(TEMPLATE_SLOT_TOKEN.findall(layout))
 
 
 def _matched_prompt_lines(layout: str, prompt_lines: Sequence[str]) -> Optional[list[int]]:

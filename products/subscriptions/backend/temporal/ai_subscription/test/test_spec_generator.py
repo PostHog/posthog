@@ -1196,6 +1196,20 @@ class TestValidatedReportTemplate:
                 True,
             ),
             ("a_dropped_last_line", True, "**Signups: {{total}}**\n🆓 Free: {{free}}", False),
+            (
+                "a_stray_backtick_beside_a_gap",
+                True,
+                "**Signups: `{{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                False,
+                "Use exactly this format:\n\n**Signups: `{total}**\n🆓 Free: {free}\nSplit: {web}{app}",
+            ),
+            (
+                "a_gap_inside_the_users_code_span",
+                True,
+                "**Signups: `{{total}}`**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                True,
+                "Use exactly this format:\n\n**Signups: `{total}`**\n🆓 Free: {free}\nSplit: {web}{app}",
+            ),
             ("a_dropped_middle_line", True, "**Signups: {{total}}**\nSplit: {{web}}{{app}}", False),
             (
                 "the_model_says_no_template",

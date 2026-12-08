@@ -1269,6 +1269,23 @@ async def test_a_templated_report_is_filled_by_code_on_the_first_run_and_on_repl
     mock_chat.assert_not_called()
 
 
+@patch(_SLO_CAPTURE)
+@patch(f"{_RP}.MaxChatOpenAI")
+@patch(f"{_RP}.AssistantQueryExecutor")
+@patch(f"{_RP}.build_enriched_prompt")
+async def test_a_first_run_with_two_rows_still_freezes_the_template(
+    mock_bep: MagicMock, mock_executor_cls: MagicMock, mock_chat: MagicMock, _mock_capture: MagicMock
+) -> None:
+    mock_bep.return_value = _templated_spec()
+    mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(return_value=_replayed(_TWO_ROWS))
+
+    result = await generate_ai_report(team=MagicMock(), user=MagicMock(), prompt="x", window=_test_window())
+
+    assert result.markdown == f"**Signups: {SLOT_NOT_COMPUTED}**\n🆓 Free: {SLOT_NOT_COMPUTED}"
+    assert result.plan_to_persist is not None and result.plan_to_persist.get("template")
+    mock_chat.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "value,expected,decimal_places",
     [
@@ -1341,12 +1358,6 @@ def test_fill_report_template(layout: str, step_rows: list, expected: str) -> No
     "response,step_count,frozen",
     [
         pytest.param({"results": [[1284]], "columns": ["signups_total"]}, 1, False, id="a_slot_has_no_column"),
-        pytest.param(
-            {"results": [[1284, 1101], [7, 3]], "columns": ["signups_total", "signups_free"]},
-            1,
-            True,
-            id="two_rows",
-        ),
         pytest.param(
             {"results": [[1284, 1101]], "columns": ["signups_total", "signups_free"]},
             2,
