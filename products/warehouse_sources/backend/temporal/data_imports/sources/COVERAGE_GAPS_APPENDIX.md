@@ -8453,8 +8453,8 @@ Note: Located and parsed the official OpenAPI specification through the API refe
 
 Re-audited 2026-11-19 against: <https://kestra.io/kestra.yml>
 
-- [ ] `Namespaces (GET /api/v1/{tenant}/namespaces/search)` — list namespaces with descriptions, to resolve the namespace column on flows, executions and triggers (medium)
-- [ ] `Concurrency limits (GET /api/v1/{tenant}/concurrency-limit/search)` — see which flows cap concurrent runs and how many executions are running against each limit (low)
+- [x] `Namespaces (GET /api/v1/{tenant}/namespaces/search)` — list namespaces with descriptions, to resolve the namespace column on flows, executions and triggers (medium)
+- [x] `Concurrency limits (GET /api/v1/{tenant}/concurrency-limit/search)` — see which flows cap concurrent runs and how many executions are running against each limit (low)
 
 Note (2026-11-19): Parsed the OpenAPI spec at kestra.io/kestra.yml (all GET and list-style routes). Execution, flow, trigger, log, metric and output routes are already covered. Excluded plugins, blueprints, AI, KV, secrets, namespace files, dashboards, graph and follow streams, and all action or export routes. The spec has no enterprise user, group or audit-log collection routes, so none are reported.
 
