@@ -236,7 +236,10 @@ from products.feature_flags.backend.models.feature_flag import (
     build_scheduled_change_serializer_data,
 )
 from products.feature_flags.backend.models.team_feature_flag_policy_config import team_requires_flag_tags
-from products.feature_flags.backend.presentation.replication_links import can_view_linked_project
+from products.feature_flags.backend.presentation.replication_links import (
+    PROJECT_NOT_FOUND_ERROR,
+    can_view_linked_project,
+)
 from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
 from products.feature_flags.backend.reserved_variant_keys import (
     reserved_variant_key,
@@ -2837,18 +2840,22 @@ class FeatureFlagSerializer(
         ):
             _pop_replication_request(attrs)
             return
-        if "get_filters" in attrs:
-            filters = attrs["get_filters"]
-        elif instance is None:
-            filters = {"groups": []}
+        planned = self._fields_a_stale_save_writes(attrs)
+        if "get_filters" in planned:
+            filters = planned["get_filters"]
         else:
-            try:
-                filters = instance.v1_filters()
-            except ConfigFormatError:
-                raise serializers.ValidationError({"replicate_to": CONFIG_VERSION_BLOCKER})
+            # The condition IDs a client sent match the conditions it sent, which this save doesn't write.
+            sent_condition_ids = None
+            if instance is None:
+                filters = {"groups": []}
+            else:
+                try:
+                    filters = instance.v1_filters()
+                except ConfigFormatError:
+                    raise serializers.ValidationError({"replicate_to": CONFIG_VERSION_BLOCKER})
 
         def current(field: str, default: Any) -> Any:
-            return attrs.get(field, getattr(instance, field) if instance is not None else default)
+            return planned.get(field, getattr(instance, field) if instance is not None else default)
 
         save = SourceSave(
             key=current("key", ""),
@@ -2858,7 +2865,7 @@ class FeatureFlagSerializer(
             replicate_to=replicate_to,
             take_over_existing_flags=take_over,
             condition_ids=sent_condition_ids,
-            deleted=attrs.get("deleted") is True,
+            deleted=planned.get("deleted") is True,
             replicated_parts=replicated_parts,
             is_remote_configuration=current("is_remote_configuration", False),
             has_encrypted_payloads=current("has_encrypted_payloads", False),
@@ -2876,6 +2883,18 @@ class FeatureFlagSerializer(
         )
         if self._replication_plan.condition_ids is not None:
             attrs["condition_ids"] = self._replication_plan.condition_ids
+
+    def _fields_a_stale_save_writes(self, attrs: dict) -> dict:
+        """``attrs`` without the fields that update() drops from a stale save because they equal its
+        ``original_flag``, so the replication plan checks the values the save writes."""
+        original_flag = self._request_body().get("original_flag")
+        if not self._is_stale_version_write() or not isinstance(original_flag, dict):
+            return attrs
+        return {
+            field: value
+            for field, value in attrs.items()
+            if not _unchanged_from_original("filters" if field == "get_filters" else field, value, original_flag)
+        }
 
     def _apply_replication(self, instance: FeatureFlag) -> None:
         plan = getattr(self, "_replication_plan", None)
@@ -6484,7 +6503,8 @@ class FeatureFlagViewSet(
                 request, self.team.organization_id, [target.project_id for target in targets]
             ),
         )
-        enqueue_sync(flag.pk, acting_user_id=user.pk)
+        if targets:
+            enqueue_sync(flag.pk, acting_user_id=user.pk)
         return Response(FeatureFlagReplicationTargetSerializer(targets, many=True).data)
 
     @validated_request(
@@ -6505,7 +6525,7 @@ class FeatureFlagViewSet(
             pk=request.validated_query_data["target_project_id"], organization_id=self.team.organization_id
         ).first()
         if target is None or not credential_admits_team(request, target.pk, target.organization_id):
-            raise exceptions.NotFound("Project not found in this organization.")
+            raise exceptions.NotFound(PROJECT_NOT_FOUND_ERROR)
         preview = replication_preview(
             flag.pk,
             team_id=flag.team_id,
