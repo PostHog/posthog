@@ -882,7 +882,7 @@ export const AeoPromptsCitationsQueryParams = () => zod.object({
         .max(aeoPromptsCitationsQueryDomainMax)
         .optional()
         .describe(
-            "List the answers that cited a page on this domain or one of its subdomains, case ignored. Takes a host from the overview's top_domains (docs.example.com) or a domain from the rankings (example.com)."
+            'List the answers that cited a page on this domain or one of its subdomains, case ignored. Takes a domain from top_domains in the overview or the rankings (example.com), or a host such as docs.example.com.'
         ),
     engine: zod
         .string()

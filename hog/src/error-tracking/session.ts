@@ -32,6 +32,7 @@ export interface ErrorTrackingOptions {
     concurrency: number
     deleteAfter: boolean
     includeSource: boolean
+    sourceRoot?: string
     // An absolute folder for posthog-meta.properties, which names the uploaded JVM bundle.
     metaOut?: string
     dryRun: boolean

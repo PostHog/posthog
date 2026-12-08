@@ -127,6 +127,7 @@ export function TodayPlaceRail(): JSX.Element {
             const placeId = element.dataset.placeTile ?? null
             const edge = rect.height * TILE_EDGE_RATIO
             const nearEdge = clientY < rect.top + edge || clientY > rect.bottom - edge
+            // oxlint-disable-next-line react-doctor/js-index-maps
             const place = places.find((candidate) => candidate.id === placeId)
             return nearEdge || !place || !placeHoldsItems(place) ? null : placeId
         }

@@ -6,7 +6,6 @@ import { Button } from '@posthog/quill'
 
 import { cn } from 'lib/utils/css-classes'
 import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
-import { isFeedReplayLayout } from 'scenes/session-recordings/playlist/replayLayout'
 
 import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
 
@@ -15,7 +14,6 @@ import { useVisionSurfaceShown } from 'products/replay_vision/frontend/utils/use
 
 import { sessionRecordingPlayerLogic } from '../sessionRecordingPlayerLogic'
 import { OverviewHint } from './OverviewHint'
-import { QuillPlayerActions } from './QuillPlayerActions'
 import { RecordingCommentsList } from './RecordingCommentsList'
 import { RecordingTitleBlock } from './RecordingTitleBlock'
 import { WatchPanelSections } from './WatchPanelSections'
@@ -26,17 +24,14 @@ export const WATCH_PANEL_COLLAPSED_SIZE = '2.5rem'
 export function WatchPanel({ stacked = false }: { stacked?: boolean }): JSX.Element | null {
     const { sessionRecordingId, isFullScreen } = useValues(sessionRecordingPlayerLogic)
     const vision = useVisionSurfaceShown()
-    const { debugMode, watchDebugDock, watchPanelCollapsed, replayLayout, overviewHintShown } =
-        useValues(playerSettingsLogic)
+    const { debugMode, watchDebugDock, watchPanelCollapsed, overviewHintShown } = useValues(playerSettingsLogic)
     const { setWatchPanelCollapsed } = useActions(playerSettingsLogic)
     const { dataProcessingAccepted } = useValues(aiConsentLogic)
     const [collapseToggleEl, setCollapseToggleEl] = useState<HTMLElement | null>(null)
     if (!sessionRecordingId) {
         return null
     }
-    const feed = isFeedReplayLayout(replayLayout)
-    // The feed layout shows debug in the list column instead, and fullscreen shows it beside the player.
-    const debugDocked = debugMode && watchDebugDock === 'bottom' && !feed && !stacked && !isFullScreen
+    const debugDocked = debugMode && watchDebugDock === 'bottom' && !stacked && !isFullScreen
     const actions = vision ? <QuillSummarizeRecordingBar /> : undefined
     const collapseToggle = (
         <span ref={setCollapseToggleEl} className="flex">
@@ -51,18 +46,10 @@ export function WatchPanel({ stacked = false }: { stacked?: boolean }): JSX.Elem
             </Button>
         </span>
     )
-    const toggle = feed ? (
-        <>
-            <QuillPlayerActions withWindowSelect filled />
-            {collapseToggle}
-        </>
-    ) : (
-        collapseToggle
-    )
     if (watchPanelCollapsed) {
         return (
             <>
-                <RecordingTitleBlock compact stacked={stacked} actions={actions} trailingActions={toggle} />
+                <RecordingTitleBlock compact stacked={stacked} actions={actions} trailingActions={collapseToggle} />
                 {overviewHintShown && <OverviewHint anchor={collapseToggleEl} />}
             </>
         )
@@ -77,7 +64,7 @@ export function WatchPanel({ stacked = false }: { stacked?: boolean }): JSX.Elem
             )}
             data-attr="watch-panel"
         >
-            <RecordingTitleBlock stacked={stacked} hideProperties={feed} actions={actions} trailingActions={toggle} />
+            <RecordingTitleBlock stacked={stacked} actions={actions} trailingActions={collapseToggle} />
             {vision && dataProcessingAccepted ? (
                 <WatchPanelSectionsWithObservations
                     sessionId={sessionRecordingId}

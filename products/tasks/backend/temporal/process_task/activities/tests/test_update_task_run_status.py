@@ -513,11 +513,12 @@ class TestUpdateTaskRunStatusActivity:
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.parametrize(
-        "error_type,failure_state,expected_error_type",
+        "error_type,failure_state,expected_error_type,failed_activity_type,failed_activity_retry_state",
         [
-            ("ActivityError", {}, "ActivityError"),
-            (None, {}, "unspecified"),
-            ("agent_reported", {"failure_error_type": "agent_declined"}, "agent_declined"),
+            ("ActivityError", {}, "ActivityError", None, None),
+            (None, {}, "unspecified", None, None),
+            ("agent_reported", {"failure_error_type": "agent_declined"}, "agent_declined", None, None),
+            ("start_to_close", {}, "start_to_close", "get_task_processing_context", "TIMEOUT"),
         ],
     )
     @pytest.mark.parametrize(
@@ -538,6 +539,8 @@ class TestUpdateTaskRunStatusActivity:
         error_type: str | None,
         failure_state: dict[str, str],
         expected_error_type: str,
+        failed_activity_type: str | None,
+        failed_activity_retry_state: str | None,
         sandbox_backend: str | None,
         persisted_state: dict[str, str],
         expected_backend: str | None,
@@ -551,6 +554,8 @@ class TestUpdateTaskRunStatusActivity:
             error_message=error_message,
             error_type=error_type,
             sandbox_backend=sandbox_backend,
+            failed_activity_type=failed_activity_type,
+            failed_activity_retry_state=failed_activity_retry_state,
         )
         async_to_sync(_run_update_task_run_status)(activity_environment, input_data)
 
@@ -561,6 +566,8 @@ class TestUpdateTaskRunStatusActivity:
         assert len(props["error_message"]) == 500
         assert props["error_message"].endswith("TypeError: cannot read boot manifest")
         assert props.get("sandbox_backend") == expected_backend
+        assert props["failed_activity_type"] == failed_activity_type
+        assert props["failed_activity_retry_state"] == failed_activity_retry_state
         test_task_run.refresh_from_db()
         assert test_task_run.state.get("failure_error_type") == (expected_error_type if error_type else None)
 
