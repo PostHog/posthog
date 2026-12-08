@@ -1649,7 +1649,15 @@ class Database(BaseModel):
         except Exception:
             logger.warning("hogql_views_shadowed_metric_failed", exc_info=True)
 
+    def _drop_views_named_like_denied_tables(self, node: TableNode, path: tuple[str, ...] = ()) -> None:
+        for name, child in list(node.children.items()):
+            child_path = (*path, name)
+            if child.table is not None and ".".join(child_path) in self._denied_tables:
+                child = node.children[name] = TableNode(name=child.name, children=child.children)
+            self._drop_views_named_like_denied_tables(child, child_path)
+
     def _add_views(self, node: TableNode):
+        self._drop_views_named_like_denied_tables(node)
         self._count_views_shadowed_by_tables(node)
         self.tables.merge_with(node, table_conflict_mode="ignore")
         self._record_table_slot_origins(node, "view")

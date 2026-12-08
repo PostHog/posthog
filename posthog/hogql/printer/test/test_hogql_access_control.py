@@ -946,13 +946,24 @@ class TestWarehouseTableAccessControl(BaseTest):
         printed = to_printed_hogql(query, self.team, bypass_warehouse_access_control=True)
         assert "allowed_table" in printed
 
-    def test_denied_table_lookup_raises_access_error(self):
+    @parameterized.expand([("alone", False), ("with_a_view_of_the_same_name", True)])
+    def test_denied_table_lookup_raises_access_error(self, _name: str, add_a_view_with_the_same_name: bool):
+        from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+
         self._create_ac(
             resource="warehouse_table",
             resource_id=str(self.denied_table.id),
             access_level="none",
             member=self._membership(),
         )
+        if add_a_view_with_the_same_name:
+            DataWarehouseSavedQuery.objects.bulk_create(
+                [
+                    DataWarehouseSavedQuery(
+                        team=self.team, name="denied_table", query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"}
+                    )
+                ]
+            )
 
         database = Database.create_for(team=self.team, user=self.user)
 
