@@ -52,6 +52,8 @@ from products.access_control.backend.models.role import Role
 logger = structlog.get_logger(__name__)
 
 MAX_ITEMS_PER_PAGE = 200
+# A PATCH holds the user row lock until its last operation, so the cap bounds how long sign-in can wait on it.
+MAX_PATCH_OPERATIONS = 100
 SCIM_TIMED_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 
 
@@ -494,6 +496,15 @@ class SCIMUserDetailView(SCIMBaseView):
         config = cast(IdentityProviderConfig, request.auth)
         try:
             operations = request.data.get("Operations", [])
+            if len(operations) > MAX_PATCH_OPERATIONS:
+                return Response(
+                    {
+                        "schemas": [constants.SchemaURI.ERROR],
+                        "status": 400,
+                        "detail": f"A PATCH request can include at most {MAX_PATCH_OPERATIONS} operations. Split the changes into smaller requests.",
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
             operations = normalize_scim_operations(operations)
             # The handlers open a transaction per operation, so a refused operation would otherwise leave the earlier ones committed.
             with transaction.atomic():

@@ -2,7 +2,7 @@ from parameterized import parameterized
 from rest_framework import status
 
 from posthog.api.scim.auth import generate_scim_token
-from posthog.api.scim.views import EXCLUSIVE_MEMBERSHIP_CONFLICT_DETAIL, MAX_ITEMS_PER_PAGE
+from posthog.api.scim.views import EXCLUSIVE_MEMBERSHIP_CONFLICT_DETAIL, MAX_ITEMS_PER_PAGE, MAX_PATCH_OPERATIONS
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, User
 from posthog.models.identity_provider_config import IdentityProviderConfig
@@ -915,6 +915,27 @@ class TestSCIMUsersAPI(APILicensedTest):
         user.refresh_from_db()
         assert user.first_name == "UpdatedFirst"
         assert user.last_name == "Path"
+
+    def test_patch_with_too_many_operations_changes_nothing(self):
+        user = User.objects.create_user(
+            email="batch@example.com", password=None, first_name="Batch", is_email_verified=True
+        )
+        OrganizationMembership.objects.create(
+            user=user, organization=self.organization, level=OrganizationMembership.Level.MEMBER
+        )
+        patch_data = {
+            "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "Operations": [{"op": "replace", "path": "name.givenName", "value": "Renamed"}]
+            * (MAX_PATCH_OPERATIONS + 1),
+        }
+
+        response = self.client.patch(
+            f"/scim/v2/{self.config.scim_slug}/Users/{user.id}", data=patch_data, content_type="application/scim+json"
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        user.refresh_from_db()
+        assert user.first_name == "Batch"
 
     def test_patch_replace_user_email_with_filtered_path(self):
         user = User.objects.create_user(
