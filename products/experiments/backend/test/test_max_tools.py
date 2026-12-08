@@ -179,6 +179,7 @@ class TestCreateExperimentTool(APIBaseTest):
             "has_description": False,
             "has_conclusion_comment": False,
             "variant_count": 2,
+            "flag_config_version": 1,
             "created_at": ANY,
             "creation_mode": "new",
             "is_imported": False,

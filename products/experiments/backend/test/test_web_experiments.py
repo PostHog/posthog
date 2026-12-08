@@ -111,6 +111,7 @@ class TestWebExperiment(APIBaseTest):
                 "has_description": False,
                 "has_conclusion_comment": False,
                 "variant_count": 2,
+                "flag_config_version": 1,
                 "created_at": web_experiment.created_at,
                 "creation_mode": "new",
             },
