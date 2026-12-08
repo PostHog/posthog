@@ -5,6 +5,7 @@ import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import batched
 from typing import Any
 
 from django.conf import settings
@@ -241,22 +242,23 @@ async def send_evaluation_disabled_email_activity(inputs: SendEvaluationDisabled
             },
         )
 
-        memberships = list(get_members_to_notify(team, NotificationSetting.AI_EVALUATION_DISABLED.value))
+        memberships = get_members_to_notify(team, NotificationSetting.AI_EVALUATION_DISABLED.value)
         resource = Resource(
             type=ResourceType.EVALUATION,
             id=str(evaluation.pk),
             project_id=team.pk,
             created_by_id=evaluation.created_by_id,
         )
-        allowed = authorization.check(
-            [
-                CheckRequest(resource=resource, action=Action.VIEW, subject=Subject(user_id=membership.user_id))
-                for membership in memberships
-            ]
-        )
-        for membership, can_view in zip(memberships, allowed, strict=True):
-            if can_view:
-                message.add_user_recipient(membership.user)
+        for audience in batched(memberships, 100, strict=False):
+            allowed = authorization.check(
+                [
+                    CheckRequest(resource=resource, action=Action.VIEW, subject=Subject(user_id=membership.user_id))
+                    for membership in audience
+                ]
+            )
+            for membership, can_view in zip(audience, allowed, strict=True):
+                if can_view:
+                    message.add_user_recipient(membership.user)
 
         if message.to:
             message.send()
