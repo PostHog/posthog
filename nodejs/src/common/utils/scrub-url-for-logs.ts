@@ -184,7 +184,7 @@ const redactAssignments = (text: string): string => {
         }
         const name = decodeOnce(text.slice(start, runEnd)).toLowerCase()
         if (COOKIE_NAME.test(name) && !isUrlParameter(text, start, runEnd, end)) {
-            LINE_END.lastIndex = end
+            LINE_END.lastIndex = runEnd
             const lineEnd = LINE_END.exec(text)?.index ?? text.length
             if (lineEnd > end) {
                 output += text.slice(last, end) + REDACTED

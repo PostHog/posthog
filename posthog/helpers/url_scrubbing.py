@@ -105,7 +105,7 @@ def _redact_assignments(text: str) -> str:
         if not is_credential_name(name):
             continue
         if name in _COOKIE_NAMES and not _is_url_parameter(text, match):
-            line_end = _LINE_END.search(text, position)
+            line_end = _LINE_END.search(text, match.end("name"))
             end = line_end.start() if line_end else len(text)
             if end > position:
                 parts.append(REDACTED)
