@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Any
 
 import re2
@@ -214,78 +215,19 @@ def calculate_cost(object, marked: set | None = None) -> int:
     return COST_PER_UNIT
 
 
-class HogVMOperandError(HogVMException, TypeError):
-    pass
-
-
-def check_integer_bits(value: int) -> None:
-    if value.bit_length() > MAX_INTEGER_BITS:
-        raise HogVMException("Integer is too large")
-
-
-def _require_numeric(value: Any, operator_name: str) -> int | float:
-    if not isinstance(value, int | float):
-        raise HogVMOperandError(f"Operator {operator_name} requires numeric operands, got {type(value).__name__}")
-    if isinstance(value, int):
-        check_integer_bits(value)
-    return value
-
-
-def checked_add(left: Any, right: Any) -> int | float:
-    left_num = _require_numeric(left, "+")
-    right_num = _require_numeric(right, "+")
-    try:
-        result = left_num + right_num
-    except OverflowError as e:
-        raise HogVMException("Numeric result is too large") from e
-    if isinstance(result, int):
-        check_integer_bits(result)
-    return result
-
-
-def checked_sub(left: Any, right: Any) -> int | float:
-    left_num = _require_numeric(left, "-")
-    right_num = _require_numeric(right, "-")
-    try:
-        result = left_num - right_num
-    except OverflowError as e:
-        raise HogVMException("Numeric result is too large") from e
-    if isinstance(result, int):
-        check_integer_bits(result)
-    return result
-
-
-def checked_mul(left: Any, right: Any) -> int | float:
-    left_num = _require_numeric(left, "*")
-    right_num = _require_numeric(right, "*")
-    if isinstance(left_num, int) and isinstance(right_num, int):
-        if left_num != 0 and right_num != 0 and left_num.bit_length() + right_num.bit_length() > MAX_INTEGER_BITS + 1:
+def checked_arithmetic(symbol: str, operation: Callable[[Any, Any], Any], left: Any, right: Any) -> int | float:
+    for operand in (left, right):
+        if not isinstance(operand, int | float):
+            raise TypeError(f"Operator {symbol} requires numeric operands, got {type(operand).__name__}")
+        if isinstance(operand, int) and operand.bit_length() > MAX_INTEGER_BITS:
             raise HogVMException("Integer is too large")
-        result = left_num * right_num
-        check_integer_bits(result)
-        return result
     try:
-        return left_num * right_num
+        result = operation(left, right)
     except OverflowError as e:
         raise HogVMException("Numeric result is too large") from e
-
-
-def checked_div(left: Any, right: Any) -> float:
-    left_num = _require_numeric(left, "/")
-    right_num = _require_numeric(right, "/")
-    try:
-        return left_num / right_num
-    except OverflowError as e:
-        raise HogVMException("Numeric result is too large") from e
-
-
-def checked_mod(left: Any, right: Any) -> int | float:
-    left_num = _require_numeric(left, "%")
-    right_num = _require_numeric(right, "%")
-    try:
-        return left_num % right_num
-    except OverflowError as e:
-        raise HogVMException("Numeric result is too large") from e
+    if isinstance(result, int) and result.bit_length() > MAX_INTEGER_BITS:
+        raise HogVMException("Integer is too large")
+    return result
 
 
 def unify_comparison_types(left, right):

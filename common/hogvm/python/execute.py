@@ -25,12 +25,7 @@ from common.hogvm.python.utils import (
     HogVMRuntimeExceededException,
     UncaughtHogVMException,
     calculate_cost,
-    check_integer_bits,
-    checked_add,
-    checked_div,
-    checked_mod,
-    checked_mul,
-    checked_sub,
+    checked_arithmetic,
     get_nested_value,
     like,
     regex_match,
@@ -274,10 +269,7 @@ def execute_bytecode(
             case Operation.STRING:
                 push_stack(next_token())
             case Operation.INTEGER:
-                int_value = next_token()
-                if isinstance(int_value, int):
-                    check_integer_bits(int_value)
-                push_stack(int_value)
+                push_stack(next_token())
             case Operation.FLOAT:
                 push_stack(next_token())
             case Operation.TRUE:
@@ -293,20 +285,15 @@ def execute_bytecode(
             case Operation.OR:
                 push_stack(any([pop_stack() for _ in range(next_token())]))  # noqa: C419
             case Operation.PLUS:
-                left, right = pop_stack(), pop_stack()
-                push_stack(checked_add(left, right))
+                push_stack(checked_arithmetic("+", operator.add, pop_stack(), pop_stack()))
             case Operation.MINUS:
-                left, right = pop_stack(), pop_stack()
-                push_stack(checked_sub(left, right))
+                push_stack(checked_arithmetic("-", operator.sub, pop_stack(), pop_stack()))
             case Operation.DIVIDE:
-                left, right = pop_stack(), pop_stack()
-                push_stack(checked_div(left, right))
+                push_stack(checked_arithmetic("/", operator.truediv, pop_stack(), pop_stack()))
             case Operation.MULTIPLY:
-                left, right = pop_stack(), pop_stack()
-                push_stack(checked_mul(left, right))
+                push_stack(checked_arithmetic("*", operator.mul, pop_stack(), pop_stack()))
             case Operation.MOD:
-                left, right = pop_stack(), pop_stack()
-                push_stack(checked_mod(left, right))
+                push_stack(checked_arithmetic("%", operator.mod, pop_stack(), pop_stack()))
             case Operation.EQ:
                 var1, var2 = unify_comparison_types(pop_stack(), pop_stack())
                 push_stack(var1 == var2)

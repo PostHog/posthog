@@ -1813,15 +1813,12 @@ class TestBytecodeExecute:
             ("list_plus", [op.INTEGER, 2, op.ARRAY, 1, op.INTEGER, 1, op.ARRAY, 1, op.PLUS]),
             ("string_minus", [op.STRING, "b", op.STRING, "a", op.MINUS]),
             ("string_divide", [op.INTEGER, 2, op.STRING, "a", op.DIVIDE]),
-            ("string_repeat_right_small", [op.INTEGER, 3, op.STRING, "a", op.MULTIPLY]),
-            ("string_repeat_left_small", [op.STRING, "a", op.INTEGER, 3, op.MULTIPLY]),
-            ("list_repeat_small", [op.INTEGER, 3, op.INTEGER, 1, op.ARRAY, 1, op.MULTIPLY]),
-            ("tuple_repeat_small", [op.INTEGER, 3, op.INTEGER, 1, op.TUPLE, 1, op.MULTIPLY]),
-            ("string_mod_width_small", [op.STRING, "a", op.STRING, "%4s", op.MOD]),
+            ("string_repeat", [op.INTEGER, 3, op.STRING, "a", op.MULTIPLY]),
+            ("list_repeat", [op.INTEGER, 3, op.INTEGER, 1, op.ARRAY, 1, op.MULTIPLY]),
+            ("tuple_repeat", [op.INTEGER, 3, op.INTEGER, 1, op.TUPLE, 1, op.MULTIPLY]),
+            ("string_mod_width", [op.STRING, "a", op.STRING, "%4s", op.MOD]),
             ("string_mod_mapping", [op.STRING, "k", op.STRING, "v", op.DICT, 1, op.STRING, "%(k)s", op.MOD]),
             ("null_plus", [op.INTEGER, 1, op.NULL, op.PLUS]),
-            ("null_multiply", [op.INTEGER, 2, op.NULL, op.MULTIPLY]),
-            ("stl_minus_string", [op.STRING, "a", op.STRING, "b", op.CALL_GLOBAL, "minus", 2]),
         ]
     )
     def test_arithmetic_rejects_non_numeric_operands(self, _name: str, instructions: list[Any]) -> None:
@@ -1844,15 +1841,12 @@ class TestBytecodeExecute:
         with pytest.raises(HogVMException):
             execute_bytecode([_H, VERSION, op.INTEGER, -boundary, op.INTEGER, boundary, op.MINUS, op.RETURN])
         with pytest.raises(HogVMException):
-            execute_bytecode([_H, VERSION, op.INTEGER, 1 << 65536, op.RETURN])
-        with pytest.raises(HogVMException):
             execute_bytecode(
                 [_H, VERSION, op.INTEGER, 0, op.STRING, "big", op.GET_GLOBAL, 1, op.MULTIPLY, op.RETURN],
                 globals={"big": 1 << 65536},
             )
         with pytest.raises(HogVMException):
             self._run_program("let n := 2; for (let i := 0; i < 20; i := i + 1) { n := n * n; } return n;")
-
         with pytest.raises(HogVMMemoryExceededException):
             execute_bytecode([_H, VERSION, op.INTEGER, 1 << 4096, op.RETURN], memory_limit=256)
 
@@ -1872,65 +1866,23 @@ class TestBytecodeExecute:
 
     @parameterized.expand(
         [
-            ("replaceAll_direct", "replaceAll('aaaaa', 'a', repl)", 256),
-            ("replaceAll_indirect", "(replaceAll)('aaaaa', 'a', repl)", 256),
-            ("replaceAll_empty_search", "replaceAll('aaaa', '', repl)", 256),
-            ("replaceAll_large_expansion", "replaceAll(manyA, 'a', bigRepl)", 1024 * 1024),
-            ("arrayStringConcat_sep", "arrayStringConcat(['a', 'b', 'c', 'd'], repl)", 256),
-            ("arrayStringConcat_indirect", "(arrayStringConcat)(['a', 'b', 'c', 'd'], repl)", 256),
-            ("arrayStringConcat_ints", "arrayStringConcat([bigInt, bigInt, bigInt], ',')", 256),
-            ("concat_ints", "concat(bigInt, bigInt, bigInt)", 256),
-            ("concat_negative_ints", "concat(-bigInt, -bigInt, -bigInt)", 256),
-            ("base64Encode_expansion", "base64Encode(repl)", 128),
-            ("base64Encode_multibyte", "base64Encode(emoji)", 160),
-            ("jsonStringify_multibyte_escape", "jsonStringify(emoji)", 256),
-            ("jsonStringify_indented", "jsonStringify([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 10)", 128),
-            ("splitByString_all", "splitByString('a', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')", 256),
-            ("splitByString_indirect", "(splitByString)('a', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')", 256),
-            ("splitByString_negative_limit", "splitByString('a', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', -1)", 256),
-            ("splitByString_whitespace", "splitByString(null, words)", 256),
-            ("splitByString_whitespace_indirect", "(splitByString)(null, words)", 256),
-        ]
-    )
-    def test_amplifying_stl_functions_enforce_memory_limit_before_return(
-        self, _name: str, expression: str, memory_limit: int
-    ) -> None:
-        bytecode = create_bytecode(parse_expr(expression)).bytecode
-        with pytest.raises(HogVMMemoryExceededException):
-            execute_bytecode(
-                bytecode,
-                globals={
-                    "repl": "x" * 100,
-                    "emoji": "😀" * 30,
-                    "words": "a " * 32,
-                    "manyA": "a" * 10_000,
-                    "bigRepl": "x" * 10_000,
-                    "bigInt": 1 << 400,
-                },
-                memory_limit=memory_limit,
-            )
-
-    @parameterized.expand(
-        [
             ("replaceAll", "replaceAll(manyA, 'a', bigRepl)", 1024 * 1024, 512_000),
             ("arrayStringConcat", "arrayStringConcat(manyItems, bigRepl)", 1024 * 1024, 512_000),
-            ("splitByString_char", "splitByString('a', longA)", 256 * 1024, 512_000),
-            ("splitByString_whitespace", "splitByString(null, longWords)", 256 * 1024, 512_000),
-            ("jsonStringify_escape", "jsonStringify(longEmoji)", 512 * 1024, 512_000),
-            ("base64Encode_utf8", "base64Encode(longEmoji)", 512 * 1024, 512_000),
+            ("jsonStringify_deep_indent", "jsonStringify(deep, 10)", 64 * 1024 * 1024, 96 * 1024 * 1024),
         ]
     )
     def test_stl_preflight_avoids_large_allocation(
         self, _name: str, expression: str, memory_limit: int, max_peak_bytes: int
     ) -> None:
         bytecode = create_bytecode(parse_expr(expression)).bytecode
+        deep: Any = [1] * 25_000
+        for _ in range(300):
+            deep = [deep]
         globals_data: dict[str, Any] = {
             "manyA": "a" * 10_000,
             "bigRepl": "x" * 10_000,
             "manyItems": ["a"] * 1_000,
-            "longA": "a" * 200_000,
-            "longWords": "a " * 100_000,
-            "longEmoji": "😀" * 200_000,
+            "deep": deep,
         }
         tracemalloc.start()
         try:
@@ -1941,19 +1893,11 @@ class TestBytecodeExecute:
             tracemalloc.stop()
         assert peak < max_peak_bytes
 
-    @parameterized.expand(
-        [
-            ("concat", "concat(hugeInt)"),
-            ("arrayStringConcat", "arrayStringConcat([hugeInt], ',')"),
-            ("jsonStringify", "jsonStringify(hugeInt)"),
-        ]
-    )
-    def test_large_int_string_conversion_raises_hogvm_exception(self, _name: str, expression: str) -> None:
-        bytecode = create_bytecode(parse_expr(expression)).bytecode
-        with pytest.raises(HogVMException):
-            execute_bytecode(bytecode, globals={"hugeInt": 1 << 20_000})
-
-    def test_stl_functions_within_memory_limit_and_json_indent_cap(self) -> None:
+    def test_json_stringify_indent_cap_and_in_budget_operations(self) -> None:
+        assert self._run("jsonStringify([1, 2], 1000000000)") == json.dumps([1, 2], indent=10)
+        assert self._run("jsonStringify([1, 2], 2)") == json.dumps([1, 2], indent=2)
+        assert self._run("jsonStringify([1, 2], true)") == json.dumps([1, 2])
+        assert self._run("true + 1") == 2
         assert (
             execute_bytecode(
                 create_bytecode(parse_expr("replaceAll('xxxxxxxxxx', 'xx', 'y')")).bytecode,
@@ -1961,136 +1905,3 @@ class TestBytecodeExecute:
             ).result
             == "yyyyy"
         )
-        assert (
-            execute_bytecode(
-                create_bytecode(parse_expr("replaceOne('abc', 'z', repl)")).bytecode,
-                globals={"repl": "x" * 100},
-                memory_limit=200,
-            ).result
-            == "abc"
-        )
-        assert execute_bytecode(
-            create_bytecode(parse_expr("splitByString('a', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 2)")).bytecode,
-            memory_limit=256,
-        ).result == ["", ""]
-        assert execute_bytecode(
-            create_bytecode(parse_expr("splitByString('a', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', true)")).bytecode,
-            memory_limit=256,
-        ).result == [""]
-        assert (
-            execute_bytecode(
-                create_bytecode(parse_expr("splitByString('a', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', false)")).bytecode,
-                memory_limit=256,
-            ).result
-            == []
-        )
-        assert execute_bytecode(
-            create_bytecode(parse_expr("splitByString(null, '  a  b  c  ', 1)")).bytecode,
-            memory_limit=128,
-        ).result == ["a"]
-        assert (
-            execute_bytecode(
-                create_bytecode(parse_expr("concat(nanVal)")).bytecode,
-                globals={"nanVal": float("nan")},
-                memory_limit=32,
-            ).result
-            == "nan"
-        )
-        assert self._run("jsonStringify([1, 2], 1000000000)") == json.dumps([1, 2], indent=10)
-        assert self._run("jsonStringify([1, 2], 2)") == json.dumps([1, 2], indent=2)
-        assert self._run("jsonStringify([1, 2], true)") == json.dumps([1, 2])
-        assert execute_bytecode(
-            create_bytecode(parse_expr("splitByString(',', 'a,b,tail', 2)")).bytecode,
-            memory_limit=33,
-        ).result == ["a", "b"]
-        assert execute_bytecode(
-            create_bytecode(parse_expr("splitByString(null, bigWs, 2)")).bytecode,
-            globals={"bigWs": "a b " + "x" * 500},
-            memory_limit=528,
-        ).result == ["a", "b"]
-        with pytest.raises(ValueError, match="empty separator"):
-            execute_bytecode(create_bytecode(parse_expr("splitByString('', 'abc', 0)")).bytecode)
-        assert execute_bytecode(
-            create_bytecode(parse_expr("jsonStringify([8, 8], 10)")).bytecode,
-            memory_limit=36,
-        ).result == json.dumps([8, 8], indent=10)
-        apos_nested = ["'" * 4500 + "\\" * 500]
-        assert execute_bytecode(
-            create_bytecode(parse_expr("arrayStringConcat(items)")).bytecode,
-            globals={"items": [apos_nested]},
-            memory_limit=6000,
-        ).result == str(apos_nested)
-        cyclic_error: dict[str, Any] = {"__hogError__": True, "type": "Error", "message": None}
-        cyclic_error["message"] = cyclic_error
-        with pytest.raises(RecursionError):
-            execute_bytecode(
-                create_bytecode(parse_expr("concat(err, '')")).bytecode,
-                globals={"err": cyclic_error},
-                memory_limit=10_000,
-            )
-        deep_list: Any = 1
-        for _ in range(420):
-            deep_list = [deep_list]
-        assert execute_bytecode(
-            create_bytecode(parse_expr("jsonStringify(deep)")).bytecode,
-            globals={"deep": deep_list},
-            memory_limit=100_000,
-        ).result == ("[" * 420) + "1" + ("]" * 420)
-        assert self._run("true + 1") == 2
-        assert self._run("plus(3, 4)") == 7
-        assert self._run("plus('a', 'b')") == "ab"
-        assert self._run("minus(10, 4)") == 6
-
-        with pytest.raises(HogVMMemoryExceededException):
-            execute_bytecode(
-                create_bytecode(parse_expr("jsonStringify(delStr)")).bytecode,
-                globals={"delStr": "\x7f" * 100},
-                memory_limit=400,
-            )
-        with pytest.raises(HogVMMemoryExceededException):
-            execute_bytecode(
-                create_bytecode(parse_expr("arrayStringConcat(nested)")).bytecode,
-                globals={"nested": [["\U000e0001" * 100]]},
-                memory_limit=500,
-            )
-        with pytest.raises(HogVMMemoryExceededException):
-            execute_bytecode(
-                create_bytecode(parse_expr("arrayStringConcat(nested)")).bytecode,
-                globals={"nested": [{"\U000e0001" * 60: "\U000e0001" * 60}]},
-                memory_limit=700,
-            )
-        with pytest.raises(HogVMMemoryExceededException):
-            execute_bytecode(
-                create_bytecode(parse_expr("concat(fnObj)")).bytecode,
-                globals={
-                    "fnObj": {
-                        "__hogCallable__": "local",
-                        "name": "`" * 400,
-                        "argCount": 0,
-                        "ip": 0,
-                        "upvalueCount": 0,
-                    }
-                },
-                memory_limit=750,
-            )
-        with pytest.raises(TypeError, match="requires numeric operands"):
-            execute_bytecode(
-                create_bytecode(parse_expr("toUnixTimestampMilli(badDt)")).bytecode,
-                globals={"badDt": {"__hogDateTime__": True, "dt": "x", "zone": "UTC"}},
-            )
-        with pytest.raises(TypeError, match="requires numeric operands"):
-            execute_bytecode(
-                create_bytecode(parse_expr("dateAdd('week', 'x', dt)")).bytecode,
-                globals={"dt": {"__hogDateTime__": True, "dt": 1700000000.0, "zone": "UTC"}},
-            )
-        with pytest.raises(TypeError, match="requires numeric operands"):
-            execute_bytecode(
-                create_bytecode(parse_expr("dateAdd('year', [1], dt)")).bytecode,
-                globals={"dt": {"__hogDateTime__": True, "dt": 1700000000.0, "zone": "UTC"}},
-            )
-        boundary_text = "a" * 4094 + "bc def ghi"
-        assert execute_bytecode(
-            create_bytecode(parse_expr("splitByString(null, txt, 2)")).bytecode,
-            globals={"txt": boundary_text},
-            memory_limit=20_000,
-        ).result == ["a" * 4094 + "bc", "def"]

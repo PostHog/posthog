@@ -19,12 +19,7 @@ from products.ai_observability.backend.models.evaluation_configs import (
 
 from common.hogvm.python.execute import execute_bytecode
 from common.hogvm.python.operation import Operation
-from common.hogvm.python.utils import (
-    HogVMException,
-    HogVMMemoryExceededException,
-    HogVMOperandError,
-    HogVMRuntimeExceededException,
-)
+from common.hogvm.python.utils import HogVMException, HogVMMemoryExceededException, HogVMRuntimeExceededException
 
 logger = structlog.get_logger(__name__)
 
@@ -207,13 +202,6 @@ def execute_hog_eval_bytecode(
         return {"verdict": None, "reasoning": "", "error": "Execution timed out (10s limit exceeded)"}
     except HogVMMemoryExceededException:
         return {"verdict": None, "reasoning": "", "error": "Memory limit exceeded"}
-    except HogVMOperandError as e:
-        return {
-            "verdict": None,
-            "reasoning": "",
-            "error": f"{type(e).__name__}: {e}",
-            "user_input_error": True,
-        }
     except HogVMException as e:
         return {"verdict": None, "reasoning": "", "error": f"Runtime error: {e}"}
     except IndexError as e:
