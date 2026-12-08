@@ -653,23 +653,29 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
         membersData: [
             null as AccessControlMembersResponse | null,
             {
-                loadMembers: async () =>
-                    (await organizationsProjectsAccessControlMembersRetrieve(
+                loadMembers: async (_, breakpoint) => {
+                    const response = await organizationsProjectsAccessControlMembersRetrieve(
                         values.currentOrganizationId,
                         Number(props.projectId),
                         { user_type: 'human' }
-                    )) as AccessControlMembersResponse,
+                    )
+                    breakpoint()
+                    return response as AccessControlMembersResponse
+                },
             },
         ],
         serviceAccountsData: [
             null as AccessControlMembersResponse | null,
             {
-                loadServiceAccounts: async () =>
-                    (await organizationsProjectsAccessControlMembersRetrieve(
+                loadServiceAccounts: async (_, breakpoint) => {
+                    const response = await organizationsProjectsAccessControlMembersRetrieve(
                         values.currentOrganizationId,
                         Number(props.projectId),
                         { user_type: 'service_account' }
-                    )) as AccessControlMembersResponse,
+                    )
+                    breakpoint()
+                    return response as AccessControlMembersResponse
+                },
             },
         ],
         /** The subject shown in the side panel, fetched alone so opening it never pays for the whole list. */
@@ -1093,10 +1099,10 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
             if (values.rolesData) {
                 actions.loadRoles()
             }
-            if (values.membersData) {
+            if (values.membersData || values.membersDataLoading) {
                 actions.loadMembers()
             }
-            if (values.serviceAccountsData) {
+            if (values.serviceAccountsData || values.serviceAccountsDataLoading) {
                 actions.loadServiceAccounts()
             }
             if (values.activePanelSubject) {
@@ -1106,10 +1112,10 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
         updateAccessControlRolesSuccess: () => {
             actions.loadRoles()
             // Members inherit from roles, so reload if already loaded
-            if (values.membersData) {
+            if (values.membersData || values.membersDataLoading) {
                 actions.loadMembers()
             }
-            if (values.serviceAccountsData) {
+            if (values.serviceAccountsData || values.serviceAccountsDataLoading) {
                 actions.loadServiceAccounts()
             }
             if (values.activePanelSubject) {
@@ -1117,10 +1123,10 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
             }
         },
         updateAccessControlMembersSuccess: () => {
-            if (values.membersData) {
+            if (values.membersData || values.membersDataLoading) {
                 actions.loadMembers()
             }
-            if (values.serviceAccountsData) {
+            if (values.serviceAccountsData || values.serviceAccountsDataLoading) {
                 actions.loadServiceAccounts()
             }
             if (values.activePanelSubject) {
@@ -1129,10 +1135,10 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
         },
         roleMembershipsChanged: () => {
             // A member's roles decide what they inherit, so both lists go stale at once
-            if (values.membersData) {
+            if (values.membersData || values.membersDataLoading) {
                 actions.loadMembers()
             }
-            if (values.serviceAccountsData) {
+            if (values.serviceAccountsData || values.serviceAccountsDataLoading) {
                 actions.loadServiceAccounts()
             }
             if (values.rolesData) {
@@ -1143,10 +1149,10 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
             }
         },
         deleteRoleSuccess: () => {
-            if (values.membersData) {
+            if (values.membersData || values.membersDataLoading) {
                 actions.loadMembers()
             }
-            if (values.serviceAccountsData) {
+            if (values.serviceAccountsData || values.serviceAccountsDataLoading) {
                 actions.loadServiceAccounts()
             }
             if (values.rolesData) {
@@ -1162,10 +1168,10 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
             if (values.rolesData) {
                 actions.loadRoles()
             }
-            if (values.membersData) {
+            if (values.membersData || values.membersDataLoading) {
                 actions.loadMembers()
             }
-            if (values.serviceAccountsData) {
+            if (values.serviceAccountsData || values.serviceAccountsDataLoading) {
                 actions.loadServiceAccounts()
             }
             if (values.activePanelSubject) {
