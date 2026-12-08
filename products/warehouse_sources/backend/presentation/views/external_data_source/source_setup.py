@@ -88,6 +88,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     add_table_failure_message,
     added_table_root,
     build_default_schemas,
+    cdc_qualified_table_name,
     draft_manifest_sync,
     fetch_docs_text,
     filter_dwh_columns_by_enabled_columns,
@@ -101,7 +102,6 @@ from products.warehouse_sources.backend.facade.source_management import (
     new_history_naming,
     new_source_requires_ssl,
     pin_history_naming,
-    read_active_cdc_tables,
     reserved_column_collisions,
     reserved_column_names,
     source_type_supports_cdc,
@@ -2029,6 +2029,11 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         # source type. None for non-direct-capable sources.
         direct_engine_adapter = get_direct_query_engine(new_source_model.direct_engine)
 
+        # The source is new, so its active CDC tables are the ones this loop creates. Tracking them
+        # here keeps each `add_table` from re-reading the growing schema set.
+        cdc_target = None
+        created_cdc_tables: list[str] = []
+
         # Create all ExternalDataSchema objects and enable syncing for active schemas
         for schema in payload_schemas:
             sync_type = schema.get("sync_type")
@@ -2307,14 +2312,15 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
             # without a runtime check. The adapter no-ops for self-managed / no-publication.
             if is_cdc_schema and should_sync and cdc_enabled and cdc_adapter is not None:
                 try:
-                    cdc_target = cdc_adapter.resolve_target(new_source_model)
+                    if cdc_target is None:
+                        cdc_target = cdc_adapter.resolve_target(new_source_model)
+                    if schema_model.sync_type == ExternalDataSchema.SyncType.CDC:
+                        created_cdc_tables.append(cdc_qualified_table_name(schema_model, cdc_target.default_schema))
                     cdc_adapter.add_table(
                         cdc_target,
                         cast(str, metadata_source_schema),
                         cast(str, metadata_source_table_name),
-                        read_active_cdc_tables(
-                            new_source_model.team_id, new_source_model.id, cdc_target.default_schema
-                        ),
+                        created_cdc_tables,
                     )
                 except Exception as e:
                     message = add_table_failure_message(

@@ -43,18 +43,27 @@ class CDCTarget:
     default_schema: str = "public"
 
 
-def read_cdc_settings(source: ExternalDataSource) -> dict[str, Any]:
-    """The source's stored `cdc_*` values. Reads no connection field."""
+def read_source_settings(source: ExternalDataSource) -> dict[str, Any]:
+    """The source's stored settings. Reads no connection field."""
     try:
-        settings = SourceInputsStore.load_settings(source)
+        return SourceInputsStore.load_settings(source)
     except UnreadableSourceInputsError as e:
         raise CDCJobInputsUnreadableError(str(e)) from e
+
+
+def cdc_settings_from(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """The `cdc_*` values of the source's stored settings."""
     return {key: value for key, value in settings.items() if key.startswith(CDC_SETTING_PREFIX)}
 
 
-def read_default_schema(source: ExternalDataSource) -> str:
-    raw = SourceInputsStore.load_settings(source).get("schema")
+def default_schema_from(settings: Mapping[str, Any]) -> str:
+    raw = settings.get("schema")
     return raw.strip() if isinstance(raw, str) and raw.strip() else "public"
+
+
+def read_cdc_settings(source: ExternalDataSource) -> dict[str, Any]:
+    """The source's stored `cdc_*` values. Reads no connection field."""
+    return cdc_settings_from(read_source_settings(source))
 
 
 def read_cdc_config(adapter: CDCSourceAdapter[Any], source: ExternalDataSource) -> CDCConfig:

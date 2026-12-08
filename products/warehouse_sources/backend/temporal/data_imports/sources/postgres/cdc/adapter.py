@@ -15,8 +15,9 @@ from sshtunnel import BaseSSHTunnelForwarderError
 from products.warehouse_sources.backend.temporal.data_imports.cdc.errors import cdc_error_info
 from products.warehouse_sources.backend.temporal.data_imports.cdc.target import (
     CDCTarget,
-    read_cdc_settings,
-    read_default_schema,
+    cdc_settings_from,
+    default_schema_from,
+    read_source_settings,
 )
 from products.warehouse_sources.backend.temporal.data_imports.cdc.types import CDCLag
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import HostNotAllowedError
@@ -175,14 +176,15 @@ class PostgresCDCAdapter:
     def resolve_target(self, source: ExternalDataSource) -> CDCTarget:
         # The connection config is read first, so an unreadable source fails as the connection used to.
         config, require_ssl = resolve_connection_config(source)
+        settings = read_source_settings(source)
         return CDCTarget(
             source_id=str(source.id),
             source_type=source.source_type,
             team_id=source.team_id,
             config=config,
             require_ssl=require_ssl,
-            cdc_settings=read_cdc_settings(source),
-            default_schema=read_default_schema(source),
+            cdc_settings=cdc_settings_from(settings),
+            default_schema=default_schema_from(settings),
         )
 
     def parse_cdc_settings(self, cdc_settings: Mapping[str, Any]) -> PostgresCDCConfig:
@@ -201,6 +203,7 @@ class PostgresCDCAdapter:
             PgCDCConnectionParams,
             PgCDCStreamReader,
         )
+
         cdc_config = self.parse_cdc_config(target)
         config = cast(PostgresSourceConfig, target.config)
         params = PgCDCConnectionParams(
@@ -490,7 +493,7 @@ class PostgresCDCAdapter:
     def remove_table(self, target: CDCTarget, schema: str, table: str) -> None:
         """Best-effort ALTER PUBLICATION DROP TABLE. No-op for self-managed / no publication."""
         try:
-            self._alter_publication_membership(target, schema, table, add=False)
+            self._alter_publication_membership(target, schema, table, add=False, active_cdc_tables=None)
         except Exception:
             logger.exception(
                 "Failed to remove table %s.%s from CDC publication (best-effort), source_id=%s",
@@ -503,8 +506,10 @@ class PostgresCDCAdapter:
         return self._managed_publication_name(self.parse_cdc_settings(cdc_settings)) is not None
 
     def _alter_publication_membership(
-        self, target: CDCTarget, schema: str, table: str, add: bool, active_cdc_tables: Sequence[str] = ()
+        self, target: CDCTarget, schema: str, table: str, add: bool, active_cdc_tables: Sequence[str] | None
     ) -> None:
+        if add and active_cdc_tables is None:
+            raise ValueError("Adding a table to the CDC publication needs the source's active CDC tables")
         publication_name = self._managed_publication_name(self.parse_cdc_config(target))
         if publication_name is None:
             return
@@ -518,7 +523,9 @@ class PostgresCDCAdapter:
                 conn.rollback()
                 if publication_exists(conn, publication_name):
                     raise
-                self._recreate_missing_publication(conn, target, publication_name, schema, table, active_cdc_tables)
+                self._recreate_missing_publication(
+                    conn, target, publication_name, schema, table, active_cdc_tables or ()
+                )
 
     def _recreate_missing_publication(
         self,

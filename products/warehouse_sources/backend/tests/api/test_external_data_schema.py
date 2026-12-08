@@ -3982,6 +3982,15 @@ class TestUpdateExternalDataSchema:
             },
         )
 
+        ExternalDataSchema.objects.create(
+            team=team,
+            source=source,
+            name="orders",
+            should_sync=True,
+            sync_type=ExternalDataSchema.SyncType.CDC,
+            sync_type_config={},
+        )
+
         with (
             mock.patch(
                 "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.PostgresCDCAdapter.add_table"
@@ -4020,6 +4029,7 @@ class TestUpdateExternalDataSchema:
         mock_add_table.assert_called_once()
         assert mock_add_table.call_args.args[0].source_id == str(source.id)
         assert mock_add_table.call_args.args[1:3] == ("analytics", "events")
+        assert mock_add_table.call_args.args[3] == ["public.orders"]
 
     @staticmethod
     def _managed_cdc_source_and_full_refresh_schema(team, **schema_fields: Any):
