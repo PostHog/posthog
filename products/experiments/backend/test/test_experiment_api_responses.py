@@ -148,7 +148,7 @@ class TestExperimentListAccess(ExperimentFixtures, APILicensedTest):
     def _experiment(
         self,
         name: str,
-        created_by: User,
+        created_by: User | None,
         access_level: str | None = None,
         member: OrganizationMembership | None = None,
     ) -> None:
@@ -235,6 +235,8 @@ class TestExperimentListAccess(ExperimentFixtures, APILicensedTest):
 
     def test_list_shows_no_experiment_when_the_sdk_answer_is_incomplete(self) -> None:
         self._experiment("Own", self.user)
+        # A viewer without an id must not match the experiments whose creator was deleted.
+        self._experiment("Creator deleted", None)
         incomplete = ObjectIds(ids=frozenset(), complete=False, creator_exempt=True, creator_user_id=self.user.id)
 
         with patch("products.authorization.backend.facade.api.list_objects", return_value=incomplete):
