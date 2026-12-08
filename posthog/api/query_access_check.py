@@ -84,7 +84,8 @@ def _with_remapped_variables(team: Team, queries: list[dict[str, Any]]) -> list[
         if (
             isinstance(source, dict)
             and query.get("kind") in ("DataVisualizationNode", "BIVisualizationNode")
-            and source.get("variables")
+            and isinstance(source.get("variables"), dict)
+            and source["variables"]
         ):
             if team_variables is None:
                 team_variables = insight_variables_for_team(team.pk)

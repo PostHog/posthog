@@ -887,7 +887,8 @@ class UpsertDashboardTool(MaxTool):
 
 def _locked_insight_query(insight: Insight) -> Any:
     # An insight save takes this lock before checking its query, so the query read here is the one the tile shows.
-    lock_insight_for_evaluation(team_id=insight.team_id, insight_id=insight.id)
+    if not lock_insight_for_evaluation(team_id=insight.team_id, insight_id=insight.id):
+        raise ValidationError("This insight no longer exists.")
     insight.refresh_from_db(fields=["query"])
     return insight.query
 

@@ -65,7 +65,7 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.monitoring import Feature, monitor
 from posthog.api.openapi_parameters import make_filters_override_param, make_variables_override_param
 from posthog.api.property_filter_access_gate import table_blocking_property_filters
-from posthog.api.query_access_check import denied_query_resources
+from posthog.api.query_access_check import dashboard_tile_queries
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.services.query import PlannedQuery
 from posthog.api.shared import SearchMatchTypeSerializerMixin, UserBasicSerializer
@@ -73,6 +73,7 @@ from posthog.api.sharing_publish_gate import (
     check_can_add_insight_to_dashboard,
     dashboard_filter_leaves,
     dashboard_shared_or_subscribed,
+    denied_query_resources_where_run,
     denied_resources_in_dashboard,
     is_publicly_shared,
 )
@@ -3176,16 +3177,20 @@ class DashboardSerializer(DashboardMetadataSerializer):
             for pk, team_id, created_by_id in restored_insights
         ):
             raise exceptions.PermissionDenied("You don't have permission to view one of this dashboard's insights.")
+        restored_tiles = list(
+            DashboardTile.objects_including_soft_deleted.filter(
+                dashboard_id=instance.id, deleted=True, insight__isnull=False
+            ).values_list("insight__query", "filters_overrides")
+        )
         queries = [
-            query
-            for query in Insight.objects_including_soft_deleted.filter(
-                dashboard_tiles__dashboard_id=instance.id, dashboard_tiles__deleted=True
-            )
-            .distinct()
-            .values_list("query", flat=True)
+            tile_query
+            for query, tile_overrides in restored_tiles
             if isinstance(query, dict)
+            for tile_query in dashboard_tile_queries(
+                instance.team, query, instance.filters, tile_overrides, instance.variables
+            )
         ]
-        denied_resources = denied_query_resources(user, instance.team, queries)
+        denied_resources = denied_query_resources_where_run(user, instance.team, instance, queries)
         overrides = DashboardTile.objects_including_soft_deleted.filter(
             dashboard_id=instance.id, deleted=True
         ).values_list("filters_overrides", flat=True)
