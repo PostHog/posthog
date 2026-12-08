@@ -28586,6 +28586,26 @@ export namespace Schemas {
     }
 
     /**
+     * The query node ph.query is about to run, as sent to the query API. Needs capabilities.posthog.inlineQueries.
+     */
+    export type CanvasReadAccessQuery = { [key: string]: unknown };
+
+    /**
+     * One read a canvas is about to make with the viewer's access: an inline query or a declared insight.
+     */
+    export interface CanvasReadAccess {
+      /** The query node ph.query is about to run, as sent to the query API. Needs capabilities.posthog.inlineQueries. */
+      query?: CanvasReadAccessQuery;
+      /** The source version the host is rendering. Defaults to the current version. */
+      source_version_id?: string;
+      /**
+         * Short id of the insight ph.loadInsight is about to load. Must be in capabilities.posthog.insights.
+         * @maxLength 12
+         */
+      insight_short_id?: string;
+    }
+
+    /**
      * Payload for reporting a runtime error observed while rendering a canvas build.
      */
     export interface CanvasReportError {

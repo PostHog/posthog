@@ -12,6 +12,7 @@ import {
   canvasConnectorCallResultSchema,
   canvasConnectorCallServiceInput,
   canvasDraftSchema,
+  canvasReadAccessInput,
   canvasSourceInput,
   canvasSourceSchema,
   canvasStateEntrySchema,
@@ -235,6 +236,13 @@ export const dashboardsRouter = router({
     .input(canvasStateSetInput)
     .mutation(({ ctx, input }) =>
       ctx.container.get<IDashboardsService>(DASHBOARDS_SERVICE).setState(input),
+    ),
+  checkReadAccess: publicProcedure
+    .input(canvasReadAccessInput)
+    .mutation(({ ctx, input }) =>
+      ctx.container
+        .get<IDashboardsService>(DASHBOARDS_SERVICE)
+        .checkReadAccess(input),
     ),
   listActions: publicProcedure
     .output(z.array(canvasActionDefinitionSchema))

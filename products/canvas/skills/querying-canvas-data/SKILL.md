@@ -47,6 +47,11 @@ Whatever tier you use, **declare it in the project's `capabilities`** before pub
 `captureEvents`, and `inlineQueries: true` for any `ph.query` use. The host rejects undeclared
 calls at runtime, and validation fails on undeclared literals.
 
+`ph.query` and `ph.loadInsight` run as the viewer, but only for data that the person who published
+the rendered version can also read. A read of a table or insight that person cannot access fails,
+even for a viewer who can. When the publisher leaves the organization, the canvas's reads fail
+until someone publishes it again.
+
 ## Verifiability — every claim must be checkable in PostHog
 
 A number a viewer cannot verify is a number they cannot trust. Every data-backed figure a canvas

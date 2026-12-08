@@ -7,7 +7,7 @@ from typing import Any, cast
 from uuid import UUID, uuid4
 
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.core.cache import cache
 from django.test import SimpleTestCase
@@ -42,6 +42,8 @@ from products.canvas.backend.facade import access as canvas_facade
 from products.canvas.backend.mcp_tools import CANVAS_MCP_TOOL_ALLOWLIST
 from products.canvas.backend.models import Canvas, CanvasBuild, CanvasSourceVersion
 from products.canvas.backend.source import synthetic_source_project
+from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+from products.product_analytics.backend.facade.models import Insight
 from products.tasks.backend.facade.access import DesktopAccessDecision
 from products.tasks.backend.facade.ai_run_defaults import update_team_ai_run_preferences, update_user_ai_run_preferences
 from products.tasks.backend.facade.contracts import ComputeQuotaDenialReason
@@ -2583,6 +2585,76 @@ class TestCanvasState(CanvasAPIBaseTest):
         )
         assert chunk.status_code == status.HTTP_200_OK, chunk.content
         assert chunk.json()["complete"] is False
+
+
+@patch("posthoganalytics.feature_enabled", new=Mock(return_value=True))
+class TestCanvasReadAccess(CanvasAPIBaseTest):
+    def setUp(self):
+        super().setUp()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
+            level=OrganizationMembership.Level.ADMIN
+        )
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="governed_view",
+            query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"},
+            columns={"id": "String"},
+        )
+        self.insight = Insight.objects.create(
+            team=self.team,
+            query={"kind": "DataTableNode", "source": {"kind": "HogQLQuery", "query": "SELECT id FROM governed_view"}},
+            created_by=self.user,
+        )
+        self.publisher = self._create_user("publisher@example.com")
+        self.client.force_login(self.publisher)
+        self.canvas_id = self._create_canvas()
+        capabilities = {
+            "posthog": {"insights": [self.insight.short_id], "inlineQueries": True, "captureEvents": [], "state": []},
+            "network": {"origins": []},
+        }
+        response = self._publish(self.canvas_id, project=self._project(capabilities=capabilities))
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        self.client.force_login(self.user)
+
+    def _check(self, read: dict[str, Any]):
+        return self.client.post(
+            f"/api/projects/{self.team.id}/canvases/{self.canvas_id}/read-access/", read, format="json"
+        )
+
+    @parameterized.expand(
+        [
+            ("inline_query", "query"),
+            ("insight", "insight"),
+        ]
+    )
+    def test_viewer_reads_are_limited_to_what_the_publisher_can_read(self, _name: str, kind: str):
+        read = (
+            {"query": {"kind": "HogQLQuery", "query": "SELECT id FROM governed_view"}}
+            if kind == "query"
+            else {"insight_short_id": self.insight.short_id}
+        )
+        rule = AccessControl.objects.create(team=self.team, resource="warehouse_objects", access_level="none")
+
+        denied = self._check(read)
+        assert denied.status_code == status.HTTP_403_FORBIDDEN, denied.json()
+        assert "governed_view" in denied.json()["detail"]
+
+        rule.delete()
+        assert self._check(read).status_code == status.HTTP_204_NO_CONTENT
+
+    def test_reads_stop_when_the_publisher_leaves(self):
+        read = {"query": {"kind": "HogQLQuery", "query": "SELECT 1"}}
+        assert self._check(read).status_code == status.HTTP_204_NO_CONTENT
+
+        OrganizationMembership.objects.filter(user=self.publisher, organization=self.organization).delete()
+
+        refused = self._check(read)
+        assert refused.status_code == status.HTTP_403_FORBIDDEN
+        assert "Publish it again" in refused.json()["detail"]
 
 
 class TestCanvasErrorReports(CanvasAPIBaseTest):

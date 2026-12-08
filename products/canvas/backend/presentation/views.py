@@ -97,6 +97,7 @@ from products.canvas.backend.presentation.serializers import (
     CanvasPromoteSerializer,
     CanvasPublishConflictSerializer,
     CanvasPublishCurrentVersionSerializer,
+    CanvasReadAccessSerializer,
     CanvasReportErrorSerializer,
     CanvasRequestFixSerializer,
     CanvasRevertSerializer,
@@ -453,6 +454,7 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
         "validate",
         "state",
         "state_value",
+        "read_access",
         "layout",
         "connectors",
         "view",
@@ -510,6 +512,7 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
     # target resource, and request_fix's authoring-task owner.
     _VIEWER_WRITE_ACTIONS = {
         "set_state",
+        "read_access",
         "invoke_action",
         "invoke_tool",
         "call_connector",
@@ -2282,6 +2285,40 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
         if entry is None:
             return Response(status=status.HTTP_204_NO_CONTENT)
         return Response(CanvasStateEntrySerializer(entry).data)
+
+    @extend_schema(
+        operation_id="canvases_read_access_check",
+        request=CanvasReadAccessSerializer,
+        responses={
+            204: OpenApiResponse(description="The canvas may make this read."),
+            403: OpenApiResponse(
+                description="The read is not declared in the version's capabilities, or the person who "
+                "published that version cannot read the same data."
+            ),
+            404: OpenApiResponse(description="The canvas version does not exist."),
+        },
+    )
+    @action(methods=["POST"], detail=True, url_path="read-access")
+    def read_access(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Check a read before the canvas host runs it with the viewer's access.
+
+        A canvas may only read what the person who published the rendered version can read, so
+        viewers with broader access cannot be used to reach data that person cannot see.
+        """
+        canvas = self._canvas()
+        payload = CanvasReadAccessSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        try:
+            canvas_api.check_read_access(
+                self.team_id,
+                canvas.id,
+                payload.validated_data.get("source_version_id") or canvas.current_source_version_id,
+                query=payload.validated_data.get("query"),
+                insight_short_id=payload.validated_data.get("insight_short_id"),
+            )
+        except CanvasRequestRejected as rejection:
+            return Response(rejection.body, status=rejection.status_code)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def _log_canvas_activity(self, canvas: CanvasRecord, activity: str, detail: Detail) -> None:
         log_activity(

@@ -4,6 +4,7 @@ import {
     canvasesActionsInvoke,
     canvasesActionsRetrieve,
     canvasesConnectorsCall,
+    canvasesReadAccessCheck,
     canvasesToolsInvoke,
 } from '../generated/api'
 import { CanvasDataBridge } from './canvasDataBridge'
@@ -40,6 +41,12 @@ describe('CanvasDataBridge query routing', () => {
         'UnknownQuery',
     ])('rejects an unrecognized query kind before any request: %s', async (kind) => {
         await expect(bridge().handle('query', { query: { kind } })).rejects.toThrow()
+        expect(api.query).not.toHaveBeenCalled()
+    })
+
+    test('does not run a query the read access check refuses', async () => {
+        jest.mocked(canvasesReadAccessCheck).mockRejectedValueOnce(new Error('refused'))
+        await expect(bridge().handle('query', { hogql: 'SELECT 1' })).rejects.toThrow('refused')
         expect(api.query).not.toHaveBeenCalled()
     })
 

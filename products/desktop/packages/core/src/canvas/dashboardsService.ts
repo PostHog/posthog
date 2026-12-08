@@ -511,6 +511,39 @@ export class DashboardsService {
     }
   }
 
+  async checkReadAccess(input: {
+    id: string;
+    sourceVersionId?: string;
+    query?: Record<string, unknown>;
+    insightShortId?: string;
+  }): Promise<void> {
+    const res = await this.api.fetch(
+      `canvases/${encodeURIComponent(input.id)}/read-access/`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(input.query != null
+            ? { query: input.query }
+            : { insight_short_id: input.insightShortId }),
+          ...(input.sourceVersionId
+            ? { source_version_id: input.sourceVersionId }
+            : {}),
+        }),
+      },
+    );
+    if (!res.ok) {
+      const detail = await res
+        .json()
+        .then((body) => (body as { detail?: string }).detail ?? null)
+        .catch(() => null);
+      throw new ProjectApiError(
+        detail ?? `This canvas can't read this data (${res.status})`,
+        res.status,
+      );
+    }
+  }
+
   // The action registry: every verb a canvas may declare and invoke.
   async listActions(): Promise<CanvasActionDefinition[]> {
     const body = await this.api.json<{ actions: CanvasActionDefinition[] }>(

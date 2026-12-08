@@ -17,6 +17,7 @@ from posthog.hogql_queries.query_runner import get_query_runner_or_none
 from posthog.models import Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
+from products.product_analytics.backend.facade.api import viewable_saved_queries
 
 
 def denied_query_resources(
@@ -62,3 +63,10 @@ def denied_query_resources(
             # Only access denials gate publishing; anything else is the query's own problem.
             continue
     return sorted(denied_resources)
+
+
+def viewable_insight_query(user: User, team: Team, short_id: str) -> dict[str, Any] | None:
+    """The stored query of insight `short_id` in `team`, or None when it does not exist, has no query,
+    or `user` cannot view it. Pass the query to `denied_query_resources` to check the tables it reads."""
+    queries = viewable_saved_queries(team=team, user=user, short_ids=[short_id])
+    return queries[0].query if queries else None

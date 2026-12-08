@@ -9,6 +9,7 @@ const setState = vi.fn();
 const listState = vi.fn();
 const invokeAction = vi.fn();
 const callConnector = vi.fn();
+const checkReadAccess = vi.fn();
 vi.mock("../hostClient", () => ({
   hostClient: () => ({
     canvasData: { loadInsight: { mutate: loadInsight } },
@@ -17,6 +18,7 @@ vi.mock("../hostClient", () => ({
       listState: { query: listState },
       invokeAction: { mutate: invokeAction },
       callConnector: { mutate: callConnector },
+      checkReadAccess: { mutate: checkReadAccess },
     },
   }),
 }));
@@ -100,6 +102,26 @@ describe("assertCanvasCapability", () => {
 });
 
 describe("handleFreeformDataRequest", () => {
+  it("does not load an insight the read access check refuses", async () => {
+    checkReadAccess.mockReset().mockRejectedValueOnce(new Error("refused"));
+    loadInsight.mockReset();
+
+    await expect(
+      handleFreeformDataRequest(
+        "loadInsight",
+        { shortId: "abc123" },
+        new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+        { dashboardId: "canvas-1", sourceVersionId: "version-1" },
+      ),
+    ).rejects.toThrow("refused");
+    expect(checkReadAccess).toHaveBeenCalledWith({
+      id: "canvas-1",
+      sourceVersionId: "version-1",
+      insightShortId: "abc123",
+    });
+    expect(loadInsight).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])(
     "asks before retrying an MCP tool (allowed: %s)",
     async (allowed) => {

@@ -192,8 +192,23 @@ export async function handleFreeformDataRequest(
       const result = await cachedRead(
         queryClient,
         "query",
-        args,
-        () => hostClient().canvasData.query.mutate({ ...args, refresh }),
+        // Each canvas version gets its own read check, so it must not be
+        // served a result another canvas or version was checked for.
+        {
+          ...args,
+          canvas: context?.dashboardId,
+          version: context?.sourceVersionId,
+        },
+        async () => {
+          if (context?.dashboardId) {
+            await hostClient().dashboards.checkReadAccess.mutate({
+              id: context.dashboardId,
+              sourceVersionId: context.sourceVersionId,
+              query: input.query ?? { kind: "HogQLQuery", query: input.hogql },
+            });
+          }
+          return hostClient().canvasData.query.mutate({ ...args, refresh });
+        },
         refresh,
       );
       // The stale marker is bridge-internal cache policy, not canvas data.
@@ -219,8 +234,21 @@ export async function handleFreeformDataRequest(
       return cachedRead(
         queryClient,
         "loadInsight",
-        args,
-        () => hostClient().canvasData.loadInsight.mutate(args),
+        {
+          ...args,
+          canvas: context?.dashboardId,
+          version: context?.sourceVersionId,
+        },
+        async () => {
+          if (context?.dashboardId) {
+            await hostClient().dashboards.checkReadAccess.mutate({
+              id: context.dashboardId,
+              sourceVersionId: context.sourceVersionId,
+              insightShortId: input.shortId,
+            });
+          }
+          return hostClient().canvasData.loadInsight.mutate(args);
+        },
         refreshSeconds(input.refresh),
       );
     }

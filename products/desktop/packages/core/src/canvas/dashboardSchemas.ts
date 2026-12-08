@@ -244,6 +244,17 @@ export const canvasStateSetInput = z.object({
   }),
 });
 
+export const canvasReadAccessInput = z
+  .object({
+    id: z.string().min(1),
+    sourceVersionId: z.string().min(1).optional(),
+    query: z.record(z.string().max(256), z.unknown()).optional(),
+    insightShortId: z.string().min(1).max(12).optional(),
+  })
+  .refine((v) => (v.query == null) !== (v.insightShortId == null), {
+    message: "Send exactly one of query or insightShortId",
+  });
+
 // One registered action verb, as the host renders it before invoking.
 export const canvasActionDefinitionSchema = z.object({
   verb: z.string(),

@@ -1239,6 +1239,36 @@ export const CanvasesPublishCurrentVersionCreateBody = /* @__PURE__ */ zod.objec
 })
 
 /**
+ * Check a read before the canvas host runs it with the viewer's access.
+ *
+ * A canvas may only read what the person who published the rendered version can read, so
+ * viewers with broader access cannot be used to reach data that person cannot see.
+ */
+export const canvasesReadAccessCheckBodyInsightShortIdMax = 12
+
+export const CanvasesReadAccessCheckBody = /* @__PURE__ */ zod
+    .object({
+        query: zod
+            .record(zod.string(), zod.unknown())
+            .optional()
+            .describe(
+                'The query node ph.query is about to run, as sent to the query API. Needs capabilities.posthog.inlineQueries.'
+            ),
+        source_version_id: zod
+            .uuid()
+            .optional()
+            .describe('The source version the host is rendering. Defaults to the current version.'),
+        insight_short_id: zod
+            .string()
+            .max(canvasesReadAccessCheckBodyInsightShortIdMax)
+            .optional()
+            .describe(
+                'Short id of the insight ph.loadInsight is about to load. Must be in capabilities.posthog.insights.'
+            ),
+    })
+    .describe("One read a canvas is about to make with the viewer's access: an inline query or a declared insight.")
+
+/**
  * Report a runtime error observed while rendering a canvas build.
  *
  * Files the report in the authoring task's thread (deduped per build and

@@ -33,6 +33,7 @@ import type {
     CanvasLayoutWithComponentsResponseApi,
     CanvasPromoteApi,
     CanvasPublishCurrentVersionApi,
+    CanvasReadAccessApi,
     CanvasReportErrorApi,
     CanvasRequestFixApi,
     CanvasRevertApi,
@@ -581,6 +582,30 @@ export const canvasesPublishCurrentVersionCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(canvasPublishCurrentVersionApi),
+    })
+}
+
+export const getCanvasesReadAccessCheckUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/canvases/${id}/read-access/`
+}
+
+/**
+ * Check a read before the canvas host runs it with the viewer's access.
+ *
+ * A canvas may only read what the person who published the rendered version can read, so
+ * viewers with broader access cannot be used to reach data that person cannot see.
+ */
+export const canvasesReadAccessCheck = async (
+    projectId: string,
+    id: string,
+    canvasReadAccessApi?: CanvasReadAccessApi,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getCanvasesReadAccessCheckUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(canvasReadAccessApi),
     })
 }
 

@@ -10,6 +10,7 @@ import {
     canvasesActionsInvoke,
     canvasesActionsRetrieve,
     canvasesConnectorsCall,
+    canvasesReadAccessCheck,
     canvasesStateRetrieve,
     canvasesStateSet,
     canvasesToolsInvoke,
@@ -219,9 +220,11 @@ export class CanvasDataBridge {
         )
         return this.cache.read(
             'query',
-            { node, params: input.params },
+            // A republished version gets its own check, so it must not read results cached under the last one.
+            { node, params: input.params, version: this.context().sourceVersionId },
             refresh ?? DEFAULT_READ_TTL_SECONDS,
             async () => {
+                await this.checkReadAccess({ query: node as unknown as Record<string, unknown> })
                 const response = (await api.query(node, { refresh: 'blocking' })) as Record<string, unknown>
                 if (typeof response.error === 'string' && response.error) {
                     throw new Error(response.error)
@@ -237,6 +240,16 @@ export class CanvasDataBridge {
         )
     }
 
+    private async checkReadAccess(
+        read: { query: Record<string, unknown> } | { insight_short_id: string }
+    ): Promise<void> {
+        const { projectId, canvasId, sourceVersionId } = this.context()
+        await canvasesReadAccessCheck(projectId, canvasId, {
+            ...read,
+            source_version_id: sourceVersionId ?? undefined,
+        })
+    }
+
     private async loadInsight(input: Record<string, unknown>): Promise<CanvasDataResult> {
         const shortId = input.shortId
         if (typeof shortId !== 'string' || !shortId) {
@@ -246,9 +259,10 @@ export class CanvasDataBridge {
         const variables = input.variables as Record<string, unknown> | undefined
         return this.cache.read(
             'loadInsight',
-            { shortId, dateRange, variables },
+            { shortId, dateRange, variables, version: this.context().sourceVersionId },
             refreshSeconds(input.refresh) ?? DEFAULT_READ_TTL_SECONDS,
             async () => {
+                await this.checkReadAccess({ insight_short_id: shortId })
                 const variablesOverride =
                     variables && Object.keys(variables).length > 0
                         ? (Object.fromEntries(

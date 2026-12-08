@@ -55,6 +55,7 @@ from products.canvas.backend.logic.canvases import (
     provision_home_canvas as provision_home_canvas,
     update_canvas as update_canvas,
 )
+from products.canvas.backend.logic.read_access import check_read_access as check_read_access
 from products.canvas.backend.logic.runtime import (
     action_required_scopes as action_required_scopes,
     action_starts_cloud_run as action_starts_cloud_run,

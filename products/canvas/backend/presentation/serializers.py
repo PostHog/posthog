@@ -1515,6 +1515,31 @@ class CanvasStateSetSerializer(serializers.Serializer):
     )
 
 
+class CanvasReadAccessSerializer(serializers.Serializer):
+    """One read a canvas is about to make with the viewer's access: an inline query or a declared insight."""
+
+    query = serializers.DictField(
+        child=serializers.JSONField(),
+        required=False,
+        help_text="The query node ph.query is about to run, as sent to the query API. "
+        "Needs capabilities.posthog.inlineQueries.",
+    )
+    source_version_id = serializers.UUIDField(
+        required=False,
+        help_text="The source version the host is rendering. Defaults to the current version.",
+    )
+    insight_short_id = serializers.CharField(
+        required=False,
+        max_length=12,
+        help_text="Short id of the insight ph.loadInsight is about to load. Must be in capabilities.posthog.insights.",
+    )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if ("query" in attrs) == ("insight_short_id" in attrs):
+            raise serializers.ValidationError("Send exactly one of `query` or `insight_short_id`.")
+        return attrs
+
+
 class CanvasSourceDraftResponseSerializer(serializers.Serializer):
     """Result of staging a draft build."""
 
