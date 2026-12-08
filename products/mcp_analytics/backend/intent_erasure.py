@@ -178,11 +178,15 @@ def prepare(
             pk=invalidation_id,
             team_id=project.pk,
             defaults={
-                "source_team_ids": list(
-                    Team.objects.using(_WRITER_DB)
-                    .filter(Q(pk=project.pk) | Q(parent_team_id=project.pk))
-                    .order_by("pk")
-                    .values_list("pk", flat=True)
+                # The requested environment can be deleted after it was resolved above. Keep it in the scope,
+                # so its surviving copies are still purged and verified.
+                "source_team_ids": sorted(
+                    {
+                        source.pk,
+                        *Team.objects.using(_WRITER_DB)
+                        .filter(Q(pk=project.pk) | Q(parent_team_id=project.pk))
+                        .values_list("pk", flat=True),
+                    }
                 ),
                 "operation_kind": operation_kind,
                 "scope_fingerprint": scope_fingerprint,
