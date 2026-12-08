@@ -29,12 +29,12 @@ function WrappedTeaser(): JSX.Element | null {
         <div className="MCPWrapped__teaser relative overflow-hidden rounded-xl bg-surface-primary p-8 pr-52 text-primary">
             <div className="MCPWrapped__rise flex flex-col gap-2">
                 <span className="font-mono text-xs uppercase tracking-wider text-secondary">MCP analytics recap</span>
-                <h2 className="m-0 text-2xl font-semibold leading-tight">Your MCP analytics recap is ready!</h2>
+                <h2 className="m-0 text-2xl font-semibold leading-tight">Your MCP recap is ready</h2>
                 <p className="m-0 text-sm text-balance">
                     <span className="rounded px-1 font-semibold" style={HIGHLIGHT}>
                         {wrapped.cards.tool_calls.total_calls.toLocaleString('en-US')} tool calls
                     </span>
-                    , your most-called tools, and the AI apps and models behind them.
+                    , your most-called tools, and the AI apps and models behind them. It takes about a minute.
                 </p>
                 <div className="mt-4 flex gap-3.5">
                     <Button
