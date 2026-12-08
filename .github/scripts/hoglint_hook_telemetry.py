@@ -23,12 +23,18 @@ The script always exits 0: telemetry never changes what a hook decides.
         [--telemetry-opt-out <value>]
     hoglint_hook_telemetry.py <json file> --hook pre-push --status <exit> --base <sha> --head <sha> --ref <ref>
         [--started-ns <ns>] [--telemetry-opt-out <value>]
+    hoglint_hook_telemetry.py <json file> --hook warm-<trigger> --status <exit> --base <sha> --head <sha>
+        [--started-ns <ns>] [--telemetry-opt-out <value>]
     hoglint_hook_telemetry.py --hook <hook> --could-not-run <reason> [--pinned <version>] [--found <version>]
         [--ref <ref>] [--telemetry-opt-out <value>]
 
+A `warm-<trigger>` hook is the background `compare --base <merge base> --head <merge base>` that
+bin/helpers/hoglint-command.sh starts after a checkout, merge, rebase or commit, so that the
+pre-push compare reads the merge base's summary from the store. Its event measures that run.
+
 A hook sends `--could-not-run` when it never started hoglint: no hoglint is installed, the installed
 one is not the version the commit pins, a push has no merge base with master, or a push's check
-took longer than the hook waits.
+or a warm took longer than the hook waits.
 """
 
 from __future__ import annotations
@@ -59,6 +65,9 @@ MAX_PAYLOAD_BYTES = 32 * 1024
 TELEMETRY_KEY_FILE = "hoglint-telemetry-key"
 # The hex text of 32 random bytes.
 TELEMETRY_KEY_LENGTH = 64
+HOOKS = ["pre-commit", "pre-push", "warm-post-checkout", "warm-post-merge", "warm-post-rewrite", "warm-post-commit"]
+# compare's JSON says where the base summary came from only in words, and a miss ends with these.
+BASE_SCAN_RAN = "so the full base scan ran"
 # The pushed branch's name rides to the sender with the event and is hashed there, never sent.
 PUSHED_BRANCH = "pushed_branch"
 
@@ -153,6 +162,8 @@ class CompareRun:
         advisory = [row for row in new_findings if (rules.get(row["rule"]) or {}).get("advisory")]
         counts = self.report.get("counts") or {}
         problems = [problem["kind"] for problem in check.get("problems", []) if problem.get("blocking")]
+        base_source = (self.report.get("base") or {}).get("source") or ""
+        head_source = (self.report.get("head") or {}).get("source") or ""
         return {
             "outcome": outcome(self.status, bool(blocking or new_findings)),
             "hoglint_status": self.status,
@@ -163,6 +174,10 @@ class CompareRun:
             "ledger_lines_added": counts.get("ledger_lines_added", 0),
             # compare does not count exception entries.
             "exceptions_added": None,
+            # Whether a stored summary stood in for the scan of each side, which is most of the
+            # wait. The base source is empty when the base predates hoglint.
+            "base_from_store": bool(base_source) and BASE_SCAN_RAN not in base_source,
+            "head_from_store": bool(head_source),
         }
 
 
@@ -171,7 +186,7 @@ def git_text(*args: str) -> str:
 
 
 def changed_file_count(args: argparse.Namespace) -> int | None:
-    if args.hook == "pre-push":
+    if args.hook != "pre-commit":
         if not (args.base and args.head):
             return None
         names = git_text("diff", "--name-only", args.base, args.head)
@@ -208,7 +223,7 @@ def run_properties(args: argparse.Namespace) -> dict[str, Any]:
             pass
     if not isinstance(report, dict):
         properties: dict[str, Any] = {"outcome": "report_unreadable", "hoglint_status": args.status}
-    elif args.hook == "pre-push":
+    elif args.hook != "pre-commit":
         properties = CompareRun(report, args.status).properties()
     else:
         properties = CheckRun(report, args.status).properties()
@@ -223,7 +238,7 @@ def run_properties(args: argparse.Namespace) -> dict[str, Any]:
 def sender_env(hook: str, telemetry_opt_out: str) -> dict[str, str]:
     """The pre-commit hook sets POSTHOG_TELEMETRY_OPT_OUT=1 for every formatter it starts, which
     would also stop this event. The sender gets the developer's own value back instead.
-    HOGLI_GIT_HOOK becomes the event's `git_hook`, which tells the two hooks apart."""
+    HOGLI_GIT_HOOK becomes the event's `git_hook`, which tells the hooks apart."""
     env = dict(os.environ)
     env["HOGLI_GIT_HOOK"] = hook
     env.pop("POSTHOG_TELEMETRY_OPT_OUT", None)
@@ -387,10 +402,10 @@ def report_run(args: argparse.Namespace) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("report", type=Path, nargs="?", help="the file hoglint's --json-out wrote")
-    parser.add_argument("--hook", choices=["pre-commit", "pre-push"], default="pre-commit")
+    parser.add_argument("--hook", choices=HOOKS, default="pre-commit")
     parser.add_argument("--status", type=int, default=0, help="hoglint's exit code")
-    parser.add_argument("--base", help="pre-push: the merge base hoglint compared against")
-    parser.add_argument("--head", help="pre-push: the pushed commit")
+    parser.add_argument("--base", help="pre-push and warm: the merge base hoglint compared against")
+    parser.add_argument("--head", help="pre-push: the pushed commit; warm: the merge base again")
     parser.add_argument("--ref", help="pre-push: the local ref or source the push names")
     parser.add_argument("--started-ns", help="the time the hook started hoglint, from time.time_ns()")
     parser.add_argument(

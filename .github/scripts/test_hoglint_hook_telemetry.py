@@ -204,6 +204,28 @@ class TestRunProperties:
         assert properties["findings_new"] == 2
         assert properties["exceptions_added"] is None
 
+    # pytest's parametrize, because parameterized does not pass pytest fixtures.
+    @pytest.mark.parametrize(
+        "base_source, head_source, expected",
+        [
+            ("the stored summary hoglint-summary-p8-aa", "the stored summary hoglint-summary-p8-bb", (True, True)),
+            ("no stored summary was found for hoglint-summary-p8-aa, so the full base scan ran", "", (False, False)),
+            (
+                "the stored summary hoglint-summary-p8-aa lacks this rename's couplings, so the full base scan ran",
+                "the stored summary hoglint-summary-p8-bb",
+                (False, True),
+            ),
+            ("", "", (False, False)),
+        ],
+        ids=["both_stored", "both_scanned", "stored_base_lacks_couplings", "base_predates_hoglint"],
+    )
+    def test_the_pre_push_event_says_which_summaries_came_from_the_store(
+        self, base_source: str, head_source: str, expected: tuple[bool, bool], repo: Path
+    ) -> None:
+        report = {"format": 1, "command": "compare", "base": {"source": base_source}, "head": {"source": head_source}}
+        properties = properties_of(repo, report, 0, hook="pre-push")
+        assert (properties["base_from_store"], properties["head_from_store"]) == expected
+
     def test_a_finding_has_one_fingerprint_in_both_hooks_wherever_its_line_is(self, repo: Path) -> None:
         moved = {**BLOCKING_FINDING, "line": 400, "message": f"{FACADE} imports django.db at line 400"}
         commit = properties_of(repo, check_report([BLOCKING_FINDING]), 1)
@@ -256,8 +278,12 @@ class TestHookContract:
                 ["--hook", "pre-push", "--could-not-run", "no_merge_base", "--pinned", "0.3.6", "--ref", "HEAD"],
                 {"could_not_run_reason": "no_merge_base", "hoglint_pinned": "0.3.6", "staged_file_count": None},
             ),
+            (
+                ["--hook", "warm-post-checkout", "--could-not-run", "timeout"],
+                {"could_not_run_reason": "timeout", "git_hook": "warm-post-checkout"},
+            ),
         ],
-        ids=["no_hoglint", "stale_hoglint", "push_without_merge_base"],
+        ids=["no_hoglint", "stale_hoglint", "push_without_merge_base", "warm_that_timed_out"],
     )
     def test_a_hook_that_never_started_hoglint_sends_why(
         self,
