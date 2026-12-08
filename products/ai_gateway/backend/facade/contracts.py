@@ -188,8 +188,31 @@ class OrganizationWallet:
     truncated: bool
 
 
+@dataclass(frozen=True)
+class OrganizationLedgerEntry:
+    when: datetime
+    kind: str
+    # None on an organization credit.
+    team_id: int | None
+    # Never negative. `kind` gives the direction.
+    amount_usd: Decimal
+    # None on every kind but a debit.
+    list_cost_usd: Decimal | None
+    charge_kind: str
+    pool_type: str
+    reference: str | None
+
+
+@dataclass(frozen=True)
+class OrganizationLedgerPage:
+    # Newest first.
+    entries: list[OrganizationLedgerEntry]
+    # None on the last page.
+    next_cursor: str | None
+
+
 class OrganizationWalletUnavailable(Exception):
-    """The wallet could not be read: the gateway's internal API is not set up in this region, or a call failed."""
+    """The wallet or its ledger could not be read: the gateway's internal API is not set up here, or a call failed."""
 
     def __init__(self, detail: str) -> None:
         super().__init__(detail)
