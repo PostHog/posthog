@@ -25,7 +25,7 @@ from posthog.utils import get_safe_cache, safe_cache_set
 from products.replay_vision.backend.billing import ESTIMATE_MONTH_DAYS
 from products.replay_vision.backend.queries.execution import run_query
 from products.replay_vision.backend.queries.scanner_candidate_query import eligibility_predicates
-from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
+from products.session_replay.backend.facade import api as session_replay_api
 
 # The estimate always projects to a calendar month.
 ESTIMATE_WINDOW_DAYS = ESTIMATE_MONTH_DAYS
@@ -164,7 +164,7 @@ def has_recent_matching_recording(
     windowed.offset = None
     windowed.after = None
     extra_having = eligibility_predicates()
-    listing = SessionRecordingListFromQuery(
+    listing = session_replay_api.recordings_listing(
         team=team,
         query=windowed,
         user=user,
@@ -206,7 +206,7 @@ def estimate_scanner_session_volume(
 ) -> ScannerVolumeEstimate:
     """Count sessions matching `query` over a recent window, for the scanner cost preview.
 
-    Reuses `SessionRecordingListFromQuery`'s filter compilation so the estimate and the real
+    Reuses the recordings listing's filter compilation so the estimate and the real
     recordings list agree on what "matches". The exact count runs first; when it times out, is
     rejected as too slow, or hits a memory limit, it retries with sampled events subqueries and
     corrects the count back up (`sampled=True` on the result).
@@ -361,7 +361,7 @@ def _plan_estimate_query(
     if query.experiment_exposure is not None and user is None:
         estimate_query = query.model_copy(deep=True)
         estimate_query.experiment_exposure = None
-    list_query = SessionRecordingListFromQuery(
+    list_query = session_replay_api.recordings_listing(
         team=team,
         query=estimate_query,
         user=user,

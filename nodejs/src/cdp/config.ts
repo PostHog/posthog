@@ -59,6 +59,12 @@ export type CdpConfig = ClickhouseConfig & {
     // Keys for sealed job state only, kept apart from ENCRYPTION_SALT_KEYS. Comma-separated, newest first. Whenever a key
     // is set, transactional sends are sealed, and so is a webhook run with a sensitive step while it is on the intake topic.
     CDP_SEALED_STATE_KEYS: string
+    // Keys for email tracking and preferences links only, kept apart from ENCRYPTION_SALT_KEYS because links in sent
+    // emails outlive a salt key rotation. Comma-separated, newest first. Empty signs with ENCRYPTION_SALT_KEYS.
+    // Every pod must verify links any pod signed: seed it as a copy of ENCRYPTION_SALT_KEYS, and change neither setting
+    // until every CDP pod reads it. Then add each new key last, deploy, and only then move it first. Keep a retired key
+    // for 60 days after it stops signing, because preferences links stay valid that long.
+    CDP_LINK_SIGNING_KEYS: string
 
     CDP_LEGACY_EVENT_CONSUMER_GROUP_ID: string
     CDP_LEGACY_EVENT_CONSUMER_TOPIC: string
@@ -189,6 +195,7 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_SES_RATE_LIMIT_CAPACITY: number
     CDP_SES_RATE_LIMIT_THROTTLED_POLL_DELAY_MS: number
     CDP_SES_RATE_LIMIT_CHARGE_COPIES: boolean
+    CDP_SES_RATE_LIMIT_METER_TEST_SENDS: boolean
 
     CDP_EVENT_PROCESSOR_EXECUTE_FIRST_STEP: boolean
     CDP_GOOGLE_ADWORDS_DEVELOPER_TOKEN: string
@@ -426,6 +433,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_MODE: 'kafka',
         CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: '',
         CDP_SEALED_STATE_KEYS: isDevEnv() || isTestEnv() ? '00feed0000feed0000feed0000feed00' : '',
+        CDP_LINK_SIGNING_KEYS: '',
 
         CDP_LEGACY_EVENT_CONSUMER_GROUP_ID: 'clickhouse-plugin-server-async-onevent',
         CDP_LEGACY_EVENT_CONSUMER_TOPIC: KAFKA_EVENTS_JSON,
@@ -520,6 +528,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_SES_RATE_LIMIT_CAPACITY: 50,
         CDP_SES_RATE_LIMIT_THROTTLED_POLL_DELAY_MS: 250,
         CDP_SES_RATE_LIMIT_CHARGE_COPIES: false,
+        CDP_SES_RATE_LIMIT_METER_TEST_SENDS: false,
 
         CDP_EVENT_PROCESSOR_EXECUTE_FIRST_STEP: true,
         CDP_GOOGLE_ADWORDS_DEVELOPER_TOKEN: '',

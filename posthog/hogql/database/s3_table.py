@@ -16,8 +16,10 @@ from posthog.hogql.escape_sql import escape_hogql_identifier
 from posthog.clickhouse.client.escape import substitute_params
 from posthog.security.url_validation import has_ambiguous_authority
 
-_AWS_S3_ENDPOINT_RE = re.compile(r"s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com(?:\.cn)?")
-_AWS_S3_VIRTUAL_HOST_RE = re.compile(r"(?P<bucket>.+)\.(?P<endpoint>s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com(?:\.cn)?)")
+_AWS_S3_ENDPOINT_RE = re.compile(r"s3(?:[.-][a-z0-9]+)*\.amazonaws\.com(?:\.cn)?")
+_AWS_S3_VIRTUAL_HOST_RE = re.compile(
+    r"(?>(?P<bucket>.+)\.(?=s3[.-]))(?P<endpoint>s3(?:[.-][a-z0-9]+)*\.amazonaws\.com(?:\.cn)?)"
+)
 _AWS_REGION_RE = re.compile(r"(?:^|[.-])(?P<region>[a-z]{2,4}(?:-[a-z0-9]+)+-\d)(?:\.|$)")
 _AZURE_BLOB_HOST_SUFFIX = ".blob.core.windows.net"
 _AZURE_BLOB_ACCOUNT_URL_RE = re.compile(r"(https://[A-Za-z0-9-]+\.blob\.core\.windows\.net)/")

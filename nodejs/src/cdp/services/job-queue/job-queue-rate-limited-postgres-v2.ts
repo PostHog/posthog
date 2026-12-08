@@ -74,6 +74,7 @@ export class CyclotronJobQueueRateLimitedPostgresV2 extends CyclotronJobQueuePos
             requested: claimRequested,
             capacity: this.rateLimit.capacity,
             refillPerSecond: this.rateLimit.refillPerSecond,
+            recordSettings: true,
         })
         if (granted === 0) {
             return { limit: 0, sleepMs: this.rateLimit.throttledPollDelayMs }

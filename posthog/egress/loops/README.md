@@ -46,6 +46,8 @@ The endpoint label templates the id after `email-messages` to `{id}`.
 
 `Authorization: Bearer <API key>`, the customer's key, which PostHog keeps only for the length of one import.
 `loops_request` refuses a path that does not start with `/v1/`, and never follows a redirect, because the key header would go to the redirect target.
+The host is a private constant in `transport.py`, so the key only goes to `app.loops.so` over TLS.
+The `vendor-api-hosts-go-through-egress` semgrep rule flags a raw call to that host outside this package.
 
 ## Sources
 

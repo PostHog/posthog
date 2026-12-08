@@ -9,6 +9,8 @@ answer with the sources it cites. The code holds these engines to these rules:
 - Each engine is off by default, and only the projects its `EngineSpec.feature_flag` lets in see it
   (`engine_settings.py`). For any other project, or with the engine off, nothing builds the engine, so no call is
   made.
+- The settings, the answers and the prompt editor tell people that a third-party data provider answers for these
+  engines, and that prompts should not hold personal data.
 
 The engines use DataForSEO's live endpoints. A run checks each prompt on a worker thread and records it when every
 engine has answered, and a standard-queue task can take up to 45 minutes, so polling the queue would hold a worker
@@ -43,7 +45,10 @@ from posthog.security.llm_prompt_sanitization import sanitize_user_text
 from products.aeo.backend.engines import (
     CHATGPT_APP,
     GEMINI_APP,
+    GOOGLE_AI_MODE,
+    GOOGLE_AI_OVERVIEW,
     MAX_ANSWER_TEXT_LENGTH,
+    PERPLEXITY_API,
     CitationCheck,
     ParsedAnswer,
     _dedupe_urls,
@@ -244,7 +249,10 @@ def post_live(
 class DataForSEOEndpoint:
     """One DataForSEO surface as an engine.
 
-    `switches` are fixed per engine, never derived from the project."""
+    `switches` are fixed per engine, never derived from the project. `answer_required` fails a check whose result
+    holds no answer, for surfaces that always answer; where a missing answer is a real outcome (Google shows no AI
+    Overview for many searches), the check is recorded as an empty answer instead. An endpoint whose request is not
+    the keyword shape passes `build_task`, and names the field that holds the prompt in `prompt_field`."""
 
     engine: str
     model: str
@@ -252,6 +260,21 @@ class DataForSEOEndpoint:
     switches: dict[str, bool]
     max_keyword_chars: int
     parse: Callable[[dict[str, Any]], ParsedAnswer]
+    build_task: Callable[[str], dict[str, DataForSEOJSON]] | None = None
+    prompt_field: str = "keyword"
+    answer_required: bool = True
+    # Organic search bills five times for a keyword with a search operator such as `site:`.
+    refuse_search_operators: bool = False
+
+
+# An operator with its operand attached, such as `site:example.com`. Prose such as "Link: see below" has a space
+# after the colon and is not an operator, but the `allin` operators take the words after a space as their operand.
+_SEARCH_OPERATOR = re.compile(
+    r"\b(?:allinanchor|allinpostauthor|allintext|allintitle|allinurl):|"
+    r"\b(?:after|around|before|blogurl|cache|daterange|define|definition|ext|filetype|id|inanchor|info|inpostauthor|"
+    r"inposttitle|intext|intitle|inurl|link|loc|location|map|movie|related|site|source|stocks|weather):(?=\S)",
+    re.IGNORECASE,
+)
 
 
 class DataForSEOEngine:
@@ -279,12 +302,14 @@ class DataForSEOEngine:
         team_id = custom_properties.get("team_id")
         if not team_id:
             return self._failed("no_team: a DataForSEO check needs the project it runs for")
-        task = live_task(prompt, endpoint.switches)
-        keyword_chars = len(str(task["keyword"]))
+        task = endpoint.build_task(prompt) if endpoint.build_task else live_task(prompt, endpoint.switches)
+        keyword_chars = len(str(task[endpoint.prompt_field]))
         if keyword_chars > endpoint.max_keyword_chars:
             return self._failed(
                 f"prompt_too_long: {keyword_chars} characters, this engine takes up to {endpoint.max_keyword_chars}"
             )
+        if endpoint.refuse_search_operators and _SEARCH_OPERATOR.search(prompt):
+            return self._failed("search_operator: this engine does not run prompts with search operators such as site:")
         if self._revoked.is_set():
             return self._failed("engine_turned_off: the engine was turned off during the run")
         if self._project_spent.is_set():
@@ -295,8 +320,17 @@ class DataForSEOEngine:
         if live.error is not None:
             logger.warning("aeo_dataforseo_check_failed", engine=self.name, error=live.error)
             return self._failed(live.error, cost_usd=live.cost_usd)
-        parsed = endpoint.parse(live.result or {})
-        if not parsed.answer_text:
+        if not endpoint.answer_required and not isinstance((live.result or {}).get("items"), list):
+            # An absent answer counts only on a whole search result, or a broken reply would read as "no overview".
+            return self._failed("no_result: the result holds no search results", cost_usd=live.cost_usd)
+        try:
+            parsed = endpoint.parse(live.result or {})
+        except Exception:
+            # A reply in a shape the parser does not expect fails this check alone, and keeps its cost, so the
+            # other engines' answers for the prompt are still recorded.
+            logger.warning("aeo_dataforseo_result_unreadable", engine=self.name)
+            return self._failed("invalid_result: the result is not in the expected shape", cost_usd=live.cost_usd)
+        if endpoint.answer_required and not parsed.answer_text:
             return self._failed("no_answer: the result holds no answer", cost_usd=live.cost_usd)
         model = (live.result or {}).get("model") or (live.result or {}).get("model_name")
         return CitationCheck(
@@ -327,6 +361,139 @@ def parse_llm_scraper(result: dict[str, Any]) -> ParsedAnswer:
     )
 
 
+# Google marks the passage it highlights, sometimes inside a code span: "` [Highlight start] Braze [Highlight end] `".
+# The markers are found as literals and the padding around each is trimmed piece by piece, so a long run of spaces
+# costs one pass.
+_HIGHLIGHT_MARKER = re.compile(r"\[Highlight (?:start|end)\]")
+_MARKER_PADDING = " \t`"
+_CLOSING_PUNCTUATION = ",.;:!?)"
+_INNER_SPACES = re.compile(r"(?<=\S)[ \t]{2,}(?=\S)")
+# Google hides some sources behind an opaque redirect, whose target only a fetch would reveal. Counting it would cite
+# google.com in place of the page.
+_GOOGLE_HOST = re.compile(r"google\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})")
+_GOOGLE_REDIRECT_PATHS = frozenset({"/url", "/goto"})
+
+
+def _is_cited_page(url: str) -> bool:
+    """False for a Google redirect, and for a link that does not parse, which recording the check would trip on."""
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").removeprefix("www.")
+    except ValueError:
+        return False
+    return not (_GOOGLE_HOST.fullmatch(host) and parsed.path.lower() in _GOOGLE_REDIRECT_PATHS)
+
+
+def _without_highlights(text: str) -> str:
+    pieces = _HIGHLIGHT_MARKER.split(text)
+    last = len(pieces) - 1
+    trimmed = [piece.lstrip(_MARKER_PADDING) if index else piece for index, piece in enumerate(pieces)]
+    trimmed = [piece.rstrip(_MARKER_PADDING) if index < last else piece for index, piece in enumerate(trimmed)]
+    joined = trimmed[0]
+    parts = [joined]
+    for piece in trimmed[1:]:
+        parts.append("" if not piece or piece[0] in _CLOSING_PUNCTUATION else " ")
+        parts.append(piece)
+    return _INNER_SPACES.sub(" ", "".join(parts))
+
+
+def _list(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+# A Google result can list any number of references. Only the first ones in reading order are kept, so the domain
+# rollup and storage work on a bounded list.
+MAX_OVERVIEW_CITED_URLS = 50
+
+
+def parse_ai_overview(result: dict[str, Any]) -> ParsedAnswer:
+    """A Google SERP result's `ai_overview` items. Each element lists the pages it drew on in `references`, in
+    reading order, and the item's own `references` add the ones that back the overview as a whole."""
+    texts: list[str] = []
+    cited: list[str] = []
+    for item in _list(result.get("items")):
+        if not isinstance(item, dict) or item.get("type") != "ai_overview":
+            continue
+        texts.append(_without_highlights(answer_markdown(item.get("markdown"))))
+        for element in _list(item.get("items")):
+            if not isinstance(element, dict):
+                continue
+            cited.extend(source_urls(element.get("references")))
+            # An expanded element splits into components, each with references of its own.
+            for component in _list(element.get("components")):
+                if isinstance(component, dict):
+                    cited.extend(source_urls(component.get("references")))
+        cited.extend(source_urls(item.get("references")))
+    return ParsedAnswer(
+        answer_text="\n\n".join(text for text in texts if text),
+        cited_urls=_dedupe_urls([url for url in cited if _is_cited_page(url)])[:MAX_OVERVIEW_CITED_URLS],
+    )
+
+
+# The one model the engine runs, Perplexity's cheapest search model. Its price per answer is known, and the project's
+# budget counts answers, so a pricier model would let the same budget spend more. The provider does not pass
+# Perplexity's search context size, so it runs at the default.
+PERPLEXITY_MODEL = "sonar"
+
+
+def perplexity_task(prompt: str) -> dict[str, DataForSEOJSON]:
+    """LLM Responses takes the prompt as is, without the keyword encoding, and the market as a country code."""
+    return {
+        "user_prompt": prompt,
+        "model_name": PERPLEXITY_MODEL,
+        "web_search_country_iso_code": settings.AEO_DATAFORSEO_COUNTRY_ISO_CODE,
+    }
+
+
+# Perplexity's numbered citation markers, "[1]" or "[2][5]", each the position of a page in its result list. A
+# bracketed number before "(" is a Markdown link, and before ":" a reference definition, so neither is a marker.
+_CITATION_MARKER = re.compile(r"\[(\d{1,3})\](?![(:])")
+
+
+def _positional_urls(entries: object) -> list[str | None]:
+    """The web link of each entry, with None where an entry has none, so a marker still finds its own position."""
+    if not isinstance(entries, list):
+        return []
+    return [next(iter(source_urls([entry])), None) for entry in entries]
+
+
+def _referenced_urls(text: str, results: list[str | None]) -> list[str]:
+    """The results the answer's markers point at, in the order the answer first cites them. An answer without
+    markers cites nothing: the results are what it read, not what it cited."""
+    referenced = (
+        results[number - 1]
+        for number in (int(match.group(1)) for match in _CITATION_MARKER.finditer(text))
+        if 0 < number <= len(results)
+    )
+    return [url for url in referenced if url]
+
+
+def parse_llm_responses(result: dict[str, Any]) -> ParsedAnswer:
+    """An LLM Responses result. Perplexity numbers its citations against `search_results`, so the pages the answer's
+    markers point at are cited and the whole list is what it retrieved. Without `search_results` nothing says which
+    number belongs to which page, so the sections' `annotations` count as cited in the order given, and no marker
+    is read."""
+    texts: list[str] = []
+    annotated: list[str] = []
+    for item in _list(result.get("items")):
+        if not isinstance(item, dict) or item.get("type") != "message":
+            continue
+        for section in _list(item.get("sections")):
+            if isinstance(section, dict) and section.get("type") == "text":
+                texts.append(str(section.get("text") or ""))
+                annotated.extend(source_urls(section.get("annotations")))
+    text = "".join(texts).strip()
+    numbered = _positional_urls(result.get("search_results"))
+    retrieved = [url for url in numbered if url] or annotated
+    queries = result.get("fan_out_queries")
+    return ParsedAnswer(
+        answer_text=text,
+        cited_urls=_dedupe_urls(_referenced_urls(text, numbered) if numbered else annotated),
+        retrieved_urls=_dedupe_urls(retrieved),
+        search_queries=[str(query) for query in queries if query] if isinstance(queries, list) else [],
+    )
+
+
 ENDPOINTS: dict[str, DataForSEOEndpoint] = {
     endpoint.engine: endpoint
     for endpoint in (
@@ -340,12 +507,44 @@ ENDPOINTS: dict[str, DataForSEOEndpoint] = {
             parse=parse_llm_scraper,
         ),
         DataForSEOEndpoint(
+            engine=GOOGLE_AI_MODE,
+            model="google-ai-mode",
+            path="/v3/serp/google/ai_mode/live/advanced",
+            switches={},
+            max_keyword_chars=700,
+            parse=parse_ai_overview,
+            # The provider does not say whether AI Mode bills the search operator surcharge, so refuse them here too.
+            refuse_search_operators=True,
+        ),
+        DataForSEOEndpoint(
             engine=GEMINI_APP,
             model="gemini",
             path="/v3/ai_optimization/gemini/llm_scraper/live/advanced",
             switches={},
             max_keyword_chars=2000,
             parse=parse_llm_scraper,
+        ),
+        DataForSEOEndpoint(
+            engine=GOOGLE_AI_OVERVIEW,
+            model="google-ai-overview",
+            path="/v3/serp/google/organic/live/advanced",
+            # Without it the result holds only overviews Google served from its cache. DataForSEO refunds the
+            # surcharge when the search shows no overview.
+            switches={"load_async_ai_overview": True},
+            max_keyword_chars=700,
+            parse=parse_ai_overview,
+            answer_required=False,
+            refuse_search_operators=True,
+        ),
+        DataForSEOEndpoint(
+            engine=PERPLEXITY_API,
+            model="sonar",
+            path="/v3/ai_optimization/perplexity/llm_responses/live",
+            switches={},
+            max_keyword_chars=500,
+            parse=parse_llm_responses,
+            build_task=perplexity_task,
+            prompt_field="user_prompt",
         ),
     )
 }
