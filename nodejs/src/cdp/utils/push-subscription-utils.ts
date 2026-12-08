@@ -118,12 +118,15 @@ export function getVerifiedDevicePushSubscriptions(
     personProperties: Record<string, any> | undefined,
     recipient: { teamId: number; appIdentifier: string; distinctId: string },
     encryptedFields: EncryptedFields,
-    bindingKeys: string
+    bindingKeys: string,
+    { withLegacyKey = false }: { withLegacyKey?: boolean } = {}
 ): DeviceSubscription[] {
     if (!personProperties) {
         return []
     }
-    const devicePrefix = `${DEVICE_SUBSCRIPTION_PREFIX}${recipient.appIdentifier}:`
+    const legacyKey = `${DEVICE_SUBSCRIPTION_PREFIX}${recipient.appIdentifier}`
+    const devicePrefix = `${legacyKey}:`
+    const legacyToken = withLegacyKey ? decryptedToken(personProperties[legacyKey], encryptedFields) : undefined
     const subscriptions: DeviceSubscription[] = []
     const seen = new Set<string>()
 
@@ -156,12 +159,42 @@ export function getVerifiedDevicePushSubscriptions(
             continue
         }
         seen.add(token)
-        subscriptions.push({ propertyKeys: [propertyKey], token })
+        subscriptions.push({ propertyKeys: token === legacyToken ? [legacyKey, propertyKey] : [propertyKey], token })
         if (subscriptions.length >= MAX_DEVICE_TOKENS_PER_APP) {
             break
         }
     }
     return subscriptions
+}
+
+function decryptedToken(value: unknown, encryptedFields: EncryptedFields): string | undefined {
+    if (!value || typeof value !== 'string') {
+        return undefined
+    }
+    try {
+        return encryptedFields.decrypt(value) || undefined
+    } catch {
+        return undefined
+    }
+}
+
+export type DeviceBindingStatus = 'verified' | 'unbound' | 'mismatched'
+
+export function deviceBindingStatus(
+    personProperties: Record<string, any>,
+    recipient: { teamId: number; appIdentifier: string; distinctId: string },
+    { token, propertyKeys }: DeviceSubscription,
+    encryptedFields: EncryptedFields,
+    bindingKeys: string
+): DeviceBindingStatus {
+    const binding = personProperties[deviceBindingKey(recipient.appIdentifier, token)]
+    if (binding === undefined) {
+        return 'unbound'
+    }
+    const canonicalKey = deviceSubscriptionKey(recipient.appIdentifier, token)
+    const subscribed =
+        propertyKeys.includes(canonicalKey) || decryptedToken(personProperties[canonicalKey], encryptedFields) === token
+    return subscribed && bindingMatches(binding, { ...recipient, token }, bindingKeys) ? 'verified' : 'mismatched'
 }
 
 /**
@@ -174,7 +207,8 @@ export function getVerifiedDevicePushSubscriptions(
 export function getDevicePushSubscriptions(
     personProperties: Record<string, any> | undefined,
     appIdentifier: string,
-    encryptedFields: EncryptedFields
+    encryptedFields: EncryptedFields,
+    { limit = MAX_DEVICE_TOKENS_PER_APP }: { limit?: number } = {}
 ): DeviceSubscription[] {
     if (!personProperties) {
         return []
@@ -217,7 +251,7 @@ export function getDevicePushSubscriptions(
         const subscription = { propertyKeys: [propertyKey], token }
         seen.set(token, subscription)
         subscriptions.push(subscription)
-        if (subscriptions.length >= MAX_DEVICE_TOKENS_PER_APP) {
+        if (subscriptions.length >= limit) {
             break
         }
     }
@@ -236,5 +270,5 @@ export function getDevicePushSubscriptionToken(
     appIdentifier: string,
     encryptedFields: EncryptedFields
 ): string | null {
-    return getDevicePushSubscriptions(personProperties, appIdentifier, encryptedFields)[0]?.token ?? null
+    return getDevicePushSubscriptions(personProperties, appIdentifier, encryptedFields, { limit: 1 })[0]?.token ?? null
 }

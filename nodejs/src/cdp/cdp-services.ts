@@ -60,7 +60,8 @@ import {
 } from './services/messaging/email.service'
 import { EmailTrackingCodeSigner, emailLinkSigningKeys } from './services/messaging/helpers/tracking-code'
 import { MessageAssetsService } from './services/messaging/message-assets.service'
-import { PushNotificationService } from './services/messaging/push-notification.service'
+import { PushDeviceBindingRequirementsService } from './services/messaging/push-device-binding-requirements.service'
+import { PushNotificationService, workflowDeviceBindingPolicy } from './services/messaging/push-notification.service'
 import { RecipientPreferencesService } from './services/messaging/recipient-preferences.service'
 import { RecipientTokensService } from './services/messaging/recipient-tokens.service'
 import { SandboxEmailRuntime } from './services/messaging/sandbox/sandbox-email-runtime'
@@ -186,6 +187,7 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN'
         | 'CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES'
         | 'WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET'
+        | 'CDP_PUSH_WORKFLOW_DEVICE_BINDING_MODE'
         | 'CYCLOTRON_NODE_DATABASE_URL'
         | 'CYCLOTRON_NODE_MAX_CONNECTIONS'
         | 'CDP_WATCHER_HOG_COST_TIMING_LOWER_MS'
@@ -669,7 +671,12 @@ export function createCdpCoreServices(
         personsManager,
         workflowsActivationReporter,
         messageAssetsService,
-        config.WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET
+        config.WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET,
+        workflowDeviceBindingPolicy(
+            config.CDP_PUSH_WORKFLOW_DEVICE_BINDING_MODE,
+            config.WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET,
+            new PushDeviceBindingRequirementsService(deps.postgres)
+        )
     )
 
     const hogExecutorAsync = new HogExecutorAsyncService(

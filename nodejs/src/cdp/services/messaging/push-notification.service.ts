@@ -18,10 +18,13 @@ import { createAddLogFunction } from '../../utils'
 import { getNextRetryTime, parseRetryAfterMs } from '../../utils/cdp-fetch'
 import { EncryptedFields } from '../../utils/encryption-utils'
 import { createInvocationResult } from '../../utils/invocation-utils'
+import { hasJwtKeys } from '../../utils/jwt-utils'
 import {
     DeviceSubscription,
     NATIVE_PUSH_TEMPLATE_ID,
     deviceBindingKey,
+    deviceBindingStatus,
+    getDevicePushSubscriptionToken,
     getDevicePushSubscriptions,
     getVerifiedDevicePushSubscriptions,
     pushRecipientOtherThanRunPerson,
@@ -31,6 +34,7 @@ import { IntegrationManagerService } from '../managers/integration-manager.servi
 import { PersonsManagerService } from '../managers/persons-manager.service'
 import { WorkflowsActivationReporter } from '../monitoring/workflows-activation-reporter'
 import { MessageAssetsService } from './message-assets.service'
+import { PushDeviceBindingRequirementsService } from './push-device-binding-requirements.service'
 import {
     NormalizedPushError,
     PushPlatform,
@@ -62,6 +66,89 @@ const pushNotificationSkippedCounter = new Counter({
     help: 'Push sends not delivered without an outright failure, by platform and reason. no_token = the recipient never registered a device; unregistered = the provider reported the token dead and it was removed; no_person = the distinct id the step named has no person.',
     labelNames: ['platform', 'reason'],
 })
+
+const unverifiedWorkflowDeviceCounter = new Counter({
+    name: 'push_notification_unverified_workflow_device_total',
+    help: 'Devices a shadow-mode workflow push sent to on an app id whose channels require identity verification, though not bound to this project, app and distinct id. unbound = registered without a binding; mismatched = bound to another identity. Enforce mode would skip them.',
+    labelNames: ['platform', 'reason'],
+})
+
+export type WorkflowDeviceBindingMode = 'off' | 'shadow' | 'enforce'
+
+const deviceBindingLookupUnavailableCounter = new Counter({
+    name: 'push_notification_device_binding_lookup_unavailable_total',
+    help: 'Workflow push sends that could not read whether their app requires verified devices. shadow sends as before; enforce retries the send.',
+    labelNames: ['binding_mode', 'reason'],
+})
+
+const SHADOW_BINDING_LOOKUP_TIMEOUT_MS = 250
+
+async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T | 'timeout'> {
+    let timer: NodeJS.Timeout | undefined
+    try {
+        return await Promise.race([
+            work,
+            new Promise<'timeout'>((resolve) => {
+                timer = setTimeout(() => resolve('timeout'), ms)
+            }),
+        ])
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
+function channelAppIdentifier(channel: IntegrationType): string | undefined {
+    const appIdentifier = channel.kind === 'firebase' ? channel.config.project_id : channel.config.bundle_id
+    return appIdentifier ? String(appIdentifier) : undefined
+}
+
+export type WorkflowDeviceBindingPolicy =
+    | { mode: 'off' }
+    | {
+          mode: 'shadow' | 'enforce'
+          requirements: Pick<PushDeviceBindingRequirementsService, 'appsRequiringDeviceBinding'>
+      }
+
+function parseWorkflowDeviceBindingMode(value: string | undefined): WorkflowDeviceBindingMode {
+    const mode = (value ?? '').trim().toLowerCase()
+    if (mode === '') {
+        return 'shadow'
+    }
+    if (mode === 'off' || mode === 'shadow' || mode === 'enforce') {
+        return mode
+    }
+    throw new Error(`CDP_PUSH_WORKFLOW_DEVICE_BINDING_MODE must be off, shadow or enforce, not '${value}'`)
+}
+
+export function workflowDeviceBindingPolicy(
+    modeSetting: string | undefined,
+    bindingKeys: string,
+    requirements: Pick<PushDeviceBindingRequirementsService, 'appsRequiringDeviceBinding'>
+): WorkflowDeviceBindingPolicy {
+    const mode = parseWorkflowDeviceBindingMode(modeSetting)
+    if (mode === 'off') {
+        return { mode }
+    }
+    if (!hasJwtKeys(bindingKeys)) {
+        if (mode === 'enforce') {
+            throw new Error(
+                'CDP_PUSH_WORKFLOW_DEVICE_BINDING_MODE=enforce needs WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET to check device bindings'
+            )
+        }
+        logger.warn(
+            '⚠️',
+            'Workflow push device bindings are not checked: WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET is empty'
+        )
+        return { mode: 'off' }
+    }
+    return { mode, requirements }
+}
+
+type DeviceSkip = 'no_token' | 'unverified_device'
+
+const DEVICE_BINDING_LOOKUP_FAILED = 'Could not check whether this app requires verified devices'
+
+class DeviceBindingLookupError extends Error {}
 
 const pushNotificationSendDurationMs = new Histogram({
     name: 'push_notification_send_duration_ms',
@@ -234,7 +321,7 @@ function retriableTokenRejection(error: PushSendError): PushSendError {
 // failures.
 type PushQueueMetadata = { tries?: number; recipientWaits?: number; apnsAcceptedKeys?: string[] }
 
-type ChannelOutcome = 'delivered' | 'no_token' | 'unregistered'
+type ChannelOutcome = 'delivered' | DeviceSkip | 'unregistered'
 
 // Whose devices a send goes to. `properties` is the person snapshot the tokens are read from, and
 // `isRunPerson` says it is the run's own person, so a pruned token has to leave the invocation's
@@ -273,7 +360,8 @@ export class PushNotificationService {
         private personsManager: PersonsManagerService,
         private workflowsActivationReporter: Pick<WorkflowsActivationReporter, 'reportPushSent'>,
         private messageAssetsService?: MessageAssetsService,
-        private deviceBindingKeys = ''
+        private deviceBindingKeys = '',
+        private workflowDeviceBinding: WorkflowDeviceBindingPolicy = { mode: 'off' }
     ) {}
 
     // Both Valkey calls for the APNs token are failOpen, so an outage turns every send into a fresh mint —
@@ -365,11 +453,7 @@ export class PushNotificationService {
             invocation.hogFunction.template_id === NATIVE_PUSH_TEMPLATE_ID &&
             !!pushRecipientOtherThanRunPerson(params.distinctId, invocation.state.globals)
         // Resolved once for the send: every channel reads the same person's tokens.
-        let recipient: PushRecipient | null
-        try {
-            recipient = pushesSomeoneElse ? null : await this.resolveRecipient(invocation, params, recipientWaits > 0)
-        } catch (error) {
-            // The person service is down or slow. Nothing was sent yet, so retry later instead of dropping the push.
+        const rescheduleBeforeSending = (error: unknown, message: string) => {
             if (tries >= this.fetchUtils.maxRetries) {
                 throw error
             }
@@ -383,13 +467,22 @@ export class PushNotificationService {
                 nextTries
             )
             result.finished = false
-            addLog(
-                'warn',
-                `Could not look up the person for distinct_id: ${params.distinctId.trim()}; retrying (attempt ${nextTries}/${this.fetchUtils.maxRetries}).`
-            )
+            addLog('warn', `${message}; retrying (attempt ${nextTries}/${this.fetchUtils.maxRetries}).`)
             return result
         }
-        const noTokenPlatforms: PushPlatform[] = []
+        let recipient: PushRecipient | null
+        try {
+            recipient = pushesSomeoneElse ? null : await this.resolveRecipient(invocation, params, recipientWaits > 0)
+        } catch (error) {
+            // The person service is down or slow. Nothing was sent yet, so retry later instead of dropping the push.
+            return rescheduleBeforeSending(
+                error,
+                `Could not look up the person for distinct_id: ${params.distinctId.trim()}`
+            )
+        }
+        const requiredApps = this.requiredAppsLookup(invocation.teamId)
+        let bindingLookupError: DeviceBindingLookupError | undefined
+        const deviceSkips: { platform: PushPlatform; reason: DeviceSkip }[] = []
         let unregisteredCount = 0
         for (const integrationId of integrationIds) {
             // Nobody to read tokens from, so every channel is skipped the way a person with no device is. A
@@ -417,7 +510,15 @@ export class PushNotificationService {
 
                 let outcome: ChannelOutcome
                 if (integration.kind === 'firebase') {
-                    outcome = await this.executeFcm(result, params, integration, invocation, recipient, skipMessages)
+                    outcome = await this.executeFcm(
+                        result,
+                        params,
+                        integration,
+                        invocation,
+                        recipient,
+                        requiredApps,
+                        skipMessages
+                    )
                 } else if (integration.kind === 'apns') {
                     outcome = await this.executeApns(
                         result,
@@ -425,6 +526,7 @@ export class PushNotificationService {
                         integration,
                         invocation,
                         recipient,
+                        requiredApps,
                         apnsAcceptedKeys,
                         skipMessages
                     )
@@ -438,13 +540,22 @@ export class PushNotificationService {
                 } else {
                     // A channel with no registered device token for this recipient is skipped, not failed.
                     skippedCount++
-                    if (outcome === 'no_token') {
-                        noTokenPlatforms.push(integration.kind === 'firebase' ? 'fcm' : 'apns')
+                    if (outcome === 'no_token' || outcome === 'unverified_device') {
+                        deviceSkips.push({
+                            platform: integration.kind === 'firebase' ? 'fcm' : 'apns',
+                            reason: outcome,
+                        })
                     } else {
                         unregisteredCount++
                     }
                 }
             } catch (error) {
+                if (error instanceof DeviceBindingLookupError) {
+                    bindingLookupError = error
+                    otherErrorCount++
+                    firstError = firstError ?? `${DEVICE_BINDING_LOOKUP_FAILED}.`
+                    continue
+                }
                 firstError = firstError ?? error.message
                 if (error instanceof PushSendError) {
                     // Normalized provider failure: log once at the reason's severity. The failure metric is
@@ -494,9 +605,6 @@ export class PushNotificationService {
             addLog('warn', `No person found for distinct_id: ${params.distinctId.trim()}; push notification skipped.`)
             pushNotificationSkippedCounter.labels({ platform: 'unknown', reason: 'no_person' }).inc()
         }
-        for (const platform of noTokenPlatforms) {
-            pushNotificationSkippedCounter.labels({ platform, reason: 'no_token' }).inc()
-        }
         // Most recipients have a device on one platform only, so a skip next to a delivery is expected.
         const skipLogLevel = successCount > 0 ? 'info' : 'warn'
         for (const message of skipMessages) {
@@ -545,6 +653,12 @@ export class PushNotificationService {
             // No business metric or VM-state push here — the eventual terminal attempt reports the outcome.
             return result
         }
+        if (bindingLookupError && !success && tries < this.fetchUtils.maxRetries) {
+            return rescheduleBeforeSending(bindingLookupError, DEVICE_BINDING_LOOKUP_FAILED)
+        }
+        if (bindingLookupError) {
+            addLog('error', `${DEVICE_BINDING_LOOKUP_FAILED}.`)
+        }
 
         // Terminal outcome: emit the per-notification business metrics once, and label the ops failure
         // metric by platform + reason for every channel that failed for good.
@@ -554,6 +668,9 @@ export class PushNotificationService {
         }
         pushMetric('push_skipped', skippedCount)
         pushMetric('push_failed', errorCount)
+        for (const { platform, reason } of deviceSkips) {
+            pushNotificationSkippedCounter.labels({ platform, reason }).inc()
+        }
 
         // Billing reads this rather than the metrics above, which a test send suppresses.
         result.deliveredToRecipient = successCount > 0
@@ -659,21 +776,124 @@ export class PushNotificationService {
     }
 
     // A transactional push can carry a sign-in code, so it reaches only devices whose owner proved who they are when
-    // registering for this exact project, app and distinct ID. A workflow push reads every registered device.
-    private devicesFor(
+    // registering for this exact project, app and distinct ID.
+    private async devicesFor(
         invocation: CyclotronJobInvocationHogFunction,
         recipient: PushRecipient,
-        appIdentifier: string
-    ): DeviceSubscription[] {
-        if (invocation.state.transactionalPush !== true) {
-            return getDevicePushSubscriptions(recipient.properties, appIdentifier, this.encryptedFields)
+        requiredApps: () => Promise<ReadonlySet<string>>,
+        appIdentifier: string,
+        platform: PushPlatform
+    ): Promise<DeviceSubscription[] | DeviceSkip> {
+        const bindingRecipient = { teamId: invocation.teamId, appIdentifier, distinctId: recipient.distinctId }
+        const mode = this.workflowDeviceBinding.mode
+        if (invocation.state.transactionalPush === true) {
+            const devices = getVerifiedDevicePushSubscriptions(
+                recipient.properties,
+                bindingRecipient,
+                this.encryptedFields,
+                this.deviceBindingKeys
+            )
+            return devices.length > 0 ? devices : 'no_token'
         }
-        return getVerifiedDevicePushSubscriptions(
-            recipient.properties,
-            { teamId: invocation.teamId, appIdentifier, distinctId: recipient.distinctId },
-            this.encryptedFields,
-            this.deviceBindingKeys
+        if (mode === 'enforce') {
+            if (getDevicePushSubscriptionToken(recipient.properties, appIdentifier, this.encryptedFields) === null) {
+                return 'no_token'
+            }
+            // Read after the channel loaded, so the requirement is never older than the channel it is applied to.
+            if ((await requiredApps()).has(appIdentifier)) {
+                const devices = getVerifiedDevicePushSubscriptions(
+                    recipient.properties,
+                    bindingRecipient,
+                    this.encryptedFields,
+                    this.deviceBindingKeys,
+                    { withLegacyKey: true }
+                )
+                return devices.length > 0 ? devices : 'unverified_device'
+            }
+        }
+        const devices = getDevicePushSubscriptions(recipient.properties, appIdentifier, this.encryptedFields)
+        if (
+            mode === 'shadow' &&
+            recipient.properties &&
+            devices.length > 0 &&
+            (await requiredApps()).has(appIdentifier)
+        ) {
+            for (const device of devices) {
+                const binding = deviceBindingStatus(
+                    recipient.properties,
+                    bindingRecipient,
+                    device,
+                    this.encryptedFields,
+                    this.deviceBindingKeys
+                )
+                if (binding !== 'verified') {
+                    unverifiedWorkflowDeviceCounter.labels({ platform, reason: binding }).inc()
+                }
+            }
+        }
+        return devices.length > 0 ? devices : 'no_token'
+    }
+
+    private requiredAppsLookup(teamId: number): () => Promise<ReadonlySet<string>> {
+        const policy = this.workflowDeviceBinding
+        if (policy.mode === 'off') {
+            return () => Promise.resolve(new Set())
+        }
+        if (policy.mode === 'shadow') {
+            let lookup: Promise<ReadonlySet<string>> | undefined
+            return () => (lookup ??= this.shadowAppsRequiringDeviceBinding(policy.requirements, teamId))
+        }
+        let failure: DeviceBindingLookupError | undefined
+        return async () => {
+            if (failure) {
+                throw failure
+            }
+            try {
+                return await policy.requirements.appsRequiringDeviceBinding(teamId, { fromPrimary: true })
+            } catch (error) {
+                deviceBindingLookupUnavailableCounter.labels({ binding_mode: 'enforce', reason: 'error' }).inc()
+                logger.warn('⚠️', 'Could not read the device binding requirement of a workflow push', {
+                    teamId,
+                    error: String(error),
+                })
+                failure = new DeviceBindingLookupError(DEVICE_BINDING_LOOKUP_FAILED)
+                throw failure
+            }
+        }
+    }
+
+    private async shadowAppsRequiringDeviceBinding(
+        requirements: Pick<PushDeviceBindingRequirementsService, 'appsRequiringDeviceBinding'>,
+        teamId: number
+    ): Promise<ReadonlySet<string>> {
+        try {
+            const required = await withDeadline(
+                requirements.appsRequiringDeviceBinding(teamId, { fromPrimary: false }),
+                SHADOW_BINDING_LOOKUP_TIMEOUT_MS
+            )
+            if (required !== 'timeout') {
+                return required
+            }
+            deviceBindingLookupUnavailableCounter.labels({ binding_mode: 'shadow', reason: 'timeout' }).inc()
+        } catch {
+            deviceBindingLookupUnavailableCounter.labels({ binding_mode: 'shadow', reason: 'error' }).inc()
+        }
+        return new Set()
+    }
+
+    private skipChannelWithoutDevices(
+        invocation: CyclotronJobInvocationHogFunction,
+        recipient: PushRecipient,
+        provider: 'FCM' | 'APNS',
+        skip: DeviceSkip,
+        skipMessages: string[]
+    ): ChannelOutcome {
+        skipMessages.push(
+            skip === 'unverified_device'
+                ? `No ${provider} device of distinct_id: ${recipient.distinctId} is verified for that identity, and this app requires identity verification, so the push was skipped.`
+                : `No ${this.deviceKind(invocation)}${provider} device token found for distinct_id: ${recipient.distinctId}`
         )
+        return skip
     }
 
     private deviceKind(invocation: CyclotronJobInvocationHogFunction): string {
@@ -686,23 +906,21 @@ export class PushNotificationService {
         integration: IntegrationType,
         invocation: CyclotronJobInvocationHogFunction,
         recipient: PushRecipient,
+        requiredApps: () => Promise<ReadonlySet<string>>,
         skipMessages: string[]
     ): Promise<ChannelOutcome> {
         const addLog = createAddLogFunction(result.logs)
 
-        const projectId = integration.config.project_id
+        const projectId = channelAppIdentifier(integration)
         const accessToken = integration.sensitive_config.access_token
         if (!projectId || !accessToken) {
             throw new Error('Firebase integration is missing project_id or access_token')
         }
 
-        const subscriptions = this.devicesFor(invocation, recipient, projectId)
+        const subscriptions = await this.devicesFor(invocation, recipient, requiredApps, projectId, 'fcm')
 
-        if (subscriptions.length === 0) {
-            skipMessages.push(
-                `No ${this.deviceKind(invocation)}FCM device token found for distinct_id: ${recipient.distinctId}`
-            )
-            return 'no_token'
+        if (typeof subscriptions === 'string') {
+            return this.skipChannelWithoutDevices(invocation, recipient, 'FCM', subscriptions, skipMessages)
         }
 
         const url = `https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`
@@ -821,6 +1039,7 @@ export class PushNotificationService {
         integration: IntegrationType,
         invocation: CyclotronJobInvocationHogFunction,
         recipient: PushRecipient,
+        requiredApps: () => Promise<ReadonlySet<string>>,
         apnsAcceptedKeys: Set<string>,
         skipMessages: string[]
     ): Promise<ChannelOutcome> {
@@ -829,18 +1048,15 @@ export class PushNotificationService {
         const signingKey = integration.sensitive_config.signing_key
         const keyId = integration.config.key_id
         const appleTeamId = integration.config.team_id
-        const bundleId = integration.config.bundle_id
+        const bundleId = channelAppIdentifier(integration)
         if (!signingKey || !keyId || !appleTeamId || !bundleId) {
             throw new Error('APNS integration is missing required fields: signing_key, key_id, team_id, or bundle_id')
         }
 
-        const subscriptions = this.devicesFor(invocation, recipient, bundleId)
+        const subscriptions = await this.devicesFor(invocation, recipient, requiredApps, bundleId, 'apns')
 
-        if (subscriptions.length === 0) {
-            skipMessages.push(
-                `No ${this.deviceKind(invocation)}APNS device token found for distinct_id: ${recipient.distinctId}`
-            )
-            return 'no_token'
+        if (typeof subscriptions === 'string') {
+            return this.skipChannelWithoutDevices(invocation, recipient, 'APNS', subscriptions, skipMessages)
         }
 
         let jwt = await this.generateApnsJwt(appleTeamId, keyId, signingKey)
