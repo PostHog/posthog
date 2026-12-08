@@ -2983,6 +2983,16 @@ class TestTimeSensitivePermissions(APIBaseTest):
                 "post",
                 "/api/organizations/@current/service_accounts/00000000-0000-0000-0000-000000000001/api_keys/test-key/roll/",
             ),
+            (
+                "service_account_disable",
+                "post",
+                "/api/organizations/@current/service_accounts/00000000-0000-0000-0000-000000000001/disable/",
+            ),
+            (
+                "service_account_enable",
+                "post",
+                "/api/organizations/@current/service_accounts/00000000-0000-0000-0000-000000000001/enable/",
+            ),
             ("passkey_register_begin", "post", "/api/webauthn/register/begin/"),
             ("passkey_register_complete", "post", "/api/webauthn/register/complete/"),
             ("passkey_rename", "patch", "/api/webauthn/credentials/1/"),
