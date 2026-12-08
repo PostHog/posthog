@@ -12,7 +12,13 @@ from posthog.storage.object_storage import UnavailableStorage
 from products.context_layer.backend import store
 from products.context_layer.backend.facade import api as facade
 from products.context_layer.backend.models import ContextLayerConfig
-from products.context_layer.backend.pages import SEARCH_MAX_TERMS, _page_cache_key, _tree_cache_key, rank_pages
+from products.context_layer.backend.pages import (
+    SEARCH_MAX_TERMS,
+    SEARCH_TITLE_CHARS,
+    _page_cache_key,
+    _tree_cache_key,
+    rank_pages,
+)
 
 
 @override_settings(OBJECT_STORAGE_ENABLED=True)
@@ -75,6 +81,18 @@ class TestContextLayerFacade(BaseTest):
 
         assert [hit.path for hit in hits] == ["areas/replay.md"]
 
+    @parameterized.expand([("tree", "get"), ("pages", "get_many")])
+    def test_a_failing_cache_finds_nothing_rather_than_checking_out_the_wiki(self, _name: str, failing: str) -> None:
+        head_sha = ContextLayerConfig.objects.create(organization=self.organization, head_sha="a" * 40).head_sha
+        cache.set(_tree_cache_key(self.organization.id, head_sha), ["areas/replay.md"])
+
+        with (
+            patch.object(cache, failing, side_effect=ConnectionError("cache down")),
+            patch("products.context_layer.backend.pages._warm_cache") as warm,
+        ):
+            assert facade.search_pages(self.organization.id, "replay", limit=5) == []
+        warm.assert_not_called()
+
 
 class TestSlackChannelPagePath(SimpleTestCase):
     def test_path_is_named_by_channel_id_under_its_project(self) -> None:
@@ -116,6 +134,11 @@ class TestRankPages(SimpleTestCase):
         assert "summary:" not in hits[0].excerpt
         assert {hit.path: hit.status for hit in hits}["decisions/2026-01-01-replay.md"] == "superseded"
         assert hits[0].status == "active"
+
+    def test_a_page_title_is_cut_to_its_limit(self) -> None:
+        hits = rank_pages({"areas/long.md": "# " + "Replay " * 1_000 + "\nReplay owns recordings."}, "replay", limit=1)
+
+        assert len(hits[0].title) == SEARCH_TITLE_CHARS
 
     @parameterized.expand(
         [

@@ -15,6 +15,8 @@ from pathlib import Path
 
 from django.core.cache import cache
 
+import structlog
+
 from posthog.dataclasses import frozen
 from posthog.models.scoping import team_scope
 from posthog.models.team.team import Team
@@ -23,6 +25,8 @@ from posthog.utils import get_safe_cache, safe_cache_set
 from products.context_layer.backend import repo_lint, store
 from products.context_layer.backend.enablement import _split_frontmatter, _unique_channel_path
 from products.tasks.backend.facade import api as tasks_facade
+
+logger = structlog.get_logger(__name__)
 
 # Entries are keyed by head sha and therefore immutable; the TTL only bounds
 # storage for heads nothing reads anymore.
@@ -166,8 +170,11 @@ SEARCH_EXCERPT_CHARS = 700
 # Each word is one scan of every page, so a long query is cut to its first words.
 SEARCH_MAX_TERMS = 20
 # A task run writes its own channel's page under projects/ without review, so search, which hands pages to other
-# users' tasks, reads only the shared directories, where task edits need a person to publish them.
+# users' tasks, reads only the shared directories. A person publishes a task's suggestion there, and the server-owned
+# nightly dream writes there under its skill's admission rules. Every agent's mounted wiki holds the same pages.
 SEARCH_DIRECTORIES = frozenset({"org", "areas", "decisions"})
+# A page's first heading becomes the hit's title, so a very long heading cannot inflate the reranker's input.
+SEARCH_TITLE_CHARS = 200
 _SEARCH_TERM_RE = re.compile(r"[a-z0-9][a-z0-9_-]{2,}")
 # Words this common match nearly every page, so they would rank pages by length rather than by subject.
 _SEARCH_STOPWORDS = frozenset(
@@ -179,7 +186,12 @@ _SEARCH_STOPWORDS = frozenset(
 def search_pages(organization_id: uuid.UUID | str, query: str, *, limit: int) -> list[WikiSearchHit]:
     """Content pages ranked by how many of the query's words they contain, title matches first."""
     head_sha = store.get_config(organization_id).head_sha
-    paths = get_safe_cache(_tree_cache_key(organization_id, head_sha))
+    try:
+        paths = cache.get(_tree_cache_key(organization_id, head_sha))
+    except Exception:
+        # The throttles let requests through while the cache fails, so a checkout per search would amplify the outage.
+        logger.warning("context_layer_search_cache_unavailable", exc_info=True)
+        return []
     content_paths = [path for path in paths or () if _is_searchable_path(path)]
     contents: dict[str, str] = {}
     if content_paths:
@@ -187,7 +199,8 @@ def search_pages(organization_id: uuid.UUID | str, query: str, *, limit: int) ->
         try:
             cached = cache.get_many(list(keys))
         except Exception:
-            cached = {}
+            logger.warning("context_layer_search_cache_unavailable", exc_info=True)
+            return []
         contents = {
             keys[key]: value["content"]
             for key, value in cached.items()
@@ -236,7 +249,7 @@ def _page_title(body: str) -> str | None:
     # A line scan, not `repo_lint.H1_RE`: that pattern backtracks badly on a long heading, and search reads every page.
     for line in body.splitlines():
         if line.startswith("#") and line[1:2].isspace() and line[1:].strip():
-            return line[1:].strip()
+            return line[1:].strip()[:SEARCH_TITLE_CHARS]
     return None
 
 
