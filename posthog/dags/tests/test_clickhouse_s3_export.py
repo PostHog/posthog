@@ -1,6 +1,8 @@
 from concurrent.futures import Future
 from datetime import date
 
+import pytest
+
 import dagster
 
 from posthog.clickhouse.client.connection import NodeRole
@@ -61,4 +63,13 @@ def test_export_without_a_bucket_runs_nothing() -> None:
     client = RecordingClient()
 
     assert _export("", client) is None
+    assert client.queries == []
+
+
+@pytest.mark.parametrize("bucket", ["bucket', 'Parquet') --", "Export-Bucket", "bucket/other"])
+def test_export_refuses_a_bucket_that_could_change_the_statement(bucket: str) -> None:
+    client = RecordingClient()
+
+    with pytest.raises(ValueError):
+        _export(bucket, client)
     assert client.queries == []
