@@ -16,6 +16,7 @@ from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership, Team
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.warehouse_sources.backend.facade.models import (
     MANAGED_WAREHOUSE_SOURCE_PREFIX,
     DataWarehouseTable,
@@ -297,6 +298,22 @@ class TestRawQueryTableAccess(APIBaseTest):
         source = self._create_source()
         table = self._create_table(source)
         self._deny_table(table)
+
+        with patch("posthog.hogql.direct_connection.feature_enabled_or_false", return_value=True):
+            assert raw_query_denied_by_table_access(self.team, source, user=self.user) is True
+
+    def test_denies_raw_query_when_user_cannot_read_a_view_built_on_the_connection(self):
+        self._enable_access_control()
+        source = self._create_source()
+        view = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="revenue",
+            query={"kind": "HogQLQuery", "query": "SELECT id FROM orders"},
+            table=self._create_table(source, name="posthog_models.revenue"),
+        )
+        AccessControl.objects.create(
+            team=self.team, resource="warehouse_view", resource_id=str(view.id), access_level="none"
+        )
 
         with patch("posthog.hogql.direct_connection.feature_enabled_or_false", return_value=True):
             assert raw_query_denied_by_table_access(self.team, source, user=self.user) is True

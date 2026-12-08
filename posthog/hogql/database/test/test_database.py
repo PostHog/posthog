@@ -2053,6 +2053,15 @@ class TestDatabase(BaseTest, QueryMatchingTest):
                 table=built_table,
                 is_materialized=True,
             )
+        DataWarehouseTable.objects.create(
+            name="posthog_models.paid_orders",
+            format="Parquet",
+            team=self.team,
+            external_data_source=source,
+            url_pattern="direct://postgres",
+            options={"direct_postgres_schema": "posthog_models", "direct_postgres_table": "paid_orders"},
+            columns={"id": {"clickhouse": "Int64", "hogql": "IntegerDatabaseField"}},
+        )
 
         sources = Database._fetch_sources(team=self.team, connection_id=str(source.id))
 
@@ -2062,6 +2071,7 @@ class TestDatabase(BaseTest, QueryMatchingTest):
         built_view = db.get_table("paid_orders")
         assert isinstance(built_view, DirectPostgresTable)
         assert built_view.saved_query_id == str(views["paid_orders"].id)
+        assert not db.has_table("posthog_models.paid_orders")
 
     @parameterized.expand([("ordinary", "TPCH_SF1"), ("models_namespace", "models")])
     @patch("posthog.hogql.query.sync_execute", return_value=([], []))

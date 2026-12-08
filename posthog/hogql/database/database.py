@@ -4178,6 +4178,12 @@ def _should_include_connection_table(
     if str(warehouse_table.external_data_source_id) != connection_id:
         return False
 
+    from products.data_modeling.backend.facade.contracts import CONNECTION_MODELS_SCHEMA  # noqa: PLC0415
+    from products.data_warehouse.backend.facade.sources import DIRECT_POSTGRES_SCHEMA_OPTION  # noqa: PLC0415
+
+    if (warehouse_table.options or {}).get(DIRECT_POSTGRES_SCHEMA_OPTION) == CONNECTION_MODELS_SCHEMA:
+        return False
+
     schemas = _get_active_external_data_schemas(warehouse_table)
     return not schemas or any(schema.should_sync for schema in schemas)
 

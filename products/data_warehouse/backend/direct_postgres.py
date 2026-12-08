@@ -61,6 +61,7 @@ def upsert_direct_postgres_table(
             url_pattern=DIRECT_POSTGRES_URL_PATTERN,
             external_data_source=source,
             columns=columns,
+            column_order=list(columns.keys()),
             options=options,
             created_via=DataWarehouseTableCreatedVia.SOURCE,
         )
@@ -68,7 +69,7 @@ def upsert_direct_postgres_table(
     existing_table.name = schema_name
     existing_table.url_pattern = DIRECT_POSTGRES_URL_PATTERN
     existing_table.external_data_source = source
-    existing_table.columns = columns
+    existing_table.set_columns(columns)
     existing_table.options = options
     existing_table.deleted = False
     existing_table.deleted_at = None
@@ -80,6 +81,7 @@ def upsert_direct_postgres_table(
             "url_pattern",
             "external_data_source",
             "columns",
+            "column_order",
             "options",
             "deleted",
             "deleted_at",

@@ -16,7 +16,7 @@ from posthog.uuidt import UUIDT
 
 from products.access_control.backend.facade.api import get_restricted_properties_with_group_type_index_for_team
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.data_modeling.backend.logic.connection_models import connection_view_columns
+from products.data_modeling.backend.logic import connection_models
 from products.data_modeling.backend.logic.saved_query_reads import (
     allowed_saved_query_ids,
     downstream_saved_query_ids,
@@ -150,7 +150,7 @@ def _infer_columns(
     view: DataWarehouseSavedQuery, user: "User | None", database: Database, connection_id: str | None
 ) -> dict[str, dict]:
     if connection_id is not None:
-        return connection_view_columns(view, connection_id, user=user, database=database)
+        return connection_models.connection_view_columns(view, connection_id, user=user, database=database)
     return view.get_columns(user=user, bypass_warehouse_access_control=user is None, database=database)
 
 

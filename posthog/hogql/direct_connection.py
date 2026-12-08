@@ -16,6 +16,7 @@ from posthog.shared_link_user import SharedLinkUser
 from posthog.synthetic_user import SyntheticUser
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.data_modeling.backend.facade import api as modeling_api
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseTable,
     ExternalDataSource,
@@ -111,7 +112,10 @@ def raw_query_denied_by_table_access(
     if not tables:
         return False
     uac.preload_object_access_controls(tables)
-    return any(not uac.check_access_level_for_object(table, required_level="viewer") for table in tables)
+    if any(not uac.check_access_level_for_object(table, required_level="viewer") for table in tables):
+        return True
+    built_view_ids = modeling_api.saved_query_ids_built_on_connection(team.pk, source.id)
+    return modeling_api.allowed_saved_query_ids(team.pk, uac, ids=built_view_ids) != built_view_ids
 
 
 def get_direct_connection_source(

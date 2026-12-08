@@ -16,7 +16,7 @@ from posthog.sync import database_sync_to_async
 from posthog.test.waiting import wait_until
 
 from products.data_modeling.backend.facade.flags import CONNECTION_MODELS_FEATURE_FLAG
-from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery, Node, NodeType
+from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery, Edge, Node, NodeType
 from products.data_modeling.backend.logic.connection_models import (
     ConnectionBuildCancelledError,
     ConnectionBuildControl,
@@ -85,6 +85,7 @@ async def _connection_view(
     query: str = REVENUE_QUERY,
     incremental_config: dict | None = None,
     view_materialization_enabled: bool = True,
+    is_materialized: bool = True,
 ) -> tuple[Node, ExternalDataSource]:
     def create() -> tuple[Node, ExternalDataSource]:
         dsn = _warehouse_dsn()
@@ -127,7 +128,7 @@ async def _connection_view(
             name=f"customer_revenue_{uuid.uuid4().hex[:8]}",
             query={"kind": "HogQLQuery", "query": query, "connectionId": str(source.pk)},
             incremental_config=incremental_config,
-            is_materialized=True,
+            is_materialized=is_materialized,
         )
         node = Node.objects.create(team=ateam, dag=adag, saved_query=view, name=view.name, type=NodeType.MAT_VIEW)
         return node, source
@@ -162,18 +163,27 @@ def _built_rows(node: Node, key: str, value: str) -> list[tuple]:
     )
 
 
-def _built_table_exists(node: Node) -> bool:
+def _models_table_exists(table_name: str) -> bool:
     return bool(
         _run_in_warehouse(
             sql.SQL("SELECT 1 FROM pg_tables WHERE schemaname = {} AND tablename = {}").format(
-                sql.Literal("posthog_models"), sql.Literal(_built_table_name(node))
+                sql.Literal("posthog_models"), sql.Literal(table_name)
             )
         )
     )
 
 
-def _build_directly(node: Node, ajob: DataModelingJob, control: ConnectionBuildControl | None = None) -> None:
-    saved_query = DataWarehouseSavedQuery.objects.select_related("team", "table").get(pk=_view_id(node))
+def _built_table_exists(node: Node) -> bool:
+    return _models_table_exists(_built_table_name(node))
+
+
+def _load_view(node: Node) -> DataWarehouseSavedQuery:
+    return DataWarehouseSavedQuery.objects.select_related("team", "table").get(pk=_view_id(node))
+
+
+def _build_directly(
+    saved_query: DataWarehouseSavedQuery, ajob: DataModelingJob, control: ConnectionBuildControl | None = None
+) -> None:
     with patch(
         "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
     ):
@@ -315,8 +325,9 @@ async def test_a_full_rebuild_that_returns_no_rows_clears_the_watermark(
     assert "watermark" not in (view.incremental_state or {})
 
 
+@pytest.mark.parametrize("column_change", ["amount TYPE bigint", "position TYPE numeric(10, 2)"])
 async def test_an_incremental_run_rebuilds_the_table_when_the_columns_change(
-    activity_environment, ateam, adag, ajob, shop_schema
+    activity_environment, ateam, adag, ajob, shop_schema, column_change
 ):
     settings_dict = django_connection.settings_dict
     node, _ = await _connection_view(
@@ -330,7 +341,7 @@ async def test_an_incremental_run_rebuilds_the_table_when_the_columns_change(
     )
     await _materialize(activity_environment, ateam, adag, ajob, node)
     orders = sql.Identifier(shop_schema, "orders")
-    _run_in_warehouse(sql.SQL("ALTER TABLE {} ALTER COLUMN amount TYPE bigint").format(orders))
+    _run_in_warehouse(sql.SQL("ALTER TABLE {} ALTER COLUMN ").format(orders) + sql.SQL(column_change))
     _run_in_warehouse(sql.SQL("INSERT INTO {} VALUES (4, 3, 7, 4.5)").format(orders))
 
     second = await _materialize(activity_environment, ateam, adag, ajob, node)
@@ -344,8 +355,9 @@ async def test_a_build_that_finishes_after_materialization_is_turned_off_leaves_
     node, _ = await _connection_view(ateam, adag, shop_schema, settings_dict["USER"], settings_dict["PASSWORD"])
 
     def build_after_turning_off() -> None:
+        saved_query = _load_view(node)
         DataWarehouseSavedQuery.objects.filter(pk=_view_id(node)).update(is_materialized=False)
-        _build_directly(node, ajob)
+        _build_directly(saved_query, ajob)
 
     await database_sync_to_async(build_after_turning_off)()
 
@@ -416,6 +428,28 @@ async def test_cancelling_a_build_on_a_server_that_ignores_the_cancel_ends_the_b
             await asyncio.wait_for(build, timeout=30)
 
 
+async def test_a_swap_that_cannot_lock_the_built_table_leaves_no_build_table(ateam, adag, ajob, shop_schema):
+    settings_dict = django_connection.settings_dict
+    node, _ = await _connection_view(ateam, adag, shop_schema, settings_dict["USER"], settings_dict["PASSWORD"])
+
+    def rebuild_while_a_reader_holds_the_built_table() -> None:
+        _build_directly(_load_view(node), ajob)
+        with psycopg.connect(make_conninfo(**_warehouse_dsn())) as reader:
+            reader.execute(
+                sql.SQL("SELECT 1 FROM {} LIMIT 0").format(sql.Identifier("posthog_models", _built_table_name(node)))
+            )
+            with (
+                patch("products.data_modeling.backend.logic.connection_models.SWAP_LOCK_TIMEOUT", "50ms"),
+                pytest.raises(psycopg.errors.LockNotAvailable),
+            ):
+                _build_directly(_load_view(node), ajob)
+
+    await database_sync_to_async(rebuild_while_a_reader_holds_the_built_table)()
+
+    assert not _models_table_exists(f"posthog_build_{_view_id(node).hex}")
+    assert _built_rows(node, "customer_id", "revenue") == [(1, 30), (2, 5)]
+
+
 async def test_a_cancelled_build_writes_nothing(ateam, adag, ajob, shop_schema):
     settings_dict = django_connection.settings_dict
     node, _ = await _connection_view(ateam, adag, shop_schema, settings_dict["USER"], settings_dict["PASSWORD"])
@@ -423,7 +457,7 @@ async def test_a_cancelled_build_writes_nothing(ateam, adag, ajob, shop_schema):
     control.cancel()
 
     with pytest.raises(ConnectionBuildCancelledError):
-        await database_sync_to_async(_build_directly)(node, ajob, control)
+        await database_sync_to_async(lambda: _build_directly(_load_view(node), ajob, control))()
 
     assert not _built_table_exists(node)
 
@@ -453,20 +487,22 @@ async def test_a_connection_that_cannot_create_tables_fails_without_retrying(
     assert ConnectionModelError.__name__ in NON_RETRYABLE_ERRORS
 
 
+@pytest.mark.parametrize(
+    "view_options, error",
+    [
+        ({"view_materialization_enabled": False}, "does not let PostHog materialize views"),
+        ({"is_materialized": False}, "Materialize this view before you run it"),
+    ],
+)
 async def test_a_connection_that_does_not_allow_builds_fails_without_retrying(
-    activity_environment, ateam, adag, ajob, shop_schema
+    activity_environment, ateam, adag, ajob, shop_schema, view_options, error
 ):
     settings_dict = django_connection.settings_dict
     node, _ = await _connection_view(
-        ateam,
-        adag,
-        shop_schema,
-        settings_dict["USER"],
-        settings_dict["PASSWORD"],
-        view_materialization_enabled=False,
+        ateam, adag, shop_schema, settings_dict["USER"], settings_dict["PASSWORD"], **view_options
     )
 
-    with pytest.raises(ConnectionModelError, match="does not let PostHog materialize views"):
+    with pytest.raises(ConnectionModelError, match=error):
         await _materialize(activity_environment, ateam, adag, ajob, node)
 
     assert not _built_table_exists(node)
@@ -513,4 +549,48 @@ async def test_a_view_that_reads_a_connection_view_picks_up_its_new_columns(atea
     changed, downstream = await database_sync_to_async(refresh_after_the_upstream_view_gains_a_column)()
 
     assert changed == {downstream.id}
+    assert set(downstream.columns or {}) == {"id", "amount", "customer_id"}
+
+
+async def test_a_rebuild_that_adds_a_column_refreshes_the_views_that_read_it(
+    ateam, adag, ajob, shop_schema, django_capture_on_commit_callbacks
+):
+    settings_dict = django_connection.settings_dict
+    upstream, source = await _connection_view(
+        ateam,
+        adag,
+        shop_schema,
+        settings_dict["USER"],
+        settings_dict["PASSWORD"],
+        query="SELECT id, amount FROM orders",
+    )
+
+    def rebuild_the_upstream_view_with_a_new_column() -> tuple[DataWarehouseSavedQuery, DataWarehouseSavedQuery]:
+        _build_directly(_load_view(upstream), ajob)
+        downstream = DataWarehouseSavedQuery.objects.create(
+            team=ateam,
+            name=f"downstream_{uuid.uuid4().hex[:8]}",
+            query={"kind": "HogQLQuery", "query": f"SELECT * FROM {upstream.name}", "connectionId": str(source.pk)},
+            columns=_int_columns("id", "amount"),
+        )
+        downstream_node = Node.objects.create(
+            team=ateam, dag=adag, saved_query=downstream, name=downstream.name, type=NodeType.VIEW
+        )
+        Edge.objects.create(team=ateam, dag=adag, source=upstream, target=downstream_node)
+        DataWarehouseSavedQuery.objects.filter(pk=_view_id(upstream)).update(
+            query={
+                "kind": "HogQLQuery",
+                "query": "SELECT id, amount, customer_id FROM orders",
+                "connectionId": str(source.pk),
+            }
+        )
+        with django_capture_on_commit_callbacks(execute=True):
+            _build_directly(_load_view(upstream), ajob)
+        downstream.refresh_from_db()
+        return _load_view(upstream), downstream
+
+    rebuilt, downstream = await database_sync_to_async(rebuild_the_upstream_view_with_a_new_column)()
+
+    assert rebuilt.table is not None
+    assert rebuilt.table.column_order == ["id", "amount", "customer_id"]
     assert set(downstream.columns or {}) == {"id", "amount", "customer_id"}

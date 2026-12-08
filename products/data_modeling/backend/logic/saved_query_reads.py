@@ -515,6 +515,15 @@ def upstream_saved_query_ids(team_id: int, saved_query_id: UUID | str) -> frozen
     )
 
 
+def saved_query_ids_built_on_connection(team_id: int, connection_id: UUID | str) -> frozenset[UUID]:
+    """The live saved queries whose built table is on this connection."""
+    return frozenset(
+        DataWarehouseSavedQuery.objects.filter(team_id=team_id, table__external_data_source_id=connection_id)
+        .exclude(deleted=True)
+        .values_list("id", flat=True)
+    )
+
+
 def downstream_saved_query_ids(team_id: int, saved_query_id: UUID | str) -> frozenset[UUID]:
     """The saved queries that read from this one, directly or through other views in any DAG."""
     start_node_ids = _node_ids_standing_for(team_id, {str(saved_query_id)})

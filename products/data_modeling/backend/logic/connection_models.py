@@ -30,6 +30,7 @@ from products.authorization.backend.facade.contracts import Subject
 from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.data_modeling.backend.facade.contracts import (
+    CONNECTION_MODELS_SCHEMA,
     IncrementalConfig,
     MaterializationForbiddenError,
     MaterializationRefusedError,
@@ -42,8 +43,9 @@ from products.data_modeling.backend.logic.incremental import (
     set_incremental_state,
 )
 from products.data_modeling.backend.logic.incremental_filter import apply_incremental_filter
-from products.data_modeling.backend.logic.incremental_plan import resolve_write_plan
+from products.data_modeling.backend.logic.incremental_plan import write_plan_for_view
 from products.data_modeling.backend.logic.saved_query_dag_sync import link_table_if_materializing, unlink_table
+from products.data_modeling.backend.tasks import refresh_downstream_view_columns
 from products.data_warehouse.backend.facade.api import DIRECT_POSTGRES_URL_PATTERN, upsert_direct_postgres_table
 from products.data_warehouse.backend.facade.sources import DIRECT_POSTGRES_SCHEMA_OPTION, DIRECT_POSTGRES_TABLE_OPTION
 from products.warehouse_sources.backend.facade.api import discard_backing_table
@@ -52,6 +54,8 @@ from products.warehouse_sources.backend.facade.models import postgres_columns_to
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceAccessMethod
 
 if TYPE_CHECKING:
+    from uuid import UUID
+
     from posthog.hogql.database.database import Database
 
     from posthog.models.team import Team
@@ -63,7 +67,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
-MODELS_SCHEMA = "posthog_models"
+MODELS_SCHEMA = CONNECTION_MODELS_SCHEMA
 INCREMENT_STAGE_TABLE = "posthog_increment"
 POSTGRES_IDENTIFIER_MAX_BYTES = 63
 BUILD_STATEMENT_TIMEOUT_MS = 15 * 60 * 1000
@@ -79,6 +83,7 @@ NOT_BUILDABLE_ERROR = "This view cannot be built on its connection."
 DUPLICATE_UNIQUE_KEY_ERROR = "The new rows hold more than one row per unique key ({keys})."
 NULL_UNIQUE_KEY_ERROR = "The new rows hold a null value in the unique key ({keys})."
 BUILD_CANCELLED_ERROR = "The build was cancelled."
+NOT_MATERIALIZED_ERROR = "Materialize this view before you run it on its connection."
 SOURCE_EDIT_ACCESS_REFUSAL = "You need edit access to the source this view runs on to materialize it."
 VIEW_MATERIALIZATION_DISABLED_ERROR = (
     "This connection does not let PostHog materialize views. "
@@ -164,7 +169,7 @@ def connection_view_columns(
         source, team, read_only=True, statement_timeout_ms=COLUMN_PROBE_STATEMENT_TIMEOUT_MS
     ) as connection:
         query_columns = _query_columns(connection, compiled)
-    return {name: _stored_column(postgres_oid_to_clickhouse_type(type_code)) for name, type_code in query_columns}
+    return {column.name: _stored_column(postgres_oid_to_clickhouse_type(column.type_code)) for column in query_columns}
 
 
 def _stored_column(clickhouse_type: str) -> dict[str, Any]:
@@ -172,16 +177,27 @@ def _stored_column(clickhouse_type: str) -> dict[str, Any]:
 
 
 def assert_user_can_build_on_connection(saved_query: "DataWarehouseSavedQuery", user: "User") -> None:
+    source = _connection_source_the_user_can_edit(saved_query, user)
+    if source is not None and not source.view_materialization_enabled:
+        raise MaterializationRefusedError(VIEW_MATERIALIZATION_DISABLED_ERROR)
+
+
+def assert_user_can_edit_connection_source(saved_query: "DataWarehouseSavedQuery", user: "User") -> None:
+    _connection_source_the_user_can_edit(saved_query, user)
+
+
+def _connection_source_the_user_can_edit(
+    saved_query: "DataWarehouseSavedQuery", user: "User"
+) -> "ExternalDataSource | None":
     engine = saved_query.engine
     if not engine.is_connection_model or engine.connection_id is None:
-        return
+        return None
     source = _postgres_connection(saved_query.team, engine.connection_id)
     if not authorization.check(
         resource=resource_for_object(source), action=Action.EDIT, subject=Subject(user_id=user.pk)
     ):
         raise MaterializationForbiddenError(SOURCE_EDIT_ACCESS_REFUSAL)
-    if not source.view_materialization_enabled:
-        raise MaterializationRefusedError(VIEW_MATERIALIZATION_DISABLED_ERROR)
+    return source
 
 
 def materialize_on_connection(
@@ -191,9 +207,11 @@ def materialize_on_connection(
     engine = saved_query.engine
     if not engine.is_connection_model or engine.connection_id is None:
         raise ConnectionModelError(engine.can_materialize.reason or NOT_BUILDABLE_ERROR)
+    if not saved_query.is_materialized:
+        raise ConnectionModelError(NOT_MATERIALIZED_ERROR)
     team = saved_query.team
     table_name = _physical_table_name(saved_query)
-    plan = resolve_write_plan(team.pk, saved_query.id)
+    plan = write_plan_for_view(saved_query)
     if plan.config is not None:
         record_incremental_history(saved_query)
 
@@ -207,10 +225,9 @@ def materialize_on_connection(
             connection.commit()
             connection.autocommit = True
             control.attach(connection)
-            connection.execute("SELECT pg_advisory_lock(%s)", [saved_query.id.int >> 65])
             plan, compiled = _plan_and_compile(connection, saved_query, source, table_name, plan)
             _record_run_mode(job, plan)
-            written, watermark = _write(connection, control, compiled, table_name, saved_query.id.hex, plan)
+            written, watermark = _write(connection, control, compiled, table_name, saved_query.id, plan)
             columns = _table_columns(connection, table_name)
     except (ExposedHogQLError, ResolutionError) as error:
         raise ConnectionModelError(str(error)) from error
@@ -285,7 +302,9 @@ def _plan_and_compile(
     if plan.incremental and not _table_exists(connection, table_name):
         plan = dataclasses.replace(plan, incremental=False, reason=TABLE_MISSING_REASON)
     compiled = _compile(saved_query, source, plan)
-    if plan.incremental and _query_columns(connection, compiled) != _table_shape(connection, table_name):
+    if plan.incremental and _shape(_query_columns(connection, compiled)) != _shape(
+        _table_description(connection, table_name)
+    ):
         plan = dataclasses.replace(plan, incremental=False, reason=SCHEMA_CHANGED_REASON)
         compiled = _compile(saved_query, source, plan)
     return plan, compiled
@@ -326,16 +345,18 @@ def _write(
     control: ConnectionBuildControl,
     compiled: DirectCompilation,
     table_name: str,
-    build_id: str,
+    view_id: "UUID",
     plan: WritePlan,
 ) -> tuple[int, Any]:
     control.checkpoint()
-    if plan.incremental and plan.config is not None:
-        return _merge_into_table(connection, compiled, table_name, plan.config)
-    build_table_name = f"posthog_build_{build_id}"
-    written, watermark = _build_table(connection, compiled, build_table_name, plan.config)
-    control.checkpoint()
-    _swap_table(connection, build_table_name, table_name)
+    with connection.transaction():
+        connection.execute("SELECT pg_advisory_xact_lock(%s)", [view_id.int >> 65])
+        if plan.incremental and plan.config is not None:
+            return _merge_into_table(connection, compiled, table_name, plan.config)
+        build_table_name = f"posthog_build_{view_id.hex}"
+        written, watermark = _build_table(connection, compiled, build_table_name, plan.config)
+        control.checkpoint()
+        _swap_table(connection, build_table_name, table_name)
     return written, watermark
 
 
@@ -343,7 +364,7 @@ def _build_table(
     connection: psycopg.Connection, compiled: DirectCompilation, build_table_name: str, config: IncrementalConfig | None
 ) -> tuple[int, Any]:
     build_table = sql.Identifier(MODELS_SCHEMA, build_table_name)
-    with connection.transaction(), UserServerClientCursor(connection) as cursor:
+    with UserServerClientCursor(connection) as cursor:
         cursor.execute("SELECT 1 FROM pg_namespace WHERE nspname = %s", [MODELS_SCHEMA])
         if cursor.fetchone() is None:
             cursor.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(MODELS_SCHEMA)))
@@ -381,7 +402,7 @@ def _merge_into_table(
 ) -> tuple[int, Any]:
     target = sql.Identifier(MODELS_SCHEMA, table_name)
     stage = sql.Identifier(INCREMENT_STAGE_TABLE)
-    with connection.transaction(), UserServerClientCursor(connection) as cursor:
+    with UserServerClientCursor(connection) as cursor:
         cursor.execute(
             sql.SQL("CREATE TEMP TABLE {} ON COMMIT DROP AS ").format(stage) + sql.SQL(compiled.sql),
             compiled.values or None,
@@ -439,17 +460,21 @@ def _storable_watermark(value: Any) -> Any:
     return lower_bound
 
 
-def _query_columns(connection: psycopg.Connection, compiled: DirectCompilation) -> list[tuple[str, int]]:
+def _query_columns(connection: psycopg.Connection, compiled: DirectCompilation) -> list[psycopg.Column]:
     with UserServerClientCursor(connection) as cursor:
         cursor.execute(
             sql.SQL("SELECT * FROM ({}) AS query LIMIT 0").format(sql.SQL(compiled.sql)), compiled.values or None
         )
-        return [(column.name, column.type_code) for column in cursor.description or []]
+        return list(cursor.description or [])
 
 
-def _table_shape(connection: psycopg.Connection, table_name: str) -> list[tuple[str, int]]:
+def _table_description(connection: psycopg.Connection, table_name: str) -> list[psycopg.Column]:
     cursor = connection.execute(sql.SQL("SELECT * FROM {} LIMIT 0").format(sql.Identifier(MODELS_SCHEMA, table_name)))
-    return [(column.name, column.type_code) for column in cursor.description or []]
+    return list(cursor.description or [])
+
+
+def _shape(columns: list[psycopg.Column]) -> list[tuple[str, int, str]]:
+    return [(column.name, column.type_code, column.type_display) for column in columns]
 
 
 def _table_exists(connection: psycopg.Connection, table_name: str) -> bool:
@@ -477,6 +502,7 @@ def _publish_table(
     table_name: str,
     columns: dict[str, dict[str, Any]],
 ) -> bool:
+    previous_columns = saved_query.table.columns if saved_query.table is not None else None
     table = upsert_direct_postgres_table(
         saved_query.table,
         schema_name=hogql_name,
@@ -487,6 +513,10 @@ def _publish_table(
     )
     with transaction.atomic():
         if link_table_if_materializing(saved_query.team_id, saved_query.id, table.id):
+            if previous_columns != columns:
+                refresh_downstream_view_columns.schedule_downstream_view_column_refresh(
+                    saved_query.team_id, saved_query.id, None
+                )
             return True
         unlink_table(saved_query.team_id, saved_query.id, table.id)
         discard_backing_table(saved_query.team_id, table.id)

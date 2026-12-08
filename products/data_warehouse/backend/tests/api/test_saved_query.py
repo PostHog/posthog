@@ -490,6 +490,36 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual((clickhouse_catalog_checks, len(flag_checks)), (0, 1))
         self.assertTrue(connection_catalog.has_table("small_orders"))
 
+    @parameterized.expand([("editor_of_the_connection", "editor", 200), ("viewer_of_the_connection", "viewer", 403)])
+    def test_changing_the_sql_of_a_materialized_connection_view_needs_edit_access_on_its_source(
+        self, _name: str, source_access_level: str, expected_status: int
+    ) -> None:
+        source = self._direct_postgres_source_with_orders(view_materialization_enabled=True)
+
+        with (
+            patch(
+                "posthoganalytics.feature_enabled",
+                side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG,
+            ),
+            patch.object(DataWarehouseSavedQuery, "schedule_materialization"),
+        ):
+            saved = self._save_view_on_connection(source, "SELECT id FROM orders WHERE id > 1")
+            DataWarehouseSavedQuery.objects.filter(id=saved.json()["id"]).update(is_materialized=True)
+            log_in_with_access_to_source(self, source, source_access_level)
+            edited = self._update_view_on_connection(
+                saved,
+                {
+                    "query": {
+                        "kind": "HogQLQuery",
+                        "query": "SELECT id FROM orders WHERE id > 2",
+                        "connectionId": str(source.pk),
+                    },
+                    "types": [["id", "Int64"]],
+                },
+            )
+
+        self.assertEqual(edited.status_code, expected_status, edited.content)
+
     def _link_built_table(self, source: ExternalDataSource, view_id: str) -> None:
         built_table = DataWarehouseTable.objects.create(
             name="posthog_models.paid_orders",

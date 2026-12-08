@@ -20,7 +20,10 @@ from products.data_modeling.backend.models.datawarehouse_saved_query import Data
 
 
 def resolve_write_plan(team_id: int, saved_query_id: UUID | str, *, scope: str | None = None) -> WritePlan:
-    saved_query = DataWarehouseSavedQuery.objects.get(team_id=team_id, id=saved_query_id)
+    return write_plan_for_view(DataWarehouseSavedQuery.objects.get(team_id=team_id, id=saved_query_id), scope=scope)
+
+
+def write_plan_for_view(saved_query: DataWarehouseSavedQuery, *, scope: str | None = None) -> WritePlan:
     config = get_incremental_config(saved_query)
     if config is None:
         return WritePlan(incremental=False, reason="not configured for incremental materialization")

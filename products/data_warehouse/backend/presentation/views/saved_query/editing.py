@@ -501,6 +501,12 @@ class DataWarehouseSavedQuerySerializer(
             raise serializers.ValidationError(CONNECTION_COLUMN_SIZE_ERROR)
         return _columns_from_client_types(client_types)
 
+    def _require_connection_source_edit_access(self, view: DataWarehouseSavedQuery) -> None:
+        try:
+            modeling_api.assert_user_can_edit_connection_source(view, cast(User, self.context["request"].user))
+        except modeling_api.MaterializationForbiddenError as e:
+            raise exceptions.PermissionDenied(str(e))
+
     def _materialize(self, view: DataWarehouseSavedQuery, sync_frequency: str) -> None:
         request = self.context["request"]
         try:
@@ -838,6 +844,8 @@ class DataWarehouseSavedQuerySerializer(
                 "A view cannot switch to or from raw Trino SQL or a direct connection, or move to another connection. "
                 "Save it as a new view."
             )
+        if "query" in validated_data and validated_data["query"] != instance.query and instance.is_materialized:
+            self._require_connection_source_edit_access(instance)
         if engine.column_source == ViewColumnSource.CLIENT_TYPES and "query" in validated_data and not soft_update:
             inferred_columns = self._columns_from_request_types(engine)
             inferred_external_tables = []
