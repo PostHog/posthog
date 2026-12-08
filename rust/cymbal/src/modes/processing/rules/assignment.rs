@@ -167,7 +167,9 @@ impl AssignmentRule {
         issue: &Value,
         props: &Value,
     ) -> Result<Option<NewAssignment>, VmError> {
-        super::contain_panics(|| self.evaluate(issue, props))
+        super::contain_panics("assignment", self.id, self.team_id, || {
+            self.evaluate(issue, props)
+        })
     }
 
     fn evaluate(&self, issue: &Value, props: &Value) -> Result<Option<NewAssignment>, VmError> {
@@ -279,15 +281,7 @@ pub async fn try_assignment_rules(
                 );
                 continue;
             }
-            Err(VmError::Panicked(message)) => {
-                tracing::error!(
-                    rule_id = %rule.id,
-                    team_id = %rule.team_id,
-                    message,
-                    "assignment rule panicked on this event, skipping"
-                );
-                continue;
-            }
+            Err(VmError::Panicked(_)) => continue,
             Err(err) => {
                 rule.disable(
                     &mut *con,

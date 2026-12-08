@@ -570,15 +570,7 @@ fn evaluate_bypass_rules<'a>(
                     );
                     continue;
                 }
-                Err(VmError::Panicked(message)) => {
-                    tracing::error!(
-                        rule_id = %rule.id,
-                        team_id = %rule.team_id,
-                        message,
-                        "bypass rule panicked on this event, skipping"
-                    );
-                    continue;
-                }
+                Err(VmError::Panicked(_)) => continue,
                 // Any other error means the rule is broken: flag it for disabling and skip it for
                 // the rest of the batch so it stops erroring on every later event.
                 Err(err) => {

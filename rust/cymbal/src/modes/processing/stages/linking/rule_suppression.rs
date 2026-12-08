@@ -59,15 +59,7 @@ impl ValueOperator for RuleSuppression {
                     );
                     continue;
                 }
-                Err(VmError::Panicked(message)) => {
-                    tracing::error!(
-                        rule_id = %rule.id,
-                        team_id = %rule.team_id,
-                        message,
-                        "suppression rule panicked on this event, skipping"
-                    );
-                    continue;
-                }
+                Err(VmError::Panicked(_)) => continue,
                 Err(err) => {
                     rule.disable(
                         &ctx.app_context.posthog_pool,

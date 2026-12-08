@@ -83,7 +83,7 @@ impl GroupingRule {
     }
 
     pub fn try_match(&self, props: &Value) -> Result<bool, VmError> {
-        super::contain_panics(|| self.evaluate(props))
+        super::contain_panics("grouping", self.id, self.team_id, || self.evaluate(props))
     }
 
     fn evaluate(&self, props: &Value) -> Result<bool, VmError> {
@@ -178,15 +178,7 @@ where
                 );
                 continue;
             }
-            Err(VmError::Panicked(message)) => {
-                tracing::error!(
-                    rule_id = %rule.id,
-                    team_id = %rule.team_id,
-                    message,
-                    "grouping rule panicked on this event, skipping"
-                );
-                continue;
-            }
+            Err(VmError::Panicked(_)) => continue,
             Err(err) => {
                 rule.disable(pool, err.to_string(), props.clone()).await?;
                 team_manager.grouping_rules.invalidate(&team_id);
