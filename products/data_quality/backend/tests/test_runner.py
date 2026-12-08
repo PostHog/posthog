@@ -296,6 +296,7 @@ class TestCheckRunner(BaseTest):
         run = DataQualityCheckRun.objects.for_team(self.team.id).get(quality_check=check)
         assert (run.compiled_query, run.audited_staged_refresh) == (expected, audit_staged)
         assert query.call_args.kwargs["user"] == self.user
+        assert query.call_args.kwargs["refresh_stale_view_columns"] is not audit_staged
 
     def test_a_staged_run_still_audits_when_its_replay_query_cannot_be_built(self) -> None:
         self._materialize_view()
