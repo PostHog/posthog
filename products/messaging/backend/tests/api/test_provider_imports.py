@@ -3,11 +3,20 @@ from datetime import timedelta
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
+from django.test import SimpleTestCase
 from django.utils import timezone
 
 from parameterized import parameterized
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 
+from posthog.auth import (
+    IDJagAccessTokenAuthentication,
+    OAuthAccessTokenAuthentication,
+    PersonalAPIKeyAuthentication,
+    SessionAuthentication,
+    WorkloadAccessTokenAuthentication,
+)
 from posthog.constants import AvailableFeature
 from posthog.models.integration import Integration
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
@@ -20,6 +29,7 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.messaging.backend.facade.provider_imports import ProviderImportRejected
 from products.messaging.backend.models.provider_import_run import ProviderImportRun
 from products.messaging.backend.presentation import provider_key_budget
+from products.messaging.backend.presentation.views.provider_imports import ProviderImportViewSet
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError
 
 
@@ -612,6 +622,26 @@ class TestProviderImportsAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
         start_workflow.assert_not_called()
+
+
+class TestProviderKeyAuthenticators(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("session", SessionAuthentication, True),
+            ("personal_api_key", PersonalAPIKeyAuthentication, True),
+            ("oauth_token", OAuthAccessTokenAuthentication, False),
+            ("id_jag_token", IDJagAccessTokenAuthentication, False),
+            ("workload_token", WorkloadAccessTokenAuthentication, False),
+        ]
+    )
+    def test_only_a_person_or_personal_api_key_can_send_a_provider_key(self, _name, authenticator, allowed) -> None:
+        request = MagicMock(successful_authenticator=authenticator.__new__(authenticator))
+
+        if allowed:
+            ProviderImportViewSet._refuse_key_from_a_token(MagicMock(), request, "provider-key")
+        else:
+            with self.assertRaises(ValidationError):
+                ProviderImportViewSet._refuse_key_from_a_token(MagicMock(), request, "provider-key")
 
 
 class TestProviderImportOptions(APIBaseTest):
