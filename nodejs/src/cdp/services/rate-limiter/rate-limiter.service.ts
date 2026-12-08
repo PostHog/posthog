@@ -146,13 +146,13 @@ end
 -- take the slot after theirs, one full token interval later.
 local slotAt
 if rawResv ~= false and tonumber(rawResv) > now then
-    slotAt = tonumber(rawResv) + (requested / refillPerSecond) * 1000
+    slotAt = math.max(tonumber(rawResv), storedTs) + (requested / refillPerSecond) * 1000
 else
     local deficit = requested - available
     if deficit < 0 then
         deficit = 0
     end
-    slotAt = now + (deficit / refillPerSecond) * 1000
+    slotAt = storedTs + (deficit / refillPerSecond) * 1000
 end
 if slotAt - now > reserveOnDenyMaxMs then
     return {0, reserveOnDenyMaxMs, 0, tostring(tokensAfter)}

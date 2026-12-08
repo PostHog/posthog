@@ -457,13 +457,15 @@ describe('RateLimiterService', () => {
             expect(await stored()).toMatchObject({ ts: String(ts), pool: '7' })
         })
 
-        it('keeps the bucket time when the Valkey clock steps backward under worker and test-send claims', async () => {
-            const ts = await seed({ pool: 10, cap: 200, lcap: 200, lrate: 400, msAgo: -5_000 })
+        it('counts no refill twice after worker and test-send claims under a backward clock step', async () => {
+            const slow = { capacity: 10, refillPerSecond: 1 }
+            await seed({ pool: 0, cap: 10, lcap: 10, lrate: 1, msAgo: -5_000 })
 
-            expect(await workerClaims(3)).toBe(3)
-            expect(await testSendClaims(3)).toBe('granted')
+            expect(await workerClaims(1, slow)).toBe(0)
+            expect(await testSendClaims(1, slow)).toBe('denied')
+            await redis.useClient({ name: 'test-clock' }, (client) => client.hincrby(key, 'ts', -6_000))
 
-            expect(await stored()).toMatchObject({ ts: String(ts), pool: '4' })
+            expect(await workerClaims(10, slow)).toBe(1)
         })
 
         it('cold-starts at its own capacity, and the worker adds the rest of its own', async () => {
@@ -494,6 +496,30 @@ describe('RateLimiterService', () => {
             const claim = await limiter.claimOrReserve(req, 60_000)
             expect(claim).toEqual({ granted: 1, retryAfterMs: null, reserved: false })
         })
+
+        it.each([
+            ['no earlier slot', {}],
+            ['an earlier slot before the stored time', { resv: 100 }],
+        ])(
+            'reserves no slot before the refill can start when the Valkey clock steps backward, with %s',
+            async (_case, cursor) => {
+                const key = `${RESERVE_KEY}/clock-step-${randomUUID()}`
+                await redis.useClient({ name: 'test-seed' }, async (client) => {
+                    const [seconds, micros] = await client.time()
+                    const nowMs = Number(seconds) * 1000 + Math.floor(Number(micros) / 1000)
+                    const fields: Record<string, string> = { ts: String(nowMs + 5_000), pool: '0' }
+                    if ('resv' in cursor) {
+                        fields.resv = String(nowMs + cursor.resv)
+                    }
+                    await client.hset(key, fields)
+                })
+
+                const claim = await limiter.claimOrReserve({ ...req, key }, 60_000)
+
+                expect(claim).toMatchObject({ granted: 0, reserved: true })
+                expect(claim.retryAfterMs).toBeGreaterThan(5_400)
+            }
+        )
 
         it('hands successive denials distinct, later slots', async () => {
             // Drain the bucket so every claim below is a full denial. At 2 tokens/s each
