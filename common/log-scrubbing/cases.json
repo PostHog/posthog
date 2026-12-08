@@ -14,7 +14,7 @@
         ["Cookie: theme=\"cut\"|Authorization: Basic ZmFrZTpmYWtl", "Cookie: [REDACTED]\"|Authorization: Basic [REDACTED]"],
         ["Cookie: a=x; b=\\\"x,", "Cookie: [REDACTED],"],
         ["Cookie: a=x'Authorization: Basic ZmFrZTpmYWtl", "Cookie: [REDACTED]'Authorization: Basic [REDACTED]"],
-        ["Cookie: theme=\"compact\"lang:en; sid=fake-session", "Cookie: [REDACTED]"],
+        ["Cookie: theme=\"compact\"Authorization:Basic ZmFrZTpmYWtl", "Cookie: [REDACTED]\"Authorization:Basic [REDACTED]"],
         ["Cookie: user=O'Neil:admin; JSESSIONID=fake-session", "Cookie: [REDACTED]"],
         ["Cookie: a=x; b='theme:dark; sid=fake-session", "Cookie: [REDACTED]"],
         ["{ \"cookie\": \"a=x; authorization=\\\"abc#fake-secret\" }", "{ \"cookie\": \"[REDACTED]\" }"],
