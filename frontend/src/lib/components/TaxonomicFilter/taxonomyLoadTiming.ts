@@ -1,4 +1,4 @@
-import posthog from 'posthog-js'
+import posthog, { type BeforeSendFn } from 'posthog-js'
 
 import { TaxonomicFilterGroupType } from './types'
 
@@ -45,4 +45,14 @@ export function captureTaxonomyLoad({ picker, kind, phase, cache, durationMs, re
         time_to_see_data_ms: Math.round(durationMs),
         result_size: sizeBucket(resultCount),
     })
+}
+
+// A legacy dashboard keeps its filter values, such as a person's email, in the URL's query string. The timing
+// dashboard only needs the page, so this event drops the query string and fragment.
+export const stripTaxonomyLoadUrls: BeforeSendFn = (event) => {
+    if (event?.event !== TAXONOMY_LIST_LOADED_EVENT || typeof event.properties?.$current_url !== 'string') {
+        return event
+    }
+    const url = event.properties.$current_url.split(/[?#]/)[0]
+    return { ...event, properties: { ...event.properties, $current_url: url } }
 }

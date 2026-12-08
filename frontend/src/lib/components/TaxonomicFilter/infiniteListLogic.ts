@@ -554,6 +554,7 @@ export interface infiniteListLogicActions {
     }
     updateRemoteItemSuccess: (
         remoteItems: {
+            cacheHit?: boolean
             count: number
             expandedCount?: number
             first?: boolean
@@ -567,6 +568,7 @@ export interface infiniteListLogicActions {
         }
     ) => {
         remoteItems: {
+            cacheHit?: boolean
             count: number
             expandedCount?: number
             first?: boolean
