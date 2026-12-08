@@ -177,8 +177,8 @@ pub struct Config {
     #[envconfig(default = "75")]
     pub global_shutdown_timeout_secs: u64,
 
-    /// PEM certificate chain of the Flight server. Required, with the key,
-    /// unless `CONNECTOR_GATEWAY_INSECURE_DEV` is set.
+    /// PEM certificate chain of the Flight server. With the key, the
+    /// listener serves TLS; with neither, plaintext.
     #[envconfig(default = "")]
     pub grpc_tls_cert_path: String,
 
@@ -186,8 +186,8 @@ pub struct Config {
     #[envconfig(default = "")]
     pub grpc_tls_key_path: String,
 
-    /// PEM CA bundle that signs the worker certificates. Required unless
-    /// `CONNECTOR_GATEWAY_INSECURE_DEV` is set.
+    /// PEM CA bundle that signs the worker certificates. With the server
+    /// name, the router dials workers over TLS; with neither, plaintext.
     #[envconfig(default = "")]
     pub worker_tls_ca_path: String,
 
@@ -196,8 +196,9 @@ pub struct Config {
     #[envconfig(default = "")]
     pub worker_tls_server_name: String,
 
-    /// `1` or `true` lets the router start without TLS and without a call
-    /// gate that checks callers. For local development only.
+    /// `1` or `true` lets the router start without a call gate that checks
+    /// callers. For local development only; 0 in every deployment. It has no
+    /// effect on TLS.
     #[envconfig(default = "false")]
     pub connector_gateway_insecure_dev: Flag,
 }

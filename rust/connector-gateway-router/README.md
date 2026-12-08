@@ -9,19 +9,30 @@ Every other Flight method answers `UNIMPLEMENTED`.
 
 ## Startup
 
-The router refuses to start without:
-
-- a call gate that checks callers,
-- TLS for its listener (`GRPC_TLS_CERT_PATH`, `GRPC_TLS_KEY_PATH`),
-- TLS to the workers (`WORKER_TLS_CA_PATH`, `WORKER_TLS_SERVER_NAME`).
-
-`CONNECTOR_GATEWAY_INSECURE_DEV=1` lifts all three, for local development only.
+The router refuses to start without a call gate that checks callers.
+`CONNECTOR_GATEWAY_INSECURE_DEV=1` lifts that, for local development only; it stays 0 in every deployment.
 The router has no gate that checks callers yet, so today it starts only with that flag.
 
-The router dials workers by pod IP, so it checks `WORKER_TLS_SERVER_NAME` on each worker certificate, not the address.
-The router reads the certificates at startup; it does not reload them.
-A TLS handshake on the listener must finish in 10 seconds, and at most 256 handshakes run at once.
-With worker TLS on, every worker address must be `http://` or `https://`; the router dials it as `https://`.
+## Transport
+
+The default deployment uses plaintext gRPC inside the cluster, for the listener and for the channels to the workers.
+In-cluster TLS is deferred to an infra-wide review. Until then, the controls are network policies (the router is reachable only from web-django, the workers only from the router) and the short-lived signed per-request tokens that both the router and the worker check.
+
+TLS is optional and set by config only:
+
+- `GRPC_TLS_CERT_PATH` and `GRPC_TLS_KEY_PATH` turn on TLS for the listener.
+- `WORKER_TLS_CA_PATH` and `WORKER_TLS_SERVER_NAME` turn on TLS to the workers.
+- Neither of a pair means plaintext on that side. One of a pair without the other is a startup error.
+- `CONNECTOR_GATEWAY_INSECURE_DEV` has no effect on TLS.
+
+At startup the router logs one line with the transport of each side, and sets `connector_router_transport_tls{side="listener"|"upstream"}` to 1 for TLS and 0 for plaintext.
+
+With TLS on:
+
+- The router dials workers by pod IP, so it checks `WORKER_TLS_SERVER_NAME` on each worker certificate, not the address.
+- The router reads the certificates at startup; it does not reload them.
+- A TLS handshake on the listener must finish in 10 seconds, and at most 256 handshakes run at once.
+- Every worker address must be `http://` or `https://`; the router dials it as `https://`.
 
 ## One call
 
@@ -107,11 +118,11 @@ Without it, the probe is `GET http://{worker ip}:{HEALTH_PROBE_PORT}{HEALTH_PROB
 | `GRPC_KEEPALIVE_TIMEOUT_SECS`     | `10`                       |                                                                     |
 | `GRPC_GRACEFUL_SHUTDOWN_SECS`     | `65`                       | Time calls in flight get after shutdown starts.                     |
 | `GLOBAL_SHUTDOWN_TIMEOUT_SECS`    | `75`                       | Bound on the whole shutdown. Keep it below the pod's grace period.  |
-| `GRPC_TLS_CERT_PATH`              | empty                      | PEM certificate chain of the Flight server.                         |
+| `GRPC_TLS_CERT_PATH`              | empty                      | PEM certificate chain of the Flight server. With the key, the listener serves TLS. |
 | `GRPC_TLS_KEY_PATH`               | empty                      | PEM private key of the Flight server.                               |
-| `WORKER_TLS_CA_PATH`              | empty                      | PEM CA bundle that signs the worker certificates.                   |
+| `WORKER_TLS_CA_PATH`              | empty                      | PEM CA bundle that signs the worker certificates. With the server name, the router dials workers over TLS. |
 | `WORKER_TLS_SERVER_NAME`          | empty                      | Name every worker certificate must carry.                           |
-| `CONNECTOR_GATEWAY_INSECURE_DEV`  | `0`                        | `1` starts without TLS and without a gate that checks callers. Local development only. |
+| `CONNECTOR_GATEWAY_INSECURE_DEV`  | `0`                        | `1` starts without a gate that checks callers. Local development only. No effect on TLS. |
 
 In EndpointSlice mode the pod's service account needs `get`, `list` and `watch` on `endpointslices` (`discovery.k8s.io`) in the worker namespace.
 
@@ -120,6 +131,7 @@ In EndpointSlice mode the pod's service account needs `get`, `list` and `watch` 
 - `connector_router_requests_total{method,action,outcome}` and `connector_router_request_duration_seconds{method,action,outcome}`.
   `action` is one of the contract's actions or `health`, else `unknown` (`KNOWN_ACTIONS` in `src/metrics.rs`).
 - `connector_router_ready_backends`: workers that can take a call.
+- `connector_router_transport_tls{side}`: 1 when the listener or the upstream side uses TLS, 0 for plaintext.
 - `connector_router_backend_calls_total{worker}` and `connector_router_backend_in_flight{worker}`.
 - `connector_router_response_bytes{method}`.
 - The registry metrics from `common-worker-routing`, with the prefix `connector_router`.

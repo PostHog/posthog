@@ -10,7 +10,9 @@ use common_worker_routing::{
 };
 use connector_gateway_router::config::{Config, ProbeMode};
 use connector_gateway_router::grpc_labels::BoundedLabelsLayer;
-use connector_gateway_router::metrics::{METRIC_PREFIX, REQUEST_DURATION_SECONDS, RESPONSE_BYTES};
+use connector_gateway_router::metrics::{
+    METRIC_PREFIX, REQUEST_DURATION_SECONDS, RESPONSE_BYTES, TRANSPORT_TLS,
+};
 use connector_gateway_router::pool::{Backends, ChannelSettings, WorkerPool};
 use connector_gateway_router::probe::{FlightHealthProbe, HttpHealthProbe};
 use connector_gateway_router::service::ConnectorRouter;
@@ -18,6 +20,7 @@ use connector_gateway_router::startup::Security;
 use connector_gateway_router::tls::{self, HandshakeLimits};
 use envconfig::Envconfig;
 use lifecycle::{ComponentOptions, Manager};
+use metrics::gauge;
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
 use metrics_util::MetricKindMask;
 use tonic::transport::Server;
@@ -120,9 +123,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let monitor = manager.monitor_background();
 
     if config.connector_gateway_insecure_dev.0 {
-        tracing::warn!(
-            "CONNECTOR_GATEWAY_INSECURE_DEV is set: callers are not checked and TLS is optional"
-        );
+        tracing::warn!("CONNECTOR_GATEWAY_INSECURE_DEV is set: callers are not checked");
         if !config.grpc_address.ip().is_loopback() {
             tracing::warn!(
                 address = %config.grpc_address,
@@ -135,6 +136,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..config.channel_settings()
     };
     let worker_tls_on = channel_settings.tls.is_some();
+    let listener_tls_on = security.server_tls.is_some();
+    tracing::info!(
+        listener = if listener_tls_on { "tls" } else { "plaintext" },
+        upstream = if worker_tls_on { "tls" } else { "plaintext" },
+        "transport of the Flight listener and of the channels to the workers"
+    );
+    gauge!(TRANSPORT_TLS, "side" => "listener").set(f64::from(u8::from(listener_tls_on)));
+    gauge!(TRANSPORT_TLS, "side" => "upstream").set(f64::from(u8::from(worker_tls_on)));
     let backends = Arc::new(Backends::new(channel_settings));
     let probe_timeout = config.probe_interval() / 2;
     let probe_mode = match (config.health_probe_mode, worker_tls_on) {
