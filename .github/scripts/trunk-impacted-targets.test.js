@@ -299,6 +299,10 @@ test('an undeclared proto tree or a renamed proto crate widens', () => {
 // fail here when it moves. Reads the real repo for that reason: the crate half
 // comes from the build.rs that compiles each tree, which is the same file tonic
 // reads, so a tree compiled by a second crate or by a renamed one shows up.
+// These compile only protos vendored in their own crate, so `proto/**` cannot
+// change them. Each is named, so any other script stays under the check below.
+const VENDORED_PROTO_BUILD_SCRIPTS = new Set(['rust/connector-gateway-router/build.rs'])
+
 test('every proto tree is declared, with the crate that compiles it', () => {
     const trees = fs
         .readdirSync(path.join(REPO_ROOT, 'proto'), { withFileTypes: true })
@@ -327,6 +331,9 @@ test('every proto tree is declared, with the crate that compiles it', () => {
                 // the regex above keys on. One that compiles protos some other
                 // way would read as compiling none, so it fails here rather
                 // than leaving its tree looking unclaimed by any crate.
+                if (VENDORED_PROTO_BUILD_SCRIPTS.has(path.relative(REPO_ROOT, full))) {
+                    continue
+                }
                 assert.equal(
                     text.includes('compile_protos'),
                     false,
