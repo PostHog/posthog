@@ -319,6 +319,7 @@ def reproject_direct_postgres_table(
         source_catalog=source_catalog,
         source_schema=source_schema,
         source_table_name=source_table_name,
+        table_type=(schema_row.schema_metadata or {}).get(DIRECT_POSTGRES_TABLE_TYPE_OPTION),
     )
 
 

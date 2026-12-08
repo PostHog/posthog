@@ -38,6 +38,7 @@ from products.data_warehouse.backend.facade.api import (
     is_any_external_data_schema_paused,
     is_custom_source_ai_builder_enabled_for_team,
 )
+from products.data_warehouse.backend.facade.sources import DIRECT_POSTGRES_TABLE_TYPE_OPTION
 from products.warehouse_sources.backend.facade.api import (
     effective_source_status,
     latest_source_error,
@@ -2178,6 +2179,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
             # never depends on parsing the row name.
             if source_schema is not None and source_schema.schema_metadata:
                 schema_metadata = {**schema_metadata, **source_schema.schema_metadata}
+            if source_schema is not None and source_schema.table_type:
+                schema_metadata = {**schema_metadata, DIRECT_POSTGRES_TABLE_TYPE_OPTION: source_schema.table_type}
 
             if row_filters is not None:
                 # Only sources that push filters into their query (SQL WHERE) can honor them — a
@@ -2372,6 +2375,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                     source_catalog=metadata_source_catalog,
                     source_schema=cast(str, metadata_source_schema),
                     source_table_name=cast(str, metadata_source_table_name),
+                    table_type=source_schema.table_type if source_schema else None,
                 )
                 schema_model.save(update_fields=["table"])
 

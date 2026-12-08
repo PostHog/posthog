@@ -46,6 +46,7 @@ from products.data_warehouse.backend.facade.api import (
     sync_external_data_job_workflow,
 )
 from products.data_warehouse.backend.facade.contracts import WebhookHogFunctionCreateResult
+from products.data_warehouse.backend.facade.sources import DIRECT_POSTGRES_TABLE_TYPE_OPTION
 from products.warehouse_sources.backend.facade.incremental_field_model import WIZARD_PATH, recommend_for_candidates
 from products.warehouse_sources.backend.facade.models import (
     INCREMENTAL_HISTORY_KEY,
@@ -3716,6 +3717,7 @@ class TestUpdateExternalDataSchema:
                 "schema_metadata": {
                     "columns": [{"name": "id", "data_type": "integer", "is_nullable": False}],
                     "foreign_keys": [],
+                    DIRECT_POSTGRES_TABLE_TYPE_OPTION: "view",
                 }
             },
         )
@@ -3751,6 +3753,7 @@ class TestUpdateExternalDataSchema:
             assert schema.table is not None
             assert schema.table.deleted is False
             assert schema.table.url_pattern == DIRECT_POSTGRES_URL_PATTERN
+            assert schema.table.options[DIRECT_POSTGRES_TABLE_TYPE_OPTION] == "view"
             mock_external_data_workflow_exists.assert_not_called()
             mock_sync_external_data_job_workflow.assert_not_called()
 

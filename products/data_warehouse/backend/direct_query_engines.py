@@ -118,6 +118,7 @@ class DirectQueryEngine(ABC):
         source_catalog: str | None,
         source_schema: str,
         source_table_name: str,
+        table_type: str | None = None,
     ) -> Any:
         raise NotImplementedError()
 
@@ -158,8 +159,17 @@ class _PostgresEngine(DirectQueryEngine):
         return postgres_columns_to_dwh_columns(source_columns)
 
     def upsert_table(
-        self, existing_table, *, schema_name, source, columns, source_catalog, source_schema, source_table_name
-    ):
+        self,
+        existing_table: Any,
+        *,
+        schema_name: str,
+        source: ExternalDataSource,
+        columns: Any,
+        source_catalog: str | None,
+        source_schema: str,
+        source_table_name: str,
+        table_type: str | None = None,
+    ) -> Any:
         return upsert_direct_postgres_table(
             existing_table,
             schema_name=schema_name,
@@ -168,6 +178,7 @@ class _PostgresEngine(DirectQueryEngine):
             source_catalog=source_catalog,
             source_schema=source_schema,
             source_table_name=source_table_name,
+            table_type=table_type,
         )
 
     def reproject_table(self, schema_row, *, source, enabled_columns):
@@ -199,8 +210,17 @@ class _MySQLEngine(DirectQueryEngine):
         return mysql_columns_to_dwh_columns(source_columns)
 
     def upsert_table(
-        self, existing_table, *, schema_name, source, columns, source_catalog, source_schema, source_table_name
-    ):
+        self,
+        existing_table: Any,
+        *,
+        schema_name: str,
+        source: ExternalDataSource,
+        columns: Any,
+        source_catalog: str | None,
+        source_schema: str,
+        source_table_name: str,
+        table_type: str | None = None,
+    ) -> Any:
         # MySQL has no catalog; `source_catalog` is ignored.
         return upsert_direct_mysql_table(
             existing_table,
@@ -242,8 +262,17 @@ class _SnowflakeEngine(DirectQueryEngine):
         return snowflake_columns_to_dwh_columns(source_columns)
 
     def upsert_table(
-        self, existing_table, *, schema_name, source, columns, source_catalog, source_schema, source_table_name
-    ):
+        self,
+        existing_table: Any,
+        *,
+        schema_name: str,
+        source: ExternalDataSource,
+        columns: Any,
+        source_catalog: str | None,
+        source_schema: str,
+        source_table_name: str,
+        table_type: str | None = None,
+    ) -> Any:
         return upsert_direct_snowflake_table(
             existing_table,
             schema_name=schema_name,
@@ -280,8 +309,17 @@ class _RedshiftEngine(DirectQueryEngine):
         return postgres_columns_to_dwh_columns(source_columns)
 
     def upsert_table(
-        self, existing_table, *, schema_name, source, columns, source_catalog, source_schema, source_table_name
-    ):
+        self,
+        existing_table: Any,
+        *,
+        schema_name: str,
+        source: ExternalDataSource,
+        columns: Any,
+        source_catalog: str | None,
+        source_schema: str,
+        source_table_name: str,
+        table_type: str | None = None,
+    ) -> Any:
         return upsert_direct_redshift_table(
             existing_table,
             schema_name=schema_name,
@@ -318,8 +356,17 @@ class _ClickHouseEngine(DirectQueryEngine):
         return clickhouse_columns_to_dwh_columns(source_columns)
 
     def upsert_table(
-        self, existing_table, *, schema_name, source, columns, source_catalog, source_schema, source_table_name
-    ):
+        self,
+        existing_table: Any,
+        *,
+        schema_name: str,
+        source: ExternalDataSource,
+        columns: Any,
+        source_catalog: str | None,
+        source_schema: str,
+        source_table_name: str,
+        table_type: str | None = None,
+    ) -> Any:
         # source_schema carries the ClickHouse database; there is no catalog.
         return upsert_direct_clickhouse_table(
             existing_table,
@@ -358,8 +405,17 @@ class _MotherDuckEngine(DirectQueryEngine):
         return motherduck_columns_to_dwh_columns(source_columns)
 
     def upsert_table(
-        self, existing_table, *, schema_name, source, columns, source_catalog, source_schema, source_table_name
-    ):
+        self,
+        existing_table: Any,
+        *,
+        schema_name: str,
+        source: ExternalDataSource,
+        columns: Any,
+        source_catalog: str | None,
+        source_schema: str,
+        source_table_name: str,
+        table_type: str | None = None,
+    ) -> Any:
         return upsert_direct_motherduck_table(
             existing_table,
             schema_name=schema_name,
@@ -395,8 +451,17 @@ class _TrinoEngine(DirectQueryEngine):
         return trino_columns_to_dwh_columns(source_columns)
 
     def upsert_table(
-        self, existing_table, *, schema_name, source, columns, source_catalog, source_schema, source_table_name
-    ):
+        self,
+        existing_table: Any,
+        *,
+        schema_name: str,
+        source: ExternalDataSource,
+        columns: Any,
+        source_catalog: str | None,
+        source_schema: str,
+        source_table_name: str,
+        table_type: str | None = None,
+    ) -> Any:
         return upsert_direct_trino_table(
             existing_table,
             schema_name=schema_name,
