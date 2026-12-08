@@ -22,12 +22,15 @@ from posthog.test.waiting import wait_until
 from products.warehouse_sources.backend.facade.connector_gateway import (
     ActionRequest,
     ActionResponse,
+    CustomOAuth2Snapshot,
+    IntegrationSnapshot,
     PreviewResourceArgs,
     PreviewResourceResult,
     ResolvedConfig,
     SourceError,
     SourceErrorCode,
     TeamContext,
+    TokenRefreshError,
     TransportError,
     TransportErrorKind,
     build_request as build_contract_request,
@@ -38,7 +41,7 @@ from products.warehouse_sources.backend.facade.connector_gateway import (
 from ..actions import Deadline
 from ..dispatch import CallBounced, ForkserverDispatcher, ForkserverEndpoint, InlineDispatcher
 from ..framing import EVENT_EXIT, MAX_HEADER_BYTES, ExitReason, encode_message
-from ..isolation import ForkserverConfig, ForkserverProcess, StartupError
+from ..isolation import ForkserverConfig, ForkserverProcess, StartupError, exit_reason, is_withheld_variable
 from .conftest import JWT_KEY, call_headers
 from .handlers import (
     ACTION,
@@ -53,6 +56,16 @@ REPO_ROOT = WORKER_ROOT.parents[1]
 HEADROOM_BYTES = 256 * 1024 * 1024
 # Environment that the repo's pytest config sets for Django tests. A worker never has it.
 TEST_ONLY_ENV = ("DEBUG", "TEST", "DATABASE_URL", "REDIS_URL", "SECRET_KEY", "CLICKHOUSE_HOST", "KAFKA_HOSTS")
+# Set for the forkserver fixture. The withheld ones must not reach a child, the kept one must.
+WITHHELD_ENV = {
+    "CONNECTOR_GATEWAY_JWT_SECRETS": JWT_KEY,
+    "PGPASSWORD": "not-a-password",
+    "AWS_SECRET_ACCESS_KEY": "not-a-key",
+    "OBJECT_STORAGE_ACCESS_KEY_ID": "not-a-key",
+    "POSTHOG_PERSONAL_API_KEY": "not-a-key",
+    "SENTRY_DSN": "https://not-a-dsn.example.com/1",
+}
+CUSTOM_OAUTH2_ID = "0190b3c0-0000-7000-8000-000000000001"
 
 
 def _exits(reason: str) -> float:
@@ -76,8 +89,10 @@ def forkserver_log(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def forkserver(tmp_path_factory: pytest.TempPathFactory, forkserver_log: Path) -> Iterator[ForkserverProcess]:
     socket_path = tmp_path_factory.mktemp("forkserver") / "forkserver.sock"
     with pytest.MonkeyPatch.context() as patch, forkserver_log.open("wb") as output:
-        # The Flight process has the token keys. The forkserver and its children must not.
-        patch.setenv("CONNECTOR_GATEWAY_JWT_SECRETS", JWT_KEY)
+        # The Flight process has the token keys and the pod's credentials. The forkserver and its children must not.
+        for name, value in WITHHELD_ENV.items():
+            patch.setenv(name, value)
+        patch.setenv("CONNECTOR_TEST_KEPT", "1")
         process = ForkserverProcess.launch(
             ForkserverConfig(socket_path=str(socket_path), load_sources=False, memory_headroom_bytes=HEADROOM_BYTES),
             module=TEST_FORKSERVER,
@@ -93,14 +108,38 @@ def dispatcher(forkserver: ForkserverProcess) -> ForkserverDispatcher:
     return ForkserverDispatcher([forkserver.endpoint], [ACTION])
 
 
-def _request(behaviour: str, *, request_id: str = "req-1", **inputs: Any) -> ActionRequest:
+def _integration(integration_id: int) -> IntegrationSnapshot:
+    return IntegrationSnapshot(
+        id=integration_id,
+        reference="ref",
+        kind="google-ads",
+        integration_id=None,
+        auth_type="oauth2",
+        config={},
+        sensitive_config={},
+    )
+
+
+def _request(
+    behaviour: str,
+    *,
+    request_id: str = "req-1",
+    integrations: tuple[int, ...] = (),
+    custom_oauth2: tuple[str, ...] = (),
+    **inputs: Any,
+) -> ActionRequest:
     # The test handlers read their behaviour from the job inputs, the one free-form part of a request.
     return build_contract_request(
         action=ACTION,
         request_id=request_id,
         team=TeamContext(team_id=7, organization_id="org-1", region="us"),
         args=PreviewResourceArgs(resource_name="test"),
-        config=ResolvedConfig(source_type="Postgres", job_inputs={"behaviour": behaviour, **inputs}),
+        config=ResolvedConfig(
+            source_type="Postgres",
+            job_inputs={"behaviour": behaviour, **inputs},
+            integrations=[_integration(integration_id) for integration_id in integrations],
+            custom_oauth2_integrations=[CustomOAuth2Snapshot(id=row_id, config={}) for row_id in custom_oauth2],
+        ),
     )
 
 
@@ -141,8 +180,9 @@ def _call_in_flight(dispatcher: ForkserverDispatcher, tmp_path: Path) -> Iterato
 
 @pytest.mark.parametrize("behaviour", ["ok", "source_error", "token_refresh", "internal"])
 def test_handler_results_map_as_inline(dispatcher: ForkserverDispatcher, behaviour: str) -> None:
-    isolated = _run(dispatcher, behaviour)
-    inline = _run(InlineDispatcher(HANDLERS), behaviour)
+    # The call sends the integration that `token_refresh` names.
+    isolated = _run(dispatcher, behaviour, integrations=(5,))
+    inline = _run(InlineDispatcher(HANDLERS), behaviour, integrations=(5,))
 
     assert (isolated.ok, isolated.error) == (inline.ok, inline.error)
     if behaviour == "ok":
@@ -172,7 +212,7 @@ def test_child_failures_map_to_error_kinds(
     assert _exits(reason) == before + 1
 
 
-def test_child_keeps_only_its_own_descriptors_and_no_gateway_settings(
+def test_child_keeps_only_its_own_descriptors_and_no_credentials(
     dispatcher: ForkserverDispatcher, tmp_path: Path
 ) -> None:
     # Another call in flight gives the forkserver a second connection and a second status pipe to leak.
@@ -186,10 +226,119 @@ def test_child_keeps_only_its_own_descriptors_and_no_gateway_settings(
     assert limits["cpu"] == [6, 7]
     assert limits["open_files"] == [256, 256]
     assert limits["address_space"][0] > HEADROOM_BYTES
-    assert limits["gateway_settings"] == []
+    assert [name for name in limits["environ_names"] if is_withheld_variable(name)] == []
+    assert set(WITHHELD_ENV).isdisjoint(limits["environ_names"])
+    assert "CONNECTOR_TEST_KEPT" in limits["environ_names"]
     descriptors = [target for fd, target in limits["open_fds"].items() if int(fd) > 2]
     # Its own connection and its own status pipe.
     assert sorted(target.split(":")[0] for target in descriptors if ":" in target) == ["pipe", "socket"]
+
+
+@pytest.mark.parametrize(
+    "named, integrations, custom_oauth2, allowed",
+    [
+        (5, (5,), (), True),
+        (5, (4, 5), (CUSTOM_OAUTH2_ID,), True),
+        (CUSTOM_OAUTH2_ID, (), (CUSTOM_OAUTH2_ID,), True),
+        (5, (), (), False),
+        (6, (5,), (), False),
+        (CUSTOM_OAUTH2_ID, (5,), (), False),
+        # An id of the other kind with the same text names another row.
+        ("5", (5,), (), False),
+        (5, (), ("5",), False),
+    ],
+    ids=[
+        "sent integration",
+        "one of several sent rows",
+        "sent custom oauth2 row",
+        "nothing sent",
+        "another integration",
+        "custom oauth2 row not sent",
+        "str id for an integration",
+        "int id for a custom oauth2 row",
+    ],
+)
+def test_child_can_ask_to_refresh_only_an_integration_the_call_sent(
+    dispatcher: ForkserverDispatcher,
+    named: int | str,
+    integrations: tuple[int, ...],
+    custom_oauth2: tuple[str, ...],
+    allowed: bool,
+) -> None:
+    response = _run(
+        dispatcher, "token_refresh", integration_id=named, integrations=integrations, custom_oauth2=custom_oauth2
+    )
+
+    if allowed:
+        assert response.error == TokenRefreshError(integration_id=named)
+    else:
+        error = _transport_error(response)
+        assert (error.kind, error.retry_safe) == (TransportErrorKind.INTERNAL, False)
+
+
+def test_descendant_that_floods_the_status_pipe_does_not_stall_the_forkserver(
+    dispatcher: ForkserverDispatcher,
+) -> None:
+    assert _row(_run(dispatcher, "spam_status")) == {"spamming": True}
+
+    started = time.monotonic()
+    assert _run(dispatcher, "ok", seconds=5).ok
+    assert time.monotonic() - started < 5
+
+
+def test_call_scratch_directory_is_removed_after_the_call(dispatcher: ForkserverDispatcher) -> None:
+    row = _row(_run(dispatcher, "scratch"))
+
+    scratch_dir = Path(row["scratch_dir"])
+    assert scratch_dir.name.startswith("connector-gateway-call-")
+    assert Path(row["file"]).parent == scratch_dir
+    wait_until(lambda: not scratch_dir.exists(), message="the scratch directory outlived the call")
+
+
+@pytest.mark.parametrize(
+    "name, withheld",
+    [
+        ("CONNECTOR_GATEWAY_JWT_SECRETS", True),
+        ("connector_gateway_flight_port", True),
+        ("PGPASSWORD", True),
+        ("PGHOST", True),
+        ("DATABASE_URL", True),
+        ("REDIS_URL", True),
+        ("KAFKA_HOSTS", True),
+        ("CLICKHOUSE_PASSWORD", True),
+        ("SECRET_KEY", True),
+        ("AWS_SECRET_ACCESS_KEY", True),
+        ("OBJECT_STORAGE_ACCESS_KEY_ID", True),
+        ("GITHUB_TOKEN", True),
+        ("SENTRY_DSN", True),
+        ("TEMPORAL_HOST", True),
+        ("PERSONHOG_ADDR", True),
+        ("CELERY_BROKER_URL", True),
+        ("PATH", False),
+        ("HOME", False),
+        ("PYTHONPATH", False),
+        ("DJANGO_SETTINGS_MODULE", False),
+        ("OPENBLAS_NUM_THREADS", False),
+        ("CONNECTOR_TEST_KEPT", False),
+    ],
+)
+def test_withheld_variables(name: str, withheld: bool) -> None:
+    assert is_withheld_variable(name) is withheld
+
+
+@pytest.mark.parametrize(
+    "exit_code, reason, detail",
+    [
+        (-signal.SIGSEGV, ExitReason.CHILD_CRASHED, "signal SIGSEGV"),
+        (-signal.SIGXCPU, ExitReason.RESOURCE_LIMIT, "CPU time limit"),
+        (-signal.SIGKILL, ExitReason.RESOURCE_LIMIT, "CPU time or memory limit"),
+        # Real-time signals have no name.
+        (-(signal.SIGRTMIN + 2), ExitReason.CHILD_CRASHED, f"signal {signal.SIGRTMIN + 2}"),
+        (3, ExitReason.CHILD_CRASHED, "exit code 3"),
+    ],
+)
+def test_exit_reason(exit_code: int, reason: ExitReason, detail: str) -> None:
+    assert exit_reason(exit_code) == (reason, detail)
 
 
 def test_refusal_from_a_child_is_not_retryable(dispatcher: ForkserverDispatcher) -> None:

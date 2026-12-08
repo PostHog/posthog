@@ -28,9 +28,11 @@ import math
 import time
 import ctypes
 import select
+import shutil
 import signal
 import socket
 import resource
+import tempfile
 import subprocess
 import faulthandler
 from collections.abc import Callable, Mapping, Sequence
@@ -90,9 +92,34 @@ FORKSERVER_ENVIRONMENT: Mapping[str, str] = {
     "OPT_OUT_CAPTURE": "1",
     "DJANGO_SETTINGS_MODULE": DJANGO_SETTINGS_MODULE,
 }
-# The worker's own settings, the token keys among them. The forkserver gets its config as an argument, so none
-# of these reach it or the children.
-_FLIGHT_ONLY_PREFIX = "CONNECTOR_GATEWAY_"
+# The forkserver gets its config as an argument and runs with dummy stores, so it needs no credential and no store
+# address. A child copies the forkserver's memory, the environment it started with included, so a variable that
+# reaches the forkserver reaches every connector call. These name parts cover the worker's own settings (the
+# token keys among them), credentials, and the stores that `posthog/settings/connector_gateway_env.py` also strips.
+_WITHHELD_PREFIXES = ("CONNECTOR_GATEWAY_", "PG")
+_WITHHELD_NAME_PARTS = (
+    "SECRET",
+    "PASSWORD",
+    "TOKEN",
+    "CREDENTIAL",
+    "ACCESS_KEY",
+    "PRIVATE_KEY",
+    "API_KEY",
+    "_DSN",
+    "DATABASE",
+    "REDIS",
+    "KAFKA",
+    "CLICKHOUSE",
+    "POSTGRES",
+    "TEMPORAL",
+    "PERSONHOG",
+    "DYNAMODB",
+    "CELERY",
+)
+_STATUS_READ_BYTES = 4096
+# After the exit, the reap reads at most this much from a status pipe. A descendant that kept the write end could
+# write without end, and the single-threaded forkserver must get back to the other calls.
+_STATUS_DRAIN_LIMIT_BYTES = 64 * 1024
 
 _WORKER_ROOT = Path(__file__).resolve().parents[1]
 _REPO_ROOT = _WORKER_ROOT.parents[1]
@@ -180,6 +207,11 @@ def thread_names() -> list[str]:
     return names
 
 
+def is_withheld_variable(name: str) -> bool:
+    upper = name.upper()
+    return upper.startswith(_WITHHELD_PREFIXES) or any(part in upper for part in _WITHHELD_NAME_PARTS)
+
+
 def load_actions_registry() -> ActionRegistry:
     from .actions import REGISTRY  # noqa: PLC0415 - handler modules can need Django, which loads first
 
@@ -249,6 +281,9 @@ class _Child:
     done: bool = False
     timed_out: bool = False
     cancelled: bool = False
+    # The call's private temporary directory. The forkserver removes it after the reap, so a file such as a TLS
+    # client key that a killed child left there does not outlive the call.
+    scratch_dir: str
 
 
 @dataclass(frozen=False, kw_only=True, slots=True)
@@ -414,8 +449,14 @@ class Forkserver:
 
     def _start_child(self, connection: _Connection, call: _CallHeader) -> None:
         try:
+            scratch_dir = tempfile.mkdtemp(prefix="connector-gateway-call-")
+        except OSError as error:
+            self._answer(connection, _exit_header(ExitReason.FORK_FAILED, error.strerror or type(error).__name__))
+            return
+        try:
             status_read, status_write = os.pipe()
         except OSError as error:
+            shutil.rmtree(scratch_dir, ignore_errors=True)
             self._answer(connection, _exit_header(ExitReason.FORK_FAILED, error.strerror or type(error).__name__))
             return
         connection_fd = connection.sock.fileno()
@@ -427,6 +468,7 @@ class Forkserver:
         except OSError as error:
             os.close(status_read)
             os.close(status_write)
+            shutil.rmtree(scratch_dir, ignore_errors=True)
             self._answer(connection, _exit_header(ExitReason.FORK_FAILED, error.strerror or type(error).__name__))
             return
         if pid == 0:
@@ -435,6 +477,7 @@ class Forkserver:
                 call=call,
                 connection_fd=connection_fd,
                 status_fd=status_write,
+                scratch_dir=scratch_dir,
                 inherited_fds=inherited,
                 parent_pid=parent_pid,
                 fork_started=started,
@@ -444,12 +487,12 @@ class Forkserver:
         # The child calls it too. The group must exist before the first kill, whichever process runs first.
         _set_process_group(pid)
         os.set_blocking(status_read, False)
-        child = _Child(pid=pid, connection=connection, call=call, status_fd=status_read)
+        child = _Child(pid=pid, connection=connection, call=call, status_fd=status_read, scratch_dir=scratch_dir)
         connection.child = child
         self._children[pid] = child
         # The request body now flows to the child on this socket, so the forkserver stops reading it.
         self._epoll.modify(connection_fd, select.EPOLLRDHUP)
-        self._watch(status_read, select.EPOLLIN, lambda events: self._read_status(child, once=True))
+        self._watch(status_read, select.EPOLLIN, lambda events: self._read_status(child, limit=_STATUS_READ_BYTES))
 
     def _own_fds(self) -> list[int]:
         fds = [self._epoll.fileno(), self._wakeup_read, self._wakeup_write, *self._connections]
@@ -458,20 +501,24 @@ class Forkserver:
         fds.extend(child.status_fd for child in self._children.values() if child.status_fd is not None)
         return fds
 
-    def _read_status(self, child: _Child, *, once: bool) -> None:
-        # A running child could write without end, so the callback reads once. After the exit, the reap reads all.
+    def _read_status(self, child: _Child, *, limit: int) -> bool:
+        """Read at most `limit` bytes. A running child gets one read for each event, and the reap a bounded drain.
+
+        Return True when the limit stopped the read and more status can wait in the pipe.
+        """
         while child.status_fd is not None:
+            if limit <= 0:
+                return True
             try:
-                data = os.read(child.status_fd, 4096)
+                data = os.read(child.status_fd, min(_STATUS_READ_BYTES, limit))
             except BlockingIOError:
-                return
+                return False
             except OSError:
                 data = b""
             if not data:
-                self._unwatch(child.status_fd)
-                os.close(child.status_fd)
-                child.status_fd = None
-                return
+                self._close_status(child)
+                return False
+            limit -= len(data)
             for byte in data:
                 if byte == STATUS_WRITING:
                     child.writing = True
@@ -480,8 +527,13 @@ class Forkserver:
                 elif byte == STATUS_DONE:
                     child.writing = False
                     child.done = True
-            if once:
-                return
+        return False
+
+    def _close_status(self, child: _Child) -> None:
+        if child.status_fd is not None:
+            self._unwatch(child.status_fd)
+            os.close(child.status_fd)
+            child.status_fd = None
 
     def _reap(self) -> None:
         reaped = False
@@ -498,7 +550,10 @@ class Forkserver:
             if child is not None:
                 # A grandchild can outlive the child. The group id stays reserved while any member lives.
                 _kill(pid)
-                self._read_status(child, once=False)
+                if self._read_status(child, limit=_STATUS_DRAIN_LIMIT_BYTES):
+                    # More status than a call ever writes: a descendant holds the pipe. The stream counts as
+                    # incomplete, and `_finish` closes the pipe.
+                    child.writing = True
                 self._finish(child, os.waitstatus_to_exitcode(status))
         if reaped:
             self._kill_orphans()
@@ -533,10 +588,8 @@ class Forkserver:
         if header is not None:
             self._send_nowait(child.connection, header)
         self._close_connection(child.connection)
-        if child.status_fd is not None:
-            self._unwatch(child.status_fd)
-            os.close(child.status_fd)
-            child.status_fd = None
+        self._close_status(child)
+        shutil.rmtree(child.scratch_dir, ignore_errors=True)
 
     def _kill_orphans(self) -> None:
         # A descendant that left the child's process group (setsid) survives the group kill. When its parent
@@ -595,7 +648,12 @@ def exit_reason(exit_code: int) -> tuple[ExitReason, str]:
             # The forkserver records its own kills, so here the kernel sent it: the hard CPU limit, or the
             # out-of-memory killer of the pod's cgroup.
             return ExitReason.RESOURCE_LIMIT, "CPU time or memory limit"
-        return ExitReason.CHILD_CRASHED, f"signal {signal.Signals(sig).name}"
+        # Real-time signals have no `signal.Signals` member.
+        try:
+            name = signal.Signals(sig).name
+        except ValueError:
+            name = str(sig)
+        return ExitReason.CHILD_CRASHED, f"signal {name}"
     if exit_code == _EXIT_OUT_OF_MEMORY:
         return ExitReason.RESOURCE_LIMIT, "memory limit"
     if exit_code == 0:
@@ -696,6 +754,7 @@ def _child_main(
     call: _CallHeader,
     connection_fd: int,
     status_fd: int,
+    scratch_dir: str,
     inherited_fds: Sequence[int],
     parent_pid: int,
     fork_started: float,
@@ -714,6 +773,8 @@ def _child_main(
             except OSError:
                 pass
         os.setpgid(0, 0)
+        os.environ["TMPDIR"] = scratch_dir
+        tempfile.tempdir = scratch_dir
         apply_child_limits(config=config, expires_at=call.expires_at)
         # The forkserver died before the death signal was set, so the kernel will not send it.
         if os.getppid() != parent_pid:
@@ -801,7 +862,7 @@ class ForkserverProcess:
         """
         ready_read, ready_write = os.pipe()
         python_path = [str(_WORKER_ROOT), str(_REPO_ROOT), *filter(None, [os.environ.get("PYTHONPATH")])]
-        env = {name: value for name, value in os.environ.items() if not name.startswith(_FLIGHT_ONLY_PREFIX)}
+        env = {name: value for name, value in os.environ.items() if not is_withheld_variable(name)}
         env.update({**FORKSERVER_ENVIRONMENT, "PYTHONPATH": os.pathsep.join(python_path)})
         try:
             process = subprocess.Popen(
@@ -888,7 +949,9 @@ def main(argv: Sequence[str], *, load_registry: Callable[[], ActionRegistry] = l
         sys.stderr.flush()
         # The threads that failed the check can abort a normal interpreter shutdown.
         os._exit(2)
-    Path(config.socket_path).unlink(missing_ok=True)
+    # An address that starts with a NUL byte is in the abstract namespace: no file, so a child cannot remove it.
+    if not config.socket_path.startswith("\0"):
+        Path(config.socket_path).unlink(missing_ok=True)
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     listener.bind(config.socket_path)
     listener.listen(128)

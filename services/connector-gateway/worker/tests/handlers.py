@@ -9,6 +9,7 @@ import ctypes
 import signal
 import logging
 import resource
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
@@ -51,7 +52,7 @@ def _limits() -> dict[str, Any]:
         "open_files": list(resource.getrlimit(resource.RLIMIT_NOFILE)),
         "address_space": list(resource.getrlimit(resource.RLIMIT_AS)),
         "open_fds": _open_fds(),
-        "gateway_settings": sorted(name for name in os.environ if name.startswith("CONNECTOR_GATEWAY_")),
+        "environ_names": sorted(os.environ),
         "dumpable": ctypes.CDLL(None).prctl(_PR_GET_DUMPABLE, 0, 0, 0, 0),
     }
 
@@ -107,6 +108,33 @@ def _forge_a_refusal() -> Any:
     os._exit(0)
 
 
+def _spam_status() -> Any:
+    # A helper in a new session keeps the status pipe and writes to it after the child exits.
+    status_fds = [int(fd) for fd in os.listdir("/proc/self/fd") if int(fd) > 2 and _is_pipe(int(fd))]
+    if os.fork() == 0:
+        os.setsid()
+        while True:
+            for fd in status_fds:
+                try:
+                    os.write(fd, b">" * 4096)
+                except OSError:
+                    os._exit(0)
+    return {"spamming": True}
+
+
+def _is_pipe(fd: int) -> bool:
+    try:
+        return os.readlink(f"/proc/self/fd/{fd}").startswith("pipe:")
+    except OSError:
+        return False
+
+
+def _write_scratch_file() -> Any:
+    path = Path(tempfile.gettempdir()) / "client.key"
+    path.write_text("not a real key")
+    return {"scratch_dir": tempfile.gettempdir(), "file": str(path)}
+
+
 def _log() -> Any:
     structlog.get_logger("connector_gateway_test").warning("connector_gateway_test_structlog")
     logging.getLogger("connector_gateway_test").warning("connector_gateway_test_stdlib")
@@ -134,7 +162,13 @@ def _behave(inputs: dict[str, Any], deadline: Deadline) -> Any:
                 )
             )
         case "token_refresh":
-            raise TokenRefreshRequired(5)
+            # An int names an `Integration` row, a str a Custom source OAuth2 row.
+            named = inputs.get("integration_id", 5)
+            raise TokenRefreshRequired(named if isinstance(named, str) else int(named))
+        case "spam_status":
+            return _spam_status()
+        case "scratch":
+            return _write_scratch_file()
         case "internal":
             raise ValueError("the handler broke")
         case "limits":

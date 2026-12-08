@@ -18,9 +18,8 @@ import sys
 import json
 import math
 import time
-import shutil
 import signal
-import tempfile
+import secrets
 import threading
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -375,10 +374,13 @@ def _elapsed_ms(started: float) -> int:
 _FORKSERVER_STOP_SECONDS = 5.0
 
 
-def start_forkservers(settings: WorkerSettings, socket_dir: str, module: str) -> list[ForkserverProcess]:
+def start_forkservers(settings: WorkerSettings, module: str) -> list[ForkserverProcess]:
+    # Abstract-namespace addresses (a leading NUL byte): no file in a directory that a child could write to, so a
+    # child cannot remove a forkserver's address. A random part keeps two workers on one host apart.
+    prefix = f"\0connector-gateway-{os.getpid()}-{secrets.token_hex(4)}"
     configs = [
         ForkserverConfig(
-            socket_path=f"{socket_dir}/forkserver-{index}.sock",
+            socket_path=f"{prefix}-{index}",
             load_sources=settings.load_sources,
             warmups=settings.warmups,
             memory_headroom_bytes=settings.child_memory_headroom_mb * 1024 * 1024,
@@ -402,14 +404,13 @@ def start_forkservers(settings: WorkerSettings, socket_dir: str, module: str) ->
 def main(*, forkserver_module: str = FORKSERVER_MODULE) -> None:
     settings = WorkerSettings.from_env()
     state = WorkerState(settings.capacity)
-    socket_dir = tempfile.mkdtemp(prefix="connector-gateway-")
     forkservers: list[ForkserverProcess] = []
     dispatcher: Dispatcher
     if settings.isolation == "forkserver":
         # The Flight process holds the token keys. A connector child runs as the same user, and must not read
         # them from this process's environment or memory.
         make_undumpable()
-        forkservers = start_forkservers(settings, socket_dir, forkserver_module)
+        forkservers = start_forkservers(settings, forkserver_module)
         actions = [ConnectorAction(action) for action in forkservers[0].describe()["actions"]]
         dispatcher = ForkserverDispatcher([forkserver.endpoint for forkserver in forkservers], actions)
     else:
@@ -451,7 +452,6 @@ def main(*, forkserver_module: str = FORKSERVER_MODULE) -> None:
     logger.info("connector_gateway_stopping", drained=drained, in_flight=state.in_flight)
     for forkserver in forkservers:
         forkserver.stop(timeout=_FORKSERVER_STOP_SECONDS)
-    shutil.rmtree(socket_dir, ignore_errors=True)
     probes.stop()
     # `shutdown` waits for every call in flight, so it runs in a thread that `main` stops waiting for.
     stopper = threading.Thread(target=server.shutdown, name="flight-shutdown", daemon=True)

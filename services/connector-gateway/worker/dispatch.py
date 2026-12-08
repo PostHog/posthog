@@ -421,7 +421,27 @@ def _child_response(request: ActionRequest, body: bytes, duration_ms: int) -> Ac
     if response is None or response.request_id != request.request_id or response.action != request.action.value:
         error = transport_error(TransportErrorKind.INTERNAL, reason, retry_safe=False)
         return build_response(request, error=error, duration_ms=duration_ms)
+    if isinstance(response.error, TokenRefreshError) and not _refresh_in_call(request, response.error):
+        return build_response(request, error=_unsent_integration_error(), duration_ms=duration_ms)
     return response.model_copy(update={"duration_ms": duration_ms})
+
+
+def _refresh_in_call(request: ActionRequest, refresh: TokenRefreshError) -> bool:
+    # Django refreshes the integration that the error names. A child runs connector code, so it may only name one
+    # that the signed call sent. An int names an `Integration` row and a str a Custom source OAuth2 row.
+    config = request.config
+    sent: set[int | str] = {integration.id for integration in config.integrations}
+    sent.update(oauth.id for oauth in config.custom_oauth2_integrations)
+    return refresh.integration_id in sent
+
+
+def _unsent_integration_error() -> TransportError:
+    logger.warning("connector_gateway_refresh_for_unsent_integration")
+    return transport_error(
+        TransportErrorKind.INTERNAL,
+        "the handler asked to refresh an integration that the call did not send",
+        retry_safe=False,
+    )
 
 
 def _elapsed_ms(started: float) -> int:
