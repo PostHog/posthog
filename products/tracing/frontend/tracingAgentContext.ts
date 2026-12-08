@@ -229,10 +229,13 @@ export function apmSpansQueryToViewerFilters(input: Record<string, unknown>): Pa
     }
 }
 
-/** The session a query-apm-spans call was scoped to, or null when it ran across every session. */
-export function apmSpansQueryToSessionId(input: Record<string, unknown>): string | null {
+/** The session a query-apm-spans call was scoped to, null when unscoped, or undefined for a blank scope that matched nothing. */
+export function apmSpansQueryToSessionId(input: Record<string, unknown>): string | null | undefined {
     const query = (input.query && typeof input.query === 'object' ? input.query : input) as Record<string, unknown>
-    return typeof query.sessionId === 'string' && query.sessionId.trim() ? query.sessionId.trim() : null
+    if (typeof query.sessionId !== 'string') {
+        return null
+    }
+    return query.sessionId.trim() || undefined
 }
 
 const HEX_TRACE_ID = /^[0-9a-f]{32}$/i

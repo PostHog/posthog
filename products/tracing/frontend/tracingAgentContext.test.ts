@@ -104,7 +104,7 @@ describe('tracingAgentContext', () => {
     describe('apmSpansQueryToSessionId', () => {
         it.each([
             ['a nested session id', { query: { sessionId: ' session-1 ' } }, 'session-1'],
-            ['a blank session id', { query: { sessionId: '  ' } }, null],
+            ['a blank session id', { query: { sessionId: '  ' } }, undefined],
             ['no session id', { query: {} }, null],
         ])('maps %s', (_name, input, expected) => {
             expect(apmSpansQueryToSessionId(input)).toBe(expected)

@@ -56,8 +56,13 @@ export function TracingAgentIntegration({ sceneTabIsViewer }: { sceneTabIsViewer
             if (!innerInput) {
                 return
             }
+            const sessionId = apmSpansQueryToSessionId(innerInput)
+            if (sessionId === undefined) {
+                // A blank scope matched no spans, which the viewer cannot show, so keep its current view.
+                return
+            }
             // skipQuery so the setFilters below runs the one query with the new scope.
-            setSessionId(apmSpansQueryToSessionId(innerInput), true)
+            setSessionId(sessionId, true)
             setFilters(apmSpansQueryToViewerFilters(innerInput))
         },
     })

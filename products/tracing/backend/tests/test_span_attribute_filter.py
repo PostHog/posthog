@@ -5,10 +5,14 @@ from posthog.test.base import APIBaseTest, ClickhouseTestMixin
 
 from parameterized import parameterized
 
+from posthog.schema import DateRange, TraceSpansAggregationQuery, TraceSpansQuery
+
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import tag_queries
 from posthog.clickhouse.traces.spans import TRACE_SPANS_DISTRIBUTED_TABLE_SQL, TRACE_SPANS_TABLE_SQL
 
+from products.tracing.backend.aggregation_query_runner import TraceSpansAggregationQueryRunner
+from products.tracing.backend.logic import TraceSpansQueryRunner
 from products.tracing.backend.models import TeamTracingConfig
 
 DATE_FROM = "2026-06-02T07:00:00Z"
@@ -337,3 +341,18 @@ class TestSpanSessionScope(ClickhouseTestMixin, APIBaseTest):
             sorted(row["service_name"] for row in rows),
             ["session-on-custom-key", "session-on-resource", "session-on-span"],
         )
+
+    @parameterized.expand([("spans", TraceSpansQueryRunner), ("aggregation", TraceSpansAggregationQueryRunner)])
+    def test_session_scope_cache_key_follows_configured_keys(self, _name, runner_class):
+        query_class = (
+            TraceSpansAggregationQuery if runner_class is TraceSpansAggregationQueryRunner else TraceSpansQuery
+        )
+        query = query_class(dateRange=DateRange(date_from=DATE_FROM, date_to=DATE_TO), sessionId="s-1")
+        before = runner_class(query=query, team=self.team).get_cache_key()
+
+        TeamTracingConfig.objects.filter(team=self.team).update(tracing_session_id_attribute_keys=["app.other"])
+        self.addCleanup(
+            TeamTracingConfig.objects.filter(team=self.team).update, tracing_session_id_attribute_keys=["app.visit"]
+        )
+
+        self.assertNotEqual(runner_class(query=query, team=self.team).get_cache_key(), before)

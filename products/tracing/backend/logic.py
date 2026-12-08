@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from products.access_control.backend.facade.user_access_control import UserAccessControl
 
     from .aggregation_query_runner import TraceSpansAggregationQueryRunner
+    from .models import TracingIdentityAttributeKeys
 
 
 # Day-range bound on time_bucket, pinned to UTC. With convertToProjectTimezone=False the date
@@ -403,6 +404,20 @@ def span_filter_exprs(
     return exprs
 
 
+def session_scope_keys(
+    team: "Team", session_id: str | None, identity_keys: "TracingIdentityAttributeKeys | None"
+) -> list[str] | None:
+    """The attribute keys a session scope matches on, or None when the query has no non-blank session id."""
+    if session_id is None or not session_id.strip():
+        return None
+    if identity_keys is not None:
+        return identity_keys.session
+    # Imported here because a module-level import of models is circular.
+    from .models import resolved_tracing_identity_attribute_keys  # noqa: PLC0415
+
+    return resolved_tracing_identity_attribute_keys(team).session
+
+
 def session_scope_expr(team: "Team", session_id: str | None, session_keys: list[str] | None = None) -> ast.Expr | None:
     """Match spans that carry `session_id` under any session id key, in span or resource attributes."""
     # Built server-side because the keys must be OR'd, and the runners AND every leaf of a filterGroup.
@@ -414,10 +429,7 @@ def session_scope_expr(team: "Team", session_id: str | None, session_keys: list[
         return ast.Constant(value=False)
 
     if session_keys is None:
-        # Imported here because a module-level import of models is circular.
-        from .models import resolved_tracing_identity_attribute_keys  # noqa: PLC0415
-
-        session_keys = resolved_tracing_identity_attribute_keys(team).session
+        session_keys = session_scope_keys(team, session_id, None) or []
 
     return ast.Or(
         exprs=[
@@ -454,10 +466,12 @@ class TraceSpansQueryRunnerMixin(QueryRunner):
         self.modifiers.propertyGroupsMode = PropertyGroupsMode.OPTIMIZED
 
         self.filters = split_span_filters(self.query.filterGroup)
-        identity_keys = getattr(self, "_identity_keys", None)
-        self._session_scope = session_scope_expr(
-            self.team, self.query.sessionId, identity_keys.session if identity_keys else None
-        )
+        self._session_keys = session_scope_keys(self.team, self.query.sessionId, getattr(self, "_identity_keys", None))
+        self._session_scope = session_scope_expr(self.team, self.query.sessionId, self._session_keys)
+
+    def get_cache_payload(self) -> dict:
+        # The session scope matches on keys from the team's tracing config, which the query does not carry.
+        return {**super().get_cache_payload(), "tracing_session_scope_keys": self._session_keys}
 
     @property
     def _unbounded_trace_lookup(self) -> bool:

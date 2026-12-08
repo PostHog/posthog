@@ -192,8 +192,8 @@ describe('tracingSceneLogic', () => {
         expect(router.values.searchParams).not.toHaveProperty('view')
     })
 
-    // kea-router decodes an all-digit param into a number, which must still scope as a string id.
-    it.each(['session-1', '12345'])(
+    // kea-router JSON-decodes params, which must not mangle an opaque session id.
+    it.each(['session-1', '12345', 'true'])(
         'scopes queries to the sessionId URL param %s until the scope is cleared',
         async (sessionId) => {
             const listSpans = jest.spyOn(api.tracing, 'listSpans').mockResolvedValue({ results: [], hasMore: false })
@@ -204,7 +204,7 @@ describe('tracingSceneLogic', () => {
             await expectLogic(logic).toFinishAllListeners()
 
             expect(filtersLogic.values.sessionId).toBe(sessionId)
-            expect(String(router.values.searchParams.sessionId)).toBe(sessionId)
+            expect(new URLSearchParams(router.values.location.search).get('sessionId')).toBe(sessionId)
             expect(listSpans).toHaveBeenCalledTimes(1)
             expect(listSpans.mock.calls[0][0]).toMatchObject({ sessionId })
 

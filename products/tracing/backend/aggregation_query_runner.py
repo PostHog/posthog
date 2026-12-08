@@ -60,6 +60,7 @@ from .logic import (
     TIME_BUCKET_DATE_RANGE_WHERE,
     assert_tracing_viewer,
     session_scope_expr,
+    session_scope_keys,
     span_filter_exprs,
     split_span_filters,
 )
@@ -99,10 +100,12 @@ class _SpanAggregationMixin:
     def _extract_filters(self) -> None:
         self.filters = split_span_filters(self.query.filterGroup)
         # Resolved here because compare mode builds each window's WHERE on its own thread, where a Django read would open a second connection.
-        identity_keys = getattr(self, "_identity_keys", None)
-        self._session_scope = session_scope_expr(
-            self.team, self.query.sessionId, identity_keys.session if identity_keys else None
-        )
+        self._session_keys = session_scope_keys(self.team, self.query.sessionId, getattr(self, "_identity_keys", None))
+        self._session_scope = session_scope_expr(self.team, self.query.sessionId, self._session_keys)
+
+    def get_cache_payload(self) -> dict:
+        # The session scope matches on keys from the team's tracing config, which the query does not carry.
+        return {**super().get_cache_payload(), "tracing_session_scope_keys": self._session_keys}  # type: ignore[misc]
 
     def validate_query_runner_access(self, user: "User") -> bool:
         return assert_tracing_viewer(user, self.team, self.user_access_control if self.user == user else None)
