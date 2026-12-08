@@ -4,8 +4,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import userEvent from '@testing-library/user-event'
 import { Provider } from 'kea'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { insightsApi } from 'scenes/insights/utils/api'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -76,7 +74,6 @@ describe('MetricsViewer', () => {
         jest.mocked(insightsApi.create).mockResolvedValue(SAVED_INSIGHT as InsightModel)
         logic = metricsViewerLogic()
         logic.mount()
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.METRICS_DASHBOARD_PANELS]: true })
         // Load the picker list so metric switches latch the OTel type (drives heatmap eligibility).
         metricNamePickerLogic.actions.loadItemsSuccess([
             { name: 'queue_depth', metric_type: 'gauge' },
@@ -191,8 +188,6 @@ describe('MetricsViewer', () => {
 
     // The facet rail ships with the metrics product, so no flag gates it.
     it('shows the facet rail toggle in the builder', () => {
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.METRICS_DASHBOARD_PANELS]: true })
-
         render(
             <Provider>
                 <MetricsViewer />
