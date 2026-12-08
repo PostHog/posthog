@@ -329,6 +329,21 @@ class TestGetRows:
         assert isinstance(result.raised, requests.HTTPError)
         assert error_message_matches(str(result.raised), AmazonAdsSource().get_non_retryable_errors())
 
+    @pytest.mark.parametrize("region", ["na", "eu", "fe"])
+    def test_invoices_not_acceptable_is_non_retryable(self, region: Literal["na", "eu", "fe"]) -> None:
+        # Amazon can refuse /invoices with a 406 for a profile whose marketplace or billing
+        # program the legacy Invoices API no longer serves.
+        driver = SourceDriver(
+            AmazonAdsSource(),
+            AmazonAdsSourceConfig(region=region, client_id="cid", client_secret="sec", refresh_token="rt"),
+        )
+        result = driver.run(
+            "invoices",
+            [_token(), _profiles([{"profileId": 1}]), ScriptedResponse(status=406)],
+        )
+        assert isinstance(result.raised, requests.HTTPError)
+        assert error_message_matches(str(result.raised), AmazonAdsSource().get_non_retryable_errors())
+
 
 class TestReportRows:
     @pytest.fixture(autouse=True)

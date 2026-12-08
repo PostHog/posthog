@@ -77,12 +77,24 @@ class AmazonAdsSource(ResumableSource[AmazonAdsSourceConfig, AmazonAdsResumeConf
             "profile with a 400 error, so PostHog stopped retrying it. This can happen when the "
             "profile has no Sponsored Brands or Sponsored Display campaigns."
         )
+        # Amazon can answer 406 for a profile whose marketplace or billing program the legacy
+        # Invoices API no longer serves, even with the Accept header Amazon's own docs specify.
+        # Retrying sends the same request and gets the same refusal.
+        invoices_not_acceptable_message = (
+            "Amazon Ads refused to return invoices for this profile with a 406 error, so PostHog "
+            "stopped retrying it. This can happen when Amazon hasn't made the Invoices API "
+            "available for this profile's marketplace or billing program."
+        )
         return {
             "400 Client Error: Bad Request for url: https://api.amazon.com/auth/o2/token": "Amazon Ads authentication failed. Your refresh token may be invalid or revoked — please check your Login with Amazon credentials.",
             "401 Client Error: Unauthorized for url: https://api.amazon.com/auth/o2/token": "Amazon Ads authentication failed. Please check your Login with Amazon client ID and secret.",
             "403 Client Error: Forbidden for url: https://advertising-api": "Amazon Ads denied access. Please check that your Login with Amazon application has Advertising API access and the right region.",
             **{
                 f"Bad Request for url: {host}/adsApi/v1/query/targets": targets_query_bad_request_message
+                for host in AMAZON_ADS_HOSTS.values()
+            },
+            **{
+                f"Not Acceptable for url: {host}/invoices": invoices_not_acceptable_message
                 for host in AMAZON_ADS_HOSTS.values()
             },
             "Amazon Ads refused account_users for every adsAccountId": "Amazon Ads refused to list the users of every advertising account. Give your Login with Amazon user a role that can view account users, then sync the account users table again.",

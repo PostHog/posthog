@@ -24,6 +24,7 @@ _REASONS = {
     401: "Unauthorized",
     403: "Forbidden",
     404: "Not Found",
+    406: "Not Acceptable",
     409: "Conflict",
     422: "Unprocessable Entity",
     429: "Too Many Requests",
