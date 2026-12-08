@@ -14,12 +14,10 @@ must let only the router reach the Flight port. The size check here is a second 
 """
 
 import os
-import sys
 import json
 import math
 import time
 import signal
-import secrets
 import threading
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -59,9 +57,8 @@ from products.warehouse_sources.backend.facade.connector_gateway import (
 )
 
 from . import metrics
-from .actions import Deadline
-from .dispatch import CallBounced, Dispatcher, ForkserverDispatcher, InlineDispatcher, transport_error
-from .isolation import FORKSERVER_MODULE, ForkserverConfig, ForkserverProcess, load_actions_registry, make_undumpable
+from .actions import REGISTRY, Deadline
+from .dispatch import CallBounced, Dispatcher, InlineDispatcher, transport_error
 from .probes import ProbeServer
 from .settings import WorkerSettings
 from .state import Admission, WorkerState
@@ -370,51 +367,10 @@ def _elapsed_ms(started: float) -> int:
     return int((time.monotonic() - started) * 1000)
 
 
-# A forkserver that drains stops once its children end. Draining waited for them already, so this is short.
-_FORKSERVER_STOP_SECONDS = 5.0
-
-
-def start_forkservers(settings: WorkerSettings, module: str) -> list[ForkserverProcess]:
-    # Abstract-namespace addresses (a leading NUL byte): no file in a directory that a child could write to, so a
-    # child cannot remove a forkserver's address. A random part keeps two workers on one host apart.
-    prefix = f"\0connector-gateway-{os.getpid()}-{secrets.token_hex(4)}"
-    configs = [
-        ForkserverConfig(
-            socket_path=f"{prefix}-{index}",
-            load_sources=settings.load_sources,
-            warmups=settings.warmups,
-            memory_headroom_bytes=settings.child_memory_headroom_mb * 1024 * 1024,
-            open_files=settings.child_open_files,
-            max_children=settings.capacity,
-        )
-        for index in range(settings.forkservers)
-    ]
-    # Every forkserver loads Django and the sources, so they start together.
-    forkservers = [ForkserverProcess.launch(config, module=module) for config in configs]
-    try:
-        for forkserver in forkservers:
-            forkserver.wait_ready()
-    except BaseException:
-        for forkserver in forkservers:
-            forkserver.stop(timeout=_FORKSERVER_STOP_SECONDS)
-        raise
-    return forkservers
-
-
-def main(*, forkserver_module: str = FORKSERVER_MODULE) -> None:
+def main() -> None:
     settings = WorkerSettings.from_env()
     state = WorkerState(settings.capacity)
-    forkservers: list[ForkserverProcess] = []
-    dispatcher: Dispatcher
-    if settings.isolation == "forkserver":
-        # The Flight process holds the token keys. A connector child runs as the same user, and must not read
-        # them from this process's environment or memory.
-        make_undumpable()
-        forkservers = start_forkservers(settings, forkserver_module)
-        actions = [ConnectorAction(action) for action in forkservers[0].describe()["actions"]]
-        dispatcher = ForkserverDispatcher([forkserver.endpoint for forkserver in forkservers], actions)
-    else:
-        dispatcher = InlineDispatcher(load_actions_registry(), setup_django=settings.load_sources)
+    dispatcher = InlineDispatcher(REGISTRY, setup_django=True)
     tls = TlsMaterial.from_settings(settings)
     server = ConnectorGatewayServer(
         flight_location(settings.flight_host, settings.flight_port, tls=tls is not None),
@@ -430,28 +386,19 @@ def main(*, forkserver_module: str = FORKSERVER_MODULE) -> None:
         "connector_gateway_started",
         flight_port=server.port,
         http_port=probes.port,
-        isolation=settings.isolation,
-        forkservers=[forkserver.pid for forkserver in forkservers],
         transport="tls" if tls else "plaintext",
     )
 
     stop = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     signal.signal(signal.SIGINT, lambda *_: stop.set())
-    exit_code = 0
     # A short wait timeout lets the main thread run the signal handlers.
     while not stop.wait(timeout=1):
-        if not all(forkserver.alive() for forkserver in forkservers):
-            # Calls to a dead forkserver fail, so the pod restarts.
-            logger.error("connector_gateway_forkserver_died")
-            exit_code = 1
-            break
+        pass
 
     state.begin_drain()
     drained = state.wait_idle(settings.drain_seconds)
     logger.info("connector_gateway_stopping", drained=drained, in_flight=state.in_flight)
-    for forkserver in forkservers:
-        forkserver.stop(timeout=_FORKSERVER_STOP_SECONDS)
     probes.stop()
     # `shutdown` waits for every call in flight, so it runs in a thread that `main` stops waiting for.
     stopper = threading.Thread(target=server.shutdown, name="flight-shutdown", daemon=True)
@@ -460,7 +407,6 @@ def main(*, forkserver_module: str = FORKSERVER_MODULE) -> None:
     if stopper.is_alive():
         logger.warning("connector_gateway_forced_exit", in_flight=state.in_flight)
         os._exit(1)
-    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

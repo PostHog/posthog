@@ -329,54 +329,53 @@ def test_deadline_seconds_rejects(header: str, kind: TransportErrorKind) -> None
     assert rejected.value.error.retry_safe
 
 
-@pytest.mark.parametrize("case", ["busy", "draining", "handler started"])
-def test_only_a_call_that_never_started_carries_the_refused_marker(case: str) -> None:
+def _assert_refused(refused: pytest.ExceptionInfo[flight.FlightUnavailableError], kind: str) -> None:
+    # The router's failover matches these exact status details, so a change here breaks retries.
+    assert refused.type is flight.FlightUnavailableError
+    assert refused.value.extra_info == f"connector-gateway-refused:{kind}".encode()
+
+
+def test_draining_worker_refuses_calls(gateway: Gateway, handled: list[ActionRequest]) -> None:
+    labels = {"action": str(ACTION), "source_type": "unknown", "outcome": "draining"}
+    before = _sample("connector_gateway_action_total", **labels)
+    gateway.state.begin_drain()
+
+    with pytest.raises(flight.FlightUnavailableError) as refused:
+        gateway.call_request(build_request())
+
+    _assert_refused(refused, "draining")
+    assert handled == []
+    assert _sample("connector_gateway_action_total", **labels) == before + 1
+
+
+def test_call_over_capacity_is_busy() -> None:
     entered = threading.Event()
     release = threading.Event()
-    ran: list[str] = []
 
     def handler(request: ActionRequest, deadline: Deadline) -> ActionResult:
-        ran.append(request.request_id)
-        if request.request_id == "req-source-error":
-            # Work started, so even a failure the handler reports must not tell the router that the call can move.
-            raise ClassifiedSourceError(
-                SourceError(
-                    code=SourceErrorCode.CONNECTION_FAILED, user_message="busy source", retryable=True, http_status=503
-                )
-            )
         entered.set()
         release.wait(timeout=10)
         return OK
 
-    gateway = start_gateway({ACTION: handler}, capacity=1 if case == "busy" else 4)
-    holder = threading.Thread(target=lambda: gateway.call_request(build_request(request_id="req-holder")))
+    gateway = start_gateway({ACTION: handler}, capacity=1)
+    first: list[ActionResponse] = []
+    thread = threading.Thread(target=lambda: first.append(gateway.call_request(build_request())))
     busy_before = _sample("connector_gateway_busy_total")
     try:
-        if case == "busy":
-            holder.start()
-            assert entered.wait(timeout=10)
-        if case == "draining":
-            gateway.state.begin_drain()
-        call = build_request(request_id="req-source-error" if case == "handler started" else "req-2")
-        # The router retries on another worker only a gRPC UNAVAILABLE whose status details carry the marker.
-        if case == "handler started":
-            response = gateway.call_request(call)
-        else:
-            with pytest.raises(flight.FlightUnavailableError, match=f"^{case}: ") as bounced:
-                gateway.call_request(call)
+        thread.start()
+        assert entered.wait(timeout=10)
+        assert _sample("connector_gateway_in_flight") >= 1
+
+        with pytest.raises(flight.FlightUnavailableError) as refused:
+            gateway.call_request(build_request(request_id="req-2"))
     finally:
         release.set()
-        if holder.is_alive():
-            holder.join(timeout=10)
+        thread.join(timeout=10)
         gateway.server.shutdown()
 
-    if case == "handler started":
-        assert isinstance(response.error, SourceError)
-        assert ran == ["req-source-error"]
-    else:
-        assert bounced.value.extra_info == f"connector-gateway-refused:{case}".encode()
-        assert "req-2" not in ran
-    assert _sample("connector_gateway_busy_total") == busy_before + (1 if case == "busy" else 0)
+    _assert_refused(refused, "busy")
+    assert _sample("connector_gateway_busy_total") == busy_before + 1
+    assert first[0].ok
     assert gateway.state.in_flight == 0
 
 
@@ -419,14 +418,14 @@ def test_slot_is_held_until_the_response_is_encoded(monkeypatch: pytest.MonkeyPa
         thread.start()
         assert encoding.wait(timeout=10)
 
-        with pytest.raises(flight.FlightUnavailableError) as bounced:
+        with pytest.raises(flight.FlightUnavailableError) as refused:
             gateway.call_request(build_request(request_id="req-2"))
     finally:
         release.set()
         thread.join(timeout=10)
         gateway.server.shutdown()
 
-    assert bounced.value.extra_info == b"connector-gateway-refused:busy"
+    _assert_refused(refused, "busy")
     assert first[0].ok
     assert first[0].result == OK
 

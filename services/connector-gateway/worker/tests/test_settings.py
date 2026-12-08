@@ -2,7 +2,7 @@ import pytest
 
 from products.warehouse_sources.backend.facade.connector_gateway import ACTIONS
 
-from ..settings import DRAIN_MARGIN_SECONDS, SettingsError, WorkerSettings
+from ..settings import DEFAULT_DRAIN_SECONDS, SettingsError, WorkerSettings
 
 TLS_ENV = {
     "CONNECTOR_GATEWAY_JWT_SECRETS": "key",
@@ -21,12 +21,6 @@ def test_from_env_reads_every_setting() -> None:
             "CONNECTOR_GATEWAY_CAPACITY": "8",
             "CONNECTOR_GATEWAY_DRAIN_SECONDS": "12.5",
             "CONNECTOR_GATEWAY_JWT_SECRETS": " new-key , old-key ,",
-            "CONNECTOR_GATEWAY_ISOLATION": "inline",
-            "CONNECTOR_GATEWAY_FORKSERVERS": "3",
-            "CONNECTOR_GATEWAY_LOAD_SOURCES": "false",
-            "CONNECTOR_GATEWAY_WARMUPS": "http, ,postgres",
-            "CONNECTOR_GATEWAY_CHILD_MEMORY_HEADROOM_MB": "512",
-            "CONNECTOR_GATEWAY_CHILD_OPEN_FILES": "128",
             "CONNECTOR_GATEWAY_TLS_CERT_FILE": "/tls/tls.crt",
             "CONNECTOR_GATEWAY_TLS_KEY_FILE": "/tls/tls.key",
             "CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE": "/tls/ca.crt",
@@ -41,12 +35,6 @@ def test_from_env_reads_every_setting() -> None:
         capacity=8,
         drain_seconds=12.5,
         jwt_keys=["new-key", "old-key"],
-        isolation="inline",
-        forkservers=3,
-        load_sources=False,
-        warmups=("http", "postgres"),
-        child_memory_headroom_mb=512,
-        child_open_files=128,
         tls_cert_file="/tls/tls.crt",
         tls_key_file="/tls/tls.key",
         tls_client_ca_file="/tls/ca.crt",
@@ -54,26 +42,15 @@ def test_from_env_reads_every_setting() -> None:
     assert settings.tls_enabled
 
 
-@pytest.mark.parametrize(
-    "warmups, expected",
-    [(None, ("http", "postgres")), ("", ())],
-    ids=["unset is the default", "empty is none"],
-)
-def test_from_env_defaults(warmups: str | None, expected: tuple[str, ...]) -> None:
-    environ = {"CONNECTOR_GATEWAY_JWT_SECRETS": "key", "CONNECTOR_GATEWAY_CAPACITY": ""}
-    if warmups is not None:
-        environ["CONNECTOR_GATEWAY_WARMUPS"] = warmups
-
-    settings = WorkerSettings.from_env(environ)
+def test_from_env_defaults() -> None:
+    settings = WorkerSettings.from_env({**TLS_ENV, "CONNECTOR_GATEWAY_CAPACITY": ""})
 
     assert (settings.flight_port, settings.http_port, settings.capacity) == (8815, 8001, 4)
-    assert (settings.isolation, settings.forkservers, settings.load_sources) == ("forkserver", 1, True)
-    assert settings.warmups == expected
-    # Plaintext gRPC unless the TLS files are set.
-    assert not settings.tls_enabled
-    # Draining waits for the longest deadline that any action accepts, plus the margin for the kill and the answer.
-    assert settings.drain_seconds == max(spec.max_timeout_seconds for spec in ACTIONS.values()) + DRAIN_MARGIN_SECONDS
-    assert settings.drain_seconds == 115
+    assert settings.drain_seconds == DEFAULT_DRAIN_SECONDS
+
+
+def test_default_drain_covers_the_longest_action_hard_cap() -> None:
+    assert DEFAULT_DRAIN_SECONDS > max(spec.max_timeout_seconds for spec in ACTIONS.values())
 
 
 KEYS_ENV = {"CONNECTOR_GATEWAY_JWT_SECRETS": "key"}
@@ -117,10 +94,6 @@ def test_transport_follows_the_tls_files(
         {**KEYS_ENV, **CLIENT_CA_ENV},
         {**KEYS_ENV, "CONNECTOR_GATEWAY_INSECURE_DEV": "1"},
         {**KEYS_ENV, "CONNECTOR_GATEWAY_INSECURE_DEV": "1", "DEBUG": "0"},
-        {**KEYS_ENV, "CONNECTOR_GATEWAY_ISOLATION": "thread"},
-        {**KEYS_ENV, "CONNECTOR_GATEWAY_FORKSERVERS": "0"},
-        {**KEYS_ENV, "CONNECTOR_GATEWAY_LOAD_SOURCES": "maybe"},
-        {**KEYS_ENV, "CONNECTOR_GATEWAY_CHILD_OPEN_FILES": "0"},
     ],
     ids=[
         "no keys",
@@ -136,10 +109,6 @@ def test_transport_follows_the_tls_files(
         "client ca without certificate and key",
         "insecure dev without debug",
         "insecure dev with debug off",
-        "unknown isolation",
-        "no forkservers",
-        "load sources not a boolean",
-        "no open files",
     ],
 )
 def test_from_env_rejects(environ: dict[str, str]) -> None:
