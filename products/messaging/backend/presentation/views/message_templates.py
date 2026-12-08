@@ -2,7 +2,6 @@ import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
-from copy import deepcopy
 from dataclasses import fields as dataclass_fields
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr
@@ -1788,7 +1787,7 @@ class MessageTemplatesViewSet(
         unlocked_email = template.content.get("email") if isinstance(template.content, dict) else None
         # Rendering a document starts a node process, so it runs before the row lock is taken.
         edited = (
-            edit_document_email(deepcopy(unlocked_email), operations, team_id=self.team_id)
+            edit_document_email(unlocked_email, operations, team_id=self.team_id)
             if isinstance(unlocked_email, dict) and isinstance(unlocked_email.get("design"), dict)
             else None
         )
