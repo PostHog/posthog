@@ -166,6 +166,22 @@ describe('hog-log-exec', () => {
         })
     })
 
+    it('refuses a JSON list input without counting it', async () => {
+        const counted = async (): Promise<number> => {
+            const metric = await register.getSingleMetric('hog_vm_rejected_input_total')?.get()
+            return metric?.values.reduce((sum, v) => sum + v.value, 0) ?? 0
+        }
+        const before = await counted()
+        expect(() =>
+            resolveLogTransformationInputs(
+                { inputs: { list: { value: [1, 2], bytecode: [1, 2], order: 0 } }, encrypted_inputs: null } as any,
+                buildLogRecordGlobals(createRecord(), PROJECT, {}),
+                1000
+            )
+        ).toThrow("Could not resolve input 'list'")
+        expect(await counted()).toBe(before)
+    })
+
     describe('executeLogTransformation', () => {
         it('mutates body and attributes in place', async () => {
             const record = createRecord()

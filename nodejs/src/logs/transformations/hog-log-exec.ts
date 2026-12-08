@@ -356,6 +356,12 @@ export function resolveLogTransformationInputs(
         if (input?.bytecode && (input.templating ?? 'hog') === 'hog') {
             // The server keeps a boolean, number or object input in its own shape instead of compiling it to one
             // program, so only a VM state is counted as refused input.
+            // A JSON list input is kept as a list rather than compiled to one program, so it isn't refused input either.
+            if (Array.isArray(input.bytecode) && input.bytecode[0] !== '_H' && input.bytecode[0] !== '_h') {
+                throw new Error(
+                    `Could not resolve input '${key}': ${new Error("Invalid HogQL bytecode, must start with '_H'")}`
+                )
+            }
             if (!Array.isArray(input.bytecode)) {
                 const vmState =
                     typeof input.bytecode === 'object' && input.bytecode !== null && looksLikeVMState(input.bytecode)
