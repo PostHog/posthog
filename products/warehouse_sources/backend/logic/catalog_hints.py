@@ -36,6 +36,8 @@ from products.warehouse_sources.backend.types import WarehouseCatalogHintDropRea
 MAX_HINTS_PER_CALL = 500
 MAX_DESCRIPTION_LENGTH = 500
 MAX_HINTS_PER_SOURCE = 5000
+# A source can hold several schemas with one name, so the names of a request do not bound the rows by themselves.
+MAX_LISTED_SCHEMAS = 2000
 
 # `\b` treats `_` as part of a word, so a token right after an underscore (`key_phx_...`) would slip past it.
 _START = r"(?<![A-Za-z0-9])"
@@ -107,6 +109,10 @@ class HintsRefused(Exception):
     def __init__(self, reasons: dict[int, str]) -> None:
         super().__init__(reasons)
         self.reasons = reasons
+
+
+class TooManyTables(Exception):
+    pass
 
 
 class TooManyHints(Exception):
@@ -317,7 +323,17 @@ def _listed_schemas(team_id: int, names: Mapping[UUID, Collection[str]]) -> list
             by_source |= Q(source_id=source_id, name__in=candidate_table_names(listed))
     if not by_source:
         return []
-    return list(ExternalDataSchema.objects.select_related("table").filter(by_source, team_id=team_id, deleted=False))
+    schemas = list(
+        ExternalDataSchema.objects.select_related("table")
+        .filter(by_source, team_id=team_id, deleted=False)
+        .order_by("id")[: MAX_LISTED_SCHEMAS + 1]
+    )
+    # An access check on part of the rows could pass a table that a later row locks, so refuse instead of cutting.
+    if len(schemas) > MAX_LISTED_SCHEMAS:
+        raise TooManyTables(
+            f"The named tables match more than {MAX_LISTED_SCHEMAS} source tables. Send fewer tables in each request."
+        )
+    return schemas
 
 
 def _tables_by_name(schemas: Iterable[ExternalDataSchema]) -> dict[str, SourceTable]:

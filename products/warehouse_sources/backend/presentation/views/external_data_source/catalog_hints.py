@@ -27,6 +27,7 @@ from products.warehouse_sources.backend.facade.catalog_hints import (
     DescriptionHint,
     HintsRefused,
     TooManyHints,
+    TooManyTables,
     resolved_table_names,
     save_description_hints,
 )
@@ -128,7 +129,10 @@ class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
         # Editor access on the source does not cover a table locked below it, so check each named table.
         # The project route also serves a child environment's sources, whose tables keep the environment's team.
         # A name that matches no table loads none, so it gets the 400 for an unknown table, not a 403.
-        checked = resolved_table_names(source.team_id, source.id, (hint.table_name for hint in hints))
+        try:
+            checked = resolved_table_names(source.team_id, source.id, (hint.table_name for hint in hints))
+        except TooManyTables as error:
+            raise ValidationError({"descriptions": [str(error)]})
         self._assert_can_write_schemas(
             ExternalDataSchema.objects.filter(
                 team_id=source.team_id, source_id=source.id, deleted=False, name__in=checked
@@ -149,7 +153,7 @@ class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
             )
         except HintsRefused as refused:
             raise ValidationError({"descriptions": [refused_items_message("descriptions", refused.reasons)]})
-        except TooManyHints as error:
+        except (TooManyHints, TooManyTables) as error:
             raise ValidationError({"descriptions": [str(error)]})
         # The tables of the batch that synced before the hints arrived get them now. The others get them after their sync.
         apply_catalog_hints_to_synced_tables.delay(

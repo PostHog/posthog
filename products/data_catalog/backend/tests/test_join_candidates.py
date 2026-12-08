@@ -414,6 +414,16 @@ class TestJoinCandidatesEndpoint(APIBaseTest):
         # A name sent for one source does not load the table of that name in another source.
         assert set(listed[other.id]) == {"orders"}
 
+    def test_a_name_that_matches_too_many_schemas_is_refused(self) -> None:
+        for _ in range(3):
+            ExternalDataSchema.objects.create(name="orgs", team_id=self.team.pk, source=self.app)
+
+        with patch("products.warehouse_sources.backend.logic.catalog_hints.MAX_LISTED_SCHEMAS", 3):
+            response = self._post([self._orm()])
+
+        assert response["status"] == status.HTTP_400_BAD_REQUEST
+        assert self._stored() == []
+
     def test_the_access_check_loads_no_connection_settings(self) -> None:
         with CaptureQueriesContext(connection) as captured:
             listed_source_tables(self.team.pk, {self.app.id: {"users"}}, subject=Subject(user_id=self.user.id))
