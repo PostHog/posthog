@@ -420,6 +420,7 @@ def test_editor_run_sends_scan_cap_and_the_longer_of_the_two_timeouts(
 ) -> None:
     result = MagicMock(results=[], print_columns=[], types=[], error=None)
     with (
+        tags_context(browser_session=True),
         patch("posthoganalytics.feature_enabled", return_value=True),
         patch(
             "products.managed_warehouse.backend.query_execution.UserAccessControl.has_project_access",
@@ -463,6 +464,7 @@ def test_editor_run_maps_the_trino_scan_limit_error(
         raise ExposedHogQLError(str(cause)) from cause
 
     with (
+        tags_context(browser_session=True),
         patch("posthoganalytics.feature_enabled", return_value=True),
         patch(
             "products.managed_warehouse.backend.query_execution.UserAccessControl.has_project_access",
