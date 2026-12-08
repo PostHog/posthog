@@ -118,7 +118,7 @@ def _without_restricted_paths(value: Any, restricted: set[str]) -> Any:
     # on `a` hides the flat key `a.b`. The native JSON column stores a flat dotted key as `a%2Eb`, so decode it first.
     if not restricted:
         return value
-    rules = [tuple(rule.split(".")) for rule in restricted]
+    rules = [tuple(rule.replace("%2E", ".").split(".")) for rule in restricted]
     return _mask(value, rules, ())
 
 

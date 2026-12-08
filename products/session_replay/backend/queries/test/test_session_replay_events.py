@@ -555,6 +555,7 @@ class TestGetLatestSessionEventProperties(ClickhouseTestMixin, APIBaseTest):
             "$sdk_debug_config.token",
             "$sdk_debug_flat",
             "$sdk_debug_list.token",
+            "$sdk_debug_encoded%2Ekey",
         }
         temporary_properties = json.dumps(
             {
@@ -564,6 +565,7 @@ class TestGetLatestSessionEventProperties(ClickhouseTestMixin, APIBaseTest):
                 "$sdk_debug_config": {"token": "hidden", "endpoint": "visible"},
                 "$sdk_debug_flat.inner": "hidden",
                 "$sdk_debug_config%2Etoken": "hidden",
+                "$sdk_debug_encoded%2Ekey": "hidden",
                 "$sdk_debug_list": [{"token": "hidden", "endpoint": "visible"}],
             }
         )
