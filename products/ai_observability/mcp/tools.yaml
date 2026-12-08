@@ -1913,10 +1913,11 @@ tools:
         description: >
             Generate an AI-powered summary of one LLM trace or generation. Pass a trace_id or generation_id with a
             date_from — the backend fetches the data and returns a structured summary with title, flow diagram, summary
-            bullets, and interesting notes. Results are cached, but every call still counts toward the rate limits, so reuse a summary you already have. Use mode
-            "minimal" (default) for 3-5 points or "detailed" for 5-10 points. Requires AI data processing approval for
-            the organization. Rate limits: 50 a minute, 200 an hour, 500 a day. They count per personal API key, and are shared by the whole project for OAuth and MCP callers. This tool summarizes one trace
-            at a time. To understand many traces, do not call it in a loop: use trace clustering
+            bullets, and interesting notes. Results are cached, but every call still counts toward the rate limits, so
+            reuse a summary you already have. Use mode "minimal" (default) for 3-5 points or "detailed" for 5-10 points.
+            Requires AI data processing approval for the organization. Rate limits: 50 a minute, 200 an hour, 500 a day.
+            They count per personal API key, and are shared by the whole project for OAuth and MCP callers. This tool
+            summarizes one trace at a time. To understand many traces, do not call it in a loop: use trace clustering
             (`llma-clustering-job-list` and the `exploring-llm-clusters` skill), which summarizes and groups traces in
             the background. On HTTP 429, wait the number of seconds the error gives before retrying, and retry at most
             twice. If it fails again, or you have hit the hourly or daily limit, stop and tell the user rather than
