@@ -1148,15 +1148,20 @@ def unreadable_warehouse_names(team: Team, user_access_control: UserAccessContro
     )
 
     names = denied_warehouse_names(team, user_access_control)
-    unreadable_views = (
+    readable_view_ids = allowed_saved_query_ids(team.pk, user_access_control)
+    live_views = (
         DataWarehouseSavedQuery.objects.filter(team_id=team.pk)
         .exclude(deleted=True)
-        .exclude(id__in=allowed_saved_query_ids(team.pk, user_access_control))
-        .values_list("name", "origin", "managed_viewset_id", "table__name")
+        .values_list("id", "name", "origin", "managed_viewset_id", "table__name")
     )
-    for name, origin, managed_viewset_id, backing_table_name in unreadable_views:
-        names |= _saved_view_names(name, origin, managed_viewset_id, backing_table_name)
-    names |= _unreadable_deleted_view_names(team, user_access_control)
+    readable_view_names: set[str] = set()
+    for view_id, name, origin, managed_viewset_id, backing_table_name in live_views:
+        view_names = _saved_view_names(name, origin, managed_viewset_id, backing_table_name)
+        if view_id in readable_view_ids:
+            readable_view_names |= view_names
+        else:
+            names |= view_names
+    names |= _unreadable_deleted_view_names(team, user_access_control) - readable_view_names
 
     table_ids = denied_table_ids(team.pk, user_access_control)
     if not table_ids:
