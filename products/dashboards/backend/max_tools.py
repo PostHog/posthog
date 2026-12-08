@@ -29,7 +29,7 @@ from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Subject
 from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
-from products.dashboards.backend.facade.api import lock_dashboards_for_tile_add
+from products.dashboards.backend.facade.api import lock_dashboards_for_tile_add, locked_insight_query
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.dashboards.backend.presentation.views.dashboard import DashboardSerializer
@@ -48,7 +48,6 @@ from products.product_analytics.backend.facade.api import (
     get_or_create_saved_insight,
     insight_variables_for_team,
     insights_including_soft_deleted_for_team,
-    lock_insight_for_evaluation,
 )
 from products.product_analytics.backend.facade.models import Insight
 
@@ -487,8 +486,7 @@ class UpsertDashboardTool(MaxTool):
             created_by=self._user,
         )
         insights = self._create_resolved_insights(resolved)
-        if not all(_can_view(self._user.id, insight) for insight in insights):
-            raise PermissionDenied("You don't have permission to view one of these insights.")
+        _require_view(self._user.id, insights)
         DashboardTile.objects.bulk_create(
             [
                 DashboardTile(dashboard=dashboard, team_id=dashboard.team_id, insight=insight, layouts={})
@@ -530,8 +528,7 @@ class UpsertDashboardTool(MaxTool):
                 insight=insight,
                 defaults={"team_id": dashboard.team_id, "layouts": {}},
             )
-            if not _can_view(self._user.id, insight):
-                raise PermissionDenied("You don't have permission to view one of these insights.")
+            _require_view(self._user.id, [insight])
             check_can_add_insight_to_dashboard(
                 self._user,
                 dashboard,
@@ -606,8 +603,7 @@ class UpsertDashboardTool(MaxTool):
             existing_tile = short_id_to_tile.get(insight_id)
             becomes_live = existing_tile is None or existing_tile.deleted
             if becomes_live:
-                if not _can_view(self._user.id, insight):
-                    raise PermissionDenied("You don't have permission to view one of these insights.")
+                _require_view(self._user.id, [insight])
                 check_can_add_insight_to_dashboard(
                     self._user,
                     dashboard,
@@ -792,6 +788,8 @@ class UpsertDashboardTool(MaxTool):
         insights: list[Insight],
     ) -> str:
         """Format dashboard output using DashboardContext for consistency."""
+        # The assistant must not see queries of insights the user can't open.
+        insights = await database_sync_to_async(lambda: [i for i in insights if _can_view(self._user.id, i)])()
         insights_data: list[DashboardInsightContext] = []
         for insight in insights:
             query_obj = InsightContext.extract_query(insight)
@@ -886,14 +884,18 @@ class UpsertDashboardTool(MaxTool):
 
 
 def _locked_insight_query(insight: Insight) -> Any:
-    # An insight save takes this lock before checking its query, so the query read here is the one the tile shows.
-    if not lock_insight_for_evaluation(team_id=insight.team_id, insight_id=insight.id):
+    try:
+        return locked_insight_query(team_id=insight.team_id, insight_id=insight.id)
+    except LookupError:
         raise ValidationError("This insight no longer exists.")
-    insight.refresh_from_db(fields=["query"])
-    return insight.query
 
 
 def _can_view(user_id: int, insight: Insight) -> bool:
     return authorization.check(
         resource=resource_for_object(insight), action=Action.VIEW, subject=Subject(user_id=user_id)
     )
+
+
+def _require_view(user_id: int, insights: list[Insight]) -> None:
+    if not all(_can_view(user_id, insight) for insight in insights):
+        raise PermissionDenied("You don't have permission to view one of these insights.")

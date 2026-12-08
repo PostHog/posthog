@@ -148,6 +148,7 @@ from products.dashboards.backend.facade.api import (
     board_stream_cached_event,
     create_unlisted_dashboard,
     create_widget_tiles,
+    locked_insight_query,
     read_cached_tiles,
     shared_tile_work,
     tile_ids_prefetch,
@@ -3432,9 +3433,10 @@ def _check_tile_deliverable(
 def _lock_insight_query(insight: Insight) -> None:
     # An insight save takes this lock before it checks its query, so the query checked after
     # this call is the query the tile shows once the transfer commits.
-    if not lock_insight_for_evaluation(team_id=insight.team_id, insight_id=insight.id):
+    try:
+        insight.query = locked_insight_query(team_id=insight.team_id, insight_id=insight.id)
+    except LookupError:
         raise exceptions.NotFound()
-    insight.refresh_from_db(fields=["query"])
 
 
 def _lock_insights_of(tiles: QuerySet[DashboardTile]) -> None:
