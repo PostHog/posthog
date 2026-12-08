@@ -40,14 +40,11 @@ def pilot_expected_outcomes(
         user=user,
     )
     arm_size = min(size.affected, size.limit) // 10
-    sent, hits = _recent_broadcast_outcomes(team, series, per_send, deadline_hours)
-    return arm_size * hits // sent if sent else 0
+    return _expected_outcomes(team, series, per_send, deadline_hours, arm_size)
 
 
-def _recent_broadcast_outcomes(
-    team: Team, series: dict[str, Any], per_send: bool, deadline_hours: int
-) -> tuple[int, int]:
-    """Recent broadcast sends whose window has closed, and how many of them reached the outcome in it."""
+def _expected_outcomes(team: Team, series: dict[str, Any], per_send: bool, deadline_hours: int, arm_size: int) -> int:
+    """`arm_size` times the share of recent broadcast sends, with a closed window, that reached the outcome in it."""
     now = timezone.now()
     since = now - timedelta(days=_RECENT_DAYS)
     broadcast_ids = [
@@ -57,7 +54,7 @@ def _recent_broadcast_outcomes(
         ).values_list("id", flat=True)
     ]
     if not broadcast_ids:
-        return 0, 0
+        return 0
     query = parse_select(
         """
         SELECT count(), countIf(hit) FROM (
@@ -93,7 +90,8 @@ def _recent_broadcast_outcomes(
     with tags_context(product=ProductKey.WORKFLOWS, feature=Feature.QUERY):
         # The sender waits on this estimate before the send starts.
         rows = execute_hogql_query(query=query, team=team, workload=Workload.ONLINE).results or []
-    return (int(rows[0][0]), int(rows[0][1])) if rows else (0, 0)
+    sent, hits = (int(rows[0][0]), int(rows[0][1])) if rows else (0, 0)
+    return arm_size * hits // sent if sent else 0
 
 
 def _outcome_expr(team: Team, series: dict[str, Any]) -> ast.Expr:
