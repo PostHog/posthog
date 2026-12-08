@@ -12,7 +12,7 @@ import type { TeamPublicType, TeamType } from '~/types'
 import { transactionalEmailLogImpactSessionsRetrieve } from 'products/messaging/frontend/generated/api'
 import type { TransactionalEmailImpactSessionsApi } from 'products/messaging/frontend/generated/api.schemas'
 import {
-    environmentVisionQuotaRetrieve,
+    visionQuotaRetrieve,
     visionRequestsCreate,
     visionRequestsRetrieve,
 } from 'products/replay_vision/frontend/generated/api'
@@ -261,7 +261,7 @@ export const afterClickingScanLogic = kea<afterClickingScanLogicType>([
             {
                 loadQuota: async (_: void, breakpoint): Promise<VisionQuotaApi | 'unavailable'> => {
                     try {
-                        return await environmentVisionQuotaRetrieve(String(values.currentTeamId))
+                        return await visionQuotaRetrieve(String(values.currentTeamId))
                     } catch {
                         return 'unavailable'
                     } finally {

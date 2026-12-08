@@ -16,6 +16,8 @@ SEARCH_TERM_RULES = frozenset({Rule.BRAND_OVERLAP, Rule.SPEND_WITHOUT_CONVERSION
 CAMPAIGN_RULES = frozenset(
     {Rule.BRAND_LEAK, Rule.POLICY_LIMITED, Rule.REVIEW_CAMPAIGN, Rule.SCALE_CAMPAIGN, Rule.SEARCH_SETTINGS}
 )
+# The ad group id is the subject, so a renamed ad group keeps its resolution.
+AD_GROUP_RULES = frozenset({Rule.AD_COPY})
 
 
 class InvalidRecommendationIdentity(ValueError):
@@ -85,6 +87,8 @@ def recommendation_identity(
         campaign_id = None
     elif rule in CAMPAIGN_RULES or rule == Rule.BUDGET_CONSTRAINED:
         subject = None
+    elif rule in AD_GROUP_RULES:
+        pass
     else:
         campaign_id, subject = None, None
     return MarketingAnalyticsRecommendationIdentity(
@@ -112,6 +116,8 @@ def validate_identity(identity: MarketingAnalyticsRecommendationIdentity) -> Non
         raise InvalidRecommendationIdentity(f"A {rule.value} recommendation needs the search term as its subject.")
     if rule in CAMPAIGN_RULES and not identity.campaign_id and not (rule == Rule.BRAND_LEAK and identity.subject):
         raise InvalidRecommendationIdentity(f"A {rule.value} recommendation needs a campaign_id.")
+    if rule in AD_GROUP_RULES and not (identity.campaign_id and identity.subject):
+        raise InvalidRecommendationIdentity(f"A {rule.value} recommendation needs a campaign_id and an ad group id.")
     if rule == Rule.BUDGET_CONSTRAINED and not (identity.campaign_id or identity.subject):
         raise InvalidRecommendationIdentity(
             "A budget_constrained recommendation needs a campaign_id or a budget id as its subject."

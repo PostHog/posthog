@@ -3757,6 +3757,8 @@ export const signalsScoutEditReportBodyTitleMax = 300
 
 export const signalsScoutEditReportBodySummaryMax = 20000
 
+export const signalsScoutEditReportBodyBriefMax = 2000
+
 export const signalsScoutEditReportBodyAppendNoteMax = 10000
 
 export const signalsScoutEditReportBodyAppendEvidenceItemDescriptionMax = 4000
@@ -3863,6 +3865,13 @@ export const SignalsScoutEditReportBody = /* @__PURE__ */ zod
             .nullish()
             .describe(
                 'Optional new summary. Markdown is supported (headings, lists, code, links; images are not rendered); lead with one plain declarative sentence — it becomes the inbox card headline. A heading, or a bold label on a line of its own with a blank line above it, marks a section that a threaded Slack delivery splits into its own reply. The pipeline may later re-research and overwrite it.'
+            ),
+        brief: zod
+            .string()
+            .max(signalsScoutEditReportBodyBriefMax)
+            .nullish()
+            .describe(
+                'Optional new brief. Omit it (or send null) to keep the stored brief, and send an empty string to clear it. When you rewrite the summary of a report that has a brief, check that the brief still matches and send a new one if it does not. One or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. A Slack post of the report leads with it. Plain text on one line: markdown and links are not rendered, and line breaks are joined into one line. Leave out your own name, the run date, and openers such as `Summary for`. The report stores at most 280 characters. A longer brief is left out, not cut, the rest of the report is stored, and `quality_hints` says so.'
             ),
         append_note: zod
             .string()
@@ -4260,6 +4269,8 @@ export const signalsScoutEmitReportBodyTagsMax = 10
 
 export const signalsScoutEmitReportBodyIdempotencyKeyMax = 200
 
+export const signalsScoutEmitReportBodyBriefMax = 2000
+
 export const SignalsScoutEmitReportBody = /* @__PURE__ */ zod
     .object({
         title: zod
@@ -4581,9 +4592,16 @@ export const SignalsScoutEmitReportBody = /* @__PURE__ */ zod
             .describe(
                 "Optional name for this emission, unique within a scout's run or within a person's own reports. Reuse it verbatim to retry a call whose outcome you don't know (a timeout, a dropped connection): the retry returns the report the first call authored, with `idempotent_replay` true, instead of a second report. Omit it and the report's own content is the key, which covers a retry of the identical call — pass one when a retry might reword the report."
             ),
+        brief: zod
+            .string()
+            .max(signalsScoutEmitReportBodyBriefMax)
+            .nullish()
+            .describe(
+                'Optional. One or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. A Slack post of the report leads with it. Plain text on one line: markdown and links are not rendered, and line breaks are joined into one line. Leave out your own name, the run date, and openers such as `Summary for`. The report stores at most 280 characters. A longer brief is left out, not cut, the rest of the report is stored, and `quality_hints` says so.'
+            ),
     })
     .describe(
-        'Request body for the scout `emit-report` action and the inbox report `create` action. A scout run is\ntaken from the URL path; a person is the authenticated caller.'
+        'Request body for the scout `emit-report` action. Only scouts write a brief for now, so the inbox\nreport `create` action takes the base body without it.'
     )
 
 /**

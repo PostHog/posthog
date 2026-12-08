@@ -1,6 +1,7 @@
 from prometheus_client import Counter, Gauge, Histogram
 
-# `outcome` is "ok" or a `GatewayErrorKind`. `source_type` is "unknown" until the request decodes.
+# `outcome` is "ok", a `TransportErrorKind`, "source_error" or "token_refresh". `source_type` is "unknown" until the
+# request decodes.
 ACTION_TOTAL = Counter(
     "connector_gateway_action_total",
     "Connector gateway calls by action, source type and outcome.",

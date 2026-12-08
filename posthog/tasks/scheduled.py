@@ -195,6 +195,7 @@ from products.web_analytics.backend.tasks.heatmap_screenshot import (
 )
 from products.wizard.backend.facade.tasks import reconcile_wizard_runs
 from products.workflows.backend.facade.tasks import (
+    autoship_workflow_ab_tests_task,
     capture_workflow_first_real_sends,
     check_ses_sender_health,
     notify_unusable_workflow_email_senders,
@@ -1222,6 +1223,13 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="23"),
         check_ses_sender_health.s(),
         name="workflows ses sender health check",
+    )
+
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="37"),
+        autoship_workflow_ab_tests_task.s(),
+        name="workflows a/b test auto-ship",
     )
 
     add_periodic_task_with_expiry(

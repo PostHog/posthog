@@ -142,6 +142,8 @@ DODOPAYMENTS_ENDPOINTS: dict[str, DodoPaymentsEndpointConfig] = {
     "license_key_instances": DodoPaymentsEndpointConfig(path="/license_key_instances", primary_keys=["id"]),
     "entitlements": DodoPaymentsEndpointConfig(path="/entitlements", primary_keys=["id"]),
     "credit_entitlements": DodoPaymentsEndpointConfig(path="/credit-entitlements", primary_keys=["id"]),
+    # Short link rows carry no id of their own; the short URL is unique per link.
+    "product_short_links": DodoPaymentsEndpointConfig(path="/products/short_links", primary_keys=["short_url"]),
     # An invoice's `status`, amounts and dunning fields change after it is created.
     "invoices": DodoPaymentsEndpointConfig(
         path="/billing/invoices",
@@ -354,6 +356,20 @@ DODOPAYMENTS_ENDPOINTS: dict[str, DodoPaymentsEndpointConfig] = {
             resolve_field="subscription_id",
             include_from_parent=["subscription_id"],
             parent_field_renames={"subscription_id": "subscription_id"},
+        ),
+    ),
+    # The active localized price rules of a product. The list takes no params and a rule's `amount`
+    # changes in place, so this is full refresh only. Each row already carries `product_id`.
+    "product_localized_prices": DodoPaymentsEndpointConfig(
+        path="/products/{product_id}/localized-prices",
+        primary_keys=["product_id", "id"],
+        paginated=False,
+        fanout=DependentEndpointConfig(
+            child_response_actions=SKIP_MISSING_PARENT,
+            parent_name="products",
+            resolve_param="product_id",
+            resolve_field="product_id",
+            include_from_parent=[],
         ),
     ),
     # Billable screens per UTC day over the trailing 30 days, as the `daily` array of one object.

@@ -1,6 +1,6 @@
-export type ReplayLayout = 'classic' | 'compact' | 'youtube'
+export type ReplayLayout = 'classic' | 'compact'
 
-export const STAFF_REPLAY_LAYOUTS: ReplayLayout[] = ['classic', 'compact', 'youtube']
+export const STAFF_REPLAY_LAYOUTS: ReplayLayout[] = ['classic', 'compact']
 
 export function replayLayoutFrom(
     preferClassicLayout: boolean,
@@ -20,8 +20,4 @@ export function isNewReplayLayout(layout: ReplayLayout): boolean {
 /** The watch layout only shapes players whose host opted in, which is the replay playlist. */
 export function playerUsesWatchLayout(layout: ReplayLayout, logicProps: { watchLayout?: boolean }): boolean {
     return isNewReplayLayout(layout) && !!logicProps.watchLayout
-}
-
-export function isFeedReplayLayout(layout: ReplayLayout): boolean {
-    return layout === 'youtube'
 }

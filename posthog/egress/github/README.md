@@ -24,7 +24,8 @@ GraphQL routes to `core`. GitHub meters GraphQL by points, which a request count
 ## Lanes and callers
 
 Tasks validates PR links for Slack runs without a preset repository on `NORMAL`, with source `tasks_slack_pr` and the run's GitHub credentials.
-Opted-in agent egress enrollment uses the existing App-JWT path to mint repository-scoped read tokens. Those calls record volume under `integration`; they do not consume an installation budget. Refresh uses the existing Tasks credential schedule; a failed refresh retains the previous grant only until its original expiry.
+The Tasks agent egress API executor uses `BATCH` with source `agent_egress_github`, the published installation token and its installation ID. Before charging the shared core or search budget, it charges an agent allowance keyed by the same installation and resource across all teams and executions. The `github_agent_read*` policies take one tenth of each shared window, rounded down with a minimum of one, and keep the default priority reserve. Unknown core tiers use 5,000/hour rather than the largest tier. This is a conservative initial operator allocation, not measured capacity. Successful core responses update the shared observed tier. A shed call returns a retry delay; the executor does not retry inline or substitute another credential.
+Opted-in agent egress enrollment uses the existing App-JWT path to mint repository-scoped read tokens. Those calls record volume under `integration`; they do not consume an installation budget. The API publisher reserves the whole batch against `github_agent_mint:app:<client_id>` on BATCH before minting. `GITHUB_AGENT_MINT_PER_MINUTE` (30) and `GITHUB_AGENT_MINT_PER_HOUR` (300) are conservative operator ceilings with the default reserve, not GitHub's published quota. Retry-After sets a shared App cooldown; concurrent responses can extend it but cannot shorten it. Other App callers keep their existing behavior. Refresh uses the existing Tasks credential schedule; a failed refresh retains the previous grant only until its original expiry.
 
 All three budgets use the default reserve ladder.
 Every GitHub client (`GitHubIntegration`, `UserGitHubIntegration`, `GitHubIntegration.first_for_team_repository`) and every `github_request` call must pass `priority` and `source`.
@@ -76,7 +77,7 @@ from posthog.egress.limiter.policies import Priority
 
 resp = github_request(
     "GET",
-    url,
+    f"/repos/{repository}/pulls",                 # API path with optional query; never a URL
     source="visual_review",
     headers={"Authorization": f"Bearer {token}"},  # caller owns auth; the client adds Accept + API version
     installation_id=installation_id,               # budget owner; None = identity-blind (records volume only)
@@ -84,9 +85,17 @@ resp = github_request(
 )
 ```
 
+`github_request` takes an API path, which goes through the shared `api_url` check; it raises `ValueError` for a path that does not start with a single `/` or that could change the host.
+The transport prepends the private `_API_URL`, so the GitHub API host is named only in this package, and the recorder still sees the full URL.
+A caller that follows a `Link` header `next` URL or a URL from a GitHub payload converts it with `github_api_path(url)`, which refuses any host but `https://api.github.com`.
+Files on `raw.githubusercontent.com` go through `github_raw_request(method, path, ...)`, gated and recorded the same way.
+
 `raise_if_github_rate_limited` and `GitHubRateLimitError` (GitHub's own 429, the reactive twin of `GitHubEgressBudgetExhausted`) live in `transport.py` for callers that want to raise and retry.
 The model-coupled `GitHubIntegrationBase.api_request` layers the installation-token lifecycle (proactive refresh, 401 refresh-retry, rate-limit raising, per-instance `source` attribution) on top. Hold an integration, call that. Hold a bare token, call `github_request`.
-The `github-api-calls-go-through-egress` semgrep rule reads the URL argument only, so a call that builds its URL into a variable first gets past it, and review is the only check on that shape.
+The shared `vendor-api-hosts-go-through-egress` semgrep rule fails any string outside `posthog/egress/` that names `api.github.com` or `uploads.github.com`, whatever client would send it.
+It does not cover `raw.githubusercontent.com`, which the Content Security Policy and public asset links name, so review is the only check on raw-host calls.
+A caller that needs a pooled session, such as a threaded fetch, takes it from `github_api_session(pool_size)` or `github_raw_session(pool_size)`.
+Unlike the other domains, GitHub requests follow redirects, because job logs and tarballs redirect to download hosts; `requests` drops `Authorization` on a redirect to another host, and GitHub callers send no other credential header.
 
 ## Identity-blind callers and the PAT scope decision
 
