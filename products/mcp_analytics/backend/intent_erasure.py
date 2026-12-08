@@ -204,9 +204,9 @@ def prepare(
     except IntentErasurePending:
         _require_source_verification(project, erasure)
         raise
-    # Probe only after the drain, because a writer that was in flight can save a copy until the drain ends.
-    if has_state(erasure=erasure, cluster=cluster):
-        _require_source_verification(project, erasure)
+    # This layer cannot prove that provider-owned stores, such as the digest cache, are empty, so the caller
+    # must always verify source deletion before completing.
+    _require_source_verification(project, erasure)
     with _locked_barrier(project) as barrier:
         if barrier.invalidation_id != erasure.invalidation_id:
             raise IntentInvalidationConflict("The erasure no longer owns the project's write barrier")

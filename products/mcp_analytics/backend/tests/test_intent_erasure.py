@@ -246,11 +246,13 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         if deleted == "project":
             assert not MCPIntentWriteBarrier.objects.unscoped().filter(team_id=project.pk).exists()
 
-    def test_copy_saved_by_a_writer_finishing_during_drain_requires_source_verification(self) -> None:
-        def drained_after_a_late_write(*, erasure: IntentErasure, cluster: object) -> None:
-            _insert_assignment(self.team.pk, "a" * 64, "topic", intent_text="late copy")
+    @parameterized.expand([("empty_project",), ("copy_saved_during_drain",)])
+    def test_prepare_always_requires_source_verification(self, case: str) -> None:
+        def drained(*, erasure: IntentErasure, cluster: object) -> None:
+            if case == "copy_saved_during_drain":
+                _insert_assignment(self.team.pk, "a" * 64, "topic", intent_text="late copy")
 
-        with patch.dict(intent_erasure._PROVIDERS, {"writers_drained": drained_after_a_late_write}):
+        with patch.dict(intent_erasure._PROVIDERS, {"writers_drained": drained}):
             erasure = self._prepare(uuid4())
         assert erasure.verify_sources
 
@@ -297,20 +299,6 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         erasure = self._prepare(uuid4())
         complete_intent_erasure(erasure=erasure)
         self._admit(self.sibling)
-
-    def test_late_state_at_completion_persists_source_proof_requirement_after_rollback(self) -> None:
-        token = uuid4()
-        erasure = self._prepare(token)
-        assert not erasure.verify_sources
-        _insert_assignment(self.team.pk, "a" * 64, "late")
-        with self.assertRaises(IntentErasurePending):
-            complete_intent_erasure(erasure=erasure)
-        self._delete_assignments(self.team.pk)
-        with self.assertRaisesMessage(IntentInvalidationConflict, "verify source deletion"):
-            complete_intent_erasure(erasure=erasure)
-        assert self._prepare(token).verify_sources
-        with self.assertRaises(IntentWritesFrozen):
-            self._admit(self.sibling)
 
     def test_sibling_retries_share_the_operation_and_completed_retries_do_not_reopen_a_new_freeze(self) -> None:
         token = uuid4()
