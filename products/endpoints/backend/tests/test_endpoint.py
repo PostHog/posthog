@@ -1662,9 +1662,15 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
         assert data["can_materialize"] is False
         assert "substring" in data["reason"]
 
-    @parameterized.expand([("hidden", True, status.HTTP_403_FORBIDDEN), ("readable", False, status.HTTP_200_OK)])
+    @parameterized.expand(
+        [
+            ("hidden", True, False, status.HTTP_403_FORBIDDEN),
+            ("readable", False, False, status.HTTP_200_OK),
+            ("hidden_with_a_materialized_backing_view_left_unlinked", True, True, status.HTTP_403_FORBIDDEN),
+        ]
+    )
     def test_enabling_materialization_needs_access_to_the_cohorts_the_query_reads(
-        self, _name: str, hidden: bool, expected_status: int
+        self, _name: str, hidden: bool, unlinked_backing_view: bool, expected_status: int
     ):
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
@@ -1688,36 +1694,33 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
             },
             format="json",
         )
+        version = EndpointVersion.objects.get(endpoint__name="cohort-members", endpoint__team=self.team, version=1)
+        if unlinked_backing_view:
+            backing_view = DataWarehouseSavedQuery.objects.create(
+                team=self.team,
+                name=version.materialized_view_name,
+                origin=DataWarehouseSavedQuery.Origin.ENDPOINT,
+                query={"kind": "HogQLQuery", "query": "SELECT 1 AS one"},
+                is_materialized=True,
+            )
+            node = Node.objects.create(
+                team=self.team,
+                dag=DAG.get_or_create_default(self.team),
+                name=backing_view.name,
+                saved_query=backing_view,
+                type=NodeType.MAT_VIEW,
+            )
+            set_declared_target(node, timedelta(seconds=version.data_freshness_seconds))
 
         response = self.client.patch(
             f"/api/environments/{self.team.id}/endpoints/cohort-members/", {"is_materialized": True}, format="json"
         )
 
         assert response.status_code == expected_status, response.json()
-        version = EndpointVersion.objects.get(endpoint__name="cohort-members", endpoint__team=self.team, version=1)
+        version.refresh_from_db()
         assert (version.saved_query is not None) == (expected_status == status.HTTP_200_OK)
 
-    @parameterized.expand(
-        [
-            ("metadata_edit", {"description": "Updated"}, False, status.HTTP_200_OK),
-            ("freshness_change", {"data_freshness_seconds": 3600}, False, status.HTTP_403_FORBIDDEN),
-            (
-                "same_freshness_after_the_cadence_was_cleared",
-                {"data_freshness_seconds": 86400},
-                True,
-                status.HTTP_403_FORBIDDEN,
-            ),
-            (
-                "metadata_edit_after_the_cadence_was_cleared",
-                {"description": "Updated"},
-                True,
-                status.HTTP_403_FORBIDDEN,
-            ),
-        ]
-    )
-    def test_editing_a_materialized_endpoint_after_losing_access_to_its_cohort(
-        self, _name: str, body: dict, cadence_cleared: bool, expected_status: int
-    ):
+    def _materialized_endpoint_reading_a_cohort(self) -> tuple[EndpointVersion, Cohort]:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
         ]
@@ -1740,18 +1743,97 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
             f"/api/environments/{self.team.id}/endpoints/cohort-members/", {"is_materialized": True}, format="json"
         )
         assert materialized.status_code == status.HTTP_200_OK, materialized.json()
-        AccessControl.objects.create(team=self.team, resource="cohort", resource_id=str(cohort.pk), access_level="none")
         version = EndpointVersion.objects.get(endpoint__name="cohort-members", endpoint__team=self.team, version=1)
-        node = Node.objects.get(team=self.team, saved_query=version.saved_query)
+        return version, cohort
+
+    @parameterized.expand(
+        [
+            ("metadata_edit", {"description": "Updated"}, "one_node", status.HTTP_200_OK),
+            ("freshness_change", {"data_freshness_seconds": 3600}, "one_node", status.HTTP_403_FORBIDDEN),
+            (
+                "same_freshness_after_the_cadence_was_cleared",
+                {"data_freshness_seconds": 86400},
+                "cadence_cleared",
+                status.HTTP_403_FORBIDDEN,
+            ),
+            (
+                "metadata_edit_after_the_cadence_was_cleared",
+                {"description": "Updated"},
+                "cadence_cleared",
+                status.HTTP_200_OK,
+            ),
+            (
+                "same_freshness_while_a_node_in_a_second_dag_has_no_cadence",
+                {"data_freshness_seconds": 86400},
+                "second_dag_without_cadence",
+                status.HTTP_403_FORBIDDEN,
+            ),
+            (
+                "metadata_edit_while_a_node_in_a_second_dag_has_no_cadence",
+                {"description": "Updated"},
+                "second_dag_without_cadence",
+                status.HTTP_200_OK,
+            ),
+        ]
+    )
+    def test_editing_a_materialized_endpoint_after_losing_access_to_its_cohort(
+        self, _name: str, body: dict, nodes: str, expected_status: int
+    ):
+        version, cohort = self._materialized_endpoint_reading_a_cohort()
+        AccessControl.objects.create(team=self.team, resource="cohort", resource_id=str(cohort.pk), access_level="none")
+        saved_query = version.saved_query
+        assert saved_query is not None
+        node = Node.objects.get(team=self.team, saved_query=saved_query)
         assert get_declared_target(node) == timedelta(days=1)
-        if cadence_cleared:
+        if nodes == "cadence_cleared":
             set_declared_target(node, None)
+        elif nodes == "second_dag_without_cadence":
+            Node.objects.create(
+                team=self.team,
+                dag=DAG.objects.create(team=self.team, name="second"),
+                name=saved_query.name,
+                saved_query=saved_query,
+                type=NodeType.MAT_VIEW,
+            )
+
+        def declared_targets() -> list[timedelta | None]:
+            return [
+                get_declared_target(n)
+                for n in Node.objects.filter(team=self.team, saved_query=saved_query).order_by("created_at")
+            ]
+
+        targets_before = declared_targets()
 
         response = self.client.patch(f"/api/environments/{self.team.id}/endpoints/cohort-members/", body, format="json")
 
         assert response.status_code == expected_status, response.json()
-        node.refresh_from_db()
-        assert (get_declared_target(node) is None) == cadence_cleared
+        assert declared_targets() == targets_before
+
+    @parameterized.expand([("hidden", True, status.HTTP_403_FORBIDDEN), ("readable", False, status.HTTP_200_OK)])
+    def test_a_warehouse_cadence_edit_of_a_backing_view_checks_the_query_that_the_endpoint_version_runs(
+        self, _name: str, hidden: bool, expected_status: int
+    ):
+        version, cohort = self._materialized_endpoint_reading_a_cohort()
+        if hidden:
+            AccessControl.objects.create(
+                team=self.team, resource="cohort", resource_id=str(cohort.pk), access_level="none"
+            )
+        saved_query = version.saved_query
+        assert saved_query is not None
+        # A run rebuilds the stored query from the endpoint version, so the stored text is not what materializes.
+        DataWarehouseSavedQuery.objects.filter(pk=saved_query.pk).update(
+            query={"kind": "HogQLQuery", "query": "SELECT 1 AS person_id"}
+        )
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved_query.pk}/",
+            {"sync_frequency": "1hour"},
+            format="json",
+        )
+
+        assert response.status_code == expected_status, response.json()
+        node = Node.objects.get(team=self.team, saved_query=saved_query)
+        assert get_declared_target(node) == (timedelta(days=1) if hidden else timedelta(hours=1))
 
     def test_changing_a_materialized_endpoint_query_to_read_a_hidden_cohort_does_not_materialize_it(self):
         self.organization.available_product_features = [

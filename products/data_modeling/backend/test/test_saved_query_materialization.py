@@ -255,20 +255,22 @@ class TestEnableSavedQueryMaterialization(BaseTest):
         schedule_materialization.assert_not_called()
         assert not self.saved_query.is_materialized
 
-    def test_a_query_edited_after_the_incremental_config_is_stored_keeps_the_config_the_edit_saved_with(self) -> None:
+    def test_an_enable_refused_after_the_incremental_config_is_stored_keeps_the_previous_config(self) -> None:
         self.saved_query.query = {"kind": "HogQLQuery", "query": DAILY_COUNTS}
         self.saved_query.incremental_config = STORED_DAY_KEY
         self.saved_query.save(update_fields=["query", "incremental_config"])
         store_incremental_config = saved_query_materialization._store_incremental_config
 
-        def store_then_edit_query(*args: Any, **kwargs: Any) -> None:
+        def store_then_rewrite_query(*args: Any, **kwargs: Any) -> None:
             store_incremental_config(*args, **kwargs)
             DataWarehouseSavedQuery.objects.filter(id=self.saved_query.id).update(
-                query={"kind": "HogQLQuery", "query": "SELECT 1 AS one"}
+                query={"kind": "HogQLQuery", "query": DAILY_COUNTS.replace("FROM events", "FROM posthog.events")}
             )
 
         with (
-            patch.object(saved_query_materialization, "_store_incremental_config", side_effect=store_then_edit_query),
+            patch.object(
+                saved_query_materialization, "_store_incremental_config", side_effect=store_then_rewrite_query
+            ),
             patch.object(DataWarehouseSavedQuery, "schedule_materialization") as schedule_materialization,
             self.assertRaises(api.MaterializationRefusedError),
         ):
@@ -276,6 +278,29 @@ class TestEnableSavedQueryMaterialization(BaseTest):
 
         self.saved_query.refresh_from_db()
         schedule_materialization.assert_not_called()
+        assert self.saved_query.incremental_config == STORED_DAY_KEY
+
+    def test_a_scheduling_error_after_a_query_edit_keeps_the_config_the_edit_saved_with(self) -> None:
+        self.saved_query.query = {"kind": "HogQLQuery", "query": DAILY_COUNTS}
+        self.saved_query.is_materialized = True
+        self.saved_query.incremental_config = STORED_DAY_KEY
+        self.saved_query.save(update_fields=["query", "is_materialized", "incremental_config"])
+
+        def drop_the_key_column_then_fail(*_args: object, **_kwargs: object) -> None:
+            DataWarehouseSavedQuery.objects.filter(id=self.saved_query.id).update(
+                query={"kind": "HogQLQuery", "query": "SELECT 1 AS one"}
+            )
+            raise SchedulingUnavailableError("temporal down")
+
+        with (
+            patch.object(
+                DataWarehouseSavedQuery, "schedule_materialization", side_effect=drop_the_key_column_then_fail
+            ),
+            self.assertRaises(api.MaterializationFailedError),
+        ):
+            self._enable(timedelta(hours=1), incremental_config=None)
+
+        self.saved_query.refresh_from_db()
         assert self.saved_query.incremental_config is None
 
     @parameterized.expand(

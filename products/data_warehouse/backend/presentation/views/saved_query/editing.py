@@ -751,14 +751,9 @@ class DataWarehouseSavedQuerySerializer(
             # request saves.
             scheduled = copy.copy(instance)
             scheduled.query = validated_data.get("query", instance.query)
-            requester = cast(User, self.context["request"].user)
-            modeling_api.assert_user_can_read_saved_query(scheduled, requester, database=self.context.get("database"))
-            if instance.origin == DataWarehouseSavedQuery.Origin.ENDPOINT and scheduled.query != instance.query:
-                # A run of an endpoint's backing view rebuilds the query from the endpoint version and discards the
-                # query that this request saves. The stored query was built from that version.
-                modeling_api.assert_user_can_read_saved_query(
-                    instance, requester, database=self.context.get("database")
-                )
+            modeling_api.assert_user_can_read_saved_query(
+                scheduled, cast(User, self.context["request"].user), database=self.context.get("database")
+            )
 
         # Setting a cadence needs the view's DAG node. Clearing one does not, because a direct-connection view
         # saved before those views lost lineage can still hold a node target that a pause must remove.
@@ -1073,7 +1068,8 @@ class DataWarehouseSavedQuerySerializer(
         # Falls back to the stored config so editing the query of an already-incremental view is
         # checked too. Otherwise a query that incremental cannot serve would save while the view
         # stays incremental, and only fail at the next run.
-        config = attrs.get("incremental_config")
+        requested_config = attrs.get("incremental_config")
+        config = requested_config
         if config is None and self.instance is not None:
             config = self.instance.incremental_config
         incremental = isinstance(config, dict) and bool(config.get("enabled"))
@@ -1091,7 +1087,12 @@ class DataWarehouseSavedQuerySerializer(
             and "query" not in attrs
             and "incremental_config" in attrs
             and attrs["incremental_config"] != self.instance.incremental_config
-            and (incremental or self.instance.is_materialized)
+            # Clearing the settings of a view that doesn't materialize starts no run, so `incremental` doesn't
+            # decide here: it falls back to the stored settings that this write removes.
+            and (
+                (isinstance(requested_config, dict) and bool(requested_config.get("enabled")))
+                or self.instance.is_materialized
+            )
         ):
             # The settings decide which rows a run reads again and whether it rebuilds the table, so changing them is
             # the same grant as materializing the stored query.

@@ -166,6 +166,16 @@ class TestCohortReadDetection(APIBaseTest):
         )
         return "audience.person_id IS NOT NULL"
 
+    def _virtual_property_reading_hidden(self, table_name: str) -> str:
+        with team_scope(self.team.pk):
+            DataWarehouseExpression.objects.create(
+                team=self.team,
+                table_name=table_name,
+                field_name="$virt_audience",
+                expression=f"{'person_id' if table_name == 'events' else 'id'} IN COHORT {self.hidden.pk}",
+            )
+        return "$virt_audience"
+
     def _slow_cohort_with_field_filter(self, via: str, place: str) -> dict[str, Any]:
         self._event_field_reading_hidden(via)
         leaf = {
@@ -358,6 +368,16 @@ class TestCohortReadDetection(APIBaseTest):
                 )
                 for via in ("saved_expression", "lazy_join")
                 for place in ("an_action_step", "an_event_filter")
+            ],
+            *[
+                (
+                    f"too_slow_to_inline_with_a_virtual_{kind}_property_naming_a_saved_expression_in_an_action_step",
+                    lambda t, kind=kind, table_name=table_name: t._slow_cohort_on_action(
+                        [{"type": kind, "key": t._virtual_property_reading_hidden(table_name), "operator": "is_set"}]
+                    ),
+                    ["cohort"],
+                )
+                for kind, table_name in (("event", "events"), ("person", "persons"))
             ],
             (
                 "too_slow_to_inline_with_a_field_filter_on_an_events_column_in_an_action_step",

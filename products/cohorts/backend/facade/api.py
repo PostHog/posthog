@@ -103,6 +103,9 @@ _PROPERTY_FILTER_COHORT_REFERENCE_TYPES = frozenset({"cohort", "static-cohort", 
 # property_to_expr compiles each of these to a fixed column or to a key of a properties column, so the filter's key
 # can't name a saved expression or a lazy join. `_with_nested_leaves` lists what a behavioral filter reads.
 _FIXED_COLUMN_FILTER_TYPES = frozenset({"event", "person", "element", "behavioral"})
+# The exception: property_to_expr reads a key with this prefix as a field of the table that owns the properties
+# column, and a saved expression or a lazy join can define that field.
+_TABLE_FIELD_KEY_PREFIX = "$virt"
 
 
 def cohort_ids_read_inline(
@@ -222,8 +225,8 @@ def _filter_reads(
 ) -> InlineCohortReads:
     """The cohorts that leaf event filters and action step filters read, split as `cohort_ids_read_inline` splits a
     definition's. Both compile through property_to_expr. `expanded` holds the ids that the caller still has to expand.
-    A filter of any type that isn't known to read fixed columns goes to `filter_may_read`, because its key can name
-    a saved expression or a lazy join that reads membership."""
+    A filter of any type that isn't known to read fixed columns, or whose key names a field of the table, goes to
+    `filter_may_read`, because its key can name a saved expression or a lazy join that reads membership."""
     expanded: set[int] = set()
     stored: set[int] = set()
     field_filters: list[Mapping[str, object]] = []
@@ -235,13 +238,18 @@ def _filter_reads(
         elif kind in _PROPERTY_FILTER_COHORT_REFERENCE_TYPES or kind in _STORED_MEMBERSHIP_REFERENCE_TYPES:
             if (value := _as_id(f.get("value"))) is not None:
                 (expanded if kind in _PROPERTY_FILTER_COHORT_REFERENCE_TYPES else stored).add(value)
-        elif kind not in _FIXED_COLUMN_FILTER_TYPES:
+        elif kind not in _FIXED_COLUMN_FILTER_TYPES or _names_a_table_field(f.get("key")):
             field_filters.append(f)
     return InlineCohortReads(
         expanded=frozenset(expanded),
         stored=frozenset(stored),
         hogql_may_read_membership=any(filter_may_read(f) for f in field_filters),
     )
+
+
+def _names_a_table_field(key: object) -> bool:
+    # A key that isn't a string counts, because how it compiles can't be shown.
+    return not isinstance(key, str) or key.startswith(_TABLE_FIELD_KEY_PREFIX)
 
 
 def _leaf_filters(filters: object) -> list[Mapping[str, object]]:

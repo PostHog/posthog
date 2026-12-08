@@ -45,11 +45,11 @@ def reads_hidden_cohort(context: "HogQLContext") -> bool:
         return False
     try:
         return readable_cohorts(context).restricts
-    except Exception:
-        # A failed lookup sets `cohort_lookup_failed`, and that counts as a hidden read.
-        if context.cohort_lookup_failed:
-            return True
+    except BaseHogQLError:
         raise
+    except Exception:
+        # `cohort_lookups_fail_closed` marks any other failed lookup, and that counts as a hidden read.
+        return True
 
 
 @contextmanager

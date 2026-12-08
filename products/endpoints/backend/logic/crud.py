@@ -461,7 +461,7 @@ class EndpointCrudService:
             self.materialization.enable_materialization(
                 endpoint,
                 target_version,
-                requested_freshness if requested_freshness is not None else target_version.data_freshness_seconds,
+                requested_freshness,
                 bucket_overrides=bucket_overrides,
             )
             if (

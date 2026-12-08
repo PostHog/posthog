@@ -128,6 +128,15 @@ def declared_targets_by_saved_query(team_id: int, saved_query_ids: Iterable[str 
     )
 
 
+def every_node_declares_target(team_id: int, saved_query_id: str | uuid.UUID, target: timedelta) -> bool:
+    """Whether the saved query has a node and each of its nodes declares `target`."""
+    declared = [
+        get_declared_target(node)
+        for node in Node.objects.filter(team_id=team_id, saved_query_id=saved_query_id).only("properties")
+    ]
+    return bool(declared) and all(node_target == target for node_target in declared)
+
+
 def declared_targets_from_nodes(nodes: Iterable[Node]) -> dict[str, timedelta]:
     """Declared freshness target per saved query id, from nodes the caller already loaded.
 
