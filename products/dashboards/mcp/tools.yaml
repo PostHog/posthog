@@ -688,7 +688,6 @@ tools:
         operation: dashboard_v2_boards_list
         enabled: true
         list: true
-        url_prefix: /dashboards-v2
         title: List dashboards v2 boards
         description: >
             List the project's dashboards v2 boards, one page at a time (at most 100 per page). Filter with `search`
@@ -701,6 +700,7 @@ tools:
             offset:
                 cast: string-int
         feature_flag: dashboard-v2-users
+        url_prefix: /dashboards-v2
         response:
             exclude:
                 - created_by_id
