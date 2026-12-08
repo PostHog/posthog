@@ -1123,7 +1123,10 @@ def _open_connection(
 
 
 def _guard_server_cursors(connection: psycopg.Connection) -> psycopg.Connection:
-    # `psycopg.connect` has no server cursor argument, and the CDC stream and partition reads use named cursors.
+    """Default named cursors, such as the CDC stream and partition reads, to the guarded server cursor.
+
+    `psycopg.connect` takes no server cursor factory, so it is set on the open connection.
+    """
     connection.server_cursor_factory = UserServerServerCursor
     return connection
 
