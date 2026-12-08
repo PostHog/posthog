@@ -528,10 +528,10 @@ export const workloadTrustPoliciesLogic = kea<workloadTrustPoliciesLogicType>([
     forms(({ values, actions, cache }) => ({
         editingPolicy: {
             defaults: EMPTY_FORM,
-            errors: ({ name, subject_name, subject, conditions, scopes }) => ({
+            errors: ({ name, service_account_id, subject_name, subject, conditions, scopes }) => ({
                 name: !name ? 'Give the policy a name' : undefined,
                 service_account_id:
-                    values.newServiceAccountName !== null ? 'Create the service account or cancel' : undefined,
+                    service_account_id === NEW_SERVICE_ACCOUNT ? 'Create the service account or cancel' : undefined,
                 subject_name: !subject_name ? `${values.claimLabels.subjectName} is required` : undefined,
                 subject: !subject ? `${values.claimLabels.subject} is required` : undefined,
                 conditions: (conditionsFromRows(values.conditionRows, values.editingProvider).conflict ??
@@ -684,6 +684,17 @@ export const workloadTrustPoliciesLogic = kea<workloadTrustPoliciesLogicType>([
                     subject_name: subjectLookup.subject_name,
                 })
                 posthog.capture('workload trust policy subject looked up', { found: true })
+            }
+        },
+        setNewServiceAccountName: ({ name }) => {
+            // The field holds a placeholder while an account is being created, so the form's errors, which
+            // only rerun when its values change, refuse to save until it exists or the admin cancels.
+            const selected = values.editingPolicy.service_account_id
+            if (name !== null && selected !== NEW_SERVICE_ACCOUNT) {
+                cache.selectedBeforeCreate = selected
+                actions.setEditingPolicyValue('service_account_id', NEW_SERVICE_ACCOUNT)
+            } else if (name === null && selected === NEW_SERVICE_ACCOUNT) {
+                actions.setEditingPolicyValue('service_account_id', cache.selectedBeforeCreate ?? null)
             }
         },
         createServiceAccountSuccess: () => {
