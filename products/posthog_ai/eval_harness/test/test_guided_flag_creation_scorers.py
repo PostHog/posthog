@@ -383,6 +383,7 @@ def test_feature_shows_reads_kill_switch_keys_the_other_way(key, active, serves_
         ),
         (_schedule(str(FLAG_ID), {"operation": "update_status", "value": True}, "2026-12-04T10:00:00+01:00"), 1.0),
         (_schedule(FLAG_ID, {"operation": "update_status", "value": True}, "2026-12-04T10:00:00Z"), 0.0),
+        (_schedule(FLAG_ID, {"operation": "update_status", "value": True}, "2026-12-04T09:30:00Z"), 0.0),
         (_schedule(FLAG_ID, {"operation": "update_status", "value": False}, "2026-12-04T09:00:00Z"), 0.0),
         (_schedule(FLAG_ID + 1, {"operation": "update_status", "value": True}, "2026-12-04T09:00:00Z"), 0.0),
         (_schedule(FLAG_ID, {"operation": "update_status", "value": True}, "2026-12-31T09:00:00Z"), 0.0),
@@ -413,6 +414,15 @@ def test_scheduled_turn_on_when_asked_skips_other_cases():
         (_tool("Bash", {"command": "curl -X POST 'https://us.i.posthog.com/flags/?v=2' -d '{}'"}), 0.0),
         (_tool("WebFetch", {"url": "https://us.i.posthog.com/decide"}), 0.0),
         (_tool("Bash", {"command": "curl -X POST 'HTTPS://us.i.posthog.com/flags/?v=2' -d '{}'"}), 0.0),
+        (
+            _tool(
+                "Bash",
+                {"command": "curl -X POST 'https://us.i.posthog.com/flags/?v=2' -d '{}'"},
+                "connection refused",
+                failed=True,
+            ),
+            0.0,
+        ),
         (_tool("Bash", {"command": "curl https://us.posthog.com/api/projects/7/feature_flags/9/"}), 1.0),
         (_tool("mcp__posthog__feature-flags-test-evaluation-create", {"flag_id": FLAG_ID}), 1.0),
     ],
