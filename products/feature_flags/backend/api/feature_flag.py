@@ -854,6 +854,11 @@ def _flag_reference_not_an_id_error(reference: JsonValue) -> serializers.Validat
     )
 
 
+def _stored_flag_references(stored_filters: object) -> set[str]:
+    # A null key is not a reference, and its text would match the string "None".
+    return {str(reference) for reference in flag_dependency_references(stored_filters) if reference is not None}
+
+
 def _reject_non_id_flag_references(filters: Mapping[str, JsonValue] | None) -> None:
     for reference in flag_dependency_references(filters):
         if parse_flag_reference(reference) is None:
@@ -2382,9 +2387,22 @@ class FeatureFlagSerializer(
     ) -> None:
         # The flags service cannot evaluate a reference that is not a flag ID. Edits keep a stored one.
         # A v2 write validates its document under the row lock, after the row version check.
-        if self._v2_write or not self._reactivates_flag(attrs, instance) or not attrs.get("active", instance.active):
+        if self._v2_write:
             return
-        _reject_non_id_flag_references(attrs.get("get_filters", attrs.get("filters", instance.filters)))
+        written = self._fields_a_stale_save_writes(attrs, instance)
+        if not self._reactivates_flag(written, instance) or not written.get("active", instance.active):
+            return
+        _reject_non_id_flag_references(written.get("filters", instance.filters))
+
+    def _fields_a_stale_save_writes(self, attrs: Mapping[str, JsonValue], instance: FeatureFlag) -> dict:
+        # update() drops the fields of a stale save that equal its `original_flag`'s. It reads both from the request body.
+        # validate() names the filters `get_filters`.
+        fields = {("filters" if name == "get_filters" else name): value for name, value in attrs.items()}
+        request_data = self._request_body()
+        original_flag = request_data.get("original_flag")
+        if not isinstance(original_flag, dict) or not _is_stale_save(request_data.get("version", -1), instance.version):
+            return fields
+        return self._discard_unchanged_stale_fields(fields, original_flag)
 
     def _validate_reactivated_references(self, attrs: Mapping[str, JsonValue]) -> None:
         """Check stored references when a write turns the flag on or brings it back.
@@ -3810,7 +3828,7 @@ class FeatureFlagSerializer(
 
     @staticmethod
     def _reject_added_non_id_flag_references(filters: object, stored_filters: object) -> None:
-        stored_references = {str(reference) for reference in flag_dependency_references(stored_filters)}
+        stored_references = _stored_flag_references(stored_filters)
         for reference in flag_dependency_references(filters):
             if reference and parse_flag_reference(reference) is None and str(reference) not in stored_references:
                 raise _flag_reference_not_an_id_error(reference)
@@ -3868,7 +3886,7 @@ class FeatureFlagSerializer(
                 project_flags.filter(id__in=dependency_ids).exclude(key__in=checked_keys).values_list("key", flat=True)
             )
 
-        stored_references = {str(reference) for reference in flag_dependency_references(stored_filters) if reference}
+        stored_references = _stored_flag_references(stored_filters)
         flag_dependencies = self._extract_flag_dependencies(
             filters, added_ids=added_ids, stored_references=stored_references
         )

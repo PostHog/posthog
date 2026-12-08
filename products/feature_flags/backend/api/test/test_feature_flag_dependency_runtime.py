@@ -432,14 +432,19 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
             ("arabic_digit", "٧", None),
             ("flag_key_in_group_condition", "{key}", 0),
             ("space_in_group_condition", " {id}", 0),
+            ("the_text_of_a_stored_null_key_in_group_condition", "None", 0, True),
         ]
     )
     @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
     def test_adding_a_non_canonical_flag_reference_is_rejected(
-        self, _name: str, template: str, aggregation_group_type_index: int | None
+        self, _name: str, template: str, aggregation_group_type_index: int | None, stores_null_key: bool = False
     ) -> None:
         target = self._flag("target", "all")
-        dependent = self._flag("dependent", "all")
+        stored = None
+        if stores_null_key:
+            stored = {**_depends_on(target.id), "aggregation_group_type_index": aggregation_group_type_index}
+            stored["groups"][0]["properties"][0]["key"] = None
+        dependent = self._flag("dependent", "all", filters=stored)
         key = template.format(id=target.id, key=target.key)
         filters = {
             "aggregation_group_type_index": aggregation_group_type_index,
@@ -571,19 +576,28 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
             ("zero_padded", "0{id}", None),
             ("flag_key_in_group_condition", "{key}", 0),
             ("numeric_zero_in_group_condition", 0.0, 0),
+            ("numeric_zero_next_to_a_person_condition", 0.0, 0, True),
         ]
     )
     @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
     def test_stored_non_canonical_reference_does_not_block_a_filter_edit(
-        self, _name: str, template: str | float, aggregation_group_type_index: int | None
+        self,
+        _name: str,
+        template: str | float,
+        aggregation_group_type_index: int | None,
+        with_person_condition: bool = False,
     ) -> None:
         target = self._flag("target", "all")
         key = template.format(id=target.id, key=target.key) if isinstance(template, str) else template
 
         def depends_on_key(rollout_percentage: int) -> dict:
             filters = _depends_on(target.id, rollout_percentage=rollout_percentage)
-            filters["aggregation_group_type_index"] = aggregation_group_type_index
             filters["groups"][0]["properties"][0]["key"] = key
+            if with_person_condition:
+                filters["groups"][0]["aggregation_group_type_index"] = aggregation_group_type_index
+                filters["groups"].append({"properties": [], "rollout_percentage": 100})
+            else:
+                filters["aggregation_group_type_index"] = aggregation_group_type_index
             return filters
 
         dependent = self._flag("dependent", "all", filters=depends_on_key(100))
@@ -610,25 +624,32 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
         assert flag.evaluation_runtime == "server"
         assert flag.name == "new"
 
+    @parameterized.expand(
+        [
+            ("alone", False),
+            ("with_the_active_state_another_write_turned_off", True),
+        ]
+    )
     @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
-    def test_stale_description_edit_that_echoes_a_replaced_flag_key_still_saves(self) -> None:
+    def test_stale_description_edit_that_echoes_a_replaced_flag_key_still_saves(
+        self, _name: str, turned_off: bool
+    ) -> None:
         target = self._flag("target", "all")
         repaired = {**_depends_on(target.id), "aggregation_group_type_index": 0}
-        flag = self._flag("flag", "all", filters=repaired)
+        flag = self._flag("flag", "all", filters=repaired, active=not turned_off)
         FeatureFlag.objects.filter(pk=flag.pk).update(version=2)
         stale_filters = {**_depends_on(target.id), "aggregation_group_type_index": 0}
         stale_filters["groups"][0]["properties"][0]["key"] = target.key
         stale_filters["groups"][0]["aggregation_group_type_index"] = 0
+        stale_flag = {"filters": stale_filters, "active": True}
 
-        response = self._patch(
-            flag,
-            {"version": 1, "name": "new", "filters": stale_filters, "original_flag": {"filters": stale_filters}},
-        )
+        response = self._patch(flag, {"version": 1, "name": "new", **stale_flag, "original_flag": stale_flag})
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         flag.refresh_from_db()
         assert flag.name == "new"
         assert flag.filters == repaired
+        assert flag.active is not turned_off
 
     def test_oversized_and_mixed_case_references(self) -> None:
         dependency = self._flag("dependency", "SERVER")
