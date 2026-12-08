@@ -307,26 +307,30 @@ describe('serviceAccountLogic', () => {
         expect(logic.values.selectedKey).toBeNull()
     })
 
-    it('saves a trimmed title rename and resets the title when the name is blank', async () => {
+    it('keeps the saved name when a title rename is rejected and saves a trimmed retry', async () => {
+        let fail = true
         const bodies: unknown[] = []
         useMocks({
             patch: {
                 '/api/organizations/org-one/service_accounts/account-one/': async ({ request }) => {
                     const body = (await request.json()) as { name: string }
                     bodies.push(body)
-                    return [200, { ...account, ...body }]
+                    return fail ? [400, { detail: 'Name is too long.' }] : [200, { ...account, ...body }]
                 },
             },
         })
         const logic = serviceAccountLogic(props)
         logic.mount()
         await expectLogic(logic).toDispatchActions(['loadAccountSuccess'])
-        await expectLogic(logic, () => logic.actions.renameAccount('   ')).toDispatchActions(['accountRenameFailed'])
-        expect(logic.values.titleVersion).toBe(1)
+        await expectLogic(logic, () => logic.actions.renameAccount(' CI runner ')).toDispatchActions([
+            'accountRenameFailed',
+        ])
+        expect(logic.values.account?.name).toBe('Build runner')
+        fail = false
         await expectLogic(logic, () => logic.actions.renameAccount(' CI runner ')).toDispatchActions([
             'loadAccountSuccess',
         ])
-        expect(bodies).toEqual([{ name: 'CI runner' }])
+        expect(bodies).toEqual([{ name: 'CI runner' }, { name: 'CI runner' }])
         expect(logic.values.account?.name).toBe('CI runner')
     })
 })

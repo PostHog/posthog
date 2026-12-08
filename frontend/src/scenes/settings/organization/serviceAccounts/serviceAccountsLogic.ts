@@ -83,9 +83,6 @@ export interface serviceAccountsLogicActions {
     accountRenameFailed: (message: string) => {
         message: string
     }
-    accountRenamed: (account: ServiceAccountApi) => {
-        account: ServiceAccountApi
-    }
     cancelRename: () => {
         value: true
     }
@@ -211,7 +208,6 @@ export const serviceAccountsLogic: LogicWrapper<serviceAccountsLogicType> = kea<
         accountCreationFailed: true,
         startRename: (account: ServiceAccountApi) => ({ account }),
         cancelRename: true,
-        accountRenamed: (account: ServiceAccountApi) => ({ account }),
         accountRenameFailed: (message: string) => ({ message }),
     }),
     forms(({ actions, props, values }) => ({
@@ -237,11 +233,8 @@ export const serviceAccountsLogic: LogicWrapper<serviceAccountsLogicType> = kea<
                 if (!account) {
                     return
                 }
-                let updated: ServiceAccountApi
                 try {
-                    updated = await serviceAccountsPartialUpdate(props.organizationId, account.id, {
-                        name: name.trim(),
-                    })
+                    await serviceAccountsPartialUpdate(props.organizationId, account.id, { name: name.trim() })
                 } catch (error) {
                     actions.accountRenameFailed(
                         error instanceof ApiError && error.detail
@@ -250,7 +243,6 @@ export const serviceAccountsLogic: LogicWrapper<serviceAccountsLogicType> = kea<
                     )
                     throw error
                 }
-                actions.accountRenamed(updated)
             },
         },
     })),
@@ -291,7 +283,7 @@ export const serviceAccountsLogic: LogicWrapper<serviceAccountsLogicType> = kea<
             {
                 startRename: (_, { account }) => account,
                 cancelRename: () => null,
-                accountRenamed: () => null,
+                submitAccountRenameSuccess: () => null,
             },
         ],
         renameError: [
@@ -328,7 +320,7 @@ export const serviceAccountsLogic: LogicWrapper<serviceAccountsLogicType> = kea<
         startRename: ({ account }) => {
             actions.resetAccountRename({ name: account.name })
         },
-        accountRenamed: () => {
+        submitAccountRenameSuccess: () => {
             actions.loadAccounts()
         },
     })),

@@ -160,6 +160,9 @@ export interface serviceAccountLogicActions {
         apiKeys: ServiceAccountAPIKeyApi[]
         payload?: any
     }
+    renameAccount: (name: string) => {
+        name: string
+    }
     resetKeyForm: (values?: ServiceAccountKeyForm) => {
         values?: ServiceAccountKeyForm
     }
@@ -175,9 +178,6 @@ export interface serviceAccountLogicActions {
     }
     setKeyFormValues: (values: DeepPartial<ServiceAccountKeyForm>) => {
         values: DeepPartial<ServiceAccountKeyForm>
-    }
-    renameAccount: (name: string) => {
-        name: string
     }
     setRollExpiration: (expiration: ServiceAccountKeyForm['expiration']) => {
         expiration: KeyExpirationOption
@@ -518,12 +518,8 @@ export const serviceAccountLogic: LogicWrapper<serviceAccountLogicType> = kea<se
         ],
     }),
     listeners(({ actions, values, props }) => ({
-        renameAccount: async ({ name }, breakpoint) => {
-            const account = values.account
+        renameAccount: async ({ name }) => {
             const trimmed = name.trim()
-            if (!account || trimmed === account.name) {
-                return
-            }
             if (!trimmed) {
                 lemonToast.error('Enter a name for the service account.')
                 actions.accountRenameFailed()
@@ -533,7 +529,6 @@ export const serviceAccountLogic: LogicWrapper<serviceAccountLogicType> = kea<se
             try {
                 updated = await serviceAccountsPartialUpdate(props.organizationId, props.accountId, { name: trimmed })
             } catch (error) {
-                breakpoint()
                 lemonToast.error(
                     error instanceof ApiError && error.detail
                         ? error.detail
@@ -542,7 +537,6 @@ export const serviceAccountLogic: LogicWrapper<serviceAccountLogicType> = kea<se
                 actions.accountRenameFailed()
                 return
             }
-            breakpoint()
             actions.loadAccountSuccess(updated)
         },
         startKeyCreation: () => {
