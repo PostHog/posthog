@@ -177,6 +177,12 @@ class S3EnsureBucketTestStep(DestinationTestStep):
                 aws_secret_access_key=self.aws_secret_access_key,
             )
 
+        try:
+            return await self._check_bucket(credentials)
+        except InvalidS3EndpointError:
+            return DestinationTestStepResult(status=Status.FAILED, message="Endpoint URL is invalid.")
+
+    async def _check_bucket(self, credentials: AWSCredentials) -> DestinationTestStepResult:
         async with s3_client(
             credentials,
             region=self.region,

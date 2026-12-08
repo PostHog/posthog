@@ -417,11 +417,15 @@ async def test_custom_s3_bypasses_validation_in_dev_and_test(debug: bool, test: 
 
 
 @override_settings(FORCE_URL_VALIDATION=True)
-async def test_s3_destination_check_rejects_private_endpoint_before_connecting() -> None:
+@pytest.mark.parametrize(
+    "endpoint_url",
+    [pytest.param("https://storage.example.com", id="private-address"), pytest.param("not a URL", id="malformed-url")],
+)
+async def test_s3_destination_check_rejects_invalid_endpoint_before_connecting(endpoint_url: str) -> None:
     step = S3EnsureBucketTestStep(
         bucket_name="exports",
         region="us-east-1",
-        endpoint_url="https://storage.example.com",
+        endpoint_url=endpoint_url,
         aws_access_key_id="fake-key",
         aws_secret_access_key="fake-secret",
     )
@@ -432,7 +436,7 @@ async def test_s3_destination_check_rejects_private_endpoint_before_connecting()
         result = await step.run()
 
     assert result.status == Status.FAILED
-    assert "Endpoint URL is invalid" in (result.message or "")
+    assert result.message == "Endpoint URL is invalid."
     connect.assert_not_awaited()
 
 
