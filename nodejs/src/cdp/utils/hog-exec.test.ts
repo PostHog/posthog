@@ -43,6 +43,21 @@ describe('hog-exec', () => {
         expect(print).toHaveBeenCalledWith('ran')
     })
 
+    it('counts bytecode without a header and does not run it', async () => {
+        const print = jest.fn()
+        const before = await rejectedCount('bytecode_bad_header', 'hog_flow_filter')
+
+        const refused = await execHog(
+            [32, 'ran', 2, 'print', 1, 35],
+            { functions: { print } },
+            { source: 'hog_flow_filter' }
+        )
+
+        expect(String(refused.error)).toBe("Error: Invalid HogQL bytecode, must start with '_H'")
+        expect(print).not.toHaveBeenCalled()
+        expect(await rejectedCount('bytecode_bad_header', 'hog_flow_filter')).toBe(before + 1)
+    })
+
     it('counts every refusal of a bad config but warns about it once', async () => {
         const warn = jest.spyOn(logger, 'warn')
         const context = { source: 'filter' as const, teamId: 1, functionId: 'fn-repeat' }

@@ -37,7 +37,12 @@ export type HogExecContext = {
     functionId?: string
 }
 
-type HogInputRejection = 'bytecode_not_array' | 'bytecode_vm_state' | 'invalid_vm_state' | HogVMStateException['reason']
+type HogInputRejection =
+    | 'bytecode_not_array'
+    | 'bytecode_vm_state'
+    | 'bytecode_bad_header'
+    | 'invalid_vm_state'
+    | HogVMStateException['reason']
 
 // Stored config and test runs never produce any of these, so one is someone feeding the VM input it did not make.
 const hogVMRejectedInput = new Counter({
@@ -63,7 +68,7 @@ function describeShape(value: unknown): { inputType: string; inputSize?: number 
         return { inputType: 'string', inputSize: value.length }
     }
     if (typeof value === 'object') {
-        return { inputType: 'object', inputSize: Object.keys(value).length }
+        return { inputType: 'object' }
     }
     return { inputType: typeof value }
 }
@@ -122,7 +127,12 @@ export function looksLikeVMState(value: object): boolean {
 // Missing bytecode is not counted: a filter that failed to compile has none.
 export function refuseNonArrayBytecode(bytecode: unknown, context: HogExecContext): HogExecOutcome | undefined {
     if (Array.isArray(bytecode)) {
-        return undefined
+        if (bytecode[0] === '_H' || bytecode[0] === '_h') {
+            return undefined
+        }
+        // The VM refuses this too, but some callers read its error as "no match" without logging it.
+        recordRejection('bytecode_bad_header', bytecode, context)
+        return { error: new HogInputRejectedError("Invalid HogQL bytecode, must start with '_H'"), durationMs: 0 }
     }
     if (bytecode !== null && bytecode !== undefined) {
         const vmState = typeof bytecode === 'object' && looksLikeVMState(bytecode)
