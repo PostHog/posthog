@@ -161,6 +161,7 @@ export const trendsAxisSettingsLogic = kea<trendsAxisSettingsLogicType>([
         openModal: ({ axis, series }) => {
             const entries = new Map<string, TrendsAxisEntry>()
             for (const result of values.indexedResults ?? []) {
+                // oxlint-disable-next-line react-doctor/js-index-maps
                 const rendered = series.find((item) => item.id === String(result.id))
                 const key = getTrendResultCustomizationKey(values.resultCustomizationBy, result, values.querySource)
                 // Comparison periods share a customization key and must move together.

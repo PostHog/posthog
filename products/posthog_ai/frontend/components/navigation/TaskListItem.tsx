@@ -33,6 +33,7 @@ function getHref(taskId: string): string {
 function TaskTypeIcon({ task }: { task: Task }): JSX.Element {
     return (
         <Tooltip title={getTaskSourceTooltip(task.origin_product, task.latest_run?.environment)} placement="right">
+            {/* oxlint-disable-next-line react-doctor/no-transition-all */}
             <span className="flex size-4 text-secondary opacity-50 group-hover:opacity-100 transition-all duration-50">
                 <TaskSourceIcon originProduct={task.origin_product} environment={task.latest_run?.environment} />
             </span>

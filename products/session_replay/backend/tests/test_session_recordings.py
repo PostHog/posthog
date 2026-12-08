@@ -39,6 +39,7 @@ from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value, uuid7
 from posthog.test.persons import create_person
 
+from products.session_replay.backend.facade import api as session_replay_api
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.logic.recording_listing import RecordingsListingResult
 from products.session_replay.backend.models import SessionRecording
@@ -208,6 +209,17 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         assert result["distinct_id"] == "test_user"
         assert result["viewed"] is False
 
+    def test_list_recordings_payload_includes_person_data(self) -> None:
+        create_person(team=self.team, distinct_ids=["payload_user"], properties={"email": "payload@example.com"})
+        self.produce_replay_summary(
+            "payload_user", "payload_session", (now() - relativedelta(days=1)).replace(microsecond=0)
+        )
+
+        payload = session_replay_api.list_recordings_payload(team=self.team, user=self.user, query=RecordingsQuery())
+
+        results = cast(list[dict], payload["results"])
+        assert [(r["id"], r["person"]["name"]) for r in results] == [("payload_session", "payload@example.com")]
+
     @parameterized.expand(
         [
             # originally for this table all order by was DESCENDING
@@ -324,7 +336,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         self.client.get(f"/api/projects/{self.team.id}/session_recordings?{params_string}")
 
         assert len(mock_query_lister.call_args_list) == 1
-        query_passed_to_mock: RecordingsQuery = mock_query_lister.call_args_list[0][0][0]
+        query_passed_to_mock: RecordingsQuery = mock_query_lister.call_args_list[0].kwargs["query"]
         maybe_the_filter = (
             query_passed_to_mock.console_log_filters[0] if query_passed_to_mock.console_log_filters else None
         )
@@ -1636,7 +1648,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
                 "products.session_replay.backend.logic.recording_snapshots.list_blocks", side_effect=exception
             ) as list_blocks,
             patch(
-                "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._gather_session_recording_sources.retry.sleep"
+                "products.session_replay.backend.presentation.views.recordings.SessionRecordingViewSet._gather_session_recording_sources.retry.sleep"
             ),
         ):
             session_id = str(uuid7())
@@ -1853,7 +1865,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         "products.session_replay.backend.facade.api.delete_recordings",
         return_value=[],
     )
-    @patch("products.session_replay.backend.api.session_recording_api.logger")
+    @patch("products.session_replay.backend.presentation.views.recordings.logger")
     def test_bulk_delete_logging(self, mock_logger, _mock_delete_recordings):
         create_person(
             team=self.team,
@@ -2622,7 +2634,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
             ),
         ]
     )
-    @patch("products.session_replay.backend.api.session_recording_api.logger")
+    @patch("products.session_replay.backend.presentation.views.recordings.logger")
     @patch("products.session_replay.backend.logic.recording_deletion.recording_api_client")
     def test_bulk_delete_with_recording_api_failure_logs_warning(
         self, _name, delete_behaviour, expected_failed_ids, mock_recording_api_client, mock_logger

@@ -31,12 +31,10 @@ from posthog.models.person.util import (
     DistinctIdForPerson,
     PersonDeletionConflict,
     PersonTombstone,
-    PersonTombstonePublication,
     _fetch_persons_by_distinct_ids_via_personhog,
     _fetch_persons_by_uuids_via_personhog,
     _paginated_get_distinct_ids_for_person,
     get_person_tombstones,
-    tombstone_persons_in_postgres,
     tombstone_persons_via_lifecycle,
 )
 from posthog.models.user import User
@@ -56,13 +54,12 @@ class PersonDeletionStep(StrEnum):
     QUEUE_TRAINING_DELETION = "queue_training_deletion"
     QUEUE_RECORDING_DELETION = "queue_recording_deletion"
     TOMBSTONE_POSTGRES = "tombstone_postgres"
-    PUBLISH_CLICKHOUSE_TOMBSTONE = "publish_clickhouse_tombstone"
     LOG_ACTIVITY = "log_activity"
 
 
 # Steps that run after the person's profile is deleted. A retry cannot resolve the person again,
 # so a failure here is reported but never retried.
-STEPS_AFTER_DELETION = frozenset({PersonDeletionStep.PUBLISH_CLICKHOUSE_TOMBSTONE, PersonDeletionStep.LOG_ACTIVITY})
+STEPS_AFTER_DELETION = frozenset({PersonDeletionStep.LOG_ACTIVITY})
 
 
 PERSON_DELETION_STEP_FAILURES_COUNTER = Counter(
@@ -207,7 +204,7 @@ def delete_persons_profile(
     queue_ai_training_deletion: bool = True,
     run: DeletionRun | None = None,
 ) -> PersonProfileDeletionResult:
-    """Tombstone the persons in Postgres and publish their ClickHouse tombstones.
+    """Tombstone the persons through the lifecycle saga.
 
     Activity logging is performed only when ``organization_id`` is provided (i.e. from a
     DRF endpoint). Dagster ops should leave it and ``actor`` as None.
@@ -233,13 +230,8 @@ class PersonTombstoneFailed(Exception):
     """The Postgres tombstone failed for some persons, so they are still live and a retry must resolve them again."""
 
 
-def tombstone_and_publish_persons(
-    team_id: int, persons: builtins.list[Person], *, run: DeletionRun | None = None
-) -> int:
-    """Raise PersonTombstoneFailed when a Postgres tombstone fails, because that person is still live.
-
-    A failed ClickHouse publish does not raise: the ClickHouse deletion sweep republishes from the tombstone queue.
-    """
+def tombstone_persons(team_id: int, persons: builtins.list[Person], *, run: DeletionRun | None = None) -> int:
+    """Raise PersonTombstoneFailed when a Postgres tombstone fails, because that person is still live."""
     result = delete_persons_profile(
         team_id,
         persons,
@@ -265,8 +257,8 @@ QUEUED_DELETION_DISTINCT_ID_PAGE_SIZE = 5000
 # chunk cannot pile up on a worker; the bound is this cap plus one person's worth of IDs.
 QUEUED_DELETION_DISTINCT_IDS_PER_BATCH = 20_000
 
-# The replica tombstones each RPC in one transaction, and its distinct-ID update can read from disk for
-# every row. This cap keeps that update well under the replica's bulk statement timeout. The step batch
+# The identity server tombstones each RPC in one transaction, and its distinct-ID update can read from disk
+# for every row. This cap keeps that update well under the statement timeout. The step batch
 # above stays larger, so the other deletion steps keep their batching.
 TOMBSTONE_DISTINCT_IDS_PER_RPC = 1_000
 
@@ -292,10 +284,10 @@ class _DeletedPerson:
     tombstone_version: int | None
 
 
-def tombstone_and_publish_persons_by_uuids(
+def tombstone_persons_by_uuids(
     team_id: int, person_uuids: builtins.list[str], *, run: DeletionRun | None = None
 ) -> int:
-    """Like tombstone_and_publish_persons, but read distinct IDs in batches, page heavy persons, and bound each RPC."""
+    """Like tombstone_persons, but read distinct IDs in batches, page heavy persons, and bound each RPC."""
     from posthog.personhog_client.client import personhog_call
 
     def _fetch_distinct_ids(person_id: int) -> builtins.list[DistinctIdForPerson]:
@@ -331,7 +323,7 @@ def tombstone_and_publish_persons_by_uuids(
 
 
 def _tombstone_batch_and_release(team_id: int, persons: builtins.list[Person], run: DeletionRun | None) -> int:
-    tombstoned = tombstone_and_publish_persons(team_id, persons, run=run)
+    tombstoned = tombstone_persons(team_id, persons, run=run)
     # The resolved persons outlive their batch, so drop their ID strings to hold one batch of them at a time.
     for person in persons:
         person._distinct_ids = None
@@ -573,7 +565,7 @@ def _tombstone_and_delete_persons(
     organization_id: uuid_lib.UUID | None,
     run: DeletionRun | None,
 ) -> PersonProfileDeletionResult:
-    """Tombstone each person in Postgres, publish the ClickHouse tombstones, then log the deletions.
+    """Delete each person through the lifecycle saga, then log the deletions.
 
     The activity log is written last so that a failed Postgres tombstone followed by a retry
     does not produce duplicate log rows (and the CDP events they fan out to). Logging needs
@@ -583,7 +575,7 @@ def _tombstone_and_delete_persons(
     raising would hide a completed deletion behind an error.
     """
     failures: builtins.list[PersonDeletionFailure] = []
-    deleted = _tombstone_persons_at_exact_versions(team_id, persons, failures, run or DeletionRun.fresh())
+    deleted = _tombstone_persons_via_lifecycle(team_id, persons, failures, run or DeletionRun.fresh())
 
     if organization_id is not None and deleted:
         try:
@@ -640,60 +632,6 @@ def _logged_deletion_versions(team_id: int, person_ids: builtins.list[int]) -> d
 
 def _deletion_already_logged(logged_versions: set[int | None], tombstone_version: int | None) -> bool:
     return tombstone_version in logged_versions or None in logged_versions
-
-
-def _tombstone_persons_at_exact_versions(
-    team_id: int,
-    persons: builtins.list[Person],
-    failures: builtins.list[PersonDeletionFailure],
-    run: DeletionRun,
-) -> builtins.list[_DeletedPerson]:
-    """Tombstone Postgres first, then publish ClickHouse tombstones at the versions it wrote.
-
-    Postgres goes first because only the replica knows the versions. A person whose Postgres
-    tombstone landed is deleted, so it is counted and logged even when the ClickHouse publish
-    fails; that failure gets its own step and the weekly deletion sweep republishes it.
-
-    On the leader write path the identity server's fenced saga does the whole job: it tells
-    the person's leader before the row changes, and its publish outbox and the person changelog
-    carry the ClickHouse rows, so nothing is published from here. The replica path must not
-    serve a delete once writes go through the leader: the replica never tells the leader, so
-    the leader's cached person outlives the tombstone and its next write revives the person.
-    """
-    if settings.PERSONHOG_WRITE_PATH == "leader":
-        return _tombstone_persons_via_lifecycle(team_id, persons, failures, run)
-
-    deleted: builtins.list[_DeletedPerson] = []
-    person_by_uuid = {person.uuid: person for person in persons}
-    publication = PersonTombstonePublication(team_id=team_id)
-
-    for batch in _batches_by_distinct_id_count(persons, max_persons=None):
-        uuids = [person.uuid for person in batch]
-        try:
-            tombstones = tombstone_persons_in_postgres(team_id, uuids)
-        except Exception as exc:
-            tombstones = _committed_tombstones(team_id, uuids, exc, failures)
-        to_publish = [
-            (tombstone, person_by_uuid[tombstone.uuid].created_at)
-            for tombstone in tombstones
-            if tombstone.uuid in person_by_uuid
-        ]
-        deleted.extend(
-            _DeletedPerson(person=person_by_uuid[tombstone.uuid], tombstone_version=tombstone.version)
-            for tombstone, _ in to_publish
-        )
-        publication.publish(to_publish)
-
-    publication.await_and_ack()
-    for failure in publication.failures:
-        _record_step_failure(
-            failures,
-            step=PersonDeletionStep.PUBLISH_CLICKHOUSE_TOMBSTONE,
-            team_id=team_id,
-            exc=failure.error,
-            person_uuids=[failure.person_uuid],
-        )
-    return deleted
 
 
 def _tombstone_persons_via_lifecycle(
@@ -777,8 +715,8 @@ def _committed_tombstones(
     """Return the tombstones a failed RPC committed, and record every other person as a failure.
 
     When the check itself fails, every person in the batch is recorded, under an error that
-    says the state is unknown rather than still live: a person the RPC did commit is deleted
-    and queued for the weekly sweep, but not counted or logged here.
+    says the state is unknown rather than still live: a person the RPC did commit is deleted,
+    but not counted or logged here.
     """
     try:
         stored = get_person_tombstones(team_id, person_uuids)
@@ -804,7 +742,7 @@ def _committed_tombstones(
 
 
 def _batches_by_distinct_id_count(
-    persons: builtins.list[Person], *, max_persons: int | None = None
+    persons: builtins.list[Person], *, max_persons: int
 ) -> Iterator[builtins.list[Person]]:
     """Group persons so one RPC carries at most TOMBSTONE_DISTINCT_IDS_PER_RPC distinct IDs.
 

@@ -634,7 +634,16 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
         if serializer_data is None:
             raise Exception(f"Unrecognized operation: {payload['operation']}")
 
-        update_flag(self, serializer_data, team=self.team, user=http_request.user, request=http_request)
+        from products.feature_flags.backend.api.feature_flag import SCHEDULED_FLAG_CHANGE_APPLY
+
+        update_flag(
+            self,
+            serializer_data,
+            team=self.team,
+            user=http_request.user,
+            request=http_request,
+            serializer_context={SCHEDULED_FLAG_CHANGE_APPLY: True},
+        )
 
     @property
     def uses_cohorts(self) -> bool:

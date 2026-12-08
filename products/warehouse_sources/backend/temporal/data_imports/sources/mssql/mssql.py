@@ -84,9 +84,11 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs, SourceResponse
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.mssql import MSSQLSourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.connection import (
+    MSSQL_RESPONSE_TOO_LARGE_ERROR,
     MSSQL_SERVER_UNREACHABLE_ERROR,
     MSSQLRedirectError,
     close_connection,
+    lift_size_limits,
     open_connection,
     restart_deadline,
 )
@@ -172,6 +174,13 @@ MSSQL_SOCKET_TIMEOUT_MARGIN_SECONDS = 60
 MSSQL_METADATA_SOCKET_TIMEOUT_SECONDS = MSSQL_SCHEMA_DISCOVERY_DEADLINE_SECONDS + MSSQL_SOCKET_TIMEOUT_MARGIN_SECONDS
 MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS = MSSQL_FIRST_BATCH_DEADLINE_SECONDS + MSSQL_SOCKET_TIMEOUT_MARGIN_SECONDS
 MSSQL_NEXT_BATCH_SOCKET_TIMEOUT_SECONDS = MSSQL_NEXT_BATCH_DEADLINE_SECONDS + MSSQL_SOCKET_TIMEOUT_MARGIN_SECONDS
+
+# The most bytes a metadata connection may receive, and the most column values it may read. Schema
+# discovery reads the whole catalog with `fetchall`, and both limits are far above the catalog of a
+# large database. The connection that reads rows lifts both after its catalog read, because it streams
+# in batches.
+MSSQL_METADATA_MAX_BYTES = 256 * 1024 * 1024
+MSSQL_METADATA_MAX_VALUES = 10_000_000
 
 # Stable prefix, matched by `MSSQLSource.get_non_retryable_errors`.
 MSSQL_METADATA_TIMEOUT_ERROR = "SQL Server did not answer in time"
@@ -285,6 +294,20 @@ _NAMED_INSTANCE_ERROR = "SQL Server named instances are not supported"
 # `MSSQLSource.get_non_retryable_errors`). Kept as a stable prefix so the match stays clear of the
 # volatile schema/table name that follows it.
 _TABLE_NOT_FOUND_ERROR = "Table not found when reading column metadata"
+
+
+_LOCK_TIMEOUT_ERROR_NUMBER = 1222
+
+
+def _is_connection_failure(error: BaseException) -> bool:
+    """True when the connection dropped, timed out, waited too long for a lock, or went over its size limits.
+
+    A catalog read that may fall back to a guess must not do so on one of these, because the catalog
+    did not answer. The guess would be saved as if it were the answer.
+    """
+    too_large = isinstance(error, pytds.OperationalError) and MSSQL_RESPONSE_TOO_LARGE_ERROR in str(error)
+    lock_timeout = isinstance(error, pytds.DatabaseError) and error.number == _LOCK_TIMEOUT_ERROR_NUMBER
+    return too_large or lock_timeout or isinstance(error, TimeoutError) or _is_transient_connection_error(error)
 
 
 def _is_transient_connection_error(error: BaseException) -> bool:
@@ -1109,10 +1132,11 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
         transaction would only stay open on the customer's server for as long as the read takes.
 
         `lock_timeout_ms` limits how long each statement on this connection waits for a lock.
-        `socket_timeout_seconds` limits all the work on this connection, see `open_connection`.
-        The defaults suit metadata work. The connection that reads the rows passes
-        `MSSQL_ROW_READ_LOCK_TIMEOUT_MS` and `MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS`, and restarts
-        the limit for each batch.
+        `socket_timeout_seconds`, `MSSQL_METADATA_MAX_BYTES` and `MSSQL_METADATA_MAX_VALUES` limit all the
+        work on this connection, see `open_connection`. The defaults suit metadata work. The connection that
+        reads the rows passes `MSSQL_ROW_READ_LOCK_TIMEOUT_MS` and `MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS`.
+        It lifts the size limits with `lift_size_limits` after its catalog read, and restarts the time
+        limit for each batch.
 
         A direct connection dials only the addresses the host check approved, see `_pinned_addresses`.
         """
@@ -1134,6 +1158,8 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                     password=config.password,
                     login_timeout_seconds=MSSQL_LOGIN_TIMEOUT_SECONDS,
                     work_timeout_seconds=socket_timeout_seconds,
+                    work_max_bytes=MSSQL_METADATA_MAX_BYTES,
+                    work_max_values=MSSQL_METADATA_MAX_VALUES,
                     # Without it the driver still encrypts when the server requires encryption.
                     require_encryption=bool(config.require_encryption),
                 )
@@ -1292,6 +1318,9 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                 if display in result:
                     pks[display].append(column_name)
         except Exception as e:
+            # Without a detected key, discovery guesses `id` as the merge key.
+            if _is_connection_failure(e):
+                raise
             structlog.get_logger().warning("Failed to detect primary keys for MSSQL schemas", exc_info=e)
             return result
 
@@ -1398,6 +1427,9 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                         if display in result:
                             result[display].add(column_name)
         except Exception as e:
+            # Unknown indexes count as present, which hides the warning for an unindexed incremental field.
+            if _is_connection_failure(e):
+                raise
             structlog.get_logger().warning("Failed to detect leading index columns for MSSQL schemas", exc_info=e)
             return None
 
@@ -1441,7 +1473,8 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
 
         A filtered index is unique only for the rows it covers, and the server does not use a
         disabled one. The type is the base type, so a key of an alias type keeps its real order.
-        A failure returns no indexes, and the read then takes the single query.
+        A connection failure is raised. Any other failure returns no indexes, and the read then
+        takes the single query.
         """
         query = """
             SELECT i.name, i.type, i.is_primary_key, c.name, ty.name, c.is_nullable
@@ -1464,6 +1497,8 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
             cursor.execute(query, {"schema": schema, "table_name": table_name})
             rows = cast("list[tuple[str, int, bool, str, str, bool]]", cursor.fetchall() or [])
         except Exception as e:
+            if _is_connection_failure(e):
+                raise
             logger.debug(f"Could not read the unique indexes: {e}", exc_info=e)
             return []
 
@@ -1857,9 +1892,13 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                 with connection.cursor() as cursor:
                     fresh_table = self.get_table_metadata(cursor, schema, table_name)
             except Exception as e:
-                if _is_transient_connection_error(e):
+                if _is_connection_failure(e):
                     raise
                 logger.debug(f"Could not re-read the catalog before streaming: {e}", exc_info=e)
+                fresh_table = None
+            # The catalog read runs under the size limits of `connect`, and the rows stream without them.
+            lift_size_limits(connection)
+            if fresh_table is None:
                 return setup_projection, setup.column_types
             return _resolve_projection(fresh_table, primary_keys), _column_types(fresh_table)
 
