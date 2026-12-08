@@ -163,6 +163,7 @@ function DashboardHeader({
                         <SearchableMenubarMenu label="Help">
                             <SearchableMenubarItem
                                 render={
+                                    // eslint-disable-next-line react/forbid-elements -- the docs are another site, so no router link applies
                                     <a
                                         href="https://posthog.com/docs/product-analytics/dashboards"
                                         target="_blank"
