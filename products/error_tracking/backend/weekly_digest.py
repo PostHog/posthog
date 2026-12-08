@@ -11,6 +11,9 @@ import structlog
 from posthog.schema import HogQLFilters
 
 from posthog.clickhouse.query_tagging import tag_queries
+from posthog.dataclasses import frozen
+from posthog.exceptions import ClickHouseAtCapacity
+from posthog.ingress.dispatch.database import bounded_statement_timeout
 from posthog.models import Team
 from posthog.schema_enums import ProductKey
 
@@ -23,12 +26,18 @@ logger = structlog.get_logger(__name__)
 # join when test-account filters include person properties) legitimately run past 60s. Matches
 # the error_tracking ClickHouse profile's execution ceiling — keep the two in sync.
 DIGEST_MAX_EXECUTION_TIME_SECONDS = 120
-DIGEST_ISSUE_PAGE_SIZE = 100
-DIGEST_MAX_ISSUE_PAGES = 10
+DIGEST_ISSUE_CANDIDATE_LIMIT = 1000
 
 
 class WeeklyDigestIssueStateError(Exception):
     pass
+
+
+@frozen
+class _DigestIssueRanking:
+    top_rows: list | None
+    new_rows: list | None
+    deadline: float
 
 
 def get_org_ids_with_exceptions() -> list[str]:
@@ -285,12 +294,23 @@ def get_daily_exception_counts(team: Team, daily_rows: list | None = None) -> li
     return daily_counts
 
 
-def _query_issue_rows(team: Team, filter_test_accounts: bool = True) -> list:
-    """Rank issue candidates using filtered events and current Postgres status.
+def _remaining_issue_query_seconds(deadline: float) -> int:
+    remaining = int(deadline - time.monotonic())
+    if remaining <= 0:
+        raise TimeoutError("Weekly digest issue query deadline exceeded")
+    return remaining
 
-    Each page contains both new and older issues. Five active issues per group are enough
-    to select both digest lists. Stop when both groups are complete or the query budget expires.
-    """
+
+def _completed_issue_rows(rows: list, active_ids: set[str], group: int) -> list | None:
+    group_rows = [row for row in rows if row[3] == group]
+    active_rows = [row for row in group_rows if str(row[0]) in active_ids][:5]
+    if len(active_rows) == 5 or len(group_rows) < DIGEST_ISSUE_CANDIDATE_LIMIT:
+        return active_rows
+    return None
+
+
+def _query_issue_rows(team: Team, filter_test_accounts: bool = True, *, new_only: bool = False) -> _DigestIssueRanking:
+    """Rank one bounded candidate set with filtered events and current Postgres status."""
     from posthog.hogql import ast
     from posthog.hogql.constants import HogQLGlobalSettings
     from posthog.hogql.query import execute_hogql_query
@@ -299,16 +319,11 @@ def _query_issue_rows(team: Team, filter_test_accounts: bool = True) -> list:
     from posthog.clickhouse.workload import Workload
 
     tag_queries(product=ProductKey.ERROR_TRACKING, team_id=team.pk, name="weekly_digest:issue_rows")
-    active_rows: dict[int, list] = {0: [], 1: []}
-    complete = {0: False, 1: False}
     deadline = time.monotonic() + DIGEST_MAX_EXECUTION_TIME_SECONDS
     try:
-        for page in range(DIGEST_MAX_ISSUE_PAGES):
-            remaining = int(deadline - time.monotonic())
-            if remaining <= 0:
-                raise TimeoutError("Weekly digest issue query deadline exceeded")
-            response = execute_hogql_query(
-                query="""
+        remaining = _remaining_issue_query_seconds(deadline)
+        response = execute_hogql_query(
+            query="""
                     SELECT
                         issue_id,
                         sum(day_count) AS occurrence_count,
@@ -329,43 +344,47 @@ def _query_issue_rows(team: Team, filter_test_accounts: bool = True) -> list:
                         GROUP BY issue_id, day
                     )
                     GROUP BY issue_id
+                    HAVING NOT {new_only} OR is_new = 1
                     ORDER BY occurrence_count DESC, issue_id DESC
-                    LIMIT {page_size} OFFSET {offset} BY is_new
+                    LIMIT {candidate_limit} BY is_new
                     LIMIT {max_rows}
                 """,
-                team=team,
-                placeholders={
-                    "page_size": ast.Constant(value=DIGEST_ISSUE_PAGE_SIZE),
-                    "offset": ast.Constant(value=page * DIGEST_ISSUE_PAGE_SIZE),
-                    "max_rows": ast.Constant(value=2 * DIGEST_ISSUE_PAGE_SIZE),
-                },
-                filters=HogQLFilters(filterTestAccounts=filter_test_accounts),
-                workload=Workload.OFFLINE,
-                ch_user=ClickHouseUser.ERROR_TRACKING,
-                settings=HogQLGlobalSettings(max_execution_time=remaining),
-            )
-            rows = response.results or []
+            team=team,
+            placeholders={
+                "candidate_limit": ast.Constant(value=DIGEST_ISSUE_CANDIDATE_LIMIT),
+                "max_rows": ast.Constant(value=(1 if new_only else 2) * DIGEST_ISSUE_CANDIDATE_LIMIT),
+                "new_only": ast.Constant(value=new_only),
+            },
+            filters=HogQLFilters(filterTestAccounts=filter_test_accounts),
+            workload=Workload.OFFLINE,
+            ch_user=ClickHouseUser.ERROR_TRACKING,
+            settings=HogQLGlobalSettings(max_execution_time=remaining),
+            send_receive_timeout=remaining,
+        )
+        rows = response.results or []
+        with bounded_statement_timeout(_remaining_issue_query_seconds(deadline) * 1000, aliases=[DEFAULT_DB_ALIAS]):
             active_ids = {
                 str(issue_id)
                 for issue_id in ErrorTrackingIssue.objects.using(DEFAULT_DB_ALIAS)
                 .filter(team=team, id__in=[row[0] for row in rows], status=ErrorTrackingIssue.Status.ACTIVE)
                 .values_list("id", flat=True)
             }
-            for group in (0, 1):
-                if complete[group]:
-                    continue
-                group_rows = [row for row in rows if row[3] == group]
-                active_rows[group].extend(row for row in group_rows if str(row[0]) in active_ids)
-                active_rows[group] = active_rows[group][:5]
-                complete[group] = len(active_rows[group]) == 5 or len(group_rows) < DIGEST_ISSUE_PAGE_SIZE
-            if all(complete.values()):
-                return active_rows[0] + active_rows[1]
+        _remaining_issue_query_seconds(deadline)
+    except ClickHouseAtCapacity:
+        raise
     except Exception as error:
         raise WeeklyDigestIssueStateError("Weekly digest issue query failed") from error
-    raise WeeklyDigestIssueStateError("Weekly digest issue query page limit exceeded")
+
+    new_rows = _completed_issue_rows(rows, active_ids, 1)
+    old_rows = _completed_issue_rows(rows, active_ids, 0)
+    return _DigestIssueRanking(
+        top_rows=old_rows + new_rows if not new_only and old_rows is not None and new_rows is not None else None,
+        new_rows=new_rows,
+        deadline=deadline,
+    )
 
 
-def _issues_payload(issue_rows: list, team: Team) -> list[dict]:
+def _issues_payload(issue_rows: list, team: Team, deadline: float) -> list[dict]:
     """Top 5 of the given ranked rows, hydrated with issue names from Postgres."""
     ranked = sorted(issue_rows, key=lambda row: row[1], reverse=True)
     if not ranked:
@@ -373,28 +392,35 @@ def _issues_payload(issue_rows: list, team: Team) -> list[dict]:
 
     ranked = [(issue_id, occurrence_count, daily_counts) for issue_id, occurrence_count, daily_counts, _ in ranked]
     issue_ids = [row[0] for row in ranked]
-    issues_by_id = {
-        str(issue.id): issue
-        for issue in ErrorTrackingIssue.objects.using(DEFAULT_DB_ALIAS).filter(
-            team=team, id__in=issue_ids, status=ErrorTrackingIssue.Status.ACTIVE
-        )
-    }
-    ranked = [row for row in ranked if str(row[0]) in issues_by_id][:5]
-    return _build_issues_list(ranked, issues_by_id, team)
+    with bounded_statement_timeout(_remaining_issue_query_seconds(deadline) * 1000, aliases=[DEFAULT_DB_ALIAS]):
+        issues_by_id = {
+            str(issue.id): issue
+            for issue in ErrorTrackingIssue.objects.using(DEFAULT_DB_ALIAS).filter(
+                team=team, id__in=issue_ids, status=ErrorTrackingIssue.Status.ACTIVE
+            )
+        }
+        ranked = [row for row in ranked if str(row[0]) in issues_by_id][:5]
+        issues = _build_issues_list(ranked, issues_by_id, team)
+    _remaining_issue_query_seconds(deadline)
+    return issues
 
 
-def get_top_issues_for_team(team: Team, issue_rows: list | None = None) -> list[dict]:
+def get_top_issues_for_team(team: Team, issue_rows: _DigestIssueRanking | None = None) -> list[dict]:
     """Top 5 issues by occurrence count for the last 7 days with sparkline data."""
     if issue_rows is None:
         issue_rows = _query_issue_rows(team)
-    return _issues_payload(issue_rows, team)
+    if issue_rows.top_rows is None:
+        raise WeeklyDigestIssueStateError("Weekly digest top issue candidate limit exceeded")
+    return _issues_payload(issue_rows.top_rows, team, issue_rows.deadline)
 
 
-def get_new_issues_for_team(team: Team, issue_rows: list | None = None) -> list[dict]:
+def get_new_issues_for_team(team: Team, issue_rows: _DigestIssueRanking | None = None) -> list[dict]:
     """Top 5 issues first seen in the last 7 days ranked by occurrence count with sparkline data."""
     if issue_rows is None:
-        issue_rows = _query_issue_rows(team)
-    return _issues_payload([row for row in issue_rows if row[3]], team)
+        issue_rows = _query_issue_rows(team, new_only=True)
+    if issue_rows.new_rows is None:
+        raise WeeklyDigestIssueStateError("Weekly digest new issue candidate limit exceeded")
+    return _issues_payload(issue_rows.new_rows, team, issue_rows.deadline)
 
 
 def _build_issues_list(results: list, issues_by_id: dict, team: Team) -> list[dict]:
@@ -499,8 +525,13 @@ def build_team_digest_data(
     issue_lists_unavailable = False
     try:
         issue_rows = _query_issue_rows(team, filter_test_accounts)
-        top_issues = get_top_issues_for_team(team, issue_rows)
-        new_issues = get_new_issues_for_team(team, issue_rows)
+        top_issues = get_top_issues_for_team(team, issue_rows) if issue_rows.top_rows is not None else []
+        new_issues = get_new_issues_for_team(team, issue_rows) if issue_rows.new_rows is not None else []
+        issue_lists_unavailable = issue_rows.top_rows is None or issue_rows.new_rows is None
+        if issue_lists_unavailable:
+            logger.warning("et_weekly_digest.issue_candidate_limit", team_id=team.pk)
+    except ClickHouseAtCapacity:
+        raise
     except Exception:
         logger.exception("et_weekly_digest.issue_lists_unavailable", team_id=team.pk)
         top_issues = []

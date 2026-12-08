@@ -489,9 +489,7 @@ class TestSendOrgDigest(ClickhouseTestMixin, APIBaseTest):
             else nullcontext()
         )
         candidate_limit = (
-            patch.multiple(
-                "products.error_tracking.backend.weekly_digest", DIGEST_MAX_ISSUE_PAGES=1, DIGEST_ISSUE_PAGE_SIZE=1
-            )
+            patch.multiple("products.error_tracking.backend.weekly_digest", DIGEST_ISSUE_CANDIDATE_LIMIT=1)
             if failure_source == "candidate_limit"
             else nullcontext()
         )

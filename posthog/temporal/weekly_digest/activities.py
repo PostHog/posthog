@@ -543,7 +543,7 @@ def _generate_error_issue_lookup(input: GenerateDigestDataBatchInput) -> None:
         except Exception as e:
             logger.warning(
                 f"Failed to count error issue occurrences for team {team.id}, skipping error issues...",
-                error=str(e),
+                error=repr(e.__cause__ or e),
                 team_id=team.id,
             )
             del issues_by_team[team.id]

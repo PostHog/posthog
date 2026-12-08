@@ -54,7 +54,13 @@ Generated via `team_data_key(digest_key, TeamDataKey.*, team_id)`.
 Each Postgres-backed generator reads a team id range with two queries, one for the eligible teams and one for the data, and writes its keys in one Redis pipeline.
 A team with no data of a kind gets no key for it; organization aggregation substitutes an empty default for a missing key.
 The two ClickHouse-backed generators work per range too: expiring recordings are counted for the whole range in one grouped query, and usage trends first find the teams with events in the window in one query, then run the per-team HogQL query for those teams only.
-New error issues come from one range-wide Postgres query, which finds the teams with new issues. For each of those teams, the error tracking digest query then ranks and counts the new issues. A team whose issue query fails has no error issue list in the email. Other sections remain available.
+New error issues come from one range-wide Postgres query, which finds the teams with new issues.
+For each of those teams, one bounded Error Tracking query ranks and counts only new issues, then checks their current Postgres status.
+The Error Tracking email checks new and older candidates in one query and keeps each completed issue list when the other ranking reaches its candidate limit.
+Both paths use the offline workload and bound ClickHouse I/O and Postgres statements with the remaining query budget.
+Capacity errors reach the existing retry paths.
+A team whose new issue query fails has no error issue list in the general email.
+Other sections remain available.
 
 | `TeamDataKey` enum      | Key Pattern                                    | Contents                                       |
 | ----------------------- | ---------------------------------------------- | ---------------------------------------------- |

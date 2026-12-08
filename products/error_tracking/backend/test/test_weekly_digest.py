@@ -10,6 +10,10 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.schema import HogQLQueryResponse
+
+from posthog.clickhouse.client import sync_execute
+from posthog.exceptions import ClickHouseAtCapacity
 from posthog.models import Team, User
 from posthog.models.organization import Organization
 from posthog.models.utils import uuid7
@@ -24,6 +28,7 @@ from products.error_tracking.backend.models import (
 )
 from products.error_tracking.backend.weekly_digest import (
     auto_select_project_for_user,
+    build_team_digest_data,
     get_crash_free_sessions,
     get_daily_exception_counts,
     get_exception_counts,
@@ -201,7 +206,7 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
         assert len(result) == 7
         assert all(d["count"] == 0 for d in result)
 
-    def test_get_top_issues_for_team(self):
+    def test_get_top_issues_for_team(self) -> None:
         issue_a = self._create_issue(name="FrequentError", description="happens a lot")
         issue_b = self._create_issue(name="RareError", description="happens rarely")
 
@@ -211,7 +216,11 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
             self._create_exception_event(issue_id=issue_b.id)
         flush_persons_and_events()
 
-        result = get_top_issues_for_team(self.team)
+        with patch("posthog.hogql.query.sync_execute", wraps=sync_execute) as execute:
+            result = get_top_issues_for_team(self.team)
+
+        assert execute.call_count == 1
+        assert 0 < execute.call_args.kwargs["send_receive_timeout"] <= 120
 
         assert len(result) == 2
         assert result[0]["name"] == "FrequentError"
@@ -288,8 +297,7 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
                 sync_issues_to_clickhouse(issue_ids=inactive_ids, team_id=self.team.pk)
         flush_persons_and_events()
 
-        with patch("products.error_tracking.backend.weekly_digest.DIGEST_ISSUE_PAGE_SIZE", 3, create=True):
-            result = get_issues(self.team)
+        result = get_issues(self.team)
         assert len(result) == min(5, active_count)
         assert all(str(issue["id"]) in active_ids for issue in result)
 
@@ -324,6 +332,66 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
     def test_get_new_issues_empty_when_none(self):
         result = get_new_issues_for_team(self.team)
         assert result == []
+
+    @parameterized.expand(["new_only", "digest"])
+    def test_completed_new_issues_survive_incomplete_older_ranking(self, caller: str) -> None:
+        new_issue = self._create_issue(name="NewError")
+        self._create_exception_event(issue_id=new_issue.id)
+        for _ in range(2):
+            old_issue = self._create_issue(name="OldError")
+            ErrorTrackingIssueFingerprintV2.objects.filter(issue=old_issue).update(
+                first_seen=timezone.now() - timedelta(days=14)
+            )
+            ErrorTrackingIssue.objects.filter(id=old_issue.id).update(
+                status=ErrorTrackingIssue.Status.RESOLVED, created_at=timezone.now() - timedelta(days=14)
+            )
+            with patch("products.error_tracking.backend.models.time") as mock_time:
+                mock_time.time.return_value = time.time() + 10
+                sync_issues_to_clickhouse(issue_ids=[old_issue.id], team_id=self.team.pk)
+            self._create_exception_event(issue_id=old_issue.id)
+        flush_persons_and_events()
+
+        with patch("products.error_tracking.backend.weekly_digest.DIGEST_ISSUE_CANDIDATE_LIMIT", 2):
+            if caller == "new_only":
+                issues = get_new_issues_for_team(self.team)
+            else:
+                section = build_team_digest_data(self.team)
+                assert section is not None
+                assert section["top_issues"] == []
+                assert section["issue_lists_unavailable"] is True
+                issues = section["new_issues"]
+        assert [str(issue["id"]) for issue in issues] == [str(new_issue.id)]
+
+    @parameterized.expand(["new_only", "digest"])
+    def test_capacity_errors_reach_digest_retry(self, caller: str) -> None:
+        with patch(
+            "posthog.hogql.query.execute_hogql_query",
+            side_effect=[ClickHouseAtCapacity(), HogQLQueryResponse(results=[[0, 0, 0, 0]])],
+        ):
+            with self.assertRaises(ClickHouseAtCapacity):
+                if caller == "new_only":
+                    get_new_issues_for_team(self.team)
+                else:
+                    build_team_digest_data(self.team, daily_rows=[(timezone.now().date() - timedelta(days=1), 1, 0)])
+
+    @parameterized.expand(["clickhouse", "postgres", "details"])
+    def test_expired_issue_query_keeps_only_summary(self, boundary: str) -> None:
+        issue = self._create_issue()
+        self._create_exception_event(issue_id=issue.id)
+        flush_persons_and_events()
+        clocks = {
+            "clickhouse": [0, 0, 121],
+            "postgres": [0, 0, 1, 121],
+            "details": [0, 0, 1, 2, 3, 121],
+        }
+        with patch("products.error_tracking.backend.weekly_digest.time") as clock:
+            clock.monotonic.side_effect = clocks[boundary]
+            section = build_team_digest_data(self.team, daily_rows=[(timezone.now().date() - timedelta(days=1), 1, 0)])
+        assert section is not None
+        assert section["exception_count"] == 1
+        assert section["top_issues"] == []
+        assert section["new_issues"] == []
+        assert section["issue_lists_unavailable"] is True
 
     def test_summary_not_suppressed_by_high_issue_cardinality(self):
         # 101+ prior-week issues used to fill HogQL's injected LIMIT 100 and truncate away the current week

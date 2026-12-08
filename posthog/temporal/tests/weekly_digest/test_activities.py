@@ -1096,6 +1096,24 @@ def test_generate_usage_trends_lookup_waits_out_a_busy_clickhouse(team, redis_se
 
 
 @pytest.mark.django_db
+def test_generate_error_issue_lookup_waits_out_a_busy_clickhouse(
+    team: Team, redis_servers: FakeRedisServers, common_input: CommonInput, digest: Digest
+) -> None:
+    issue_id = create_issue(team_id=team.id, name="TypeError", created_at=digest.period_start + timedelta(hours=1))
+    with (
+        patch(
+            "posthog.hogql.query.execute_hogql_query",
+            side_effect=[ClickHouseAtCapacity(), HogQLQueryResponse(results=[[str(issue_id), 3, [3], 1]])],
+        ),
+        patch("posthog.temporal.common.utils.time.sleep"),
+    ):
+        run_sync(generate_error_issue_lookup, batch_input(team, digest, common_input))
+
+    stored = json.loads(redis_servers.digest.get(team_data_key(digest.key, TeamDataKey.ERROR_ISSUES, team.id)))
+    assert [(issue["id"], issue["occurrence_count"]) for issue in stored] == [(str(issue_id), 3)]
+
+
+@pytest.mark.django_db
 def test_generate_recording_lookup_waits_out_a_busy_clickhouse(team, redis_servers, common_input, digest):
     with (
         patch(
