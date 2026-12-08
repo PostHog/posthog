@@ -290,7 +290,9 @@ export class RequestStateResolver {
         // resolves — so the tool-definition scan can't discover it; join it in explicitly.
         // MCP_EXEC_SKILLS_FEATURE_FLAG gates the `learn` skill commands, MCP_SKILLS_EXTENSION_FLAG the same skills
         // served through the skills protocol extension, MCP_INBOX_FIRST_FLAG and MCP_SELF_DRIVING_NUDGE_FLAG a prompt
-        // section each, and MCP_TIME_SERIES_CHARTS_FLAG the chart data block on tool results.
+        // section each, and MCP_TIME_SERIES_CHARTS_FLAG the chart data block on tool results. Each flag in
+        // MCP_STAMPED_EXPERIMENT_FLAGS, including feature-flags-mcp-launch, is also recorded on $mcp_tool_call as
+        // $feature/<key>.
         const allFlagKeys = [
             ...new Set([
                 ...getRequiredFeatureFlags(),
@@ -691,7 +693,8 @@ export class RequestStateResolver {
             return { flags: {}, payloads: {} }
         }
         // Enable product surfaces locally because the analytics flag client is disabled there.
-        // Recruitment, intent, guidance, Inbox-first, Inbox nudge, chart and get-started experiments stay off so ordinary development keeps the default behavior.
+        // Recruitment, chart, get-started, guidance and every MCP_STAMPED_EXPERIMENT_FLAGS experiment stay off so ordinary
+        // development keeps the default behavior. Adding a flag to that list turns it off locally too.
         if (isLocalApi()) {
             return {
                 flags: Object.fromEntries(
