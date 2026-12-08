@@ -556,6 +556,7 @@ class TestSavedQuery(APIBaseTest):
             ("patch_query", "patch", "", {"query": {"kind": "HogQLQuery", "query": "SELECT 2 AS a"}}),
             ("patch_name", "patch", "", {"name": "renamed_endpoint_view"}),
             ("patch_sync_frequency", "patch", "", {"sync_frequency": "never"}),
+            ("patch_is_test", "patch", "", {"is_test": True}),
             ("upsert_query", "upsert", "", {"query": {"kind": "HogQLQuery", "query": "SELECT 2 AS a"}}),
             ("delete", "delete", "", None),
             ("materialize", "post", "materialize/", {}),
@@ -565,6 +566,8 @@ class TestSavedQuery(APIBaseTest):
     def test_endpoint_view_refuses_warehouse_writes(
         self, _case: str, method: str, action: str, body: dict[str, Any] | None
     ) -> None:
+        self.user.is_staff = True
+        self.user.save()
         table = DataWarehouseTable.objects.create(
             team=self.team, name="endpoint_view_table", format="Parquet", url_pattern="https://example.com/x"
         )
@@ -594,6 +597,7 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual(view.name, "endpoint_view")
         self.assertEqual(view.query, {"kind": "HogQLQuery", "query": "SELECT 1 AS a"})
         self.assertFalse(view.deleted)
+        self.assertFalse(view.is_test)
         self.assertTrue(view.is_materialized)
         self.assertEqual(view.table_id, table.id)
 

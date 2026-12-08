@@ -230,7 +230,7 @@ RENAME_NEEDS_PLAN_DETAIL = (
     "so their SQL is updated in the same change."
 )
 RENAMED_BY_SOMEONE_ELSE_DETAIL = "Someone else renamed this view. Reload it and try again."
-ENDPOINT_OWNED_FIELDS = frozenset({"name", "query", "incremental_config", "sync_frequency"})
+ENDPOINT_OWNED_FIELDS = frozenset({"name", "query", "incremental_config", "sync_frequency", "is_test"})
 
 
 class DataWarehouseSavedQuerySerializer(

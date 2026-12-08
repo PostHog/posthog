@@ -99,16 +99,21 @@ class DataWarehouseSavedQueryFolderViewSet(TeamAndOrgViewSetMixin, AccessControl
             # A view moved into the folder after we list its contents would survive `folder.delete()`
             # with `folder=NULL`; holding the row makes that move wait and then fail its FK check.
             DataWarehouseSavedQueryFolder.objects.select_for_update().get(pk=folder.pk)
-            saved_queries = list(
+            views_in_folder = list(
                 DataWarehouseSavedQuery.objects.filter(folder=folder)
                 .exclude(deleted=True)
-                .exclude(origin=DataWarehouseSavedQuery.Origin.ENDPOINT)
                 .select_related("managed_viewset", "folder")
             )
 
             # `get_object()` checked the folder only; each view carries its own grant.
-            for saved_query in saved_queries:
+            for saved_query in views_in_folder:
                 self.check_object_permissions(request, saved_query)
+
+            saved_queries = [
+                saved_query
+                for saved_query in views_in_folder
+                if saved_query.origin != DataWarehouseSavedQuery.Origin.ENDPOINT
+            ]
 
             in_folder_ids = {saved_query.id for saved_query in saved_queries}
             dependents = dependent_saved_query_ids(self.team_id, in_folder_ids)

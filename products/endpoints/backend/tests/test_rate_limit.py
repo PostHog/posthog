@@ -124,19 +124,20 @@ class TestCheckAndCacheMaterializationStatus(APIBaseTest):
 
     @parameterized.expand(
         [
-            (DataWarehouseSavedQuery.Status.RUNNING, False),
-            (DataWarehouseSavedQuery.Status.FAILED, False),
-            (DataWarehouseSavedQuery.Status.COMPLETED, True),
+            (DataWarehouseSavedQuery.Status.RUNNING, True, False),
+            (DataWarehouseSavedQuery.Status.FAILED, True, False),
+            (DataWarehouseSavedQuery.Status.COMPLETED, True, True),
+            (DataWarehouseSavedQuery.Status.COMPLETED, False, False),
         ]
     )
-    def test_materialized_endpoint_status(self, status, expected_ready):
+    def test_materialized_endpoint_status(self, status, view_is_materialized, expected_ready):
         from products.endpoints.backend.models import EndpointVersion
 
         saved_query = DataWarehouseSavedQuery.objects.create(
             name=f"query_{status}",
             team=self.team,
             query={"kind": "HogQLQuery", "query": "SELECT 1"},
-            is_materialized=True,
+            is_materialized=view_is_materialized,
             status=status,
             last_run_at=timezone.now() if status == DataWarehouseSavedQuery.Status.COMPLETED else None,
             origin=DataWarehouseSavedQuery.Origin.ENDPOINT,

@@ -251,7 +251,7 @@ class NodeSerializer(serializers.ModelSerializer):
         write_only=True,
         required=False,
         help_text="How often this view refreshes. 'never' clears the cadence, and with it the pin. "
-        "Read the stored cadence back from `sync_interval`. Only views and endpoints the team owns accept it.",
+        "Read the stored cadence back from `sync_interval`. Only views the team owns accept it. An endpoint sets its own cadence.",
     )
     pinned = DeclaredPinField(
         required=False,
@@ -465,6 +465,8 @@ class NodeSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Nodes of views PostHog manages cannot be modified.")
         if self.instance is not None and self.instance.type == NodeType.METRIC:
             raise serializers.ValidationError("Metric nodes are maintained by the data catalog.")
+        if self.writes_cadence(attrs) and self.instance is not None and self.instance.belongs_to_endpoint:
+            raise serializers.ValidationError(ENDPOINT_VIEW_REFUSAL)
         if self.writes_cadence(attrs) and (self.instance is None or self.instance.saved_query_id is None):
             raise serializers.ValidationError("Only views and endpoints have a cadence to set.")
         if (

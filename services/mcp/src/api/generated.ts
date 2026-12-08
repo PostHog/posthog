@@ -74798,7 +74798,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly effective_sync_interval: string | null;
-      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views and endpoints the team owns accept it.
+      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views the team owns accept it. An endpoint sets its own cadence.
        *
        * * `never` - never
        * * `15min` - 15min
@@ -101307,7 +101307,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly effective_sync_interval?: string | null;
-      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views and endpoints the team owns accept it.
+      /** How often this view refreshes. 'never' clears the cadence, and with it the pin. Read the stored cadence back from `sync_interval`. Only views the team owns accept it. An endpoint sets its own cadence.
        *
        * * `never` - never
        * * `15min` - 15min

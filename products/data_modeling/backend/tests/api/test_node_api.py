@@ -853,7 +853,15 @@ class TestNodeViewSet(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertTrue(Node.objects.filter(id=node.id).exists())
 
-    def test_cannot_delete_node_of_endpoint_view(self):
+    @parameterized.expand(
+        [
+            ("delete", "delete", None, status.HTTP_400_BAD_REQUEST),
+            ("sync_frequency", "patch", {"sync_frequency": "never"}, status.HTTP_400_BAD_REQUEST),
+            ("pinned", "patch", {"pinned": False}, status.HTTP_400_BAD_REQUEST),
+            ("description", "patch", {"description": "Daily revenue"}, status.HTTP_200_OK),
+        ]
+    )
+    def test_endpoint_node_writes(self, _name, method, body, expected_status):
         endpoint_view = DataWarehouseSavedQuery.objects.create(
             name="endpoint_view",
             team=self.team,
@@ -861,11 +869,16 @@ class TestNodeViewSet(APIBaseTest):
             origin=DataWarehouseSavedQuery.Origin.ENDPOINT,
         )
         node = Node.objects.create(team=self.team, dag=self.dag, saved_query=endpoint_view, type=NodeType.ENDPOINT)
+        url = f"/api/environments/{self.team.id}/data_modeling_nodes/{node.id}/"
 
-        response = self.client.delete(f"/api/environments/{self.team.id}/data_modeling_nodes/{node.id}/")
+        if method == "delete":
+            response = self.client.delete(url)
+        else:
+            response = self.client.patch(url, data=body, format="json")
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertTrue(Node.objects.filter(id=node.id).exists())
+        self.assertEqual(response.status_code, expected_status, response.content)
+        node.refresh_from_db()
+        self.assertEqual(node.properties, {})
 
     @parameterized.expand([("flag_off", False), ("flag_on", True)])
     def test_managed_view_nodes_show_only_with_the_managed_viewsets_flag(self, _name, flag_enabled):
