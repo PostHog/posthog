@@ -44,10 +44,12 @@ from products.warehouse_sources.sources.twitter_ads.settings import (
     STATS_ENTITY_REJECTED,
     STATS_METRIC_GROUPS,
     STATS_TABLES,
+    TABLE_PARAMS,
     TARGETING_CRITERIA_LINE_ITEM_LIMIT,
     UNSORTED_TABLES,
     VIDEO_AND_CONVERSION_METRIC_GROUPS,
     VIDEO_METRICS,
+    WITHOUT_DELETED_TABLES,
     conversion_column,
 )
 
@@ -149,6 +151,18 @@ def _video_and_conversion_counts(metrics: dict[str, Any], offset: int) -> dict[s
             column = conversion_column(metric, attribution)
             counts[column] = _day_count(attributions.get(attribution), offset, column)
     return counts
+
+
+def _tweet_row(row: dict[str, Any]) -> dict[str, Any]:
+    # Tweets use the legacy "Tue Aug 27 22:22:12 +0000 2019" format, unlike the ISO timestamps of other tables.
+    created_at = row.get("created_at")
+    if not isinstance(created_at, str):
+        return row
+    try:
+        parsed = datetime.strptime(created_at, "%a %b %d %H:%M:%S %z %Y")
+    except ValueError:
+        return row
+    return {**row, "created_at": _utc_param(parsed.astimezone(UTC))}
 
 
 def _error_detail(response: requests.Response) -> str:
@@ -281,7 +295,9 @@ class TwitterAdsClient:
         self, path: str, cursor: str | None = None, *, params: dict[str, str | int] | None = None
     ) -> Iterator[dict[str, Any]]:
         table = path.rsplit("/", 1)[-1]
-        page_params: dict[str, str | int] = {"count": PAGE_SIZES.get(table, 1000), "with_deleted": "true"}
+        page_params: dict[str, str | int] = {"count": PAGE_SIZES.get(table, 1000), **TABLE_PARAMS.get(table, {})}
+        if table not in WITHOUT_DELETED_TABLES:
+            page_params["with_deleted"] = "true"
         if table not in UNSORTED_TABLES:
             page_params["sort_by"] = "created_at-asc"
         page_params.update(params or {})
@@ -549,6 +565,8 @@ def twitter_ads_source(
                 rows = page["data"]
                 if table == "accounts":
                     rows = [row for row in rows if row["id"] == account_id]
+                elif table == "tweets":
+                    rows = [_tweet_row(row) for row in rows]
                 yield rows
 
     return SourceResponse(

@@ -9,10 +9,30 @@ ENTITY_TABLES = (
     "accounts",
     "promoted_accounts",
     "targeting_criteria",
+    "tweets",
+    "custom_audiences",
+    "scheduled_promoted_tweets",
+    "tracking_tags",
 )
 # Lead forms cap `count` at 200 and list newest first with no `sort_by`.
 PAGE_SIZES = {"lead_forms": 200}
-UNSORTED_TABLES = ("media_creatives", "lead_forms", "targeting_criteria")
+# X documents `sort_by` attributes only for some collections.
+# https://docs.x.com/x-ads-api/fundamentals/sorting
+UNSORTED_TABLES = (
+    "media_creatives",
+    "lead_forms",
+    "targeting_criteria",
+    "tweets",
+    "custom_audiences",
+    "scheduled_promoted_tweets",
+    "tracking_tags",
+)
+# The tweets endpoint has no `with_deleted` parameter and requires `tweet_type`. `timeline_type=ALL` returns
+# organic Posts as well as Promoted-only ones, because promoted_tweets can point at either.
+TABLE_PARAMS: dict[str, dict[str, str]] = {
+    "tweets": {"tweet_type": "PUBLISHED", "timeline_type": "ALL", "trim_user": "true"},
+}
+WITHOUT_DELETED_TABLES = ("tweets",)
 TARGETING_CRITERIA_LINE_ITEM_LIMIT = 200
 STATS_TABLES = {"campaign_stats": "CAMPAIGN", "line_item_stats": "LINE_ITEM"}
 PLACEMENTS = ("ALL_ON_TWITTER", "SPOTLIGHT", "TREND")
