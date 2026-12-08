@@ -10,6 +10,8 @@ A block is an opinionated shape that every product surface shares, such as a pag
 
 ## PageHeader
 
+Use it once per page, at the top, on a page built with quill behind `today-rail-nav`. Not on a LemonUI scene: that scene's header is `SceneTitleSection`. Not for a section inside a page, a card or a dialog: use `Heading`, `CardHeader` or `DialogHeader`.
+
 ```tsx
 <PageHeader>
   <PageHeaderTitleRow>
@@ -24,7 +26,7 @@ A block is an opinionated shape that every product surface shares, such as a pag
           </BreadcrumbItem>
           <BreadcrumbSeparator />
           <BreadcrumbItem>
-            <EditableText aria-label="Name" value={name} onSave={rename} render={<h1 />} />
+            <EditableText aria-label="Name" value={name} onSave={rename} render={<h1 aria-current="page" />} />
           </BreadcrumbItem>
         </BreadcrumbList>
       </Breadcrumb>
@@ -33,7 +35,7 @@ A block is an opinionated shape that every product surface shares, such as a pag
         groups={dashboards}
         value={id}
         onSelect={open}
-        emptyLabel="No dashboard matches"
+        emptyText="No dashboard matches"
       />
     </PageHeaderTitle>
     <PageHeaderMenus>{/* SearchableMenubarMenu per menu */}</PageHeaderMenus>
@@ -68,13 +70,15 @@ Rules:
 - Use the parts in this order, and leave out any the page does not need. A page with no tabs has no `PageHeaderTabRow`, and a page with no description has no `PageHeaderDescription`.
 - The title row is 42px, or 68px with a description. The tab row is 38px. The header draws borders between its rows and under itself. Add no other borders or separators.
 - Give title row buttons the default size (28px) and the switcher `size="icon-sm"`. Write tab actions as `PageHeaderAction`, which is 24px.
-- A tab action that opens a menu or popover is its trigger's `render`: `<DropdownMenuTrigger render={<PageHeaderAction label="Filters" />} />`. The ⋮ menu below 576px shows it as a plain item, so put what that menu holds in the title row's menus too.
+- A tab action that opens a menu or popover is its trigger's `render`: `<DropdownMenuTrigger render={<PageHeaderAction label="Filters" />} />`. The ⋮ menu below 576px holds only plain `PageHeaderAction` children, so this one hides at that width. Put what its menu holds in the title row's menus too.
 - Put the primary action last in `PageHeaderActions`, and at most one.
 - The header measures its own width, not the viewport's, so it folds the same way beside a side panel. Each part reads the fold from the header, with no CSS reaching into it:
   - Below 768px, a crumb marked `collapsible` keeps only its icon, and the menus fold into one "Menu". Mark the parent crumbs, not the page name.
   - Below 576px, "Menu" keeps only its icon and moves beside the last action, which is the only one the title row keeps. Put every other action in the menus too, so it stays reachable.
   - Below 576px, the `PageHeaderAction` children of `PageHeaderTabActions` move into a ⋮ menu. Other children of it hide at that width.
 - The tabs scroll sideways when the row runs out of room. They only pick a value: render the selected tab's content below the header, or route to it.
+- Give `PageHeaderTabs` an `aria-label` that names the set of tabs, such as "Dashboard sections". It goes to the tab list, with `activateOnFocus` and `loopFocus`.
+- `PageHeader` renders a `<header>`. Put it inside the page's `<main>`, so it is the page's header and not a second banner for the whole app.
 - Write the menus as `SearchableMenubarMenu` children of `PageHeaderMenus`, the name with `EditableText` and the switcher with `SwitcherMenu`.
 
 ## Maintenance

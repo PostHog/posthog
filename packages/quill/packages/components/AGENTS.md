@@ -96,6 +96,8 @@ Rules:
 
 ## EditableText
 
+Use it for the name or description of the thing a page shows, edited where it is shown. Not for a field in a form or a dialog: use `Field` and `Input`, which look editable and submit with the form. Not for a value that needs a confirm step, because leaving the field saves.
+
 ```tsx
 <EditableText aria-label="Name" value={name} onSave={rename} render={<h1 />} />
 <EditableText aria-label="Description" size="sm" value={description} onSave={describe} placeholder="Add a description" />
@@ -105,12 +107,15 @@ Rules:
 
 - The text and its field share one box, so opening the field moves nothing. `size="default"` is 28px high and stops at 240px. `size="sm"` is 24px, muted, and stops at 640px.
 - Enter saves and Escape throws the change away. Leaving the field saves too, unless `saveOnBlur={false}`. The saved value is trimmed, and an unchanged value does not call `onSave`.
-- Enter and Escape close the field and put focus back on the text.
+- Enter and Escape close the field and put focus back on the text. Escape closes only the field, not a dialog or popover around it.
+- An empty value with no `placeholder` shows the `aria-label`, muted, so the text never collapses to an empty box.
 - Leave out `onSave` for text nobody can change here. `disabledReason` keeps the field closed and says why in a tooltip on hover or focus.
 - `forceEdit` opens the field and keeps it open after Enter, for an object that has no name yet.
-- `render` sets the element the text renders in, and the field stays in it while open. A page name is `<h1 />`, so it stays the page's heading while it is edited.
+- `render` sets the element the text renders in, and the field stays in it while open. A page name is `<h1 />`, so it stays the page's heading while it is edited. As the last crumb of a `Breadcrumb`, it is `<h1 aria-current="page" />`, because it does not mark the current page the way `BreadcrumbPage` does.
 
 ## SearchableMenubar
+
+Use it for the menus in a `PageHeader`, through `PageHeaderMenus`. Not for one menu of actions: use `DropdownMenu`. Not for a LemonUI scene: that scene's menus are `SceneMenuBar`.
 
 ```tsx
 <SearchableMenubar>
@@ -141,8 +146,11 @@ Rules:
 - A menu hides while none of its items render, so gate items, not menus. A `SearchableMenubarSeparator` hides at either end of a menu and after another separator, so a gated item never leaves one stranded.
 - `folded` puts every menu into one "Menu" as submenus. `folded="icon"` keeps only the button's icon, for a very narrow row. `PageHeaderMenus` sets it from the header's width.
 - Menu labels are unique in a bar, because they name the groups of search results.
+- Search finds an item by the text in its children. An item whose text sits inside another component, such as `<DashboardName id={id} />`, passes `searchLabel`, or search cannot find it.
 
 ## SwitcherMenu
+
+Use it beside a page's name in a `PageHeader` title, after the name, to move to a sibling page of the same kind, such as another dashboard. Not for choosing a value in a form or a filter: use `Combobox` or `Select`. Not for a list of actions: use `DropdownMenu`.
 
 ```tsx
 <SwitcherMenu
@@ -156,16 +164,16 @@ Rules:
   value={current}
   onSelect={open}
   searchPlaceholder="Search dashboards"
-  emptyLabel="No dashboard matches"
+  emptyText="No dashboard matches"
 />
 ```
 
 Rules:
 
 - Item values are unique across every group and action.
-- The menu filters the items by label as the user types, and never hides the actions. When no item matches, `emptyLabel` shows as a status row above them. A list searched on the server passes `onSearchChange`, and the menu then shows `groups` as they come.
+- The menu filters the items by label as the user types, and never hides the actions. When no item matches, `emptyText` shows as a status row above them. A list searched on the server passes `onSearchChange`, and the menu then shows `groups` as they come.
 - Picking the current item only closes the menu. Picking an action runs its `onSelect`.
-- Use it next to a page's name in a `PageHeader` title, after the name, when the user can switch to a sibling page.
+- The trigger takes an `aria-label` that says what it switches, such as "Switch dashboard". The trigger is a combobox, so its text is the current value and does not name it. The popup takes its name from the trigger, and the search takes its name from `searchPlaceholder`.
 
 ## DataTable
 

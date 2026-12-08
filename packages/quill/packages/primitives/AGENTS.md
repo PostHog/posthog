@@ -88,9 +88,9 @@ Every menu-like list marks its active row the same way: the row that keyboard in
 
 ### Navigation
 
-| Component  | Use when                                                                                               |
-| ---------- | ------------------------------------------------------------------------------------------------------ |
-| Breadcrumb | Where a page sits: its parents as links, then the page itself. A page header builds its title from one |
+| Component  | Use when                                                                                                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Breadcrumb | Where a page sits: its parents as links, then the page itself. A page header builds its title from one. Not for the steps of a flow or for switching between views |
 
 ### Overlays
 
@@ -667,7 +667,7 @@ Same API as DropdownMenu but with `ContextMenu*` prefix:
 Line variant: `<TabsList variant="line">`
 Vertical: `<Tabs orientation="vertical">`
 
-A list that can be wider than its space goes in a `TabsScroller`. It scrolls sideways with no scrollbar, shows an arrow button over each edge with more tabs past it, and scrolls the selected tab into view. The list fades out under an arrow, and an arrow takes no room, so the tabs never move when one appears. It scrolls only the list, never the page. Put a button that adds a tab after the `TabsScroller`, not inside it, so no arrow covers it and it stays in view while the list scrolls. The arrows are for a pointer and stay out of the tab order, because the arrow keys move through the tabs and scroll the list too.
+A list that can be wider than its space goes in a `TabsScroller`. It scrolls sideways with no scrollbar, shows an arrow button over each edge with more tabs past it, and scrolls the selected tab into view. The list fades out under an arrow, and an arrow takes no room, so the tabs never move when one appears. It scrolls only the list, never the page. Put a button that adds a tab after the `TabsScroller`, not inside it, so no arrow covers it and it stays in view while the list scrolls. A short, fixed list that always fits its space needs no `TabsScroller`. The arrows are for a pointer and stay out of the tab order, because the arrow keys move through the tabs and scroll the list too.
 
 ```tsx
 <Tabs value={tab} onValueChange={setTab}>
@@ -698,7 +698,7 @@ A list that can be wider than its space goes in a `TabsScroller`. It scrolls sid
 
 - Every crumb shrinks when the trail runs out of room, and its `BreadcrumbText` truncates.
 - Mark a parent crumb `collapsible` to let it drop its words and keep its icon while the trail is `collapsed`, as a `PageHeader` title is below 768px. Unmarked crumbs never change.
-- The last item is the page. Use `BreadcrumbPage` for a fixed name, or an `EditableText` from `@posthog/quill-components` for a name the user can change.
+- The last item is the page. Use `BreadcrumbPage` for a fixed name, or an `EditableText` from `@posthog/quill-components` with `render={<h1 aria-current="page" />}` for a name the user can change. `BreadcrumbPage` sets `aria-current` itself.
 
 ### Accordion
 
