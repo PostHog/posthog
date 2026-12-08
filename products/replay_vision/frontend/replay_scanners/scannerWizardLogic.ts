@@ -113,7 +113,8 @@ function draftedExperimentStore(
     mode: ExperimentPrefillMode,
     draftedExperiment: ScannerExperimentScope | null,
     context: ExperimentScannerContext | null,
-    draftedScope: ScannerExperimentScopeApi | null = null
+    draftedScope: ScannerExperimentScopeApi | null = null,
+    wantedAnExperiment: boolean = false
 ): Partial<ScannerFormValues> {
     const experimentId = draftedExperiment?.experimentId ?? (context ? (context.experiment.id as number) : null)
     if (mode === 'scope') {
@@ -127,9 +128,25 @@ function draftedExperimentStore(
             experiment_targeting: null,
             // The experiment is not loaded yet, so the full variant set is unknown; the save fills
             // it in from the context the editor has by then.
+            //
+            // A draft that asked for an experiment but carries no id keeps the kind without one, so
+            // the editor's scope validator blocks the save and the picker asks for the experiment.
+            // Writing null instead would read as "no scope", which the API stores as a scanner that
+            // watches every session the filters match.
             scope: experimentId
                 ? { kind: 'experiment' as const, experiment_id: experimentId, ...(variants ? { variants } : {}) }
-                : null,
+                : wantedAnExperiment
+                  ? // The same experiment-less stub the editor writes when someone picks "An
+                    // experiment" before naming one. The generated type requires an id because the
+                    // API does, so a pending scope cannot be expressed in it; the form holds the
+                    // intent until the picker fills it in, and `experiment_id: int = Field(ge=1)`
+                    // refuses it server-side if it ever escapes.
+                    ({
+                        kind: 'experiment',
+                        experiment_id: null,
+                        variants: null,
+                    } as unknown as ScannerExperimentScopeApi)
+                  : null,
         }
     }
     if (mode === 'experimentType') {
@@ -849,7 +866,13 @@ export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scan
                         : goalDraft.credit_limit != null
                           ? { credit_limit: goalDraft.credit_limit, credit_limit_enabled: true }
                           : {}),
-                    ...draftedExperimentStore(prefillMode, draftedExperiment, context, goalDraft.scope ?? null),
+                    ...draftedExperimentStore(
+                        prefillMode,
+                        draftedExperiment,
+                        context,
+                        goalDraft.scope ?? null,
+                        goalDraft.scanner_type === 'experiment'
+                    ),
                 })
                 // Loads the experiment so the editor shows its name and variants, the same way it
                 // does for a scanner started from the experiment itself.
