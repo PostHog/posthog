@@ -97,6 +97,7 @@ from products.cdp.backend.validation import (
     MappingsSerializer,
     added_duplicate_input_keys,
     compile_hog,
+    disallowed_reserved_functions,
     email_design_input_keys,
     exposes_secret_dictionary_keys,
     generate_template_bytecode,
@@ -104,7 +105,6 @@ from products.cdp.backend.validation import (
     masked_dictionary_secret,
     masked_secret_input_keys,
     require_viewer_access_to_added_actions,
-    reserved_functions_used,
 )
 
 # Maximum size of HOG code as a string in bytes (100KB)
@@ -571,17 +571,10 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         # These functions are reached legitimately through a hidden template, so a template's own
         # calls stay allowed. That keeps a function built from one editable, disableable and
         # deletable, which is how such a function gets cleaned up.
-        used = reserved_functions_used(attrs["hog"])
-        if not used:
-            return
-
         template_id = attrs.get("template_id") or (
             self.instance.template_id if isinstance(self.instance, HogFunction) else None
         )
-        template = HogFunctionTemplate.get_template(template_id) if template_id else None
-        allowed = reserved_functions_used(template.code) if template and template.code else set()
-
-        unexpected = used - allowed
+        unexpected = disallowed_reserved_functions(attrs["hog"], template_id)
         if unexpected:
             names = ", ".join(sorted(unexpected))
             raise serializers.ValidationError(

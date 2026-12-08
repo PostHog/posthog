@@ -446,6 +446,58 @@ class TestRefreshHogFunctions(BaseTest):
         # Stored before signing, so it counts as unsigned before the refresh.
         assert "Functions with unsigned bytecode before the refresh: 1" in out.getvalue()
 
+    @parameterized.expand(
+        [
+            ("user code", "", False),
+            ("a template that calls it", "let res := sendEmail(inputs.email)", True),
+        ]
+    )
+    @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
+    def test_signs_code_with_reserved_functions_only_when_its_template_calls_them(
+        self, _name, template_code, signed, mock_reload
+    ):
+        template_id = None
+        if template_code:
+            template_id = "template-reserved-test"
+            HogFunctionTemplate.objects.create(
+                template_id=template_id, name="Test", code=template_code, inputs_schema=[], type="destination"
+            )
+        fn = self._unstamped(inputs={}, inputs_schema=[])
+        HogFunction.objects.filter(pk=fn.pk).update(
+            hog="sendEmail(inputs.email)", bytecode=["_H", 1], bytecode_sig=None, template_id=template_id
+        )
+
+        out = StringIO()
+        call_command("refresh_hog_functions", hog_function_id=str(fn.id), stdout=out)
+
+        fn.refresh_from_db()
+        assert verify_bytecode(self.team.id, fn.bytecode, fn.bytecode_sig) is signed
+        assert ("Unsigned bytecode left" in out.getvalue()) is not signed
+
+    @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
+    def test_keeps_a_deletion_made_while_the_refresh_runs(self, mock_reload):
+        from products.cdp.backend.services import hog_function_refresh
+
+        real_refresh_code = hog_function_refresh.refresh_code
+        first: list[HogFunction] = []
+
+        def delete_the_others_on_first_call(hog_function: HogFunction):
+            if not first:
+                first.append(hog_function)
+                HogFunction.objects.filter(team__in=[self.team, self.team2], type="destination").exclude(
+                    pk=hog_function.pk
+                ).update(deleted=True)
+            return real_refresh_code(hog_function)
+
+        with patch.object(hog_function_refresh, "refresh_code", side_effect=delete_the_others_on_first_call):
+            call_command("refresh_hog_functions", stdout=StringIO())
+
+        others = HogFunction.objects.filter(team__in=[self.team, self.team2], type="destination").exclude(
+            pk=first[0].pk
+        )
+        assert others.exists()
+        assert not others.filter(deleted=False).exists()
+
     @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
     def test_refuses_to_save_without_a_signing_key(self, mock_reload):
         with override_settings(HOG_BYTECODE_SIGNING_KEYS=[]):

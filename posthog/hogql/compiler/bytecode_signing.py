@@ -7,9 +7,10 @@ The runtime in Node runs only bytecode that this server compiled. Proof of that 
 What gets signed is decided by where a value came from, not by where it sits. The compiler returns
 `ServerCompiledBytecode`, a list subclass, and `sign_compiled_bytecode` signs a `bytecode` value only
 when every program in it has that type. A value parsed from a request body is a plain `list`, so
-bytecode a client sent can never be signed, whatever serializer branch kept it. A plain list keeps a
-signature it already carries only when that signature is valid for the same team, which covers stored
-rows that are saved again unchanged.
+bytecode a client sent can never be signed, whatever serializer branch kept it. A save never removes a
+signature: a stored row saved again unchanged keeps a valid one, and one that is not valid for the team
+fails the check in Node exactly like a missing one. A process can't tell an invalid signature from one
+made with a key it lacks, as during a key rollout, so removing it could break valid rows.
 
 The canonical form has to match `nodejs/src/cdp/utils/hog-bytecode-signature.ts` byte for byte.
 `posthog/hogql/compiler/test/bytecode_signing_vectors.json` pins both sides to the same output.
@@ -182,12 +183,10 @@ def sign_compiled_bytecode(scope: Scope, node: Any) -> Any:
     """
     Sign, in place, every `bytecode` value under `node` that the compiler produced in this process.
 
-    Any other `bytecode` value keeps its signature only when the signature is valid for `scope`, so a
-    value moved from another team or edited after signing loses it. Returns `node`.
+    Any other `bytecode` value keeps whatever signature it carries. Returns `node`.
     """
     keys = _signing_keys()
     if keys:
-        # Without a key nothing can be checked either, so stored signatures stay as they are.
         _sign_node(scope, node, keys)
     return node
 
@@ -197,21 +196,19 @@ def _sign_node(scope: Scope, node: Any, keys: Sequence[str]) -> None:
     while stack:
         item = stack.pop()
         if isinstance(item, dict):
-            if "bytecode" in item:
-                bytecode = item["bytecode"]
-                signature = _sign_if_compiled(scope, bytecode, keys)
+            if "bytecode" in item and _programs_compiled_here(item["bytecode"]):
+                signature = _sign(scope, item["bytecode"], keys)
                 if signature:
                     item[SIGNATURE_KEY] = signature
-                elif SIGNATURE_KEY in item and not verify_bytecode(scope, bytecode, item[SIGNATURE_KEY], keys):
-                    del item[SIGNATURE_KEY]
+                else:
+                    # The signature belonged to the bytecode this compile replaced.
+                    item.pop(SIGNATURE_KEY, None)
             stack.extend(value for key, value in item.items() if key not in ("bytecode", SIGNATURE_KEY))
         elif isinstance(item, list):
             stack.extend(item)
 
 
-def _sign_if_compiled(scope: Scope, bytecode: Any, keys: Sequence[str]) -> str | None:
-    if not _programs_compiled_here(bytecode):
-        return None
+def _sign(scope: Scope, bytecode: Any, keys: Sequence[str]) -> str | None:
     try:
         return sign_bytecode(scope, bytecode, keys)
     except (ValueError, RecursionError):

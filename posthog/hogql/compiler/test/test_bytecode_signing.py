@@ -59,14 +59,15 @@ class TestBytecodeSigning(SimpleTestCase):
             ("edited after signing", 1, lambda b: [*b[:-1], 99], False),
         ]
     )
-    def test_keeps_a_stored_signature_only_while_it_holds(self, _name, team_id, change, kept) -> None:
+    def test_a_stored_signature_verifies_only_while_it_holds(self, _name, team_id, change, valid) -> None:
         compiled = to_bytecode("event = '$pageview'")
         stored = _plain({"bytecode": compiled, "bytecode_sig": sign_bytecode(1, compiled)})
         stored["bytecode"] = change(stored["bytecode"])
 
         sign_compiled_bytecode(team_id, stored)
 
-        assert ("bytecode_sig" in stored) is kept
+        assert verify_bytecode(team_id, stored["bytecode"], stored.get("bytecode_sig")) is valid
+        assert count_unsigned_programs(team_id, [stored]) == (0 if valid else 1)
 
     def test_rotation(self) -> None:
         bytecode = _plain(to_bytecode("1"))
@@ -79,14 +80,30 @@ class TestBytecodeSigning(SimpleTestCase):
         assert not verify_bytecode(1, bytecode, old_signature)
 
     @override_settings(HOG_BYTECODE_SIGNING_KEYS=[])
-    def test_without_a_key_signs_nothing_and_keeps_stored_signatures(self) -> None:
-        # A process missing the key must not strip valid signatures from the rows it saves.
-        node: dict[str, Any] = {"bytecode": to_bytecode("1"), "stored": {"bytecode": [], "bytecode_sig": "v1.stored"}}
+    def test_without_a_key_signs_nothing(self) -> None:
+        node: dict[str, Any] = {"bytecode": to_bytecode("1")}
 
         sign_compiled_bytecode(1, node)
 
         assert "bytecode_sig" not in node
-        assert node["stored"]["bytecode_sig"] == "v1.stored"
+
+    @parameterized.expand([("no key", []), ("only an older key", [OLD_KEY])])
+    def test_a_process_missing_the_signing_key_keeps_stored_signatures(self, _name, process_keys) -> None:
+        compiled = to_bytecode("event = '$pageview'")
+        with override_settings(HOG_BYTECODE_SIGNING_KEYS=[KEY, OLD_KEY]):
+            signature = sign_bytecode(1, compiled)
+        stored = _plain(
+            {
+                "filters": {"bytecode": compiled, "bytecode_sig": signature},
+                "inputs": {"payload": {"value": {"bytecode": [1], "bytecode_sig": "user data"}}},
+            }
+        )
+
+        with override_settings(HOG_BYTECODE_SIGNING_KEYS=process_keys):
+            sign_compiled_bytecode(1, stored)
+
+        assert stored["filters"]["bytecode_sig"] == signature
+        assert stored["inputs"]["payload"]["value"] == {"bytecode": [1], "bytecode_sig": "user data"}
 
     def test_leaves_unsigned_a_number_json_cannot_hold(self) -> None:
         node = {"bytecode": {"url": to_bytecode("1"), "big": 10**400}}
