@@ -38,7 +38,12 @@ const dataWarehouseSourceConnectLink = (): ToolBase<
 
 const DataWarehouseSourceSetupSchema = () => {
     const ExternalDataSourcesSetupCreateBody = orvalSchemas.ExternalDataSourcesSetupCreateBody()
-    return ExternalDataSourcesSetupCreateBody.extend({ source_type: ExternalDataSourceTypeSchema })
+    return ExternalDataSourcesSetupCreateBody.extend({
+        source_type: ExternalDataSourceTypeSchema,
+        payload: ExternalDataSourcesSetupCreateBody.shape['payload'].describe(
+            "Connection details as flat keys for the source_type. Prefer {\"credential_id\": \"<uuid>\"} from 'data-warehouse-source-connect-link'. To reuse an OAuth integration directly, use the source's OAuth field name and include the OAuth option and account selection when required. Call 'external-data-sources-wizard' for the required fields. For a Custom source, pass 'manifest_json' as a JSON string and put credentials in 'auth_token', 'auth_api_key', or 'auth_password' as required by the manifest's authentication type. Setup discovers the tables and builds the schemas array."
+        ),
+    })
 }
 
 const dataWarehouseSourceSetup = (): ToolBase<

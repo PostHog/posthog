@@ -105,17 +105,16 @@ missing required fields).
 
    Never ask the user to paste raw database passwords, API keys, or OAuth tokens into the chat.
 
-3. **Create in one call**: `data-warehouse-source-setup({source_type, payload, prefix})`. The server validates
-   credentials, discovers all tables, enables them with sync defaults (incremental where a tracking column exists,
-   else append, else full_refresh — never CDC), sets `created_via=mcp`, and creates the source. The `payload` carries
-   a stored credential reference (`{"credential_id": ...}`), the full configuration for an existing OAuth integration,
-   or inline credentials for headless automation. The server builds the `schemas` array. On success, use the new
-   source `id` with `external-data-schemas-list` to show the user what was enabled and how each table will sync.
+3. **Create in one call**: `data-warehouse-source-setup({source_type, payload, prefix})`.
+   The server validates credentials, discovers all tables, builds the `schemas` array, applies sync defaults (incremental where a tracking column exists, else append, else full_refresh), and creates the source with `created_via=mcp`.
+   Use the advanced flow below to set up CDC.
+   The `payload` carries a stored credential reference (`{"credential_id": ...}`), the full configuration for an existing OAuth integration, or inline credentials for headless automation.
+   On success, use the new source `id` with `external-data-schemas-list` to show the user what was enabled and how each table will sync.
 
    To reuse an OAuth integration directly, call `external-data-sources-wizard` with the `source_type`.
    Use the source's OAuth field name, select the OAuth option if there is an authentication selector, and include any other required fields.
    For Stripe, send `{"auth_method": "oauth", "stripe_integration_id": 123}` in `payload`.
-   For RedditAds, send `{"reddit_integration_id": 123, "account_id": "t2_example"}` with the account the user wants to sync.
+   For RedditAds, send `{"reddit_integration_id": 123, "account_id": "a2_example"}` with the ad account the user wants to sync.
    A failed call returns a 400 with a `message` that says how to fix it and, for most causes, a stable `code`
    such as `credential_expired`, `credential_not_found`, `credential_source_type_mismatch`, `invalid_config`,
    `credential_validation_failed`, `duplicate_source` or `no_tables_found`.
@@ -425,8 +424,7 @@ fixes the problem and saves it on the warehouse destinations page.
   authenticates in their browser — the connect page renders the source's full connection form (OAuth and credential
   options alike) and stores the result without creating the source. Don't collect OAuth tokens or database passwords
   in chat; pass the `credential_id` reference to setup — source creation always happens through setup, not the UI.
-  (An already-connected OAuth integration can also be passed directly via its id key, e.g.
-  `{"hubspot_integration_id": 123}`.)
+  To reuse an OAuth integration directly, get the source's OAuth field and other required fields from `external-data-sources-wizard`.
 - **Webhooks are a separate step after create.** Setting `sync_type: "webhook"` on a schema doesn't register the
   webhook — the `external-data-sources-create-webhook-create` call does. Always follow create → external-data-sources-create-webhook-create → external-data-sources-webhook-info-retrieve for webhook-type
   schemas, and never leave a webhook schema dangling without registration (it just won't receive events).
