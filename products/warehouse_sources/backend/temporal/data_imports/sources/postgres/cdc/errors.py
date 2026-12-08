@@ -14,6 +14,8 @@ import psycopg
 import psycopg.errors
 from sshtunnel import BaseSSHTunnelForwarderError
 
+from posthog.psycopg_helpers import BinaryResultRefusedError
+
 from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
 from products.warehouse_sources.backend.temporal.data_imports.cdc.errors import CDCErrorCategory
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import (
@@ -96,6 +98,11 @@ def classify_postgres_cdc_error(exc: BaseException) -> CDCErrorCategory | None:
     """
     # struct.error => the pgoutput binary stream couldn't be unpacked.
     if isinstance(exc, struct.error):
+        return CDCErrorCategory.WAL_DECODE_ERROR
+
+    # The server sends the same binary-format result on every retry. Checked before the
+    # `OperationalError` fallback below, which would otherwise retry it as a connection failure.
+    if isinstance(exc, BinaryResultRefusedError):
         return CDCErrorCategory.WAL_DECODE_ERROR
 
     # sshtunnel's own exception, not a psycopg one — must be checked before the psycopg guard below.

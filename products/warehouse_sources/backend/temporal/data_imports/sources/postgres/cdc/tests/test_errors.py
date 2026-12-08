@@ -4,6 +4,8 @@ import psycopg.errors
 from parameterized import parameterized
 from sshtunnel import BaseSSHTunnelForwarderError
 
+from posthog.psycopg_helpers import BINARY_RESULT_ERROR, BinaryResultRefusedError
+
 from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
 from products.warehouse_sources.backend.temporal.data_imports.cdc.errors import CDCErrorCategory
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import HostNotAllowedError
@@ -194,6 +196,16 @@ class TestClassifyPostgresCDCError:
                 "wal_decode_struct_error",
                 struct.error("unpack requires a buffer of 4 bytes"),
                 CDCErrorCategory.WAL_DECODE_ERROR,
+            ),
+            (
+                "binary_result_refusal_is_non_retryable",
+                BinaryResultRefusedError(BINARY_RESULT_ERROR),
+                CDCErrorCategory.WAL_DECODE_ERROR,
+            ),
+            (
+                "plain_protocol_violation_stays_a_retryable_connection_failure",
+                psycopg.errors.ProtocolViolation("query_wait_timeout"),
+                CDCErrorCategory.CONNECTION_FAILED,
             ),
             (
                 "ssh_gateway_session_failure_is_non_retryable",
