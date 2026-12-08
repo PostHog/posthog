@@ -80,6 +80,10 @@ class SourceSchema(ContractModel):
     label: str | None = None
     detected_primary_keys: list[str] | None = None
     rls_warning: str | None = None
+    default_incremental_lookback_seconds: int | None = None
+    schema_metadata: JsonObject | None = None
+    prefers_full_refresh: bool = False
+    declares_primary_keys: bool = False
 
 
 class DiscoverSchemasArgs(ActionArgs):
@@ -150,6 +154,7 @@ class IntegrationAccount(ContractModel):
     is_primary: bool = False
     badges: tuple[str, ...] = ()
     group: str | None = None
+    secondary_text: str | None = None
 
 
 class ListAccountsResult(ActionResult):
