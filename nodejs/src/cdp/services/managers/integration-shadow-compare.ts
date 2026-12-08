@@ -40,14 +40,68 @@ const UNREADABLE_SECRET_CODE = 'unreadable_secret'
 const ALWAYS_HIDDEN_KEYS: ReadonlySet<string> = new Set(['refresh_token'])
 const OAUTH_HIDDEN_KEYS: ReadonlySet<string> = new Set(['refresh_token', 'client_secret'])
 const OAUTH_AUTH_TYPE = 'oauth'
-// These defaults follow posthog/integrations/catalogue.py because Postgres stores only overrides.
-const CDP_AUTH_DEFAULTS: ReadonlyMap<string, string> = new Map([
-    ['slack', OAUTH_AUTH_TYPE],
-    ['posthog', OAUTH_AUTH_TYPE],
-    ['apns', 'credentials'],
-    ['email', 'credentials'],
-    ['email_sandbox', 'credentials'],
-    ['firebase', 'credentials'],
+const TOKEN_AUTH_TYPE = 'token'
+const CREDENTIALS_AUTH_TYPE = 'credentials'
+// The default of every kind in posthog/integrations/catalogue.py. Postgres stores only overrides.
+// Warehouse source kinds register their defaults at Django startup, so Node cannot derive them and
+// leaves their auth type unknown.
+const CATALOGUE_AUTH_DEFAULTS: ReadonlyMap<string, string> = new Map([
+    ...[
+        'apple-ads',
+        'bing-ads',
+        'clickup',
+        'github',
+        'google-admob',
+        'google-ads',
+        'google-analytics',
+        'google-calendar',
+        'google-search-console',
+        'google-sheets',
+        'helpscout',
+        'hubspot',
+        'instagram',
+        'intercom',
+        'jira',
+        'linear',
+        'linkedin-ads',
+        'meta-ads',
+        'pardot',
+        'pinterest-ads',
+        'posthog',
+        'reddit-ads',
+        'resend',
+        'salesforce',
+        'slack',
+        'slack-posthog-code',
+        'snapchat',
+        'stripe',
+        'tiktok-ads',
+        'twitter-ads',
+        'vercel',
+        'youtube-analytics',
+    ].map((kind): [string, string] => [kind, OAUTH_AUTH_TYPE]),
+    ...['anthropic', 'customerio-app', 'customerio-track', 'customerio-webhook', 'gitlab', 'twilio'].map(
+        (kind): [string, string] => [kind, TOKEN_AUTH_TYPE]
+    ),
+    ...[
+        'apns',
+        'aws-redshift',
+        'aws-s3',
+        'aws-warehouse-sources',
+        'azure-blob',
+        'databricks',
+        'email',
+        'email_sandbox',
+        'firebase',
+        'google-cloud-service-account',
+        'google-cloud-storage',
+        'google-pubsub',
+        'motherduck',
+        'notion',
+        'postgresql',
+        's3-compatible',
+        'snowflake',
+    ].map((kind): [string, string] => [kind, CREDENTIALS_AUTH_TYPE]),
 ])
 
 /** The data of one Postgres row that the compare reads. Optional fields are compared only when set. */
@@ -163,7 +217,10 @@ function postgresAuthType(row: PostgresShadowRow): string | null | undefined {
         return row.authType
     }
     const stored = row.config.auth_type
-    return stored == null ? CDP_AUTH_DEFAULTS.get(row.kind) : typeof stored === 'string' ? stored : undefined
+    if (stored == null) {
+        return CATALOGUE_AUTH_DEFAULTS.get(row.kind)
+    }
+    return typeof stored === 'string' ? stored : undefined
 }
 
 function metadataDifferences(
@@ -177,6 +234,9 @@ function metadataDifferences(
     }
     if (service.kind !== row.kind) {
         fields.push('kind')
+    }
+    if (service.is_source_row !== hasOwn(row.config, 'warehouse_source_type')) {
+        fields.push('is_source_row')
     }
     if (row.createdById !== undefined && service.created_by_id !== row.createdById) {
         fields.push('created_by_id')
@@ -211,6 +271,18 @@ function changedKeys(salt: Buffer, left: Record<string, unknown>, right: Record<
 
 type ContentResult = { mismatched: string[]; hidden: string[] }
 
+function forbiddenKeys(service: ServiceRecord): ReadonlySet<string> {
+    return service.record.auth_type === OAUTH_AUTH_TYPE ? OAUTH_HIDDEN_KEYS : ALWAYS_HIDDEN_KEYS
+}
+
+function returnedForbiddenKeys(service: ServiceRecord): string[] {
+    const forbidden = forbiddenKeys(service)
+    return Object.keys(service.credentials ?? {})
+        .filter((key) => forbidden.has(key))
+        .sort()
+        .map((key) => `sensitive_config.${key}`)
+}
+
 function contentDifferences(
     salt: Buffer,
     row: PostgresShadowRow,
@@ -220,7 +292,7 @@ function contentDifferences(
     const mismatched = changedKeys(salt, row.config, service.record.config ?? {}).map((key) => `config.${key}`)
 
     const expectedHidden = authType === OAUTH_AUTH_TYPE ? OAUTH_HIDDEN_KEYS : ALWAYS_HIDDEN_KEYS
-    const forbidden = service.record.auth_type === OAUTH_AUTH_TYPE ? OAUTH_HIDDEN_KEYS : ALWAYS_HIDDEN_KEYS
+    const forbidden = forbiddenKeys(service)
     const credentials = service.credentials ?? {}
     const hidden: string[] = []
     for (const key of Object.keys(credentials).sort()) {
@@ -255,6 +327,11 @@ function compareOne(salt: Buffer, row: PostgresShadowRow, result: ResolveSuccess
     }
     if (!service) {
         return { ...base, outcome: 'missing_in_service', differingFields: [] }
+    }
+
+    const leaked = returnedForbiddenKeys(service)
+    if (leaked.length > 0) {
+        return { ...base, outcome: 'mismatch', differingFields: leaked }
     }
 
     const sourceVersion = service.record.source_version
