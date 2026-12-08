@@ -78,7 +78,8 @@ _VIA_SUFFIX_RE = re.compile(r"\s+via\s+.+$", re.IGNORECASE)
 _BASIC_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _MESSAGE_ID_RE = re.compile(r"<[^<>\s]+>")
 _FORWARDING_CHALLENGE_RE = re.compile(rf"{re.escape(FORWARDING_CHALLENGE_MARKER)}(?P<token>[A-Za-z0-9_.:-]{{1,1000}})")
-_DKIM_DOMAIN_RE = re.compile(r"(?:^|;)\s*d\s*=\s*([^;\s]+)", re.IGNORECASE)
+_DKIM_SIGNATURE_TEXT_RE = re.compile(r"[\x20-\x7e\t\r\n]*")
+_DKIM_TAG_NAMES = frozenset({"v", "a", "b", "bh", "c", "d", "h", "i", "l", "q", "s", "t", "x", "z"})
 _FORWARDED_HEADER_RE = re.compile(
     r"^\*?(?P<key>From|Sent|Date|To|Cc|Subject|Reply-To)\*?[ \t]*:\*?[ \t]*(?P<value>.*)$", re.IGNORECASE
 )
@@ -365,9 +366,11 @@ def _dkim_aligned_with_sender(request: MailgunRequest, sender_domain: str) -> bo
 
     signing_domains: list[str] = []
     for signature in _message_header_values(request, "DKIM-Signature"):
-        match = _DKIM_DOMAIN_RE.search(signature)
-        if match:
-            signing_domains.append(match.group(1).rstrip(".").lower())
+        tags = _dkim_signature_tags(signature)
+        # An `l` tag limits the signature to a body prefix, so text after the prefix has no verified author.
+        if "l" in tags:
+            return False
+        signing_domains.append(tags.get("d", "").rstrip(".").lower())
     return bool(signing_domains) and all(domain == sender_domain for domain in signing_domains)
 
 
@@ -523,11 +526,34 @@ def _mailgun_authentication_passed(request: MailgunRequest, header_name: str) ->
 
 
 def _dkim_signature_tags(signature: str) -> dict[str, str]:
+    """Parse a DKIM tag list, and return no tags when verifiers can read the list in more than one way.
+
+    RFC 6376 section 3.2 makes tag names case-sensitive and forbids a repeated name, and it defines only
+    lowercase names. A verifier that folds case reads `D` as the `d` tag, and a verifier that follows the RFC
+    ignores it. A repeated name leaves open which value the verifier used. An extension name with an
+    uppercase letter stays valid when no other name matches it after case folding.
+
+    A signature is ASCII on the wire, and each part between semicolons is a `name=value` tag. Other
+    characters, or a part that is not a tag, mean that something decoded the header after the verifier read
+    it, so the tag list here is not the list the verifier checked. These two checks do not catch every
+    decoded header.
+    """
+    if not _DKIM_SIGNATURE_TEXT_RE.fullmatch(signature):
+        return {}
     tags: dict[str, str] = {}
+    folded_names: set[str] = set()
     for raw_tag in signature.split(";"):
         key, separator, value = raw_tag.partition("=")
-        if separator:
-            tags[key.strip().lower()] = value.strip()
+        if not separator:
+            if raw_tag.strip():
+                return {}
+            continue
+        name = key.strip()
+        folded_name = name.lower()
+        if folded_name in folded_names or (name != folded_name and folded_name in _DKIM_TAG_NAMES):
+            return {}
+        folded_names.add(folded_name)
+        tags[name] = value.strip()
     return tags
 
 
