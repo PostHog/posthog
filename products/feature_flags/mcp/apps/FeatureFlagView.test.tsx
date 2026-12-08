@@ -230,6 +230,14 @@ describe('FeatureFlagView', () => {
         expect(screen.queryByText('Payload')).toBeNull()
     })
 
+    it('shows the conditions of a flag stored with an empty multivariate object', () => {
+        const base = flagWith([emailCondition])
+        render(<FeatureFlagView flag={{ ...base, filters: { ...base.filters, multivariate: {} } }} />)
+
+        expect(screen.getByText('50% of matching users will see this flag')).toBeTruthy()
+        expect(screen.queryByText('Variants')).toBeNull()
+    })
+
     it('says a remote config has no value yet instead of showing null', () => {
         render(<FeatureFlagView flag={{ ...flagWith([]), is_remote_configuration: true, filters: { payloads: {} } }} />)
 

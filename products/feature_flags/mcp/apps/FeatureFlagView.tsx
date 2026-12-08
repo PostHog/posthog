@@ -44,7 +44,7 @@ export interface FeatureFlagData {
         version?: number
         groups?: ReleaseCondition[]
         multivariate?: {
-            variants: Array<{ key: string; name?: string; rollout_percentage: number }>
+            variants?: Array<{ key: string; name?: string; rollout_percentage: number }>
         }
         payloads?: Record<string, unknown> | null
         aggregation_group_type_index?: number | null
@@ -375,7 +375,7 @@ function ConditionsHeading({ audience }: { audience: string }): ReactElement {
 
 function ReleaseConditions({ flag }: FeatureFlagViewProps): ReactElement {
     const groups = flag.filters?.groups ?? []
-    const isMultivariate = (flag.filters?.multivariate?.variants.length ?? 0) > 0
+    const isMultivariate = (flag.filters?.multivariate?.variants?.length ?? 0) > 0
     const audience = audienceOf(flag)
 
     return (
