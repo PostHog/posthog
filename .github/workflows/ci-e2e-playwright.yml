@@ -927,23 +927,51 @@ jobs:
                   restore-keys: |
                       ${{ needs.changes.outputs.schema_cache_key }}
 
-            - name: Fetch master schema artifact
+            - name: List mirrored master schema dumps
               # Both exact keys miss right after a migration lands on master, until ci-backend
-              # re-dumps. This takes the newest master dump that the checkout can migrate forward
-              # from. It restores only artifacts that master's run of ci-backend-schema-mirror.yml
-              # published. A miss, an error or a timeout leaves no dump, and the migrate step below
-              # runs the full history.
+              # re-dumps. This step and the next two restore the newest master dump that the checkout
+              # can migrate forward from, out of the recent scheduled runs of ci-backend-schema-mirror.yml.
+              # The token reaches only this step and the download action, because the selection runs a
+              # script from the checkout. A miss, an error or a timeout leaves the prime step below
+              # skipped, and the migrate step runs the full history.
+              id: schema-listing
               if: steps.schema-cache.outputs.cache-matched-key == ''
               continue-on-error: true
-              timeout-minutes: 5
+              timeout-minutes: 2
               env:
                   GH_TOKEN: ${{ github.token }}
+                  LISTING: ${{ runner.temp }}/mirrored-schemas
+              run: |
+                  mkdir -p "$LISTING"
+                  gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci-backend-schema-mirror.yml/runs?branch=master&event=schedule&status=success&per_page=12" > "$LISTING/runs.json"
+                  jq -r '.workflow_runs[].id' "$LISTING/runs.json" | xargs -P 6 -n 1 sh -c \
+                      'gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/artifacts?per_page=100" > "$LISTING/artifacts-$1.json"' sh
+
+            - name: Select master schema artifact
+              id: schema-artifact
+              if: steps.schema-listing.outcome == 'success'
+              continue-on-error: true
+              timeout-minutes: 3
+              env:
+                  LISTING: ${{ runner.temp }}/mirrored-schemas
                   # Keep in sync with SCHEMA_CACHE_EPOCH in .depot/workflows/ci-backend.yml.
                   SCHEMA_CACHE_EPOCH: v2
               run: >-
                   python .github/scripts/master_schema_cache.py
                   --repository . --epoch "$SCHEMA_CACHE_EPOCH"
-                  fetch-artifact --dump schema.sql.gz --github-repository "$GITHUB_REPOSITORY"
+                  select-artifact --listing "$LISTING"
+
+            - name: Download master schema artifact
+              id: schema-download
+              if: steps.schema-artifact.outputs.artifact_id != ''
+              continue-on-error: true
+              timeout-minutes: 3
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  artifact-ids: ${{ steps.schema-artifact.outputs.artifact_id }}
+                  run-id: ${{ steps.schema-artifact.outputs.run_id }}
+                  github-token: ${{ github.token }}
+                  path: ${{ runner.temp }}/master-schema
 
             - name: Prime posthog_e2e_test from cached schema
               id: prime-schema
@@ -954,15 +982,23 @@ jobs:
               # the historical migration work. Treat cache/restore problems as misses:
               # restore-schema-fresh leaves a fresh empty db on failure, so the migrate
               # step below runs the full history.
+              # Only a restore that reported success primes the database: a dump left in the
+              # workspace by anything else is never read.
+              if: steps.schema-cache.outputs.cache-matched-key != '' || steps.schema-download.outcome == 'success'
               env:
                   TARGET_DB: posthog_e2e_test
+                  DOWNLOAD: ${{ steps.schema-download.outcome }}
               run: |
-                  if [ ! -f schema.sql.gz ]; then
-                      echo "::notice::Schema cache miss — the migrate step below runs the full history"
+                  dump=schema.sql.gz
+                  if [ "$DOWNLOAD" = success ]; then
+                      dump="$RUNNER_TEMP/master-schema/schema.sql.gz"
+                  fi
+                  if [ ! -f "$dump" ]; then
+                      echo "::warning::The restored schema dump is missing — the migrate step below runs the full history"
                       exit 0
                   fi
                   mkdir -p .postgres-backups
-                  mv schema.sql.gz .postgres-backups/schema-latest.sql.gz
+                  mv "$dump" .postgres-backups/schema-latest.sql.gz
                   if ./bin/hogli db:restore-schema-fresh; then
                       echo "restored=true" >> "$GITHUB_OUTPUT"
                   else

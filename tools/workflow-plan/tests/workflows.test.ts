@@ -20,6 +20,7 @@ import {
     type Scenario,
     type StepStub,
     type Workflow,
+    flattenSteps,
     formatPlanError,
     loadWorkflow,
     planWorkflow,
@@ -1044,6 +1045,103 @@ const LABEL_REMOVAL_EXPECTATIONS: StepExpectation[] = [
 ]
 
 const STEP_EXPECTATIONS: StepExpectation[] = [
+    // On a schema cache miss the master schema artifact steps run, and the prime step reads only a
+    // restore that reported success, never a dump some other step left in the workspace.
+    ...[
+        { name: 'schema cache hit', matched: 'posthog-schema-mig-v2-hit', artifact: '', listing: false, prime: true },
+        { name: 'schema cache miss, no usable artifact', matched: '', artifact: '', listing: true, prime: false },
+        { name: 'schema cache miss, artifact downloaded', matched: '', artifact: '9001', listing: true, prime: true },
+        {
+            name: 'schema cache miss, download failed',
+            matched: '',
+            artifact: '9001',
+            download: 'failure' as const,
+            listing: true,
+            prime: false,
+        },
+    ].flatMap(({ name, matched, artifact, download, listing, prime }): StepExpectation[] => {
+        const scenario: Scenario = {
+            name,
+            github: E2E_DISPATCH.github,
+            steps: {
+                ...E2E_DISPATCH.steps,
+                playwright: {
+                    'schema-cache': { outputs: { 'cache-matched-key': matched } },
+                    'schema-artifact': { outputs: artifact ? { artifact_id: artifact, run_id: '100' } : {} },
+                    'schema-download': { outcome: download ?? 'success' },
+                },
+            },
+        }
+        return [
+            { file: 'ci-e2e-playwright.yml', job: 'playwright', step: 'schema-listing', scenario, runs: listing },
+            { file: 'ci-e2e-playwright.yml', job: 'playwright', step: 'prime-schema', scenario, runs: prime },
+        ]
+    }),
+    ...[
+        {
+            name: 'exact schema hit',
+            matched: 'posthog-schema-mig-v2-hit',
+            kept: '',
+            artifact: '',
+            listing: false,
+            prime: true,
+        },
+        {
+            name: 'kept hourly fallback',
+            matched: 'posthog-schema-master-old',
+            kept: 'true',
+            artifact: '',
+            listing: false,
+            prime: true,
+        },
+        {
+            name: 'discarded hourly fallback, no usable artifact',
+            matched: 'posthog-schema-master-old',
+            kept: 'false',
+            artifact: '',
+            listing: true,
+            prime: false,
+        },
+        {
+            name: 'discarded hourly fallback, artifact downloaded',
+            matched: 'posthog-schema-master-old',
+            kept: 'false',
+            artifact: '9001',
+            listing: true,
+            prime: true,
+        },
+        {
+            name: 'schema cache miss, no usable artifact',
+            matched: '',
+            kept: '',
+            artifact: '',
+            listing: true,
+            prime: false,
+        },
+    ].flatMap(({ name, matched, kept, artifact, listing, prime }): StepExpectation[] => {
+        const scenario: Scenario = {
+            name,
+            github: schedule(),
+            steps: {
+                ...allFiltersChanged(workflow('ci-mcp.yml')),
+                'integration-tests': {
+                    'schema-key': {
+                        outputs: {
+                            key: 'posthog-schema-master-merge-base',
+                            migrations_key: 'posthog-schema-mig-v2-hit',
+                        },
+                    },
+                    'schema-cache': { outputs: { 'cache-matched-key': matched } },
+                    'validate-schema': { outputs: kept ? { kept } : {} },
+                    'schema-artifact': { outputs: artifact ? { artifact_id: artifact, run_id: '100' } : {} },
+                },
+            },
+        }
+        return [
+            { file: 'ci-mcp.yml', job: 'integration-tests', step: 'schema-listing', scenario, runs: listing },
+            { file: 'ci-mcp.yml', job: 'integration-tests', step: 'prime-schema', scenario, runs: prime },
+        ]
+    }),
     ...[
         { name: 'plan-only PR', mode: 'plan', matrix: [{}], fork: false, failed: false, runs: false },
         { name: 'upload-mode PR', mode: 'upload', matrix: [{}], fork: false, failed: false, runs: true },
@@ -3003,6 +3101,25 @@ ${script}
             expect({ id: planned?.id, runs: planned?.runs }).toEqual({ id: step, runs })
         }
     )
+})
+
+describe('master schema artifact fallback', () => {
+    // The selection runs a script from the checkout, so the listing step and the pinned download
+    // action are the only steps that receive the token.
+    it.each([
+        ['ci-e2e-playwright.yml', 'playwright'],
+        ['ci-mcp.yml', 'integration-tests'],
+    ])('%s runs master_schema_cache.py without a token', (file, job) => {
+        const scriptSteps = flattenSteps(workflow(file).jobs[job]?.steps).filter((step) =>
+            String(step.run ?? '').includes('master_schema_cache.py')
+        )
+        expect(scriptSteps.map((step) => step.id)).toContain('schema-artifact')
+        expect(
+            scriptSteps
+                .filter((step) => /github\.token|secrets\./.test(JSON.stringify(step.env ?? {})))
+                .map((step) => step.id)
+        ).toEqual([])
+    })
 })
 
 describe('paused release hand-off', () => {
