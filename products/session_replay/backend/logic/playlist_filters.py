@@ -12,8 +12,8 @@ from posthog.schema import (
     RecordingsQuery,
 )
 
+from products.session_replay.backend.logic.recordings_query_params import filter_from_params_to_query
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
-from products.session_replay.backend.utils import filter_from_params_to_query
 
 logger = get_logger(__name__)
 
