@@ -302,6 +302,10 @@ export class HogFunctionHandler implements ActionHandler {
         if (functionResult.canceled) {
             result.finished = true
             result.canceled = true
+            if (functionResult.deliveredToRecipient) {
+                result.metrics = [...result.metrics, ...functionResult.metrics]
+                this.recordBillableInvocation(invocation, result, functionResult, hogExecutorOptions)
+            }
             return {}
         }
 
@@ -386,21 +390,7 @@ export class HogFunctionHandler implements ActionHandler {
         // Add billable_invocation metric only if the function actually executed (not skipped)
         if (!functionResult.skipped) {
             if (this.isBillable(functionResult)) {
-                trackHogFlowBillableInvocation(result, {
-                    invocation: functionResult.invocation,
-                    billingMetricType: this.hogFlowActionBillingType,
-                })
-
-                if (!hogExecutorOptions?.isTest || !hogExecutorOptions.functions) {
-                    // actionStepCount holds across a retry of this step but changes on a loop revisit.
-                    for (const usageKey of WORKFLOW_USAGE_KEYS[this.hogFlowActionBillingType]) {
-                        this.usageReporter?.reportBillableInvocation({
-                            teamId: invocation.teamId,
-                            usageKey,
-                            recordId: `flow:${invocation.id}:${invocation.state.actionStepCount}:${this.hogFlowActionBillingType}`,
-                        })
-                    }
-                }
+                this.recordBillableInvocation(invocation, result, functionResult, hogExecutorOptions)
             }
 
             // Re-pin the attribution version to the one that actually sent. Live edits reach runs
@@ -460,6 +450,29 @@ export class HogFunctionHandler implements ActionHandler {
             nextAction: findContinueAction(invocation),
             result: functionResult.error ? undefined : functionResult.execResult,
             error: functionResult.error,
+        }
+    }
+
+    private recordBillableInvocation(
+        invocation: CyclotronJobInvocationHogFlow,
+        result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>,
+        functionResult: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
+        hogExecutorOptions?: HogExecutorExecuteAsyncOptions
+    ): void {
+        trackHogFlowBillableInvocation(result, {
+            invocation: functionResult.invocation,
+            billingMetricType: this.hogFlowActionBillingType,
+        })
+
+        if (!hogExecutorOptions?.isTest || !hogExecutorOptions.functions) {
+            // actionStepCount holds across a retry of this step but changes on a loop revisit.
+            for (const usageKey of WORKFLOW_USAGE_KEYS[this.hogFlowActionBillingType]) {
+                this.usageReporter?.reportBillableInvocation({
+                    teamId: invocation.teamId,
+                    usageKey,
+                    recordId: `flow:${invocation.id}:${invocation.state.actionStepCount}:${this.hogFlowActionBillingType}`,
+                })
+            }
         }
     }
 

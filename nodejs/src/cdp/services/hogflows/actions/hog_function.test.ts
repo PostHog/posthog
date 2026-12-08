@@ -1186,9 +1186,10 @@ describe('HogFunctionHandler', () => {
 
     // A push with no device token finishes unskipped, so only the send knows nobody was reached.
     it.each([
-        ['reached a device', true, true],
-        ['found no device token', false, false],
-    ] as const)('bills a push step only when the send %s', async (_label, delivered, shouldBill) => {
+        ['reached a device', true, true, false],
+        ['found no device token', false, false, false],
+        ['reached a device before the organization was deactivated', true, true, true],
+    ] as const)('bills a push step only when the send %s', async (_label, delivered, shouldBill, canceled) => {
         const usageReporter: Pick<CdpUsageReporterService, 'reportBillableInvocation'> = {
             reportBillableInvocation: jest.fn(),
         }
@@ -1207,6 +1208,17 @@ describe('HogFunctionHandler', () => {
             async (hogFunctionInvocation, options) => {
                 const functionResult = await executeWithAsyncFunctions(hogFunctionInvocation, options)
                 functionResult.deliveredToRecipient = delivered
+                functionResult.canceled = canceled
+                if (delivered) {
+                    functionResult.metrics.push({
+                        team_id: team.id,
+                        app_source_id: invocation.functionId,
+                        instance_id: invocation.id,
+                        metric_kind: 'push',
+                        metric_name: 'push_sent',
+                        count: 1,
+                    })
+                }
                 return functionResult
             }
         )
@@ -1218,6 +1230,8 @@ describe('HogFunctionHandler', () => {
 
         await handler.execute({ invocation, action, result: invocationResult })
 
+        expect(!!invocationResult.canceled).toBe(canceled)
+        expect(invocationResult.metrics.some((metric) => metric.metric_name === 'push_sent')).toBe(delivered)
         expect(invocationResult.metrics.some((metric) => metric.metric_name === 'billable_invocation')).toBe(shouldBill)
         if (shouldBill) {
             const recordId = `flow:${invocation.id}:${invocation.state.actionStepCount}:push`
