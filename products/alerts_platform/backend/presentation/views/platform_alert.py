@@ -1064,14 +1064,14 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
                     (alert.snooze_until for alert in locked.alerts if alert.grouping_key == grouping_key), None
                 )
                 now = timezone.now()
-                alert_snoozed = locked.snooze_until is not None and locked.snooze_until > now
+                alert_snooze = locked.snooze_until
                 # Ending a mute early sends the group's messages again, like turning the alert on. While the whole
                 # alert's snooze outlasts the group's mute, the group stays silent whatever its own mute says.
                 if (
                     snoozed_until is not None
                     and snoozed_until > now
                     and (snooze_until is None or snooze_until < snoozed_until)
-                    and not (alert_snoozed and locked.snooze_until >= snoozed_until)
+                    and not (alert_snooze is not None and alert_snooze > now and alert_snooze >= snoozed_until)
                 ):
                     self._require_pipeline_log_access(locked.source_kind, locked.source_config)
                 group = platform_api.snooze_group(
