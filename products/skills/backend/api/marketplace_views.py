@@ -93,7 +93,9 @@ class LLMSkillMarketplaceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet
     def _synthesize(self) -> git.SynthesizedRepo:
         # AccessControlPermission only checks the resource, so per-skill access is applied here, with
         # the same filter as the list endpoint.
-        return synthesize_team_marketplace_repo(self.team, readable_live_skills(self.team, self.request.user.id))
+        return synthesize_team_marketplace_repo(
+            self.team, readable_live_skills(self.team, self.user_access_control.user.id)
+        )
 
     @extend_schema(exclude=True)
     @action(methods=["GET"], detail=False, url_path="info/refs")
