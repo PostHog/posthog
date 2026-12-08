@@ -188,6 +188,13 @@
     }
 }
 
+// The brand blue (#1490E8) on a tint of itself, so the call count reads as the one figure that matters in both
+// themes.
+.MCPWrapped__highlight {
+    color: #1490e8;
+    background: color-mix(in srgb, #1490e8 16%, transparent);
+}
+
 // The pop-up's buttons and the download button, sized and colored from the design mock: flat (no raised shelf,
 // darker edge or press movement), small corners, and roomy side padding. Play and Download keep the app's primary
 // orange; Later is the brand blue on a tint of itself, the same pairing as the tool-call highlight above it.

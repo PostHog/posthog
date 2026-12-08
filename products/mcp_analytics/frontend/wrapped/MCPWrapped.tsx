@@ -2,7 +2,6 @@ import './MCPWrapped.scss'
 
 import { useActions, useValues } from 'kea'
 
-import { colors } from '@posthog/brand/colors'
 import { LemonModal } from '@posthog/lemon-ui'
 import { Button } from '@posthog/quill'
 
@@ -11,12 +10,6 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { mcpWrappedLogic } from './mcpWrappedLogic'
 import { WrappedStoryPlayer } from './WrappedStoryPlayer'
 import { CARD_THEMES } from './wrappedTheme'
-
-// The brand blue on a tint of itself, so the call count reads as the one figure that matters in both themes.
-const HIGHLIGHT = {
-    color: colors.blue.core,
-    background: `color-mix(in srgb, ${colors.blue.core} 16%, transparent)`,
-}
 
 function WrappedTeaser(): JSX.Element | null {
     const { wrapped } = useValues(mcpWrappedLogic)
@@ -31,7 +24,7 @@ function WrappedTeaser(): JSX.Element | null {
                 <span className="font-mono text-xs uppercase tracking-wider text-secondary">MCP analytics recap</span>
                 <h2 className="m-0 text-2xl font-semibold leading-tight">Your MCP recap is ready</h2>
                 <p className="m-0 text-sm text-balance">
-                    <span className="rounded px-1 font-semibold" style={HIGHLIGHT}>
+                    <span className="MCPWrapped__highlight rounded px-1 font-semibold">
                         {wrapped.cards.tool_calls.total_calls.toLocaleString('en-US')} tool calls
                     </span>
                     , your most-called tools, and the AI apps and models behind them. It takes about a minute.
