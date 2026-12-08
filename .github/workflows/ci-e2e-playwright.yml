@@ -692,6 +692,14 @@ jobs:
                       echo "::error::This branch predates the ingestion split (#146058). Merge master into it to run Playwright."
                       exit 1
                   fi
+
+            - name: Reserve PersonHog ports before opening outbound connections
+              shell: bash
+              run: |
+                  # These published ports overlap Linux's ephemeral range, so outbound connections can take them before Docker binds them.
+                  reserved_ports=$(sysctl -n net.ipv4.ip_local_reserved_ports)
+                  sudo sysctl -w net.ipv4.ip_local_reserved_ports="${reserved_ports:+$reserved_ports,}50052,50054,50055"
+
             # Fail fast (seconds, before the stack boot) when the spec-selection
             # map has drifted: a target pointing at a renamed/deleted spec, or a new spec
             # no map entry reaches. Without this gate the selector silently falls open to
