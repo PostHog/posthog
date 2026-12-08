@@ -495,7 +495,7 @@ class CertificationViewSet(
     queryset = TableCertification.objects.unscoped()
 
     def safely_get_queryset(self, queryset: QuerySet[TableCertification]) -> QuerySet[TableCertification]:
-        certifications = api.certifications_for_team(self.team)
+        certifications = api.certifications_for_team(self.team, self.user_access_control)
         if status_filter := self.request.query_params.get("status"):
             certifications = certifications.filter(status=status_filter)
         return certifications
@@ -566,7 +566,7 @@ class RelationshipProposalViewSet(
     queryset = RelationshipProposal.objects.unscoped()
 
     def safely_get_queryset(self, queryset: QuerySet[RelationshipProposal]) -> QuerySet[RelationshipProposal]:
-        proposals = api.relationships_for_team(self.team)
+        proposals = api.relationships_for_team(self.team, self.user_access_control)
         status_filter = self.request.query_params.get("status")
         if status_filter:
             proposals = proposals.filter(status=status_filter)

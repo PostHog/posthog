@@ -1040,10 +1040,11 @@ def denied_table_names(
         return denied
     if user_access_control is None:
         raise ValueError("denied_table_names needs a user")
-    return denied | _denied_warehouse_names(team, user_access_control)
+    return denied | denied_warehouse_names(team, user_access_control)
 
 
-def _denied_warehouse_names(team: Team, user_access_control: UserAccessControl) -> set[str]:
+def denied_warehouse_names(team: Team, user_access_control: UserAccessControl) -> set[str]:
+    """The warehouse table and view names this user may not read, whether or not HogQL enforces it yet."""
     # Lazy imports keep the Django ORM off this module's import path.
     from products.data_modeling.backend.facade.api import (  # noqa: PLC0415
         allowed_saved_query_ids,

@@ -17,6 +17,7 @@ from posthog.hogql.errors import QueryError
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.rate_limit import HogQLQueryThrottle
+from posthog.test.warehouse_access import deny_warehouse_object_to_member
 
 from products.data_catalog.backend.facade.enums import RelationshipStatus
 from products.data_catalog.backend.logic import relationships
@@ -24,6 +25,7 @@ from products.data_catalog.backend.logic.exceptions import CatalogConflict
 from products.data_catalog.backend.logic.relationships import accept_proposal, propose_relationship, reject_proposal
 from products.data_catalog.backend.models import RelationshipProposal
 from products.data_tools.backend.facade.models import DataWarehouseJoin
+from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
 # events and persons always exist in the HogQL database, so propose-time existence checks pass.
 _JOIN: dict[str, Any] = {
@@ -263,6 +265,38 @@ class TestRelationshipAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert [row["id"] for row in response.json()["results"]] == [str(matches[status_filter].id)]
+
+    def _proposal_with_denied_table(self, denied_side: str) -> RelationshipProposal:
+        denied_table = DataWarehouseTable.objects.create(
+            team=self.team, name="stripe_customers", format="Parquet", url_pattern="s3://bucket/x"
+        )
+        deny_warehouse_object_to_member(
+            self.organization, self.team, self.user, resource="warehouse_table", resource_id=str(denied_table.id)
+        )
+        return RelationshipProposal.objects.for_team(self.team.id).create(
+            team=self.team, undirected_fingerprint="denied", **{**_JOIN, denied_side: "stripe_customers"}
+        )
+
+    @parameterized.expand([("source_table_name",), ("joining_table_name",)])
+    def test_list_hides_a_proposal_naming_a_table_the_member_cannot_read(self, denied_side: str) -> None:
+        readable = RelationshipProposal.objects.for_team(self.team.id).create(
+            team=self.team, undirected_fingerprint="readable", **_JOIN
+        )
+        self._proposal_with_denied_table(denied_side)
+
+        response = self.client.get(self.url)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [row["id"] for row in response.json()["results"]] == [str(readable.id)]
+
+    def test_a_member_cannot_reject_a_proposal_naming_a_table_they_cannot_read(self) -> None:
+        proposal = self._proposal_with_denied_table("joining_table_name")
+
+        response = self.client.post(f"{self.url}{proposal.id}/reject/", {"rejection_reason": "no"}, format="json")
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        proposal.refresh_from_db()
+        assert proposal.status == RelationshipStatus.PROPOSED
 
     def test_create_proposal(self) -> None:
         response = self.client.post(self.url, _JOIN, format="json")

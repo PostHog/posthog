@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Optional, TypeVar
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
-from django.db.models import Model, QuerySet
+from django.db.models import Model, Q, QuerySet
 from django.utils import timezone
 
 from rest_framework.exceptions import ValidationError
@@ -22,7 +22,9 @@ from posthog.models.activity_logging.activity_log import Change, Detail, log_act
 from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.data_modeling.backend.facade.api import allowed_saved_query_ids
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+from products.warehouse_sources.backend.facade.api import denied_table_ids
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
 from ..facade.enums import CertificationStatus
@@ -227,13 +229,20 @@ def revoke_certification(cert: TableCertification, user: Optional[User], request
     cert.delete()
 
 
-def certifications_for_team(team: Team) -> QuerySet[TableCertification]:
+def certifications_for_team(
+    team: Team, user_access_control: UserAccessControl | None = None
+) -> QuerySet[TableCertification]:
     """Certifications whose target is not soft-deleted, newest first."""
-    return (
+    certifications = (
         TableCertification.objects.for_team(team.id)
         .exclude(table__deleted=True)
         .exclude(table__external_data_source__deleted=True)
         .exclude(saved_query__deleted=True)
         .select_related("table", "table__external_data_source", "saved_query", "certified_by")
         .order_by("-created_at")
+    )
+    if user_access_control is None:
+        return certifications
+    return certifications.exclude(table_id__in=denied_table_ids(team.id, user_access_control)).filter(
+        Q(saved_query_id__isnull=True) | Q(saved_query_id__in=allowed_saved_query_ids(team.id, user_access_control))
     )

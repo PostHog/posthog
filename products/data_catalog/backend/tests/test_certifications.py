@@ -16,6 +16,7 @@ from posthog.hogql.database.database import Database
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
+from posthog.test.warehouse_access import deny_warehouse_object_to_member
 
 from products.data_catalog.backend.facade.enums import CertificationStatus
 from products.data_catalog.backend.logic.certifications import (
@@ -398,6 +399,41 @@ class TestCertificationAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert [row["id"] for row in response.json()["results"]] == [str(matched.id)]
+
+    def _deny(self, resource: str, resource_id: str) -> None:
+        deny_warehouse_object_to_member(
+            self.organization, self.team, self.user, resource=resource, resource_id=resource_id
+        )
+
+    @parameterized.expand([("table",), ("view",)])
+    def test_list_hides_certifications_of_a_target_the_member_cannot_read(self, target_type: str) -> None:
+        readable = TableCertification.objects.for_team(self.team.id).create(
+            team=self.team, table=_table(self.team, "readable_source")
+        )
+        target = _table(self.team, "denied_source") if target_type == "table" else _view(self.team, "denied_view")
+        target_field = "table" if target_type == "table" else "saved_query"
+        TableCertification.objects.for_team(self.team.id).create(team=self.team, **{target_field: target})
+        self._deny("warehouse_table" if target_type == "table" else "warehouse_view", str(target.id))
+
+        response = self.client.get(self.url)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [row["id"] for row in response.json()["results"]] == [str(readable.id)]
+
+    @parameterized.expand([("certify", "post"), ("deprecate", "post"), ("destroy", "delete")])
+    def test_a_member_cannot_review_a_certification_of_a_target_they_cannot_read(
+        self, review_action: str, method: str
+    ) -> None:
+        table = _table(self.team, "denied_source")
+        cert = TableCertification.objects.for_team(self.team.id).create(team=self.team, table=table)
+        self._deny("warehouse_table", str(table.id))
+        url = f"{self.url}{cert.id}/" if review_action == "destroy" else f"{self.url}{cert.id}/{review_action}/"
+
+        response = getattr(self.client, method)(url)
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        cert.refresh_from_db()
+        assert cert.status == CertificationStatus.PROPOSED
 
     def test_create_and_certify(self) -> None:
         table = _table(self.team)

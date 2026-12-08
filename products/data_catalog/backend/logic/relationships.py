@@ -14,14 +14,14 @@ from django.db import (
     connection as db_connection,
     transaction,
 )
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from rest_framework.exceptions import ValidationError
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.database.database import Database
+from posthog.hogql.database.database import Database, denied_warehouse_names
 from posthog.hogql.database.lazy_join_tags import DATA_WAREHOUSE, DATA_WAREHOUSE_EXPERIMENTS
 from posthog.hogql.database.models import LazyJoin
 from posthog.hogql.database.utils import get_join_field_chain
@@ -38,6 +38,7 @@ from posthog.errors import ExposedCHQueryError
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 
 from ..facade.enums import RelationshipStatus
@@ -301,5 +302,11 @@ def reject_proposal(
     return proposal
 
 
-def relationships_for_team(team: Team) -> QuerySet[RelationshipProposal]:
-    return RelationshipProposal.objects.for_team(team.id).order_by("-created_at")
+def relationships_for_team(
+    team: Team, user_access_control: UserAccessControl | None = None
+) -> QuerySet[RelationshipProposal]:
+    proposals = RelationshipProposal.objects.for_team(team.id).order_by("-created_at")
+    if user_access_control is None:
+        return proposals
+    denied = denied_warehouse_names(team, user_access_control)
+    return proposals.exclude(Q(source_table_name__in=denied) | Q(joining_table_name__in=denied))

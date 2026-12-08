@@ -32,9 +32,10 @@ def filter_through_warehouse_join(team: Team) -> dict[str, Any]:
     return {"type": "data_warehouse_person_property", "key": "denied_join.id", "value": "internal", "operator": "exact"}
 
 
-def deny_warehouse_table_to_member(organization: Organization, team: Team, user: User) -> dict[str, Any]:
-    """Make the user a plain member who is denied `denied_warehouse_table`, and return a filter
-    that reads that table. Patch `WAREHOUSE_ACCESS_CONTROL_FLAG` to True for the denial to apply."""
+def deny_warehouse_object_to_member(
+    organization: Organization, team: Team, user: User, *, resource: str, resource_id: str
+) -> None:
+    """Make the user a plain member whose access to one warehouse table, view or source is `none`."""
     organization.available_product_features = [
         {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
         {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
@@ -43,13 +44,24 @@ def deny_warehouse_table_to_member(organization: Organization, team: Team, user:
     membership = OrganizationMembership.objects.get(user=user, organization=organization)
     membership.level = OrganizationMembership.Level.MEMBER
     membership.save()
-
-    denied_filter = filter_through_warehouse_join(team)
     AccessControl.objects.create(
         team=team,
-        resource="warehouse_table",
-        resource_id=str(DataWarehouseTable.objects.get(team=team, name="denied_warehouse_table").id),
+        resource=resource,
+        resource_id=resource_id,
         access_level="none",
         organization_member=membership,
+    )
+
+
+def deny_warehouse_table_to_member(organization: Organization, team: Team, user: User) -> dict[str, Any]:
+    """Make the user a plain member who is denied `denied_warehouse_table`, and return a filter
+    that reads that table. Patch `WAREHOUSE_ACCESS_CONTROL_FLAG` to True for the denial to apply."""
+    denied_filter = filter_through_warehouse_join(team)
+    deny_warehouse_object_to_member(
+        organization,
+        team,
+        user,
+        resource="warehouse_table",
+        resource_id=str(DataWarehouseTable.objects.get(team=team, name="denied_warehouse_table").id),
     )
     return denied_filter
