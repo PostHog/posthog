@@ -13,6 +13,8 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.signals.backend.models import SignalScoutConfig
 from products.signals.backend.scout_harness.scout_naming import SLUG_ALLOCATION_ATTEMPTS, _slug_candidates
 from products.signals.backend.scout_harness.serializers import SignalScoutCreateSerializer
@@ -355,15 +357,19 @@ class TestSignalScoutCreateAPI(APIBaseTest):
             parent_team=self.team,
             name="Child environment",
         )
-        with patch("products.signals.backend.scout_harness.create_access.UserAccessControl") as user_access_control:
-            user_access_control.return_value.check_access_level_for_resource.return_value = False
+        with patch("products.signals.backend.scout_harness.create_access.authorization") as authorization:
+            authorization.check.return_value = False
             response = self.client.post(
                 f"/api/projects/{environment.id}/signals/scout/",
                 data=self._payload(),
                 format="json",
             )
 
-        user_access_control.assert_called_once_with(user=self.user, team=self.team)
+        authorization.check.assert_called_once_with(
+            resource=Resource(type=ResourceType.LLM_SKILL, project_id=self.team.id),
+            action=Action.EDIT,
+            subject=Subject(user_id=self.user.pk),
+        )
         assert response.status_code == status.HTTP_403_FORBIDDEN
         assert not LLMSkill.objects.filter(team=self.team, name=self._payload()["name"], deleted=False).exists()
 

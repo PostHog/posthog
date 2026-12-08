@@ -5,6 +5,7 @@ from rest_framework.request import Request
 from rest_framework.views import APIView
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.models import User
 from posthog.permissions import get_authenticator_user_credential
 
 from products.signals.backend.facade.scout_access import CANONICAL_TEAM_ACCESS_DENIED_MESSAGE, has_canonical_team_access
@@ -28,4 +29,5 @@ class ScoutDataAccessPermission(BasePermission):
             return False
         credential = get_authenticator_user_credential(request.successful_authenticator)
         scoped_team_ids = credential.scoped_teams if credential is not None else None
-        return has_canonical_team_access(team_view.team, team_view.user_permissions, scoped_team_ids)
+        user_id = request.user.pk if isinstance(request.user, User) else None
+        return has_canonical_team_access(team_view.team, user_id, scoped_team_ids)

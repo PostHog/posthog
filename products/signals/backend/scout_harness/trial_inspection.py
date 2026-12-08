@@ -9,7 +9,10 @@ from rest_framework import exceptions
 
 from posthog.dataclasses import frozen
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.signals.backend.models import SignalScoutRun
 from products.signals.backend.scout_harness.run_gates import (
     check_fleet_gates,
@@ -91,8 +94,11 @@ class ScoutTrialInspection:
         source = get_skill_by_name_from_db(self.config.team, self.config.skill_name, version)
         if source is None:
             raise exceptions.NotFound("The source scout skill is no longer available.")
-        access = UserAccessControl(user=self.user, team=self.config.team)
-        if not access.check_access_level_for_object(source, required_level="editor"):
+        if not authorization.check(
+            resource=resource_for_object(source, team=self.config.team),
+            action=Action.EDIT,
+            subject=Subject(user_id=self.user.pk),
+        ):
             raise exceptions.PermissionDenied("Skill editor access is required for the source scout.")
 
     def setup(self, context_id: UUID | None = None) -> TrialSetup:

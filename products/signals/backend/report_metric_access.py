@@ -19,10 +19,13 @@ from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.models import Team, User
 from posthog.permissions import get_authenticator_scopes
 
-from products.access_control.backend.facade.user_access_control import ACCESS_CONTROL_RESOURCES, UserAccessControl
+from products.access_control.backend.facade.user_access_control import ACCESS_CONTROL_RESOURCES
 from products.access_control.backend.property_access_control import (
     get_restricted_properties_with_group_type_index_for_team,
 )
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import ObjectIds, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.signals.backend.report_metric_query_access import (
     conversion_goal_has_readable_shape,
     hogql_math_allows_read,
@@ -46,6 +49,7 @@ class ReportMetricAccessPolicy:
         self._user = request_user if isinstance(request_user, User) else None
         authenticator = getattr(request, "successful_authenticator", None)
         self._token_scopes = get_authenticator_scopes(authenticator) if request is not None else token_scopes
+        self._visible_resource_ids: dict[ResourceType, ObjectIds] = {}
 
     def may_read_query(self, metric: Mapping[str, object]) -> bool:
         """Whether the stored definition itself is safe to return to this viewer."""
@@ -149,12 +153,6 @@ class ReportMetricAccessPolicy:
             return frozenset()
         return frozenset(get_restricted_properties_with_group_type_index_for_team(user=None, team=self._team))
 
-    @cached_property
-    def _user_access_control(self) -> UserAccessControl | None:
-        if self._user is None or self._team is None:
-            return None
-        return UserAccessControl(user=self._user, team=self._team)
-
     def _token_grants(self, resource: str) -> bool:
         scopes = self._token_scopes
         if scopes is None:
@@ -174,19 +172,19 @@ class ReportMetricAccessPolicy:
             return False
         if resource not in ACCESS_CONTROL_RESOURCES:
             return False
-        access_control = self._user_access_control
-        if access_control is None:
+        if self._user is None or self._team is None:
             return False
 
-        resource_key = str(resource_id)
-        if resource_key in access_control.blocked_resource_ids_by_scope.get(resource, frozenset()):
-            return False
-        if access_control.has_resource_access(resource):
-            return True
-        # Object grants remain readable when the resource as a whole is denied. Creator access
-        # cannot be proven without loading each object, so the snapshot stays hidden in that case
-        # rather than introducing an unbounded query-per-metric list path.
-        return resource_key in access_control.allowlisted_resource_ids_by_scope.get(resource, frozenset())
+        resource_type = ResourceType(resource)
+        visible = self._visible_resource_ids.get(resource_type)
+        if visible is None:
+            visible = authorization.list_objects(
+                resource=Resource(type=resource_type, project_id=self._team.id),
+                action=Action.QUERY,
+                subject=Subject(user_id=self._user.pk),
+            )
+            self._visible_resource_ids[resource_type] = visible
+        return visible.allows(str(resource_id))
 
     def _may_read_property_filters(self, filters: object) -> bool:
         return property_filters_allow_read(
