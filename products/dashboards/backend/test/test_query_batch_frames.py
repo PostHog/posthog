@@ -143,6 +143,7 @@ class TestFrameConverters(SimpleTestCase):
             ("UTC", "2026-09-12T00:00:00+00:00", None),
             ("America/New_York", "2026-09-12T00:00:00-04:00", None),
             ("UTC", "2026-09-12T00:00:00+00:00", ChartDisplayType.METRIC),
+            ("UTC", "2026-09-12T00:00:00+00:00", ChartDisplayType.SLOPE_GRAPH),
         ]
     )
     def test_trends_line_is_one_frame_on_the_project_wall_clock(
@@ -572,12 +573,11 @@ class TestFrameConverters(SimpleTestCase):
             ("time to convert (previous)", {}, [[60, 120], [2, 0]]),
         ]
 
-    @parameterized.expand([("BoxPlot",), ("SlopeGraph",)])
-    def test_trends_displays_without_an_aggregate_keep_the_raw_result(self, display: str) -> None:
+    def test_trends_box_plot_keeps_the_raw_result(self) -> None:
         query = {
             "kind": "TrendsQuery",
             "series": [{"kind": "EventsNode", "event": "$pageview"}],
-            "trendsFilter": {"display": display},
+            "trendsFilter": {"display": "BoxPlot"},
         }
         result = {"results": [{"label": "$pageview", "data": [1, 2], "days": ["2026-09-18", "2026-09-19"]}]}
 
