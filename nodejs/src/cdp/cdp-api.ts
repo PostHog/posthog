@@ -73,7 +73,7 @@ import {
 } from './services/monitoring/hog-watcher.service'
 import { WorkflowsActivationReporter } from './services/monitoring/workflows-activation-reporter'
 import { NativeDestinationExecutorService } from './services/native-destination-executor.service'
-import { OrganizationAdmission } from './services/organization-admission'
+import { DEACTIVATED_RUN_CANCELED, OrganizationAdmission } from './services/organization-admission'
 import { SegmentDestinationExecutorService } from './services/segment-destination-executor.service'
 import { CdpUsageReporterService } from './services/usage/cdp-usage-reporter.service'
 import { HOG_FUNCTION_TEMPLATES } from './templates'
@@ -686,6 +686,15 @@ export class CdpApi {
             }
 
             if (['destination', 'internal_destination'].includes(compoundConfiguration.type)) {
+                if (this.organizationAdmission.cancels(team.id, 'hog_function_dispatch')) {
+                    return res.json({
+                        result: null,
+                        status: 'skipped',
+                        errors: [],
+                        logs: [{ level: 'info', timestamp: DateTime.now(), message: DEACTIVATED_RUN_CANCELED }],
+                        request_origins: [],
+                    })
+                }
                 const {
                     invocations,
                     logs: filterLogs,
@@ -958,6 +967,18 @@ export class CdpApi {
             // The real security happens at the django layer so this is more of a sanity check
             if (!isNewHogFlow && (!hogFlow || hogFlow.team_id !== team.id)) {
                 return res.status(404).json({ error: 'Hog flow not found' })
+            }
+
+            if (this.organizationAdmission.cancels(team.id, 'hog_flow_dispatch')) {
+                return res.json({
+                    nextActionId: null,
+                    status: 'skipped',
+                    errors: [],
+                    logs: [{ level: 'info', timestamp: DateTime.now(), message: DEACTIVATED_RUN_CANCELED }],
+                    variables: {},
+                    execResult: null,
+                    request_origins: [],
+                })
             }
 
             const globals: HogFunctionInvocationGlobals | null = isConvertibleClickHouseEvent(clickhouse_event)
@@ -1922,7 +1943,7 @@ export class CdpApi {
                 )
 
                 return res.json({
-                    status: result.error ? 'error' : 'success',
+                    status: result.error ? 'error' : result.canceled ? 'skipped' : 'success',
                     errors: result.error ? [String(result.error)] : [],
                     logs: result.logs,
                 })

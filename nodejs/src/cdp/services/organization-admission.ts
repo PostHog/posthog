@@ -126,9 +126,10 @@ export class OrganizationAdmission {
     }
 
     public canceledRun(
-        invocation: CyclotronJobInvocationHogFunction
+        invocation: CyclotronJobInvocationHogFunction,
+        stage: AdmissionStage = 'hog_function_dispatch'
     ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> | undefined {
-        if (!this.cancels(invocation.teamId, 'hog_function_dispatch')) {
+        if (!this.cancels(invocation.teamId, stage)) {
             return
         }
         const result = createInvocationResult<CyclotronJobInvocationHogFunction>(invocation, {}, { finished: true })

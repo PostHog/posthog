@@ -14,6 +14,7 @@ import { Team } from '~/types'
 
 import { IntegrationManagerService } from '../managers/integration-manager.service'
 import { WorkflowsActivationReporter } from '../monitoring/workflows-activation-reporter'
+import { OrganizationAdmission } from '../organization-admission'
 import { MessageAssetsService } from './message-assets.service'
 import { PushNotificationFetchUtils, PushNotificationService } from './push-notification.service'
 
@@ -189,6 +190,36 @@ describe('PushNotificationService', () => {
                 templateId: 'unknown',
                 teamId: invocation.teamId,
             })
+        })
+
+        it('stops sending to the next device once the organization is deactivated, and keeps the delivery already made', async () => {
+            const admission = { cancels: jest.fn().mockReturnValueOnce(false).mockReturnValue(true) }
+            service = new PushNotificationService(
+                integrationManager,
+                encryptedFields,
+                fetchUtils,
+                mockValkey,
+                personsManager as any,
+                workflowsActivationReporter,
+                undefined,
+                admission as unknown as OrganizationAdmission
+            )
+            const invocation = createSendPushNotificationInvocation({
+                '$device_push_subscription_test-project:a': encryptedFields.encrypt('device-token-a'),
+                '$device_push_subscription_test-project:b': encryptedFields.encrypt('device-token-b'),
+            })
+            mockTrackedFetch.mockResolvedValue({
+                fetchError: null,
+                fetchResponse: { status: 200, text: () => Promise.resolve('{}'), dump: () => Promise.resolve() },
+                fetchDuration: 10,
+            })
+
+            const result = await service.executeSendPushNotification(invocation)
+
+            expect(mockTrackedFetch).toHaveBeenCalledTimes(1)
+            expect([result.finished, result.canceled, result.deliveredToRecipient]).toEqual([true, true, true])
+            expect(result.metrics).toEqual([expect.objectContaining({ metric_name: 'push_sent', count: 1 })])
+            expect(result.logs.map((log) => log.message)).toContain('Run canceled: the organization is deactivated')
         })
 
         it('returns result with metric push_sent on success', async () => {

@@ -16,6 +16,7 @@ import { actionIdForLogging } from '../services/hogflows/hogflow-utils'
 import { IdempotentJobQueue, JobQueue } from '../services/job-queue/job-queue.interface'
 import { createInvocationSanitizer } from '../services/job-queue/shared'
 import { HogWatcherFunctionState, HogWatcherState, sameWatcherState } from '../services/monitoring/hog-watcher.service'
+import { AdmissionStage, DEACTIVATED_RUN_CANCELED } from '../services/organization-admission'
 import {
     CyclotronJobInvocationHogFunction,
     CyclotronJobInvocationResult,
@@ -316,6 +317,12 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             )
         }
 
+        const canceled = this.canceledRun(hogFunction, 'hog_flow_dispatch')
+        if (canceled) {
+            addLog('info', DEACTIVATED_RUN_CANCELED)
+            return { result: canceled, queuedInvocationId: null }
+        }
+
         try {
             const globals: HogFunctionInvocationGlobals = this.buildRequestGlobals(hogFunction, request)
 
@@ -480,6 +487,11 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
         hogFunction: HogFunctionType,
         hogFunctionState: HogWatcherFunctionState | null
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
+        const canceled = this.canceledRun(hogFunction, 'hog_function_dispatch')
+        if (canceled) {
+            await this.invocationResultsService.queueInvocationResults([canceled])
+            return canceled
+        }
         let result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>
 
         try {
@@ -708,6 +720,17 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
             kind
         )
         throw new SourceWebhookError(429, 'Disabled')
+    }
+
+    private canceledRun(
+        hogFunction: HogFunctionType,
+        stage: AdmissionStage
+    ): CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction> | undefined {
+        const canceled = this.organizationAdmission.canceledRun(createInvocation({} as any, hogFunction), stage)
+        if (canceled) {
+            canceled.execResult = { httpResponse: { status: 200, body: { status: 'skipped' } } }
+        }
+        return canceled
     }
 
     private scheduleAfterRun(result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>): void {

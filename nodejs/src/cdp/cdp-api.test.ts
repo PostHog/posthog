@@ -345,18 +345,22 @@ describe('CdpApi in enforce mode', () => {
                 template_id,
             })
             api['hogFunctionManager']['onHogFunctionsReloaded'](team.id, [hogFunction.id])
+            const buildInputs = jest.spyOn(api['hogInputsService'], 'buildInputs')
 
             const res = await supertest(app)
                 .post(`/api/projects/${team.id}/hog_functions/${hogFunction.id}/invocations`)
                 .send({ globals, mock_async_functions: false })
 
-            expect(res.status).toBe(200)
+            expect([res.status, res.body.status]).toEqual([200, 'skipped'])
             expect(res.body.logs.map((log: any) => log.message)).toEqual([DEACTIVATED_RUN_CANCELED])
+            expect(buildInputs).not.toHaveBeenCalled()
             expect(mockFetch).not.toHaveBeenCalled()
         }
     )
 
-    it('skips the step test of a workflow', async () => {
+    it('skips the step test of a workflow before reading its inputs', async () => {
+        const sensitiveValues = jest.spyOn(api['hogFlowExecutor'], 'getSensitiveValues')
+
         const res = await supertest(app)
             .post(`/api/projects/${team.id}/hog_flows/new/invocations`)
             .send({
@@ -384,6 +388,7 @@ describe('CdpApi in enforce mode', () => {
 
         expect(res.status).toBe(200)
         expect([res.body.status, res.body.nextActionId]).toEqual(['skipped', null])
-        expect(res.body.logs.map((log: any) => log.message)).toContain(DEACTIVATED_RUN_CANCELED)
+        expect(res.body.logs.map((log: any) => log.message)).toEqual([DEACTIVATED_RUN_CANCELED])
+        expect(sensitiveValues).not.toHaveBeenCalled()
     })
 })

@@ -88,15 +88,22 @@ export class BatchExportHogFunctionService {
         await this.groupsManager.addGroupsToGlobals(globals)
 
         let result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>
+        const unbuilt = createInvocation({ ...globals, inputs: {} }, hogFunction)
+        unbuilt.id = invocationId.toString()
+        const canceled = this.hogExecutorAsync.organizationAdmission?.canceledRun(unbuilt)
         try {
-            const globalsWithInputs = await this.hogExecutorAsync.hogExecutor.buildInputsWithGlobals(
-                hogFunction,
-                globals
-            )
-            const invocation = createInvocation(globalsWithInputs, hogFunction)
-            invocation.id = invocationId.toString()
+            if (canceled) {
+                result = canceled
+            } else {
+                const globalsWithInputs = await this.hogExecutorAsync.hogExecutor.buildInputsWithGlobals(
+                    hogFunction,
+                    globals
+                )
+                const invocation = createInvocation(globalsWithInputs, hogFunction)
+                invocation.id = invocationId.toString()
 
-            result = await this.hogExecutorAsync.executeWithAsyncFunctions(invocation, { maxFetchRetries: 0 }) // Retries are handled by the batch export service
+                result = await this.hogExecutorAsync.executeWithAsyncFunctions(invocation, { maxFetchRetries: 0 }) // Retries are handled by the batch export service
+            }
         } catch (error) {
             // A 500 makes the batch export retry forever, so it never reaches its error threshold.
             if (!(error instanceof HogConfigurationError)) {

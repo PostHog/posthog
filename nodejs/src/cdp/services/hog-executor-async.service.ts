@@ -101,7 +101,7 @@ export class HogExecutorAsyncService {
         public readonly hogExecutor: HogExecutorService,
         private config: HogExecutorAsyncConfig,
         private deps: HogExecutorAsyncDependencies,
-        private organizationAdmission?: OrganizationAdmission
+        public organizationAdmission?: OrganizationAdmission
     ) {}
 
     @instrumented('hog-executor.executeWithAsyncFunctions')
@@ -201,7 +201,9 @@ export class HogExecutorAsyncService {
                             nextInvocation.queuePriority = getEmailQueuePriority(nextInvocation.hogFunction.metadata)
                         }
                         // isTest is forwarded so a test send stays out of the email's engagement tracking.
-                        result = await this.deps.emailService.executeSendEmail(nextInvocation, options?.isTest ?? false)
+                        result =
+                            this.organizationAdmission?.canceledRun(nextInvocation) ??
+                            (await this.deps.emailService.executeSendEmail(nextInvocation, options?.isTest ?? false))
                     }
                 } else {
                     throw new Error(`Unknown queue type: ${queueParamsType}`)
@@ -568,6 +570,10 @@ export class HogExecutorAsyncService {
             fetchParams.body = sentBody
         }
 
+        const canceled = this.organizationAdmission?.canceledRun(invocation)
+        if (canceled) {
+            return canceled
+        }
         const { fetchError, fetchResponse, fetchDuration } = await cdpTrackedFetch({
             url: params.url,
             fetchParams,

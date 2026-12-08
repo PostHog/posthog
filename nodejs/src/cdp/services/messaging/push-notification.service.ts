@@ -28,6 +28,7 @@ import {
 import { IntegrationManagerService } from '../managers/integration-manager.service'
 import { PersonsManagerService } from '../managers/persons-manager.service'
 import { WorkflowsActivationReporter } from '../monitoring/workflows-activation-reporter'
+import { DEACTIVATED_RUN_CANCELED, OrganizationAdmission } from '../organization-admission'
 import { MessageAssetsService } from './message-assets.service'
 import {
     NormalizedPushError,
@@ -252,8 +253,20 @@ export class PushNotificationService {
         private valkey: RedisV2,
         private personsManager: PersonsManagerService,
         private workflowsActivationReporter: Pick<WorkflowsActivationReporter, 'reportPushSent'>,
-        private messageAssetsService?: MessageAssetsService
+        private messageAssetsService?: MessageAssetsService,
+        private organizationAdmission?: OrganizationAdmission
     ) {}
+
+    private canceledMidSend(result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>): boolean {
+        if (
+            !result.canceled &&
+            this.organizationAdmission?.cancels(result.invocation.teamId, 'hog_function_dispatch')
+        ) {
+            result.canceled = true
+            result.logs.push({ level: 'info', timestamp: DateTime.now(), message: DEACTIVATED_RUN_CANCELED })
+        }
+        return !!result.canceled
+    }
 
     // Both Valkey calls for the APNs token are failOpen, so an outage turns every send into a fresh mint —
     // the exact pattern Apple answers with 429 TooManyProviderTokenUpdates. This per-pod copy bounds that
@@ -419,6 +432,12 @@ export class PushNotificationService {
                     addLog('error', error.message)
                 }
             }
+        }
+
+        if (result.canceled) {
+            pushMetric('push_sent', successCount)
+            result.deliveredToRecipient = successCount > 0
+            return result
         }
 
         // Most recipients have a device on one platform only, so a skip next to a delivery is expected.
@@ -601,6 +620,9 @@ export class PushNotificationService {
         const failures: PushSendError[] = []
 
         for (const subscription of subscriptions) {
+            if (this.canceledMidSend(result)) {
+                break
+            }
             const outcome = await this.sendOneFcm(result, params, subscription, url, accessToken, templateId, addLog)
             if (outcome.sent) {
                 delivered++
@@ -744,6 +766,9 @@ export class PushNotificationService {
         let tokenRefreshed = false
 
         for (const subscription of subscriptions) {
+            if (this.canceledMidSend(result)) {
+                break
+            }
             let outcome = await this.sendOneApns(
                 result,
                 params,

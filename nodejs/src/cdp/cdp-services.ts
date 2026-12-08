@@ -660,6 +660,11 @@ export function createCdpCoreServices(
     )
     const recipientTokensService = new RecipientTokensService(linkSigningKeys, config.SITE_URL)
     const hogInputsService = new HogInputsService(deps.integrationManager, recipientTokensService, deps.encryptedFields)
+    const organizationAdmission = createOrganizationAdmission(
+        config.CDP_DEACTIVATED_ORGANIZATIONS_MODE,
+        deps.postgres,
+        parseLookupTimeoutMs(config.CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS)
+    )
     const pushNotificationService = new PushNotificationService(
         deps.integrationManager,
         deps.encryptedFields,
@@ -674,14 +679,10 @@ export function createCdpCoreServices(
         valkeyShadow.writer,
         personsManager,
         workflowsActivationReporter,
-        messageAssetsService
+        messageAssetsService,
+        organizationAdmission
     )
 
-    const organizationAdmission = createOrganizationAdmission(
-        config.CDP_DEACTIVATED_ORGANIZATIONS_MODE,
-        deps.postgres,
-        parseLookupTimeoutMs(config.CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS)
-    )
     const hogExecutorAsync = new HogExecutorAsyncService(
         new HogExecutorService({ executionTimeoutMs: config.CDP_WATCHER_HOG_COST_TIMING_UPPER_MS }, hogInputsService),
         {

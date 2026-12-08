@@ -228,6 +228,20 @@ describe('SourceWebhooksConsumer', () => {
             const res = mockProducerObserver.getProducedKafkaMessagesForTopic('log_entries_test')
             return res.map((x) => x.value.message) as string[]
         }
+        const deactivateInEnforceMode = async (): Promise<jest.SpyInstance> => {
+            const consumer = api['cdpSourceWebhooksConsumer']
+            const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
+            consumer['organizationAdmission'] = admission
+            consumer['hogExecutorAsync'].organizationAdmission = admission
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            await admission.refreshSnapshot()
+            return jest.spyOn(consumer['hogExecutorAsync'].hogExecutor, 'buildInputsWithGlobals')
+        }
         const getMetrics = (): any[] => {
             const res = mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
             return res.map((x) => x.value) as any[]
@@ -338,21 +352,14 @@ describe('SourceWebhooksConsumer', () => {
                 expect(internalEvents.method).toBe('POST')
             })
 
-            it('does not run the webhook of a deactivated organization in enforce mode', async () => {
-                const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
-                api['cdpSourceWebhooksConsumer']['hogExecutorAsync']['organizationAdmission'] = admission
-                await hub.postgres.query(
-                    PostgresUse.COMMON_WRITE,
-                    'UPDATE posthog_organization SET is_active = false WHERE id = $1',
-                    [team.organization_id],
-                    'setOrganizationActive'
-                )
-                await admission.refreshSnapshot()
+            it('does not run the webhook of a deactivated organization in enforce mode, nor build its inputs', async () => {
+                const buildInputs = await deactivateInEnforceMode()
 
                 const res = await doPostRequest({ body: { event: 'my-event', distinct_id: 'test-distinct-id' } })
                 await waitForBackgroundTasks()
 
-                expect(res.status).toEqual(200)
+                expect([res.status, res.body]).toEqual([200, { status: 'skipped' }])
+                expect(buildInputs).not.toHaveBeenCalled()
                 expect(mockInternalFetch).not.toHaveBeenCalled()
                 expect(getLogs()).toEqual(['Run canceled: the organization is deactivated'])
             })
@@ -609,6 +616,22 @@ describe('SourceWebhooksConsumer', () => {
                 ])
                 // The worker counts the run once it runs it, because a retry can produce it again before the claim.
                 expect(producedRuns()[0].job.state.state.triggerMetricPending).toBe(true)
+            })
+
+            it('starts no run for a deactivated organization in enforce mode, nor builds its inputs', async () => {
+                const buildInputs = await deactivateInEnforceMode()
+
+                const res = await doPostRequest({
+                    webhookId: hogFlow.id,
+                    body: { event: 'my-event', distinct_id: 'test-distinct-id' },
+                })
+                await waitForBackgroundTasks()
+
+                expect([res.status, res.body]).toEqual([200, { status: 'skipped' }])
+                expect(buildInputs).not.toHaveBeenCalled()
+                expect(producedRuns()).toEqual([])
+                expect(getMetrics()).toEqual([])
+                expect(getLogs()).toEqual(['[Action:trigger] Run canceled: the organization is deactivated'])
             })
 
             it('should add logs and metrics', async () => {

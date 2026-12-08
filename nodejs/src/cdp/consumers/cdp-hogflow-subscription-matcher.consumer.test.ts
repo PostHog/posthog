@@ -20,6 +20,7 @@ import { counterParseError } from './metrics'
 jest.mock('./cdp-base.consumer', () => {
     return {
         CdpConsumerBase: class {
+            organizationAdmission = { deactivatedTeams: (): Set<number> => new Set() }
             constructor() {}
             async start(): Promise<void> {}
         },
@@ -565,6 +566,16 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
     })
 
     describe('wakeMatchingWorkflows', () => {
+        it('looks up and evaluates nothing for a team of a deactivated organization', async () => {
+            matcher.setHogFlows({ 'flow-1': makeHogFlow({ id: 'flow-1' }) })
+            matcher.watcherRows = [{ id: 'watcher-1', team_id: 1, function_id: 'flow-1' } as any]
+            jest.spyOn(matcher.organizationAdmission, 'deactivatedTeams').mockReturnValue(new Set([1]))
+
+            await matcher.runWake([makeGlobals({})])
+
+            expect(matcher.calls).toEqual([])
+        })
+
         it('is a no-op when no events have person_id', async () => {
             await matcher.runWake([
                 makeGlobals({ person: undefined as any, event: { ...makeGlobals({}).event, distinct_id: '' } }),

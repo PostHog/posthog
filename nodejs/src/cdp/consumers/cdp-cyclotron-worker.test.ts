@@ -859,6 +859,28 @@ describe('CdpCyclotronWorker', () => {
             expect((await deactivatedWorkCount()) - countBefore).toEqual(4)
         })
 
+        it('cancels a fetch when the organization is deactivated while its credentials load', async () => {
+            const worker = workerIn('enforce')
+            await worker.organizationAdmission.refreshSnapshot()
+            const executor = worker['hogExecutorAsync']
+            const loadCredentials = executor['loadIntegrationTokenReplacements'].bind(executor)
+            jest.spyOn(executor as any, 'loadIntegrationTokenReplacements').mockImplementation(
+                async (...args: any[]) => {
+                    await setOrganizationActive(false)
+                    await worker.organizationAdmission.refreshSnapshot()
+                    return await (loadCredentials as any)(...args)
+                }
+            )
+            const { hogFunction: _unloaded, ...rest } = createExampleInvocation(fn, globals)
+
+            const [result] = await worker.processInvocations([
+                { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction,
+            ])
+
+            expect([result.finished, !!result.canceled]).toEqual([true, true])
+            expect(mockFetch).not.toHaveBeenCalled()
+        })
+
         it.each(['on', 'enforcing', ''])('refuses to start in mode "%s"', (mode) => {
             expect(() => workerIn(mode)).toThrow('CDP_DEACTIVATED_ORGANIZATIONS_MODE must be off, shadow or enforce')
         })

@@ -299,11 +299,13 @@ describe('BatchExportHogFunctionService', () => {
                 'setOrganizationActive'
             )
             await enforcingApi.start()
+            const buildInputs = jest.spyOn(enforcingApi['hogExecutorAsync'].hogExecutor, 'buildInputsWithGlobals')
 
             const res = await supertest(enforcingApp).post(invocationUrl()).send({ clickhouse_event: clickhouseEvent })
 
-            expect(res.status).toEqual(200)
+            expect([res.status, res.body.status]).toEqual([200, 'skipped'])
             expect(res.body.logs.map((x: any) => x.message)).toEqual(['Run canceled: the organization is deactivated'])
+            expect(buildInputs).not.toHaveBeenCalled()
             expect(mockFetch).not.toHaveBeenCalled()
         })
     })

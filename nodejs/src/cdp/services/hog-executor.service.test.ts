@@ -46,6 +46,7 @@ import { EXTEND_OBJECT_KEY } from './hog-inputs.service'
 import { serializeInvocation } from './job-queue/job-queue-kafka'
 import { invocationToV2JobInit } from './job-queue/job-queue-postgres-v2'
 import { createInvocationSanitizer } from './job-queue/shared'
+import { OrganizationAdmission } from './organization-admission'
 import { SELF_LOOP_DEPTH_PROPERTY, selfLoopGuardCounter } from './self-loop-guard'
 
 // Mock before importing fetch
@@ -3285,6 +3286,18 @@ describe('Hog Executor', () => {
             expect(result.invocation.queue).toBe('email')
             expect(result.invocation.queueMetadata?.originQueue).toBeDefined()
             expect(result.finished).toBe(false)
+        })
+
+        it('cancels an inline send when the organization is deactivated after the run started', async () => {
+            const admission = new OrganizationAdmission('enforce', hub.postgres, 1_000)
+            jest.spyOn(admission, 'cancels').mockReturnValueOnce(false).mockReturnValue(true)
+            executor.organizationAdmission = admission
+            const send = jest.spyOn(executor['deps'].emailService, 'executeSendEmail')
+
+            const result = await executor.executeWithAsyncFunctions(createEmailInvocation(), { isTest: true })
+
+            expect([result.finished, result.canceled]).toEqual([true, true])
+            expect(send).not.toHaveBeenCalled()
         })
 
         it('should send inline when isTest is set', async () => {
