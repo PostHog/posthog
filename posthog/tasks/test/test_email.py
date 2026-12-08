@@ -2434,21 +2434,30 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
         # Workflows renders the template it holds and ignores the text, so only the default text may go that way.
         assert (message.template_name, message.use_http) == (expected_template_name, expected_use_http)
 
-    @parameterized.expand([("default_text", {}), ("custom_text", {"exposure_text": "was used by someone else."})])
-    def test_personal_api_key_exposed_email_does_not_link_a_url_shaped_label(
+    @parameterized.expand(
+        [("default_text", {}), ("custom_text", {"exposure_text": "was found in a file on files.example.com."})]
+    )
+    def test_personal_api_key_exposed_email_does_not_link_url_shaped_text(
         self, MockEmailMessage: MagicMock, _name: str, kwargs: dict[str, str]
     ) -> None:
         mocked_email_messages = mock_email_messages(MockEmailMessage)
         label = "Visit evil.example.com"
+        more_info = "It was listed at https://paste.example.com/abc."
         key = PersonalAPIKey.objects.create(user=self.user, label=label, secure_value="sha256$abc")
 
-        send_personal_api_key_exposed(self.user.id, key.id, None, "", **kwargs)
+        send_personal_api_key_exposed(self.user.id, key.id, None, more_info, **kwargs)
 
         message = mocked_email_messages[0]
         body_text = html.unescape(re.sub(r"<[^>]+>", " ", message.html_body))
-        assert "evil.example.com" not in body_text
+        for linkable in ("evil.example.com", "https://paste.example.com", "files.example.com"):
+            assert linkable not in body_text
         assert "evil.\u200bexample.\u200bcom" in body_text
+        assert "paste.\u200bexample.\u200bcom" in body_text
+        # The Workflows path sanitizes the properties itself, and must get the same values as before.
         assert message.properties["label"] == sanitize_email_string(label)
+        assert message.properties["more_info"] == sanitize_email_string(more_info)
+        exposure_text = kwargs.get("exposure_text", "was publicly exposed.")
+        assert message.properties["exposure_text"] == sanitize_email_string(exposure_text)
 
     def test_send_project_secret_api_key_exposed(self, MockEmailMessage: MagicMock) -> None:
         mocked_email_messages = mock_email_messages(MockEmailMessage)

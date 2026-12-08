@@ -2243,8 +2243,8 @@ def send_personal_api_key_exposed(
         template_context={
             "preheader": "Personal API key has been deactivated",
             "label": _without_links(personal_api_key.label),
-            "exposure_text": exposure_text,
-            "more_info": more_info,
+            "exposure_text": _without_links(exposure_text),
+            "more_info": _without_links(more_info),
             "mask_value": old_mask_value,
             "url": f"{settings.SITE_URL}/settings/user-api-keys",
         },
