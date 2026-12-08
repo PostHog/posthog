@@ -42,9 +42,10 @@ _PUBLIC_TOKEN_FORMS = re.compile(r"phc_[A-Za-z0-9]+|[A-Za-z0-9_-]{4}\.\.\.[A-Za-
 _REPLAY_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 # A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
-# any character RFC 6265 allows except `'`, which ends a quoted log string. It may be quoted, or JSON-escaped quoted.
+# any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string, so it ends
+# the value. It may be quoted, or JSON-escaped quoted.
 _COOKIE_QUOTED = r"(?:\"[^\"\s;\\]*+\"|\\\"[^\"\s;\\]*+\\\")"
-_COOKIE_UNQUOTED = r"[^\s;,\"'\\]*+"
+_COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?![\s,;:)\]}]|\Z))*+"
 _COOKIE_REST = re.compile(
     rf"(?:(?<==){_COOKIE_QUOTED})?+{_COOKIE_UNQUOTED}(?:(?:;[ \t]*+)++[^\s;=,\"'<>\\]++={_COOKIE_QUOTED}?+{_COOKIE_UNQUOTED})*+"
 )
@@ -117,12 +118,30 @@ def _redact_assignments(text: str) -> str:
         if custom_scheme:
             position = _second_word_end(text, value.end())
         elif name in _COOKIE_NAMES and not _is_url_parameter(text, match):
-            rest = _COOKIE_REST.match(text, value.end())
-            position = rest.end() if rest else value.end()
+            position = _cookie_end(text, value.end())
         else:
             position = value.end()
     parts.append(text[position:])
     return "".join(parts)
+
+
+def _cookie_end(text: str, start: int) -> int:
+    rest = _COOKIE_REST.match(text, start)
+    end = rest.end() if rest else start
+    open_pair_start = _open_pair_start(text, start, end)
+    return end if open_pair_start is None else open_pair_start
+
+
+def _open_pair_start(text: str, start: int, end: int) -> int | None:
+    # A space can stop the last pair before its value ends, as in `authorization=Basic <credential>`. When that pair
+    # has an empty value or a credential name, the assignment scan reads it again.
+    separator = text.rfind(";", start, end)
+    if separator < 0 or end >= len(text) or not text[end].isspace():
+        return None
+    name, equals, value = text[separator + 1 : end].lstrip(" \t").partition("=")
+    if not equals or (value and not is_credential_name(name)):
+        return None
+    return start + len(text[start:separator].rstrip("; \t"))
 
 
 def _is_url_parameter(text: str, match: re.Match[str]) -> bool:

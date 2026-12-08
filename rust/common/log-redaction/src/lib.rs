@@ -334,15 +334,41 @@ fn is_url_parameter(lead: &str, separator: &str, is_suffix: bool) -> bool {
 }
 
 // A cookie header holds several cookies, so the rest of the first value and the pairs after it
-// go too. A cookie value takes each character that RFC 6265 allows except `'`, which ends a
-// quoted log string. A value can be quoted, or quoted with JSON escapes.
+// go too. A cookie value takes each character that RFC 6265 allows. A `'` before a space,
+// punctuation or the end closes a quoted log string, so it ends the value. A value can be
+// quoted, or quoted with JSON escapes.
 fn cookie_end(text: &str, from: usize) -> usize {
+    let end = cookie_pairs_end(text, from);
+    open_pair_start(text, from, end).unwrap_or(end)
+}
+
+// A space can stop the last pair before its value ends, as in `authorization=Basic <credential>`.
+// When that pair has an empty value or a credential name, the assignment scan reads it again.
+fn open_pair_start(text: &str, from: usize, end: usize) -> Option<usize> {
+    if !text[end..].starts_with(char::is_whitespace) {
+        return None;
+    }
+    let separator = from + text[from..end].rfind(';')?;
+    let (name, value) = text[separator + 1..end]
+        .trim_start_matches([' ', '\t'])
+        .split_once('=')?;
+    if !value.is_empty() && !is_credential_name(name) {
+        return None;
+    }
+    Some(
+        from + text[from..separator]
+            .trim_end_matches([';', ' ', '\t'])
+            .len(),
+    )
+}
+
+fn cookie_pairs_end(text: &str, from: usize) -> usize {
     let bytes = text.as_bytes();
     let mut at = from;
     if at > 0 && bytes[at - 1] == b'=' {
         at = quoted_cookie_end(bytes, at).unwrap_or(at);
     }
-    at = skip_while(text, at, is_cookie_char);
+    at = cookie_value_end(text, at);
     loop {
         let mut next = at;
         while bytes.get(next) == Some(&b';') {
@@ -360,12 +386,22 @@ fn cookie_end(text: &str, from: usize) -> usize {
         }
         next += 1;
         next = quoted_cookie_end(bytes, next).unwrap_or(next);
-        at = skip_while(text, next, is_cookie_char);
+        at = cookie_value_end(text, next);
     }
 }
 
-fn is_cookie_char(ch: char) -> bool {
-    !ch.is_whitespace() && !matches!(ch, ';' | ',' | '"' | '\'' | '\\')
+fn cookie_value_end(text: &str, from: usize) -> usize {
+    let mut chars = text[from..].char_indices().peekable();
+    while let Some((offset, ch)) = chars.next() {
+        let closes_quote = ch == '\''
+            && chars.peek().is_none_or(|&(_, after)| {
+                after.is_whitespace() || matches!(after, ',' | ';' | ':' | ')' | ']' | '}')
+            });
+        if closes_quote || ch.is_whitespace() || matches!(ch, ';' | ',' | '"' | '\\') {
+            return from + offset;
+        }
+    }
+    text.len()
 }
 
 fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
