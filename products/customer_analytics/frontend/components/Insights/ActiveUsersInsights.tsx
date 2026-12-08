@@ -72,6 +72,7 @@ function PowerUsersTable(): JSX.Element {
         showSourceQueryOptions: false,
         source: {
             kind: NodeKind.ActorsQuery,
+            ...(isB2c ? { includeEventDistinctIds: false } : {}),
             select: isB2c
                 ? [
                       'person_display_name -- Person',
