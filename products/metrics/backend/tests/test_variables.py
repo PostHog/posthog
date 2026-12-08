@@ -84,6 +84,34 @@ def test_substitutes_promql(_name: str, expr: str, variable: Variable, expected:
     assert (substitution.text, substitution.unresolved) == (expected, ())
 
 
+def _value(*values: str) -> Variable:
+    return Variable(values=values, is_all=False, all_value=None, options=())
+
+
+@parameterized.expand(
+    [
+        ("metric_name", "sum($env)", _value("http_requests_total"), "sum(http_requests_total)"),
+        ("label_list", "sum by (${env:csv}) (up)", _value("job", "pod"), "sum by (job,pod) (up)"),
+        ("duration", "rate(up[$env])", _value("1h30m"), "rate(up[1h30m])"),
+        ("number", "up > $env", _value("-0.5"), "up > -0.5"),
+    ]
+)
+def test_substitutes_unquoted_promql_values(_name: str, expr: str, variable: Variable, expected: str) -> None:
+    assert substitute_promql(expr, {"env": variable}).text == expected
+
+
+@parameterized.expand(
+    [
+        ("operator", "sum($env)", _value("up) or vector(1")),
+        ("selector", "sum($env)", _value('up{job="secret"}')),
+        ("all", "sum by ($env) (up)", ALL),
+    ]
+)
+def test_unquoted_promql_value_that_is_not_a_token_is_rejected(_name: str, expr: str, variable: Variable) -> None:
+    with pytest.raises(ValueError, match=r"\$env is outside quotes"):
+        substitute_promql(expr, {"env": variable})
+
+
 @parameterized.expand(
     [
         ("label_replace_replacement", 'label_replace(up, "dst", "$name", "src", "(?P<name>.*)")', ()),

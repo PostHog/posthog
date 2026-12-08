@@ -34,6 +34,9 @@ _REGEX_SPECIAL = set("\\^$.|?*+()[]{}")
 _PROMQL_CONTROL_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _SQL_REFERENCE = re.compile(r"\$\{(?P<braced>[A-Za-z0-9_]+)(?::[A-Za-z0-9_]+)?\}|\$(?P<plain>[A-Za-z0-9_]+)")
 MATCH_ALL = ".*"
+_UNQUOTED_VALUE = re.compile(
+    r"[a-zA-Z_:][a-zA-Z0-9_:]*|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|(?:\d+(?:ms|[smhdwy]))+"
+)
 _LINE_END = re.compile(r"[\r\n]")
 _SQL_TIME_PLACEHOLDERS = {
     "__from": "date_from",
@@ -329,8 +332,14 @@ def format_promql(variable: Variable, value_format: str | None, *, context: Prom
     return promql_string_escape(values[0], context.quote)
 
 
-def substitute_promql(expr: str, variables: Mapping[str, Variable], *, keep: Collection[str] = ()) -> Substitution:
-    """References to the names in `keep` stay in the text."""
+def substitute_promql(
+    expr: str, variables: Mapping[str, Variable], *, keep: Collection[str] = (), check_unquoted: bool = True
+) -> Substitution:
+    """References to the names in `keep` stay in the text.
+
+    Raises `ValueError` for a value outside a string that is not a name, a number or a duration. Only the dashboard
+    import turns `check_unquoted` off, for the saved values of the dashboard that the user uploads.
+    """
     unresolved: list[str] = []
     scanner = _PromQLScanner(expr)
 
@@ -354,7 +363,17 @@ def substitute_promql(expr: str, variables: Mapping[str, Variable], *, keep: Col
             return match.group(0)
         # In a regex matcher, a dot in a selected value such as an IP address must stay a dot.
         value_format = match.group("braced_format") or match.group("bracketed_format") or variable.default_format
-        return format_promql(variable, value_format, context=context)
+        text = format_promql(variable, value_format, context=context)
+        if (
+            check_unquoted
+            and context.quote is None
+            and not all(_UNQUOTED_VALUE.fullmatch(part.strip()) for part in text.split(","))
+        ):
+            raise ValueError(
+                f"${name} is outside quotes, so its value must be a name, a number or a duration. "
+                f"Put ${name} in quotes, or select another value."
+            )
+        return text
 
     return Substitution(text=REFERENCE.sub(replace, expr), unresolved=tuple(dict.fromkeys(unresolved)))
 

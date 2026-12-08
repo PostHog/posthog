@@ -255,7 +255,7 @@ def _resolvable(
     static: list[str] = []
     parents: dict[str, set[str]] = {}
     for name, definition in live.items():
-        substitution = substitute_promql(definition.query or "", stand_ins)
+        substitution = substitute_promql(definition.query or "", stand_ins, check_unquoted=False)
         references[name] = Counter(markers[char] for char in substitution.text if char in markers)
         parents[name] = {other for other in [*substitution.unresolved, *references[name]] if other in live}
         size[name] = len(definition.query or "") + sum(
@@ -352,7 +352,11 @@ class TemplateVariables:
         """
         return [
             definition.model_copy(
-                update={"query": substitute_promql(definition.query, self._variables, keep=self._live).text}
+                update={
+                    "query": substitute_promql(
+                        definition.query, self._variables, keep=self._live, check_unquoted=False
+                    ).text
+                }
             )
             if definition.query
             else definition
@@ -361,7 +365,7 @@ class TemplateVariables:
 
     def substitute(self, expr: str) -> Substitution:
         """Replace variable references with their saved values. Also returns the names it could not resolve."""
-        return substitute_promql(expr, self._variables)
+        return substitute_promql(expr, self._variables, check_unquoted=False)
 
     def template(self, expr: str) -> str | None:
         """Keep references to live variables and put in the saved values of the others.
@@ -377,5 +381,5 @@ class TemplateVariables:
             formatted = match.group("braced_format") or match.group("bracketed_format")
             if formatted and definition is not None and definition.allValue != self._variables[name].all_value:
                 return None
-        substitution = substitute_promql(expr, self._variables, keep=self._live)
+        substitution = substitute_promql(expr, self._variables, keep=self._live, check_unquoted=False)
         return None if substitution.unresolved else substitution.text
