@@ -35,7 +35,7 @@ from .engines.types import CaseResult, ExperimentResult, ScorerResult
 logger = logging.getLogger(__name__)
 TAG_TIMEOUT_SECONDS = 5.0
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-_LOCAL_ONLY_OUTPUT_KEYS = ("raw_log", "turn_logs")
+_LOCAL_ONLY_OUTPUT_KEYS = ("raw_log", "turn_logs", "messages")
 
 
 @frozen
