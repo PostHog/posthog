@@ -23,6 +23,11 @@ The script always exits 0: telemetry never changes what a hook decides.
         [--telemetry-opt-out <value>]
     hoglint_hook_telemetry.py <json file> --hook pre-push --status <exit> --base <sha> --head <sha> --ref <ref>
         [--started-ns <ns>] [--telemetry-opt-out <value>]
+    hoglint_hook_telemetry.py --hook <hook> --could-not-run <reason> [--pinned <version>] [--found <version>]
+        [--ref <ref>] [--telemetry-opt-out <value>]
+
+A hook sends `--could-not-run` when it never started hoglint: no hoglint is installed, the installed
+one is not the version the commit pins, or a push has no merge base with master.
 """
 
 from __future__ import annotations
@@ -163,8 +168,10 @@ def git_text(*args: str) -> str:
     return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
 
 
-def changed_file_count(args: argparse.Namespace) -> int:
+def changed_file_count(args: argparse.Namespace) -> int | None:
     if args.hook == "pre-push":
+        if not (args.base and args.head):
+            return None
         names = git_text("diff", "--name-only", args.base, args.head)
     else:
         names = git_text("diff", "--cached", "--name-only")
@@ -178,7 +185,19 @@ def duration_ms(started_ns: str | None) -> int | None:
     return (time.time_ns() - int(started_ns)) // 1_000_000
 
 
+def could_not_run_properties(args: argparse.Namespace) -> dict[str, Any]:
+    return {
+        "outcome": "could_not_run",
+        "could_not_run_reason": args.could_not_run,
+        "hoglint_status": None,
+        "hoglint_pinned": args.pinned or None,
+        "hoglint_found": args.found or None,
+    }
+
+
 def run_properties(args: argparse.Namespace) -> dict[str, Any]:
+    if args.could_not_run:
+        return {"surface": "hook", "duration_ms": None, **could_not_run_properties(args), "staged_file_count": None}
     report = None
     if args.report is not None:
         try:
@@ -371,6 +390,13 @@ def main() -> int:
     parser.add_argument("--head", help="pre-push: the pushed commit")
     parser.add_argument("--ref", help="pre-push: the local ref or source the push names")
     parser.add_argument("--started-ns", help="the time the hook started hoglint, from time.time_ns()")
+    parser.add_argument(
+        "--could-not-run",
+        choices=["not_installed", "version_mismatch", "no_merge_base"],
+        help="why the hook never started hoglint",
+    )
+    parser.add_argument("--pinned", help="the hoglint version the commit pins in uv.lock")
+    parser.add_argument("--found", help="the version of the installed hoglint that is not the pinned one")
     parser.add_argument(
         "--telemetry-opt-out",
         default="",

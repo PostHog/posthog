@@ -95,7 +95,9 @@ def properties_of(repo: Path, report: dict[str, Any] | str, status: int, hook: s
     path = repo / "hoglint.json"
     path.write_text(report if isinstance(report, str) else json.dumps(report))
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
-    args = argparse.Namespace(report=path, hook=hook, status=status, base=head, head=head, started_ns="")
+    args = argparse.Namespace(
+        report=path, hook=hook, status=status, base=head, head=head, started_ns="", could_not_run=None
+    )
     return hoglint_hook_telemetry.run_properties(args)
 
 
@@ -237,6 +239,40 @@ class TestHookContract:
         monkeypatch.setattr(hoglint_hook_telemetry, "start_sender", fail)
         monkeypatch.setattr(hoglint_hook_telemetry, "event_properties", fail)
         assert hoglint_hook_telemetry.main() == 0
+
+    # pytest's parametrize, because parameterized does not pass pytest fixtures.
+    @pytest.mark.parametrize(
+        "argv, expected",
+        [
+            (
+                ["--could-not-run", "not_installed"],
+                {"could_not_run_reason": "not_installed", "hoglint_pinned": None, "hoglint_found": None},
+            ),
+            (
+                ["--could-not-run", "version_mismatch", "--pinned", "0.3.6", "--found", "0.3.3"],
+                {"could_not_run_reason": "version_mismatch", "hoglint_pinned": "0.3.6", "hoglint_found": "0.3.3"},
+            ),
+            (
+                ["--hook", "pre-push", "--could-not-run", "no_merge_base", "--pinned", "0.3.6", "--ref", "HEAD"],
+                {"could_not_run_reason": "no_merge_base", "hoglint_pinned": "0.3.6", "staged_file_count": None},
+            ),
+        ],
+        ids=["no_hoglint", "stale_hoglint", "push_without_merge_base"],
+    )
+    def test_a_hook_that_never_started_hoglint_sends_why(
+        self,
+        argv: list[str],
+        expected: dict[str, Any],
+        repo: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.setenv(hoglint_hook_telemetry.DRY_RUN_ENV, "1")
+        monkeypatch.setattr(sys, "argv", ["hoglint_hook_telemetry.py", *argv])
+        assert hoglint_hook_telemetry.main() == 0
+        event = json.loads(capsys.readouterr().err.splitlines()[-1].split("not sent: ", 1)[1])
+        assert event["outcome"] == "could_not_run"
+        assert {key: event[key] for key in expected} == expected
 
     @parameterized.expand(
         [

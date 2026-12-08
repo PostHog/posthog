@@ -140,24 +140,17 @@ fi
 # merge base with origin/master, so it also checks what the pre-commit hook leaves to it (findings
 # off the staged lines and owed removal records). Every outcome but a clean pass blocks the push,
 # including a Hoglint that cannot run, because a push that skipped the check would read as checked.
-# The checkout's own venv comes first, found the way bin/hogli finds it, for the same reason as in
-# the pre-commit hook. A linked worktree without one borrows the main clone's venv when the
-# lockfiles match, as the pre-commit hook does, which puts that venv's hoglint first on PATH.
+# The hook runs only a hoglint at the version the pushed commit's uv.lock pins
+# (bin/helpers/hoglint-command.sh says where it looks), for the same reason as the pre-commit hook.
 # hoglint_hook_telemetry.py sends one `hoglint_run` event per checked branch, from the JSON the
-# same run writes, so the event can be read against the pre-commit hook's.
+# same run writes, so the event can be read against the pre-commit hook's. When the hook stops
+# before hoglint runs, the event says why.
 hook_dir="$(cd "$(dirname "$0")" && pwd)"
 if [ -f "$hook_dir/../bin/helpers/worktree-borrow.sh" ]; then
     . "$hook_dir/../bin/helpers/worktree-borrow.sh"
     posthog_worktree_borrow
 fi
-hoglint_venv="$(posthog_find_venv "$repo_root" 2>/dev/null || true)"
-if [ -n "$hoglint_venv" ] && [ -x "$hoglint_venv/bin/hoglint" ]; then
-    hoglint_bin="$hoglint_venv/bin/hoglint"
-else
-    hoglint_bin="$(command -v hoglint 2>/dev/null || true)"
-fi
-hoglint_python="$(dirname "${hoglint_bin:-.}")/python"
-[ -x "$hoglint_python" ] || hoglint_python=python3
+. "$hook_dir/../bin/helpers/hoglint-command.sh"
 checked_shas=''
 while IFS= read -r push_line
 do
@@ -181,14 +174,26 @@ do
         *" $local_sha "*) continue ;;
     esac
     checked_shas="$checked_shas $local_sha"
+    hoglint_pin="$(posthog_hoglint_pin "$local_sha:uv.lock")"
+    posthog_find_hoglint "$repo_root" "$hoglint_pin"
+    hoglint_python="$(dirname "${hoglint_bin:-${hoglint_other:-.}}")/python"
+    [ -x "$hoglint_python" ] || hoglint_python=python3
     if [ -z "$hoglint_bin" ]; then
-        echo "pre-push: hoglint could not run, so this push stops. Install the pinned hoglint with the dev dependencies (flox activate, or uv sync), then push again."
+        if [ -n "$hoglint_other" ]; then
+            hoglint_reason=version_mismatch
+            echo "pre-push: ${remote_ref#refs/heads/} pins hoglint $hoglint_pin and the installed hoglint is $hoglint_other_version, so this push stops. Run 'flox activate' or 'uv sync', then push again."
+        else
+            hoglint_reason=not_installed
+            echo "pre-push: no hoglint is installed, so this push stops. Run 'flox activate' or 'uv sync', then push again."
+        fi
+        "$hoglint_python" .github/scripts/hoglint_hook_telemetry.py --hook pre-push --could-not-run "$hoglint_reason" --pinned "$hoglint_pin" --found "$hoglint_other_version" --ref "$local_ref" --telemetry-opt-out "${POSTHOG_TELEMETRY_OPT_OUT:-}" </dev/null || true
         exit 1
     fi
     # Fully qualified, because git resolves a tag named origin/master before the remote branch.
     merge_base=$(git merge-base refs/remotes/origin/master "$local_sha" 2>/dev/null || true)
     if [ -z "$merge_base" ]; then
         echo "pre-push: hoglint found no merge base of ${remote_ref#refs/heads/} with origin/master, so this push stops. Run 'git fetch origin master', then push again."
+        "$hoglint_python" .github/scripts/hoglint_hook_telemetry.py --hook pre-push --could-not-run no_merge_base --pinned "$hoglint_pin" --ref "$local_ref" --telemetry-opt-out "${POSTHOG_TELEMETRY_OPT_OUT:-}" </dev/null || true
         exit 1
     fi
     hoglint_started_ns="$("$hoglint_python" -I -S -c 'import time; print(time.time_ns())' 2>/dev/null || true)"

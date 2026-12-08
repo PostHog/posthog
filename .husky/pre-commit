@@ -63,23 +63,28 @@ fi
 # finding blocks only when it sits on a line this commit adds or edits, and Hoglint counts the rest
 # in one line for CI's `hoglint compare`. Exit 0 continues, 1 and 2 stop the commit, and 3 means
 # Hoglint did not judge the commit, so it continues: Hoglint then prints the one line that says CI
-# runs the full check. A missing command continues too, with that line from here. The checkout's own
-# venv comes first (the flox venv, `.venv` or `env`, found the way bin/hogli finds it): it holds the
-# version pyproject.toml pins, while a `hoglint` elsewhere on PATH can be an older global install
-# that cannot read this config, which lets the commit through unchecked. PATH is the fallback for a
-# checkout without a venv, and holds the main clone's venv when the hook borrowed it. husky runs
-# this file with `sh -e`, so each command that can fail carries its own `||`.
+# runs the full check. The hook runs only a hoglint at the version the staged uv.lock pins
+# (bin/helpers/hoglint-command.sh says where it looks), because an older one stops on flags it does
+# not know, which would read as a blocking finding. Without one, the commit continues with that
+# line from here. husky runs this file with `sh -e`, so each command that can fail carries its own `||`.
 #
 # Hoglint also writes its verdict as JSON, from the same run, and hoglint_hook_telemetry.py sends
-# one `hoglint_run` event from it through hogli's telemetry, from a detached process.
-hoglint_venv="$(posthog_find_venv "$PWD" 2>/dev/null || true)"
-if [ -n "$hoglint_venv" ] && [ -x "$hoglint_venv/bin/hoglint" ]; then
-    hoglint_bin="$hoglint_venv/bin/hoglint"
-else
-    hoglint_bin="$(command -v hoglint 2>/dev/null || true)"
-fi
+# one `hoglint_run` event from it through hogli's telemetry, from a detached process. When the hook
+# finds no hoglint to run, the event says why.
+. "$HOOK_DIR/../bin/helpers/hoglint-command.sh"
+hoglint_pin="$(posthog_hoglint_pin :uv.lock)"
+posthog_find_hoglint "$PWD" "$hoglint_pin"
 if [ -z "$hoglint_bin" ]; then
-    echo "hoglint did not check this commit, because hoglint could not run: the hook could not start the hoglint command. The commit continues. CI runs the full check. To repair hoglint, install the pinned hoglint version again with the dev dependencies."
+    hoglint_python="$(dirname "${hoglint_other:-.}")/python"
+    [ -x "$hoglint_python" ] || hoglint_python=python3
+    if [ -n "$hoglint_other" ]; then
+        hoglint_reason=version_mismatch
+        echo "hoglint did not check this commit, because this commit pins hoglint $hoglint_pin and the installed hoglint is $hoglint_other_version. The commit continues. CI runs the full check. To install hoglint $hoglint_pin, run 'flox activate' or 'uv sync'."
+    else
+        hoglint_reason=not_installed
+        echo "hoglint did not check this commit, because no hoglint is installed. The commit continues. CI runs the full check. To install hoglint, run 'flox activate' or 'uv sync'."
+    fi
+    "$hoglint_python" .github/scripts/hoglint_hook_telemetry.py --hook pre-commit --could-not-run "$hoglint_reason" --pinned "$hoglint_pin" --found "$hoglint_other_version" --telemetry-opt-out "$hoglint_telemetry_opt_out" || true
 else
     hoglint_python="$(dirname "$hoglint_bin")/python"
     [ -x "$hoglint_python" ] || hoglint_python=python3
