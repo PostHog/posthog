@@ -2127,6 +2127,45 @@ describe('EmailService', () => {
                 })
             })
 
+            it('does not send again when an enforce rerun recovers a shadow email SES refused on a retry after it may have sent it', async () => {
+                ses.failInTurn(
+                    { acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' } },
+                    { status: 400, type: 'MessageRejected', message: 'Rejected' }
+                )
+                const retryToken = (count: number) => ({ getRetryCount: () => count, getRetryDelay: () => 0 })
+                const shadowSender = createService(
+                    { deliveryShadowTeams: `${team.id}`, sesOneAttemptTeams: '' },
+                    {},
+                    { messageDelivery: deliveryOn() }
+                )
+                shadowSender.sesTransport = sesTransportFor(ses, {
+                    retryStrategy: {
+                        acquireInitialRetryToken: () => Promise.resolve(retryToken(0)),
+                        refreshRetryTokenForRetry: (token) =>
+                            token.getRetryCount() < 1
+                                ? Promise.resolve(retryToken(1))
+                                : Promise.reject(new Error('no retries left')),
+                        recordSuccess: () => {},
+                    },
+                })
+                const shadow = await shadowSender.executeSendEmail(invocation)
+                ses.failWith(null)
+                invocation.state.rerunAttempts = 1
+                const recovered = await recording('enforce').executeSendEmail(invocation)
+
+                expect({
+                    shadow: shadow.error,
+                    recovered: recovered.error,
+                    sent: ses.sent.length,
+                    row: (await rowOf(invocation))?.state,
+                }).toEqual({
+                    shadow: expect.stringContaining('Rejected'),
+                    recovered: mayHaveSent,
+                    sent: 1,
+                    row: 'unknown',
+                })
+            })
+
             it('fails without a resend when an earlier attempt may have sent the email', async () => {
                 ses.failOnce({ acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' } })
                 const sender = recording('enforce')

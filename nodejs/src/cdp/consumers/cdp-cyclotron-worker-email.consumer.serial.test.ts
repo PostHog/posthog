@@ -258,10 +258,12 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
     async function startWorker(
         limits: InFlightLimits | null,
         sesTransport: SesTransport = sesTransportFor(ses),
-        postgres: PostgresRouter = hub.postgres
+        postgres: PostgresRouter = hub.postgres,
+        overrides: Partial<Hub> = {}
     ): Promise<CdpCyclotronWorkerEmail> {
         const config = {
             ...hub,
+            ...overrides,
             CYCLOTRON_NODE_DATABASE_URL: cyclotron.url,
             CDP_CYCLOTRON_BATCH_DELAY_MS: POLL_DELAY_MS,
             CDP_CYCLOTRON_HEARTBEAT_INTERVAL_MS: 50,
@@ -466,6 +468,51 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
             await janitor.stop()
         }
         expect(ses.sent.map((email) => email.subject)).toEqual(['Your invoice', 'Your receipt'])
+    })
+
+    it('under enforce, a worker that dies after SES accepted an email leaves it sent once, and the next claim stops it as possibly sent', async () => {
+        const [id] = await enqueue(workflowRun())
+        let sesAccepted!: () => void
+        const accepted = new Promise<void>((resolve) => (sesAccepted = resolve))
+        let workerDies!: (error: Error) => void
+        const transport = sesTransportFor(ses)
+        const send = transport.send.bind(transport)
+        transport.send = async (email) => {
+            await send(email)
+            sesAccepted()
+            return new Promise((_resolve, reject) => (workerDies = reject))
+        }
+        const enforce = { CDP_EMAIL_DELIVERY_ENFORCE_TEAMS: `${team.id}` }
+        await startWorker(null, transport, hub.postgres, enforce)
+        await accepted
+
+        const janitor = new CyclotronV2Janitor({
+            pool: { dbUrl: cyclotron.url },
+            cleanupGraceMs: 0,
+            stallTimeoutMs: 0,
+            maxTouchCount: 2,
+            stallBackoffBaseMs: 0,
+        })
+        try {
+            await waitForExpect(async () => {
+                await janitor.runOnce()
+                const { rows } = await db.query('SELECT status FROM cyclotron_jobs WHERE id = $1', [id])
+                expect(rows[0].status).toBe('available')
+            })
+            await startWorker(null, sesTransportFor(ses), hub.postgres, enforce)
+
+            expect(await ended(id, 30_000)).toBe('completed')
+        } finally {
+            workerDies(new Error('the worker died after SES accepted the email'))
+            await janitor.stop()
+        }
+        const { rows } = await db.query('SELECT state, unknown_by FROM cyclotron_email_deliveries WHERE job_id = $1', [
+            id,
+        ])
+        expect({ sent: ses.sent.length, rows }).toEqual({
+            sent: 1,
+            rows: [{ state: 'unknown', unknown_by: 'observer' }],
+        })
     })
 
     it('counts a deleted sender separately in Prometheus and retains the workflow failure metric', async () => {

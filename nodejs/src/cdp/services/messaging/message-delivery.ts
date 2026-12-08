@@ -243,6 +243,10 @@ const SETTLED_STATE = {
     unknown: 'unknown',
 } satisfies Record<SesSendOutcome['kind'], DeliveryState>
 
+// A refusal of a retry leaves open whether the earlier request sent the email, so the row must not read as unsent.
+const settledStateOf = (outcome: SesSendOutcome): DeliveryState =>
+    outcome.kind === 'refused' && outcome.afterASendThatMayHaveReachedSes ? 'unknown' : SETTLED_STATE[outcome.kind]
+
 const INSERT_AGAIN: ClaimAgain = { kind: 'claim_again', takeover: null }
 
 function nextStepAfterLostClaim(
@@ -556,15 +560,16 @@ export class MessageDelivery {
     }
 
     private settle(attempt: DeliveryAttempt, token: string, outcome: SesSendOutcome): Promise<QueryResult | null> {
+        const state = settledStateOf(outcome)
         return this.write(
             attempt,
             SETTLE_SQL,
             this.settleValues(
                 attempt,
                 token,
-                SETTLED_STATE[outcome.kind],
+                state,
                 outcome.kind === 'accepted' ? outcome.messageId : null,
-                outcome.kind === 'refused' ? refusalLabelOf(outcome.errorName) : null
+                state === 'failed' && outcome.kind === 'refused' ? refusalLabelOf(outcome.errorName) : null
             )
         )
     }

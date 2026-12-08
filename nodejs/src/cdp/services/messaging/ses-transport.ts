@@ -40,7 +40,13 @@ export type SesSendOutcome =
     | { kind: 'not_sent'; reason: 'throttled'; errorName: SesThrottleErrorName; message: string }
     | { kind: 'not_sent'; reason: 'before_deadline'; cause: unknown }
     | { kind: 'not_sent'; reason: 'never_reached_ses'; message: string }
-    | { kind: 'refused'; errorName: string; message: string; requestId?: string }
+    | {
+          kind: 'refused'
+          errorName: string
+          message: string
+          requestId?: string
+          afterASendThatMayHaveReachedSes?: true
+      }
     | { kind: 'unknown'; message: string; requestId?: string }
 
 export type SesSendOutcomeKind = SesSendOutcome['kind']
@@ -212,9 +218,17 @@ function withSesRequestId(failure: FailedSend, error: unknown): FailedSend {
 }
 
 function failedSend(failure: FailedSend, anEarlierMayHaveReachedSes: boolean): FailedSend {
-    return failure.kind === 'not_sent' && anEarlierMayHaveReachedSes
-        ? { kind: 'unknown', message: AFTER_AN_ATTEMPT_THAT_MAY_HAVE_SENT[failure.reason] }
-        : failure
+    if (!anEarlierMayHaveReachedSes) {
+        return failure
+    }
+    switch (failure.kind) {
+        case 'not_sent':
+            return { kind: 'unknown', message: AFTER_AN_ATTEMPT_THAT_MAY_HAVE_SENT[failure.reason] }
+        case 'refused':
+            return { ...failure, afterASendThatMayHaveReachedSes: true }
+        default:
+            return failure
+    }
 }
 
 function failedAttempt(attempt: Attempt, error: unknown, deadline: AbortSignal | undefined): FailedSend {
