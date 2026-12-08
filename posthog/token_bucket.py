@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import math
 import time
+import zlib
 import threading
 from typing import TYPE_CHECKING
 
@@ -220,6 +221,15 @@ def peek(key: str, budget: Budget) -> BucketDecision | BucketUnavailable:
 
 
 _LOCAL_OVERFLOW_KEY = "__local_overflow__"
+_LOCAL_OVERFLOW_SLOTS = 256
+
+
+# A full store has nothing safe to drop, so a new key shares a bucket instead of resetting anyone's. The slot comes from
+# the key's scope (its second part, such as the project), so projects rarely share one and the store stays bounded.
+def _overflow_key(key: str) -> str:
+    limit, _, rest = key.partition(":")
+    scope = rest.split(":", 1)[0]
+    return f"{_LOCAL_OVERFLOW_KEY}:{limit}:{zlib.crc32(scope.encode()) % _LOCAL_OVERFLOW_SLOTS}"
 
 
 class LocalBuckets:
@@ -244,9 +254,7 @@ class LocalBuckets:
             if key not in self._buckets and len(self._buckets) >= self._max_keys:
                 self._evict_full(now)
                 if len(self._buckets) >= self._max_keys:
-                    # Nothing is safe to drop, so new keys share a bucket per limit and scope (the key's first two
-                    # parts, such as the project) rather than reset anyone's.
-                    key = ":".join([_LOCAL_OVERFLOW_KEY, *key.split(":", 2)[:2]])
+                    key = _overflow_key(key)
             tokens, updated_at, _full_at = self._buckets.get(key, (float(budget.burst), now, now))
             now = max(now, updated_at)
             tokens = min(float(budget.burst), tokens + max(0.0, now - updated_at) * budget.refill_per_second)
