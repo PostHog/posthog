@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import { deepEqual as equal } from 'fast-equals'
 import { BindLogic, useActions, useMountedLogic, useValues } from 'kea'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 
 import {
     IconAsterisk,
@@ -39,7 +39,6 @@ import { isCommentTextFilter, isUniversalGroupFilterLike } from 'lib/components/
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
-import { getProjectEventExistence } from 'lib/utils/getAppContext'
 import { TestAccountFilter } from 'scenes/insights/filters/TestAccountFilter'
 import { MaxTool } from 'scenes/max/MaxTool'
 import { RecordingEventMatchScopeSelect } from 'scenes/session-recordings/filters/RecordingEventMatchScopeSelect'
@@ -77,7 +76,9 @@ import { DurationFilter } from './DurationFilter'
 import { ProductAnalyticsOverLimitBanner } from './ProductAnalyticsOverLimitBanner'
 import { deriveOperand } from './recordingsQueryConversions'
 import { SavedFilters } from './SavedFilters'
+import { usePendingSavedFilterApplication } from './usePendingSavedFilterApplication'
 import { useRecordingFiltersAssist } from './useRecordingFiltersAssist'
+import { useReplayTaxonomicGroupTypes } from './useReplayTaxonomicGroupTypes'
 
 export const RecordingsUniversalFiltersEmbedButton = ({
     filters,
@@ -146,7 +147,7 @@ export const RecordingsUniversalFiltersEmbedButton = ({
     )
 }
 
-interface ReplayUniversalFiltersEmbedProps {
+export interface ReplayUniversalFiltersEmbedProps {
     filters: RecordingUniversalFilters
     setFilters: (filters: Partial<RecordingUniversalFilters>) => void
     /** Replaces the whole set from a saved filter. Falls back to `setFilters` where no list logic is bound. */
@@ -234,7 +235,11 @@ export const RecordingsUniversalFiltersEmbed = ({ ...props }: ReplayUniversalFil
     )
 }
 
-const RecordingsUniversalFilterGroup = ({ pinnedFilters }: { pinnedFilters?: UniversalFiltersGroup }): JSX.Element => {
+export const RecordingsUniversalFilterGroup = ({
+    pinnedFilters,
+}: {
+    pinnedFilters?: UniversalFiltersGroup
+}): JSX.Element => {
     const { filterGroup } = useValues(universalFiltersLogic)
     const { replaceGroupValue, removeGroupValue } = useActions(universalFiltersLogic)
     const [allowInitiallyOpen, setAllowInitiallyOpen] = useState(false)
@@ -517,7 +522,7 @@ export function RecordingsUniversalFilterAddFilterPopover({
     )
 }
 
-const SessionIdsFilterChip = ({
+export const SessionIdsFilterChip = ({
     sessionIds,
     setFilters,
 }: {
@@ -584,61 +589,14 @@ export const ReplayFiltersTab = ({
 
     const durationFilter = filters.duration?.[0] ?? defaultRecordingDurationFilter
 
-    const { groupsTaxonomicTypes } = useValues(groupsModel)
+    const taxonomicGroupTypes = useReplayTaxonomicGroupTypes(allowReplayHogQLFilters)
 
-    const { hasPageview, hasScreen } = getProjectEventExistence()
-
-    const taxonomicGroupTypes = [
-        TaxonomicFilterGroupType.Replay,
-        TaxonomicFilterGroupType.ReplaySavedFilters,
-        TaxonomicFilterGroupType.Events,
-        TaxonomicFilterGroupType.EventProperties,
-        TaxonomicFilterGroupType.Actions,
-        TaxonomicFilterGroupType.Cohorts,
-        TaxonomicFilterGroupType.EventFeatureFlags,
-        TaxonomicFilterGroupType.PersonProperties,
-        TaxonomicFilterGroupType.SessionProperties,
-        ...groupsTaxonomicTypes,
-        ...(hasPageview ? [TaxonomicFilterGroupType.PageviewUrls] : []),
-        ...(hasScreen ? [TaxonomicFilterGroupType.Screens] : []),
-        TaxonomicFilterGroupType.EmailAddresses,
-        TaxonomicFilterGroupType.AutocaptureEvents,
-    ]
-
-    if (allowReplayHogQLFilters) {
-        taxonomicGroupTypes.push(TaxonomicFilterGroupType.HogQLExpression)
-    }
-
-    taxonomicGroupTypes.unshift(TaxonomicFilterGroupType.SuggestedFilters)
-
-    const { appliedSavedFilter, pendingFilterApplication } = useValues(sessionRecordingSavedFiltersLogic)
-    const { loadSavedFilters, setAppliedSavedFilter, clearPendingFilterApplication } = useActions(
-        sessionRecordingSavedFiltersLogic
-    )
-    const { setActiveFilterTab } = useActions(playlistFiltersLogic)
+    const { appliedSavedFilter } = useValues(sessionRecordingSavedFiltersLogic)
+    const { loadSavedFilters, setAppliedSavedFilter } = useActions(sessionRecordingSavedFiltersLogic)
     const { uiConfiguration } = useValues(uiCustomizationLogic)
     const { updateUiConfiguration } = useActions(uiCustomizationLogic)
     const applyFilters = applySavedFilter ?? setFilters
-
-    useEffect(() => {
-        if (!pendingFilterApplication) {
-            return
-        }
-
-        if (pendingFilterApplication.filters) {
-            applyFilters(stripSessionIds(pendingFilterApplication.filters as Partial<RecordingUniversalFilters>))
-            setAppliedSavedFilter(pendingFilterApplication)
-            setActiveFilterTab('filters')
-        }
-
-        clearPendingFilterApplication()
-    }, [
-        pendingFilterApplication,
-        applyFilters,
-        setActiveFilterTab,
-        setAppliedSavedFilter,
-        clearPendingFilterApplication,
-    ])
+    usePendingSavedFilterApplication(applyFilters)
 
     const updateSavedFilter = async (): Promise<void> => {
         if (appliedSavedFilter === null) {

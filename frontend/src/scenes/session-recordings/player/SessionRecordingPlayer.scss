@@ -97,6 +97,8 @@
             }
 
             &:not(:fullscreen, [popover]) {
+                border-radius: var(--radius);
+
                 .SessionRecordingPlayer {
                     height: auto;
                     min-height: 14rem;
@@ -111,9 +113,12 @@
                     aspect-ratio: var(--player-aspect-ratio, 16 / 10);
                 }
 
+                // The recording iframe runs under the overlaid controls into the player's rounded corners.
+                // Chrome blends it into the anti-aliased clip edge, so keep it inside a slightly wider curve.
                 .PlayerFrame {
                     position: absolute;
                     inset: 0;
+                    border-radius: 0 0 calc(var(--radius) + 2px) calc(var(--radius) + 2px);
                 }
 
                 .SessionRecordingPlayer:has(.SessionRecordingPlayerExplorer) {

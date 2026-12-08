@@ -1,15 +1,18 @@
 import { useActions, useValues } from 'kea'
 import { useEffect } from 'react'
 
-import { IconFilter } from '@posthog/icons'
+import { IconChevronDown, IconFilter } from '@posthog/icons'
 import {
-    Select,
-    SelectContent,
-    SelectGroup,
-    SelectGroupLabel,
-    SelectItem,
-    SelectSeparator,
-    SelectTrigger,
+    Button,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuGroup,
+    DropdownMenuItem,
+    DropdownMenuLabel,
+    DropdownMenuRadioGroup,
+    DropdownMenuRadioItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
 } from '@posthog/quill'
 
 import { sessionRecordingSavedFiltersLogic } from 'scenes/session-recordings/filters/sessionRecordingSavedFiltersLogic'
@@ -21,8 +24,6 @@ import { stripSessionIds } from './playlistUtils'
 import { asUniversalFilters, sessionRecordingsPlaylistLogic } from './sessionRecordingsPlaylistLogic'
 
 const ALL_RECORDINGS = 'all'
-const SAVE_CURRENT = 'save'
-const MANAGE = 'manage'
 
 const savedFilterName = (filter: SessionRecordingPlaylistType): string =>
     filter.name || filter.derived_name || 'Unnamed'
@@ -43,17 +44,8 @@ export function SavedFilterSelect({
         loadSavedFiltersIfNeeded()
     }, [loadSavedFiltersIfNeeded])
 
-    const onValueChange = (value: string | null): void => {
-        if (value === SAVE_CURRENT) {
-            onSaveCurrent()
-            return
-        }
-        if (value === MANAGE) {
-            setActiveFilterTab('saved')
-            setIsFiltersExpanded(true)
-            return
-        }
-        if (value === null || value === ALL_RECORDINGS) {
+    const onValueChange = (value: string): void => {
+        if (value === ALL_RECORDINGS) {
             resetFilters()
             setAppliedSavedFilter(null)
             return
@@ -67,45 +59,60 @@ export function SavedFilterSelect({
         setAppliedSavedFilter(filter)
     }
 
+    // Picking a filter is a value and the last two rows are actions, so this is a menu with a radio group.
     return (
-        <Select value={appliedSavedFilter?.short_id ?? ALL_RECORDINGS} onValueChange={onValueChange}>
-            <SelectTrigger className="max-w-60" data-attr="list-saved-filter-select">
+        <DropdownMenu>
+            <DropdownMenuTrigger
+                render={<Button variant="outline" className="max-w-60" data-attr="list-saved-filter-select" />}
+            >
                 {appliedSavedFilter && <IconFilter />}
                 <span className="truncate">
                     {appliedSavedFilter
                         ? `${savedFilterName(appliedSavedFilter)}${edited ? ' (edited)' : ''}`
                         : 'All recordings'}
                 </span>
-            </SelectTrigger>
-            <SelectContent>
-                <SelectItem value={ALL_RECORDINGS} data-attr="list-saved-filter-reset">
-                    All recordings
-                </SelectItem>
-                {savedFilters.results.length > 0 && (
-                    <>
-                        <SelectSeparator />
-                        <SelectGroup>
-                            <SelectGroupLabel>Saved filters</SelectGroupLabel>
-                            {savedFilters.results.map((filter) => (
-                                <SelectItem
-                                    key={filter.short_id}
-                                    value={filter.short_id}
-                                    data-attr="list-saved-filter-apply"
-                                >
-                                    {savedFilterName(filter)}
-                                </SelectItem>
-                            ))}
-                        </SelectGroup>
-                    </>
-                )}
-                <SelectSeparator />
-                <SelectItem value={SAVE_CURRENT} data-attr="list-saved-filter-save">
-                    Save current filters
-                </SelectItem>
-                <SelectItem value={MANAGE} data-attr="list-saved-filter-manage">
+                <IconChevronDown />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+                <DropdownMenuRadioGroup
+                    value={appliedSavedFilter?.short_id ?? ALL_RECORDINGS}
+                    onValueChange={(value) => onValueChange(value as string)}
+                >
+                    <DropdownMenuRadioItem value={ALL_RECORDINGS} data-attr="list-saved-filter-reset">
+                        All recordings
+                    </DropdownMenuRadioItem>
+                    {savedFilters.results.length > 0 && (
+                        <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuGroup>
+                                <DropdownMenuLabel>Saved filters</DropdownMenuLabel>
+                                {savedFilters.results.map((filter) => (
+                                    <DropdownMenuRadioItem
+                                        key={filter.short_id}
+                                        value={filter.short_id}
+                                        data-attr="list-saved-filter-apply"
+                                    >
+                                        {savedFilterName(filter)}
+                                    </DropdownMenuRadioItem>
+                                ))}
+                            </DropdownMenuGroup>
+                        </>
+                    )}
+                </DropdownMenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={onSaveCurrent} data-attr="list-saved-filter-save">
+                    Save current filters…
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                    onClick={() => {
+                        setActiveFilterTab('saved')
+                        setIsFiltersExpanded(true)
+                    }}
+                    data-attr="list-saved-filter-manage"
+                >
                     Manage saved filters
-                </SelectItem>
-            </SelectContent>
-        </Select>
+                </DropdownMenuItem>
+            </DropdownMenuContent>
+        </DropdownMenu>
     )
 }

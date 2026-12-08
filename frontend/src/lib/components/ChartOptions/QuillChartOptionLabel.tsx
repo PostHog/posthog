@@ -15,7 +15,7 @@ export function QuillChartOptionLabel({ htmlFor, label, info, infoLink }: QuillC
         <FieldLabel htmlFor={htmlFor} className="items-center gap-1 font-normal">
             {label}
             {info && (
-                <Tooltip>
+                <Tooltip disableHoverablePopup={false}>
                     <TooltipTrigger render={<span className="inline-flex text-muted-foreground" />}>
                         <IconInfo />
                     </TooltipTrigger>

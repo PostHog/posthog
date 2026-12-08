@@ -3,62 +3,20 @@ import { useActions, useValues } from 'kea'
 import { IconSparkles } from '@posthog/icons'
 import { LemonButton, LemonInput, LemonSegmentedButton, LemonTag, LemonTextArea } from '@posthog/lemon-ui'
 
-import { pluralize } from 'lib/utils/strings'
 import { AIConsentPopoverWrapper } from 'scenes/settings/organization/AIConsentPopoverWrapper'
 import { urls } from 'scenes/urls'
 
-import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
-
-import { getReplayVisionEditDisabledReason } from '../../utils/accessControl'
 import { creditsToUsd, formatCreditCount } from '../../utils/credits'
 import { type ReplayFiltersCreditCap, replayFiltersScannerLogic } from '../replayFiltersScannerLogic'
 import type { ScannerHandoffFromFilters } from '../scannerHandoffFromFilters'
-import type { ReplayScanner } from '../types'
-import { eligibleFilterGroups } from './ScannerGoalOverview'
-
-const GOAL_PLACEHOLDER =
-    'For example: Where do people give up before they pay?\nOr: Watch for errors and buttons that do nothing on the payment step.'
+import { GOAL_PLACEHOLDER, useReplayFiltersScannerDraft } from './useReplayFiltersScannerDraft'
 
 export function ReplayFiltersScannerPopover({ handoff }: { handoff: ScannerHandoffFromFilters }): JSX.Element {
-    const { goal, budget, spendChoice, freeCreditsLeft, draftInputDisabledReason, consentSpend } =
-        useValues(replayFiltersScannerLogic)
-    const {
-        setGoal,
-        setCreditCap,
-        setBudget,
-        draftWithAi,
-        setUpManually,
-        requestConsent,
-        confirmConsent,
-        cancelConsent,
-    } = useActions(replayFiltersScannerLogic)
-    const { dataProcessingAccepted } = useValues(aiConsentLogic)
-
-    const editDisabledReason = getReplayVisionEditDisabledReason()
-    const draftDisabledReason = editDisabledReason ?? draftInputDisabledReason
-
-    const filterGroups = handoff.narrowsSessions
-        ? eligibleFilterGroups({
-              query: handoff.query,
-              scanner_config: {},
-              experiment_targeting: handoff.experiment
-                  ? { experiment_id: handoff.experiment.experimentId, variant: handoff.experiment.variantKey }
-                  : null,
-          } as unknown as ReplayScanner)
-        : []
-    // The date range is never kept either, but "new recordings only" already says so.
-    const notKept = [
-        ...(handoff.pinnedSessionCount > 0 ? [pluralize(handoff.pinnedSessionCount, 'pinned recording')] : []),
-        ...(handoff.droppedCommentSearch ? ['the comment search'] : []),
-    ].join(', ')
-
-    const draft = (): void => {
-        if (dataProcessingAccepted) {
-            draftWithAi(handoff)
-        } else if (spendChoice.spend) {
-            requestConsent(spendChoice.spend)
-        }
-    }
+    const { goal, budget, spendChoice, freeCreditsLeft, consentSpend } = useValues(replayFiltersScannerLogic)
+    const { setGoal, setCreditCap, setBudget, draftWithAi, setUpManually, confirmConsent, cancelConsent } =
+        useActions(replayFiltersScannerLogic)
+    const { filterGroups, notKept, editDisabledReason, draftDisabledReason, draft } =
+        useReplayFiltersScannerDraft(handoff)
 
     return (
         <div className="flex flex-col gap-3 p-1 w-[26rem] max-w-full">

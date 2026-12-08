@@ -24,6 +24,7 @@ import { SessionRecordingPlayer } from '../player/SessionRecordingPlayer'
 import { isPlayerFillingWindow } from '../player/sessionRecordingPlayerLogic'
 import { FeedDebugSlotContext } from '../player/watch/FeedDebugPanel'
 import { playlistFiltersLogic } from './playlistFiltersLogic'
+import { ReplayFiltersCredenza } from './ReplayFiltersCredenza'
 import { isNewReplayLayout } from './replayLayout'
 import { ReplayListColumn } from './ReplayListColumn'
 import { replayListColumnLogic } from './replayListColumnLogic'
@@ -297,6 +298,10 @@ function PlayerWrapper({
 
     const { isFiltersExpanded: filterPanelExpanded } = useValues(playlistFiltersLogic)
     const isFiltersExpanded = filterPanelExpanded && !props.readOnlyFilters
+    const { replayLayout } = useValues(playerSettingsLogic)
+    // The new layout opens filters in a dialog over the page, so the player stays in place behind it.
+    const filtersInCredenza = !!props.watchLayout && isNewReplayLayout(replayLayout) && !props.readOnlyFilters
+    const filtersReplacePlayer = isFiltersExpanded && !filtersInCredenza
 
     const onPlayNextRecording = useCallback(() => {
         if (nextSessionRecording?.id && !isFiltersExpanded) {
@@ -311,7 +316,18 @@ function PlayerWrapper({
             // eslint-disable-next-line react/forbid-dom-props
             style={style}
         >
-            {isFiltersExpanded && (
+            {filtersInCredenza && (
+                <ReplayFiltersCredenza
+                    resetFilters={resetFilters}
+                    filters={filters}
+                    setFilters={setFilters}
+                    applySavedFilter={applySavedFilter}
+                    totalFiltersCount={totalFiltersCount}
+                    allowReplayHogQLFilters={allowHogQLFilters}
+                    pinnedFilters={pinnedFilters}
+                />
+            )}
+            {filtersReplacePlayer && (
                 <div className="h-full overflow-y-auto rounded border">
                     <RecordingsUniversalFiltersEmbed
                         resetFilters={resetFilters}
@@ -325,7 +341,7 @@ function PlayerWrapper({
                 </div>
             )}
             {showContent && activeSessionRecording ? (
-                <div className={cn('h-full', isFiltersExpanded && 'hidden')}>
+                <div className={cn('h-full', filtersReplacePlayer && 'hidden')}>
                     <SessionRecordingPlayer
                         playerKey={props.logicKey ?? 'playlist'}
                         sessionRecordingId={activeSessionRecording.id}

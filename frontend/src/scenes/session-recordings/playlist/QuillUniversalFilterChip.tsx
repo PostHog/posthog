@@ -43,13 +43,13 @@ function PropertyLabel({ filter }: { filter: AnyPropertyFilter }): JSX.Element {
     )
 }
 
-/** A removable chip for one property, event, action or feature flag filter of the recordings list. */
+/** A chip for one property, event, action or feature flag filter. It shows a remove button when given `onClose`. */
 export function QuillUniversalFilterChip({
     filter,
     onClose,
 }: {
     filter: UniversalFilterValue
-    onClose: () => void
+    onClose?: () => void
 }): JSX.Element {
     return (
         <Chip className="max-w-60 ph-no-capture" data-attr="list-filter-chip">
@@ -65,7 +65,7 @@ export function QuillUniversalFilterChip({
             ) : (
                 <PropertyLabel filter={filter} />
             )}
-            <ChipClose onClick={onClose} aria-label="Remove filter" />
+            {onClose && <ChipClose onClick={onClose} aria-label="Remove filter" />}
         </Chip>
     )
 }

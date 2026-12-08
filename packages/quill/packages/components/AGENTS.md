@@ -40,9 +40,10 @@ Rules:
 - `onOpenChangeComplete` runs when the open or close animation ends, as on `Dialog`. A credenza rendered into a React root of its own removes that root here, after it has closed.
 - `disablePointerDismissal` keeps a click outside the dialog from closing it, for a form with unsaved input. Escape and the close button still close it. The drawer has no such option and ignores it.
 - Put content in `CredenzaBody`. It scrolls between the header and the footer and gives the side padding. Content placed directly in `CredenzaContent` has no padding. `viewportClassName` and `render` work as on `DialogBody` in both modes.
-- Every credenza has a `CredenzaFooter`. Without one, the body runs to the bottom edge with no padding.
+- Every credenza has a `CredenzaFooter`, unless the body holds its own actions. Without a footer, the body keeps its bottom padding in both modes.
 - Write the footer as Cancel first, main action last. The dialog shows them in a row, with the main action on the right. The drawer stacks them full width, with the main action on top.
 - When each change saves as the user makes it, there is nothing to submit or cancel. The footer then holds one `outline` button, since closing is not a main action: `<CredenzaClose render={<Button variant="outline" />}>Done</CredenzaClose>`.
+- Tabs go in a bar between `CredenzaHeader` and `CredenzaBody`, never inside the body, so the bar stays put while the body scrolls. Wrap the bar and the body in `Tabs className="flex min-h-0 flex-1 flex-col"`, and give the body `min-h-0 flex-1`. The bar is `<div className="border-b px-1.5 md:-mt-2">` around a `TabsList variant="line"`: `px-1.5` lines the first tab's label up with the title, and `md:-mt-2` tucks the bar under the title in the dialog only, since the drawer keeps its header spacing. See the `WithTabs` story.
 - A change of mode remounts the popup and its parts, but never a `CredenzaTrigger`: the triggers attach to the mounted root through a shared handle. Focus goes back to the trigger that opened it, and any number of triggers works with no extra props.
 - Use `Dialog` or `Drawer` directly when the surface must be the same on every viewport.
 
