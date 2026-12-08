@@ -12,6 +12,7 @@ const SENT = {
     $session_entry_url: 'https://app.example.com/project/1/person/a%40example.com',
     $session_entry_pathname: '/project/1/person/a%40example.com',
     $referrer: 'https://app.example.com/project/1/persons?search=a%40example.com',
+    $session_entry_gclid: 'click-id',
     current_total_amount_usd: 120,
 }
 

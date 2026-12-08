@@ -3,7 +3,9 @@ import type { BeforeSendFn } from 'posthog-js'
 // pinned: analytics event name and properties, read by the picker speed dashboard. Renaming breaks it.
 export const TAXONOMY_LIST_LOADED_EVENT = 'taxonomy list loaded'
 
-const TIMING_PROPERTIES = new Set([
+// Everything else is dropped, so a field the SDK or other code adds later, such as a landing page's ad click ID or a
+// billing amount, never reaches this event.
+const KEPT_PROPERTIES = new Set([
     'picker',
     'kind',
     'phase',
@@ -13,22 +15,28 @@ const TIMING_PROPERTIES = new Set([
     'scene',
     'token',
     'distinct_id',
+    '$session_id',
+    '$window_id',
+    '$device_id',
+    '$insert_id',
+    '$time',
+    '$lib',
+    '$lib_version',
+    '$groups',
+    '$process_person_profile',
+    '$is_identified',
+    '$browser',
+    '$os',
+    '$device_type',
+    '$active_feature_flags',
 ])
 
-// A page's URL or path can hold a person's email: a legacy dashboard keeps filter values in the query string, and a
-// person's page has the distinct ID in its path. The timing event carries the scene name instead.
-const PAGE_PROPERTY = /(url|referrer|pathname|host|referring_domain)$/i
-
-/** The timing event keeps its own fields and the SDK's `$` metadata, so properties that other code registers for
- * every event, such as billing amounts, stay out of it. */
 export const limitTaxonomyLoadProperties: BeforeSendFn = (event) => {
     if (event?.event !== TAXONOMY_LIST_LOADED_EVENT || !event.properties) {
         return event
     }
     const properties = Object.fromEntries(
-        Object.entries(event.properties).filter(([key]) =>
-            key.startsWith('$') ? !PAGE_PROPERTY.test(key) : TIMING_PROPERTIES.has(key)
-        )
+        Object.entries(event.properties).filter(([key]) => KEPT_PROPERTIES.has(key) || key.startsWith('$feature/'))
     )
     return { ...event, properties }
 }
