@@ -476,10 +476,11 @@ class EndpointCrudService:
         elif "bucket_overrides" not in raw_data and target_version.saved_query_id is not None:
             bucket_overrides = stored_bucket_overrides
         validate_bucket_overrides(bucket_overrides)
+        stored_freshness = target_version.declared_freshness_seconds
         keeps_the_materialization = (
-            target_version.saved_query_id is not None
+            stored_freshness is not None
             and not version_was_created
-            and requested_freshness in (None, target_version.data_freshness_seconds)
+            and requested_freshness in (None, stored_freshness)
             and bucket_overrides == stored_bucket_overrides
         )
 

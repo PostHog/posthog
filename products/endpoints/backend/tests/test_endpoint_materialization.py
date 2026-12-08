@@ -3012,6 +3012,7 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
         [
             ("deleted_from_the_warehouse", lambda sq: (sq.revert_materialization(), sq.soft_delete())),
             ("schedule_disabled", lambda sq: type(sq).objects.filter(pk=sq.pk).update(is_materialized=False)),
+            ("cadence_cleared", lambda sq: set_declared_target(Node.objects.get(saved_query=sq), None)),
         ]
     )
     def test_source_check_runs_when_the_linked_materialization_is_gone(self, _name, break_materialization):
