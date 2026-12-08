@@ -1444,6 +1444,9 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         assert response.json()["skipped_insights"] == [locked_id]
         assert Insight.objects_including_soft_deleted.get(id=locked_id).deleted is True
         assert Insight.objects_including_soft_deleted.get(id=open_id).deleted is False
+        tiles = DashboardTile.objects_including_soft_deleted.filter(dashboard_id=dashboard_id)
+        assert tiles.get(insight_id=locked_id).deleted is True
+        assert tiles.get(insight_id=open_id).deleted is False
 
     def test_dashboard_write_key_cannot_cascade_to_insights(self) -> None:
         dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "For the key"})

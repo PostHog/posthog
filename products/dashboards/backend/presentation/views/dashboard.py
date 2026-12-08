@@ -3131,7 +3131,6 @@ class DashboardSerializer(DashboardMetadataSerializer):
         instance: Dashboard,
         editable_insight_ids: Callable[[list[tuple[int, int, int | None]]], list[int]] | None = None,
     ) -> None:
-        DashboardTile.objects_including_soft_deleted.filter(dashboard__id=instance.id).update(deleted=False)
         # The default Insight manager excludes deleted=True, so traversing tile.insight returns None
         # for soft-deleted rows. Query the unfiltered manager directly to find the insights that
         # need to be restored alongside the dashboard.
@@ -3147,6 +3146,18 @@ class DashboardSerializer(DashboardMetadataSerializer):
                 )
             )
             insights_to_undelete = [insight for insight in insights_to_undelete if insight.id in editable]
+        restored_ids = {insight.id for insight in insights_to_undelete}
+        # A tile whose insight stays deleted stays hidden, so it can't come back later without the tile checks.
+        still_deleted = {
+            insight_id
+            for insight_id in Insight.objects_including_soft_deleted.filter(
+                dashboard_tiles__dashboard_id=instance.id, deleted=True
+            ).values_list("id", flat=True)
+            if insight_id not in restored_ids
+        }
+        DashboardTile.objects_including_soft_deleted.filter(dashboard__id=instance.id).exclude(
+            insight_id__in=still_deleted
+        ).update(deleted=False)
         for insight in insights_to_undelete:
             insight.deleted = False
         if insights_to_undelete:
