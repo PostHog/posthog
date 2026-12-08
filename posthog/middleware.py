@@ -81,6 +81,7 @@ from posthog.models.event.new_events_schema import (
 from posthog.request_log_signal_handlers import CREDENTIAL_QUERY_PARAMS, REQUEST_CREDENTIAL_RESOLVER_ATTR
 from posthog.session.activity import session_activity_credential
 from posthog.settings import PROJECT_SWITCHING_TOKEN_ALLOWLIST, SITE_URL
+from posthog.sync import database_sync_to_async
 from posthog.utils import get_ip_address, get_trusted_client_ip
 
 from products.actions.backend.facade.api import find_action_team_id
@@ -1355,14 +1356,20 @@ def _human_or_anonymous(user: Any) -> Any:
 def _get_session_user(request: HttpRequest) -> Any:
     if not hasattr(request, "_cached_user"):
         with User.objects.joining_current_organization():
-            setattr(request, "_cached_user", _human_or_anonymous(auth.get_user(request)))  # noqa: B010
+            user = _human_or_anonymous(auth.get_user(request))
+        if isinstance(user, User):
+            user.apply_staff_requirements()
+        setattr(request, "_cached_user", user)  # noqa: B010
     return getattr(request, "_cached_user")  # noqa: B009
 
 
 async def _aget_session_user(request: HttpRequest) -> Any:
     if not hasattr(request, "_acached_user"):
         with User.objects.joining_current_organization():
-            setattr(request, "_acached_user", _human_or_anonymous(await auth.aget_user(request)))  # noqa: B010
+            user = _human_or_anonymous(await auth.aget_user(request))
+        if isinstance(user, User) and user.is_staff:
+            await database_sync_to_async(user.apply_staff_requirements)()
+        setattr(request, "_acached_user", user)  # noqa: B010
     return getattr(request, "_acached_user")  # noqa: B009
 
 
@@ -1407,6 +1414,8 @@ class AdminImpersonationMiddleware:
     def __call__(self, request: HttpRequest):
         if self._should_swap_user(request):
             original_user = get_original_user_from_session(request)
+            if original_user:
+                original_user.apply_staff_requirements()
             if original_user and original_user.is_active and original_user.is_staff and original_user.is_human:
                 request.user = original_user
                 # Keep the lazy auth-middleware cache in sync with the swapped user.

@@ -222,14 +222,6 @@ class UserAdmin(DjangoUserAdmin):
         else:
             return mark_safe('<p style="color: gray;">✗ Not configured</p>')
 
-    def get_object(self, request: HttpRequest, object_id: str, from_field: str | None = None) -> User | None:
-        user = super().get_object(request, object_id, from_field)
-        if user is not None:
-            # The change form edits the stored value. A withheld value shows as not staff and a save
-            # writes the stored value back, so the admin could neither see nor remove it.
-            user.stop_withholding_staff_rights()
-        return user
-
     def has_delete_permission(self, request, obj=None):
         # Deleting a user asks for a reason, checks what cascades with the account and logs the reason to every
         # organization of the user, so it runs as an operation in PostHog Admin. The old delete URL redirects there.

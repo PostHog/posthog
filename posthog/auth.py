@@ -160,9 +160,13 @@ def account_refused(request: Union[HttpRequest, Request], user: User, *, call_si
 def refuse_blocked_account(
     request: Union[HttpRequest, Request], user: User, *, call_site: str, impersonated: bool
 ) -> None:
-    """Raise when an enforced access rule blocks this account on the app surface."""
+    """Raise when an enforced access rule blocks this account on the app surface.
+
+    Otherwise withhold any staff rights the account does not meet the staff requirements for.
+    """
     if account_refused(request, user, call_site=call_site, impersonated=impersonated):
         raise AuthenticationFailed(ACCOUNT_BLOCKED_DETAIL, code=SECURITY_REFUSAL_CODE)
+    user.apply_staff_requirements()
 
 
 def get_auth_brand_for_client_id(client_id: str | None) -> str | None:

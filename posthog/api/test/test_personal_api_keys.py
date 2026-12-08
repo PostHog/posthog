@@ -836,9 +836,13 @@ class TestPersonalAPIKeysAPIAuthentication(PersonalAPIKeysBaseTest):
 
     @covers_authentication(PersonalAPIKeyAuthentication)
     def test_user_endpoint(self):
+        self.user.is_staff = True
+        self.user.save()
         # NOTE: This is not actually supported currently by new scopes but needs to work for pre-scoped api keys
-        response = self.client.get("/api/users/@me/", headers={"authorization": f"Bearer {self.value}"})
+        with self.settings(STAFF_REQUIREMENTS_ENFORCED=True, POSTHOG_INTERNAL_ORG_IDS=[]):
+            response = self.client.get("/api/users/@me/", headers={"authorization": f"Bearer {self.value}"})
         assert response.status_code == status.HTTP_200_OK
+        assert response.json()["is_staff"] is False
 
     def test_does_not_interfere_with_other_auth_methods(self):
         from django.utils import timezone

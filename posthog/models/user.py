@@ -1,12 +1,12 @@
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import timedelta
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NoReturn, Optional, Self, TypedDict, cast
 
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser, BaseUserManager
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.management.base import CommandError
 from django.db import models, transaction
 from django.db.models.functions import Lower
@@ -16,7 +16,6 @@ from django.utils.translation import gettext_lazy as _
 
 from rest_framework.exceptions import ValidationError
 
-from posthog.cache_utils import cache_for
 from posthog.cloud_utils import get_cached_instance_license, is_cloud, is_hobby
 from posthog.constants import POSTHOG_INTERNAL_EMAIL_SUFFIX, AvailableFeature, UserType
 from posthog.egress.limiter.policies import Priority
@@ -166,17 +165,6 @@ STAFF_ACTIVE_ACCOUNT_REQUIRED_MESSAGE = "Reactivate this account and save it bef
 STAFF_REQUIREMENTS_MESSAGE = (
     "Only active accounts with a verified posthog.com email that belong to PostHog's own organization can be staff."
 )
-
-
-# `User.from_db` asks this for every staff row that a query loads. Without the cache, a list of
-# objects that staff users created runs one membership query for each row.
-@cache_for(timedelta(minutes=1))
-def _internal_organization_member_ids() -> frozenset[int]:
-    return frozenset(
-        OrganizationMembership.objects.filter(organization_id__in=settings.POSTHOG_INTERNAL_ORG_IDS).values_list(
-            "user_id", flat=True
-        )
-    )
 
 
 def email_allows_staff(email: str) -> bool:
@@ -455,8 +443,6 @@ class User(AbstractUser, UUIDTClassicModel, ModelActivityMixin):  # type: ignore
         instance._original_is_active = instance.is_active
         if "is_staff" in field_names:
             instance._original_is_staff = instance.is_staff
-            if instance.is_staff and not instance.may_hold_staff():
-                instance.withhold_staff_rights()
         return instance
 
     def may_hold_staff(self) -> bool:
@@ -464,7 +450,17 @@ class User(AbstractUser, UUIDTClassicModel, ModelActivityMixin):  # type: ignore
             return True
         if not (email_allows_staff(self.email) and self.is_active and self.is_email_verified is True):
             return False
-        return self.pk in _internal_organization_member_ids()
+        try:
+            return OrganizationMembership.objects.filter(
+                user=self, organization_id__in=settings.POSTHOG_INTERNAL_ORG_IDS
+            ).exists()
+        except DjangoValidationError:
+            return False
+
+    def apply_staff_requirements(self) -> None:
+        """Withhold staff rights from this instance when the account does not meet the staff requirements."""
+        if self.is_staff and not self.may_hold_staff():
+            self.withhold_staff_rights()
 
     # The stored `is_staff` of an instance whose staff rights are withheld, or None when nothing is withheld.
     _withheld_is_staff: bool | None = None
@@ -475,22 +471,22 @@ class User(AbstractUser, UUIDTClassicModel, ModelActivityMixin):  # type: ignore
             self._withheld_is_staff = self.is_staff
         self.is_staff = False
 
-    def stop_withholding_staff_rights(self) -> None:
-        """Put the stored value back in `is_staff`, for code that edits the stored value."""
-        if self._withheld_is_staff is not None:
-            self.is_staff = self._withheld_is_staff
-            self._withheld_is_staff = None
-
     @property
     def staff_rights_withheld(self) -> bool:
         """Whether this instance holds back staff rights that the stored user has."""
         return bool(self._withheld_is_staff)
 
     def save(self, *args: Any, **kwargs: Any) -> None:
+        # Reading a deferred `is_staff` loads it without the snapshot that `grants_staff` compares against.
+        is_staff_deferred = "is_staff" in self.get_deferred_fields()
         stored_is_staff = self.is_staff if self._withheld_is_staff is None else self._withheld_is_staff
         if stored_is_staff and not email_allows_staff(self.email):
             raise ValidationError({"is_staff": STAFF_EMAIL_REQUIRED_MESSAGE})
-        if self.grants_staff(stored_is_staff) and not getattr(self, "_original_is_active", True):
+        if (
+            not is_staff_deferred
+            and self.grants_staff(stored_is_staff)
+            and not getattr(self, "_original_is_active", True)
+        ):
             raise ValidationError({"is_staff": STAFF_ACTIVE_ACCOUNT_REQUIRED_MESSAGE})
         if self._withheld_is_staff is None:
             super().save(*args, **kwargs)

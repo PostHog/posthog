@@ -184,8 +184,12 @@ class TestUser(BaseTest):
     @parameterized.expand(
         [
             ("withheld_by_caller", False, {}),
-            ("withheld_on_load_and_by_caller", True, {}),
-            ("withheld_on_load_and_by_caller_update_fields", True, {"update_fields": ["first_name", "is_staff"]}),
+            ("withheld_by_requirements_and_by_caller", True, {}),
+            (
+                "withheld_by_requirements_and_by_caller_update_fields",
+                True,
+                {"update_fields": ["first_name", "is_staff"]},
+            ),
         ]
     )
     def test_saving_a_user_with_withheld_staff_rights_keeps_the_stored_value(
@@ -194,6 +198,7 @@ class TestUser(BaseTest):
         user = User.objects.create(email="withheld@example.com", is_staff=True)
         with self.settings(STAFF_REQUIREMENTS_ENFORCED=enforced, POSTHOG_INTERNAL_ORG_IDS=[]):
             loaded = User.objects.get(pk=user.pk)
+            loaded.apply_staff_requirements()
             loaded.withhold_staff_rights()
 
             loaded.first_name = "Changed"
@@ -204,28 +209,32 @@ class TestUser(BaseTest):
 
     @parameterized.expand(
         [
-            ("meets_all", {}, True, True, True),
-            ("inactive", {"is_active": False}, True, True, False),
-            ("unverified", {"is_email_verified": False}, True, True, False),
-            ("verification_unknown", {"is_email_verified": None}, True, True, False),
-            ("member_of_another_org_only", {}, False, True, False),
-            ("no_internal_org_ids", {}, True, False, False),
+            ("meets_all", {}, True, "listed", True),
+            ("inactive", {"is_active": False}, True, "listed", False),
+            ("unverified", {"is_email_verified": False}, True, "listed", False),
+            ("verification_unknown", {"is_email_verified": None}, True, "listed", False),
+            ("member_of_another_org_only", {}, False, "listed", False),
+            ("no_internal_org_ids", {}, True, "none", False),
+            ("malformed_internal_org_id", {}, True, "malformed", False),
         ]
     )
-    def test_loading_a_staff_user_keeps_staff_only_when_the_requirements_hold(
-        self, _name: str, fields: dict, member_of_internal_org: bool, internal_org_listed: bool, keeps_staff: bool
+    def test_staff_requirements_keep_staff_only_when_they_hold(
+        self, _name: str, fields: dict, member_of_internal_org: bool, internal_org_ids_setting: str, keeps_staff: bool
     ) -> None:
         internal_org = Organization.objects.create(name="Internal")
         user = User.objects.create(email="staff@posthog.com", is_staff=True, **{"is_email_verified": True, **fields})
         OrganizationMembership.objects.create(
             user=user, organization=internal_org if member_of_internal_org else self.organization
         )
-        internal_org_ids = [str(internal_org.id)] if internal_org_listed else []
+        internal_org_ids = {"listed": [str(internal_org.id)], "none": [], "malformed": [str(internal_org.id), ""]}[
+            internal_org_ids_setting
+        ]
 
-        with self.settings(STAFF_REQUIREMENTS_ENFORCED=False, POSTHOG_INTERNAL_ORG_IDS=internal_org_ids):
-            assert User.objects.get(pk=user.pk).is_staff is True
-        with self.settings(STAFF_REQUIREMENTS_ENFORCED=True, POSTHOG_INTERNAL_ORG_IDS=internal_org_ids):
-            assert User.objects.get(pk=user.pk).is_staff is keeps_staff
+        for enforced, expected in ((False, True), (True, keeps_staff)):
+            with self.settings(STAFF_REQUIREMENTS_ENFORCED=enforced, POSTHOG_INTERNAL_ORG_IDS=internal_org_ids):
+                loaded = User.objects.get(pk=user.pk)
+                loaded.apply_staff_requirements()
+                assert loaded.is_staff is expected
 
     @parameterized.expand(
         [
@@ -253,13 +262,27 @@ class TestUser(BaseTest):
                 True,
                 (False, False),
             ),
+            (
+                "save_inactive_staff_loaded_without_is_staff",
+                {"is_active": False, "is_staff": True},
+                [{"first_name": "Changed"}],
+                False,
+                (False, True),
+                ("is_staff",),
+            ),
         ]
     )
     def test_saving_staff_and_active_changes(
-        self, _name: str, created: dict, saves: list[dict], refused: bool, expected: tuple[bool, bool]
+        self,
+        _name: str,
+        created: dict,
+        saves: list[dict],
+        refused: bool,
+        expected: tuple[bool, bool],
+        deferred: tuple[str, ...] = (),
     ) -> None:
         user = User.objects.create(email="staff@posthog.com", **created)
-        loaded = User.objects.get(pk=user.pk)
+        loaded = User.objects.defer(*deferred).get(pk=user.pk)
         was_refused = False
         for changes in saves:
             for field, value in changes.items():

@@ -1969,10 +1969,11 @@ class TestAdminImpersonationMiddleware(APIBaseTest):
         assert response.status_code == 302
         assert response.headers["Location"] == f"/admin/posthog/user/{self.other_user.id}/change/"
 
-    def test_admin_unaffected_when_not_impersonating(self):
-        """Regular staff users without an impersonation session still access admin normally."""
-        response = self.client.get("/admin/")
-        assert response.status_code == 200
+    @parameterized.expand([("requirements_not_enforced", False, 200), ("requirements_enforced", True, 302)])
+    def test_admin_access_without_impersonation_follows_staff_requirements(self, _name, enforced, expected_status):
+        with self.settings(STAFF_REQUIREMENTS_ENFORCED=enforced, POSTHOG_INTERNAL_ORG_IDS=[]):
+            response = self.client.get("/admin/")
+        assert response.status_code == expected_status
 
     def login_as_other_user_read_only(self):
         return self.client.post(
@@ -1996,9 +1997,10 @@ class TestAdminImpersonationMiddleware(APIBaseTest):
             ("loses_staff", {"is_staff": False}),
             ("deactivated", {"is_active": False}),
             ("not_human", {"type": UserType.SERVICE_ACCOUNT}),
+            ("staff_requirements_not_met", {}, True),
         ]
     )
-    def test_admin_blocked_when_original_user_cannot_swap(self, _name, user_attrs):
+    def test_admin_blocked_when_original_user_cannot_swap(self, _name, user_attrs, requirements_enforced=False):
         """The swap requires `original_user.is_active and original_user.is_staff`.
         Falsifying either attribute on the original user must block admin access on
         the next request — proves both halves of the gate are load-bearing."""
@@ -2007,7 +2009,8 @@ class TestAdminImpersonationMiddleware(APIBaseTest):
             setattr(self.user, attr, val)
         self.user.save()
 
-        response = self.client.get("/admin/")
+        with self.settings(STAFF_REQUIREMENTS_ENFORCED=requirements_enforced, POSTHOG_INTERNAL_ORG_IDS=[]):
+            response = self.client.get("/admin/")
         assert response.status_code == 302
         assert "/admin/login" in response.headers.get("Location", "")
 

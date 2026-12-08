@@ -5,7 +5,7 @@ from posthog.test.base import BaseTest
 
 from django.contrib.admin.sites import AdminSite
 from django.contrib.auth.hashers import make_password
-from django.test import RequestFactory, SimpleTestCase
+from django.test import SimpleTestCase
 from django.urls import reverse
 
 from parameterized import parameterized
@@ -95,19 +95,6 @@ class TestUserChangeFormStaff(BaseTest):
             errors = form.errors.get("is_staff")
 
         self.assertEqual(errors, expected_errors)
-
-    def test_admin_shows_and_removes_stored_staff_that_no_longer_meets_the_requirements(self):
-        user = User.objects.create(email="former@posthog.com", is_staff=True)
-
-        with self.settings(STAFF_REQUIREMENTS_ENFORCED=True, POSTHOG_INTERNAL_ORG_IDS=[]):
-            loaded = UserAdmin(User, AdminSite()).get_object(RequestFactory().get("/"), str(user.pk))
-            assert loaded is not None
-            shown_as_staff = loaded.is_staff
-            loaded.is_staff = False
-            loaded.save()
-
-        assert shown_as_staff is True
-        assert User.objects.filter(pk=user.pk).values_list("is_staff", flat=True).get() is False
 
 
 class TestUserAdminPasswordDisplay(SimpleTestCase):
