@@ -289,7 +289,7 @@ def _blocking_referenced_names(team_id: int, saved_query_id: str, job_id: str) -
         DataQualityCheckRun.objects.for_team(team_id)
         .filter(
             suite_run__data_modeling_job_id=job_id,
-            status=CheckRunStatus.FAILED,
+            status__in=[CheckRunStatus.FAILED, CheckRunStatus.ERRORED],
             # No severity on the run row, so this takes warn-severity failures too. They did not
             # block, so the set is wider than the count -- which over-filters rather than leaks.
             check_type__in=referencing_check_types(),

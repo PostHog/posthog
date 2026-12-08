@@ -657,7 +657,9 @@ class TestDataQualityNotifications(BaseTest):
         assert self.user.id in resolved
         assert blocked.id not in resolved
 
-    def _blocking_relationships_check(self) -> tuple[DataWarehouseSavedQuery, str, DataQualityCheck]:
+    def _blocking_relationships_check(
+        self, run_status: CheckRunStatus = CheckRunStatus.FAILED
+    ) -> tuple[DataWarehouseSavedQuery, str, DataQualityCheck]:
         # A materialization of "customers" blocked by a relationships check reading "orders", with the
         # suite run and check run the block left behind -- the state the notification reads.
         customers = DataWarehouseSavedQuery.objects.create(
@@ -685,7 +687,7 @@ class TestDataQualityNotifications(BaseTest):
             subject_name="customers",
             check_type=CheckType.RELATIONSHIPS,
             check_fingerprint=check.fingerprint,
-            status=CheckRunStatus.FAILED,
+            status=run_status,
             failed_row_count=2,
         )
         return customers, job_id, check
@@ -707,6 +709,11 @@ class TestDataQualityNotifications(BaseTest):
         customers, job_id, check = self._blocking_relationships_check()
         if edit:
             DataQualityCheck.objects.for_team(self.team.id).filter(pk=check.pk).update(**edit)
+
+        assert _blocking_referenced_names(self.team.id, str(customers.id), job_id) == ["orders"]
+
+    def test_an_errored_blocker_gates_the_recipients_like_a_failed_one(self) -> None:
+        customers, job_id, _check = self._blocking_relationships_check(run_status=CheckRunStatus.ERRORED)
 
         assert _blocking_referenced_names(self.team.id, str(customers.id), job_id) == ["orders"]
 
