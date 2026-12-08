@@ -14,7 +14,7 @@ from posthog.query_cache.read_history import read_since
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.dashboards.backend.models.dashboard import Dashboard
-from products.dashboards.backend.models.dashboard_tile import DashboardTile, Text
+from products.dashboards.backend.models.dashboard_tile import ButtonTile, DashboardTile, Text
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.product_analytics.backend.facade.models import Insight
 
@@ -106,8 +106,16 @@ class TestDashboardFirstLoad(ClickhouseTestMixin, APIBaseTest):
                 )
                 self._add_tile(_hogql(f"select count() from view_{added}"))
                 self._add_tile(_hogql(f"select count() from missing_table_{added}"))
+                # Cards that someone wrote, so each one serializes its author and last editor.
+                authors = {"created_by": self.user, "last_modified_by": self.user}
                 DashboardTile.objects.create(
-                    dashboard=self.dashboard, text=Text.objects.create(team=self.team, body=f"note {added}")
+                    dashboard=self.dashboard, text=Text.objects.create(team=self.team, body=f"note {added}", **authors)
+                )
+                DashboardTile.objects.create(
+                    dashboard=self.dashboard,
+                    button_tile=ButtonTile.objects.create(
+                        team=self.team, url="https://example.com", text=f"link {added}", **authors
+                    ),
                 )
                 added += 1
             with CaptureQueriesContext(connection) as ctx:
