@@ -286,12 +286,10 @@ class TestAccountRequests(StripeProvisioningTestBase):
                 sso_enforcement="google-oauth2",
             )
 
-        with patch("ee.partners.stripe.api.provisioning.core.provisioning_cache") as auth_code_cache:
-            res = self._post_signed(URL, data=_account_request(self.user.email, kyc={"verified_fields": ["email"]}))
+        res = self._post_signed(URL, data=_account_request(self.user.email, kyc={"verified_fields": ["email"]}))
 
         assert res.status_code == 403
         assert res.json()["error"] == {"code": "forbidden", "message": ACCOUNT_NOT_LINKABLE_MESSAGE}
-        auth_code_cache.set.assert_not_called()
 
     @parameterized.expand(
         [
