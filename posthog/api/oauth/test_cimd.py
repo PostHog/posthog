@@ -408,6 +408,7 @@ class TestFetchCimdMetadata(SimpleTestCase):
             ("browser_launch_scheme_with_ip", "googlechrome://203.0.113.7/callback", False),
             ("browser_launch_scheme_with_public_suffix", "googlechrome://github.io/callback", False),
             ("browser_launch_scheme_with_ipv4_number", "googlechrome://3405803783/callback", False),
+            ("scheme_relative", "//other.example.net/cb.com/x.example", False),
             ("backslash_authority", "https://other.example.net\\@app.example.com/callback", False),
         ]
     )

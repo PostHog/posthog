@@ -393,6 +393,8 @@ def redirect_uri_shares_client_domain(client_id: str, redirect_uri: str) -> bool
     loading it) redirects return to the user's own device."""
     domain = registrable_domain(client_id)
     scheme = redirect_uri.partition(":")[0].lower()
+    if not re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme):
+        return False
     if scheme not in ("http", "https"):
         return bool(domain) and domain == registrable_domain(f"https://{'.'.join(reversed(scheme.split('.')))}")
     host = _url_host(redirect_uri)
@@ -1107,6 +1109,15 @@ def _update_cimd_application(
         # One transaction, so a failed cleanup can't leave the new grant type saved while the sessions
         # issued under the old one stay alive.
         with transaction.atomic():
+            # Locked, so a redirect change saved since this refresh read the row can't be overwritten.
+            current = (
+                OAuthApplication.objects.select_for_update()
+                .filter(pk=app.pk)
+                .values_list("redirect_uris", flat=True)
+                .first()
+            )
+            if set((current or "").split()) != previous_redirect_uris:
+                raise ValidationError({"redirect_uris": "The application changed during the refresh."})
             app.save(update_fields=update_fields)
             if app.authorization_grant_type != previous_grant_type:
                 # The grant type decides how refresh tokens rotate and how a revoke sweeps them, and
@@ -1226,7 +1237,7 @@ def fetch_and_upsert_cimd_application(
         metadata, cache_ttl = fetch_cimd_metadata(url, frozenset((stored_redirect_uris or "").split()))
         # Read after the fetch, so the update compares against what a concurrent refresh wrote.
         app = OAuthApplication.objects.filter(client_id=url).first()
-        if app and app.redirect_uris != stored_redirect_uris:
+        if (app.redirect_uris if app else None) != stored_redirect_uris:
             # The redirect URIs exempted above came from a row that another writer has since changed.
             raise CIMDFetchError("The application changed while its metadata was fetched. Please try again.")
         cache.set(_cache_key(url), True, timeout=cache_ttl)
