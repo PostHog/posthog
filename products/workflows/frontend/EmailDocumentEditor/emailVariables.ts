@@ -423,6 +423,9 @@ export function mapCommentCode(comment: string, map: (code: string) => string): 
 export function withCheckedHogUrls(html: string): string {
     let out = ''
     let i = 0
+    // A browser reads the content of a style, script or similar element as text, so a `<!--` in it starts no comment.
+    // Tags in it are still checked, because inside svg or math the same elements hold markup.
+    let rawTextEnd = 0
     while (i < html.length) {
         const open = html.indexOf('<', i)
         if (open === -1) {
@@ -430,7 +433,7 @@ export function withCheckedHogUrls(html: string): string {
             break
         }
         out += html.slice(i, open)
-        if (html.startsWith('<!--', open)) {
+        if (html.startsWith('<!--', open) && open >= rawTextEnd) {
             const { textEnd, end } = commentEnd(html, open)
             const conditional = html.slice(open + 4, textEnd).match(CONDITIONAL_COMMENT)
             out += conditional
@@ -441,14 +444,11 @@ export function withCheckedHogUrls(html: string): string {
             const tag = checkedTag(html, open)
             out += tag.text
             i = tag.end
-            // A browser reads these elements' content as text up to their end tag, so a `<!--` in it starts no comment.
             const rawText = html.slice(open, tag.end).match(RAW_TEXT_ELEMENT)
             if (rawText) {
                 const close = new RegExp(`</${rawText[1]}(?=[\\s/>]|$)`, 'gi')
                 close.lastIndex = i
-                const textEnd = close.exec(html)?.index ?? html.length
-                out += html.slice(i, textEnd)
-                i = textEnd
+                rawTextEnd = Math.max(rawTextEnd, close.exec(html)?.index ?? html.length)
             }
         } else {
             out += '<'
