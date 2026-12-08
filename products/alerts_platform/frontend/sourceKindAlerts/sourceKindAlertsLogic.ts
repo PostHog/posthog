@@ -127,9 +127,17 @@ export interface sourceKindAlertsLogicActions {
 export interface sourceKindAlertsLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
-        searchedAlerts: (alerts: any, filters: any, arg: any, arg2: any) => PlatformAlertConfigurationApi[]
-        filteredAlerts: (searchedAlerts: any, filters: any) => PlatformAlertConfigurationApi[]
-        hiddenAlertCount: (searchedAlerts: any, filters: any) => number
+        searchedAlerts: (
+            alerts: PlatformAlertConfigurationApi[] | null,
+            filters: SourceKindAlertsFilters,
+            arg: any,
+            arg2: any
+        ) => PlatformAlertConfigurationApi[]
+        filteredAlerts: (
+            searchedAlerts: PlatformAlertConfigurationApi[],
+            filters: SourceKindAlertsFilters
+        ) => PlatformAlertConfigurationApi[]
+        hiddenAlertCount: (searchedAlerts: PlatformAlertConfigurationApi[], filters: SourceKindAlertsFilters) => number
     }
 }
 
