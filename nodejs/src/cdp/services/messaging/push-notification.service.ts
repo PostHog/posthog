@@ -25,6 +25,7 @@ import {
     NATIVE_PUSH_TEMPLATE_ID,
     deviceBindingKey,
     deviceBindingStatus,
+    getDevicePushSubscriptionToken,
     getDevicePushSubscriptions,
     getVerifiedDevicePushSubscriptions,
     pushRecipientOtherThanRunPerson,
@@ -459,16 +460,27 @@ export class PushNotificationService {
                 `Could not look up the person for distinct_id: ${params.distinctId.trim()}`
             )
         }
+        const channelReads = new Map<number, Promise<IntegrationType | null>>()
+        const readChannel = (id: number): Promise<IntegrationType | null> => {
+            const read = channelReads.get(id) ?? this.integrationManager.get(id)
+            channelReads.set(id, read)
+            return read
+        }
         let appsRequiringBinding: ReadonlySet<string> = new Set()
         let channelIds = integrationIds
         try {
-            appsRequiringBinding = await this.appsRequiringDeviceBinding(invocation, recipient, integrationIds)
+            appsRequiringBinding = await this.appsRequiringDeviceBinding(
+                invocation,
+                recipient,
+                integrationIds,
+                readChannel
+            )
         } catch (error) {
             if (tries < this.fetchUtils.maxRetries) {
                 return rescheduleBeforeSending(error, DEVICE_BINDING_LOOKUP_FAILED)
             }
             channelIds = []
-            otherErrorCount++
+            otherErrorCount += integrationIds.length
             firstError = `${DEVICE_BINDING_LOOKUP_FAILED}.`
             addLog('error', firstError)
         }
@@ -483,7 +495,7 @@ export class PushNotificationService {
                 continue
             }
             try {
-                const integration = await this.integrationManager.get(integrationId)
+                const integration = await readChannel(integrationId)
                 if (!integration || integration.team_id !== invocation.teamId) {
                     throw new Error('Push notification integration not found')
                 }
@@ -802,29 +814,29 @@ export class PushNotificationService {
     private async appsRequiringDeviceBinding(
         invocation: CyclotronJobInvocationHogFunction,
         recipient: PushRecipient | null,
-        integrationIds: number[]
+        integrationIds: number[],
+        readChannel: (id: number) => Promise<IntegrationType | null>
     ): Promise<ReadonlySet<string>> {
         const policy = this.workflowDeviceBinding
         const properties = recipient?.properties
         if (policy.mode === 'off' || invocation.state.transactionalPush === true || !properties) {
             return new Set()
         }
-        const channels = await Promise.all(
-            integrationIds.map((id) => this.integrationManager.get(id).catch(() => null))
-        )
-        const hasCandidateDevice = channels.some((channel) => {
-            const appIdentifier = channel?.kind === 'firebase' ? channel.config.project_id : channel?.config.bundle_id
-            const legacyKey = `${DEVICE_SUBSCRIPTION_PREFIX}${appIdentifier}`
-            return (
-                channel?.team_id === invocation.teamId &&
-                !!appIdentifier &&
-                Object.keys(properties).some((key) => key === legacyKey || key.startsWith(`${legacyKey}:`))
-            )
-        })
-        if (!hasCandidateDevice) {
-            return new Set()
-        }
         if (policy.mode === 'enforce') {
+            const channels = await Promise.allSettled(integrationIds.map(readChannel))
+            const hasReadableDevice = channels.some((read) => {
+                const channel = read.status === 'fulfilled' ? read.value : null
+                const appIdentifier =
+                    channel?.kind === 'firebase' ? channel.config.project_id : channel?.config.bundle_id
+                return (
+                    channel?.team_id === invocation.teamId &&
+                    !!appIdentifier &&
+                    getDevicePushSubscriptionToken(properties, appIdentifier, this.encryptedFields) !== null
+                )
+            })
+            if (!hasReadableDevice) {
+                return new Set()
+            }
             try {
                 return await policy.requirements.appsRequiringDeviceBinding(invocation.teamId, { fromPrimary: true })
             } catch (error) {
@@ -835,6 +847,9 @@ export class PushNotificationService {
                 })
                 throw error
             }
+        }
+        if (!Object.keys(properties).some((key) => key.startsWith(DEVICE_SUBSCRIPTION_PREFIX))) {
+            return new Set()
         }
         let timer: NodeJS.Timeout | undefined
         try {
