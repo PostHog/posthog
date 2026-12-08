@@ -6,6 +6,7 @@ import { actionsLogic } from '~/toolbar/shared/actions/actionsLogic'
 import { actionsTabLogic } from '~/toolbar/shared/actions/actionsTabLogic'
 import { toolbarLogic } from '~/toolbar/shared/bar/toolbarLogic'
 import { toolbarConfigLogic } from '~/toolbar/shared/toolbarConfigLogic'
+import { withStoredSession } from '~/toolbar/shared/toolbarTestSession'
 
 // The toolbar logger mirrors intentional error/auth paths to the console (its job on
 // customer pages); tests exercise those paths on purpose, so stub the boundary.
@@ -33,14 +34,16 @@ describe('actionsTabLogic form submission', () => {
     beforeEach(() => {
         initKeaTests()
         toolbarConfigLogic
-            .build({
-                apiURL: 'http://localhost',
-                accessToken: 'test-token',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'test-refresh',
-                clientId: 'test-client',
-            })
+            .build(
+                withStoredSession({
+                    apiURL: 'http://localhost',
+                    accessToken: 'test-token',
+                    teamId: 2,
+                    projectId: 1,
+                    refreshToken: 'test-refresh',
+                    clientId: 'test-client',
+                })
+            )
             .mount()
         toolbarLogic().mount()
         actionsLogic().mount()

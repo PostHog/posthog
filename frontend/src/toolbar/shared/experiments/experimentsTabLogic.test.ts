@@ -16,6 +16,7 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { toolbarLogic } from '~/toolbar/shared/bar/toolbarLogic'
 import { toolbarConfigLogic } from '~/toolbar/shared/toolbarConfigLogic'
+import { withStoredSession } from '~/toolbar/shared/toolbarTestSession'
 
 import { experimentsLogic } from './experimentsLogic'
 import { experimentsTabLogic } from './experimentsTabLogic'
@@ -106,12 +107,14 @@ describe('experimentsTabLogic', () => {
         })
         initKeaTests()
 
-        theToolbarConfigLogic = toolbarConfigLogic.build({
-            apiURL: 'http://localhost',
-            accessToken: 'test-token',
-            teamId: 2,
-            projectId: 1,
-        })
+        theToolbarConfigLogic = toolbarConfigLogic.build(
+            withStoredSession({
+                apiURL: 'http://localhost',
+                accessToken: 'test-token',
+                teamId: 2,
+                projectId: 1,
+            })
+        )
         theToolbarConfigLogic.mount()
 
         theToolbarLogic = toolbarLogic()

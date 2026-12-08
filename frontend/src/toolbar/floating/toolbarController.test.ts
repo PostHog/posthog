@@ -8,6 +8,7 @@ import {
     setToolbarRefs,
 } from '~/toolbar/floating/toolbarController'
 import { toolbarConfigLogic } from '~/toolbar/shared/toolbarConfigLogic'
+import { withStoredSession } from '~/toolbar/shared/toolbarTestSession'
 
 // The toolbar logger mirrors intentional error/auth paths to the console (its job on
 // customer pages); tests exercise those paths on purpose, so stub the boundary.
@@ -146,14 +147,16 @@ describe('PostHogToolbarController', () => {
         })
 
         it('no-ops when already authenticated', () => {
-            const logic = toolbarConfigLogic.build({
-                apiURL: 'http://localhost',
-                accessToken: 'pha_test_token',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'phr_refresh',
-                clientId: 'client-id',
-            })
+            const logic = toolbarConfigLogic.build(
+                withStoredSession({
+                    apiURL: 'http://localhost',
+                    accessToken: 'pha_test_token',
+                    teamId: 2,
+                    projectId: 1,
+                    refreshToken: 'phr_refresh',
+                    clientId: 'client-id',
+                })
+            )
             logic.mount()
             setToolbarRefs(mockRoot, mockContainer)
 
@@ -176,14 +179,16 @@ describe('PostHogToolbarController', () => {
         })
 
         it('returns false when toolbarConfigLogic is mounted but setToolbarRefs has not been called', () => {
-            const logic = toolbarConfigLogic.build({
-                apiURL: 'http://localhost',
-                accessToken: 'pha_test_token',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'phr_refresh',
-                clientId: 'client-id',
-            })
+            const logic = toolbarConfigLogic.build(
+                withStoredSession({
+                    apiURL: 'http://localhost',
+                    accessToken: 'pha_test_token',
+                    teamId: 2,
+                    projectId: 1,
+                    refreshToken: 'phr_refresh',
+                    clientId: 'client-id',
+                })
+            )
             logic.mount()
 
             // isAuthenticated is gated on _loaded, so it returns false even though
@@ -192,14 +197,16 @@ describe('PostHogToolbarController', () => {
         })
 
         it('returns true when toolbar is loaded and toolbarConfigLogic has accessToken', () => {
-            const logic = toolbarConfigLogic.build({
-                apiURL: 'http://localhost',
-                accessToken: 'pha_test_token',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'phr_refresh',
-                clientId: 'client-id',
-            })
+            const logic = toolbarConfigLogic.build(
+                withStoredSession({
+                    apiURL: 'http://localhost',
+                    accessToken: 'pha_test_token',
+                    teamId: 2,
+                    projectId: 1,
+                    refreshToken: 'phr_refresh',
+                    clientId: 'client-id',
+                })
+            )
             logic.mount()
             setToolbarRefs(mockRoot, mockContainer)
 

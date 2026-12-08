@@ -4,6 +4,7 @@ import { initKeaTests } from '~/test/init'
 import { classifyEvent } from '~/toolbar/shared/debug/eventCategories'
 import { eventDebugMenuLogic } from '~/toolbar/shared/debug/eventDebugMenuLogic'
 import { toolbarConfigLogic } from '~/toolbar/shared/toolbarConfigLogic'
+import { withStoredSession } from '~/toolbar/shared/toolbarTestSession'
 import { EventType } from '~/types'
 
 function makeEvent(overrides: Partial<EventType> = {}): EventType {
@@ -25,12 +26,14 @@ describe('eventDebugMenuLogic', () => {
     beforeEach(() => {
         initKeaTests()
         toolbarConfigLogic
-            .build({
-                apiURL: 'http://localhost',
-                accessToken: 'test-token',
-                refreshToken: 'test-refresh',
-                clientId: 'test-client',
-            })
+            .build(
+                withStoredSession({
+                    apiURL: 'http://localhost',
+                    accessToken: 'test-token',
+                    refreshToken: 'test-refresh',
+                    clientId: 'test-client',
+                })
+            )
             .mount()
         logic = eventDebugMenuLogic()
         logic.mount()

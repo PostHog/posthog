@@ -8,6 +8,7 @@ import { currentPageLogic } from '~/toolbar/shared/stats/currentPageLogic'
 import { toolbarApi } from '~/toolbar/shared/toolbarApi'
 import { toolbarConfigLogic } from '~/toolbar/shared/toolbarConfigLogic'
 import { toolbarPosthogJS } from '~/toolbar/shared/toolbarPosthogJS'
+import { withStoredSession } from '~/toolbar/shared/toolbarTestSession'
 import { ElementsEventType } from '~/toolbar/shared/types'
 import { TOOLBAR_ROOT_ATTRIBUTE } from '~/toolbar/shared/utils'
 
@@ -327,12 +328,14 @@ describe('heatmapToolbarMenuLogic', () => {
 
             initKeaTests()
             toolbarConfigLogic
-                .build({
-                    apiURL: 'http://localhost',
-                    accessToken: 'test-token',
-                    refreshToken: 'test-refresh',
-                    clientId: 'test-client',
-                })
+                .build(
+                    withStoredSession({
+                        apiURL: 'http://localhost',
+                        accessToken: 'test-token',
+                        refreshToken: 'test-refresh',
+                        clientId: 'test-client',
+                    })
+                )
                 .mount()
             logic = heatmapToolbarMenuLogic()
             logic.mount()

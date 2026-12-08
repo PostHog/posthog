@@ -5,6 +5,7 @@ import { initKeaTests } from '~/test/init'
 import { currentPageLogic } from '~/toolbar/shared/stats/currentPageLogic'
 import { heatmapCaptureLogic } from '~/toolbar/shared/stats/heatmapCaptureLogic'
 import { toolbarConfigLogic } from '~/toolbar/shared/toolbarConfigLogic'
+import { withStoredSession } from '~/toolbar/shared/toolbarTestSession'
 
 jest.mock('~/toolbar/shared/toolbarLogger', () => ({
     toolbarLogger: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -48,14 +49,16 @@ describe('heatmapCaptureLogic', () => {
         ;(lemonToast.success as jest.Mock).mockClear()
         ;(lemonToast.warning as jest.Mock).mockClear()
         toolbarConfigLogic
-            .build({
-                apiURL: 'http://localhost',
-                accessToken: 'test-token',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'test-refresh',
-                clientId: 'test-client',
-            })
+            .build(
+                withStoredSession({
+                    apiURL: 'http://localhost',
+                    accessToken: 'test-token',
+                    teamId: 2,
+                    projectId: 1,
+                    refreshToken: 'test-refresh',
+                    clientId: 'test-client',
+                })
+            )
             .mount()
         logic = heatmapCaptureLogic()
         logic.mount()

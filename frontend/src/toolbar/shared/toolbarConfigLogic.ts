@@ -183,55 +183,68 @@ export const toolbarConfigLogic = kea<toolbarConfigLogicType>([
         closeAuthConfirmModal: true,
     }),
 
-    reducers(({ props }) => ({
-        // TRICKY: We cache a copy of the props. This allows us to connect the logic without passing the props in - only the top level caller has to do this.
-        props: [props],
-        accessToken: [
-            asNonEmptyString(props.accessToken),
-            {
-                setOAuthTokens: (_, { accessToken }) => asNonEmptyString(accessToken),
-                logout: () => null,
-                tokenExpired: () => null,
-            },
-        ],
-        refreshToken: [
-            asNonEmptyString(props.refreshToken),
-            {
-                setOAuthTokens: (_, { refreshToken }) => asNonEmptyString(refreshToken),
-                logout: () => null,
-                tokenExpired: () => null,
-            },
-        ],
-        clientId: [
-            asNonEmptyString(props.clientId),
-            {
-                setOAuthTokens: (_, { clientId }) => asNonEmptyString(clientId),
-                logout: () => null,
-                tokenExpired: () => null,
-            },
-        ],
-        project: [
-            asToolbarProject(props.teamId, props.projectId),
-            {
-                setOAuthTokens: (_, { project }) => project,
-                logout: () => null,
-                tokenExpired: () => null,
-            },
-        ],
-        actionId: [props.actionId || null, { logout: () => null, clearUserIntent: () => null }],
-        experimentId: [props.experimentId || null, { logout: () => null, clearUserIntent: () => null }],
-        userIntent: [asUserIntent(props.userIntent), { logout: () => null, clearUserIntent: () => null }],
-        buttonVisible: [true, { showButton: () => true, hideButton: () => false, logout: () => false }],
-        authStatus: [
-            'idle' as 'idle' | 'checking' | 'authenticating' | 'error',
-            { setAuthStatus: (_, { status }) => status },
-        ],
-        uiHostConfigModalVisible: [false, { openUiHostConfigModal: () => true, closeUiHostConfigModal: () => false }],
-        authConfirmModalVisible: [
-            false,
-            { openAuthConfirmModal: () => true, closeAuthConfirmModal: () => false, confirmAuthenticate: () => false },
-        ],
-    })),
+    reducers(({ props }) => {
+        // The floating toolbar's props come from the page URL and the page's storage, so its session comes only
+        // from the code exchange or the uiHost-bound OAuth storage.
+        const session: Pick<ToolbarProps, 'accessToken' | 'refreshToken' | 'clientId'> =
+            props.source === 'extension' ? props : {}
+        return {
+            // TRICKY: We cache a copy of the props. This allows us to connect the logic without passing the props in - only the top level caller has to do this.
+            props: [props],
+            accessToken: [
+                asNonEmptyString(session.accessToken),
+                {
+                    setOAuthTokens: (_, { accessToken }) => asNonEmptyString(accessToken),
+                    logout: () => null,
+                    tokenExpired: () => null,
+                },
+            ],
+            refreshToken: [
+                asNonEmptyString(session.refreshToken),
+                {
+                    setOAuthTokens: (_, { refreshToken }) => asNonEmptyString(refreshToken),
+                    logout: () => null,
+                    tokenExpired: () => null,
+                },
+            ],
+            clientId: [
+                asNonEmptyString(session.clientId),
+                {
+                    setOAuthTokens: (_, { clientId }) => asNonEmptyString(clientId),
+                    logout: () => null,
+                    tokenExpired: () => null,
+                },
+            ],
+            project: [
+                asToolbarProject(props.teamId, props.projectId),
+                {
+                    setOAuthTokens: (_, { project }) => project,
+                    logout: () => null,
+                    tokenExpired: () => null,
+                },
+            ],
+            actionId: [props.actionId || null, { logout: () => null, clearUserIntent: () => null }],
+            experimentId: [props.experimentId || null, { logout: () => null, clearUserIntent: () => null }],
+            userIntent: [asUserIntent(props.userIntent), { logout: () => null, clearUserIntent: () => null }],
+            buttonVisible: [true, { showButton: () => true, hideButton: () => false, logout: () => false }],
+            authStatus: [
+                'idle' as 'idle' | 'checking' | 'authenticating' | 'error',
+                { setAuthStatus: (_, { status }) => status },
+            ],
+            uiHostConfigModalVisible: [
+                false,
+                { openUiHostConfigModal: () => true, closeUiHostConfigModal: () => false },
+            ],
+            authConfirmModalVisible: [
+                false,
+                {
+                    openAuthConfirmModal: () => true,
+                    closeAuthConfirmModal: () => false,
+                    confirmAuthenticate: () => false,
+                },
+            ],
+        }
+    }),
 
     selectors({
         posthog: [(s) => [s.props], (props: ToolbarProps) => props.posthog ?? null],
@@ -514,7 +527,6 @@ export const toolbarConfigLogic = kea<toolbarConfigLogicType>([
         }
 
         restoreOAuthTokens(!!authParams, values, actions)
-        discardTokensWithoutProject(!!authParams, values, actions)
         maybeMigrateTemporaryToken(!!authParams, props, values, actions)
         initInstrumentation(props, values)
 
@@ -535,7 +547,7 @@ export const toolbarConfigLogic = kea<toolbarConfigLogicType>([
         //   fine for real API calls but CORS-rejects the cheap HEAD)
         if (isPostHogCloudHost(values.uiHost)) {
             if (authParams) {
-                startCodeExchange(values.uiHost, authParams, values, actions)
+                startCodeExchange(values.uiHost, authParams, actions)
             }
             return
         }
@@ -781,22 +793,6 @@ function restoreOAuthTokens(
 }
 
 /**
- * Sign out a session whose tokens came from toolbar params without the project they are scoped to. posthog-js passes
- * the params a previous toolbar version stored, so this is the only path where tokens can arrive without one.
- */
-function discardTokensWithoutProject(
-    pendingCodeExchange: boolean,
-    values: { accessToken: string | null; project: ToolbarProject | null },
-    actions: { tokenExpired: () => void }
-): void {
-    if (pendingCodeExchange || !values.accessToken || values.project) {
-        return
-    }
-    toolbarPosthogJS.capture('toolbar oauth tokens discarded', { reason: 'missing_project' })
-    actions.tokenExpired()
-}
-
-/**
  * Migrate users from the old temporaryToken flow to OAuth.
  * TODO(@fcgomes): Remove after September 2026 — gives users 6 months to re-authenticate.
  */
@@ -910,7 +906,7 @@ function verifyUiHostReachability(
             })
 
             if (authParams) {
-                startCodeExchange(values.uiHost, authParams, values, actions)
+                startCodeExchange(values.uiHost, authParams, actions)
             }
         })
         .catch((error: unknown) => {
@@ -936,21 +932,13 @@ function verifyUiHostReachability(
 }
 
 /** Exchange an OAuth authorization code for access + refresh tokens. */
-function startCodeExchange(
-    uiHost: string,
-    authParams: ToolbarAuthParams,
-    values: SessionValues,
-    actions: TokenActions
-): void {
+function startCodeExchange(uiHost: string, authParams: ToolbarAuthParams, actions: TokenActions): void {
     void exchangeCodeForTokens(uiHost, authParams, actions).then((succeeded) => {
         if (!succeeded) {
             // Code exchange failed (stale code, expired PKCE, network error).
             // Fall back to stored OAuth tokens so users don't have to
             // re-authenticate when the hash wasn't cleaned properly.
             restoreOAuthTokens(false, { accessToken: null, uiHost }, actions)
-            // The mount skipped this check while the exchange was pending, and a token from toolbar params is
-            // still live when the stored tokens could not replace it.
-            discardTokensWithoutProject(false, values, actions)
         }
     })
 }

@@ -229,6 +229,24 @@ describe('Toolbar flag loading', () => {
         expect(posthog.set_config).toHaveBeenCalledWith({ remote_config_refresh_interval_ms: 300000 })
     })
 
+    it('mounts the floating toolbar as page-owned for any source in its params', async () => {
+        const ToolbarApp = jest.fn(() => null)
+        jest.doMock('~/toolbar/floating/components/ToolbarApp', () => ({ ToolbarApp }))
+        await import('./index')
+        // The module registry resets per test, so act has to come from the React copy the toolbar renders with
+        const { act } = await import('react')
+
+        await act(() =>
+            (window as any).ph_load_toolbar({
+                apiURL: 'http://localhost:8010',
+                token: 'test-token',
+                source: 'extension',
+            })
+        )
+
+        expect(ToolbarApp).toHaveBeenCalledWith(expect.objectContaining({ source: undefined }), expect.anything())
+    })
+
     it('is idempotent — a repeat ph_load_toolbar keeps the live toolbar instead of remounting it', async () => {
         // On an SPA, posthog-js calls ph_load_toolbar again on client-side route changes.
         // Remounting resets the Kea context out from under the mounted React tree, so the toolbar

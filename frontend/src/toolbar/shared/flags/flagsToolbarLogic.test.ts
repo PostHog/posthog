@@ -3,6 +3,7 @@ import { expectLogic } from 'kea-test-utils'
 import { initKeaTests } from '~/test/init'
 import { flagsToolbarLogic } from '~/toolbar/shared/flags/flagsToolbarLogic'
 import { toolbarConfigLogic } from '~/toolbar/shared/toolbarConfigLogic'
+import { withStoredSession } from '~/toolbar/shared/toolbarTestSession'
 import { CombinedFeatureFlagAndValueType } from '~/types'
 
 // The toolbar logger mirrors intentional error/auth paths to the console (its job on
@@ -50,14 +51,16 @@ describe('toolbar featureFlagsLogic', () => {
     beforeEach(() => {
         initKeaTests()
         toolbarConfigLogic
-            .build({
-                apiURL: 'http://localhost',
-                accessToken: 'test-token',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'test-refresh',
-                clientId: 'test-client',
-            })
+            .build(
+                withStoredSession({
+                    apiURL: 'http://localhost',
+                    accessToken: 'test-token',
+                    teamId: 2,
+                    projectId: 1,
+                    refreshToken: 'test-refresh',
+                    clientId: 'test-client',
+                })
+            )
             .mount()
         logic = flagsToolbarLogic()
         logic.mount()

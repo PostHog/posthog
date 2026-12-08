@@ -201,6 +201,8 @@ async function mountToolbar(toolbarParams: ToolbarParams, posthog?: PostHog): Pr
     root.render(
         <ToolbarApp
             {...toolbarParams}
+            // Only the extension mounts with a session it owns, and it never loads through here.
+            source={toolbarParams.source === 'extension' ? undefined : toolbarParams.source}
             actionId={parseInt(String(toolbarParams.actionId))}
             experimentId={parseInt(String(toolbarParams.experimentId))}
             posthog={posthog}

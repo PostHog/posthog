@@ -8,6 +8,7 @@ import { ExperimentsTabEditorProvider } from '~/toolbar/floating/components/expe
 import { experimentsTabLogic } from '~/toolbar/shared/experiments/experimentsTabLogic'
 import { WebExperimentVariant } from '~/toolbar/shared/experiments/WebExperimentVariant'
 import { toolbarConfigLogic } from '~/toolbar/shared/toolbarConfigLogic'
+import { withStoredSession } from '~/toolbar/shared/toolbarTestSession'
 
 describe('WebExperimentVariant', () => {
     const setVariantTransforms = (selectors: string[]): void => {
@@ -22,7 +23,7 @@ describe('WebExperimentVariant', () => {
             Promise.resolve({ ok: true, json: () => Promise.resolve({ results: [] }) } as any as Response)
         )
         initKeaTests()
-        toolbarConfigLogic.build({ apiURL: 'http://localhost', accessToken: 'test-token' }).mount()
+        toolbarConfigLogic.build(withStoredSession({ apiURL: 'http://localhost', accessToken: 'test-token' })).mount()
         experimentsTabLogic().mount()
     })
 

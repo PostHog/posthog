@@ -3,6 +3,7 @@ import { expectLogic } from 'kea-test-utils'
 import { initKeaTests } from '~/test/init'
 import { actionsLogic } from '~/toolbar/shared/actions/actionsLogic'
 import { toolbarConfigLogic } from '~/toolbar/shared/toolbarConfigLogic'
+import { withStoredSession } from '~/toolbar/shared/toolbarTestSession'
 import { AccessControlLevel, ActionType } from '~/types'
 
 const unsortedActions: ActionType[] = [
@@ -52,7 +53,9 @@ describe('toolbar actionsLogic', () => {
         installFetchMock()
         initKeaTests()
         toolbarConfigLogic
-            .build({ apiURL: 'http://localhost', accessToken: 'test-token', teamId: 2, projectId: 1 })
+            .build(
+                withStoredSession({ apiURL: 'http://localhost', accessToken: 'test-token', teamId: 2, projectId: 1 })
+            )
             .mount()
         logic = actionsLogic()
         logic.mount()

@@ -7,6 +7,7 @@ jest.mock('lib/lemon-ui/LemonToast/LemonToast', () => ({
 import { resumeKeaLoadersErrors, silenceKeaLoadersErrors } from '~/initKea'
 import { initKeaTests } from '~/test/init'
 import { toolbarConfigLogic } from '~/toolbar/shared/toolbarConfigLogic'
+import { withStoredSession } from '~/toolbar/shared/toolbarTestSession'
 
 import { experimentsLogic } from './experimentsLogic'
 
@@ -38,10 +39,12 @@ describe('experimentsLogic', () => {
     function mountLogic({ withToken = true }: { withToken?: boolean } = {}): void {
         initKeaTests()
         toolbarConfigLogic
-            .build({
-                apiURL: 'http://localhost',
-                ...(withToken ? { accessToken: 'test-token', teamId: 2, projectId: 1 } : {}),
-            })
+            .build(
+                withStoredSession({
+                    apiURL: 'http://localhost',
+                    ...(withToken ? { accessToken: 'test-token', teamId: 2, projectId: 1 } : {}),
+                })
+            )
             .mount()
         logic = experimentsLogic()
         logic.mount()

@@ -6,6 +6,7 @@ import { resumeKeaLoadersErrors, silenceKeaLoadersErrors } from '~/initKea'
 import { initKeaTests } from '~/test/init'
 import { canonicalizeApiHost, canonicalizeUiHost, toolbarConfigLogic } from '~/toolbar/shared/toolbarConfigLogic'
 import { toolbarFetch, toolbarUploadMedia } from '~/toolbar/shared/toolbarFetch'
+import { withStoredSession } from '~/toolbar/shared/toolbarTestSession'
 import {
     cleanToolbarAuthHash,
     OAUTH_LOCALSTORAGE_KEY,
@@ -91,14 +92,15 @@ describe('toolbar toolbarConfigLogic', () => {
         ['with the project it is scoped to', { teamId: 2, projectId: 1 }, true],
         ['without a project, as an older toolbar stored its params', {}, false],
     ])('is authenticated with an accessToken %s: %s', (_label, project, expected) => {
-        localStorage.setItem(OAUTH_LOCALSTORAGE_KEY, JSON.stringify({ accessToken: 'pha_oauth_token' }))
-        const logic = toolbarConfigLogic.build({
-            apiURL: 'http://localhost',
-            accessToken: 'pha_oauth_token',
-            refreshToken: 'phr_refresh',
-            clientId: 'client-id',
-            ...project,
-        })
+        const logic = toolbarConfigLogic.build(
+            withStoredSession({
+                apiURL: 'http://localhost',
+                accessToken: 'pha_oauth_token',
+                refreshToken: 'phr_refresh',
+                clientId: 'client-id',
+                ...project,
+            })
+        )
         logic.mount()
         expectLogic(logic).toMatchValues({ isAuthenticated: expected })
         expect(localStorage.getItem(OAUTH_LOCALSTORAGE_KEY) !== null).toBe(expected)
@@ -120,14 +122,16 @@ describe('toolbar toolbarConfigLogic', () => {
     })
 
     it('logout clears all tokens', () => {
-        const logic = toolbarConfigLogic.build({
-            apiURL: 'http://localhost',
-            accessToken: 'access',
-            teamId: 2,
-            projectId: 1,
-            refreshToken: 'refresh',
-            clientId: 'client',
-        })
+        const logic = toolbarConfigLogic.build(
+            withStoredSession({
+                apiURL: 'http://localhost',
+                accessToken: 'access',
+                teamId: 2,
+                projectId: 1,
+                refreshToken: 'refresh',
+                clientId: 'client',
+            })
+        )
         logic.mount()
 
         expectLogic(logic, () => {
@@ -141,14 +145,16 @@ describe('toolbar toolbarConfigLogic', () => {
     })
 
     it('tokenExpired clears OAuth tokens', () => {
-        const logic = toolbarConfigLogic.build({
-            apiURL: 'http://localhost',
-            accessToken: 'access',
-            teamId: 2,
-            projectId: 1,
-            refreshToken: 'refresh',
-            clientId: 'client',
-        })
+        const logic = toolbarConfigLogic.build(
+            withStoredSession({
+                apiURL: 'http://localhost',
+                accessToken: 'access',
+                teamId: 2,
+                projectId: 1,
+                refreshToken: 'refresh',
+                clientId: 'client',
+            })
+        )
         logic.mount()
 
         expectLogic(logic, () => {
@@ -354,14 +360,16 @@ describe('toolbar toolbarConfigLogic', () => {
         })
 
         it('skips the HEAD check when already authenticated and no pending code exchange', () => {
-            const logic = toolbarConfigLogic.build({
-                uiHost: 'https://selfhosted.example.com',
-                accessToken: 'pha_existing',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'phr_existing',
-                clientId: 'client',
-            } as any)
+            const logic = toolbarConfigLogic.build(
+                withStoredSession({
+                    uiHost: 'https://selfhosted.example.com',
+                    accessToken: 'pha_existing',
+                    teamId: 2,
+                    projectId: 1,
+                    refreshToken: 'phr_existing',
+                    clientId: 'client',
+                } as any)
+            )
             logic.mount()
             expect(logic.values.authStatus).toBe('idle')
             const headCalls = (global.fetch as jest.Mock).mock.calls.filter(
@@ -382,14 +390,16 @@ describe('toolbar toolbarConfigLogic', () => {
 
         it('runs the HEAD check when a pending code exchange is present, even if already authenticated', () => {
             window.history.pushState({}, '', '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1')
-            const logic = toolbarConfigLogic.build({
-                uiHost: 'https://selfhosted.example.com',
-                accessToken: 'pha_existing',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'phr_existing',
-                clientId: 'client',
-            } as any)
+            const logic = toolbarConfigLogic.build(
+                withStoredSession({
+                    uiHost: 'https://selfhosted.example.com',
+                    accessToken: 'pha_existing',
+                    teamId: 2,
+                    projectId: 1,
+                    refreshToken: 'phr_existing',
+                    clientId: 'client',
+                } as any)
+            )
             logic.mount()
             expect(logic.values.authStatus).toBe('checking')
             window.history.pushState({}, '', '/')
@@ -642,28 +652,35 @@ describe('toolbar toolbarConfigLogic', () => {
             warnSpy.mockRestore()
         })
 
-        it('does not overwrite when accessToken already exists in props', () => {
-            localStorage.setItem(
-                OAUTH_LOCALSTORAGE_KEY,
-                JSON.stringify({
-                    accessToken: 'stored-access',
-                    teamId: 2,
-                    projectId: 1,
-                    refreshToken: 'stored-refresh',
-                    clientId: 'stored-client',
-                })
-            )
+        it.each([
+            ['keeps the stored session', true, 'stored-access'],
+            ['stays signed out', false, null],
+        ])('ignores a session in toolbar params and %s', (_label, hasStoredSession, expectedToken) => {
+            if (hasStoredSession) {
+                localStorage.setItem(
+                    OAUTH_LOCALSTORAGE_KEY,
+                    JSON.stringify({
+                        accessToken: 'stored-access',
+                        teamId: 2,
+                        projectId: 1,
+                        refreshToken: 'stored-refresh',
+                        clientId: 'stored-client',
+                        uiHost: 'https://us.posthog.com',
+                    })
+                )
+            }
             const logic = toolbarConfigLogic.build({
-                apiURL: 'http://localhost',
-                accessToken: 'existing-access',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'existing-refresh',
-                clientId: 'existing-client',
+                source: 'url',
+                uiHost: 'https://us.posthog.com',
+                accessToken: 'params-access',
+                teamId: 3,
+                projectId: 3,
+                refreshToken: 'params-refresh',
+                clientId: 'params-client',
             })
             logic.mount()
 
-            expectLogic(logic).toMatchValues({ accessToken: 'existing-access', isAuthenticated: true })
+            expectLogic(logic).toMatchValues({ accessToken: expectedToken, isAuthenticated: hasStoredSession })
         })
     })
 
@@ -700,30 +717,6 @@ describe('toolbar toolbarConfigLogic', () => {
                 clientId: 'stored-client',
                 isAuthenticated: true,
             })
-        })
-
-        it('does not restore stored tokens when props already include tokens', () => {
-            localStorage.setItem(
-                OAUTH_LOCALSTORAGE_KEY,
-                JSON.stringify({
-                    accessToken: 'old-stored',
-                    teamId: 2,
-                    projectId: 1,
-                    refreshToken: 'old-stored-refresh',
-                    clientId: 'old-stored-client',
-                })
-            )
-            const logic = toolbarConfigLogic.build({
-                apiURL: 'http://localhost',
-                accessToken: 'props-access',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'props-refresh',
-                clientId: 'props-client',
-            })
-            logic.mount()
-
-            expectLogic(logic).toMatchValues({ accessToken: 'props-access' })
         })
 
         it('code exchange takes priority over stored tokens', async () => {
@@ -796,22 +789,6 @@ describe('toolbar toolbarConfigLogic', () => {
                     clientId: 'stored-client',
                     isAuthenticated: true,
                 })
-            warnSpy.mockRestore()
-        })
-
-        it('signs out a token from toolbar params without a project when a stale code fails to exchange', async () => {
-            const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
-            localStorage.removeItem(PKCE_STORAGE_KEY)
-            window.history.pushState(
-                {},
-                '',
-                '/#__posthog_toolbar=code:stale,client_id:some-client,team_id:2,project_id:1'
-            )
-
-            const logic = toolbarConfigLogic.build({ apiURL: 'http://localhost', accessToken: 'legacy-access' })
-            logic.mount()
-
-            await expectLogic(logic).delay(0).toMatchValues({ accessToken: null, isAuthenticated: false })
             warnSpy.mockRestore()
         })
 
@@ -1062,20 +1039,22 @@ describe('toolbar toolbarConfigLogic', () => {
             ['storage has room', false],
             ['storage is full', true],
         ])('retries request with new token after successful refresh when %s', async (_, storageFull) => {
+            const logic = toolbarConfigLogic.build(
+                withStoredSession({
+                    apiURL: 'http://localhost',
+                    accessToken: 'old-access',
+                    teamId: 2,
+                    projectId: 1,
+                    refreshToken: 'old-refresh',
+                    clientId: 'client-id',
+                })
+            )
+            logic.mount()
             if (storageFull) {
                 setItemSpy = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
                     throw new DOMException('The quota has been exceeded.', 'QuotaExceededError')
                 })
             }
-            const logic = toolbarConfigLogic.build({
-                apiURL: 'http://localhost',
-                accessToken: 'old-access',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'old-refresh',
-                clientId: 'client-id',
-            })
-            logic.mount()
 
             let apiCallCount = 0
             ;(global.fetch as jest.Mock).mockImplementation((url: string) => {
@@ -1110,14 +1089,16 @@ describe('toolbar toolbarConfigLogic', () => {
         })
 
         it('calls tokenExpired when refresh fails', async () => {
-            const logic = toolbarConfigLogic.build({
-                apiURL: 'http://localhost',
-                accessToken: 'old-access',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'old-refresh',
-                clientId: 'client-id',
-            })
+            const logic = toolbarConfigLogic.build(
+                withStoredSession({
+                    apiURL: 'http://localhost',
+                    accessToken: 'old-access',
+                    teamId: 2,
+                    projectId: 1,
+                    refreshToken: 'old-refresh',
+                    clientId: 'client-id',
+                })
+            )
             logic.mount()
             ;(global.fetch as jest.Mock).mockImplementation((url: string) => {
                 if (url.includes('toolbar_oauth_refresh')) {
@@ -1133,13 +1114,15 @@ describe('toolbar toolbarConfigLogic', () => {
         })
 
         it('calls tokenExpired on 401 when there is no refresh token, without attempting a refresh', async () => {
-            const logic = toolbarConfigLogic.build({
-                apiURL: 'http://localhost',
-                accessToken: 'imp-access',
-                teamId: 2,
-                projectId: 1,
-                clientId: 'client-id',
-            })
+            const logic = toolbarConfigLogic.build(
+                withStoredSession({
+                    apiURL: 'http://localhost',
+                    accessToken: 'imp-access',
+                    teamId: 2,
+                    projectId: 1,
+                    clientId: 'client-id',
+                })
+            )
             logic.mount()
 
             let refreshAttempted = false
@@ -1158,14 +1141,16 @@ describe('toolbar toolbarConfigLogic', () => {
         })
 
         it('does not retry when response is not 401', async () => {
-            const logic = toolbarConfigLogic.build({
-                apiURL: 'http://localhost',
-                accessToken: 'access-token',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'refresh-token',
-                clientId: 'client-id',
-            })
+            const logic = toolbarConfigLogic.build(
+                withStoredSession({
+                    apiURL: 'http://localhost',
+                    accessToken: 'access-token',
+                    teamId: 2,
+                    projectId: 1,
+                    refreshToken: 'refresh-token',
+                    clientId: 'client-id',
+                })
+            )
             logic.mount()
             ;(global.fetch as jest.Mock).mockClear() // clear the uiHost check call from afterMount
             ;(global.fetch as jest.Mock).mockImplementation(() =>
@@ -1185,14 +1170,16 @@ describe('toolbar toolbarConfigLogic', () => {
         })
 
         it('does not throw when a customer fetch wrapper resolves to undefined', async () => {
-            const logic = toolbarConfigLogic.build({
-                apiURL: 'http://localhost',
-                accessToken: 'access-token',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'refresh-token',
-                clientId: 'client-id',
-            })
+            const logic = toolbarConfigLogic.build(
+                withStoredSession({
+                    apiURL: 'http://localhost',
+                    accessToken: 'access-token',
+                    teamId: 2,
+                    projectId: 1,
+                    refreshToken: 'refresh-token',
+                    clientId: 'client-id',
+                })
+            )
             logic.mount()
             // A site-level `window.fetch` wrapper that returns `undefined` instead of a Response
             // used to crash the OAuth chain with "Cannot read properties of undefined (reading 'status')".
@@ -1736,15 +1723,17 @@ describe('toolbar toolbarConfigLogic', () => {
         // Regression: an attacker-crafted link with a legitimate uiHost but an
         // attacker-controlled apiURL must not receive the bearer token.
         it('POSTs to uiHost and never sends the bearer to the attacker host', async () => {
-            const logic = toolbarConfigLogic.build({
-                uiHost: 'https://us.posthog.com',
-                apiURL: 'https://evil.example.com',
-                accessToken: 'pha_secret',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'phr_secret',
-                clientId: 'client',
-            } as any)
+            const logic = toolbarConfigLogic.build(
+                withStoredSession({
+                    uiHost: 'https://us.posthog.com',
+                    apiURL: 'https://evil.example.com',
+                    accessToken: 'pha_secret',
+                    teamId: 2,
+                    projectId: 1,
+                    refreshToken: 'phr_secret',
+                    clientId: 'client',
+                } as any)
+            )
             logic.mount()
 
             ;(global.fetch as jest.Mock).mockImplementation((url: string) => {
@@ -1793,34 +1782,6 @@ describe('toolbar toolbarConfigLogic', () => {
 
     describe('hash-supplied prop type validation', () => {
         it.each([
-            ['boolean true', true],
-            ['number 1', 1],
-            ['object', { foo: 'bar' }],
-            ['array', ['a']],
-            ['empty string', ''],
-            ['null', null],
-            ['undefined', undefined],
-        ])('rejects non-string accessToken: %s', (_label, badToken) => {
-            const logic = toolbarConfigLogic.build({
-                uiHost: 'https://us.posthog.com',
-                accessToken: badToken as any,
-            } as any)
-            logic.mount()
-            expectLogic(logic).toMatchValues({ accessToken: null, isAuthenticated: false })
-        })
-
-        it('accepts string accessToken', () => {
-            const logic = toolbarConfigLogic.build({
-                uiHost: 'https://us.posthog.com',
-                accessToken: 'pha_real',
-                teamId: 2,
-                projectId: 1,
-            } as any)
-            logic.mount()
-            expectLogic(logic).toMatchValues({ accessToken: 'pha_real', isAuthenticated: true })
-        })
-
-        it.each([
             ['edit-experiment', 'edit-experiment'],
             ['add-action', 'add-action'],
             ['heatmaps', 'heatmaps'],
@@ -1850,15 +1811,17 @@ describe('toolbar toolbarConfigLogic', () => {
 
     describe('toolbarFetch use-as-provided origin pin', () => {
         beforeEach(() => {
-            const logic = toolbarConfigLogic.build({
-                uiHost: 'https://us.posthog.com',
-                apiURL: 'https://us.posthog.com',
-                accessToken: 'pha_token',
-                teamId: 2,
-                projectId: 1,
-                refreshToken: 'phr_token',
-                clientId: 'client',
-            } as any)
+            const logic = toolbarConfigLogic.build(
+                withStoredSession({
+                    uiHost: 'https://us.posthog.com',
+                    apiURL: 'https://us.posthog.com',
+                    accessToken: 'pha_token',
+                    teamId: 2,
+                    projectId: 1,
+                    refreshToken: 'phr_token',
+                    clientId: 'client',
+                } as any)
+            )
             logic.mount()
             ;(global.fetch as jest.Mock).mockClear()
         })
