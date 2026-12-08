@@ -79,11 +79,11 @@ def alertmanager_body(message: AlertMessage) -> dict[str, Any]:
     labels = {**message.labels, **group_labels, "posthog_event_kind": transition.kind.value}
     annotations = _annotations(message)
     group_key = f"{configuration_id}:{transition.grouping_key}"
-    if transition.kind == AlertEventKind.NO_DATA:
-        # A firing stays open while its data is missing, and some receivers resolve every alert
-        # under a groupKey when a resolved body arrives for it. No data goes out resolved, so it
-        # gets a group of its own, or it would close the breach it interrupts.
-        group_key = f"{group_key}:{AlertEventKind.NO_DATA.value}"
+    if transition.kind in _ENDED_KINDS and transition.kind != AlertEventKind.RESOLVED:
+        # Some receivers resolve every alert under a groupKey when a resolved body arrives for it.
+        # No data and a follow-up go out resolved while the breach they follow stays open, so each
+        # ended kind but a resolve gets a group of its own, or it would close that breach.
+        group_key = f"{group_key}:{transition.kind.value}"
     return {
         "version": "4",
         "groupKey": group_key,
