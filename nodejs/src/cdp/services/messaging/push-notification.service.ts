@@ -20,7 +20,6 @@ import { EncryptedFields } from '../../utils/encryption-utils'
 import { createInvocationResult } from '../../utils/invocation-utils'
 import { hasJwtKeys } from '../../utils/jwt-utils'
 import {
-    DEVICE_SUBSCRIPTION_PREFIX,
     DeviceSubscription,
     NATIVE_PUSH_TEMPLATE_ID,
     deviceBindingKey,
@@ -148,6 +147,8 @@ export function workflowDeviceBindingPolicy(
 type DeviceSkip = 'no_token' | 'unverified_device'
 
 const DEVICE_BINDING_LOOKUP_FAILED = 'Could not check whether this app requires verified devices'
+
+class DeviceBindingLookupError extends Error {}
 
 const pushNotificationSendDurationMs = new Histogram({
     name: 'push_notification_send_duration_ms',
@@ -479,31 +480,11 @@ export class PushNotificationService {
                 `Could not look up the person for distinct_id: ${params.distinctId.trim()}`
             )
         }
-        let appsRequiringBinding: ReadonlySet<string> = new Set()
-        let shadowLookup: Promise<ReadonlySet<string>> | undefined
-        const requiredApps = (): Promise<ReadonlySet<string>> => {
-            const policy = this.workflowDeviceBinding
-            if (policy.mode !== 'shadow') {
-                return Promise.resolve(appsRequiringBinding)
-            }
-            shadowLookup ??= this.shadowAppsRequiringDeviceBinding(policy.requirements, invocation.teamId)
-            return shadowLookup
-        }
-        let channelIds = integrationIds
-        try {
-            appsRequiringBinding = await this.appsRequiringDeviceBinding(invocation, recipient)
-        } catch (error) {
-            if (tries < this.fetchUtils.maxRetries) {
-                return rescheduleBeforeSending(error, DEVICE_BINDING_LOOKUP_FAILED)
-            }
-            channelIds = []
-            otherErrorCount += integrationIds.length
-            firstError = `${DEVICE_BINDING_LOOKUP_FAILED}.`
-            addLog('error', firstError)
-        }
+        const requiredApps = this.requiredAppsLookup(invocation.teamId)
+        let bindingLookupError: DeviceBindingLookupError | undefined
         const deviceSkips: { platform: PushPlatform; reason: DeviceSkip }[] = []
         let unregisteredCount = 0
-        for (const integrationId of channelIds) {
+        for (const integrationId of integrationIds) {
             // Nobody to read tokens from, so every channel is skipped the way a person with no device is. A
             // transactional push checks the channel first, so its outcome doesn't tell whether the person exists.
             const checksChannelFirst = invocation.state.transactionalPush === true
@@ -569,6 +550,12 @@ export class PushNotificationService {
                     }
                 }
             } catch (error) {
+                if (error instanceof DeviceBindingLookupError) {
+                    bindingLookupError = error
+                    otherErrorCount++
+                    firstError = firstError ?? `${DEVICE_BINDING_LOOKUP_FAILED}.`
+                    continue
+                }
                 firstError = firstError ?? error.message
                 if (error instanceof PushSendError) {
                     // Normalized provider failure: log once at the reason's severity. The failure metric is
@@ -665,6 +652,12 @@ export class PushNotificationService {
             )
             // No business metric or VM-state push here — the eventual terminal attempt reports the outcome.
             return result
+        }
+        if (bindingLookupError && !success && tries < this.fetchUtils.maxRetries) {
+            return rescheduleBeforeSending(bindingLookupError, DEVICE_BINDING_LOOKUP_FAILED)
+        }
+        if (bindingLookupError) {
+            addLog('error', `${DEVICE_BINDING_LOOKUP_FAILED}.`)
         }
 
         // Terminal outcome: emit the per-notification business metrics once, and label the ops failure
@@ -792,26 +785,39 @@ export class PushNotificationService {
         platform: PushPlatform
     ): Promise<DeviceSubscription[] | DeviceSkip> {
         const bindingRecipient = { teamId: invocation.teamId, appIdentifier, distinctId: recipient.distinctId }
-        const enforced = this.workflowDeviceBinding.mode === 'enforce' && (await requiredApps()).has(appIdentifier)
-        if (invocation.state.transactionalPush === true || enforced) {
+        const mode = this.workflowDeviceBinding.mode
+        if (invocation.state.transactionalPush === true) {
             const devices = getVerifiedDevicePushSubscriptions(
                 recipient.properties,
                 bindingRecipient,
                 this.encryptedFields,
-                this.deviceBindingKeys,
-                { withLegacyKey: enforced }
+                this.deviceBindingKeys
             )
-            if (devices.length > 0) {
-                return devices
-            }
-            if (!enforced) {
+            return devices.length > 0 ? devices : 'no_token'
+        }
+        if (mode === 'enforce') {
+            if (getDevicePushSubscriptionToken(recipient.properties, appIdentifier, this.encryptedFields) === null) {
                 return 'no_token'
             }
-            const registered = getDevicePushSubscriptionToken(recipient.properties, appIdentifier, this.encryptedFields)
-            return registered !== null ? 'unverified_device' : 'no_token'
+            // Read after the channel loaded, so the requirement is never older than the channel it is applied to.
+            if ((await requiredApps()).has(appIdentifier)) {
+                const devices = getVerifiedDevicePushSubscriptions(
+                    recipient.properties,
+                    bindingRecipient,
+                    this.encryptedFields,
+                    this.deviceBindingKeys,
+                    { withLegacyKey: true }
+                )
+                return devices.length > 0 ? devices : 'unverified_device'
+            }
         }
         const devices = getDevicePushSubscriptions(recipient.properties, appIdentifier, this.encryptedFields)
-        if (recipient.properties && devices.length > 0 && (await requiredApps()).has(appIdentifier)) {
+        if (
+            mode === 'shadow' &&
+            recipient.properties &&
+            devices.length > 0 &&
+            (await requiredApps()).has(appIdentifier)
+        ) {
             for (const device of devices) {
                 const binding = deviceBindingStatus(
                     recipient.properties,
@@ -828,30 +834,31 @@ export class PushNotificationService {
         return devices.length > 0 ? devices : 'no_token'
     }
 
-    private async appsRequiringDeviceBinding(
-        invocation: CyclotronJobInvocationHogFunction,
-        recipient: PushRecipient | null
-    ): Promise<ReadonlySet<string>> {
+    private requiredAppsLookup(teamId: number): () => Promise<ReadonlySet<string>> {
         const policy = this.workflowDeviceBinding
-        const properties = recipient?.properties
-        if (policy.mode !== 'enforce' || invocation.state.transactionalPush === true || !properties) {
-            return new Set()
+        if (policy.mode === 'off') {
+            return () => Promise.resolve(new Set())
         }
-        const hasSubscription = Object.entries(properties).some(
-            ([key, value]) => key.startsWith(DEVICE_SUBSCRIPTION_PREFIX) && typeof value === 'string' && value !== ''
-        )
-        if (!hasSubscription) {
-            return new Set()
+        if (policy.mode === 'shadow') {
+            let lookup: Promise<ReadonlySet<string>> | undefined
+            return () => (lookup ??= this.shadowAppsRequiringDeviceBinding(policy.requirements, teamId))
         }
-        try {
-            return await policy.requirements.appsRequiringDeviceBinding(invocation.teamId, { fromPrimary: true })
-        } catch (error) {
-            deviceBindingLookupUnavailableCounter.labels({ binding_mode: 'enforce', reason: 'error' }).inc()
-            logger.warn('⚠️', 'Could not read the device binding requirement of a workflow push', {
-                teamId: invocation.teamId,
-                error: String(error),
-            })
-            throw error
+        let failure: DeviceBindingLookupError | undefined
+        return async () => {
+            if (failure) {
+                throw failure
+            }
+            try {
+                return await policy.requirements.appsRequiringDeviceBinding(teamId, { fromPrimary: true })
+            } catch (error) {
+                deviceBindingLookupUnavailableCounter.labels({ binding_mode: 'enforce', reason: 'error' }).inc()
+                logger.warn('⚠️', 'Could not read the device binding requirement of a workflow push', {
+                    teamId,
+                    error: String(error),
+                })
+                failure = new DeviceBindingLookupError(DEVICE_BINDING_LOOKUP_FAILED)
+                throw failure
+            }
         }
     }
 
