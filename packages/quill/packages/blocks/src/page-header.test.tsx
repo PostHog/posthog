@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 
 import {
+    Button,
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
@@ -8,7 +9,15 @@ import {
     TabsTrigger,
 } from '@posthog/quill-primitives'
 
-import { PageHeader, PageHeaderAction, PageHeaderTabActions, PageHeaderTabRow, PageHeaderTabs } from './page-header'
+import {
+    PageHeader,
+    PageHeaderAction,
+    PageHeaderActions,
+    PageHeaderTabActions,
+    PageHeaderTabRow,
+    PageHeaderTabs,
+    PageHeaderTitleRow,
+} from './page-header'
 
 describe('PageHeader', () => {
     afterEach(cleanup)
@@ -56,5 +65,37 @@ describe('PageHeader', () => {
         })
 
         expect(onClick).not.toHaveBeenCalled()
+    })
+
+    it('folds actions grouped in a fragment one by one', async () => {
+        render(
+            <PageHeader>
+                <PageHeaderTitleRow>
+                    <PageHeaderActions>
+                        <>
+                            <Button>Test</Button>
+                            <Button>Save</Button>
+                        </>
+                    </PageHeaderActions>
+                </PageHeaderTitleRow>
+                <PageHeaderTabRow>
+                    <PageHeaderTabs aria-label="Sections" defaultValue="overview">
+                        <TabsTrigger value="overview">Overview</TabsTrigger>
+                    </PageHeaderTabs>
+                    <PageHeaderTabActions>
+                        <>
+                            <PageHeaderAction label="Refresh" />
+                        </>
+                    </PageHeaderTabActions>
+                </PageHeaderTabRow>
+            </PageHeader>
+        )
+
+        expect(screen.queryByText('Test')).toBeNull()
+        expect(screen.getByText('Save')).toBeTruthy()
+        await act(async () => {
+            fireEvent.click(screen.getByLabelText('More actions'))
+        })
+        expect(await screen.findByText('Refresh')).toBeTruthy()
     })
 })

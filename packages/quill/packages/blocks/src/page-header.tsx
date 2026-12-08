@@ -29,6 +29,20 @@ function foldFor(width: number): Fold {
 
 const FoldContext = React.createContext<Fold>('none')
 
+// A caller may group actions in a fragment, such as a conditional pair. The fold picks actions one by one, so it
+// unwraps fragments first, or a fragment would fold or stay as a single action.
+function actionList(children: React.ReactNode, keyPrefix = ''): React.ReactNode[] {
+    return React.Children.toArray(children).flatMap((child) => {
+        if (!React.isValidElement<{ children?: React.ReactNode }>(child)) {
+            return [child]
+        }
+        const key = `${keyPrefix}${String(child.key)}`
+        return child.type === React.Fragment
+            ? actionList(child.props.children, key)
+            : [React.cloneElement(child, { key })]
+    })
+}
+
 export const PageHeader = React.forwardRef<HTMLElement, React.ComponentProps<'header'>>(function PageHeader(
     { className, ...props },
     ref
@@ -123,7 +137,7 @@ export const PageHeaderMenus = React.forwardRef<HTMLDivElement, PageHeaderMenusP
 export const PageHeaderActions = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'>>(
     function PageHeaderActions({ className, children, ...props }, ref) {
         const fold = React.useContext(FoldContext)
-        const actions = React.Children.toArray(children)
+        const actions = actionList(children)
         return (
             <div
                 ref={ref}
@@ -207,7 +221,7 @@ export interface PageHeaderTabActionsProps extends React.ComponentProps<'div'> {
 export const PageHeaderTabActions = React.forwardRef<HTMLDivElement, PageHeaderTabActionsProps>(
     function PageHeaderTabActions({ className, children, menuLabel = 'More actions', ...props }, ref) {
         const fold = React.useContext(FoldContext)
-        const menuItems = React.Children.toArray(children).filter(
+        const menuItems = actionList(children).filter(
             (child) => React.isValidElement(child) && child.type === PageHeaderAction
         )
         return (
