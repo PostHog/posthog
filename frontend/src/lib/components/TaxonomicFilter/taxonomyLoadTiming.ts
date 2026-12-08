@@ -47,12 +47,20 @@ export function captureTaxonomyLoad({ picker, kind, phase, cache, durationMs, re
     })
 }
 
-// A legacy dashboard keeps its filter values, such as a person's email, in the URL's query string. The timing
-// dashboard only needs the page, so this event drops the query string and fragment.
+// A legacy dashboard keeps its filter values, such as a person's email, in the URL's query string. The SDK adds
+// several URLs to each event (the current page, the session's entry page, the referrer). The timing dashboard only
+// needs the page, so this event drops the query string and fragment from every one of them.
+const URL_PROPERTY = /(url|referrer)$/i
+
 export const stripTaxonomyLoadUrls: BeforeSendFn = (event) => {
-    if (event?.event !== TAXONOMY_LIST_LOADED_EVENT || typeof event.properties?.$current_url !== 'string') {
+    if (event?.event !== TAXONOMY_LIST_LOADED_EVENT || !event.properties) {
         return event
     }
-    const url = event.properties.$current_url.split(/[?#]/)[0]
-    return { ...event, properties: { ...event.properties, $current_url: url } }
+    const properties = Object.fromEntries(
+        Object.entries(event.properties).map(([key, value]) => [
+            key,
+            URL_PROPERTY.test(key) && typeof value === 'string' ? value.split(/[?#]/)[0] : value,
+        ])
+    )
+    return { ...event, properties }
 }
