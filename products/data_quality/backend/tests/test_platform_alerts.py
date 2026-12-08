@@ -1,5 +1,6 @@
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid4
 
 from posthog.test.base import APIBaseTest
@@ -56,6 +57,9 @@ from products.data_quality.backend.facade.enums import (
 )
 from products.data_quality.backend.logic.exceptions import SubjectAccessUnverifiable
 from products.data_quality.backend.models import DataQualityCheck
+
+if TYPE_CHECKING:
+    from rest_framework.response import _MonkeyPatchedResponse
 
 SLACK = cast(
     AlertDestinationData,
@@ -350,7 +354,9 @@ class TestDataQualityAlerts(APIBaseTest):
         readable = self._alert()
         real_checks_visible_to = source_config.checks_visible_to
 
-        def checks_visible_to(team: Team, user: User, checks: Any, allowed: Any) -> list[DataQualityCheck]:
+        def checks_visible_to(
+            team: Team, user: User, checks: Sequence[DataQualityCheck], allowed: frozenset[SubjectType]
+        ) -> list[DataQualityCheck]:
             if user.id == unreadable.id:
                 raise SubjectAccessUnverifiable
             return real_checks_visible_to(team, user, checks, allowed)
@@ -419,7 +425,7 @@ class TestDataQualityAlerts(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == field
 
-    def _save_as_self(self, configuration_id: UUID, how: str) -> Any:
+    def _save_as_self(self, configuration_id: UUID, how: str) -> "_MonkeyPatchedResponse":
         url = f"/api/projects/{self.team.id}/platform_alerts/{configuration_id}/"
         if how == "edits_its_name":
             return self.client.patch(url, {"source_kind": "data_quality", "name": "Taken over"}, format="json")
