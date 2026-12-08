@@ -34,6 +34,10 @@ class PgAnalyzeSource(SimpleSource[PgAnalyzeSourceConfig]):
     def source_type(self) -> ExternalDataSourceType:
         return ExternalDataSourceType.PGANALYZE
 
+    @property
+    def connection_host_fields(self) -> list[str]:
+        return ["api_url"]
+
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
             "401 Client Error": "pganalyze authentication failed. Please check your API token.",

@@ -152,6 +152,10 @@ class ZendeskSource(ResumableSource[ZendeskSourceConfig, ZendeskResumeConfig]):
     def source_type(self) -> ExternalDataSourceType:
         return ExternalDataSourceType.ZENDESK
 
+    @property
+    def connection_host_fields(self) -> list[str]:
+        return ["subdomain"]
+
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
         from products.warehouse_sources.sources.zendesk.canonical_descriptions import CANONICAL_DESCRIPTIONS
 

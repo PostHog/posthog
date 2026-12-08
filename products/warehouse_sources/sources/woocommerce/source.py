@@ -82,6 +82,10 @@ class WooCommerceSource(
         return ExternalDataSourceType.WOOCOMMERCE
 
     @property
+    def connection_host_fields(self) -> list[str]:
+        return ["store_url"]
+
+    @property
     def webhook_template(self) -> Optional["HogFunctionTemplateDC"]:
         from products.warehouse_sources.sources.woocommerce.webhook_template import template  # noqa: PLC0415
 
