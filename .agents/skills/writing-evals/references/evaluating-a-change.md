@@ -32,10 +32,11 @@ Pick one trial count for a comparison, and run the baseline and every arm at tha
 
 ## Stacked PRs
 
-Pick the layout that fits the stack.
+Put the eval suite in the last PR of the stack. It lands with the code it measures, and every layer below runs the same suite with the same scorers.
 
-- Evals as the last PR. The suite lands on top of the stack, and you want a score for each layer below it. Check out each layer in a scratch checkout, copy in every eval file the stack adds or changes from its top branch, run, then reset. Every layer then runs the same suite with the same scorers.
-- A patch per PR. Keep each PR's diff as a patch in one eval checkout, apply the patches up to the PR under test, run, then revert them in reverse order. Rebuild a PR's patch whenever the PR changes. This suits a checkout that carries local setup you don't want to repeat.
+- To score a layer, check out that layer in a scratch checkout, copy in every eval file the stack adds or changes from its top branch, run, then reset.
+- The baseline is the base of the stack, usually master, with the same eval files copied in.
+- When the suite already sits lower in the stack, or your eval checkout carries local setup you don't want to repeat, keep each PR's diff as a patch instead. Apply the patches up to the PR under test, run, then revert them in reverse order. Rebuild a PR's patch whenever the PR changes.
 
 Either way, check before each run that the tree matches its clean state: `git status`, plus a byte comparison of any eval files you keep modified on purpose. Stop when it doesn't match, because a file left behind silently changes the next run.
 To run several layers at the same time, give each run its own devbox, as [running evals](running-evals.md#running-on-a-devbox) describes. One machine runs one harness.
