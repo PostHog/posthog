@@ -720,10 +720,20 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
         view.refresh_from_db()
         assert view.is_materialized
 
+    @parameterized.expand(
+        [
+            ("warehouse_view", DataWarehouseSavedQuery.Origin.DATA_WAREHOUSE, status.HTTP_200_OK),
+            # A run of an endpoint's backing view rebuilds its query from the endpoint version, not from this edit.
+            ("endpoint_backing_view", DataWarehouseSavedQuery.Origin.ENDPOINT, status.HTTP_403_FORBIDDEN),
+        ]
+    )
     @patch.object(DataWarehouseSavedQuery, "schedule_materialization")
     @patch("posthog.hogql.functions.cohort._is_inline_flag_enabled", return_value=False)
-    def test_replacing_a_hidden_cohort_read_while_setting_a_cadence_checks_the_new_query(self, _flag, _schedule):
+    def test_replacing_a_hidden_cohort_read_while_setting_a_cadence_checks_the_query_that_runs(
+        self, _name, origin, expected_status, _flag, _schedule
+    ):
         view = self._view(self._hidden_read("membership_table"))
+        DataWarehouseSavedQuery.objects.filter(pk=view.pk).update(origin=origin)
         dag = DAG.objects.create(team=self.team, name="dag")
         Node.objects.create(team=self.team, dag=dag, name=view.name, saved_query=view, type=NodeType.VIEW)
 
@@ -738,9 +748,45 @@ class TestMaterializationRequiresCohortAccess(WarehouseAccessControlTestMixin):
             format="json",
         )
 
-        assert response.status_code == status.HTTP_200_OK, response.content
+        assert response.status_code == expected_status, response.content
         view.refresh_from_db()
-        assert view.query["query"] == "SELECT 1 AS one"
+        assert (view.query["query"] == "SELECT 1 AS one") == (expected_status == status.HTTP_200_OK)
+
+    @parameterized.expand(
+        [
+            (
+                "longer_lookback_cohort_hidden",
+                True,
+                {"enabled": True, "lookback_seconds": 3600},
+                status.HTTP_403_FORBIDDEN,
+            ),
+            ("full_refresh_cohort_hidden", True, {"enabled": False}, status.HTTP_403_FORBIDDEN),
+            ("longer_lookback_cohort_readable", False, {"enabled": True, "lookback_seconds": 3600}, status.HTTP_200_OK),
+        ]
+    )
+    @patch("posthog.hogql.functions.cohort._is_inline_flag_enabled", return_value=False)
+    def test_changing_the_incremental_settings_of_a_materialized_view_checks_its_stored_query(
+        self, _name, hidden, settings, expected_status, _flag
+    ):
+        if not hidden:
+            AccessControl.objects.filter(team=self.team, resource="cohort").delete()
+        view = self._view(
+            "SELECT toStartOfDay(timestamp) AS day, count() AS c FROM events "
+            f"WHERE person_id IN COHORT {self.hidden.pk} GROUP BY day",
+            is_materialized=True,
+        )
+        stored = {"enabled": True, "incremental_key": "day", "unique_key": ["day"], "lookback_seconds": 0}
+        DataWarehouseSavedQuery.objects.filter(pk=view.pk).update(incremental_config=stored)
+
+        response = self.client.patch(
+            f"{self._url(view)}/",
+            {"incremental": {"incremental_key": "day", "unique_key": ["day"], **settings}},
+            format="json",
+        )
+
+        assert response.status_code == expected_status, response.content
+        view.refresh_from_db()
+        assert (view.incremental_config == stored) == (expected_status == status.HTTP_403_FORBIDDEN)
 
 
 @pytest.mark.ee

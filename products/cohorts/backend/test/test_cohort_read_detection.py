@@ -9,6 +9,8 @@ from parameterized import parameterized
 
 from posthog.hogql.cohort_access import reads_hidden_cohort
 from posthog.hogql.context import HogQLContext
+from posthog.hogql.parser import parse_select
+from posthog.hogql.printer import prepare_ast_for_printing
 
 from posthog.api.query_access_check import denied_query_resources
 from posthog.constants import AvailableFeature
@@ -163,6 +165,23 @@ class TestCohortReadDetection(APIBaseTest):
             field_name="audience",
         )
         return "audience.person_id IS NOT NULL"
+
+    def _slow_cohort_with_field_filter(self, via: str, place: str) -> dict[str, Any]:
+        self._event_field_reading_hidden(via)
+        leaf = {
+            "type": "data_warehouse",
+            "key": "in_audience" if via == "saved_expression" else "audience.person_id",
+            "operator": "is_set",
+        }
+        if place == "an_action_step":
+            return self._slow_cohort_on_action([leaf])
+        return self._slow_cohort_with_event_filters([leaf])
+
+    def _slow_cohort_on_action_with_boolean_cohort_id(self) -> dict[str, Any]:
+        if not Cohort.objects.filter(pk=1).exists():
+            Cohort.objects.create(pk=1, team=self.team, name="First", is_static=True)
+        AccessControl.objects.get_or_create(team=self.team, resource="cohort", resource_id="1", access_level="none")
+        return self._slow_cohort_on_action([{"type": "cohort", "key": "id", "value": True}])
 
     def _action(self, step_properties: list[dict[str, Any]]) -> Any:
         return create_action(
@@ -331,6 +350,32 @@ class TestCohortReadDetection(APIBaseTest):
                 )
                 for via in ("saved_expression", "lazy_join")
             ],
+            *[
+                (
+                    f"too_slow_to_inline_with_a_{via}_field_filter_in_{place}",
+                    lambda t, via=via, place=place: t._slow_cohort_with_field_filter(via, place),
+                    ["cohort"],
+                )
+                for via in ("saved_expression", "lazy_join")
+                for place in ("an_action_step", "an_event_filter")
+            ],
+            (
+                "too_slow_to_inline_with_a_field_filter_on_an_events_column_in_an_action_step",
+                lambda t: t._slow_cohort_on_action(
+                    [{"type": "data_warehouse", "key": "distinct_id", "operator": "is_set"}]
+                ),
+                [],
+            ),
+            (
+                "too_slow_to_inline_with_an_event_property_filter_in_an_action_step",
+                lambda t: t._slow_cohort_on_action([{"type": "event", "key": "$browser", "value": "Chrome"}]),
+                [],
+            ),
+            (
+                "too_slow_to_inline_with_hidden_cohort_in_an_action_step_by_a_boolean_id",
+                lambda t: t._slow_cohort_on_action_with_boolean_cohort_id(),
+                ["cohort"],
+            ),
             (
                 "too_slow_to_inline_with_a_hidden_cohort_in_a_nested_behavioral_action",
                 lambda t: t._slow_cohort_with_event_filters(
@@ -477,6 +522,15 @@ class TestCohortReadDetection(APIBaseTest):
         query = _hogql(f"SELECT id FROM persons WHERE id IN COHORT {self._outer_cohort(self.hidden_dynamic).pk}")
 
         assert denied_query_resources(self.user, self.team, [query]) == ["cohort"]
+
+    @patch("posthog.hogql.functions.cohort._is_inline_flag_enabled", return_value=False)
+    def test_an_action_filter_with_a_malformed_type_does_not_fail_a_stored_membership_read(self, _flag):
+        query = self._slow_cohort_on_action([{"type": ["event"], "key": "$browser", "value": 1}])
+        context = HogQLContext(team_id=self.team.pk, team=self.team, user=self.user, enable_select_queries=True)
+
+        prepare_ast_for_printing(parse_select(query["query"]), context=context, dialect="clickhouse")
+
+        assert not context.cohort_lookup_failed
 
     def test_a_failed_lookup_while_checking_a_direct_membership_read_counts_as_hidden(self):
         context = HogQLContext(

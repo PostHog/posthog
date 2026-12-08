@@ -35,6 +35,7 @@ from products.data_modeling.backend.facade.api import (
     UnsatisfiableFrequencyError,
     UnsupportedFrequencyTargetError,
     assert_user_can_read_saved_query,
+    declared_targets_by_saved_query,
     is_materialization_fresh,
     latest_saved_query_materialization_job,
     link_endpoint_nodes,
@@ -306,7 +307,13 @@ class EndpointMaterializationService:
             newly_materialized = saved_query._state.adding
             # A reverted materialization keeps its saved query row, so the row alone doesn't say it still runs.
             was_materialized = not newly_materialized and bool(saved_query.is_materialized)
-            freshness_before = version.data_freshness_seconds if was_materialized else None
+            # The declared target, not `version.data_freshness_seconds`: that falls back to the cache duration when no
+            # cadence is declared, and scheduling below would then declare one that the check never saw.
+            target_before = (
+                declared_targets_by_saved_query(self.team.pk, [saved_query.pk]).get(str(saved_query.pk))
+                if was_materialized
+                else None
+            )
             buckets_before = version.bucket_overrides
             self._configure_saved_query(saved_query, version, bucket_overrides)
             # An enable that keeps a running materialization's buckets and cadence writes no materialization config.
@@ -317,7 +324,7 @@ class EndpointMaterializationService:
             if (
                 not was_materialized
                 or (bucket_overrides or None) != (buckets_before or None)
-                or data_freshness_seconds != freshness_before
+                or timedelta(seconds=data_freshness_seconds) != target_before
             ):
                 # Raising here unwinds the saved query written above.
                 self._assert_user_can_materialize(saved_query, version)

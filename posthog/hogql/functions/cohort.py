@@ -156,7 +156,7 @@ def _hidden_cohorts_read_inline(cohort_id: int, context: HogQLContext) -> "Inlin
             project_id=context.project_id,
             cohort_id=cohort_id,
             action_step_filters=action_step_filters,
-            hogql_filter_may_read=lambda expression: _event_filter_may_read_hidden_cohort(expression, context),
+            filter_may_read=lambda leaf: _event_filter_may_read_hidden_cohort(leaf, context),
         )
     finally:
         _COHORTS_UNDER_SCAN.reset(token)
@@ -167,12 +167,13 @@ def _hidden_cohorts_read_inline(cohort_id: int, context: HogQLContext) -> "Inlin
     )
 
 
-def _event_filter_may_read_hidden_cohort(expression: str, context: HogQLContext) -> bool:
-    """Whether a HogQL event filter reads the members of a cohort the user can't read. The filter compiles against
-    `events` as the user, so saved expressions, lazy joins and views expand as they do in the materialization run.
-    A filter that doesn't compile counts, because its reads can't be shown."""
-    # Deferred: the printer imports the resolver, which imports this module.
+def _event_filter_may_read_hidden_cohort(leaf: Mapping[str, object], context: HogQLContext) -> bool:
+    """Whether a leaf event filter or action step filter reads the members of a cohort the user can't read. The
+    filter compiles against `events` as the user, so saved expressions, lazy joins and views expand as they do in the
+    materialization run. A filter that doesn't compile counts, because its reads can't be shown."""
+    # Deferred: the printer imports the resolver, which imports this module, and so does the property compiler.
     from posthog.hogql.printer import prepare_ast_for_printing  # noqa: PLC0415
+    from posthog.hogql.property import property_to_expr  # noqa: PLC0415
 
     scratch = HogQLContext(
         team_id=context.team_id,
@@ -185,7 +186,14 @@ def _event_filter_may_read_hidden_cohort(expression: str, context: HogQLContext)
         readable_cohorts=context.readable_cohorts,
     )
     try:
-        query = parse_select("SELECT 1 FROM events WHERE {filter}", {"filter": parse_expr(expression)})
+        key = leaf.get("key")
+        assert context.team is not None
+        filter_expr = (
+            parse_expr(key)
+            if leaf.get("type") == "hogql" and isinstance(key, str)
+            else property_to_expr(dict(leaf), context.team)
+        )
+        query = parse_select("SELECT 1 FROM events WHERE {filter}", {"filter": filter_expr})
         prepare_ast_for_printing(query, context=scratch, dialect="clickhouse")
     except Exception:
         return True

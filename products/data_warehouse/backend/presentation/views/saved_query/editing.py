@@ -751,9 +751,14 @@ class DataWarehouseSavedQuerySerializer(
             # request saves.
             scheduled = copy.copy(instance)
             scheduled.query = validated_data.get("query", instance.query)
-            modeling_api.assert_user_can_read_saved_query(
-                scheduled, cast(User, self.context["request"].user), database=self.context.get("database")
-            )
+            requester = cast(User, self.context["request"].user)
+            modeling_api.assert_user_can_read_saved_query(scheduled, requester, database=self.context.get("database"))
+            if instance.origin == DataWarehouseSavedQuery.Origin.ENDPOINT and scheduled.query != instance.query:
+                # A run of an endpoint's backing view rebuilds the query from the endpoint version and discards the
+                # query that this request saves. The stored query was built from that version.
+                modeling_api.assert_user_can_read_saved_query(
+                    instance, requester, database=self.context.get("database")
+                )
 
         # Setting a cadence needs the view's DAG node. Clearing one does not, because a direct-connection view
         # saved before those views lost lineage can still hold a node target that a pause must remove.
@@ -1081,6 +1086,18 @@ class DataWarehouseSavedQuerySerializer(
         ):
             # A materialization run compiles the query with no user, so its table holds every cohort's members.
             assert_reads_no_hidden_cohort(compiled)
+        if (
+            self.instance is not None
+            and "query" not in attrs
+            and "incremental_config" in attrs
+            and attrs["incremental_config"] != self.instance.incremental_config
+            and (incremental or self.instance.is_materialized)
+        ):
+            # The settings decide which rows a run reads again and whether it rebuilds the table, so changing them is
+            # the same grant as materializing the stored query.
+            modeling_api.assert_user_can_read_saved_query(
+                self.instance, cast(User, self.context["request"].user), database=self.context.get("database")
+            )
 
         query_changed = "query" in attrs or self.instance is None
         output_columns = self._pending_output_columns(query_changed)

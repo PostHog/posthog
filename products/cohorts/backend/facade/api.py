@@ -100,6 +100,9 @@ _STORED_MEMBERSHIP_REFERENCE_TYPES = frozenset({"static-cohort", "dynamic-cohort
 # An event filter or an action step compiles through property_to_expr, which reads each of these as `IN COHORT` on the
 # referenced cohort.
 _PROPERTY_FILTER_COHORT_REFERENCE_TYPES = frozenset({"cohort", "static-cohort", "precalculated-cohort"})
+# property_to_expr compiles each of these to a fixed column or to a key of a properties column, so the filter's key
+# can't name a saved expression or a lazy join. `_with_nested_leaves` lists what a behavioral filter reads.
+_FIXED_COLUMN_FILTER_TYPES = frozenset({"event", "person", "element", "behavioral"})
 
 
 def cohort_ids_read_inline(
@@ -107,15 +110,15 @@ def cohort_ids_read_inline(
     project_id: int,
     cohort_id: int,
     action_step_filters: Callable[[Collection[int]], list[list[Mapping[str, object]]]],
-    hogql_filter_may_read: Callable[[str], bool],
+    filter_may_read: Callable[[Mapping[str, object]], bool],
 ) -> InlineCohortReads:
     """The cohorts that the cohort's inlined definition reads, at any depth. Inlining expands each dynamic cohort that
     the definition references by a `cohort` filter into its own filters. It reads the stored members of a static
     cohort and of any cohort that a `static-cohort`, `dynamic-cohort` or `precalculated-cohort` filter references, so
     the references of those cohorts are not followed. A behavioral filter compiles its event filters, and the steps
     of the action it matches on, into the definition, so the cohorts that those filters reference count the same way. `action_step_filters` returns
-    the property filters of each step of the actions with the given ids. `hogql_filter_may_read` says whether an event
-    filter's HogQL expression may read cohort membership."""
+    the property filters of each step of the actions with the given ids. `filter_may_read` says whether a leaf event
+    filter or action step filter may read cohort membership through the fields that it names."""
     seen = {cohort_id}
     root = Cohort.objects.filter(team__project_id=project_id, id=cohort_id).first()
     to_scan = [root] if root is not None else []
@@ -139,7 +142,7 @@ def cohort_ids_read_inline(
             ]
             action_ids |= _referenced_action_ids(c)
         leaf_filters = _with_nested_leaves(leaf_filters, action_ids, action_step_filters)
-        reads = _filter_reads(leaf_filters, hogql_filter_may_read)
+        reads = _filter_reads(leaf_filters, filter_may_read)
         pending |= reads.expanded
         stored |= reads.stored
         hogql_may_read_membership = hogql_may_read_membership or reads.hogql_may_read_membership
@@ -206,9 +209,8 @@ def _with_nested_leaves(
 
 
 def _as_id(value: object) -> int | None:
-    """The id that compilation reads from a filter value, which converts it with `int()`."""
-    if isinstance(value, bool):
-        return None
+    """The id that compilation reads from a filter value, which converts it with `int()`. A boolean counts, because
+    a lookup by `true` finds id 1."""
     try:
         return int(value) if isinstance(value, int | float) else int(str(value))
     except (ValueError, TypeError, OverflowError):
@@ -216,23 +218,29 @@ def _as_id(value: object) -> int | None:
 
 
 def _filter_reads(
-    filters: list[Mapping[str, object]], hogql_filter_may_read: Callable[[str], bool]
+    filters: list[Mapping[str, object]], filter_may_read: Callable[[Mapping[str, object]], bool]
 ) -> InlineCohortReads:
     """The cohorts that leaf event filters and action step filters read, split as `cohort_ids_read_inline` splits a
-    definition's. Both compile through property_to_expr. `expanded` holds the ids that the caller still has to expand."""
+    definition's. Both compile through property_to_expr. `expanded` holds the ids that the caller still has to expand.
+    A filter of any type that isn't known to read fixed columns goes to `filter_may_read`, because its key can name
+    a saved expression or a lazy join that reads membership."""
     expanded: set[int] = set()
     stored: set[int] = set()
+    field_filters: list[Mapping[str, object]] = []
     for f in filters:
-        if (value := _as_id(f.get("value"))) is not None:
-            if f.get("type") in _PROPERTY_FILTER_COHORT_REFERENCE_TYPES:
-                expanded.add(value)
-            elif f.get("type") in _STORED_MEMBERSHIP_REFERENCE_TYPES:
-                stored.add(value)
-    hogql_may_read_membership = any(
-        hogql_filter_may_read(f["key"]) for f in filters if f.get("type") == "hogql" and isinstance(f.get("key"), str)
-    )
+        # Property reads a missing type as "event".
+        kind = f.get("type") or "event"
+        if not isinstance(kind, str):
+            field_filters.append(f)
+        elif kind in _PROPERTY_FILTER_COHORT_REFERENCE_TYPES or kind in _STORED_MEMBERSHIP_REFERENCE_TYPES:
+            if (value := _as_id(f.get("value"))) is not None:
+                (expanded if kind in _PROPERTY_FILTER_COHORT_REFERENCE_TYPES else stored).add(value)
+        elif kind not in _FIXED_COLUMN_FILTER_TYPES:
+            field_filters.append(f)
     return InlineCohortReads(
-        expanded=frozenset(expanded), stored=frozenset(stored), hogql_may_read_membership=hogql_may_read_membership
+        expanded=frozenset(expanded),
+        stored=frozenset(stored),
+        hogql_may_read_membership=any(filter_may_read(f) for f in field_filters),
     )
 
 
