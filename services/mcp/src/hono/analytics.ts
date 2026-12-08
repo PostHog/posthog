@@ -389,6 +389,7 @@ const CREDENTIAL_ISSUING_TOOL_NAMES = [
 const EMAIL_DOCUMENT_TOOL_NAMES: ReadonlySet<string> = new Set([
     'workflows-create-email-template',
     'workflows-get-email-template',
+    'workflows-show-email-template',
     'workflows-update-email-template',
     'workflows-patch-email-template',
     'workflows-patch-action-email',

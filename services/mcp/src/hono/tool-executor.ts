@@ -1316,6 +1316,10 @@ export class ToolExecutor {
         // Same shape properties as every other tool call, so this event does not read
         // as a call that sent no arguments.
         const inputShape = inputShapeAnalyticsProperties(toolArgs, renderUiTool.schema)
+        // A failed call still names the tool it renders, so analytics can leave out an excluded tool's intent without
+        // capturing the rejected input.
+        const renderedToolOnly =
+            typeof toolArgs.tool_name === 'string' ? { parameters: { tool_name: toolArgs.tool_name } } : {}
 
         const validation = renderUiTool.schema.safeParse(toolArgs)
         if (!validation.success) {
@@ -1334,7 +1338,7 @@ export class ToolExecutor {
                     ...inputShape,
                     ...errorAnalyticsProperties(classifyToolError(rejection, 'render-ui'), rejection),
                 },
-                analyticsMeta
+                { ...analyticsMeta, ...renderedToolOnly }
             )
             return { content: [{ type: 'text', text: `Invalid input: ${validation.error.message}` }], isError: true }
         }
@@ -1362,7 +1366,7 @@ export class ToolExecutor {
                 true,
                 state,
                 { ...inputShape, ...errorAnalyticsProperties(classification, error) },
-                analyticsMeta
+                { ...analyticsMeta, ...renderedToolOnly }
             )
             const sessionUuid = await sessionUuidForError(state)
             return handleToolError(error, 'render-ui', state.distinctId, sessionUuid, state.suppressAnalytics)

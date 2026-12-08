@@ -1293,5 +1293,16 @@ describe('ToolExecutor metrics', () => {
                 $mcp_error_type: 'validation',
             })
         })
+
+        it('names only the rendered tool to analytics when the wrapper schema rejects the arguments', async () => {
+            await executor.handleToolCall(
+                { name: 'render-ui', arguments: { tool_name: 'survey-get', tool_input: 'Quoted email copy' } },
+                makeState([uiAppTool], { useSingleExec: true, renderUiEnabled: true })
+            )
+
+            const call = mockTrackToolCall.mock.calls.find((c) => c[0] === 'render-ui')
+            expect(call?.[2]).toBe(true)
+            expect(call?.[5]?.parameters).toEqual({ tool_name: 'survey-get' })
+        })
     })
 })
