@@ -1,18 +1,14 @@
 import os
-import time
-import errno
-import signal
 import datetime
-import selectors
 import subprocess
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import IO, Any, Literal, Optional, cast
+from typing import Any, Literal, Optional, cast
 from uuid import UUID
 
 from django.conf import settings
 from django.core import exceptions
-from django.db import models, transaction
+from django.db import models
 from django.db.models.signals import post_delete, post_save
 from django.dispatch.dispatcher import receiver
 
@@ -138,10 +134,9 @@ class PluginManager(models.Manager):
         if kwargs.get("plugin_type", None) != Plugin.PluginType.SOURCE:
             plugin_json = update_validated_data_from_url(kwargs, kwargs["url"])
             raise_if_plugin_installed(kwargs["url"])
-        with transaction.atomic():
-            plugin = Plugin.objects.create(**kwargs)
-            if plugin_json:
-                PluginSourceFile.objects.sync_from_plugin_archive(plugin, plugin_json)
+        plugin = Plugin.objects.create(**kwargs)
+        if plugin_json:
+            PluginSourceFile.objects.sync_from_plugin_archive(plugin, plugin_json)
 
         populate_plugin_capabilities_on_workers(plugin.id)
         return plugin
@@ -339,240 +334,41 @@ class PluginLogEntryType(LabeledStrEnum):
     ERROR = "ERROR"
 
 
-TRANSPILE_TIMEOUT_SECONDS = 15.0
-TRANSPILE_MAX_INPUT_BYTES = 1_000_000
-TRANSPILE_MAX_OUTPUT_BYTES = 5_000_000
-TRANSPILE_MAX_OLD_SPACE_MB = 256
-TRANSPILE_READ_CHUNK_BYTES = 65_536
-
-
 class TranspilerError(Exception):
     pass
 
 
-class TranspilerResourceError(TranspilerError):
-    def __init__(self, message: str, *, is_size_limit: bool = False) -> None:
-        super().__init__(message)
-        self.is_size_limit = is_size_limit
+TRANSPILE_TIMEOUT_SECONDS = 30
+TRANSPILE_MAX_INPUT_BYTES = 1_000_000
+TRANSPILE_MAX_OLD_SPACE_MB = 1024
 
 
-def _is_resource_limit_exit(returncode: int) -> bool:
-    return returncode in (-signal.SIGABRT, -signal.SIGKILL, 134, 137)
-
-
-def _terminate_process_group(process: subprocess.Popen[bytes]) -> None:
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except OSError:
-        if process.poll() is None:
-            try:
-                process.kill()
-            except OSError:
-                pass
-    try:
-        process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        pass
-
-
-@dataclass(frozen=True)
-class _TranspilerResult:
-    returncode: int
-    stdout: bytes
-    stderr: bytes
-
-
-def _close_stream_quietly(stream: IO[bytes] | None) -> None:
-    if stream is not None:
-        try:
-            stream.close()
-        except OSError:
-            pass
-
-
-def _unregister_and_close(selector: selectors.BaseSelector, stream: IO[bytes]) -> None:
-    selector.unregister(stream)
-    _close_stream_quietly(stream)
-
-
-def _write_stdin_chunk(
-    selector: selectors.BaseSelector,
-    stream: IO[bytes],
-    fd: int,
-    stdin_view: memoryview,
-    stdin_offset: int,
-) -> int:
-    try:
-        written = os.write(fd, stdin_view[stdin_offset : stdin_offset + TRANSPILE_READ_CHUNK_BYTES])
-    except BlockingIOError:
-        return stdin_offset
-    except OSError as exc:
-        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
-            return stdin_offset
-        _unregister_and_close(selector, stream)
-        return len(stdin_view)
-    new_offset = stdin_offset + written
-    if new_offset >= len(stdin_view):
-        _unregister_and_close(selector, stream)
-    return new_offset
-
-
-def _read_output_chunk(
-    selector: selectors.BaseSelector,
-    stream: IO[bytes],
-    fd: int,
-    label: str,
-    target: bytearray,
-    max_output_bytes: int,
-) -> None:
-    try:
-        chunk = os.read(fd, TRANSPILE_READ_CHUNK_BYTES)
-    except BlockingIOError:
-        return
-    except OSError as exc:
-        if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
-            return
-        chunk = b""
-    if not chunk:
-        _unregister_and_close(selector, stream)
-        return
-    target.extend(chunk)
-    if len(target) > max_output_bytes:
-        raise TranspilerResourceError(f"Transpiler {label} output exceeds maximum allowed size", is_size_limit=True)
-
-
-def _remaining_seconds(deadline: float) -> float:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TranspilerResourceError("Transpiler timed out")
-    return remaining
-
-
-def _wait_for_exit_without_reaping(process: subprocess.Popen[bytes], deadline: float) -> None:
-    while os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is None:
-        time.sleep(min(0.01, _remaining_seconds(deadline)))
-
-
-def _kill_process_group_quietly(pgid: int) -> None:
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except OSError:
-        pass
-
-
-def _reap_exited_process_group(process: subprocess.Popen[bytes], deadline: float) -> int:
-    if not hasattr(os, "waitid"):
-        try:
-            returncode = process.wait(timeout=_remaining_seconds(deadline))
-        except subprocess.TimeoutExpired as exc:
-            raise TranspilerResourceError("Transpiler timed out") from exc
-        _kill_process_group_quietly(process.pid)
-        return returncode
-    _wait_for_exit_without_reaping(process, deadline)
-    _kill_process_group_quietly(process.pid)
-    return process.wait()
-
-
-def _run_bounded_transpiler(
-    args: list[str],
-    input_bytes: bytes,
-    timeout_seconds: float,
-    max_output_bytes: int,
-) -> _TranspilerResult:
-    process = subprocess.Popen(
-        args,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-    )
-    selector: Optional[selectors.BaseSelector] = None
-    reaped = False
-    try:
-        selector = selectors.DefaultSelector()
-        stdout_buf = bytearray()
-        stderr_buf = bytearray()
-        stdin_view = memoryview(input_bytes)
-        stdin_offset = 0
-        deadline = time.monotonic() + timeout_seconds
-
-        assert process.stdin is not None and process.stdout is not None and process.stderr is not None
-        for stream in (process.stdin, process.stdout, process.stderr):
-            os.set_blocking(stream.fileno(), False)
-
-        if input_bytes:
-            selector.register(process.stdin, selectors.EVENT_WRITE, "stdin")
-        else:
-            _close_stream_quietly(process.stdin)
-        selector.register(process.stdout, selectors.EVENT_READ, "stdout")
-        selector.register(process.stderr, selectors.EVENT_READ, "stderr")
-
-        while selector.get_map():
-            events = selector.select(timeout=_remaining_seconds(deadline))
-            if not events:
-                raise TranspilerResourceError("Transpiler timed out")
-            for key, _ in events:
-                file_stream = cast(IO[bytes], key.fileobj)
-                if key.data == "stdin":
-                    stdin_offset = _write_stdin_chunk(selector, file_stream, key.fd, stdin_view, stdin_offset)
-                else:
-                    target = stdout_buf if key.data == "stdout" else stderr_buf
-                    _read_output_chunk(selector, file_stream, key.fd, key.data, target, max_output_bytes)
-
-        returncode = _reap_exited_process_group(process, deadline)
-        reaped = True
-        return _TranspilerResult(returncode=returncode, stdout=bytes(stdout_buf), stderr=bytes(stderr_buf))
-    finally:
-        if selector is not None:
-            selector.close()
-        _close_stream_quietly(process.stdin)
-        _close_stream_quietly(process.stdout)
-        _close_stream_quietly(process.stderr)
-        if not reaped:
-            _terminate_process_group(process)
-
-
-def transpile(
-    input_string: str,
-    type: Literal["site", "frontend"] = "site",
-    *,
-    timeout_seconds: Optional[float] = None,
-    max_input_bytes: Optional[int] = None,
-    max_output_bytes: Optional[int] = None,
-) -> Optional[str]:
+def transpile(input_string: str, type: Literal["site", "frontend"] = "site") -> Optional[str]:
     from posthog.settings.base_variables import BASE_DIR
-
-    resolved_timeout = TRANSPILE_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
-    resolved_max_input = TRANSPILE_MAX_INPUT_BYTES if max_input_bytes is None else max_input_bytes
-    resolved_max_output = TRANSPILE_MAX_OUTPUT_BYTES if max_output_bytes is None else max_output_bytes
 
     transpiler_path = os.path.join(BASE_DIR, "common/plugin_transpiler/dist/index.js")
     if type not in ["site", "frontend"]:
         raise Exception('Invalid type. Must be "site" or "frontend".')
 
-    if len(input_string) > resolved_max_input:
-        raise TranspilerResourceError(
-            f"Transpiler input exceeds maximum allowed size ({resolved_max_input} bytes)", is_size_limit=True
-        )
+    input_bytes = input_string.encode()
+    if len(input_bytes) > TRANSPILE_MAX_INPUT_BYTES:
+        raise TranspilerError(f"Source exceeds the maximum size of {TRANSPILE_MAX_INPUT_BYTES} bytes")
 
-    input_bytes = input_string.encode("utf-8")
-    if len(input_bytes) > resolved_max_input:
-        raise TranspilerResourceError(
-            f"Transpiler input exceeds maximum allowed size ({resolved_max_input} bytes)", is_size_limit=True
+    try:
+        result = subprocess.run(
+            ["node", f"--max-old-space-size={TRANSPILE_MAX_OLD_SPACE_MB}", transpiler_path, "--type", type],
+            input=input_bytes,
+            capture_output=True,
+            timeout=TRANSPILE_TIMEOUT_SECONDS,
+            check=False,
         )
-
-    result = _run_bounded_transpiler(
-        ["node", f"--max-old-space-size={TRANSPILE_MAX_OLD_SPACE_MB}", transpiler_path, "--type", type],
-        input_bytes=input_bytes,
-        timeout_seconds=resolved_timeout,
-        max_output_bytes=resolved_max_output,
-    )
+    except subprocess.TimeoutExpired:
+        raise TranspilerError(f"Transpiler timed out after {TRANSPILE_TIMEOUT_SECONDS} seconds")
+    if result.returncode < 0:
+        raise TranspilerError("Transpiler ran out of memory or was killed")
     if result.returncode != 0:
-        stderr_text = result.stderr.decode("utf-8", errors="replace")
-        if _is_resource_limit_exit(result.returncode):
-            raise TranspilerResourceError(stderr_text)
-        raise TranspilerError(stderr_text)
-    return result.stdout.decode("utf-8")
+        raise TranspilerError(result.stderr.decode(errors="replace"))
+    return result.stdout.decode()
 
 
 class PluginSourceFileManager(models.Manager):
@@ -617,8 +413,6 @@ class PluginSourceFileManager(models.Manager):
             try:
                 transpiled = transpile(code.frontend_tsx, type="site")
                 status = PluginSourceFile.Status.TRANSPILED
-            except TranspilerResourceError:
-                raise
             except Exception as e:
                 error = str(e)
                 status = PluginSourceFile.Status.ERROR
@@ -644,8 +438,6 @@ class PluginSourceFileManager(models.Manager):
             try:
                 transpiled = transpile(code.site_ts, type="site")
                 status = PluginSourceFile.Status.TRANSPILED
-            except TranspilerResourceError:
-                raise
             except Exception as e:
                 error = str(e)
                 status = PluginSourceFile.Status.ERROR
