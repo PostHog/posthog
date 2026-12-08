@@ -2,14 +2,14 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import { expectLogic } from 'kea-test-utils'
 
-import api from 'lib/api'
 import { productSetupStatusLogic } from 'lib/components/ProductEmptyState/productSetupStatusLogic'
-import { recordingMetaJson } from 'scenes/session-recordings/__mocks__/recording_meta'
 
 import { ProductKey } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
 import type { TeamType } from '~/types'
 
+import * as generatedApi from '../generated/api'
+import type { SessionRecordingApi } from '../generated/api.schemas'
 import { sessionReplaySetupLogic } from './sessionReplaySetupLogic'
 
 describe('sessionReplaySetupLogic', () => {
@@ -24,9 +24,10 @@ describe('sessionReplaySetupLogic', () => {
         [false, false, 'needs-setup'],
     ])('recordings=%s, optIn=%s maps to %s', async (hasRecordings, optIn, expected) => {
         initKeaTests(true, { ...MOCK_DEFAULT_TEAM, session_recording_opt_in: optIn } as TeamType)
-        jest.spyOn(api.recordings, 'list').mockResolvedValue({
-            results: hasRecordings ? [recordingMetaJson] : [],
+        jest.spyOn(generatedApi, 'sessionRecordingsList').mockResolvedValue({
+            results: hasRecordings ? [{ id: 'recording-1' } as SessionRecordingApi] : [],
             has_next: false,
+            version: 1,
         })
         sessionReplaySetupLogic.mount()
         await expectLogic(sessionReplaySetupLogic).toFinishAllListeners()
@@ -42,9 +43,11 @@ describe('sessionReplaySetupLogic', () => {
         [null, '-90d'],
     ])('retention %s probes back to %s', async (period, expected) => {
         initKeaTests(true, { ...MOCK_DEFAULT_TEAM, session_recording_retention_period: period } as TeamType)
-        const list = jest.spyOn(api.recordings, 'list').mockResolvedValue({ results: [], has_next: false })
+        const list = jest
+            .spyOn(generatedApi, 'sessionRecordingsList')
+            .mockResolvedValue({ results: [], has_next: false, version: 1 })
         sessionReplaySetupLogic.mount()
         await expectLogic(sessionReplaySetupLogic).toFinishAllListeners()
-        expect(list).toHaveBeenCalledWith(expect.objectContaining({ date_from: expected }))
+        expect(list).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ date_from: expected }))
     })
 })

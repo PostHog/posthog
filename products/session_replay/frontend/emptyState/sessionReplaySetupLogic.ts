@@ -1,10 +1,11 @@
-import api from 'lib/api'
 import { createSetupDetectionLogic } from 'lib/components/ProductEmptyState/setupDetectionLogic'
+import { projectLogic } from 'scenes/projectLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
-import { NodeKind } from '~/queries/schema/schema-general'
 import { ProductKey } from '~/queries/schema/schema-general'
 import type { SessionRecordingRetentionPeriod } from '~/types'
+
+import { sessionRecordingsList } from '../generated/api'
 
 // The recordings list defaults to the last 3 days server-side, which reads a project whose newest
 // recording is older than that as "nothing captured" and hides the scene behind the waiting
@@ -28,9 +29,8 @@ export const sessionReplaySetupLogic = createSetupDetectionLogic({
     revalidateCachedHasData: true,
     detect: async () => {
         const currentTeam = teamLogic.findMounted()?.values.currentTeam
-        // nosemgrep: prefer-codegen-api-namespaced-session_replay -- moved unchanged with the product rename; product:maturity tracks the migration
-        const response = await api.recordings.list({
-            kind: NodeKind.RecordingsQuery,
+        const projectId = String(projectLogic.findMounted()?.values.currentProjectId)
+        const response = await sessionRecordingsList(projectId, {
             limit: 1,
             date_from: probeDateFrom(currentTeam?.session_recording_retention_period),
         })

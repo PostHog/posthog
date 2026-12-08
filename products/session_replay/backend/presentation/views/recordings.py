@@ -209,7 +209,10 @@ class SessionRecordingViewSet(
             ]
         return super().get_throttles()
 
-    @extend_schema(responses={200: recording_serializers.SessionRecordingListResponseSerializer(many=False)})
+    @extend_schema(
+        parameters=[recording_serializers.SessionRecordingListParamsSerializer],
+        responses={200: recording_serializers.SessionRecordingListResponseSerializer(many=False)},
+    )
     def list(self, request: request.Request, *args: Any, **kwargs: Any) -> Response:
         tag_queries(product=Product.REPLAY, feature=Feature.QUERY)
         user_distinct_id = cast(User, request.user).distinct_id

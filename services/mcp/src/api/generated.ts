@@ -161270,6 +161270,35 @@ export namespace Schemas {
 
     export type SessionRecordingsListParams = {
     /**
+     * Action filters, as a list of action filter objects. Send it JSON-encoded.
+     * @minLength 1
+     */
+    actions?: string;
+    /**
+     * Console log filters, as a list of log entry property filters. Send it JSON-encoded.
+     * @minLength 1
+     */
+    console_log_filters?: string;
+    /**
+     * Only recordings that started at or after this time: an ISO 8601 timestamp or a relative offset like '-7d'. Defaults to '-3d'.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * Only recordings that started at or before this time: an ISO 8601 timestamp or a relative offset.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Event filters, as a list of event filter objects. Send it JSON-encoded.
+     * @minLength 1
+     */
+    events?: string;
+    /**
+     * Leave out recordings from the project's internal and test users.
+     */
+    filter_test_accounts?: boolean;
+    /**
      * Number of results to return per page.
      */
     limit?: number;
@@ -161277,6 +161306,36 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    /**
+     * How the filters combine: 'AND' (default) or 'OR'.
+     * @minLength 1
+     */
+    operand?: string;
+    /**
+     * Field to sort by, such as 'start_time' (default), 'duration', 'active_seconds' or 'console_error_count'.
+     * @minLength 1
+     */
+    order?: string;
+    /**
+     * 'DESC' (default) or 'ASC'.
+     * @minLength 1
+     */
+    order_direction?: string;
+    /**
+     * Only recordings of this person.
+     * @minLength 1
+     */
+    person_uuid?: string;
+    /**
+     * Property filters the recordings must match, as a list of property filter objects. Send it JSON-encoded.
+     * @minLength 1
+     */
+    properties?: string;
+    /**
+     * Only these session IDs, as a list of strings. Send it JSON-encoded.
+     * @minLength 1
+     */
+    session_ids?: string;
     };
 
     export type SessionRecordingsConsoleLogsRetrieveParams = {
