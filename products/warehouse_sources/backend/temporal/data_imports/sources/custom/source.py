@@ -896,13 +896,19 @@ def _manifest_token_endpoint(manifest_json: Any) -> str | None:
 
 
 def _sync_allowed_origins(manifest: dict[str, Any]) -> list[str]:
-    """The data origins, narrowed to the manifest's own ``client.allowed_hosts`` when it sets one."""
+    """The origins sync, preview and the credential probe may reach: the data origins, narrowed to
+    the manifest's own ``client.allowed_hosts`` when it sets one."""
     origins = _manifest_data_origins(manifest)
-    manifest_hosts = manifest["client"].get("allowed_hosts")
+    raw_client = manifest.get("client")
+    client: dict[str, Any] = raw_client if isinstance(raw_client, dict) else {}
+    manifest_hosts = client.get("allowed_hosts")
     if not isinstance(manifest_hosts, list):
         return origins
-    keep = {str(host).lower() for host in manifest_hosts} | {_url_hostname(manifest["client"]["base_url"])}
-    return [origin for origin in origins if _url_hostname(origin) in keep]
+    # Entries may be bare hosts, `host:port`, or origins, as RESTClient accepts.
+    keep = {_url_hostname(str(entry) if "://" in str(entry) else f"//{entry}") for entry in manifest_hosts}
+    base_url = client.get("base_url")
+    keep.add(_url_hostname(base_url) if isinstance(base_url, str) else None)
+    return [origin for origin in origins if _url_hostname(origin) in keep - {None}]
 
 
 def _manifest_data_origins(manifest: dict[str, Any]) -> list[str]:
@@ -1087,8 +1093,8 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
             return True
         # A new port or scheme on a known host is a new destination too.
         parsed_new, parsed_existing = _parsed_manifest(new_manifest), _parsed_manifest(existing_manifest)
-        new_origins = set(_manifest_data_origins(parsed_new)) if parsed_new is not None else set()
-        existing_origins = set(_manifest_data_origins(parsed_existing)) if parsed_existing is not None else set()
+        new_origins = set(_sync_allowed_origins(parsed_new)) if parsed_new is not None else set()
+        existing_origins = set(_sync_allowed_origins(parsed_existing)) if parsed_existing is not None else set()
         # The token endpoint receives the client secret, so any change to it counts, even on a known origin.
         new_token_endpoint = _manifest_token_endpoint(new_manifest)
         token_moved = new_token_endpoint is not None and new_token_endpoint != _manifest_token_endpoint(
@@ -1458,7 +1464,7 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         # us which resources are children.
         probeable = [resource for resource in manifest["resources"] if resolved.get(resource.get("name")) is None]
         probeable = probeable[:PROBE_MAX_RESOURCES]
-        data_origins = set(_manifest_data_origins(manifest))
+        data_origins = set(_sync_allowed_origins(manifest))
         default_params = _default_endpoint_params(manifest)
         # A credential-looking param bound into a path lands in the logged URL, not the query string.
         param_secrets = tuple(
@@ -1819,7 +1825,7 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                 "resources": engine_resources,
                 "client": {
                     **_without_engine_overrides(client),
-                    "allowed_hosts": _manifest_data_origins(manifest),
+                    "allowed_hosts": _sync_allowed_origins(manifest),
                     "session": _build_preview_session(secret_values),
                     # One attempt only — a rate-limited endpoint must surface an error
                     # inline, not sleep on `Retry-After` and tie up the request thread.

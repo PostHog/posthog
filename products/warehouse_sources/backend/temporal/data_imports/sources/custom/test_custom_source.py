@@ -1462,6 +1462,19 @@ class TestCustomSourceValidateCredentials(SimpleTestCase):
         assert ok, err
         assert [request.url for request in network.requests_log] == ["https://data.other.example.net/users"]
 
+    def test_probe_skips_resource_outside_manifest_allowed_hosts(self):
+        manifest = _minimal_manifest()
+        manifest["client"]["allowed_hosts"] = []
+        manifest["resources"][0]["endpoint"]["path"] = "https://data.other.example.net/users"
+
+        source = CustomSource()
+        config = CustomSourceConfig(manifest_json=json.dumps(manifest), auth_token="abc")
+        with scripted_network([]) as network:
+            ok, err = source.validate_credentials(config, team_id=999)
+        assert not ok
+        assert "does not point to a host in this manifest" in (err or "")
+        assert network.requests_log == []
+
     def test_probe_replays_static_query_params(self):
         manifest = _minimal_manifest()
         manifest["resources"][0]["endpoint"]["params"] = {"limit": 100, "order": "asc"}
@@ -1786,6 +1799,25 @@ class TestManifestRequestHosts(SimpleTestCase):
         incoming = {"manifest_json": manifest(base_url, token_url)}
         assert CustomSource().job_inputs_add_connection_host(incoming, existing)
 
+    def test_lifting_manifest_allowed_hosts_counts_as_new(self):
+        def manifest(allowed_hosts: list[str] | None) -> str:
+            client: dict[str, Any] = {"base_url": "https://api.example.com"}
+            if allowed_hosts is not None:
+                client["allowed_hosts"] = allowed_hosts
+            return json.dumps(
+                {
+                    "client": client,
+                    "resources": [
+                        {"name": "users", "endpoint": {"path": "/users"}},
+                        {"name": "other", "endpoint": {"path": "https://data.other.example.net/x"}},
+                    ],
+                }
+            )
+
+        existing = {"manifest_json": manifest([])}
+        incoming = {"manifest_json": manifest(None)}
+        assert CustomSource().job_inputs_add_connection_host(incoming, existing)
+
     def test_non_oauth2_auth_token_url_is_ignored(self):
         # A stray token_url on a non-oauth2 auth is inert (no credential goes there), so it
         # must not register a host and trigger spurious re-entry prompts.
@@ -1870,11 +1902,27 @@ class TestCustomSourceSourceForPipeline(SimpleTestCase):
         assert client_config["allow_redirects"] is False
         assert client_config["base_url"] == manifest["client"]["base_url"]
 
+    @parameterized.expand(
+        [
+            ("empty", [], ["https://api.example.com"]),
+            ("bare_host", ["data.other.example.net"], ["https://api.example.com", "https://data.other.example.net"]),
+            (
+                "host_port",
+                ["data.other.example.net:443"],
+                ["https://api.example.com", "https://data.other.example.net"],
+            ),
+            (
+                "origin",
+                ["https://data.other.example.net"],
+                ["https://api.example.com", "https://data.other.example.net"],
+            ),
+        ]
+    )
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.rest_api_resources")
-    def test_manifest_allowed_hosts_narrow_the_sync_allowlist(self, mock_resources):
+    def test_manifest_allowed_hosts_narrow_the_sync_allowlist(self, _name, allowed_hosts, expected, mock_resources):
         mock_resources.return_value = [_fake_resource("users")]
         manifest = _minimal_manifest()
-        manifest["client"]["allowed_hosts"] = []
+        manifest["client"]["allowed_hosts"] = allowed_hosts
         manifest["resources"].append({"name": "other", "endpoint": {"path": "https://data.other.example.net/x"}})
         inputs = MagicMock(
             team_id=999,
@@ -1885,7 +1933,7 @@ class TestCustomSourceSourceForPipeline(SimpleTestCase):
         )
         CustomSource().source_for_pipeline(CustomSourceConfig(manifest_json=json.dumps(manifest)), inputs)
 
-        assert mock_resources.call_args.args[0]["client"]["allowed_hosts"] == ["https://api.example.com"]
+        assert mock_resources.call_args.args[0]["client"]["allowed_hosts"] == expected
 
     @parameterized.expand(
         [("default_unordered", None, None), ("explicit_asc", "asc", "asc"), ("explicit_desc", "desc", "desc")]
