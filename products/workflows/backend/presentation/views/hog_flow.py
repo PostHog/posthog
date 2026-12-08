@@ -9266,10 +9266,11 @@ class HogFlowViewSet(
     def ab_test_estimate(self, request: Request, *args, **kwargs) -> Response:
         """How many outcomes a pilot send of this broadcast's saved A/B test can expect per variant."""
         hog_flow = self._workflow_ref()
+        actions = self._edit_state().actions
         estimate = estimate_broadcast_pilot(
             team_id=self.team_id,
             user_id=cast(User, request.user).id,
-            actions=self._edit_state().actions,
+            actions=actions if isinstance(actions, list) else [],
             audience_filters=hog_flow.trigger_filters,
         )
         if estimate is None:
