@@ -65,6 +65,11 @@ describe('removeNonWebUrls', () => {
             expected: `<style>p:before{content:"<b x='"}</style><a  data-ph-web-url>x</a>`,
         },
         {
+            case: 'a link between two SVG titles, where a title is not raw text',
+            html: '<svg><title /></svg><a href="javascript:alert(1)" data-ph-web-url>x</a><svg><title>t</title></svg>',
+            expected: '<svg><title /></svg><a  data-ph-web-url>x</a><svg><title>t</title></svg>',
+        },
+        {
             case: 'an unmarked link, which the editor already checked',
             html: '<a href="javascript:alert(1)">x</a><a href="mailto:a@example.com" data-ph-web-url>y</a>',
             expected: '<a href="javascript:alert(1)">x</a><a  data-ph-web-url>y</a>',
