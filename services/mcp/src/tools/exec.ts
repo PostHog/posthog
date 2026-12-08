@@ -237,7 +237,8 @@ export interface ExecCommandMeta {
     exec_search_gateway_match_count?: number
     exec_learn_kind?: ExecLearnKind
     exec_learn_target?: string
-    /** The topics a guide load named, unknown ones included, so a miss shows what the agent expected. */
+    /** The topics a guide load named, unknown ones included, so a miss shows what the agent expected.
+     *  Only topics shaped like a guide ID are kept, so an email address, a URL, or a mixed-case key stays out of analytics. */
     exec_learn_guides?: string[]
     /** Requested guides held back to keep the result within one tool response. */
     exec_learn_guides_deferred?: string[]
@@ -246,6 +247,7 @@ export interface ExecCommandMeta {
 export type ExecCommandTracker = (meta: ExecCommandMeta) => void
 
 const MAX_TRACKED_LEARN_GUIDES = 20
+const GUIDE_ID_SHAPE = /^[a-z][a-z0-9-]{0,39}$/
 
 export type ExecLearnKind = 'search' | 'load' | 'list' | 'describe' | 'guide'
 
@@ -286,8 +288,8 @@ export function classifyLearnCommand(
     return {
         exec_learn_kind: 'guide',
         exec_learn_guides: [...new Set(tokens)]
-            .slice(0, MAX_TRACKED_LEARN_GUIDES)
-            .map((topic) => topic.slice(0, MAX_SEARCH_PATTERN_LENGTH)),
+            .filter((topic) => GUIDE_ID_SHAPE.test(topic))
+            .slice(0, MAX_TRACKED_LEARN_GUIDES),
     }
 }
 

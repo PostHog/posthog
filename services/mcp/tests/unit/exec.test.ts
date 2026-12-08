@@ -212,6 +212,10 @@ describe('exec tool', () => {
             ['learn -d posthog:building-a-dashboard', { exec_learn_kind: 'describe' }],
             ['learn analytics', { exec_learn_kind: 'guide', exec_learn_guides: ['analytics'] }],
             ['learn analytics sql analytics', { exec_learn_kind: 'guide', exec_learn_guides: ['analytics', 'sql'] }],
+            [
+                'learn analytics someone@example.com phx_AbC123 Hogql',
+                { exec_learn_kind: 'guide', exec_learn_guides: ['analytics'] },
+            ],
             ['learn', { exec_learn_kind: 'list' }],
         ])('reports the learn form for "%s" whether or not learn is available', async (command, expected) => {
             for (const catalogOption of [{ learnCatalog }, {}]) {
