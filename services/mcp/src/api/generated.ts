@@ -3014,9 +3014,26 @@ export namespace Schemas {
      */
     export type AccessControlMemberAccessResources = {[key: string]: SubjectAccessEntry};
 
+    /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
+
+
+    export const UserTypeEnum = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
+
     export interface AccessControlMemberUser {
       /** The user's UUID. */
       uuid: string;
+      /** Whether this is a human or service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      type: UserTypeEnum;
       /** The user's first name. */
       first_name: string;
       /** The user's last name. */
@@ -3268,7 +3285,7 @@ export namespace Schemas {
       available_resource_levels: string[];
       /** Whether the caller may change access rules in this project. */
       can_edit: boolean;
-      /** One entry per organization member. */
+      /** One entry per member, including service accounts. */
       results: AccessControlMemberAccess[];
     }
 
@@ -4621,18 +4638,6 @@ export namespace Schemas {
       /** Plain-text email content. */
       readonly content: string;
     }
-
-    /**
-     * * `human` - Human
-     * * `service_account` - Service account
-     */
-    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
-
-
-    export const UserTypeEnum = {
-      Human: 'human',
-      ServiceAccount: 'service_account',
-    } as const;
 
     /**
      * * `engineering` - Engineering
@@ -37940,6 +37945,8 @@ export namespace Schemas {
       use_dashboard?: number | null;
       /** When deleting, also delete insights that are only on this dashboard. */
       delete_insights?: boolean;
+      /** IDs of insights this delete or restore left unchanged because you can't edit them. Empty otherwise. */
+      readonly skipped_insights: readonly number[];
       _create_in_folder?: string;
     }
 
@@ -38041,6 +38048,8 @@ export namespace Schemas {
       deleted: number[];
       /** Dashboards that were not deleted. */
       skipped: DashboardBulkDeleteSkipped[];
+      /** IDs of insights kept despite `delete_insights` because you can't edit them. */
+      skipped_insights: number[];
     }
 
     /**
@@ -146445,10 +146454,22 @@ export namespace Schemas {
 
     export type OrganizationsProjectsAccessControlMembersRetrieveParams = {
     /**
-     * Narrow the list to one organization membership id.
+     * Filter by organization membership ID.
      */
     member_id?: string;
+    /**
+     * Filter by account type. Omit to include humans and service accounts.
+     */
+    user_type?: OrganizationsProjectsAccessControlMembersRetrieveUserType;
     };
+
+    export type OrganizationsProjectsAccessControlMembersRetrieveUserType = typeof OrganizationsProjectsAccessControlMembersRetrieveUserType[keyof typeof OrganizationsProjectsAccessControlMembersRetrieveUserType];
+
+
+    export const OrganizationsProjectsAccessControlMembersRetrieveUserType = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
 
     export type OrganizationsProjectsAccessControlRoleObjectsRetrieveParams = {
     /**
@@ -161270,6 +161291,35 @@ export namespace Schemas {
 
     export type SessionRecordingsListParams = {
     /**
+     * Action filters, as a list of action filter objects. Send it JSON-encoded.
+     * @minLength 1
+     */
+    actions?: string;
+    /**
+     * Console log filters, as a list of log entry property filters. Send it JSON-encoded.
+     * @minLength 1
+     */
+    console_log_filters?: string;
+    /**
+     * Only recordings that started at or after this time: an ISO 8601 timestamp or a relative offset like '-7d'. Defaults to '-3d'.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * Only recordings that started at or before this time: an ISO 8601 timestamp or a relative offset.
+     * @minLength 1
+     */
+    date_to?: string;
+    /**
+     * Event filters, as a list of event filter objects. Send it JSON-encoded.
+     * @minLength 1
+     */
+    events?: string;
+    /**
+     * Leave out recordings from the project's internal and test users.
+     */
+    filter_test_accounts?: boolean;
+    /**
      * Number of results to return per page.
      */
     limit?: number;
@@ -161277,6 +161327,36 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    /**
+     * How the filters combine: 'AND' (default) or 'OR'.
+     * @minLength 1
+     */
+    operand?: string;
+    /**
+     * Field to sort by, such as 'start_time' (default), 'duration', 'active_seconds' or 'console_error_count'.
+     * @minLength 1
+     */
+    order?: string;
+    /**
+     * 'DESC' (default) or 'ASC'.
+     * @minLength 1
+     */
+    order_direction?: string;
+    /**
+     * Only recordings of this person.
+     * @minLength 1
+     */
+    person_uuid?: string;
+    /**
+     * Property filters the recordings must match, as a list of property filter objects. Send it JSON-encoded.
+     * @minLength 1
+     */
+    properties?: string;
+    /**
+     * Only these session IDs, as a list of strings. Send it JSON-encoded.
+     * @minLength 1
+     */
+    session_ids?: string;
     };
 
     export type SessionRecordingsConsoleLogsRetrieveParams = {
