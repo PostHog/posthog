@@ -1457,12 +1457,14 @@ def task_access_scope(*, team_id: int, user: User) -> contracts.TaskAccessScope:
         resource=Resource(type=ResourceType.TASK, project_id=team.pk),
         action=Action.QUERY,
         subject=Subject(user_id=user.pk),
+        creator_exempt=True,
     )
     return contracts.TaskAccessScope(
         user_id=user.id,
         has_resource_access=visibility.excluded,
         allowed_ids=frozenset() if visibility.excluded else visibility.ids,
         blocked_ids=visibility.ids if visibility.excluded else frozenset(),
+        creator_user_id=visibility.creator_user_id if visibility.creator_exempt else None,
     )
 
 

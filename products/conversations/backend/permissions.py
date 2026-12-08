@@ -5,7 +5,6 @@ from rest_framework.views import APIView
 from posthog.models.user import User
 
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.consistency import fresh_authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action
 
@@ -33,7 +32,7 @@ class IsConversationsAdmin(BasePermission):
 
         if organization_id is None:
             return False
-        with fresh_authorization():
+        with authorization.authorization_session(fresh=True):
             return authorization.check(
                 resource=Resource.organization(organization_id), action=Action.EDIT, subject=Subject(user_id=user.pk)
             )

@@ -213,10 +213,13 @@ def get_inbox_summary(*, team_id: int, user: object | None = None, service_auth:
     elif isinstance(user, User):
         access = tasks_facade.task_access_scope(team_id=team_id, user=user)
         task_filter = tasks_facade.visible_tasks_q(access.user_id, relation="task")
+        creator = Q(task__created_by_id=access.creator_user_id) if access.creator_user_id is not None else None
         if not access.has_resource_access:
-            task_filter &= Q(task_id__in=access.allowed_ids) | Q(task__created_by_id=access.user_id)
+            allowed = Q(task_id__in=access.allowed_ids)
+            task_filter &= allowed | creator if creator is not None else allowed
         elif access.blocked_ids:
-            task_filter &= ~(Q(task_id__in=access.blocked_ids) & ~Q(task__created_by_id=access.user_id))
+            blocked = Q(task_id__in=access.blocked_ids)
+            task_filter &= ~(blocked & ~creator if creator is not None else blocked)
         can_read_summary = True
     else:
         can_read_summary = False

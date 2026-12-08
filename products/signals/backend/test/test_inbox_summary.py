@@ -25,6 +25,7 @@ from posthog.models.user_integration import UserIntegration
 from products.access_control.backend.models.access_control import AccessControl
 from products.signals.backend.artefact_attribution import ArtefactAttribution
 from products.signals.backend.artefact_schemas import PullRequestLink
+from products.signals.backend.facade.api import get_inbox_summary
 from products.signals.backend.inbox_summary import sync_pull_request_participants
 from products.signals.backend.models import (
     SignalReport,
@@ -226,6 +227,24 @@ class TestInboxSummary(APIBaseTest):
         assert result["pull_requests"] == [
             {"repository": "example/app", "number": 2, "url": "https://github.com/example/app/pull/2"}
         ]
+
+    @parameterized.expand([("member", 1), ("none", 0)])
+    def test_creator_exemption_requires_project_access(self, project_level: str, expected_count: int) -> None:
+        self.make_pr(participant_ids=[10])
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        creator = User.objects.create_and_join(self.organization, "task-creator@example.com", None)
+        Task.objects.filter(team=self.team).update(created_by=creator)
+        AccessControl.objects.create(team=self.team, resource="task", access_level="none")
+        AccessControl.objects.create(
+            team=self.team, resource="project", resource_id=str(self.team.pk), access_level=project_level
+        )
+
+        summary = get_inbox_summary(team_id=self.team.pk, user=creator)
+
+        assert summary.merged_pr_count == expected_count
 
     def test_tasks_in_another_users_personal_channel_do_not_contribute_to_summary(self) -> None:
         self.make_pr(participant_ids=[10])

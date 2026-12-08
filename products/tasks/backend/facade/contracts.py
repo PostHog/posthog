@@ -71,6 +71,7 @@ class TaskAccessScope:
     has_resource_access: bool
     allowed_ids: frozenset[str]
     blocked_ids: frozenset[str]
+    creator_user_id: int | None
 
 
 @dataclass(frozen=True, kw_only=True)
