@@ -3,7 +3,7 @@ import time
 import dataclasses
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import ClassVar, cast
+from typing import IO, ClassVar, cast
 
 import pyarrow as pa
 import pyarrow.fs as pa_fs
@@ -272,9 +272,11 @@ class DeltaRead:
         on each open, so separate opens would add a request per data file.
         """
         with self.dataset.filesystem.open_input_file(fragment.path) as data_file:
+            # make_fragment reads a NativeFile like any file object, but the pyarrow stubs leave it out.
+            source = cast(IO[bytes], data_file)
             yield cast(
                 ds.FileFragment,
-                self.dataset.format.make_fragment(data_file, partition_expression=fragment.partition_expression),
+                self.dataset.format.make_fragment(source, partition_expression=fragment.partition_expression),
             )
 
     def _scanner(self, fragments: list[ds.FileFragment], batch_rows: int) -> ds.Scanner:
