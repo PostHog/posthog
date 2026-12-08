@@ -25,6 +25,10 @@ from posthog.event_usage import EventSource, report_user_action
 from posthog.sync import database_sync_to_async
 from posthog.utils import pluralize
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.dashboards.backend.facade.api import lock_dashboards_for_tile_add
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
@@ -524,7 +528,7 @@ class UpsertDashboardTool(MaxTool):
                 insight=insight,
                 defaults={"team_id": dashboard.team_id, "layouts": {}},
             )
-            if not self.user_access_control.check_access_level_for_object(insight, "viewer"):
+            if not _can_view(self._user.id, insight):
                 raise PermissionDenied("You don't have permission to view one of these insights.")
             check_can_add_insight_to_dashboard(
                 self._user,
@@ -600,7 +604,7 @@ class UpsertDashboardTool(MaxTool):
             existing_tile = short_id_to_tile.get(insight_id)
             becomes_live = existing_tile is None or existing_tile.deleted
             if becomes_live:
-                if not self.user_access_control.check_access_level_for_object(insight, "viewer"):
+                if not _can_view(self._user.id, insight):
                     raise PermissionDenied("You don't have permission to view one of these insights.")
                 check_can_add_insight_to_dashboard(
                     self._user,
@@ -884,3 +888,9 @@ def _locked_insight_query(insight: Insight) -> Any:
     lock_insight_for_evaluation(team_id=insight.team_id, insight_id=insight.id)
     insight.refresh_from_db(fields=["query"])
     return insight.query
+
+
+def _can_view(user_id: int, insight: Insight) -> bool:
+    return authorization.check(
+        resource=resource_for_object(insight), action=Action.VIEW, subject=Subject(user_id=user_id)
+    )
