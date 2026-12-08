@@ -186,6 +186,23 @@ class TestServiceAccountAPI(APIBaseTest):
         assert self.account.email == original_email
         assert self.account.organization_memberships.get().id == original_membership.id
         assert response.json()["id"] == str(self.account.uuid)
+        renamed = ActivityLog.objects.get(
+            scope="OrganizationMembership", activity="renamed", item_id=str(original_membership.id)
+        )
+        assert renamed.user == self.user
+        assert renamed.detail is not None
+        assert renamed.detail["changes"] == [
+            {
+                "type": "OrganizationMembership",
+                "action": "changed",
+                "field": "name",
+                "before": "Deploy",
+                "after": "Renamed",
+            }
+        ]
+
+        assert self.client.patch(f"{self.url}{self.account.uuid}/", {"name": "Renamed"}).status_code == 200
+        assert ActivityLog.objects.filter(scope="OrganizationMembership", activity="renamed").count() == 1
 
     @parameterized.expand(["", " " * 3, "x" * 151])
     def test_rejects_invalid_names(self, name) -> None:
