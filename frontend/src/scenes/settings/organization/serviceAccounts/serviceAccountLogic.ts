@@ -532,7 +532,8 @@ export const serviceAccountLogic: LogicWrapper<serviceAccountLogicType> = kea<se
                 lemonToast.error(
                     error instanceof ApiError && error.detail
                         ? error.detail
-                        : "Couldn't rename the service account. Try again."
+                        : "Couldn't rename the service account. Try again.",
+                    { capturedMessage: 'Service account rename failed' }
                 )
                 actions.accountRenameFailed()
                 return
