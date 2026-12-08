@@ -80,6 +80,7 @@ from posthog.models import Team, User
 from posthog.permissions import is_authenticated_via_project_secret_api_key
 from posthog.schema_migrations.upgrade import upgrade
 from posthog.synthetic_user import SyntheticUser
+from posthog.utils import require_query_scope_for_hogql_override
 
 from products.data_modeling.backend.facade.api import (
     MaterializationRunTrigger,
@@ -413,6 +414,9 @@ class EndpointExecutionService(PydanticModelMixin):
         if data.filters_override is not None:
             if strategy.query_kind == "HogQLQuery":
                 raise ValidationError({"filters_override": "Not allowed for HogQL endpoints. Use variables instead."})
+            require_query_scope_for_hogql_override(
+                self.request, data.filters_override.model_dump(mode="json", exclude_none=True), "filters_override"
+            )
 
         if offset is not None and not strategy.supports_pagination:
             raise ValidationError({"offset": "offset is only supported for HogQL endpoints"})
