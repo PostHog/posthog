@@ -3373,6 +3373,14 @@ class TestTaskRunAccessLimits(SimpleTestCase):
                 None,
                 True,
             ),
+            (
+                "hidden_tools_in_state",
+                {"mcp_exclude_tools": ["dashboard-create"]},
+                Task.OriginProduct.USER_CREATED,
+                None,
+                True,
+            ),
+            ("no_hidden_tools_in_state", {"mcp_exclude_tools": []}, Task.OriginProduct.USER_CREATED, None, False),
             ("agent_origin", {}, Task.OriginProduct.SIGNALS_SCOUT, None, True),
             (
                 "agent_profile",

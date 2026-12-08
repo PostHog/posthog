@@ -3037,7 +3037,8 @@ class TaskRun(models.Model):
 
     def has_limited_mcp_access(self) -> bool:
         profile = self.task.stored_profile
-        if "config_snapshot" in (self.state or {}):
+        state = self.state or {}
+        if "config_snapshot" in state or state.get("mcp_exclude_tools"):
             return True
         if Task.mcp_agent_key_for(self.task.origin_product, profile) is not None:
             return True
