@@ -246,9 +246,10 @@ class PatientCaller:
         while True:
             if self._before_send is not None:
                 self._before_send()
-                # Pacing can take time, so the deadline is checked again before the call goes out.
-                if deadline_at is not None and self._monotonic_clock() > deadline_at:
-                    raise WaitPastDeadline(wait_seconds=0.0)
+            # Pacing and a sleep can both end later than planned, so the deadline is checked again
+            # right before the call goes out.
+            if deadline_at is not None and self._monotonic_clock() > deadline_at:
+                raise WaitPastDeadline(wait_seconds=0.0)
             try:
                 return call()
             except EgressBudgetExhausted:
@@ -299,6 +300,8 @@ class PatientCaller:
             sends += 1
             out_of_sends = max_sends is not None and sends >= max_sends
             error_type: type[Exception] | None = None
+            status_code: int | None = None
+            gives_up = False
             try:
                 response = cast(requests.Response, self._admit(request, deadline_at=deadline_at))
             except PatientCallFailed:
@@ -308,11 +311,13 @@ class PatientCaller:
             except requests.RequestException as error:
                 error_type = type(error)
                 status_code = error.response.status_code if error.response is not None else None
-                if not self._is_transient_error(error) or retries >= transient.max_retries or out_of_sends:
-                    raise PatientCallFailed(error_type=error_type, status_code=status_code) from None
+                gives_up = not self._is_transient_error(error) or retries >= transient.max_retries or out_of_sends
 
-            # The backoff waits outside the except block. An exception that the caller's sleep raises
-            # would otherwise chain the request error, which can hold the URL.
+            # The failure and the backoff are raised and taken outside the except block. Inside it, any
+            # exception, even one raised from None, keeps the request error as __context__, and that
+            # error can hold the URL or an Authorization header.
+            if gives_up:
+                raise PatientCallFailed(error_type=error_type, status_code=status_code)
             if error_type is not None:
                 retries += 1
                 self._wait(

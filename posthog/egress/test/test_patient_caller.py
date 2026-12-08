@@ -132,6 +132,7 @@ class TestPatientCaller(SimpleTestCase):
         assert _SECRET not in logged
         assert "example.com" not in logged
         assert error.request is None and error.response is None
+        assert error.__context__ is None
         assert len(responses.calls) == 4
         assert self.sleeps == [_JITTER * 1.0, _JITTER * 2.0, _JITTER * 3.0]
 
@@ -352,6 +353,25 @@ class TestPatientCaller(SimpleTestCase):
 
         assert raised.exception.status_code == 429
         assert len(responses.calls) == 3
+
+    @responses.activate
+    def test_late_sleep_past_the_deadline_sends_no_more(self) -> None:
+        responses.add(responses.GET, _URL, status=429, headers={"Retry-After": "1"})
+        responses.add(responses.GET, _URL, json={"ok": True})
+
+        def oversleep(seconds: float) -> None:
+            self.monotonic_now += seconds + 0.1
+
+        caller = PatientCaller(
+            PatiencePolicy(deadline_seconds=1.0),
+            sleep=oversleep,
+            monotonic_clock=lambda: self.monotonic_now,
+        )
+
+        with self.assertRaises(WaitPastDeadline):
+            caller.send(_get)
+
+        assert len(responses.calls) == 1
 
     @responses.activate
     def test_pacing_past_the_deadline_sends_nothing(self) -> None:
