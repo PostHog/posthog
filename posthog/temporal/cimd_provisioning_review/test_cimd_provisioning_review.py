@@ -128,7 +128,6 @@ def _make_app(client_id: str = "https://app.example.com/client.json", **provisio
 
 
 class TestSettleReview(APIBaseTest):
-    # Runs started by an earlier release can still carry an accept or a reject, and staff decide those too.
     @parameterized.expand(
         [(outcome,) for outcome in (ReviewOutcome.ACCEPT, ReviewOutcome.REJECT, ReviewOutcome.NEEDS_HUMAN)]
     )

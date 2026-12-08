@@ -28,8 +28,7 @@ class ProvisioningReviewStatus(models.TextChoices):
 
 
 class ProvisioningReviewStage(models.TextChoices):
-    # Kept for reviews settled before staff decided every review: an automated accept because another
-    # client on the same host was already accepted.
+    # Only reviews settled before staff decided every review carry it.
     HOST_ALREADY_ACCEPTED = "host_already_accepted", "Host already accepted"
     # The pipeline collected homepage and web search evidence for staff.
     RESEARCH = "research", "Research"
@@ -96,7 +95,7 @@ class CIMDProvisioningReview(UUIDModel):
     # fields, and the rest (client_uri, policy links, contacts) is evidence for the review.
     metadata_document = models.JSONField(null=True, blank=True)
     research_evidence = models.JSONField(null=True, blank=True)
-    # The automated judgment of reviews settled before staff decided every review. Nothing writes it now.
+    # Only reviews settled before staff decided every review carry it.
     research_judgment = models.JSONField(null=True, blank=True)
     # What each workflow step did, in order, for staff to read in the console without Temporal.
     run_log = models.JSONField(default=list, blank=True)
