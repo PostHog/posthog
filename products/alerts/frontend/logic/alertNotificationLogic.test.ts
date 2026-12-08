@@ -40,7 +40,11 @@ describe('alertNotificationLogic', () => {
         initKeaTests()
         jest.clearAllMocks()
         jest.mocked(alertsDestinationsList).mockResolvedValue([])
-        jest.mocked(alertsDestinationsWebhookCreate).mockResolvedValue({ id: 'row-1', hog_function_ids: [] })
+        jest.mocked(alertsDestinationsWebhookCreate).mockResolvedValue({
+            id: 'row-1',
+            hog_function_ids: [],
+            type: 'webhook',
+        })
     })
 
     afterEach(() => {
@@ -195,7 +199,11 @@ describe('alertNotificationLogic', () => {
     })
 
     it('creates and removes a PagerDuty destination through the alert API', async () => {
-        jest.mocked(alertsDestinationsPagerdutyCreate).mockResolvedValue({ id: 'row-1', hog_function_ids: [] })
+        jest.mocked(alertsDestinationsPagerdutyCreate).mockResolvedValue({
+            id: 'row-1',
+            hog_function_ids: [],
+            type: 'pagerduty',
+        })
         jest.mocked(alertsDestinationsDeleteCreate).mockResolvedValue(undefined)
         logic = alertNotificationLogic({ alertId: 'alert-123' })
         logic.mount()

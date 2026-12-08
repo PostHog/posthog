@@ -603,6 +603,7 @@ describe('alertFormLogic', () => {
         jest.spyOn(generatedApi, 'alertsDestinationsPagerdutyCreate').mockResolvedValue({
             id: 'row-1',
             hog_function_ids: [],
+            type: 'pagerduty',
         })
         const logic = mountForm()
         logic.actions.setAlertFormValues({ ...makeFormDefaults(), checks: undefined })
