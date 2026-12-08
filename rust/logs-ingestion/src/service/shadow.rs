@@ -84,6 +84,7 @@ impl ReqwestOtlpTransport {
         Ok(Self {
             client: reqwest::Client::builder()
                 .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(timeout)
                 .build()?,
         })

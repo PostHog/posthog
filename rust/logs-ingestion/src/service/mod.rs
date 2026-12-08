@@ -313,7 +313,10 @@ pub async fn run(config: ServiceConfig) -> anyhow::Result<()> {
     let outputs = Arc::new(KafkaOutputs::new(&config.routes, &producers)?);
     let (deps, internal_logs) = build_deps(&config, outputs.clone())?;
     let otel_exporter = if config.otel_metrics.enabled() {
-        tracing::info!(endpoint = %config.otel_metrics.url, "Starting OTLP metrics push");
+        let endpoint = reqwest::Url::parse(&config.otel_metrics.url)
+            .map(|url| url.origin().ascii_serialization())
+            .unwrap_or_default();
+        tracing::info!(endpoint, "Starting OTLP metrics push");
         let exporter = Arc::new(OtlpMetricsExporter::new(
             config.otel_metrics.clone(),
             capture_logs_transport(config.mode, "otel_metrics_otlp", Duration::from_secs(30))?,

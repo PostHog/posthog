@@ -396,6 +396,26 @@ fn positive(config: &JsObject, key: &str) -> Result<f64, ConfigError> {
     }
 }
 
+/// These URLs receive a token or a signature, so they must be plain http(s) with no userinfo.
+fn credential_url(config: &JsObject, key: &str) -> Result<String, ConfigError> {
+    let url = get_string(config, key);
+    if url.is_empty() {
+        return Ok(url);
+    }
+    match reqwest::Url::parse(&url) {
+        Ok(parsed)
+            if matches!(parsed.scheme(), "http" | "https")
+                && parsed.username().is_empty()
+                && parsed.password().is_none() =>
+        {
+            Ok(url)
+        }
+        _ => Err(ConfigError::Invalid(format!(
+            "{key} must be an http(s) URL without userinfo"
+        ))),
+    }
+}
+
 /// Unset or empty means shadow, so a copied Node deployment cannot start as primary by accident.
 pub fn run_mode(env: &Env) -> Result<RunMode, ConfigError> {
     let raw = env.get(SHADOW_MODE_KEY).map(|v| v.trim()).unwrap_or("");
@@ -626,20 +646,23 @@ impl ServiceConfig {
             && get_string(&node, "CDP_INTERNAL_LOGS_SOURCES")
                 .split(',')
                 .any(|source| source.trim() == HOG_FUNCTION_TRANSFORMATIONS_SWITCH))
-        .then(|| InternalLogsProducerConfig {
-            url: get_string(&node, "LOGS_INTERNAL_PRODUCER_URL"),
-            signing_keys: get_string(&node, "LOGS_INTERNAL_INGESTION_SIGNING_KEYS"),
-            teams: get_string(&node, "LOGS_INTERNAL_PRODUCER_TEAMS"),
-            max_in_flight: get_number(&node, "LOGS_INTERNAL_PRODUCER_MAX_IN_FLIGHT").max(0.0)
-                as usize,
-            max_buffered_bytes: get_number(&node, "LOGS_INTERNAL_PRODUCER_MAX_BUFFERED_BYTES")
-                .max(0.0) as usize,
-            retry_timeout: Duration::from_millis(
-                get_number(&node, "LOGS_INTERNAL_PRODUCER_RETRY_TIMEOUT_MS").max(0.0) as u64,
-            ),
-        });
+        .then(|| -> Result<_, ConfigError> {
+            Ok(InternalLogsProducerConfig {
+                url: credential_url(&node, "LOGS_INTERNAL_PRODUCER_URL")?,
+                signing_keys: get_string(&node, "LOGS_INTERNAL_INGESTION_SIGNING_KEYS"),
+                teams: get_string(&node, "LOGS_INTERNAL_PRODUCER_TEAMS"),
+                max_in_flight: get_number(&node, "LOGS_INTERNAL_PRODUCER_MAX_IN_FLIGHT").max(0.0)
+                    as usize,
+                max_buffered_bytes: get_number(&node, "LOGS_INTERNAL_PRODUCER_MAX_BUFFERED_BYTES")
+                    .max(0.0) as usize,
+                retry_timeout: Duration::from_millis(
+                    get_number(&node, "LOGS_INTERNAL_PRODUCER_RETRY_TIMEOUT_MS").max(0.0) as u64,
+                ),
+            })
+        })
+        .transpose()?;
         let otel_metrics = OtelMetricsConfig {
-            url: get_string(&node, "OTEL_METRICS_EXPORT_URL"),
+            url: credential_url(&node, "OTEL_METRICS_EXPORT_URL")?,
             token: get_string(&node, "OTEL_METRICS_EXPORT_TOKEN"),
             service_name: match node.get("OTEL_SERVICE_NAME") {
                 Some(JsValue::String(name)) => name.to_utf8_lossy().into_owned(),
@@ -655,7 +678,7 @@ impl ServiceConfig {
                 .unwrap_or_else(|| "dev".to_string()),
             instance_id: super::kafka_outputs::hostname(),
             interval: Duration::from_millis(
-                positive(&node, "OTEL_METRICS_EXPORT_INTERVAL_MS")? as u64
+                (positive(&node, "OTEL_METRICS_EXPORT_INTERVAL_MS")? as u64).max(1),
             ),
         };
         Ok(Self {
@@ -970,5 +993,22 @@ mod tests {
         assert_eq!(c.otel_metrics.service_name, "logs-rust");
         assert_eq!(c.consumer.metrics_rules_window_teams, "2");
         assert_eq!(c.consumer.metrics_rules_window_ms, 60000.0);
+    }
+
+    #[test]
+    fn credential_urls_reject_userinfo_and_other_schemes() {
+        for url in [
+            "http://capture-logs@attacker.example/i/v1/logs",
+            "http://user:pass@capture-logs/i/v1/logs",
+            "file:///etc/passwd",
+        ] {
+            for key in ["LOGS_INTERNAL_PRODUCER_URL", "OTEL_METRICS_EXPORT_URL"] {
+                let env = node_env(&[
+                    ("CDP_INTERNAL_LOGS_SOURCES", "hog_function_transformations"),
+                    (key, url),
+                ]);
+                assert!(ServiceConfig::from_env(&env).is_err(), "{key}={url}");
+            }
+        }
     }
 }
