@@ -284,7 +284,7 @@ pub async fn export_datadog_logs_http(
         Signal::Logs,
     )?;
 
-    tracing::Span::current().record("token", token);
+    crate::secret_key::record_token_on_span(token);
 
     let body = decode_body_if_gzip_magic(body, service.max_request_body_size_bytes)?;
 

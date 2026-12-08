@@ -50,6 +50,13 @@ pub fn is_secret_key_digest(token: &str) -> bool {
     token.starts_with(SECRET_KEY_DIGEST_PREFIX)
 }
 
+// A digest does not identify the project, so the span field holds only project tokens.
+pub fn record_token_on_span(token: &str) {
+    if !is_secret_key_digest(token) {
+        tracing::Span::current().record("token", token);
+    }
+}
+
 fn hash_secret_key(secret_key: &str) -> String {
     format!(
         "{SECRET_KEY_DIGEST_PREFIX}{}",
