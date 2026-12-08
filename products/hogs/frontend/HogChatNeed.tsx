@@ -154,14 +154,15 @@ export function HogChatNeed({
         const closedStatus = closedBy && need.closure ? `${closedBy} · ${need.closure.reason}` : undefined
         const status =
             closedStatus ?? resolution?.message ?? outcome ?? (resolved ? 'Answered.' : 'This no longer needs a reply.')
-        const statusBelowAnswer = !!answer?.message && !messageOnly
+        const statusBelowAnswer = !closedStatus && !!answer?.message && !messageOnly
+        const answered = resolved && !closedStatus
         return (
             <div className="HogsChatProposal--resolved" data-attr="hogs-need-done">
                 <p className="HogsChatProposal__resolved">
-                    {resolved ? <IconCheck aria-hidden /> : <IconMinus aria-hidden />}
+                    {answered ? <IconCheck aria-hidden /> : <IconMinus aria-hidden />}
                     <span className="HogsChatNeed__lines">
                         {!messageOnly && <span className="HogsChatNeed__question">{heading}</span>}
-                        {answer?.text && !statusBelowAnswer && (
+                        {answer?.text && answered && !statusBelowAnswer && (
                             <span className="HogsChatNeed__answer">{answer.text}</span>
                         )}
                         {!statusBelowAnswer && <span>{status}</span>}

@@ -2,7 +2,7 @@ import './hogChatEvent.scss'
 
 import type { ReactNode } from 'react'
 
-import { IconCheck, IconX } from '@posthog/icons'
+import { IconCheck, IconMinus, IconX } from '@posthog/icons'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
@@ -16,6 +16,7 @@ import type {
 import { HogChatNeed } from './HogChatNeed'
 import { HogChatTasks } from './HogChatTasks'
 import { HogClampText } from './HogClampText'
+import { closureLabel } from './hogNeedKind'
 import { hogUrl } from './hogSections'
 
 const STALE: HogNeedApi = {
@@ -78,6 +79,24 @@ export function HogChatProposal({
                 onCommand={onCommand}
                 onReply={onReply}
             />
+        )
+    }
+    const closedBy = closureLabel(need?.closure) ?? (proposal.status === 'closed' ? 'Closed' : undefined)
+    if (closedBy) {
+        return (
+            <div className="HogsChatProposal--resolved" data-attr="hogs-proposal-closed">
+                <p className="HogsChatProposal__resolved">
+                    <IconMinus aria-hidden />
+                    <span className="HogsChatNeed__lines">
+                        <span className="HogsChatNeed__question">{proposal.step}</span>
+                        <span>
+                            {need?.closure
+                                ? `${closedBy} · ${need.closure.reason}`
+                                : `${closedBy} · The task did not start.`}
+                        </span>
+                    </span>
+                </p>
+            </div>
         )
     }
     const declined = proposal.status === 'declined'
