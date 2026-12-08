@@ -715,6 +715,12 @@ describe('handleToken', () => {
             'oauth-id-jag+jwt',
             [/^https:\/\/us\.posthog\.com/, /^https:\/\/eu\.posthog\.com/],
         ],
+        [
+            'an oversized grant naming eu',
+            `https://eu.posthog.com/project/${'1'.repeat(20000)}`,
+            'oauth-wag+jwt',
+            [/^https:\/\/us\.posthog\.com/, /^https:\/\/eu\.posthog\.com/],
+        ],
     ])('sends a workload grant for %s to the region its aud_tenant names', async (_name, audTenant, typ, expected) => {
         mockKVGet(mockKV, () => Promise.resolve(null))
         vi.stubGlobal(

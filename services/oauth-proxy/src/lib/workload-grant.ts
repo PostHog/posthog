@@ -2,6 +2,9 @@ import { type Region, regionForBaseUrl } from './constants'
 
 // An ID-JAG from the same issuer has another `typ`, so only a Workload Authorization Grant is routed by aud_tenant.
 const WORKLOAD_AUTHORIZATION_GRANT_TYPE = 'oauth-wag+jwt'
+// A real grant is a few kilobytes. A longer assertion is left for the region to refuse, so the proxy never
+// decodes and parses an arbitrarily large payload.
+const MAX_ROUTABLE_ASSERTION_LENGTH = 16 * 1024
 
 function decodeSegment(segment: string | undefined): Record<string, unknown> | null {
     if (!segment) {
@@ -22,7 +25,10 @@ function decodeSegment(segment: string | undefined): Record<string, unknown> | n
  * trusted: the regional server verifies the grant and refuses an `aud_tenant` for another region.
  */
 export function regionOfWorkloadGrant(assertion: string | null): Region | null {
-    const [header, payload] = (assertion ?? '').split('.', 2)
+    if (!assertion || assertion.length > MAX_ROUTABLE_ASSERTION_LENGTH) {
+        return null
+    }
+    const [header, payload] = assertion.split('.', 2)
     if (decodeSegment(header)?.typ !== WORKLOAD_AUTHORIZATION_GRANT_TYPE) {
         return null
     }

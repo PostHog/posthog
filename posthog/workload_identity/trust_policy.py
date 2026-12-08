@@ -135,7 +135,14 @@ def validate_supported_issuer(value: str) -> str:
     provider = get_workload_provider_by_issuer(value)
     if provider is None:
         raise serializers.ValidationError(UNSUPPORTED_ISSUER_MESSAGE)
-    return normalize_issuer(provider.issuer)
+    base = normalize_issuer(provider.issuer)
+    # One subject's issuer would be stored as the base, so a policy could name one tenant here and trust the
+    # tenant its subject names instead.
+    if normalize_issuer(value) != base:
+        raise serializers.ValidationError(
+            f"Enter {base} as the issuer, and the {provider.subject_claim.label.lower()} as the subject."
+        )
+    return base
 
 
 def condition_claim_labels(provider: WorkloadProvider) -> dict[str, str]:
