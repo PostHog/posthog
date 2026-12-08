@@ -14,7 +14,7 @@ from posthog.schema import HogQLQueryModifiers
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
-from posthog.hogql.database.models import ExpressionField
+from posthog.hogql.database.models import ExpressionField, LazyJoin
 from posthog.hogql.database.schema.information_schema import reads_catalog_rows
 from posthog.hogql.database.utils import get_join_field_chain
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TransientQueryError
@@ -34,7 +34,6 @@ from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action
 from products.data_modeling.backend.facade.contracts import MaterializationEngine
 from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
-from products.data_tools.backend.facade.models import DataWarehouseExpression
 
 from ..models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from .incremental_filter import bind_window_start_sql
@@ -203,11 +202,10 @@ def checked_join_write(
     team_id: int, user: User, *, source_table_name: str, field_name: str, joining_table_key: str
 ) -> Iterator[None]:
     """Keep the join write made inside the block only if `user` can read what the join and the scheduled views it changes read."""
-    if field_name in _saved_expression_names(team_id, source_table_name):
-        raise exceptions.ValidationError(f'Field name "{field_name}" already exists on table "{source_table_name}"')
     team = Team.objects.get(pk=team_id)
     with transaction.atomic():
         previous_worker_database = build_worker_database(team)
+        _assert_join_field_name_is_free(previous_worker_database, source_table_name, field_name)
         yield
         user_database = Database.create_for(team=team, user=user)
         assert_user_can_read_query_properties(
@@ -218,13 +216,12 @@ def checked_join_write(
         )
 
 
-def _saved_expression_names(team_id: int, table_name: str) -> set[str]:
-    return set(
-        DataWarehouseExpression.objects.for_team(team_id)
-        .filter(table_name=table_name, connection_id__isnull=True)
-        .exclude(deleted=True)
-        .values_list("field_name", flat=True)
-    )
+def _assert_join_field_name_is_free(worker_database: Database, source_table_name: str, field_name: str) -> None:
+    if not worker_database.has_table(source_table_name):
+        return
+    field = worker_database.get_table(source_table_name).fields.get(field_name)
+    if field is not None and not isinstance(field, LazyJoin):
+        raise exceptions.ValidationError(f'Field name "{field_name}" already exists on table "{source_table_name}"')
 
 
 def _join_probe_sql(source_table_name: str, field_name: str, joining_table_key: str) -> str:

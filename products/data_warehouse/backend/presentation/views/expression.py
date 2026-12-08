@@ -317,6 +317,9 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
             raise self._duplicate_error(validated_data["field_name"], validated_data["table_name"])
 
     def update(self, instance: DataWarehouseExpression, validated_data: dict[str, Any]) -> DataWarehouseExpression:
+        if not _changes_catalog(instance, validated_data):
+            instance.refresh_from_db()
+            return instance
         try:
             with transaction.atomic(), self._scheduled_views_checked(instance, validated_data):
                 self._lock_and_enforce_expression_cap(instance.team_id, instance, validated_data)

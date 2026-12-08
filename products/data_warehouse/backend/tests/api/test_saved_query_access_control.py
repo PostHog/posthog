@@ -37,6 +37,7 @@ from products.data_modeling.backend.facade.contracts import Bound, SavedQueryFre
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Edge, Node, NodeType
 from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin
 from products.data_tools.backend.models.datawarehouse_saved_query_folder import DataWarehouseSavedQueryFolder
+from products.data_warehouse.backend.presentation.views.expression import DataWarehouseExpressionSerializer
 from products.data_warehouse.backend.presentation.views.saved_query.editing import QUERY_CHANGED_BY_SOMEONE_ELSE_DETAIL
 from products.data_warehouse.backend.presentation.views.saved_query.sync_cadence import _frequency_bounds_payload
 from products.event_definitions.backend.facade.testing import create_property_definition
@@ -847,6 +848,28 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
         self.assertFalse(DataWarehouseExpression.objects.unscoped().filter(field_name="export_gate").exists())
 
+    def test_expression_write_that_changes_nothing_keeps_a_concurrent_edit(self):
+        gate = DataWarehouseExpression.objects.unscoped().create(
+            team=self.team, table_name="events", field_name="export_gate", expression="true", created_by=self.user
+        )
+        validate = DataWarehouseExpressionSerializer.validate
+
+        def validate_then_tighten_the_gate(serializer, attrs):
+            validated = validate(serializer, attrs)
+            DataWarehouseExpression.objects.unscoped().filter(pk=gate.pk).update(expression="false")
+            return validated
+
+        with patch.object(DataWarehouseExpressionSerializer, "validate", validate_then_tighten_the_gate):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/warehouse_expressions/{gate.id}/",
+                {"expression": "true"},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        gate.refresh_from_db()
+        self.assertEqual(gate.expression, "false")
+
     def test_expression_write_that_changes_nothing_builds_no_worker_catalog(self):
         gate = DataWarehouseExpression.objects.unscoped().create(
             team=self.team, table_name="events", field_name="export_gate", expression="true", created_by=self.user
@@ -950,6 +973,12 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
                 "rename_onto_an_expression_hidden_from_the_member",
                 {},
                 {"field_name": "hidden_tag"},
+                status.HTTP_400_BAD_REQUEST,
+            ),
+            (
+                "create_through_a_table_alias_onto_an_expression_hidden_from_the_member",
+                None,
+                {"source_table_name": "posthog.events", "field_name": "hidden_tag"},
                 status.HTTP_400_BAD_REQUEST,
             ),
             (
