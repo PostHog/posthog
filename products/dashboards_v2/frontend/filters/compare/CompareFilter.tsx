@@ -33,8 +33,10 @@ export function CompareFilter({
             <DropdownMenuContent align="start">
                 <DropdownMenuRadioGroup
                     value={value ?? ''}
-                    onValueChange={(next: string) => onChange(next as CompareTo)}
+                    onValueChange={(next: string) => onChange(next ? (next as CompareTo) : undefined)}
                 >
+                    {/* A bar filter has no Remove action and Clear all skips it, so this is the only way back. */}
+                    <DropdownMenuRadioItem value="">No comparison</DropdownMenuRadioItem>
                     {options.map((option) => (
                         <DropdownMenuRadioItem key={option.value} value={option.value}>
                             {option.label}
