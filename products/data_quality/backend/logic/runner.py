@@ -167,7 +167,7 @@ def _needs_a_principal(check: DataQualityCheck) -> bool:
 def _column_can_leave_subject(check: DataQualityCheck) -> bool:
     if "." in check.column_name:
         return True
-    if not check.column_name or check.subject_type != SubjectType.TABLE:
+    if not check.column_name or check.subject_type != SubjectType.TABLE or check.subject_uuid is None:
         return False
     return subject_column_type(check.team_id, check.subject_type, check.subject_uuid, check.column_name) is None
 
