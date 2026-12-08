@@ -412,6 +412,29 @@ class TestSavedQuery(APIBaseTest):
         self.assertFalse(saved.json()["engine"]["capabilities"]["materialize"]["available"])
         self.assertTrue(Node.objects.filter(team=self.team, saved_query__name="paid_orders").exists())
 
+    def test_a_catalog_build_checks_the_connection_models_flag_at_most_once(self) -> None:
+        source = self._direct_postgres_source_with_orders()
+        for name in ("paid_orders", "big_orders", "small_orders"):
+            DataWarehouseSavedQuery.objects.create(
+                team=self.team,
+                name=name,
+                query={"kind": "HogQLQuery", "query": "SELECT id FROM orders", "connectionId": str(source.pk)},
+            )
+        flag_checks: list[str] = []
+
+        def feature_enabled(key: str, *_: Any, **__: Any) -> bool:
+            if key == CONNECTION_MODELS_FEATURE_FLAG:
+                flag_checks.append(key)
+            return key == CONNECTION_MODELS_FEATURE_FLAG
+
+        with patch("posthoganalytics.feature_enabled", side_effect=feature_enabled):
+            Database.create_for(team=self.team)
+            clickhouse_catalog_checks = len(flag_checks)
+            connection_catalog = Database.create_for(team=self.team, connection_id=str(source.pk))
+
+        self.assertEqual((clickhouse_catalog_checks, len(flag_checks)), (0, 1))
+        self.assertTrue(connection_catalog.has_table("small_orders"))
+
     def test_views_on_a_direct_connection_are_in_its_schema_autocomplete_and_lineage(self) -> None:
         source = self._direct_postgres_source_with_orders()
 

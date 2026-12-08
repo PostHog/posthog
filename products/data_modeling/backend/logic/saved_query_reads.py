@@ -147,7 +147,9 @@ def hogql_referenceable_saved_query_ids(team_id: int) -> frozenset[UUID]:
         .only("id", "team_id")
     )
     return frozenset(
-        saved_query.id for saved_query in saved_queries if saved_query.engine.referenceable_from_clickhouse.available
+        saved_query.id
+        for saved_query in saved_queries
+        if saved_query.stored_engine.referenceable_from_clickhouse.available
     )
 
 

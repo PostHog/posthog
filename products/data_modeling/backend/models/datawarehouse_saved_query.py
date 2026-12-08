@@ -280,9 +280,12 @@ class DataWarehouseSavedQuery(CreatedMetaFields, UUIDTModel, UpdatedMetaFields, 
 
     @property
     def engine(self) -> ViewEngine:
+        return with_connection_models_flag(self.stored_engine, self.team_id)
+
+    @property
+    def stored_engine(self) -> ViewEngine:
         # The list defers `query` and annotates its engine keys, so reading `query` there would load it once per row.
-        engine = ViewEngine.from_annotated(self) or ViewEngine.from_query(self.query)
-        return with_connection_models_flag(engine, self.team_id)
+        return ViewEngine.from_annotated(self) or ViewEngine.from_query(self.query)
 
     @tracer.start_as_current_span("saved_query.schedule_materialization")
     def schedule_materialization(

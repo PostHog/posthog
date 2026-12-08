@@ -2694,13 +2694,16 @@ class Database(BaseModel):
                     queryset = queryset.filter(query__connectionId=str(connection_id))
                 all_saved_queries = list(queryset)
             if is_direct_query:
-                saved_queries = [sq for sq in all_saved_queries if sq.engine.is_connection_model]
+                from products.data_modeling.backend.facade.flags import is_connection_models_enabled  # noqa: PLC0415
+
+                connection_views = [sq for sq in all_saved_queries if sq.stored_engine.runs_hogql_on_connection]
+                saved_queries = connection_views if connection_views and is_connection_models_enabled(team.pk) else []
             else:
                 saved_queries = [
                     sq
                     for sq in all_saved_queries
                     if (is_managed_viewset_enabled or sq.managed_viewset_id is None)
-                    and sq.engine.referenceable_from_clickhouse.available
+                    and sq.stored_engine.referenceable_from_clickhouse.available
                 ]
 
         with timings.measure("endpoint_saved_query", emit_span=True):
