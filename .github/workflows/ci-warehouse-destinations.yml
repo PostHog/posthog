@@ -308,23 +308,26 @@ jobs:
                       exit 1
                   fi
 
+                  # The metadata endpoint's "default" alias follows the newest upstream release, so it can serve
+                  # a binary that no longer matches the digest. Download the exact assets the digests were taken from.
+                  # After a temporalio bump, change the URLs together with the digests in the temporal-test-servers action.
                   download_server() {
-                      local server="$1" binary="$2" metadata archive member status
-                      metadata=$(curl --disable --fail --silent --show-error --retry 2 --max-time 30 \
-                          "https://temporal.download/$server/default?platform=linux&arch=amd64&format=tar.gz&sdk-name=python&sdk-version=$version")
-                      archive=$(jq -er '.archiveUrl | select(startswith("https://temporal.download/assets/"))' <<< "$metadata")
-                      member=$(jq -er '.fileToExtract' <<< "$metadata")
+                      local archive="$1" member="$2" binary="$3" status
                       status=$(curl --disable --fail --silent --show-error --proto '=https' --retry 2 --max-time 60 \
                           --write-out '%{http_code}' --output server.tar.gz "$archive")
                       if [ "$status" != 200 ]; then
-                          echo "::error::Temporal archive download returned HTTP $status for $server"
+                          echo "::error::Temporal archive download returned HTTP $status for $archive"
                           exit 1
                       fi
                       tar -xOzf server.tar.gz -- "$member" > "$binary"
                   }
 
-                  download_server cli "temporal-sdk-python-$version"
-                  download_server temporal-test-server "temporal-test-server-sdk-python-$version"
+                  download_server \
+                      "https://temporal.download/assets/temporalio/cli/releases/download/v1.10.1/temporal_cli_1.10.1_linux_amd64.tar.gz" \
+                      temporal "temporal-sdk-python-$version"
+                  download_server \
+                      "https://temporal.download/assets/temporalio/sdk-java/releases/download/v1.41.1/temporal-test-server_1.41.1_linux_amd64.tar.gz" \
+                      temporal-test-server_1.41.1_linux_amd64/temporal-test-server "temporal-test-server-sdk-python-$version"
                   sha256sum --check --strict checksums.sha256
                   chmod u+x "temporal-sdk-python-$version" "temporal-test-server-sdk-python-$version"
                   rm server.tar.gz
