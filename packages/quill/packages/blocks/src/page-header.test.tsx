@@ -46,6 +46,7 @@ describe('PageHeader', () => {
             </PageHeader>
         )
 
+        // nosemgrep: jest-no-byrole-name-queries -- the computed name is the contract under test, on a few elements
         expect(screen.getByRole('tablist', { name: 'Dashboard sections' })).toBeTruthy()
         await act(async () => {
             fireEvent.click(screen.getByLabelText('More actions'))

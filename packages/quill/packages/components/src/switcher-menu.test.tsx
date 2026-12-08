@@ -42,7 +42,9 @@ describe('SwitcherMenu', () => {
             />
         )
 
+        // nosemgrep: jest-no-byrole-name-queries -- the computed name is the contract under test, on a few elements
         expect(screen.getByRole('dialog', { name: 'Switch dashboard' })).toBeTruthy()
+        // nosemgrep: jest-no-byrole-name-queries -- the computed name is the contract under test, on a few elements
         expect(screen.getByRole('listbox', { name: 'Switch dashboard' })).toBeTruthy()
         expect(screen.getByLabelText('Search dashboards').tagName).toBe('INPUT')
     })

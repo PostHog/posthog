@@ -60,7 +60,9 @@ describe('EditableText', () => {
     it('describes the name as editable without reading the hint as part of the heading', () => {
         render(<EditableText aria-label="Name" value="Revenue" onSave={jest.fn()} render={<h1 />} />)
 
+        // nosemgrep: jest-no-byrole-name-queries -- the computed name is the contract under test, on a few elements
         expect(screen.getByRole('heading', { name: 'Revenue' })).toBeTruthy()
+        // nosemgrep: jest-no-byrole-name-queries -- the computed name is the contract under test, on a few elements
         expect(screen.getByRole('button', { name: 'Revenue', description: 'Edit Name' })).toBeTruthy()
     })
 
