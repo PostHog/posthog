@@ -56,6 +56,7 @@ _LAZY = {
     "drop_history_table": "cdc.history_table",
     "purge_history_staging": "cdc.history_table",
     "registered_history_table": "cdc.history_table",
+    "retained_unlinked_tables": "cdc.history_table",
     "reserved_column_names": "cdc.batcher",
     "history_columns": "cdc.batcher",
     "BUFFER_LANE": "cdc.snapshot_lane",

@@ -671,7 +671,11 @@ def _invalidate_masked_materializations_for_schema(
 
     rebuilt_at = timezone.now().isoformat()
     with transaction.atomic():
-        locked = ExternalDataSchema.objects.select_for_update(of=("self",)).get(id=schema.id, team_id=schema.team_id)
+        locked = (
+            ExternalDataSchema.objects.select_for_update(of=("self",))
+            .select_related("table")
+            .get(id=schema.id, team_id=schema.team_id)
+        )
         config = dict(locked.sync_type_config or {})
         if config.get("mask_rebuild_pending") is not True:
             return
@@ -692,6 +696,8 @@ def _invalidate_masked_materializations_for_schema(
 
             history_table = registered_history_table(locked)
             _clear_history_pending_masks_for_table(config, history_table.id if history_table is not None else None)
+        if locked.table is not None and not locked.table.is_history_table:
+            _clear_history_pending_masks_for_table(config, locked.table.id)
         config.pop("mask_rebuild_pending", None)
         config.pop("pending_masked_columns", None)
         config["last_mask_rebuild_at"] = rebuilt_at
@@ -800,8 +806,8 @@ def retire_table_for_empty_mask_rebuild(
             retire_table.save(update_fields=["queryable_folder", "row_count", "size_in_s3_mib", "updated_at"])
             if updated_states is not None:
                 updated_states.pop(retire_folder_key, None)
-        if history_entry is not None:
-            _clear_history_pending_masks_for_table(config, history_entry[0].id)
+        for retire_table, _retire_folder_key in tables_to_retire:
+            _clear_history_pending_masks_for_table(config, retire_table.id)
         config.pop("mask_rebuild_pending", None)
         config.pop("pending_masked_columns", None)
         config["last_mask_rebuild_at"] = rebuilt_at

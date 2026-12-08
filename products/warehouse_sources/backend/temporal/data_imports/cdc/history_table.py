@@ -526,3 +526,41 @@ def _delete_history_files(schema: ExternalDataSchema, folder_name: str, staging_
     ]
     if targets:
         s3.rm(targets, recursive=True)
+
+
+def retained_unlinked_tables(schema: ExternalDataSchema) -> list[DataWarehouseTable]:
+    """Live non-history tables formerly linked to this schema (e.g. a consolidated table left behind in `cdc_only`)."""
+    config = schema.sync_type_config if isinstance(schema.sync_type_config, dict) else {}
+    raw_ids = config.get("retained_table_ids")
+    retained_ids: list[UUID] = []
+    if isinstance(raw_ids, list):
+        for raw_id in raw_ids:
+            if not isinstance(raw_id, str):
+                continue
+            try:
+                parsed = UUID(raw_id)
+            except ValueError:
+                continue
+            if parsed != schema.table_id:
+                retained_ids.append(parsed)
+
+    found_by_id: dict[UUID, DataWarehouseTable] = {}
+    if retained_ids:
+        for table in DataWarehouseTable.objects.filter(
+            team_id=schema.team_id, id__in=retained_ids, external_data_source_id=schema.source_id
+        ).exclude(deleted=True):
+            found_by_id[table.id] = table
+
+    # Pre-existing `cdc_only` schemas may have unlinked their consolidated table before `retained_table_ids` existed.
+    if schema.sync_type == ExternalDataSchema.SyncType.CDC and schema.cdc_table_mode == "cdc_only":
+        names = resolve_table_and_folder_names(schema.name, schema.resolved_s3_folder_name)
+        consolidated_name = build_table_name(schema.source, names.table_storage_name)
+        for table in DataWarehouseTable.objects.filter(
+            team_id=schema.team_id,
+            external_data_source_id=schema.source_id,
+            name=consolidated_name,
+        ).exclude(deleted=True):
+            if table.id != schema.table_id and not table.is_history_table:
+                found_by_id.setdefault(table.id, table)
+
+    return list(found_by_id.values())

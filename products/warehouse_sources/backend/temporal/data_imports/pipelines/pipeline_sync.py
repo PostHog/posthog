@@ -619,6 +619,28 @@ async def validate_schema_and_update_table(
                     # Keep local reference in sync
                     table_created.set_columns(columns)
 
+                    config = dict(schema_model.sync_type_config or {})
+                    config_changed = False
+                    if schema_model.table_id is not None and schema_model.table_id != table_created.id:
+                        raw_retained = config.get("retained_table_ids")
+                        retained = (
+                            [r for r in raw_retained if isinstance(r, str)] if isinstance(raw_retained, list) else []
+                        )
+                        if str(schema_model.table_id) not in retained:
+                            config["retained_table_ids"] = [*retained, str(schema_model.table_id)]
+                            config_changed = True
+                    raw_retained = config.get("retained_table_ids")
+                    if isinstance(raw_retained, list) and str(table_created.id) in raw_retained:
+                        updated_retained = [
+                            r for r in raw_retained if isinstance(r, str) and r != str(table_created.id)
+                        ]
+                        if updated_retained:
+                            config["retained_table_ids"] = updated_retained
+                        else:
+                            config.pop("retained_table_ids", None)
+                        config_changed = True
+                    if config_changed:
+                        schema_model.sync_type_config = config
                     schema_model.table = table_created
                     schema_model.save()
 
@@ -824,13 +846,26 @@ async def register_cdc_companion_table(
                     if schema_model is not None:
                         schema_update_fields: list[str] = []
                         config = dict(schema_model.sync_type_config or {})
+                        config_changed = False
                         if config.get("history_table_id") != str(table_for_update.id):
                             config["history_table_id"] = str(table_for_update.id)
-                            schema_model.sync_type_config = config
-                            schema_update_fields.append("sync_type_config")
+                            config_changed = True
                         if set_as_schema_table and schema_model.table_id != table_for_update.id:
+                            if schema_model.table_id is not None:
+                                raw_retained = config.get("retained_table_ids")
+                                retained = (
+                                    [r for r in raw_retained if isinstance(r, str)]
+                                    if isinstance(raw_retained, list)
+                                    else []
+                                )
+                                if str(schema_model.table_id) not in retained:
+                                    config["retained_table_ids"] = [*retained, str(schema_model.table_id)]
+                                    config_changed = True
                             schema_model.table = table_for_update
                             schema_update_fields.append("table")
+                        if config_changed:
+                            schema_model.sync_type_config = config
+                            schema_update_fields.append("sync_type_config")
                         if schema_update_fields:
                             schema_model.save(update_fields=[*schema_update_fields, "updated_at"])
 

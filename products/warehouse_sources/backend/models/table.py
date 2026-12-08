@@ -1228,6 +1228,96 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
                 matched[table.id] = list(owners_by_id.values())
         return matched
 
+    @classmethod
+    def owning_schemas_by_retained_table_id(
+        cls, tables: Iterable["DataWarehouseTable"]
+    ) -> dict[UUID, list[ExternalDataSchema]]:
+        """Map unlinked non-history sourced tables (e.g. a former consolidated table left behind in `cdc_only`) to owning schemas."""
+        from products.warehouse_sources.backend.temporal.data_imports.pipelines.helpers import (
+            build_table_name,
+            resolve_table_and_folder_names,
+        )
+
+        candidates = [t for t in tables if not t.is_history_table and t.external_data_source_id is not None]
+        if not candidates:
+            return {}
+        source_ids = {t.external_data_source_id for t in candidates if t.external_data_source_id is not None}
+        sources_by_id = {
+            t.external_data_source_id: t.external_data_source
+            for t in candidates
+            if t.external_data_source_id is not None and t.external_data_source is not None
+        }
+        pending_by_table_id: dict[UUID, list[ExternalDataSchema]] = {}
+        active_by_retained_id: dict[UUID, list[ExternalDataSchema]] = {}
+        deleted_by_retained_id: dict[UUID, list[ExternalDataSchema]] = {}
+        cdc_only_by_source_and_name: dict[tuple[UUID, str], list[ExternalDataSchema]] = {}
+        for schema in (
+            ExternalDataSchema.objects.filter(source_id__in=source_ids)
+            .filter(
+                Q(deleted=False)
+                | Q(deleted__isnull=True)
+                | Q(enabled_columns__isnull=False)
+                | Q(sync_type_config__has_key="history_pending_masks_by_table_id")
+            )
+            .select_related("source")
+            .order_by("-updated_at")
+        ):
+            config = schema.sync_type_config if isinstance(schema.sync_type_config, dict) else {}
+            raw_by_table = config.get("history_pending_masks_by_table_id")
+            if isinstance(raw_by_table, dict):
+                for raw_id, cols in raw_by_table.items():
+                    if not isinstance(raw_id, str) or not (isinstance(cols, list) and cols):
+                        continue
+                    try:
+                        parsed_id = UUID(raw_id)
+                    except ValueError:
+                        continue
+                    pending_by_table_id.setdefault(parsed_id, []).append(schema)
+            raw_retained = config.get("retained_table_ids")
+            if isinstance(raw_retained, list):
+                for raw_id in raw_retained:
+                    if not isinstance(raw_id, str):
+                        continue
+                    try:
+                        parsed_retained = UUID(raw_id)
+                    except ValueError:
+                        continue
+                    if not schema.deleted:
+                        active_by_retained_id.setdefault(parsed_retained, []).append(schema)
+                    elif schema.enabled_columns is not None:
+                        deleted_by_retained_id.setdefault(parsed_retained, []).append(schema)
+            if (
+                not schema.deleted
+                and schema.sync_type == ExternalDataSchema.SyncType.CDC
+                and schema.cdc_table_mode == "cdc_only"
+            ):
+                source = sources_by_id.get(schema.source_id) or schema.source
+                names = resolve_table_and_folder_names(schema.name, schema.resolved_s3_folder_name)
+                consolidated_name = build_table_name(source, names.table_storage_name)
+                cdc_only_by_source_and_name.setdefault((schema.source_id, consolidated_name), []).append(schema)
+
+        matched: dict[UUID, list[ExternalDataSchema]] = {}
+        for table in candidates:
+            if table.external_data_source_id is None:
+                continue
+            owners_by_id: dict[UUID, ExternalDataSchema] = {}
+            for owner in pending_by_table_id.get(table.id, ()):
+                owners_by_id[owner.id] = owner
+            id_owners = active_by_retained_id.get(table.id)
+            if id_owners:
+                for owner in id_owners:
+                    owners_by_id.setdefault(owner.id, owner)
+            else:
+                name_owners = cdc_only_by_source_and_name.get((table.external_data_source_id, table.name), ())
+                for owner in name_owners:
+                    owners_by_id.setdefault(owner.id, owner)
+                if not name_owners:
+                    for deleted_owner in deleted_by_retained_id.get(table.id, ()):
+                        owners_by_id.setdefault(deleted_owner.id, deleted_owner)
+            if owners_by_id:
+                matched[table.id] = list(owners_by_id.values())
+        return matched
+
     def _owning_schema_projection_rows(self) -> list[_OwningSchemaProjectionRow]:
         """Return projection/masking fields from owning schemas (active or soft-deleted with pending history masks)."""
         schema_rows = self.__dict__.get("_active_external_data_schemas")
@@ -1257,8 +1347,12 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
                 )
                 for row in schema_rows
             ]
-        if not rows and self.is_history_table and self.external_data_source_id is not None:
-            owners = self.owning_schemas_by_history_table_id([self]).get(self.id, [])
+        if not rows and self.external_data_source_id is not None:
+            owners = (
+                self.owning_schemas_by_history_table_id([self]).get(self.id, [])
+                if self.is_history_table
+                else self.owning_schemas_by_retained_table_id([self]).get(self.id, [])
+            )
             rows = [
                 _OwningSchemaProjectionRow(
                     enabled_columns=owner.enabled_columns if isinstance(owner.enabled_columns, list) else None,
@@ -1277,7 +1371,7 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
     ) -> dict[str, Any]:
         active_rows = [row for row in rows if not row.is_deleted]
         selection_rows = active_rows
-        if not selection_rows and self.is_history_table:
+        if not selection_rows and self.external_data_source_id is not None:
             selection_rows = [row for row in rows if row.enabled_columns is not None]
         if not selection_rows or not columns:
             return columns
@@ -1340,14 +1434,13 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
                     )
                 else:
                     pending_masked.update(row_masked)
-            if self.is_history_table:
-                raw_by_table = row.sync_type_config.get("history_pending_masks_by_table_id")
-                if isinstance(raw_by_table, dict):
-                    table_pending = raw_by_table.get(table_id_str)
-                    if isinstance(table_pending, list):
-                        pending_masked.update(
-                            fold_column_name(column) for column in table_pending if isinstance(column, str)
-                        )
+            raw_by_table = row.sync_type_config.get("history_pending_masks_by_table_id")
+            if isinstance(raw_by_table, dict):
+                table_pending = raw_by_table.get(table_id_str)
+                if isinstance(table_pending, list):
+                    pending_masked.update(
+                        fold_column_name(column) for column in table_pending if isinstance(column, str)
+                    )
         return _TableMaskState(masked=masked, pending_masked=pending_masked)
 
     def _masked_column_names(self) -> set[str]:

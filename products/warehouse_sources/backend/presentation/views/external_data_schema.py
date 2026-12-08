@@ -135,6 +135,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     reserved_column_collisions,
     reserved_column_names,
     resnapshot_stays_in_buffer,
+    retained_unlinked_tables,
     source_type_supports_cdc,
     stage_access_rules_copy,
     stage_handed_over_reset,
@@ -979,7 +980,7 @@ def _bump_mask_rebuild_generation(
     *,
     previous_masked_columns: Iterable[str] | None = None,
     new_masked_columns: Iterable[str] | None = None,
-    history_table_id: uuid.UUID | None = None,
+    retained_table_ids: Iterable[uuid.UUID] = (),
 ) -> None:
     current = config.get("mask_rebuild_generation")
     config["mask_rebuild_generation"] = (current if isinstance(current, int) else 0) + 1
@@ -994,7 +995,8 @@ def _bump_mask_rebuild_generation(
     pending_folded |= new_folded - previous_folded
     pending_columns = [c for c in new_list if fold_column_name(c) in pending_folded]
     config["pending_masked_columns"] = pending_columns
-    if history_table_id is not None and pending_columns:
+    retained_ids = list(dict.fromkeys(retained_table_ids))
+    if retained_ids and pending_columns:
         raw_by_table = config.get("history_pending_masks_by_table_id")
         by_table: dict[str, list[str]] = (
             {
@@ -1005,8 +1007,9 @@ def _bump_mask_rebuild_generation(
             if isinstance(raw_by_table, dict)
             else {}
         )
-        table_key = str(history_table_id)
-        by_table[table_key] = list(dict.fromkeys([*by_table.get(table_key, []), *pending_columns]))
+        for table_id in retained_ids:
+            table_key = str(table_id)
+            by_table[table_key] = list(dict.fromkeys([*by_table.get(table_key, []), *pending_columns]))
         config["history_pending_masks_by_table_id"] = by_table
     config["mask_rebuild_pending"] = True
     config["materialization_invalidated_at"] = dt.datetime.now(dt.UTC).isoformat()
@@ -1017,10 +1020,14 @@ def _stage_mask_rebuild(
     *,
     previous_masked_columns: Iterable[str] | None = None,
     new_masked_columns: Iterable[str] | None = None,
+    retained_table_ids: Iterable[uuid.UUID] = (),
 ) -> None:
     config["reset_pipeline"] = True
     _bump_mask_rebuild_generation(
-        config, previous_masked_columns=previous_masked_columns, new_masked_columns=new_masked_columns
+        config,
+        previous_masked_columns=previous_masked_columns,
+        new_masked_columns=new_masked_columns,
+        retained_table_ids=retained_table_ids,
     )
 
 
@@ -1029,7 +1036,7 @@ def _stage_disabled_cdc_mask_snapshot(
     *,
     previous_masked_columns: Iterable[str] | None = None,
     new_masked_columns: Iterable[str] | None = None,
-    history_table_id: uuid.UUID | None = None,
+    retained_table_ids: Iterable[uuid.UUID] = (),
 ) -> None:
     config["cdc_mode"] = "snapshot"
     config["reset_pipeline"] = True
@@ -1037,7 +1044,7 @@ def _stage_disabled_cdc_mask_snapshot(
         config,
         previous_masked_columns=previous_masked_columns,
         new_masked_columns=new_masked_columns,
-        history_table_id=history_table_id,
+        retained_table_ids=retained_table_ids,
     )
     config.pop(CDC_SNAPSHOT_LANE_KEY, None)
     config.pop(CDC_RESET_PENDING_KEY, None)
@@ -1048,14 +1055,14 @@ def _stage_handed_over_mask_reset(
     *,
     previous_masked_columns: Iterable[str] | None = None,
     new_masked_columns: Iterable[str] | None = None,
-    history_table_id: uuid.UUID | None = None,
+    retained_table_ids: Iterable[uuid.UUID] = (),
 ) -> None:
     stage_handed_over_reset(config)
     _bump_mask_rebuild_generation(
         config,
         previous_masked_columns=previous_masked_columns,
         new_masked_columns=new_masked_columns,
-        history_table_id=history_table_id,
+        retained_table_ids=retained_table_ids,
     )
 
 
@@ -2593,24 +2600,39 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         if masked_columns_changed:
             will_sync = should_sync if should_sync is not None else instance.should_sync
             requested_masked_columns = validated_data.get("masked_columns")
+
+            def _retained_mask_table_ids(locked: ExternalDataSchema) -> list[uuid.UUID]:
+                if not adds_a_mask:
+                    return []
+                ids: list[uuid.UUID] = [table.id for table in retained_unlinked_tables(locked)]
+                if reseeds_history:
+                    history = registered_history_table(locked)
+                    if history is not None:
+                        ids.append(history.id)
+                return ids
+
             if not is_cdc:
                 validated_data.setdefault("sync_type_config", instance.sync_type_config)
-                stage_locked_config = lambda config, locked: _stage_mask_rebuild(
-                    config,
-                    previous_masked_columns=locked.masked_columns,
-                    new_masked_columns=requested_masked_columns,
-                )
+
+                def _stage_non_cdc(config: dict[str, Any], locked: ExternalDataSchema) -> None:
+                    _stage_mask_rebuild(
+                        config,
+                        previous_masked_columns=locked.masked_columns,
+                        new_masked_columns=requested_masked_columns,
+                        retained_table_ids=_retained_mask_table_ids(locked),
+                    )
+
+                stage_locked_config = _stage_non_cdc
                 if will_sync:
                     trigger_refresh = True
             elif will_sync:
                 # Staged in this save, so capture still finishes the reset if the hand-over after it fails.
                 def _stage_handed_over(config: dict[str, Any], locked: ExternalDataSchema) -> None:
-                    history = registered_history_table(locked) if adds_a_mask and reseeds_history else None
                     _stage_handed_over_mask_reset(
                         config,
                         previous_masked_columns=locked.masked_columns,
                         new_masked_columns=requested_masked_columns,
-                        history_table_id=history.id if history is not None else None,
+                        retained_table_ids=_retained_mask_table_ids(locked),
                     )
 
                 stage_locked_config = _stage_handed_over
@@ -2618,17 +2640,31 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 # Capture does not read a table that does not sync, so the new snapshot is staged in this
                 # save. A self-managed publication takes no snapshot of its own when the table is turned on.
                 def _stage_disabled_cdc(config: dict[str, Any], locked: ExternalDataSchema) -> None:
-                    history = registered_history_table(locked) if adds_a_mask and reseeds_history else None
                     _stage_disabled_cdc_mask_snapshot(
                         config,
                         previous_masked_columns=locked.masked_columns,
                         new_masked_columns=requested_masked_columns,
-                        history_table_id=history.id if history is not None else None,
+                        retained_table_ids=_retained_mask_table_ids(locked),
                     )
 
                 stage_locked_config = _stage_disabled_cdc
                 instance.initial_sync_complete = False
                 validated_data["initial_sync_complete"] = False
+
+        effective_enabled_columns = (
+            validated_data["enabled_columns"] if "enabled_columns" in validated_data else instance.enabled_columns
+        )
+        previous_incremental_field = original_sync_type_config.get("incremental_field")
+        resulting_incremental_field = (instance.sync_type_config or {}).get("incremental_field")
+        previous_primary_keys = original_sync_type_config.get("primary_key_columns")
+        resulting_primary_keys = (instance.sync_type_config or {}).get("primary_key_columns")
+        projection_inputs_changed = enabled_columns_changed or (
+            effective_enabled_columns is not None
+            and (
+                resulting_incremental_field != previous_incremental_field
+                or resulting_primary_keys != previous_primary_keys
+            )
+        )
 
         projection_removed_table_ids: set[uuid.UUID] = set()
         if source.is_direct_query:
@@ -2658,25 +2694,27 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
 
             if direct_engine_adapter is not None and should_sync is False and instance.should_sync is True:
                 direct_engine_adapter.hide_table(instance.table)
-        elif enabled_columns_changed:
+        elif projection_inputs_changed:
             # Warehouse mode: hide newly-disabled columns from HogQL immediately. Restoration
             # (reset to None or re-enabling a column) is deferred to the next sync — Delta may
             # not contain the column yet, so exposing it now would surface all-NULL queries.
-            tables: list[DataWarehouseTable] = []
+            tables_by_id: dict[uuid.UUID, DataWarehouseTable] = {}
             if instance.table is not None:
-                tables.append(instance.table)
-            # A history table (CDC or incremental) stays queryable alongside or after the schema stops writing it,
-            # so unselected columns are pruned and downstream materializations invalidated there too.
+                tables_by_id[instance.table.id] = instance.table
+            # Companion history tables and unlinked former consolidated tables stay queryable alongside
+            # or after mode switches, so unselected columns are pruned and invalidated there too.
             history_table = registered_history_table(instance)
-            if history_table is not None and all(existing.id != history_table.id for existing in tables):
-                tables.append(history_table)
-            for table in tables:
+            if history_table is not None:
+                tables_by_id.setdefault(history_table.id, history_table)
+            for retained_table in retained_unlinked_tables(instance):
+                tables_by_id.setdefault(retained_table.id, retained_table)
+            for table in tables_by_id.values():
                 current_columns = table.columns or {}
                 # A history table also carries its validity and partition columns, which no source column selects.
-                if history_table is not None and table.id == history_table.id:
+                if table.is_history_table:
                     projected_columns = registered_history_columns(
                         current_columns,
-                        validated_data["enabled_columns"],
+                        effective_enabled_columns,
                         instance.primary_key_columns,
                         instance.incremental_field,
                         ph_naming=table.has_ph_history_naming,
@@ -2684,7 +2722,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 else:
                     projected_columns = _filter_dwh_columns_by_enabled_columns(
                         current_columns,
-                        validated_data["enabled_columns"],
+                        effective_enabled_columns,
                         instance.primary_key_columns,
                         instance.incremental_field,
                     )
@@ -2763,7 +2801,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         updated_instance = self._save_merging_sync_type_config(
             instance, validated_data, original_sync_type_config, stage_locked_config
         )
-        if masked_columns_changed or enabled_columns_changed:
+        if masked_columns_changed or projection_inputs_changed:
             from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
 
             invalidate_team_warehouse_projection_revision(updated_instance.team_id)
@@ -2780,7 +2818,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         if masked_columns_changed:
             # Profiles computed before the mask hold plaintext bounds, and the profiler recomputes them only daily.
             history_table = registered_history_table(updated_instance) or history_table_to_drop
-            for table_id in {updated_instance.table_id, history_table.id if history_table else None}:
+            retained_ids = {table.id for table in retained_unlinked_tables(updated_instance)}
+            for table_id in {updated_instance.table_id, history_table.id if history_table else None, *retained_ids}:
                 clear_masked_column_bounds(updated_instance.team_id, table_id, updated_instance.masked_columns)
                 if table_id is not None:
                     tables_to_invalidate_materializations.add(table_id)

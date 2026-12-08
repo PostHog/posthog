@@ -7824,6 +7824,166 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert "email" in bound_fields
         assert "valid_from" not in bound_fields
 
+    def test_retained_consolidated_table_after_cdc_only_enforces_masks_and_selection(self) -> None:
+        from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.load import (
+            _invalidate_masked_materializations_for_schema,
+        )
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        consolidated = DataWarehouseTable.objects.create(
+            name="postgres_accounts",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/accounts/*",
+            queryable_folder="accounts__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "email": {"clickhouse": "Nullable(String)"},
+                "name": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        history_table = DataWarehouseTable.objects.create(
+            name="postgres_accounts_cdc",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/accounts_cdc/*",
+            queryable_folder="accounts_cdc__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "email": {"clickhouse": "Nullable(String)"},
+                "name": {"clickhouse": "Nullable(String)"},
+                "valid_from": {"clickhouse": "DateTime64(6)"},
+                "valid_to": {"clickhouse": "Nullable(DateTime64(6))"},
+            },
+        )
+        history_table.mark_as_history_table(ph_naming=False)
+        history_table.save(update_fields=["options"])
+
+        schema = ExternalDataSchema.objects.create(
+            name="accounts",
+            team=self.team,
+            source=source,
+            table=history_table,
+            should_sync=False,
+            sync_type=ExternalDataSchema.SyncType.CDC,
+            sync_type_config={
+                "cdc_table_mode": "cdc_only",
+                "primary_key_columns": ["id"],
+                "retained_table_ids": [str(consolidated.id)],
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "email", "data_type": "string", "is_nullable": True},
+                        {"name": "name", "data_type": "string", "is_nullable": True},
+                    ]
+                },
+            },
+        )
+
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.data_modeling_api.invalidate_materializations_for_warehouse_table"
+        ) as mock_invalidate:
+            mask_resp = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"masked_columns": ["email"]},
+            )
+        assert mask_resp.status_code == 200, mask_resp.json()
+        schema.refresh_from_db()
+        assert consolidated.id in {call.args[1] for call in mock_invalidate.call_args_list}
+        assert "email" not in consolidated.hogql_definition().fields
+
+        # Reseeding the cdc_only history table unmasks history_table but keeps email hidden on retained consolidated.
+        _invalidate_masked_materializations_for_schema(
+            schema,
+            expected_mask_generation=schema.sync_type_config.get("mask_rebuild_generation"),
+            history_reseeded=True,
+        )
+        assert "email" in history_table.hogql_definition().fields
+        assert "email" not in consolidated.hogql_definition().fields
+
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.data_modeling_api.invalidate_materializations_for_warehouse_table"
+        ) as mock_invalidate:
+            select_resp = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"enabled_columns": ["id"]},
+            )
+        assert select_resp.status_code == 200, select_resp.json()
+        consolidated.refresh_from_db()
+        assert list((consolidated.columns or {}).keys()) == ["id"]
+        assert "name" not in consolidated.hogql_definition().fields
+        assert consolidated.id in {call.args[1] for call in mock_invalidate.call_args_list}
+
+    def test_changing_incremental_field_invalidates_projection_and_cache(self) -> None:
+        from products.warehouse_sources.backend.facade.api import team_warehouse_projection_revision
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        table = DataWarehouseTable.objects.create(
+            name="postgres_tickets",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/tickets/*",
+            queryable_folder="tickets__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "name": {"clickhouse": "Nullable(String)"},
+                "updated_at": {"clickhouse": "DateTime64(6)"},
+            },
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="tickets",
+            team=self.team,
+            source=source,
+            table=table,
+            should_sync=False,
+            enabled_columns=["id", "name"],
+            sync_type=ExternalDataSchema.SyncType.INCREMENTAL,
+            sync_type_config={
+                "primary_key_columns": ["id"],
+                "incremental_field": "updated_at",
+                "incremental_field_type": "datetime",
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "name", "data_type": "string", "is_nullable": True},
+                        {"name": "updated_at", "data_type": "datetime", "is_nullable": False},
+                        {"name": "created_at", "data_type": "datetime", "is_nullable": False},
+                    ]
+                },
+            },
+        )
+
+        before_rev = team_warehouse_projection_revision(self.team.pk)
+        assert before_rev is not None
+        assert "updated_at" in table.hogql_definition().fields
+
+        with (
+            mock.patch.object(DataWarehouseTable, "get_max_value_for_column", return_value="2026-01-01T00:00:00Z"),
+            mock.patch(
+                "products.warehouse_sources.backend.presentation.views.external_data_schema.data_modeling_api.invalidate_materializations_for_warehouse_table"
+            ) as mock_invalidate,
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"incremental_field": "created_at", "incremental_field_type": "datetime"},
+            )
+        assert response.status_code == 200, response.json()
+
+        table.refresh_from_db()
+        schema.refresh_from_db()
+        assert set((table.columns or {}).keys()) == {"id", "name"}
+        assert "updated_at" not in table.hogql_definition().fields
+        assert "materialization_invalidated_at" in (schema.sync_type_config or {})
+        assert table.id in {call.args[1] for call in mock_invalidate.call_args_list}
+        after_rev = team_warehouse_projection_revision(self.team.pk)
+        assert after_rev is not None and after_rev != before_rev
+
     def test_hogql_definition_enforces_current_enabled_columns(self) -> None:
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
         table = DataWarehouseTable.objects.create(

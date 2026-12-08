@@ -1275,6 +1275,18 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.
             table_entries[history_table.id] = (
                 table_entries.get(history_table.id, False) or pending or history_table.id in pending_history_table_ids
             )
+        raw_retained = config.get("retained_table_ids")
+        if isinstance(raw_retained, list):
+            for raw_id in raw_retained:
+                if not isinstance(raw_id, str):
+                    continue
+                try:
+                    retained_id = UUID(raw_id)
+                except ValueError:
+                    continue
+                table_entries[retained_id] = (
+                    table_entries.get(retained_id, False) or pending or retained_id in pending_history_table_ids
+                )
         for pending_table_id in pending_history_table_ids:
             table_entries[pending_table_id] = True
         for table_id, table_pending in table_entries.items():
@@ -1440,12 +1452,21 @@ def team_warehouse_projection_revision(team_id: int) -> str | None:
             if isinstance(raw_history_by_table, dict)
             else None
         )
+        raw_inc = config.get("incremental_field")
         entries.append(
             {
                 "id": str(schema_id),
                 "deleted": bool(deleted),
                 "enabled": sorted(name.lower() for name in enabled_columns if isinstance(name, str))
                 if isinstance(enabled_columns, list)
+                else None,
+                "primary_keys": sorted(
+                    name.lower() for name in (config.get("primary_key_columns") or []) if isinstance(name, str)
+                )
+                if isinstance(enabled_columns, list) and isinstance(config.get("primary_key_columns"), list)
+                else None,
+                "incremental_field": raw_inc.lower()
+                if isinstance(enabled_columns, list) and isinstance(raw_inc, str)
                 else None,
                 "masked": sorted(name.lower() for name in masked_columns if isinstance(name, str))
                 if isinstance(masked_columns, list)
