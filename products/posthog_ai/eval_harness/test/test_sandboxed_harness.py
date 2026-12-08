@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import os
 import sys
-import time
 import asyncio
 import tempfile
+import threading
 import subprocess
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -644,16 +644,24 @@ class TestSandboxChanges:
         stdout = f"src/app/page.tsx\n{runner._SANDBOX_DIFF_MARKER}\n{_PAGE_DIFF}"
         sandbox_class, _ = _sandbox_returning(ExecutionResult(stdout=stdout, stderr="", exit_code=0))
 
+        released = threading.Event()
+
         def stall(*_args: object, **_kwargs: object) -> SimpleNamespace:
-            time.sleep(0.3)
+            released.wait(5)
             return SimpleNamespace(state={"sandbox_id": "sb-1"})
+
+        async def read_then_release() -> AgentArtifacts:
+            try:
+                return await runner._with_sandbox_changes(artifacts, _RUN_ID, context)
+            finally:
+                released.set()
 
         with (
             patch.object(runner, "SANDBOX_CHANGES_TIMEOUT_SECONDS", 0.05),
             patch.object(runner, "get_task_run", side_effect=stall),
             patch.object(runner, "get_sandbox_class_for_sandbox_id", return_value=sandbox_class),
         ):
-            updated = asyncio.run(runner._with_sandbox_changes(artifacts, _RUN_ID, context))
+            updated = asyncio.run(read_then_release())
 
         assert updated == artifacts
 
