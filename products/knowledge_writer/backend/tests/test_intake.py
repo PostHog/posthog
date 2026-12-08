@@ -184,12 +184,16 @@ KEPT_VERSION_LINE = "Presets need v1.2.0 and keep recordings for 90 days."
 UNSTATED_VERSION_LINE = "From v1.3.0, presets keep recordings for 90 days."
 STABLE_VERSION_OF_A_PRERELEASE_LINE = "Since v1.4.0, presets keep recordings for 90 days."
 UNSTATED_VERSION_TITLE = "title: Retention presets from v1.3.0"
+UNSTATED_TWO_PART_VERSION_LINE = "Presets need iOS 15.1 or 15.2 and keep recordings for 90 days."
+DECIMAL_LINE = "Presets keep 0.5 of recordings for 90 days."
 SUPPORTED_QUOTES = {
     NEW_PAGE_LINE: "keep recordings for 90 days",
     UNCHANGED_SOURCE_LINE_CLAIM: "Presets apply to every project",
     KEPT_VERSION_LINE: "keep recordings for 90 days",
     UNSTATED_VERSION_LINE: "keep recordings for 90 days",
     STABLE_VERSION_OF_A_PRERELEASE_LINE: "keep recordings for 90 days",
+    UNSTATED_TWO_PART_VERSION_LINE: "keep recordings for 90 days",
+    DECIMAL_LINE: "recordings for 90 days",
 }
 STRUCTURED_NEW_PAGE_PATCH = "\n".join(
     [
@@ -1318,6 +1322,11 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
             f"\n+{UNSTATED_VERSION_LINE}\n+{UNSTATED_VERSION_LINE}",
             (UNSTATED_VERSION_TITLE, UNSTATED_VERSION_LINE),
             id="against_a_version_only_on_a_line_the_patch_keeps",
+        ),
+        pytest.param(
+            f"-Presets need iOS 15.1.\n+{UNSTATED_TWO_PART_VERSION_LINE}\n+{DECIMAL_LINE}",
+            (UNSTATED_TWO_PART_VERSION_LINE,),
+            id="against_a_two_part_number_only_where_the_text_marks_it_as_a_version",
         ),
     ],
 )

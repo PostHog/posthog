@@ -39,6 +39,15 @@ SOURCE_DIFF_ATTACHMENT_NAME = "knowledge-writer-source.diff"
 SOURCE_FILE_HEADER = "==> {path} <=="
 SOURCE_FILE_HEADER_PATTERN = re.compile(r"^==> [^\n]+ <==$", re.MULTILINE)
 STATED_VERSION_PATTERN = re.compile(r"\bv?(\d+\.\d+\.\d+(?:[.+-]?[0-9A-Za-z]+)*+)")
+TWO_PART_NUMBER = r"(?<![\d.])\d+\.\d+(?!\.?\d)"
+TWO_PART_NUMBER_PATTERN = re.compile(TWO_PART_NUMBER)
+LISTED_TWO_PART_NUMBERS = rf"{TWO_PART_NUMBER}(?:\s*(?:,\s*)?(?:(?:and|or)\s+)?{TWO_PART_NUMBER})*+"
+MARKED_TWO_PART_VERSION_PATTERN = re.compile(
+    r"(?:(?<![A-Za-z0-9])[vV]|\b(?i:versions?|releases?)\s+|(?:[<>=~!]=|~>|\^)\s*"
+    r"|(?<![A-Za-z0-9+#.])(?=[a-z0-9+#.]*[A-Z])[A-Za-z0-9+#.]++\s+|`\s+)"
+    rf"({LISTED_TWO_PART_NUMBERS})|({TWO_PART_NUMBER})(?=\+(?!\d)|\s+(?:or|and)\s+(?:later|newer)\b)"
+)
+STATED_TWO_PART_NUMBER_PATTERN = re.compile(r"(?<![\d.])(\d+\.\d+)(?!\d)")
 HARNESS_FOLDER = ".posthog"
 START_ARGUMENT = "start"
 WRITER_QUOTES_PATH = ".git/writer-quotes.json"
@@ -928,6 +937,18 @@ def version_numbers(text: str) -> set[str]:
     return {match.group(1) for match in STATED_VERSION_PATTERN.finditer(text)}
 
 
+def marked_two_part_versions(line: str) -> set[str]:
+    return {
+        number.group()
+        for marked in MARKED_TWO_PART_VERSION_PATTERN.finditer(line)
+        for number in TWO_PART_NUMBER_PATTERN.finditer(marked.group(1) or marked.group(2))
+    }
+
+
+def two_part_numbers(text: str) -> set[str]:
+    return {match.group(1) for match in STATED_TWO_PART_NUMBER_PATTERN.finditer(text)}
+
+
 def source_diff_part(source_text: str) -> str:
     first_file_header = SOURCE_FILE_HEADER_PATTERN.search(source_text)
     if first_file_header is None:
@@ -948,7 +969,7 @@ def version_line_counts(changed_files: list[dict], *, marker: str) -> Counter[st
         for line in patch.split("\n")
         if line.startswith(marker)
     )
-    return Counter(line for line in marked_lines if version_numbers(line))
+    return Counter(line for line in marked_lines if version_numbers(line) or marked_two_part_versions(line))
 
 
 def added_version_lines(changed_files: list[dict]) -> list[str]:
@@ -958,9 +979,16 @@ def added_version_lines(changed_files: list[dict]) -> list[str]:
 def unstated_version_lines(changed_files: list[dict], source_text: str) -> list[str]:
     removed_counts = version_line_counts(changed_files, marker="-")
     added_counts = version_line_counts(changed_files, marker="+")
+    source_diff = source_diff_part(source_text)
     dropped_text = "\n".join(removed_counts - added_counts)
-    stated_versions = version_numbers(source_diff_part(source_text)) | version_numbers(dropped_text)
-    return [line for line in added_counts - removed_counts if not stated_versions.issuperset(version_numbers(line))]
+    stated_versions = version_numbers(source_diff) | version_numbers(dropped_text)
+    stated_two_part_numbers = two_part_numbers(source_diff) | two_part_numbers(dropped_text)
+    return [
+        line
+        for line in added_counts - removed_counts
+        if not stated_versions.issuperset(version_numbers(line))
+        or not stated_two_part_numbers.issuperset(marked_two_part_versions(line))
+    ]
 
 
 def added_body_lines(patch: str) -> list[str]:
