@@ -85,15 +85,3 @@ def notion_request(
         stream=stream,
         allow_redirects=False,
     )
-
-
-def notion_retry_after_seconds(response: requests.Response) -> int | None:
-    """The wait that Notion asks for on a 429, from ``Retry-After``, which Notion documents as whole seconds."""
-    value = response.headers.get("Retry-After")
-    if value is None:
-        return None
-    value = value.strip()
-    # str.isdigit also accepts characters such as "²" that int() refuses.
-    if not (value.isascii() and value.isdigit()):
-        return None
-    return int(value)

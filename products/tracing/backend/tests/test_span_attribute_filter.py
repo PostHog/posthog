@@ -5,9 +5,15 @@ from posthog.test.base import APIBaseTest, ClickhouseTestMixin
 
 from parameterized import parameterized
 
+from posthog.schema import DateRange, TraceSpansAggregationQuery, TraceSpansQuery
+
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import tag_queries
 from posthog.clickhouse.traces.spans import TRACE_SPANS_DISTRIBUTED_TABLE_SQL, TRACE_SPANS_TABLE_SQL
+
+from products.tracing.backend.aggregation_query_runner import TraceSpansAggregationQueryRunner
+from products.tracing.backend.logic import TraceSpansQueryRunner
+from products.tracing.backend.models import TeamTracingConfig
 
 DATE_FROM = "2026-06-02T07:00:00Z"
 DATE_TO = "2026-06-02T09:00:00Z"
@@ -258,3 +264,95 @@ class TestSpanAttributeFilter(ClickhouseTestMixin, APIBaseTest):
         }
         res = self.client.post(f"/api/projects/{self.team.id}/tracing/spans/query/", body, format="json")
         self.assertEqual(res.status_code, 400, res.content)
+
+
+# (service, span attributes, resource attributes) for the session scope tests.
+SESSION_SPANS = [
+    ("session-on-span", "map('sessionId__str', 's-1')", "map()"),
+    ("session-on-resource", "map()", "map('session.id', 's-1')"),
+    ("session-on-custom-key", "map('app.visit__str', 's-1')", "map()"),
+    ("other-session", "map('sessionId__str', 's-2')", "map()"),
+]
+
+
+class TestSpanSessionScope(ClickhouseTestMixin, APIBaseTest):
+    CLASS_DATA_LEVEL_SETUP = True
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        tag_queries(product="tracing", feature="query")
+        sync_execute("DROP TABLE IF EXISTS trace_spans_distributed")
+        sync_execute("DROP TABLE IF EXISTS trace_spans")
+        sync_execute(TRACE_SPANS_TABLE_SQL())
+        sync_execute(
+            "ALTER TABLE trace_spans ADD COLUMN IF NOT EXISTS "
+            "is_root_span Bool MATERIALIZED (replaceAll(trimRight(parent_span_id, '='), 'A', '')) = ''"
+        )
+        sync_execute(TRACE_SPANS_DISTRIBUTED_TABLE_SQL())
+        TeamTracingConfig.objects.create(team=cls.team, tracing_session_id_attribute_keys=["app.visit"])
+
+        base = dt.datetime(2026, 6, 2, 8, 0, 0)
+        ts_str = base.strftime("%Y-%m-%d %H:%M:%S.%f")
+        end_str = (base + dt.timedelta(milliseconds=5)).strftime("%Y-%m-%d %H:%M:%S.%f")
+        rows = ",".join(
+            f"('019e8754-0000-0000-0000-00000000010{i}', {cls.team.id}, '{_b64((100 + i).to_bytes(16, 'big'))}', "
+            f"'{_b64((100 + i).to_bytes(8, 'big'))}', '', 'root', 2, '{ts_str}', '{end_str}', '{ts_str}', 0, "
+            f"'{service}', {attributes}, {resource_attributes})"
+            for i, (service, attributes, resource_attributes) in enumerate(SESSION_SPANS)
+        )
+        sync_execute(
+            "INSERT INTO trace_spans (uuid, team_id, trace_id, span_id, parent_span_id, name, kind, "
+            "timestamp, end_time, observed_timestamp, status_code, service_name, attributes_map_str, "
+            f"resource_attributes) VALUES {rows}"
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        sync_execute("DROP TABLE IF EXISTS trace_spans_distributed")
+        sync_execute("DROP TABLE IF EXISTS trace_spans")
+        sync_execute(TRACE_SPANS_TABLE_SQL())
+        sync_execute(TRACE_SPANS_DISTRIBUTED_TABLE_SQL())
+        super().tearDownClass()
+
+    def _post(self, endpoint: str, query: dict) -> dict:
+        body = {"query": {"dateRange": {"date_from": DATE_FROM, "date_to": DATE_TO}, **query}}
+        res = self.client.post(f"/api/projects/{self.team.id}/tracing/spans/{endpoint}/", body, format="json")
+        self.assertEqual(res.status_code, 200, res.content)
+        return res.json()
+
+    @parameterized.expand(
+        [
+            ("all_keys_and_both_maps", "s-1", ["session-on-custom-key", "session-on-resource", "session-on-span"]),
+            ("other_session", "s-2", ["other-session"]),
+            ("padded_value", "  s-2 ", ["other-session"]),
+            ("unknown_session", "s-3", []),
+            ("empty_matches_nothing", "", []),
+        ]
+    )
+    def test_session_scope(self, _name, session_id, expected_services):
+        spans = self._post("query", {"rootSpans": False, "sessionId": session_id})
+        self.assertEqual(sorted(row["service_name"] for row in spans["results"]), expected_services)
+        self.assertEqual(self._post("count", {"sessionId": session_id})["count"], len(expected_services))
+
+    def test_session_scope_applies_to_aggregation(self):
+        rows = self._post("aggregate", {"sessionId": "s-1"})["results"]
+        self.assertEqual(
+            sorted(row["service_name"] for row in rows),
+            ["session-on-custom-key", "session-on-resource", "session-on-span"],
+        )
+
+    @parameterized.expand([("spans", TraceSpansQueryRunner), ("aggregation", TraceSpansAggregationQueryRunner)])
+    def test_session_scope_cache_key_follows_configured_keys(self, _name, runner_class):
+        query_class = (
+            TraceSpansAggregationQuery if runner_class is TraceSpansAggregationQueryRunner else TraceSpansQuery
+        )
+        query = query_class(dateRange=DateRange(date_from=DATE_FROM, date_to=DATE_TO), sessionId="s-1")
+        before = runner_class(query=query, team=self.team).get_cache_key()
+
+        TeamTracingConfig.objects.filter(team=self.team).update(tracing_session_id_attribute_keys=["app.other"])
+        self.addCleanup(
+            TeamTracingConfig.objects.filter(team=self.team).update, tracing_session_id_attribute_keys=["app.visit"]
+        )
+
+        self.assertNotEqual(runner_class(query=query, team=self.team).get_cache_key(), before)

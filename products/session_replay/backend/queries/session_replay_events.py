@@ -20,11 +20,8 @@ from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.models.event.new_events_schema import use_new_events_schema
 from posthog.models.team import Team
 
-from products.access_control.backend.property_access_control import (
-    get_restricted_property_names,
-    strip_restricted_properties,
-)
-from products.event_definitions.backend.models.property_definition import PropertyDefinition
+from products.access_control.backend.facade import api as access_control_api
+from products.event_definitions.backend.facade.enums import PropertyDefinitionType
 from products.session_replay.backend.facade.contracts import DEFAULT_EVENT_FIELDS, SessionEventsPage
 from products.session_replay.backend.models.metadata import ONGOING_SESSION_WINDOW_MINUTES, RecordingMetadata
 
@@ -148,8 +145,8 @@ def _latest_session_event_properties_between(
     )
 
     tag_queries(product=Product.REPLAY, feature=Feature.QUERY, team_id=team.pk)
-    restricted_properties = get_restricted_property_names(
-        team_id=team.pk, user=user, property_type=PropertyDefinition.Type.EVENT
+    restricted_properties = access_control_api.get_restricted_property_names(
+        team_id=team.pk, user=user, property_type=PropertyDefinitionType.EVENT
     )
     if use_new_events_schema(team.pk):
         property_names = sorted(_DIAGNOSTIC_PROPERTIES - {"$session_recording_remote_config"} - restricted_properties)
@@ -175,10 +172,9 @@ def _latest_session_event_properties_between(
             return None
         properties = {key: json.loads(value) for key, value in zip(property_names, rows[0][:-1]) if value is not None}
         properties = {key: value for key, value in properties.items() if value is not None and value != ""}
+        temporary_properties = _filter_to_diagnostic_properties(json.loads(rows[0][-1]))
         properties.update(
-            strip_restricted_properties(
-                _filter_to_diagnostic_properties(json.loads(rows[0][-1])), restricted_properties
-            )
+            {key: value for key, value in temporary_properties.items() if key not in restricted_properties}
         )
         return properties
 

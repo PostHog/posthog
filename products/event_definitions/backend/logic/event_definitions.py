@@ -9,6 +9,7 @@ from django.db.models.functions import Substr
 
 from products.event_definitions.backend.facade.contracts import EventMetadataSummary
 from products.event_definitions.backend.models.event_definition import EventDefinition
+from products.event_definitions.backend.models.event_property import EventProperty
 from products.event_definitions.backend.models.property_definition import effective_project_id_expr
 
 
@@ -54,3 +55,9 @@ def get_event_metadata_summaries(
         EventMetadataSummary(name=name, description=description or "", hidden=bool(hidden))
         for name, description, hidden in rows
     ]
+
+
+def get_event_names_with_property(*, team_id: int, property_name: str, limit: int) -> list[str]:
+    return list(
+        EventProperty.objects.filter(team_id=team_id, property=property_name).values_list("event", flat=True)[:limit]
+    )

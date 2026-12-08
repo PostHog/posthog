@@ -6,7 +6,7 @@ import { ModifiedRequest } from '~/common/api/router'
 import type { RedisV2 } from '~/common/redis/redis-v2'
 import { logger } from '~/common/utils/logger'
 import { UUID, UUIDT, delay } from '~/common/utils/utils'
-import { LogRecord } from '~/logs/log-record-avro'
+import type { LogRecord } from '~/logs/log-record-avro'
 import {
     DEFAULT_LOG_TRANSFORMATION_TIMEOUT_MS,
     buildLogRecordGlobals,
@@ -377,8 +377,16 @@ export class CdpApi {
         const router = express.Router()
 
         // API routes (authentication handled globally by middleware)
-        router.post('/api/projects/:team_id/hog_functions/:id/invocations', asyncHandler(this.postFunctionInvocation))
-        router.post('/api/projects/:team_id/hog_flows/:id/invocations', asyncHandler(this.postHogflowInvocation))
+        router.post(
+            '/api/projects/:team_id/hog_functions/:id/invocations',
+            this.refuseWhenTestInvocationsDisabled,
+            asyncHandler(this.postFunctionInvocation)
+        )
+        router.post(
+            '/api/projects/:team_id/hog_flows/:id/invocations',
+            this.refuseWhenTestInvocationsDisabled,
+            asyncHandler(this.postHogflowInvocation)
+        )
         router.post(
             '/api/projects/:team_id/hog_flows/:id/scheduled_invocations',
             asyncHandler(this.postHogflowScheduledInvocation)
@@ -603,6 +611,20 @@ export class CdpApi {
                 res.status(500).json({ error: 'Failed to get function states' })
             }
         }
+
+    private refuseWhenTestInvocationsDisabled = (
+        _req: ModifiedRequest,
+        res: express.Response,
+        next: express.NextFunction
+    ): void => {
+        if (this.config.CDP_API_TEST_INVOCATIONS_DISABLED) {
+            res.status(503).json({
+                error: 'Testing is turned off for now. Try again later. Saved functions and workflows still run.',
+            })
+            return
+        }
+        next()
+    }
 
     private postFunctionInvocation = async (req: ModifiedRequest, res: express.Response): Promise<any> => {
         const requestOrigins = new Set<string>()

@@ -628,7 +628,7 @@ The contract permits up to ten unique repository names and IDs and rejects unkno
 Missing IDs grant nothing; old name-only scopes and stored credentials are not upgraded automatically.
 The run must also have `github_read_access: true` and brokered Git delivery enabled. Missing or invalid API access grants nothing, even when Git reads are enabled.
 The task API cannot write this model field. Old values in run-state JSON are ignored, and existing runs receive no scope during migration. Prompt text and cohort selectors do not supply it.
-Any declared API scope suppresses legacy GitHub token delivery, including refresh, follow-up messages and sibling-token propagation. Keep the field present when withdrawing access; use an empty repository list. Resume remains unsupported. Run creation and startup check resume ancestry and shared Pi sessions, including previously rejected successors. Unscoped histories have no depth limit; checks use one query and read only lineage metadata.
+Any declared API scope suppresses legacy GitHub token delivery, including refresh, follow-up messages and sibling-token propagation. Keep the field present when withdrawing access; use an empty repository list. Resume remains unsupported. Run creation and startup check resume ancestry and shared Pi sessions, including previously rejected successors. A recursive query reads only reachable lineage metadata from the writer, expanding each shared session once. Only missing or null parents are roots; other parent values must be UUID strings. Checks refuse histories above 4,096 reachable runs, including the prospective successor. A refused Pi session attachment rolls back the successor; prewarming returns its normal empty result. Ownership and branch validation run before history admission. A project can have one transaction checking history at a time; other tasks in that project share this budget. Contention or a query exceeding one second returns a retryable 503. The lock lasts until the enclosing database transaction ends; the query timeout is not a transaction deadline. Parent references are capped at 128 serialized characters. Unrelated task history does not count toward that limit. Scheduled attachments gain longer retention only after the history check passes; dispatch waits until retention is ready. Pending preparation appears in overdue metrics. Once due, a preparation still pending five minutes after run creation fails in the existing dispatcher sweep; late finalization cannot reopen it. The user can retry with a new run.
 Rollout must start with a fresh sandbox. API-scoped runs skip repository snapshots even without Git enrollment. Refresh and follow-up handling clear managed GitHub credentials in both the task and control filesystems and preserve credential-free relay routes. Cleanup failure blocks follow-up delivery but does not prevent external grant renewal. Scoped cleanup caps stdout at 1 KiB and discards stderr in the worker. This cannot erase credentials a previously running guest copied elsewhere or inherited in a process environment.
 Bounded task-filesystem commands carry the namespace-entry helper inline, so there is no separate setup command that can emit uncapped output. The same execution timeout covers entry and cleanup.
 Declarations and tokens pin repository IDs. PR get/list responses must match the granted base repository ID and name; forked head repositories are allowed.
@@ -689,9 +689,50 @@ API credentials are revalidated on publication and cannot be passed as Git trans
 After preparing the result and checking the connection, a short transaction locks the task, then the run, matching task completion's lock order. It rechecks the actor, API scope and task deletion, then reads the current grant version and lease. Credential and lease expiry are checked against the clock after that final read. Withdrawal or rotation committed before that release decision discards the result. An already-authorized response cannot be recalled after release. No lock spans GitHub I/O, and no broader token is substituted.
 Explicit request authentication prevents ambient `.netrc` credentials from replacing the grant token. A response hook rejects redirects before Requests can buffer their bodies.
 
-The proxy API route and sandbox client remain unimplemented. Deployment still needs a private TLS path for this endpoint and the executor's outbound network policy.
+The proxy API route is optional. Deployment still needs a private TLS path for this endpoint, the executor's outbound network policy and a sandbox client.
 Before enabling it, deploy the dedicated private listener, verify its network isolation, and prove that public ingress cannot reach it. No current deployment or sandbox client uses this entrypoint.
 Deploy the new cleanup code everywhere before enabling API grant publication; older workers only clear Git credentials.
+
+### GitHub API proxy route
+
+```text
+Guest POST /v1/github/read + run capability
+  -> isolated relay -> mTLS regional proxy
+  -> signed request over private TLS -> dedicated Django executor
+  -> shared GitHub budget -> GitHub with the stored API credential
+```
+
+The proxy authenticates the run, limits concurrency and records admission and completion.
+The Django executor owns API credential injection, current permissions, shared GitHub budgets and result filtering.
+Keeping those checks beside the upstream request avoids a second permission and quota implementation in Go.
+Workers still mint and refresh API credentials. The sandbox receives none of them.
+Git clone/fetch continues to use the separate Go adapter.
+
+Set `github_read` in the proxy configuration to enable the route:
+
+```json
+{
+  "github_read": {
+    "executor_url": "https://github-executor.example.com",
+    "signing_key_file": "/run/egress/github-executor-keys",
+    "ca_file": "/run/egress/github-executor-ca.pem",
+    "request_timeout_seconds": 15
+  }
+}
+```
+
+The signing file contains the dedicated executor keys, comma-separated and newest first, matching `AGENT_EGRESS_GITHUB_JWT_SECRETS`.
+The executor URL must be a fixed HTTPS origin with an explicit CA bundle. The client verifies its certificate, ignores ambient HTTP proxies and refuses redirects.
+Reload replaces the signing key and CA while keeping active concurrency limits.
+
+Only JSON `pull_request_get` and `pull_request_list` requests are accepted, with the fields described above.
+The proxy replaces guest authentication with a service JWT bound to the exact request bytes, team, run, execution, repository and operation.
+Guest cookies and other headers never reach the executor. Responses are capped at 2 MiB; upstream error bodies and headers are discarded except for a bounded numeric `Retry-After`.
+
+Each replica admits at most four API requests, with one per team, from upload through response delivery.
+Uploads are capped at 4 KiB and three seconds. The executor request timeout must be shorter than the proxy request timeout and at most 30 seconds; capability and lease expiry can shorten it further.
+Cancellation closes the executor request. Before returning a result, the proxy verifies run authority again within the registry cache's existing lease bound.
+Omitting `github_read` leaves the route disabled. These process-level tests do not establish deployment isolation or cloud performance.
 
 ## Registration and time
 

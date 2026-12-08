@@ -15,7 +15,7 @@ pub trait MetricsEmitter: Send + Sync {
     async fn emit(&self, token: &str, team_id: i64, payload: &JsValue) -> bool;
 }
 
-/// The implementation reads the whole response body before it returns, as `response.dump()` does in Node.
+/// The implementation drains up to 64 KiB of the response before it returns, as `response.dump()` does in Node.
 #[async_trait]
 pub trait OtlpTransport: Send + Sync {
     async fn post(&self, url: &str, headers: &[(&str, String)], body: &str) -> anyhow::Result<u16>;
