@@ -2045,7 +2045,8 @@ function clientBuildHeader(url: string): Record<string, string> {
 // Requests sent with `fetch` directly add it too.
 export function expectedUserHeader(url: string): Record<string, string> {
     const userUuid = window.POSTHOG_APP_CONTEXT?.current_user?.uuid
-    if (!userUuid || isOAuthMode() || new URL(url, window.location.origin).origin !== window.location.origin) {
+    const { origin } = window.location
+    if (!userUuid || !origin || isOAuthMode() || new URL(url, origin).origin !== origin) {
         return {}
     }
     return { 'X-PostHog-Expected-User': userUuid }
