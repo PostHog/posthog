@@ -61,7 +61,7 @@ func psql(sql string) (string, error) {
 }
 
 func CopyInstanceSettingsToEnv() ([]string, error) {
-	for _, key := range append([]string{"COMPOSE_PROJECT_NAME", "COMPOSE_FILE"}, movedInstanceSettings...) {
+	for _, key := range movedInstanceSettings {
 		_ = os.Unsetenv(key)
 	}
 	out, err := psql("SELECT key, raw_value FROM posthog_instancesetting WHERE key LIKE '" + instanceSettingPrefix + "%'")

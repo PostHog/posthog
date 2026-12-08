@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"os"
 	"time"
 )
 
@@ -34,11 +35,27 @@ type InstallStep struct {
 }
 
 func GetInstallSteps() []InstallStep {
+	// Read before the update steps replace the checkout and the image, so an upgrade event can
+	// report the commit it started from.
+	var previous Commits
+	var telemetryCfg InstallConfig
+	var telemetryOptedOut bool
 	return []InstallStep{
 		{
 			Name: "Send telemetry",
 			Run: func(cfg InstallConfig) InstallResult {
-				SendInstallStartEvent(cfg.Domain)
+				for _, key := range []string{"COMPOSE_PROJECT_NAME", "COMPOSE_FILE"} {
+					_ = os.Unsetenv(key)
+				}
+				telemetryOptedOut = installerTelemetryOptedOut()
+				if telemetryOptedOut {
+					return InstallResult{}
+				}
+				telemetryCfg = telemetryConfig(cfg)
+				if telemetryCfg.IsUpgrade {
+					previous = ReadCommits()
+				}
+				SendStartEvent(telemetryCfg, previous)
 				return InstallResult{Detail: "sent"}
 			},
 			Hidden: true,
@@ -218,7 +235,10 @@ func GetInstallSteps() []InstallStep {
 		{
 			Name: "Send completion telemetry",
 			Run: func(cfg InstallConfig) InstallResult {
-				SendInstallCompleteEvent(cfg.Domain)
+				if telemetryOptedOut || installerTelemetryOptedOut() {
+					return InstallResult{}
+				}
+				SendCompleteEvent(telemetryCfg, previous, ReadCommits())
 				return InstallResult{Detail: "sent"}
 			},
 			Hidden: true,

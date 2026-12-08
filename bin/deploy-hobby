@@ -2,6 +2,33 @@
 
 set -e
 
+installer_telemetry_opted_out() {
+    local value="${OPT_OUT_CAPTURE:-}" line
+    case "${value,,}" in y|yes|t|true|on|1) return 0 ;; esac
+
+    [ -f .env ] || return 1
+    local assignment="^[[:space:]]*(export[[:space:]]+)?OPT_OUT_CAPTURE[[:space:]]*=[[:space:]]*(\"[^\"]*\"|'[^']*'|[^[:space:]#]*)([[:space:]]+#.*)?[[:space:]]*$"
+    value=""
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ "$line" =~ $assignment ]]; then
+            value=${BASH_REMATCH[2]}
+        fi
+    done < .env
+    value="${value#[\"\']}"
+    value="${value%[\"\']}"
+    case "${value,,}" in y|yes|t|true|on|1) return 0 ;; esac
+    return 1
+}
+
+INSTALLER_TELEMETRY_OPTED_OUT=false
+if installer_telemetry_opted_out; then
+    INSTALLER_TELEMETRY_OPTED_OUT=true
+fi
+
+installer_telemetry_enabled() {
+    [ "$INSTALLER_TELEMETRY_OPTED_OUT" = false ] && ! installer_telemetry_opted_out
+}
+
 export DEBIAN_FRONTEND=noninteractive
 
 # Automatically restart without asking.
@@ -81,7 +108,6 @@ for port in 80 443; do
     fi
 done
 
-# send log of this install for continued support!
 # Install telemetry goes to PostHog's own project through capture v1 in one attempt.
 # A failed send never stops the install, which runs under `set -e`.
 send_install_event() {
@@ -101,12 +127,35 @@ send_install_event() {
         \"uuid\": \"$(cat /proc/sys/kernel/random/uuid)\",
         \"distinct_id\": \"${DOMAIN}\",
         \"timestamp\": \"${sent_at}\",
-        \"properties\": {\"domain\": \"${DOMAIN}\"}
+        \"properties\": {\"domain\": \"${DOMAIN}\", \"installer\": \"deploy-hobby\", \"version\": \"${POSTHOG_APP_TAG}\"${2:-}}
     }]
 }" https://us.i.posthog.com/i/v1/analytics/events &> /dev/null || true
 }
 
-send_install_event magic_curl_install_start
+hex_only() {
+    grep -xE '[0-9a-f]{40}' || true
+}
+
+repo_commit_property() (
+    unset GIT_COMMON_DIR
+    local commit
+    commit=$(git -C posthog --git-dir=.git rev-parse --verify HEAD 2>/dev/null | hex_only) || return 0
+    if [ -n "$commit" ]; then
+        printf ', "%s": "%s"' "$1" "$commit"
+    fi
+)
+
+running_commit() {
+    local container image
+    container=$(sudo -E docker-compose -f docker-compose.yml ps -aq web 2>/dev/null | head -n 1)
+    [ -n "$container" ] || return 0
+    image=$(sudo docker inspect --format '{{.Image}}' "$container" 2>/dev/null) || return 0
+    sudo docker run --rm --pull never --network none --entrypoint cat "$image" /code/commit.txt 2>/dev/null | hex_only
+}
+
+if installer_telemetry_enabled; then
+    send_install_event magic_curl_install_start
+fi
 
 # update apt cache
 echo "Grabbing latest apt caches"
@@ -451,8 +500,9 @@ if [ -z "$SKIP_HEALTH_CHECK" ]; then
         echo "⌛️ PostHog looks up! (after ${HEALTH_DURATION} seconds)"
         echo ""
         echo "🎉🎉🎉  Done! 🎉🎉🎉"
-        # send log of this install for continued support!
-        send_install_event magic_curl_install_complete
+        if installer_telemetry_enabled; then
+            send_install_event magic_curl_install_complete ", \"commit\": \"$(running_commit)\"$(repo_commit_property repo_commit), \"stack_started\": true"
+        fi
     else
         HEALTH_EXIT=$?
         echo ""

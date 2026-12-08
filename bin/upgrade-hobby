@@ -2,6 +2,33 @@
 
 set -e
 
+installer_telemetry_opted_out() {
+    local value="${OPT_OUT_CAPTURE:-}" line
+    case "${value,,}" in y|yes|t|true|on|1) return 0 ;; esac
+
+    [ -f .env ] || return 1
+    local assignment="^[[:space:]]*(export[[:space:]]+)?OPT_OUT_CAPTURE[[:space:]]*=[[:space:]]*(\"[^\"]*\"|'[^']*'|[^[:space:]#]*)([[:space:]]+#.*)?[[:space:]]*$"
+    value=""
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ "$line" =~ $assignment ]]; then
+            value=${BASH_REMATCH[2]}
+        fi
+    done < .env
+    value="${value#[\"\']}"
+    value="${value%[\"\']}"
+    case "${value,,}" in y|yes|t|true|on|1) return 0 ;; esac
+    return 1
+}
+
+INSTALLER_TELEMETRY_OPTED_OUT=false
+if installer_telemetry_opted_out; then
+    INSTALLER_TELEMETRY_OPTED_OUT=true
+fi
+
+installer_telemetry_enabled() {
+    [ "$INSTALLER_TELEMETRY_OPTED_OUT" = false ] && ! installer_telemetry_opted_out
+}
+
 # docker-compose reads its settings from .env, but a variable set in the calling shell wins over .env.
 # A shell set up for another compose project, such as the PostHog dev stack, can carry these.
 # COMPOSE_PROJECT_NAME would point this upgrade at that project's containers and volumes.
@@ -357,6 +384,65 @@ fi
 
 export POSTHOG_APP_TAG="${POSTHOG_APP_TAG:-latest}"
 
+send_event() {
+    local sent_at
+    sent_at="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+    curl -o /dev/null --silent --max-time 10 \
+        --header "Content-Type: application/json" \
+        --header "Authorization: Bearer sTMFPsFhdP1Ssg" \
+        --header "PostHog-Sdk-Info: posthog-upgrade-hobby/1.0" \
+        --header "PostHog-Attempt: 1" \
+        --header "PostHog-Request-Id: $(cat /proc/sys/kernel/random/uuid)" \
+        --header "PostHog-Request-Timestamp: ${sent_at}" \
+        -d "{
+    \"created_at\": \"${sent_at}\",
+    \"batch\": [{
+        \"event\": \"$1\",
+        \"uuid\": \"$(cat /proc/sys/kernel/random/uuid)\",
+        \"distinct_id\": \"${DOMAIN}\",
+        \"timestamp\": \"${sent_at}\",
+        \"properties\": {\"domain\": \"${DOMAIN}\", \"installer\": \"upgrade-hobby\", \"version\": \"${POSTHOG_APP_TAG}\"${2:-}}
+    }]
+}" https://us.i.posthog.com/i/v1/analytics/events &> /dev/null || true
+}
+
+# Pass a value on only when it is a full commit hash, so a placeholder such as unknown is left out.
+hex_only() {
+    grep -xE '[0-9a-f]{40}' || true
+}
+
+repo_commit_property() (
+    unset GIT_COMMON_DIR
+    local commit
+    commit=$(git -C posthog --git-dir=.git rev-parse --verify HEAD 2>/dev/null | hex_only) || return 0
+    if [ -n "$commit" ]; then
+        printf ', "%s": "%s"' "$1" "$commit"
+    fi
+)
+
+# The app image records the commit it was built from. A tag such as latest can point at a newer
+# image than the checkout, so the image commit is the code that runs.
+image_commit() {
+    docker run --rm --pull never --network none --entrypoint cat "${1:-$REGISTRY_URL:$POSTHOG_APP_TAG}" /code/commit.txt 2>/dev/null | hex_only
+}
+
+# The web container keeps the image it was created from, so it shows the code that runs even when
+# an earlier pull has already moved the tag.
+running_commit() {
+    local container image
+    container=$(docker-compose ps -aq web 2>/dev/null | head -n 1)
+    image=""
+    if [ -n "$container" ]; then
+        image=$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null) || true
+    fi
+    image_commit "$image"
+}
+
+# The PostgreSQL migration can remove the running web container before pulling the new image.
+if installer_telemetry_enabled; then
+    PREVIOUS_COMMITS=", \"previous_commit\": \"$(running_commit)\"$(repo_commit_property previous_repo_commit)"
+fi
+
 # Check if current compose file uses postgres:12-alpine (needs migration before upgrade)
 if grep -qE 'postgres:12-alpine|postgres:12' posthog/docker-compose.hobby.yml 2>/dev/null; then
     echo ""
@@ -446,6 +532,10 @@ if grep -qE 'postgres:12-alpine|postgres:12' posthog/docker-compose.hobby.yml 2>
         echo "Please complete the manual upgrade before continuing."
         exit 1
     fi
+fi
+
+if installer_telemetry_enabled; then
+    send_event magic_curl_upgrade_start "$PREVIOUS_COMMITS"
 fi
 
 cd posthog
@@ -562,6 +652,9 @@ then
 else
     echo "OK, we are leaving the stack OFFLINE. When you are ready, run ./posthog/bin/merge-objectstorage-hobby"
     echo "to move the old objectstorage data, then 'sudo -E docker-compose up -d --remove-orphans' to start the stack."
+    if installer_telemetry_enabled; then
+        send_event magic_curl_upgrade_complete "$PREVIOUS_COMMITS, \"commit\": \"$(image_commit)\"$(repo_commit_property repo_commit), \"stack_started\": false"
+    fi
     exit
 fi
 
@@ -607,4 +700,7 @@ if [ -f ".pg12_migration_pending" ]; then
 fi
 
 echo "Consider running 'docker system prune -a' to clean up old images and free disk space"
+if installer_telemetry_enabled; then
+    send_event magic_curl_upgrade_complete "$PREVIOUS_COMMITS, \"commit\": \"$(running_commit)\"$(repo_commit_property repo_commit), \"stack_started\": true"
+fi
 echo "PostHog upgraded successfully!"
