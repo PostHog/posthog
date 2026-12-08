@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import logging
 from typing import Any
 
-from posthog.schema import RecordingOrder, RecordingOrderDirection, RecordingsQuery
+from posthog.schema import RecordingOrder, RecordingsQuery
 
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.models.team import Team
@@ -17,8 +16,6 @@ from products.dashboards.backend.widgets.list_widget import ListWidgetPage, run_
 from products.dashboards.backend.widgets.widget_filters import build_event_property_filters_from_widget_filters
 from products.session_replay.backend.facade import api as session_replay_api
 
-logger = logging.getLogger(__name__)
-
 ValidatedSessionReplayListWidgetConfig = dict[str, Any]
 
 ORDER_BY_TO_RECORDING_ORDER: dict[str, RecordingOrder] = {
@@ -31,87 +28,26 @@ ORDER_BY_TO_RECORDING_ORDER: dict[str, RecordingOrder] = {
 }
 
 
-def _build_saved_filter_recordings_query(
-    team: Team,
-    config: ValidatedSessionReplayListWidgetConfig,
-    saved_filter_id: str,
-    user: User | None,
-) -> RecordingsQuery | None:
-    # The saved filter is the source of truth for date range and property filters; the widget only layers
-    # its own sort and limit on top. A playlist the user can't view reads as missing, so it isn't revealed.
-    query = session_replay_api.saved_filter_recordings_query(team, saved_filter_id, user)
-    if query is None:
-        logger.warning("session_replay_widget_saved_filter_not_found", extra={"short_id": saved_filter_id})
-        return None
-    query.limit = config["limit"]
-    query.offset = 0
-    query.order = ORDER_BY_TO_RECORDING_ORDER[config["orderBy"]]
-    query.order_direction = RecordingOrderDirection(config["orderDirection"])
-    return query
+def _recordings_params(team: Team, config: ValidatedSessionReplayListWidgetConfig) -> dict[str, Any]:
+    date_range_raw = config.get("dateRange")
+    date_from = "-7d"
+    if date_range_raw is not None:
+        date_from_value = date_range_raw.get("date_from")
+        if isinstance(date_from_value, str):
+            date_from = date_from_value
 
-
-def _build_collection_session_ids(team: Team, collection_id: str, user: User | None) -> list[str] | None:
-    # The pinned recordings of a collection, or None when it can't be reached (deleted, missing, owned by
-    # another team, or not viewable) so the caller can ignore it. The cap keeps the ClickHouse IN clause small.
-    session_ids = session_replay_api.collection_session_ids(team, collection_id, user, limit=MAX_COLLECTION_SESSION_IDS)
-    if session_ids is None:
-        logger.warning("session_replay_widget_collection_not_found", extra={"short_id": collection_id})
-    return session_ids
-
-
-def _build_recordings_query(
-    team: Team, config: ValidatedSessionReplayListWidgetConfig, user: User | None
-) -> RecordingsQuery:
-    collection_id = config.get("collectionId")
-    collection_session_ids = _build_collection_session_ids(team, collection_id, user) if collection_id else None
-    has_collection = collection_session_ids is not None
-
-    # The query criteria come from the saved filter when one is set; otherwise from the widget's own controls.
-    # A collection (if any) is then layered on as a session-id scope, so the date range / saved filter /
-    # property filters all narrow within the collection.
-    saved_filter_id = config.get("savedFilterId")
-    query = _build_saved_filter_recordings_query(team, config, saved_filter_id, user) if saved_filter_id else None
-
-    if query is None:
-        date_range_raw = config.get("dateRange")
-        date_from = "-7d"
-        if date_range_raw is not None:
-            date_from_value = date_range_raw.get("date_from")
-            if isinstance(date_from_value, str):
-                date_from = date_from_value
-
-        params: dict[str, Any] = {
-            "limit": config["limit"],
-            "offset": 0,
-            "date_from": date_from,
-            "filter_test_accounts": resolve_filter_test_accounts(config, team),
-            "order": ORDER_BY_TO_RECORDING_ORDER[config["orderBy"]],
-            "order_direction": config["orderDirection"],
-        }
-        property_filters = build_event_property_filters_from_widget_filters(config.get("widgetFilters"))
-        if property_filters:
-            params["properties"] = property_filters
-
-        query = session_replay_api.recordings_query_from_params(params)
-
-    if has_collection:
-        query.session_ids = collection_session_ids
-
-    return query
-
-
-def _build_matching_events_query(query: RecordingsQuery) -> dict[str, Any] | None:
-    # The player highlights the events that matched the same filters the list was built from. We ship
-    # the query the backend just resolved (saved-filter playlist included), so the client never has to
-    # reconstruct it; it only adds the session id per row. The matching_events endpoint requires at
-    # least one event/action/event-property filter, so omit the query when there's nothing to match.
-    if not session_replay_api.recordings_query_has_event_filters(query):
-        return None
-
-    payload = query.model_dump(mode="json", exclude_none=True)
-    # The client sets session_ids per recording when opening the player.
-    payload.pop("session_ids", None)
-    return payload
+    params: dict[str, Any] = {
+        "limit": config["limit"],
+        "offset": 0,
+        "date_from": date_from,
+        "filter_test_accounts": resolve_filter_test_accounts(config, team),
+        "order": ORDER_BY_TO_RECORDING_ORDER[config["orderBy"]],
+        "order_direction": config["orderDirection"],
+    }
+    property_filters = build_event_property_filters_from_widget_filters(config.get("widgetFilters"))
+    if property_filters:
+        params["properties"] = property_filters
+    return params
 
 
 def _run_recordings_query(team: Team, query: RecordingsQuery, user: User | None) -> dict[str, Any]:
@@ -127,9 +63,17 @@ def run_session_replay_list_widget(
     include_total_count: bool = True,
 ) -> dict[str, Any]:
     typed_config = validate_widget_config(SESSION_REPLAY_LIST_WIDGET_TYPE, config)
-    # Build once so a saved-filter playlist is fetched/converted only a single time; both the
+    # Resolve once so a saved-filter playlist is fetched/converted only a single time; both the
     # visible page and the count page reuse it via model_copy with just the page limit.
-    query = _build_recordings_query(team, typed_config, user)
+    resolved = session_replay_api.resolve_recordings_query(
+        team,
+        user,
+        params=_recordings_params(team, typed_config),
+        saved_filter_id=typed_config.get("savedFilterId"),
+        collection_id=typed_config.get("collectionId"),
+        collection_limit=MAX_COLLECTION_SESSION_IDS,
+    )
+    query = resolved.query
 
     def fetch_page(page_limit: int) -> ListWidgetPage:
         page_query = query.model_copy(update={"limit": page_limit, "offset": 0})
@@ -148,8 +92,7 @@ def run_session_replay_list_widget(
         log_key="session_replay_widget_total_count_failed",
     )
 
-    matching_events_query = _build_matching_events_query(query)
-    if matching_events_query is not None:
-        result["matchingEventsQuery"] = matching_events_query
+    if resolved.matching_events_query is not None:
+        result["matchingEventsQuery"] = resolved.matching_events_query
 
     return result

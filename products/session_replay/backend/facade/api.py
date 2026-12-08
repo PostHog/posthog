@@ -35,6 +35,7 @@ from products.session_replay.backend.facade.contracts import (
     ReplayBlocksToken,
     ReplayMetadata,
     ReplaySummarySeed,
+    ResolvedRecordingsQuery,
     SavedFilterViews,
     SessionEventsPage,
 )
@@ -72,7 +73,6 @@ __all__ = [
     "RECENT_RUNS",
     "batch_session_exists",
     "bump_stuck_counter",
-    "collection_session_ids",
     "commented_session_ids",
     "compute_params_fingerprint",
     "console_logs",
@@ -118,7 +118,6 @@ __all__ = [
     "replay_proxy_token",
     "retention_period_in_days",
     "retention_violates_entitlement",
-    "saved_filter_recordings_query",
     "saved_filter_view_counts",
     "session_id_lower_bound",
     "session_ids_from_csv",
@@ -168,14 +167,28 @@ def store_pinned_recording_metadata(team: Team, session_ids: list[str]) -> None:
     recordings.store_pinned_recording_metadata(team, session_ids)
 
 
-def saved_filter_recordings_query(team: Team, short_id: str, user: User | None) -> RecordingsQuery | None:
-    """The recordings query a saved filter holds, or None when the user can't view it."""
-    return recordings.saved_filter_recordings_query(team, short_id, user)
+def resolve_recordings_query(
+    team: Team,
+    user: User | None,
+    *,
+    params: Mapping[str, JsonValue],
+    saved_filter_id: str | None = None,
+    collection_id: str | None = None,
+    collection_limit: int,
+) -> ResolvedRecordingsQuery:
+    """The recordings query a list asks for: a saved filter's query when one is set and viewable, else the
+    one `params` describe, scoped to a viewable collection's newest pinned recordings when one is set.
 
-
-def collection_session_ids(team: Team, short_id: str, user: User | None, *, limit: int) -> list[str] | None:
-    """The newest pinned session ids of a collection, or None when the user can't view it."""
-    return recordings.collection_session_ids(team, short_id, user, limit=limit)
+    `params` always supplies the sort and page size.
+    """
+    return recordings.resolve_recordings_query(
+        team,
+        user,
+        params=params,
+        saved_filter_id=saved_filter_id,
+        collection_id=collection_id,
+        collection_limit=collection_limit,
+    )
 
 
 def validate_retention_period(retention_period: str | None) -> bool:
