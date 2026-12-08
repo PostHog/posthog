@@ -22,3 +22,24 @@ export function scannerRailEntries(
         }))
         .sort((a, b) => b.scanner.created_at.localeCompare(a.scanner.created_at))
 }
+
+export type ScannerRailSort = 'newest' | 'oldest' | 'name' | 'observations'
+
+export const scannerName = (scanner: ReplayScannerApi): string => scanner.name || 'Untitled scanner'
+
+export function arrangeScannerRail(
+    entries: ScannerRailEntry[],
+    { onlyCreatedBy, sort }: { onlyCreatedBy: string | null; sort: ScannerRailSort }
+): ScannerRailEntry[] {
+    const kept = onlyCreatedBy ? entries.filter((entry) => entry.scanner.created_by?.uuid === onlyCreatedBy) : entries
+    switch (sort) {
+        case 'oldest':
+            return [...kept].reverse()
+        case 'observations':
+            return [...kept].sort((a, b) => b.scanner.observations_this_period - a.scanner.observations_this_period)
+        case 'name':
+            return [...kept].sort((a, b) => scannerName(a.scanner).localeCompare(scannerName(b.scanner)))
+        default:
+            return kept
+    }
+}

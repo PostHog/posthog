@@ -1,6 +1,8 @@
 import { MOCK_DEFAULT_BASIC_USER, MOCK_DEFAULT_TEAM, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import type { Meta, StoryObj } from '@storybook/react'
+import { waitFor, within } from '@testing-library/dom'
+import userEvent from '@testing-library/user-event'
 import { useActions } from 'kea'
 
 import { dayjs } from 'lib/dayjs'
@@ -13,8 +15,11 @@ import { mswDecorator } from '~/mocks/browser'
 import { billingJson } from '~/mocks/fixtures/_billing'
 import { StartupProgramLabel } from '~/types'
 
+import { expect } from 'storybook/test'
+
 import { replayScannersStoryConfig } from '../__mocks__/replayScannersStoryConfig'
 import {
+    alice,
     freeCreditsUsedQuota,
     freeOnlyLimitReachedScanner,
     observation,
@@ -371,4 +376,39 @@ export const HomeFreeCreditsUsed: StoryObj = {
             },
         }),
     ],
+}
+
+const manyScanners = Array.from({ length: 12 }, (_, index) => ({
+    ...scanners.results[index % scanners.results.length],
+    id: `00000000-0000-0000-0001-${String(index).padStart(12, '0')}`,
+    name: `Scanner ${index + 1}`,
+    created_at: dayjs('2026-05-11T12:00:00Z')
+        .subtract(index * 9, 'day')
+        .toISOString(),
+    created_by: index % 3 === 0 ? { ...MOCK_DEFAULT_BASIC_USER, id: MOCK_DEFAULT_USER.id } : alice,
+}))
+
+export const HomeManyScanners: StoryObj = {
+    parameters: { pageUrl: urls.replayVision(), testOptions: { snapshotBrowsers: [] } },
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/projects/:team_id/vision/scanners/': {
+                    count: manyScanners.length,
+                    next: null,
+                    previous: null,
+                    results: manyScanners,
+                },
+            },
+        }),
+    ],
+    play: async ({ canvasElement }) => {
+        const panelButton = await waitFor(() => {
+            const button = canvasElement.querySelector('[data-attr="vision-home-all-scanners"]')
+            expect(button).toBeTruthy()
+            return button as HTMLElement
+        })
+        await userEvent.click(panelButton)
+        await within(document.body).findByText('Creator')
+    },
 }

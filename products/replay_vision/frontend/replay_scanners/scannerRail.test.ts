@@ -1,5 +1,5 @@
 import type { ReplayScannerApi } from '../generated/api.schemas'
-import { scannerRailEntries } from './scannerRail'
+import { type ScannerRailSort, arrangeScannerRail, scannerRailEntries } from './scannerRail'
 
 function scanner(id: string, createdAt: string, overrides: Partial<ReplayScannerApi> = {}): ReplayScannerApi {
     return {
@@ -30,5 +30,27 @@ describe('scannerRailEntries', () => {
         const entries = scannerRailEntries(scanners, counts)
         expect(entries.map((entry) => entry.scanner.id)).toEqual(['newest', 'middle', 'oldest'])
         expect(entries.find((entry) => entry.scanner.id === 'oldest')?.highlightCount).toBe(oldestCount)
+    })
+
+    const me = { uuid: 'me' } as ReplayScannerApi['created_by']
+    const arrangeable = scannerRailEntries(
+        [
+            scanner('beta', '2026-01-01T00:00:00Z', { observations_this_period: 40, created_by: me }),
+            scanner('alpha', '2026-05-01T00:00:00Z', { observations_this_period: 5 }),
+            scanner('gamma', '2026-03-01T00:00:00Z', { observations_this_period: 90, created_by: me }),
+        ],
+        null
+    )
+
+    test.each<[ScannerRailSort, string | null, string[]]>([
+        ['newest', null, ['alpha', 'gamma', 'beta']],
+        ['oldest', null, ['beta', 'gamma', 'alpha']],
+        ['observations', null, ['gamma', 'beta', 'alpha']],
+        ['name', null, ['alpha', 'beta', 'gamma']],
+        ['newest', 'me', ['gamma', 'beta']],
+    ])('arranges by %s for creator %s', (sort, onlyCreatedBy, expected) => {
+        expect(arrangeScannerRail(arrangeable, { onlyCreatedBy, sort }).map((entry) => entry.scanner.id)).toEqual(
+            expected
+        )
     })
 })

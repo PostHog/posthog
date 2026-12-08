@@ -1,16 +1,25 @@
-import { useValues } from 'kea'
-import { useMemo, useState } from 'react'
+import { useActions, useValues } from 'kea'
+import { useMemo } from 'react'
 
-import { IconChevronDown, IconChevronRight, IconGraph, IconSearch } from '@posthog/icons'
-import { LemonButton, LemonDivider, LemonInput, LemonMenu, LemonMenuItem, LemonSkeleton } from '@posthog/lemon-ui'
+import { IconChevronRight, IconFilter, IconGraph, IconSearch } from '@posthog/icons'
+import { LemonButton, LemonDivider, LemonMenu, LemonMenuItem, LemonSkeleton } from '@posthog/lemon-ui'
 
 import { cn } from 'lib/utils/css-classes'
 import { pluralize } from 'lib/utils/strings'
 import { urls } from 'scenes/urls'
+import { userLogic } from 'scenes/userLogic'
 
 import { visionScannersListLogic } from '../../logics/visionScannersListLogic'
 import { highlightFeedLogic } from '../highlightFeedLogic'
-import { SCANNER_RAIL_LIMIT, type ScannerRailEntry, scannerRailEntries } from '../scannerRail'
+import {
+    SCANNER_RAIL_LIMIT,
+    type ScannerRailEntry,
+    type ScannerRailSort,
+    arrangeScannerRail,
+    scannerRailEntries,
+} from '../scannerRail'
+import { scannerRailLogic } from '../scannerRailLogic'
+import { AllScannersPanel } from './AllScannersPanel'
 import { CreateScannerButton } from './CreateScannerButton'
 import { ScannerStatusLabel } from './ScannerStatusLabel'
 
@@ -25,54 +34,52 @@ function RailRowDetail({ entry }: { entry: ScannerRailEntry }): JSX.Element {
     )
 }
 
-const MENU_SEARCH_THRESHOLD = 15
-
-function MoreScannersMenu({ entries }: { entries: ScannerRailEntry[] }): JSX.Element {
-    const [search, setSearch] = useState('')
-    const query = search.trim().toLowerCase()
-    const matches = query
-        ? entries.filter((entry) => (entry.scanner.name || 'Untitled scanner').toLowerCase().includes(query))
-        : entries
-    const searchItem: LemonMenuItem = {
-        custom: true,
-        label: (
-            <LemonInput
-                type="search"
-                size="small"
-                autoFocus
-                placeholder="Search scanners"
-                value={search}
-                onChange={setSearch}
-                // The menu reads arrow and letter keys for its own navigation; typing belongs to the field.
-                onKeyDown={(event) => event.stopPropagation()}
-                className="m-1"
-                data-attr="vision-home-rail-more-scanners-search"
-            />
-        ),
-    }
-    const scannerItems: LemonMenuItem[] = matches.map((entry) => ({
-        label: entry.scanner.name || 'Untitled scanner',
-        to: urls.replayVision(entry.scanner.id),
-    }))
+function RailFilterMenu({
+    onlyMine,
+    onOnlyMineChange,
+    sort,
+    onSortChange,
+}: {
+    onlyMine: boolean
+    onOnlyMineChange: ((onlyMine: boolean) => void) | null
+    sort: ScannerRailSort
+    onSortChange: (sort: ScannerRailSort) => void
+}): JSX.Element {
+    const sortItem = (value: ScannerRailSort, label: string): LemonMenuItem => ({
+        label,
+        active: sort === value,
+        onClick: () => onSortChange(value),
+    })
     return (
         <LemonMenu
             items={[
-                ...(entries.length > MENU_SEARCH_THRESHOLD ? [searchItem] : []),
-                ...(scannerItems.length > 0
-                    ? scannerItems
-                    : [{ label: 'No scanners match', disabledReason: 'Try another name' }]),
+                onOnlyMineChange && {
+                    title: 'Show',
+                    items: [
+                        { label: 'All scanners', active: !onlyMine, onClick: () => onOnlyMineChange(false) },
+                        { label: 'Only my scanners', active: onlyMine, onClick: () => onOnlyMineChange(true) },
+                    ],
+                },
+                {
+                    title: 'Sort by',
+                    items: [
+                        sortItem('newest', 'Newest first'),
+                        sortItem('oldest', 'Oldest first'),
+                        sortItem('observations', 'Most observations'),
+                        sortItem('name', 'Name'),
+                    ],
+                },
             ]}
-            placement="bottom-start"
-            onVisibilityChange={(visible) => !visible && setSearch('')}
+            placement="bottom-end"
         >
             <LemonButton
-                fullWidth
-                size="small"
-                className="min-h-10"
-                sideIcon={<IconChevronDown />}
-                data-attr="vision-home-rail-more-scanners"
+                size="xsmall"
+                icon={<IconFilter />}
+                active={onlyMine}
+                tooltip={onlyMine ? undefined : onOnlyMineChange ? 'Filter and sort scanners' : 'Sort scanners'}
+                data-attr="vision-home-rail-filter"
             >
-                <span className="font-semibold">{pluralize(entries.length, 'more scanner', 'more scanners')}</span>
+                {onlyMine ? 'Mine' : undefined}
             </LemonButton>
         </LemonMenu>
     )
@@ -96,12 +103,32 @@ export function VisionScannerRail({
         [scanners, highlightCountsByScanner]
     )
 
-    const shown = entries.slice(0, SCANNER_RAIL_LIMIT)
-    const overflow = entries.slice(SCANNER_RAIL_LIMIT)
+    const { user } = useValues(userLogic)
+    const { onlyMine: wantsOnlyMine, sort } = useValues(scannerRailLogic)
+    const { setOnlyMine, setSort } = useActions(scannerRailLogic)
+    const mineCount = entries.filter((entry) => entry.scanner.created_by?.uuid === user?.uuid).length
+    // "Only mine" means something only when the viewer made some of the scanners but not all of them.
+    const canFilterMine = mineCount > 0 && mineCount < entries.length
+    const onlyMine = wantsOnlyMine && canFilterMine
+    const arranged = arrangeScannerRail(entries, { onlyCreatedBy: onlyMine ? (user?.uuid ?? null) : null, sort })
+    const showsFilter = canFilterMine || sort !== 'newest' || entries.length > SCANNER_RAIL_LIMIT
+
+    const shown = arranged.slice(0, SCANNER_RAIL_LIMIT)
+    const overflow = arranged.slice(SCANNER_RAIL_LIMIT)
 
     return (
         <>
-            <h3 className={cn('m-0 text-base font-semibold', headingClassName)}>Scanners</h3>
+            <div className={cn('flex items-center justify-between gap-2', headingClassName)}>
+                <h3 className="m-0 text-base font-semibold">Scanners</h3>
+                {showsFilter && (
+                    <RailFilterMenu
+                        onlyMine={onlyMine}
+                        onOnlyMineChange={canFilterMine ? setOnlyMine : null}
+                        sort={sort}
+                        onSortChange={setSort}
+                    />
+                )}
+            </div>
             <nav className={listClassName} aria-label="Scanners">
                 {scanners.length === 0 && scannersLoading ? (
                     <div className={RAIL_GRID}>
@@ -131,7 +158,7 @@ export function VisionScannerRail({
                         ))}
                         {overflow.length > 0 && (
                             <li className="rounded-lg border bg-surface-primary p-1">
-                                <MoreScannersMenu entries={overflow} />
+                                <AllScannersPanel entries={arranged} onlyMine={onlyMine} />
                             </li>
                         )}
                         {/* Past the limit the header's New scanner is enough, and the rail stays a list of scanners. */}
