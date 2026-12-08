@@ -383,8 +383,13 @@ export function withCheckedHogUrls(html: string): string {
             break
         }
         out += html.slice(i, open)
-        if (html.startsWith('<!--', open)) {
-            const close = html.indexOf('-->', open + 4)
+        const conditional = /^<!--\[if\b[^<>]*\]>/i.exec(html.slice(open, open + 200))
+        if (conditional) {
+            // Email apps read the markup inside a conditional comment, so its variables need the same checks.
+            out += conditional[0]
+            i = open + conditional[0].length
+        } else if (html.startsWith('<!--', open)) {
+            const close = html.indexOf('-->', open + 2)
             const end = close === -1 ? html.length : close + 3
             out += html.slice(open, end)
             i = end
