@@ -17,7 +17,7 @@ from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Exists, OuterRef
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.shortcuts import redirect
 from django.utils import timezone as django_timezone
 from django.utils.html import escape
@@ -1911,7 +1911,7 @@ TOOLBAR_OAUTH_PENDING_AUTHORIZE_SESSION_KEY = "toolbar_oauth_pending_authorize"
 
 
 @require_http_methods(["GET"])
-def toolbar_oauth_authorize(request):
+def toolbar_oauth_authorize(request: HttpRequest) -> HttpResponse:
     """
     Start the toolbar OAuth flow.
 
@@ -1921,6 +1921,8 @@ def toolbar_oauth_authorize(request):
     on that page builds a signed state and redirects there. The client holds the code_verifier and exchanges the
     code for tokens itself.
     """
+    # login_required in urls.py guarantees a signed-in user.
+    user = cast(User, request.user)
     confirm = request.GET.get("confirm")
     if confirm:
         pending = request.session.pop(TOOLBAR_OAUTH_PENDING_AUTHORIZE_SESSION_KEY, None)
@@ -1943,11 +1945,11 @@ def toolbar_oauth_authorize(request):
     if not code_challenge:
         return HttpResponse("You need to pass a ?code_challenge=", status=400)
 
-    team = request.user.team
+    team = user.team
     if not team:
         return HttpResponse("No project found", status=400)
 
-    if not _user_can_access_toolbar(request.user, team):
+    if not _user_can_access_toolbar(user, team):
         return HttpResponse("You don't have access to the toolbar for this project.", status=403)
 
     try:
@@ -1965,19 +1967,19 @@ def toolbar_oauth_authorize(request):
                 "toolbar_oauth_authorize.html",
                 request,
                 context={
-                    "email": request.user.email,
+                    "email": user.email,
                     "domain": urllib.parse.urlparse(app_url).hostname,
                     "redirect_url": app_url,
                     "confirm_url": f"/toolbar_oauth/authorize/?{urllib.parse.urlencode({'confirm': nonce})}",
                 },
             )
 
-        oauth_app = get_or_create_toolbar_oauth_application(user=request.user)
+        oauth_app = get_or_create_toolbar_oauth_application(user=user)
 
         signed_state, _expires_at = build_toolbar_oauth_state(
             ToolbarOAuthState(
                 nonce=new_state_nonce(),
-                user_id=request.user.id,
+                user_id=user.id,
                 team_id=team.id,
                 app_url=app_url,
             )
