@@ -877,6 +877,7 @@ class TestDataQualityCheckAPI(APIBaseTest):
 
     def test_a_metadata_edit_leaves_the_definition_and_its_author_alone(self) -> None:
         check = self._create_check()
+        self.client.force_login(self._create_user("metadata-editor@example.com"))
 
         response = self.client.patch(f"{self.url}/{check.id}/", {"description": "why this matters", "tags": ["core"]})
 
@@ -884,17 +885,19 @@ class TestDataQualityCheckAPI(APIBaseTest):
         check.refresh_from_db()
         assert check.description == "why this matters"
         assert check.fingerprint == response.json()["fingerprint"]
-        assert check.definition_author is None
+        assert check.definition_author == self.user
 
     def test_editing_the_assertion_records_who_authorized_it(self) -> None:
         # Automated runs of a check that reads beyond its subject execute as this user, so it has to
         # be whoever last changed what the check reads, not whoever created it.
         check = self._create_check()
+        editor = self._create_user("assertion-editor@example.com")
+        self.client.force_login(editor)
 
         self.client.patch(f"{self.url}/{check.id}/", {"check_type": CheckType.UNIQUE})
 
         check.refresh_from_db()
-        assert check.definition_author == self.user
+        assert check.definition_author == editor
 
     def test_editing_into_another_active_definition_writes_nothing(self) -> None:
         taken = self._create_check(check_type=CheckType.UNIQUE, name="orders_customer_id_unique")
@@ -1805,7 +1808,7 @@ class TestDataQualityCheckAPI(APIBaseTest):
         assert check.config == concurrent_config
         assert check.fingerprint == concurrent_fingerprint
         assert check.description == ""
-        assert check.definition_author is None
+        assert check.definition_author == self.user
 
     def _suite_with_two_runs(self, allowed: DataWarehouseSavedQuery) -> DataQualitySuiteRun:
         suite = DataQualitySuiteRun.objects.for_team(self.team.id).create(

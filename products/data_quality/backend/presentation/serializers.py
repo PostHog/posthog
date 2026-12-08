@@ -5,7 +5,7 @@ per-type ``config`` shape is validated against the registry's JSON schema rather
 union: a new check type must not need a serializer change.
 """
 
-from typing import Any
+from typing import Any, cast
 
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
@@ -14,6 +14,7 @@ from rest_framework.exceptions import ErrorDetail
 from rest_framework.settings import api_settings
 
 from posthog.api.shared import UserBasicSerializer
+from posthog.models.user import User
 
 from ..facade import api
 from ..facade.enums import CheckSeverity, CheckType, CreatedSource, DataQualityScheduleInterval, SubjectType
@@ -266,12 +267,11 @@ class DataQualityCheckSerializer(serializers.ModelSerializer):
         return attrs
 
     def update(self, instance: DataQualityCheck, validated_data: dict) -> DataQualityCheck:
-        request = self.context.get("request")
         try:
             return api.edit_check(
                 team=self.context["get_team"](),
                 check=instance,
-                editor=getattr(request, "user", None) if request else None,
+                editor=cast(User, self.context["request"].user),
                 authorize=self.context.get("authorize_check_edit"),
                 **validated_data,
             )

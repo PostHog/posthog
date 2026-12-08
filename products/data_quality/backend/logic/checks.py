@@ -148,7 +148,7 @@ def _require_selectable_posthog_column(subject: SubjectRef, column_name: str) ->
 def upsert_check(
     *,
     team: Team,
-    user: User | None,
+    user: User,
     subject_type: str,
     subject_uuid: str,
     check_type: str,
@@ -184,6 +184,7 @@ def upsert_check(
                 check = DataQualityCheck.objects.for_team(team.id).create(
                     team=team,
                     created_by=user,
+                    definition_author=user,
                     subject_type=subject_type,
                     subject_name=subject.name,
                     subject_status=SubjectStatus.ACTIVE,
@@ -253,7 +254,7 @@ def edit_check(
     *,
     team: Team,
     check: DataQualityCheck,
-    editor: User | None,
+    editor: User,
     authorize: Callable[[DataQualityCheck], None] | None = None,
     **fields: Any,
 ) -> DataQualityCheck:
@@ -291,7 +292,7 @@ def edit_check(
 def _commit_edit(
     team: Team,
     check: DataQualityCheck,
-    editor: User | None,
+    editor: User,
     requested: dict[str, Any],
     candidate: _CandidateDefinition,
 ) -> DataQualityCheck:
