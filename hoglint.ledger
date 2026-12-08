@@ -145,7 +145,6 @@ contracts-no-django	products.alerts.backend.facade.contracts	django.forms	1
 contracts-no-django	products.alerts.backend.facade.contracts	django.http.multipartparser	1
 contracts-no-django	products.alerts.backend.facade.contracts	django.http.request	1
 contracts-no-django	products.alerts.backend.facade.contracts	django.http.response	1
-contracts-no-django	products.alerts.backend.facade.contracts	django.middleware.csrf	1
 contracts-no-django	products.alerts.backend.facade.contracts	django.middleware.gzip	1
 contracts-no-django	products.alerts.backend.facade.contracts	django.shortcuts	1
 contracts-no-django	products.alerts.backend.facade.contracts	django.template	1
@@ -2041,11 +2040,8 @@ drives	product_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_
 drives	product_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_insight_actors_query_runner	query-kind(TrendsQuery)	7
 drives	product_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_query_runner	name(TrendsQueryRunner)	2
 drives	product_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_query_runner	query-kind(TrendsQuery)	4
-drives	product_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_alert_check_helpers	query-kind(TrendsQuery)	1
 drives	product_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_alert_evaluation	query-kind(TrendsQuery)	5
 drives	product_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_metrics_alerts	query-kind(TrendsQuery)	1
-drives	product_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_trends_absolute_alerts	query-kind(TrendsQuery)	2
-drives	product_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_trends_relative_alerts	query-kind(TrendsQuery)	1
 drives	product_analytics:backend/hogql_queries/	products.actions.backend.tests.api.test_action	query-kind(TrendsQuery)	9
 drives	product_analytics:backend/hogql_queries/	products.alerts.backend.tests.api.test_alert	query-kind(TrendsQuery)	1
 drives	product_analytics:backend/hogql_queries/	products.analytics_platform.backend.lazy_computation.tests.test_lazy_computation_executor	name(TrendsQueryRunner)	2
@@ -2087,11 +2083,8 @@ drives	web_analytics:backend/hogql_queries/	posthog.hogql.functions.test.test_tr
 drives	web_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_dashboard_filters_overrides	query-kind(TrendsQuery)	1
 drives	web_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_insight_actors_query_runner	query-kind(TrendsQuery)	7
 drives	web_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_query_runner	query-kind(TrendsQuery)	4
-drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_alert_check_helpers	query-kind(TrendsQuery)	1
 drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_alert_evaluation	query-kind(TrendsQuery)	5
 drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_metrics_alerts	query-kind(TrendsQuery)	1
-drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_trends_absolute_alerts	query-kind(TrendsQuery)	2
-drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_trends_relative_alerts	query-kind(TrendsQuery)	1
 drives	web_analytics:backend/hogql_queries/	products.actions.backend.tests.api.test_action	query-kind(TrendsQuery)	9
 drives	web_analytics:backend/hogql_queries/	products.alerts.backend.tests.api.test_alert	query-kind(TrendsQuery)	1
 drives	web_analytics:backend/hogql_queries/	products.cohorts.backend.models.test.test_util	query-kind(TrendsQuery)	1
@@ -3318,8 +3311,6 @@ facade-signature	products.access_control.backend.facade.subject_access_control	S
 facade-signature	products.access_control.backend.facade.subject_access_control	SubjectAccessControl.seed_narrowed_access_controls	param:rows_by_object	products.access_control.backend.models.access_control.AccessControl	1
 facade-signature	products.access_control.backend.facade.subject_access_control	SubjectAccessControl.team_access_controls	return	builtins.object	1
 facade-signature	products.access_control.backend.facade.subject_access_control	SubjectAccessControl.team_access_controls	return	products.access_control.backend.models.access_control.AccessControl	1
-facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.access_level_for_object	param:explicit	?	1
-facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.access_level_for_object	param:specific_only	?	1
 facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.check_access_level_for_object	param:explicit	?	1
 facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.filter_and_annotate_file_system_queryset	param:queryset	django.db.models.query.QuerySet	1
 facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.filter_and_annotate_file_system_queryset	param:queryset	posthog.models.file_system.file_system.FileSystem	1
@@ -3330,7 +3321,6 @@ facade-signature	products.access_control.backend.facade.user_access_control	User
 facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.get_user_access_level	param:explicit	?	1
 facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.object_ids_matching	param:predicate	builtins.object	1
 facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.object_ids_matching	param:predicate	products.access_control.backend.models.access_control.AccessControl	1
-facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.specific_access_level_for_object	param:explicit	?	1
 facade-signature	products.access_control.backend.facade.user_access_control	visible_teams_for_user	return	django.db.models.query.QuerySet	1
 facade-signature	products.actions.backend.facade.api	readable_action_ids	param:required_level	typing.Any	1
 facade-signature	products.actions.backend.facade.api	search_actions	return	typing.Any	1
@@ -6280,6 +6270,8 @@ removed:public-surface	dashboards	products.session_replay.backend.api.session_re
 removed:public-surface	dashboards	products.session_replay.backend.api.session_recording_api.run_recordings_list_query	1
 removed:public-surface	dashboards	products.session_replay.backend.logic.recording_listing.RecordingsListingResult	1
 removed:public-surface	dashboards	products.session_replay.backend.logic.recording_listing.list_recordings_from_query	1
+removed:public-surface	dashboards	products.session_replay.backend.logic.recordings_query_params.filter_from_params_to_query	1
+removed:public-surface	dashboards	products.session_replay.backend.logic.recordings_query_params.recordings_query_has_event_filters	1
 removed:public-surface	dashboards	products.session_replay.backend.models.session_recording.SessionRecording	1
 removed:public-surface	dashboards	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	1
 removed:public-surface	dashboards	products.session_replay.backend.models.session_recording_playlist_item.SessionRecordingPlaylistItem	1
@@ -6300,6 +6292,7 @@ removed:public-surface	error_tracking	products.session_replay.backend.facade.tes
 removed:public-surface	experiments	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	experiments	products.session_replay.backend.data_retention.retention_period_in_days	1
 removed:public-surface	experiments	products.session_replay.backend.facade.testing.produce_replay_summary	1
+removed:public-surface	experiments	products.session_replay.backend.logic.data_retention.retention_period_in_days	1
 removed:public-surface	experiments	products.session_replay.backend.models.session_recording.SessionRecording	1
 removed:public-surface	experiments	products.session_replay.backend.queries.session_replay_events.SessionReplayEvents	1
 removed:public-surface	experiments	products.session_replay.backend.queries.session_replay_events.uuidv7_session_lower_bound	1
@@ -6314,6 +6307,7 @@ removed:public-surface	product_tours	products.feature_flags.backend.models.featu
 removed:public-surface	product_tours	products.surveys.backend.models.Survey	1
 removed:public-surface	replay_vision	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	replay_vision	products.session_replay.backend.facade.testing.produce_replay_summary	1
+removed:public-surface	replay_vision	products.session_replay.backend.logic.playlist_filters.convert_filters_to_recordings_query	1
 removed:public-surface	replay_vision	products.session_replay.backend.models.metadata.RecordingMetadata	1
 removed:public-surface	replay_vision	products.session_replay.backend.models.session_recording.SessionRecording	1
 removed:public-surface	replay_vision	products.session_replay.backend.playlist_filters.convert_filters_to_recordings_query	1

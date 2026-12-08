@@ -18,6 +18,7 @@ from rest_framework import status
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.test import APIClient
 
+from posthog.api.query_access_check import QUERY_GATE_METRIC
 from posthog.api.sharing import (
     SHARING_RESOURCE_ACCESS_CHECKS,
     _assert_every_shareable_resource_is_gated,
@@ -2575,6 +2576,34 @@ class TestSharingPublishGate(APIBaseTest):
             assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
             assert denied_table in str(response.json())
             assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
+
+    @parameterized.expand(
+        [
+            ("source_kind_set", {"kind": "HogQLQuery"}, "validated"),
+            ("source_kind_omitted", {}, "validated"),
+            ("upgrade_fails", {"kind": "HogQLQuery", "values": {"x": {"kind": []}}}, "raw_fallback"),
+        ]
+    )
+    def test_data_visualization_source_is_gated_as_execution_resolves_it(
+        self, _name: str, source_fields: dict, lookup: str
+    ):
+        AccessControl.objects.create(team=self.team, resource="logs", access_level="none")
+        self.insight.query = {
+            "kind": "DataVisualizationNode",
+            "source": {**source_fields, "query": "SELECT body FROM logs"},
+        }
+        self.insight.save()
+        metrics_client = MagicMock()
+
+        with patch("posthog.api.query_access_check.posthoganalytics.default_client", metrics_client):
+            response = self._enable_sharing("insight")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "logs" in str(response.json())
+        assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
+        metrics_client.metrics.count.assert_any_call(
+            QUERY_GATE_METRIC, 1, attributes={"lookup": lookup, "outcome": "denied"}
+        )
 
     @parameterized.expand([("denied",), ("allowed",)])
     def test_runner_level_resource_access_gates_publishing(self, case: str):

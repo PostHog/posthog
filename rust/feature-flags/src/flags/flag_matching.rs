@@ -40,6 +40,7 @@ use crate::metrics::consts::{
     FLAG_REALTIME_COHORT_QUERY_ERROR_COUNTER, FLAG_REALTIME_COHORT_QUERY_TIME,
     PROPERTY_CACHE_HITS_COUNTER, PROPERTY_CACHE_MISSES_COUNTER,
 };
+use crate::persons::probe::PersonhogProbe;
 use crate::properties::property_matching::{match_property, PropertyMatchingContext};
 use crate::properties::property_models::{PropertyFilter, PropertyType};
 use crate::rayon_dispatcher::RayonDispatcher;
@@ -561,6 +562,8 @@ pub struct FeatureFlagMatcher {
     /// Every persons DB call in this evaluation fails once this instant passes. `None` leaves
     /// each call bounded only by the pool acquire timeout and statement_timeout.
     persons_db_deadline: Option<Instant>,
+    /// Makes the personhog calls beside a sampled share of the Postgres property fetches.
+    personhog_probe: Option<PersonhogProbe>,
 }
 
 /// Lightweight snapshot of a flag's identity fields, saved before moving
@@ -922,6 +925,7 @@ impl FeatureFlagMatcher {
             timezone: Tz::UTC,
             now: Utc::now(),
             persons_db_deadline: None,
+            personhog_probe: None,
         }
     }
 
@@ -1009,6 +1013,11 @@ impl FeatureFlagMatcher {
     /// Gives all persons DB work in this evaluation one shared deadline.
     pub fn with_persons_db_deadline(mut self, deadline: Option<Instant>) -> Self {
         self.persons_db_deadline = deadline;
+        self
+    }
+
+    pub fn with_personhog_probe(mut self, probe: Option<PersonhogProbe>) -> Self {
+        self.personhog_probe = probe;
         self
     }
 
@@ -3201,6 +3210,16 @@ impl FeatureFlagMatcher {
         let group_timer = common_metrics::timing_guard(FLAG_GROUP_CACHE_FETCH_TIME, &[]);
         let group_data = self.prepare_group_data(flags)?;
         group_timer.fin();
+
+        if let Some(probe) = &self.personhog_probe {
+            probe.sample(
+                self.team_id,
+                &self.distinct_id,
+                &static_cohort_ids,
+                &group_data,
+                self.persons_db_deadline,
+            );
+        }
 
         // Single DB operation for properties and cohorts
         let db_fetch_timer = common_metrics::timing_guard(FLAG_DB_PROPERTIES_FETCH_TIME, &[]);

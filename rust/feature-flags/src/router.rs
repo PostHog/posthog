@@ -8,6 +8,7 @@ use std::{
 
 use crate::billing::{BillingAggregator, FeatureFlagsLimiter, SessionReplayLimiter};
 use crate::database_pools::DatabasePools;
+use crate::persons::probe::PersonhogProbe;
 use axum::{
     error_handling::HandleErrorLayer,
     extract::{DefaultBodyLimit, Extension, Request},
@@ -149,6 +150,7 @@ pub struct State {
     /// configured (e.g. local dev without FLAGS_SECRET_KEYS/SECRET_KEY); in that
     /// case encrypted payloads cannot be served and the handler errors.
     pub flag_payload_decryptor: Option<FlagPayloadDecryptor>,
+    pub personhog_probe: Option<PersonhogProbe>,
 }
 
 impl State {
@@ -419,6 +421,13 @@ where
         Err(e) => panic!("Invalid FLAGS_SECRET_KEYS configuration: {e}"),
     };
 
+    let personhog_probe = PersonhogProbe::from_config(
+        &config.personhog_addr,
+        Duration::from_millis(config.personhog_timeout_ms),
+        config.personhog_probe_percentage,
+    )
+    .unwrap_or_else(|e| panic!("Invalid personhog probe configuration: {e}"));
+
     let state = State {
         redis_client,
         dedicated_redis_client,
@@ -451,6 +460,7 @@ where
         billing_aggregator,
         body_logger,
         flag_payload_decryptor,
+        personhog_probe,
     };
 
     // Very permissive CORS policy, as old SDK versions
