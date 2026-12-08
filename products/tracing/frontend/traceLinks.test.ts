@@ -1,12 +1,8 @@
-import { combineUrl, router } from 'kea-router'
+import { combineUrl } from 'kea-router'
 
-import api from 'lib/api'
+import { dayjs } from 'lib/dayjs'
 
-import { initKeaTests } from '~/test/init'
-
-import { traceLookupDateRange, tracingUrlForService, tracingUrlForSession } from './traceLinks'
-import { TRACING_SCENE_VIEWER_ID, tracingFiltersLogic } from './tracingFiltersLogic'
-import { tracingSceneLogic } from './tracingSceneLogic'
+import { traceLookupDateRange, tracingUrlForRecording, tracingUrlForService } from './traceLinks'
 
 describe('traceLinks', () => {
     it('traceLookupDateRange bounds the lookup to ±1h around the hint', () => {
@@ -35,33 +31,19 @@ describe('traceLinks', () => {
         })
     })
 
-    describe('tracingUrlForSession', () => {
-        let sceneLogic: ReturnType<typeof tracingSceneLogic.build> | undefined
-
-        beforeEach(() => {
-            initKeaTests()
-            jest.spyOn(api.tracing, 'listSpans').mockResolvedValue({ results: [], hasMore: false })
-            jest.spyOn(api.tracing, 'sparkline').mockResolvedValue({ results: [] })
-            jest.spyOn(api.tracing, 'count').mockResolvedValue({ count: 0, traceCount: 0 })
-            jest.spyOn(api.tracing, 'aggregate').mockResolvedValue({ results: [], compare: null })
-            jest.spyOn(api.tracing, 'durationHistogram').mockResolvedValue({ results: [] })
-        })
-
-        afterEach(() => {
-            sceneLogic?.unmount()
-            jest.restoreAllMocks()
-        })
-
-        it('opens the tracing scene filtered to the session and the window', () => {
-            // A link the scene can't decode opens tracing unfiltered, which shows other sessions' spans.
-            const dateRange = { date_from: '2026-06-11T07:55:00.000Z', date_to: '2026-06-11T09:05:00.000Z' }
-            router.actions.push(tracingUrlForSession('0192-session-id', { dateRange }))
-            sceneLogic = tracingSceneLogic()
-            sceneLogic.mount()
-
-            const filters = tracingFiltersLogic({ id: TRACING_SCENE_VIEWER_ID }).values
-            expect(filters.dateRange).toEqual(dateRange)
-            expect(filters.sessionId).toEqual('0192-session-id')
+    describe('tracingUrlForRecording', () => {
+        it('scopes to the session over the recording padded by five minutes each side', () => {
+            const url = tracingUrlForRecording(
+                '0192-session-id',
+                dayjs('2026-06-11T08:00:00.000Z'),
+                dayjs('2026-06-11T09:00:00.000Z')
+            )
+            const params = combineUrl(url).searchParams
+            expect(params.sessionId).toEqual('0192-session-id')
+            expect(JSON.parse(params.dateRange)).toEqual({
+                date_from: '2026-06-11T07:55:00.000Z',
+                date_to: '2026-06-11T09:05:00.000Z',
+            })
         })
     })
 })
