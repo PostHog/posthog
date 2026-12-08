@@ -322,7 +322,7 @@ def _execute_compiled(
         return CheckOutcome(status=CheckRunStatus.ERRORED, error=STAGED_FILES_UNREADABLE)
 
     try:
-        response = _query(check, subject, compiled, team, authorization, staged, database)
+        response = _query(check, subject, compiled, team, authorization, database)
     except Exception as err:
         if not reused or database_cache is None or not names_a_missing_column(err):
             raise
@@ -330,7 +330,7 @@ def _execute_compiled(
         fresh = _database(team, staged, authorization, database_cache)
         if fresh is None or (authorization.bypass and not _reads_only_its_subject(check, subject, team, fresh)):
             raise
-        response = _query(check, subject, compiled, team, authorization, staged, fresh)
+        response = _query(check, subject, compiled, team, authorization, fresh)
     return _interpret(compiled, check.config, response.results, response.columns or [])
 
 
@@ -340,7 +340,6 @@ def _query(
     compiled: CompiledCheck,
     team: Team,
     authorization: _Authorization,
-    staged: StagedSubjectOverride | None,
     database: Database,
 ) -> HogQLQueryResponse:
     with tags_context(
@@ -363,14 +362,6 @@ def _query(
             modifiers=modifiers,
             bypass_warehouse_access_control=authorization.bypass,
         )
-        if staged is not None:
-            return execute_hogql_query(
-                query=compiled.query,
-                team=team,
-                query_type=QUERY_TYPE,
-                modifiers=modifiers,
-                context=context,
-            )
         return execute_hogql_query(
             query=compiled.query,
             team=team,

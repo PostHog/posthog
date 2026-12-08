@@ -290,11 +290,12 @@ class TestCheckRunner(BaseTest):
             if audit_staged
             else None
         )
-        with patch(RUNNER_QUERY, return_value=_Response(["failure_count", "observed_value"], [3, 3])):
+        with patch(RUNNER_QUERY, return_value=_Response(["failure_count", "observed_value"], [3, 3])) as query:
             run_check(check, self.suite_run, self.team, staged=staged)
 
         run = DataQualityCheckRun.objects.for_team(self.team.id).get(quality_check=check)
         assert (run.compiled_query, run.audited_staged_refresh) == (expected, audit_staged)
+        assert query.call_args.kwargs["user"] == self.user
 
     def test_a_staged_run_still_audits_when_its_replay_query_cannot_be_built(self) -> None:
         self._materialize_view()
@@ -385,6 +386,7 @@ class TestCheckRunner(BaseTest):
             ("stored_table_column", SubjectType.TABLE, CheckType.NOT_NULL, "customer_id", False),
             ("unknown_table_column", SubjectType.TABLE, CheckType.NOT_NULL, "customer", True),
             ("dotted_table_column", SubjectType.TABLE, CheckType.NOT_NULL, "customer.email", True),
+            ("star_column", SubjectType.TABLE, CheckType.NOT_NULL, "*", True),
             ("row_count_ignores_its_column", SubjectType.TABLE, CheckType.ROW_COUNT, "customer.email", False),
             ("non_materialized_view", SubjectType.VIEW, CheckType.NOT_NULL, "customer_id", True),
         ]

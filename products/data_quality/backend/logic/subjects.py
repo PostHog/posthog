@@ -258,7 +258,10 @@ def _stored_subject_id(table: Table, subject_type: SubjectType) -> str | None:
 def _resolves_to_a_stored_field(
     database: Database, team_id: int, subject: SubjectRef, table: Table, column_name: str
 ) -> bool:
-    query = ast.SelectQuery(select=[column(column_name)], select_from=subject_source(subject))
+    selected = column(column_name)
+    if "*" in selected.chain:
+        return False
+    query = ast.SelectQuery(select=[selected], select_from=subject_source(subject))
     context = HogQLContext(
         team_id=team_id, database=database, bypass_warehouse_access_control=True, enable_select_queries=True
     )
