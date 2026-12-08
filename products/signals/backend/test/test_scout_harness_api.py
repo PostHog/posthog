@@ -24,6 +24,7 @@ from rest_framework import status
 from social_django.models import UserSocialAuth
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
+from posthog.constants import AvailableFeature
 from posthog.egress.browserless.transport import BrowserlessEgressBudgetExhausted
 from posthog.mcp_tool_definitions import get_mcp_tool_definitions
 from posthog.models import OAuthApplication
@@ -47,6 +48,7 @@ from posthog.temporal.oauth import (
 )
 from posthog.test.anti_ssrf import mock_anti_ssrf_dns_lookup
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
 from products.engineering_analytics.backend.facade.contracts import GitHubTeamMembership, GitHubTeamRoster
 from products.signals.backend.daily_limit import DailyReportLimitGate
@@ -1795,6 +1797,34 @@ class TestScoutHarnessConfigWriteScopesAPI(APIBaseTest):
             "max_report_actions_per_day": config.max_report_actions_per_day,
         }
         assert stored == (requested if expected == status.HTTP_200_OK else before)
+
+    @parameterized.expand([("report_actions", ["make_it_green"], []), ("max_messages_per_day", 5, 3)])
+    def test_scout_grants_use_access_after_the_lock(
+        self, field: str, before: list[str] | int, requested: list[str] | int
+    ) -> None:
+        config = self._config(**{field: before})
+        self._authored_by(self._other_member())
+        self._become_admin()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        create_access_control(
+            team_id=self.team.id, resource="project", resource_id=str(self.team.id), access_level="member"
+        )
+        create_access_control(team_id=self.team.id, resource="llm_skill", access_level="none")
+
+        with patch(
+            "products.signals.backend.scout_harness.views.guard_scout_lifecycle_fields",
+            side_effect=lambda **_: OrganizationMembership.objects.filter(pk=self.organization_membership.pk).update(
+                level=OrganizationMembership.Level.MEMBER
+            ),
+        ):
+            response = self.client.patch(self._detail_url(str(config.id)), data={field: requested}, format="json")
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        config.refresh_from_db()
+        assert getattr(config, field) == before
 
     def test_a_stored_object_is_not_a_grant_to_compare_against(self) -> None:
         # The mint path treats a non-list column as no grant, so the gate must read it the same

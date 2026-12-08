@@ -3725,8 +3725,11 @@ def _resolve_scout_config_grants(
                 user_id=cast(User, request.user).pk,
                 field="custom_image_id",
             )
-    _assert_can_change_scout_report_actions(request=request, team=team, skill_name=skill_name, config=config, data=data)
-    _assert_can_change_scout_message_cap(request=request, team=team, config=config, data=data)
+    with fresh_authorization():
+        _assert_can_change_scout_report_actions(
+            request=request, team=team, skill_name=skill_name, config=config, data=data
+        )
+        _assert_can_change_scout_message_cap(request=request, team=team, config=config, data=data)
     _assert_can_change_scout_spend_limit(request=request, team=team, skill_name=skill_name, config=config, data=data)
     return resolved
 
