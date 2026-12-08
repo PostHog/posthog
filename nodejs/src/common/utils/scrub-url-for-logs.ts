@@ -76,9 +76,9 @@ const COOKIE_NAME = /^(?:set-)?cookie$/
 // any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string, so it ends
 // the value. It may be quoted, or JSON-escaped quoted. A quote that does not close counts as part of the value.
 const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$))*`
-const COOKIE_VALUE = String.raw`(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\"|\\?")?${COOKIE_UNQUOTED}`
+const COOKIE_VALUE = String.raw`(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\"|\\?"(?=[^\s;,"'\\]))?${COOKIE_UNQUOTED}`
 const COOKIE_REST = new RegExp(
-    String.raw`(?:(?<==)(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\"|\\?"))?${COOKIE_UNQUOTED}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
+    String.raw`(?:(?<==)(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\"|\\?"(?=[^\s;,"'\\])))?${COOKIE_UNQUOTED}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
     'y'
 )
 const URL_PARAMETER_START = /(?:[?&#;]|%3F|%26|%23)$/i
@@ -173,18 +173,36 @@ const cookieEnd = (text: string, from: number): number => {
 }
 
 // A space can stop the last pair before its value ends, as in `authorization=Basic <credential>`. When that pair has
-// an empty value or a credential name, the assignment scan reads it again.
+// an empty value, a scheme word or an authorization name, the assignment scan reads it again.
 const openPairStart = (text: string, from: number, end: number): number | null => {
-    const separator = text.lastIndexOf(';', end - 1)
-    if (separator < from || !/\s/.test(text[end] ?? '')) {
+    if (!/\s/.test(text[end] ?? '')) {
         return null
     }
-    const pair = text.slice(separator + 1, end).replace(/^[ \t]+/, '')
-    const equals = pair.indexOf('=')
-    if (equals < 0 || (equals < pair.length - 1 && !isCredentialName(pair.slice(0, equals)))) {
+    let separator = end - 1
+    while (separator >= from && text[separator] !== ';') {
+        separator--
+    }
+    if (separator < from) {
         return null
     }
-    return from + text.slice(from, separator).replace(/[; \t]+$/, '').length
+    let nameStart = separator + 1
+    while (text[nameStart] === ' ' || text[nameStart] === '\t') {
+        nameStart++
+    }
+    const equals = text.indexOf('=', nameStart)
+    if (equals < 0 || equals >= end) {
+        return null
+    }
+    const value = text.slice(equals + 1, end)
+    const name = decodeOnce(text.slice(nameStart, equals)).toLowerCase()
+    if (value && !SCHEME_WORD.test(value) && !SCHEMED_NAME.test(name)) {
+        return null
+    }
+    let start = separator
+    while (start > from && '; \t'.includes(text[start - 1])) {
+        start--
+    }
+    return start
 }
 
 // In a URL, a `;` after the value starts the next parameter, not another cookie. A header name takes `:` instead.

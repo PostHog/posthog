@@ -343,7 +343,8 @@ fn cookie_end(text: &str, from: usize) -> usize {
 }
 
 // A space can stop the last pair before its value ends, as in `authorization=Basic <credential>`.
-// When that pair has an empty value or a credential name, the assignment scan reads it again.
+// When that pair has an empty value, a scheme word or an authorization name, the assignment scan
+// reads it again.
 fn open_pair_start(text: &str, from: usize, end: usize) -> Option<usize> {
     if !text[end..].starts_with(char::is_whitespace) {
         return None;
@@ -352,7 +353,11 @@ fn open_pair_start(text: &str, from: usize, end: usize) -> Option<usize> {
     let (name, value) = text[separator + 1..end]
         .trim_start_matches([' ', '\t'])
         .split_once('=')?;
-    if !value.is_empty() && !is_credential_name(name) {
+    let name = percent_decode(name).to_ascii_lowercase();
+    if !value.is_empty()
+        && !AUTH_SCHEMES.contains(&value.to_ascii_lowercase().as_str())
+        && !matches!(name.as_str(), "authorization" | "proxy-authorization")
+    {
         return None;
     }
     Some(
@@ -366,7 +371,7 @@ fn cookie_pairs_end(text: &str, from: usize) -> usize {
     let bytes = text.as_bytes();
     let mut at = from;
     if at > 0 && bytes[at - 1] == b'=' {
-        at = quoted_cookie_end(bytes, at).unwrap_or_else(|| open_quote_end(bytes, at));
+        at = quoted_cookie_end(bytes, at).unwrap_or_else(|| open_quote_end(text, at));
     }
     at = cookie_value_end(text, at);
     loop {
@@ -385,7 +390,7 @@ fn cookie_pairs_end(text: &str, from: usize) -> usize {
             return at;
         }
         next += 1;
-        next = quoted_cookie_end(bytes, next).unwrap_or_else(|| open_quote_end(bytes, next));
+        next = quoted_cookie_end(bytes, next).unwrap_or_else(|| open_quote_end(text, next));
         at = cookie_value_end(text, next);
     }
 }
@@ -404,12 +409,19 @@ fn cookie_value_end(text: &str, from: usize) -> usize {
     text.len()
 }
 
-// A quote that does not close, as in a cut header, counts as part of the value.
-fn open_quote_end(bytes: &[u8], from: usize) -> usize {
-    match bytes.get(from..from + 2) {
+// A quote that does not close, as in a cut header, counts as part of the value when a value
+// character follows it.
+fn open_quote_end(text: &str, from: usize) -> usize {
+    let bytes = text.as_bytes();
+    let after = match bytes.get(from..from + 2) {
         Some(b"\\\"") => from + 2,
         _ if bytes.get(from) == Some(&b'"') => from + 1,
-        _ => from,
+        _ => return from,
+    };
+    if cookie_value_end(text, after) > after {
+        after
+    } else {
+        from
     }
 }
 
@@ -426,7 +438,9 @@ fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
     let inner_end = inner
         + bytes[inner..]
             .iter()
-            .position(|&byte| matches!(byte, b'"' | b';' | b'\\') || byte.is_ascii_whitespace())
+            .position(|&byte| {
+                matches!(byte, b'"' | b';' | b',' | b'\\') || byte.is_ascii_whitespace()
+            })
             .unwrap_or(bytes.len() - inner);
     bytes[inner_end..]
         .starts_with(close)
