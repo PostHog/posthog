@@ -405,8 +405,8 @@ class CohortCriteria:
     properties: dict[str, Any]
 
 
-_INT32_MIN = -(2**31)
-_INT32_MAX = 2**31 - 1
+_BIGINT_MIN = -(2**63)
+_BIGINT_MAX = 2**63 - 1
 
 
 @frozen
@@ -421,8 +421,8 @@ def cohort_filter_versions(*, project_id: int, cohort_ids: Collection[int]) -> d
         cohort_id: CohortFilterVersion(is_static=is_static, version=version or 0)
         for cohort_id, is_static, version in Cohort.objects.filter(
             team__project_id=project_id,
-            # Out-of-range ids can't match an int32 pk, and dropping them keeps crafted hash collisions out of Django's `IN` set.
-            pk__in=[cohort_id for cohort_id in cohort_ids if _INT32_MIN <= cohort_id <= _INT32_MAX],
+            # Out-of-range ids can't match a bigint pk, and dropping them keeps crafted hash collisions out of Django's `IN` set.
+            pk__in=[cohort_id for cohort_id in cohort_ids if _BIGINT_MIN <= cohort_id <= _BIGINT_MAX],
             deleted=False,
         ).values_list("id", "is_static", "version")
     }
