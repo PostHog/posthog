@@ -87,9 +87,11 @@ export const BATCH_WINDOW_MS = BATCH_WINDOW_MINUTES * 60 * 1000
 export const BATCH_NOTE =
     `The user has created ${BATCH_SIZE} flags in the last ${BATCH_WINDOW_MINUTES} minutes. Before you create more, ` +
     'confirm the plan with the user: which of these flags the code will check now, and which can wait. To copy ' +
-    'flags into another PostHog project, use `feature-flags-copy-flags-create` instead of creating them one by one. ' +
-    'When the flags come from another flag tool, plan the switch of the code along with the flags, because a ' +
-    'migrated flag launches only when the code moves over.'
+    'flags into another PostHog project, load the `posthog:copying-flags-across-projects` skill instead of creating ' +
+    'them one by one. By default a copy keeps the source flag on or off and overwrites a flag with the same key in ' +
+    'the target project. So before you call `feature-flags-copy-flags-create`, confirm the target project, any ' +
+    'flags it overwrites, and whether each copy starts on or off. When the flags come from another flag tool, plan ' +
+    'the switch of the code along with the flags, because a migrated flag launches only when the code moves over.'
 
 async function isNewBatch(context: Context): Promise<boolean> {
     try {
