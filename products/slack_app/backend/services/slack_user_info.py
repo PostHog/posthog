@@ -18,8 +18,9 @@ keeps `api.py` focused on routes.
 """
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import timedelta
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -160,6 +161,34 @@ def get_slack_user_info(
         persist_slack_user_info(integration, slack_user_id, user_info)
         return user_info
     return {}
+
+
+def memoized_slack_user_info(
+    slack: SlackIntegration, integration: IntegrationRecord
+) -> Callable[[str], dict[str, Any]]:
+    """``get_slack_user_info`` that asks Slack at most once per user, failures included.
+
+    For callers that read the same message's mentions in more than one pass. A failed lookup
+    is not stored in ``SlackUserProfileCache``, so each pass would repeat it. That doubles the
+    calls while Slack rate-limits us and the waits while Slack is down. A failure answers ``{}``.
+    """
+    results: dict[str, dict[str, Any]] = {}
+
+    def lookup(slack_user_id: str) -> dict[str, Any]:
+        if slack_user_id not in results:
+            try:
+                results[slack_user_id] = get_slack_user_info(slack, integration, slack_user_id)
+            except Exception:
+                logger.warning(
+                    "slack_app_mention_user_lookup_failed",
+                    integration_id=integration.id,
+                    mentioned_user_id=slack_user_id,
+                    exc_info=True,
+                )
+                results[slack_user_id] = {}
+        return results[slack_user_id]
+
+    return lookup
 
 
 def is_slack_workspace_admin(
@@ -410,7 +439,13 @@ def get_cached_bot_user_id(slack: SlackIntegration, integration: IntegrationReco
 _USER_MENTION_RE = re.compile(r"<@([A-Z0-9]+)(?:\|[^>]*)?>")
 
 
-def find_addressed_bot_user_id(slack: SlackIntegration, integration: IntegrationRecord, text: str) -> str | None:
+def find_addressed_bot_user_id(
+    slack: SlackIntegration,
+    integration: IntegrationRecord,
+    text: str,
+    *,
+    user_info: Callable[[str], dict[str, Any]] | None = None,
+) -> str | None:
     """The user id of a bot other than ours that this message tags, or ``None``.
 
     Callers ask this to tell a message addressed to another app from one addressed to us.
@@ -440,9 +475,10 @@ def find_addressed_bot_user_id(slack: SlackIntegration, integration: Integration
     if not our_bot_user_id or our_bot_user_id in mentioned_ids:
         return None
 
+    lookup = user_info or partial(get_slack_user_info, slack, integration)
     for user_id in mentioned_ids:
         try:
-            user_info = get_slack_user_info(slack, integration, user_id)
+            mentioned_user = lookup(user_id)
         except Exception:
             logger.warning(
                 "slack_app_mention_bot_lookup_failed",
@@ -451,6 +487,6 @@ def find_addressed_bot_user_id(slack: SlackIntegration, integration: Integration
                 exc_info=True,
             )
             continue
-        if user_info.get("user", {}).get("is_bot"):
+        if mentioned_user.get("user", {}).get("is_bot"):
             return user_id
     return None
