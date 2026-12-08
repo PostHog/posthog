@@ -135,7 +135,7 @@ class Group:
 
 
 class CohortManager(RootTeamManager):
-    def exclude_test_users_cohorts_without_data(self) -> QuerySet["Cohort"]:
+    def exclude_test_users_cohorts_without_data(self) -> QuerySet:
         # Every new project gets this cohort, and it stays empty until data arrives. Its first calculation still runs.
         # Demo projects hold data but never set ingested_event.
         return self.exclude(
