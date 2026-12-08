@@ -98,6 +98,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.identifiers import (
     BacktickIdentifierQuoter,
+    BigQueryIdentifierQuoter,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.implementation import (
     SQLSourceImplementation,
@@ -1361,6 +1362,7 @@ def _get_rows_to_sync(
 
 
 _BQ_QUOTER = BacktickIdentifierQuoter()
+_CURSOR_QUOTER = BigQueryIdentifierQuoter()
 
 
 def _bq_select_clause(
@@ -1505,9 +1507,15 @@ def _get_query(
             last_value = _format_incremental_cursor_literal(
                 last_value, incremental_field, incremental_field_type, bq_table
             )
+        elif isinstance(last_value, bool) or not isinstance(last_value, int | float | Decimal):
+            # The cursor goes into the SQL as a bare literal, so anything but a number could be SQL.
+            raise ValueError(
+                "BigQuery can only sync incrementally on a date, timestamp or number column. "
+                "Choose a different incremental field."
+            )
 
         operator = incremental_type_to_operator(incremental_field_type)
-        quoted_field = _BQ_QUOTER.quote(incremental_field)
+        quoted_field = _CURSOR_QUOTER.quote(incremental_field)
         conditions = [f"{quoted_field} {operator} {last_value}", *filter_conditions]
         query = f"SELECT {select_clause} FROM {table_ref} WHERE {' AND '.join(conditions)} ORDER BY {quoted_field} ASC"
         return query, query_parameters

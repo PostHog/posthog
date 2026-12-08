@@ -68,6 +68,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.b
     BigQueryJobTimeoutError,
     BigQueryReadTimeoutError,
     BigQueryTokenRefreshError,
+    _bq_select_clause,
     _get_primary_keys_for_table,
     _get_query,
     _get_rows_to_sync,
@@ -674,21 +675,47 @@ def test_bigquery_get_query_date_column_with_datetime_cursor(field_type, last_va
         "email`, `secret",
         "name with space",
         "col\x00null",
-        "x\\` FROM `other.private` --",
     ],
 )
-@pytest.mark.parametrize("config_field", ["enabled_columns", "incremental_field"])
-def test_bigquery_get_query_rejects_injection_attempts(malicious_column, config_field):
+def test_bigquery_select_clause_rejects_injection_attempts(malicious_column):
+    """`enabled_columns` flows from user config — must be allowlisted before backtick quoting."""
+    with pytest.raises(InvalidIdentifierError):
+        _bq_select_clause([malicious_column], primary_keys=None, incremental_field=None)
+
+
+@pytest.mark.parametrize(
+    "incremental_field,last_value,error",
+    [
+        ("x` FROM `other.private` --", None, InvalidIdentifierError),
+        ("x\\` FROM `other.private` --", None, InvalidIdentifierError),
+        ("col\x00null", None, InvalidIdentifierError),
+        ("id", "0 OR TRUE", ValueError),
+    ],
+)
+def test_bigquery_get_query_rejects_unsafe_incremental_input(incremental_field, last_value, error):
     bq_table = mock.MagicMock(dataset_id="ds", table_id="t")
     bq_table.schema = []
-    with pytest.raises(InvalidIdentifierError):
+    with pytest.raises(error):
         _get_query(
-            should_use_incremental_field=config_field == "incremental_field",
-            db_incremental_field_last_value=None,
+            should_use_incremental_field=True,
+            db_incremental_field_last_value=last_value,
             bq_table=bq_table,
-            incremental_field_type=IncrementalFieldType.Timestamp,
-            **{config_field: [malicious_column] if config_field == "enabled_columns" else malicious_column},
+            incremental_field=incremental_field,
+            incremental_field_type=IncrementalFieldType.Integer,
         )
+
+
+def test_bigquery_get_query_keeps_flexible_incremental_field_name():
+    bq_table = mock.MagicMock(dataset_id="ds", table_id="t")
+    bq_table.schema = []
+    query, _ = _get_query(
+        should_use_incremental_field=True,
+        db_incremental_field_last_value=None,
+        bq_table=bq_table,
+        incremental_field="updated at",
+        incremental_field_type=IncrementalFieldType.Integer,
+    )
+    assert "WHERE `updated at` > 0 ORDER BY `updated at` ASC" in query
 
 
 @pytest.mark.parametrize(

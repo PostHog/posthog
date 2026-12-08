@@ -132,12 +132,12 @@ NOT_A_CLICKHOUSE_HTTP_RESPONSE = (
 def _quote_identifier(identifier: str) -> str:
     """Quote a ClickHouse identifier with backticks.
 
-    ClickHouse reads backslash escapes inside backticks, so a backslash left
-    unescaped can close the identifier early. Null bytes are refused.
+    ClickHouse reads backslash escapes inside backticks, so a backslash left unescaped can close
+    the identifier early. `%` becomes `\\x25` because clickhouse-connect %-formats the whole query.
     """
     if "\x00" in identifier:
         raise ValueError(f"identifier contains null byte: {identifier!r}")
-    escaped = identifier.replace("\\", "\\\\").replace("`", "``")
+    escaped = identifier.replace("\\", "\\\\").replace("`", "``").replace("%", "\\x25")
     return f"`{escaped}`"
 
 

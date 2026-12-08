@@ -80,6 +80,7 @@ class TestQuoteIdentifier:
             ("with`backtick", "`with``backtick`"),
             ("with\\backslash", "`with\\\\backslash`"),
             ("\\`after_backslash", "`\\\\``after_backslash`"),
+            ("discount%", "`discount\\x25`"),
             ("123starts_with_digit", "`123starts_with_digit`"),
         ],
     )
