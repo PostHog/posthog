@@ -261,7 +261,7 @@ export function SubscriptionWizard({
                 enableFormOnSubmit
                 className="flex flex-1 flex-col min-h-0"
             >
-                <div className="flex min-h-[36rem] flex-1 flex-col overflow-hidden">
+                <div className="flex min-h-[min(36rem,calc(100dvh_-_60px_-_2rem_-_2px))] flex-1 flex-col overflow-hidden">
                     <header className="border-b p-4">
                         <div className="flex items-center gap-2">
                             <LemonButton
