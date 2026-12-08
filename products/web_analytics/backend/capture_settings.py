@@ -37,7 +37,7 @@ def default_capture_mode(team: "Team") -> str:
 
 def oldest_saved_heatmap_urls(team: "Team", limit: int = HEATMAP_FREE_CAPTURE_URL_LIMIT) -> list[str]:
     return list(
-        SavedHeatmap.objects.filter(team=team, deleted=False)
+        SavedHeatmap.objects.filter(team=team, deleted=False, is_prewarm=False)
         .exclude(url="")
         .values("url")
         .annotate(first_created_at=Min("created_at"))

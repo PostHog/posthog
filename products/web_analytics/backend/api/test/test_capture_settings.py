@@ -119,6 +119,8 @@ class TestCaptureSettings(APIBaseTest):
         self.organization.save()
         if screenshot_setup:
             self.team.rotate_heatmaps_screenshot_secret_and_save(user=self.user, is_impersonated_session=False)
+        with time_machine.travel("2024-12-31", tick=False):
+            SavedHeatmap.objects.create(team=self.team, url="https://ex.com/prewarm", is_prewarm=True)
         for i, url in enumerate(["https://ex.com/a", "https://ex.com/b", "https://ex.com/c", "https://ex.com/d"]):
             with time_machine.travel(f"2025-01-0{i + 1}", tick=False):
                 SavedHeatmap.objects.create(team=self.team, url=url)
