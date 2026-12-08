@@ -1,8 +1,8 @@
 import json
 import hashlib
+from collections.abc import Callable
 from datetime import timedelta
 from typing import TypedDict
-from urllib.parse import parse_qs, urlparse
 from uuid import UUID, uuid4
 
 import time_machine
@@ -10,6 +10,7 @@ from posthog.test.base import BaseTest
 from unittest.mock import patch
 
 from django.conf import settings
+from django.db import connection
 from django.db.models import QuerySet
 from django.test import override_settings
 from django.utils import timezone
@@ -92,7 +93,9 @@ class TestAgentEgressGitHubRead(BaseTest):
             task=task,
             status=TaskRun.Status.IN_PROGRESS,
             github_api_read_access={
-                "repositories": [{"repository": "example/repo", "operations": list(GitHubReadOperation)}]
+                "repositories": [
+                    {"repository": "example/repo", "repository_id": 1, "operations": list(GitHubReadOperation)}
+                ]
             },
             state={
                 "sandbox_id": "sb-api",
@@ -113,6 +116,7 @@ class TestAgentEgressGitHubRead(BaseTest):
         self.grants = AgentEgressGitHubGrants(region="test-us")
         self.credential = GitHubApiReadCredential(
             repository="example/repo",
+            repository_id=1,
             integration_ref=self.integration.reference,
             installation_id=self.installation_id,
             operations=tuple(GitHubReadOperation),
@@ -160,29 +164,16 @@ class TestAgentEgressGitHubRead(BaseTest):
     @parameterized.expand(
         [
             (
-                "pull_request_search",
-                "/search/issues",
-                {"merged_after": "2026-01-01", "merged_before": "2026-01-02", "title": "Fix"},
-                {"number": 7, "repository_url": ROOT, "pull_request": {"url": f"{ROOT}/pulls/7"}},
-            ),
-            (
                 "pull_request_list",
                 "/repos/example/repo/pulls",
                 {"state": "open"},
-                {"number": 7, "url": f"{ROOT}/pulls/7"},
+                {"number": 7, "url": f"{ROOT}/pulls/7", "base": {"repo": {"id": 1, "full_name": "example/repo"}}},
             ),
             (
                 "pull_request_get",
                 "/repos/example/repo/pulls/7",
                 {"pull_number": 7},
-                {"number": 7, "url": f"{ROOT}/pulls/7"},
-            ),
-            ("pull_request_files", "/repos/example/repo/pulls/7/files", {"pull_number": 7}, {"filename": "file.py"}),
-            (
-                "pull_request_reviews",
-                "/repos/example/repo/pulls/7/reviews",
-                {"pull_number": 7},
-                {"pull_request_url": f"{ROOT}/pulls/7"},
+                {"number": 7, "url": f"{ROOT}/pulls/7", "base": {"repo": {"id": 1, "full_name": "example/repo"}}},
             ),
         ]
     )
@@ -197,8 +188,6 @@ class TestAgentEgressGitHubRead(BaseTest):
             upstream_item["head"] = {"sha": "abc123", "repo": {"id": 123, "temp_clone_token": "synthetic-repo-token"}}
             item["head"] = {"sha": "abc123", "repo": {"id": 123}}
         upstream = upstream_item if operation == "pull_request_get" else [upstream_item]
-        if operation == "pull_request_search":
-            upstream = {"items": [upstream_item], "total_count": 1, "incomplete_results": False}
         self.http.get(f"https://api.github.com{path}", json=upstream)
         result = self.send({**self.payload, "operation": operation, **parameters})
         self.assertEqual(result.status_code, 200, result.content)
@@ -217,11 +206,6 @@ class TestAgentEgressGitHubRead(BaseTest):
         sent = self.http.calls[0].request
         self.assertEqual(sent.headers["Authorization"], "Bearer synthetic-upstream-token")
         self.assertNotIn("body_sha256", str(sent.headers))
-        if operation == "pull_request_search":
-            self.assertEqual(
-                parse_qs(urlparse(sent.url).query)["q"],
-                ['repo:example/repo is:pr merged:2026-01-01..2026-01-02 "Fix" in:title'],
-            )
         self.assertNotIn("synthetic-upstream-token", result.content.decode())
 
     @parameterized.expand(
@@ -465,6 +449,35 @@ class TestAgentEgressGitHubRead(BaseTest):
         self.assertEqual(result.status_code, 200)
         self.assertEqual(self.http.calls[0].request.headers["Authorization"], "Bearer synthetic-upstream-token")
 
+    @parameterized.expand([("lease", False), ("lease", True), ("credential", False), ("credential", True)])
+    def test_expiry_is_checked_after_the_final_registration_read(self, expiry: str, expired: bool) -> None:
+        self.http.get(f"{ROOT}/pulls", json=[])
+        deadline = timezone.now() + timedelta(seconds=30) if expiry == "lease" else self.credential.expires_at
+        AgentEgressRegistration.objects.for_team(self.team.id).filter(execution_id=self.scope["execution_id"]).update(
+            lease_expires_at=deadline + (timedelta(seconds=30) if expiry == "credential" else timedelta())
+        )
+
+        def finish_read(
+            execute: Callable[..., object], sql: str, params: object, many: bool, context: dict[str, object]
+        ) -> object:
+            result = execute(sql, params, many, context)
+            if (
+                sql.startswith("SELECT")
+                and '"posthog_agent_egress_registration"' in sql
+                and '"github_api_read_grant_version" = ' in sql
+                and self.http.calls
+            ):
+                traveller.move_to(deadline - (timedelta() if expired else timedelta(microseconds=1)))
+            return result
+
+        with time_machine.travel(timezone.now(), tick=False) as traveller, connection.execute_wrapper(finish_read):
+            result = self.send()
+
+        self.assertEqual(result.status_code, 404 if expired else 200, result.content)
+        if expired:
+            self.assertEqual(result.json(), {"detail": "github_grant_changed"})
+        self.assertEqual(len(self.http.calls), 1)
+
     @parameterized.expand(
         [("delete",), ("credential_expiry",), ("scope",), ("provider",), ("actor",), ("domain",), ("connection",)]
     )
@@ -575,6 +588,17 @@ class TestAgentEgressGitHubRead(BaseTest):
                 502,
                 "github_repository_mismatch",
             ),
+            *[
+                (
+                    f"noncanonical_{suffix_name}",
+                    200,
+                    '[{"number":7,"url":"' + ROOT + "/pulls/7" + suffix + '"}]',
+                    {},
+                    502,
+                    "github_repository_mismatch",
+                )
+                for suffix_name, suffix in (("params", ";unexpected"), ("fragment", "#fragment"), ("query", "?x=1"))
+            ],
             ("oversized", 200, " " * (2 * 1024 * 1024 + 1), {}, 502, "github_response_too_large"),
         ]
     )
@@ -604,46 +628,56 @@ class TestAgentEgressGitHubRead(BaseTest):
         self.assertEqual(result.json(), {"detail": "github_unavailable"})
         self.assertEqual(len(self.http.calls), 0)
 
-    @parameterized.expand([("foreign",), ("issue",)])
-    def test_search_only_returns_pull_requests_in_the_granted_repository(self, case: str) -> None:
-        root = ROOT if case == "issue" else "https://api.github.com/repos/example/foreign"
-        item: dict[str, object] = {"number": 7, "repository_url": root}
-        if case == "foreign":
-            item["pull_request"] = {"url": f"{root}/pulls/7"}
-        self.http.get(
-            "https://api.github.com/search/issues",
-            json={"items": [item], "total_count": 1, "incomplete_results": False},
-        )
-        result = self.send(
-            {
-                **self.payload,
-                "operation": "pull_request_search",
-                "merged_after": "2026-01-01",
-                "merged_before": "2026-01-02",
-            }
-        )
+    @parameterized.expand(
+        [
+            (operation, mismatch)
+            for operation in ("pull_request_get", "pull_request_list")
+            for mismatch in ("id", "name", "missing", "boolean")
+        ]
+    )
+    def test_rejects_results_outside_the_pinned_repository(self, operation: str, mismatch: str) -> None:
+        repo: dict[str, object] = {"id": 1, "full_name": "example/repo"}
+        if mismatch == "id":
+            repo["id"] = 2
+        elif mismatch == "name":
+            repo["full_name"] = "example/foreign"
+        elif mismatch == "missing":
+            repo.pop("id")
+        else:
+            repo["id"] = True
+        item = {"number": 7, "url": f"{ROOT}/pulls/7", "base": {"repo": repo}}
+        get = operation == "pull_request_get"
+        self.http.get(f"{ROOT}/pulls" + ("/7" if get else ""), json=item if get else [item])
+        result = self.send({**self.payload, "operation": operation, **({"pull_number": 7} if get else {})})
         self.assertEqual(result.status_code, 502)
         self.assertEqual(result.json(), {"detail": "github_repository_mismatch"})
 
-    @parameterized.expand([("list", 1, False), ("search", 10, True), ("files", 30, True)])
-    def test_pagination_reports_caps_without_following_links(self, case: str, page: int, incomplete: bool) -> None:
+    @parameterized.expand([("pull_request_search",), ("pull_request_files",), ("pull_request_reviews",)])
+    def test_operations_without_repository_identity_do_not_dispatch(self, operation: str) -> None:
+        parameters: dict[str, object] = (
+            {"merged_after": "2026-01-01", "merged_before": "2026-01-02"}
+            if operation == "pull_request_search"
+            else {"pull_number": 7}
+        )
+        self.http.get(
+            "https://api.github.com/search/issues", json={"items": [], "total_count": 0, "incomplete_results": False}
+        )
+        self.http.get(f"{ROOT}/pulls/7/files", json=[])
+        self.http.get(f"{ROOT}/pulls/7/reviews", json=[])
+        result = self.send({**self.payload, "operation": operation, **parameters})
+        self.assertEqual(result.status_code, 400)
+        self.assertEqual(result.json(), {"detail": "github_operation_unavailable"})
+        self.assertEqual(len(self.http.calls), 0)
+
+    @parameterized.expand([(1, False), (100, True)])
+    def test_pagination_reports_caps_without_following_links(self, page: int, incomplete: bool) -> None:
         payload = {**self.payload, "page": page, "per_page": 100}
-        item = {"number": 7, "url": f"{ROOT}/pulls/7"}
-        body: object = [item] * 100
-        url = f"{ROOT}/pulls"
-        if case == "search":
-            payload.update(operation="pull_request_search", merged_after="2026-01-01", merged_before="2026-01-02")
-            url = "https://api.github.com/search/issues"
-            body = {
-                "items": [{"number": 7, "repository_url": ROOT, "pull_request": {"url": f"{ROOT}/pulls/7"}}] * 100,
-                "total_count": 1001,
-                "incomplete_results": True,
-            }
-        elif case == "files":
-            payload.update(operation="pull_request_files", pull_number=7)
-            url = f"{ROOT}/pulls/7/files"
-            body = [{"filename": "file.py"}] * 100
-        self.http.get(url, json=body, headers={"Link": '<https://example.com/next>; rel="next"'})
+        item = {
+            "number": 7,
+            "url": f"{ROOT}/pulls/7",
+            "base": {"repo": {"id": 1, "full_name": "example/repo"}},
+        }
+        self.http.get(f"{ROOT}/pulls", json=[item] * 100, headers={"Link": '<https://example.com/next>; rel="next"'})
         result = self.send(payload)
         self.assertEqual(result.status_code, 200, result.content)
         self.assertEqual(result.json()["incomplete"], incomplete)
@@ -672,39 +706,6 @@ class TestAgentEgressGitHubRead(BaseTest):
         self.assertEqual(result["Retry-After"], "1200")
         self.assertTrue(consume_github_installation_sync(self.installation_id, priority=Priority.BATCH, source="test"))
         self.assertEqual(len(self.http.calls), 7)
-
-    @parameterized.expand(
-        [("search", 30, 34, 10), ("search", 30, 34, 30), ("files", 80, 38, 40), ("files", 80, 38, 80)]
-    )
-    def test_final_partial_page_remains_accessible(self, case: str, size: int, last: int, returned: int) -> None:
-        payload = {**self.payload, "per_page": size}
-        bodies: list[object]
-        if case == "search":
-            payload.update(operation="pull_request_search", merged_after="2026-01-01", merged_before="2026-01-02")
-            url = "https://api.github.com/search/issues"
-            item = {"number": 7, "repository_url": ROOT, "pull_request": {"url": f"{ROOT}/pulls/7"}}
-            bodies = [
-                {"items": [item] * count, "total_count": 1001, "incomplete_results": False}
-                for count in (size, returned)
-            ]
-            remaining = 10
-        else:
-            payload.update(operation="pull_request_files", pull_number=7)
-            url = f"{ROOT}/pulls/7/files"
-            bodies = [[{"filename": "file.py"}] * count for count in (size, returned)]
-            remaining = 40
-        for body in bodies:
-            self.http.get(url, json=body)
-        previous = self.send({**payload, "page": last - 1})
-        self.assertEqual(previous.status_code, 200, previous.content)
-        self.assertEqual(previous.json()["next_page"], last)
-        final = self.send({**payload, "page": last})
-        self.assertEqual(final.status_code, 200, final.content)
-        self.assertEqual(len(final.json()["items"]), remaining)
-        self.assertIsNone(final.json()["next_page"])
-        self.assertTrue(final.json()["incomplete"])
-        self.assertEqual(self.send({**payload, "page": last + 1}).status_code, 400)
-        self.assertEqual(len(self.http.calls), 2)
 
     @override_settings(GITHUB_EGRESS_HOURLY_BUDGET=13500, GITHUB_EGRESS_PER_MINUTE_BUDGET=750)
     def test_successful_response_updates_installation_budget(self) -> None:

@@ -171,6 +171,14 @@ SELF_DRIVING_MODAL_APP_NAME = "posthog-sandbox-self-driving"
 # The Modal SDK reports an exec that outlives its `timeout` as this return code instead of raising.
 MODAL_EXEC_TIMEOUT_RETURNCODE = -1
 
+_PROVIDER_EXIT_REASONS = {
+    "kernel_oom_kill": "ran out of memory",
+    "memory_thrashing_eviction": "ran out of memory",
+    "memory_manager_eviction": "its host ran low on memory",
+    "terminated": "terminated unexpectedly",
+    "timeout": "timed out",
+}
+
 SANDBOX_BASE_IMAGE = "ghcr.io/posthog/posthog-sandbox-base"
 SANDBOX_NOTEBOOK_IMAGE = "ghcr.io/posthog/posthog-sandbox-notebook"
 SANDBOX_VM_IMAGE = "ghcr.io/posthog/posthog-sandbox-vm"
@@ -1615,11 +1623,14 @@ class ModalSandbox(AgentServerLaunchMixin):
     def execute_in_task_filesystem(
         self, command: str, timeout_seconds: int | None = None, *, max_output_bytes: int | None = None
     ) -> ExecutionResult:
-        self._write_required_file(
-            TASK_FILESYSTEM_SCRIPT, read_task_filesystem_script(), timeout_seconds=timeout_seconds
-        )
+        if max_output_bytes is None:
+            self._write_required_file(
+                TASK_FILESYSTEM_SCRIPT, read_task_filesystem_script(), timeout_seconds=timeout_seconds
+            )
         return super().execute_in_task_filesystem(
-            task_filesystem_command(command), timeout_seconds=timeout_seconds, max_output_bytes=max_output_bytes
+            task_filesystem_command(command, inline=max_output_bytes is not None),
+            timeout_seconds=timeout_seconds,
+            max_output_bytes=max_output_bytes,
         )
 
     def execute(
@@ -2130,36 +2141,45 @@ class ModalSandbox(AgentServerLaunchMixin):
     def is_running(self) -> bool:
         return self.get_status() == SandboxStatus.RUNNING
 
-    def exit_reason(self) -> str | None:
+    def _exit_code(self) -> int | None:
         returncode = self._sandbox.returncode
         if returncode is None:
-            try:
-                returncode = self._sandbox.poll()
-            except Exception as e:
-                logger.warning(f"Failed to poll sandbox {self.id} for its exit code: {e}")
-                return None
-        if returncode is None:
-            return None
-        if returncode == 137:
-            return "killed with exit code 137, usually because it ran out of memory"
-        if returncode == 124:
-            return "timed out"
-        return f"exited with code {returncode}"
-
-    def exit_status(self) -> str | None:
-        try:
             returncode = self._sandbox.poll()
-        except Exception as e:
-            logger.warning(f"Failed to poll sandbox {self.id} for its exit status: {e}")
-            return "unknown"
-        if returncode is None:
-            return "running"
+        return returncode
+
+    def _provider_exit_status(self) -> str | None:
         try:
             result = modal_synchronizer._translate_in(self._sandbox)._impl.result
             if result is not None:
                 return api_pb2.GenericResult.GenericStatus.Name(result.status).lower().removeprefix("generic_status_")
         except Exception as e:
             logger.warning(f"Failed to read exit status for sandbox {self.id}: {e}")
+        return None
+
+    def exit_reason(self) -> str | None:
+        try:
+            returncode = self._exit_code()
+        except Exception as e:
+            logger.warning(f"Failed to poll sandbox {self.id} for its exit code: {e}")
+            return None
+        if returncode is None:
+            return None
+        provider_status = self._provider_exit_status()
+        if provider_status is not None and provider_status in _PROVIDER_EXIT_REASONS:
+            return _PROVIDER_EXIT_REASONS[provider_status]
+        return f"exited with code {returncode}"
+
+    def exit_status(self) -> str | None:
+        try:
+            returncode = self._exit_code()
+        except Exception as e:
+            logger.warning(f"Failed to poll sandbox {self.id} for its exit status: {e}")
+            return "unknown"
+        if returncode is None:
+            return "running"
+        provider_status = self._provider_exit_status()
+        if provider_status is not None:
+            return provider_status
         if returncode == 124:
             return "timeout"
         if returncode == 137:

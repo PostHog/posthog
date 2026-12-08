@@ -30,6 +30,9 @@ class InvoiceNinjaEndpointConfig:
 # filter. Client and vendor contacts arrive embedded in their parent objects (Invoice Ninja nests a
 # `contacts` array on each client/vendor), so they are captured without a dedicated fan-out endpoint.
 INVOICENINJA_ENDPOINTS: dict[str, InvoiceNinjaEndpointConfig] = {
+    # The audit log grows with every action and the API offers no ascending sort to sync it
+    # incrementally, so a full refresh re-reads all of it. Users opt in.
+    "activities": InvoiceNinjaEndpointConfig(name="activities", path="/activities", should_sync_default=False),
     "bank_transactions": InvoiceNinjaEndpointConfig(name="bank_transactions", path="/bank_transactions"),
     "clients": InvoiceNinjaEndpointConfig(name="clients", path="/clients"),
     "credits": InvoiceNinjaEndpointConfig(name="credits", path="/credits"),
@@ -42,7 +45,9 @@ INVOICENINJA_ENDPOINTS: dict[str, InvoiceNinjaEndpointConfig] = {
     "projects": InvoiceNinjaEndpointConfig(name="projects", path="/projects"),
     "purchase_orders": InvoiceNinjaEndpointConfig(name="purchase_orders", path="/purchase_orders"),
     "quotes": InvoiceNinjaEndpointConfig(name="quotes", path="/quotes"),
+    "recurring_expenses": InvoiceNinjaEndpointConfig(name="recurring_expenses", path="/recurring_expenses"),
     "recurring_invoices": InvoiceNinjaEndpointConfig(name="recurring_invoices", path="/recurring_invoices"),
+    "subscriptions": InvoiceNinjaEndpointConfig(name="subscriptions", path="/subscriptions"),
     "tasks": InvoiceNinjaEndpointConfig(name="tasks", path="/tasks"),
     "task_statuses": InvoiceNinjaEndpointConfig(name="task_statuses", path="/task_statuses"),
     "tax_rates": InvoiceNinjaEndpointConfig(name="tax_rates", path="/tax_rates"),

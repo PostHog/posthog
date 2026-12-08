@@ -14,6 +14,8 @@ rules:
       owners: team-devex
     - match: ['/scripts/check_call_assertions.py', '/scripts/test_check_call_assertions.py']
       owners: team-devex
+    - match: ['/scripts/check_size_ratchet.py', '/scripts/test_check_size_ratchet.py']
+      owners: team-workflows
     - match: ['/scripts/check_pr_description.py', '/scripts/test_check_pr_description.py']
       owners: team-devex
     - match: ['/scripts/junit_node_ids.py', '/scripts/test_junit_node_ids.py']
@@ -30,7 +32,14 @@ rules:
       owners: team-devex
     - match: ['/scripts/check-new-events-schema-targets.py', '/scripts/test_check_new_events_schema_targets.py']
       owners: team-devex
-    - match: ['/scripts/hoglint_shadow.py', '/scripts/test_hoglint_shadow.py', '/scripts/fixtures/hoglint-shadow/']
+    - match:
+          [
+              '/scripts/hoglint_ci_report.py',
+              '/scripts/test_hoglint_ci_report.py',
+              '/scripts/fixtures/hoglint-ci-report/',
+          ]
+      owners: team-devex
+    - match: ['/scripts/hoglint_hook_telemetry.py', '/scripts/test_hoglint_hook_telemetry.py']
       owners: team-devex
     - match: ['/scripts/hoglint_fact_cache.py', '/scripts/test_hoglint_fact_cache.py']
       owners: team-devex
