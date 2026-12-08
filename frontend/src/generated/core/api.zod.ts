@@ -1517,12 +1517,7 @@ export const WorkloadTrustPoliciesCreateBody = /* @__PURE__ */ zod.object({
             'The scopes every token minted under this policy carries. Scopes that manage credentials or access are refused.'
         ),
     enabled: zod.boolean().optional().describe('Whether the policy can mint tokens. Disabling it cuts off its tokens.'),
-    service_account_id: zod
-        .uuid()
-        .nullish()
-        .describe(
-            'The ID of the service account tokens from this policy act as. Null makes tokens act as the oldest owner of the organization.'
-        ),
+    service_account_id: zod.uuid().describe('The ID of the service account tokens from this policy act as.'),
 })
 
 export const workloadTrustPoliciesUpdateBodyNameMax = 200
@@ -1565,12 +1560,7 @@ export const WorkloadTrustPoliciesUpdateBody = /* @__PURE__ */ zod.object({
             'The scopes every token minted under this policy carries. Scopes that manage credentials or access are refused.'
         ),
     enabled: zod.boolean().optional().describe('Whether the policy can mint tokens. Disabling it cuts off its tokens.'),
-    service_account_id: zod
-        .uuid()
-        .nullish()
-        .describe(
-            'The ID of the service account tokens from this policy act as. Null makes tokens act as the oldest owner of the organization.'
-        ),
+    service_account_id: zod.uuid().describe('The ID of the service account tokens from this policy act as.'),
 })
 
 export const workloadTrustPoliciesPartialUpdateBodyNameMax = 200
@@ -1621,12 +1611,7 @@ export const WorkloadTrustPoliciesPartialUpdateBody = /* @__PURE__ */ zod.object
             'The scopes every token minted under this policy carries. Scopes that manage credentials or access are refused.'
         ),
     enabled: zod.boolean().optional().describe('Whether the policy can mint tokens. Disabling it cuts off its tokens.'),
-    service_account_id: zod
-        .uuid()
-        .nullish()
-        .describe(
-            'The ID of the service account tokens from this policy act as. Null makes tokens act as the oldest owner of the organization.'
-        ),
+    service_account_id: zod.uuid().optional().describe('The ID of the service account tokens from this policy act as.'),
 })
 
 export const workloadTrustPolicyRequestsCreateBodyNameMax = 200

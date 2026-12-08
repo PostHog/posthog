@@ -27,7 +27,6 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
         scopeSearchTerm,
         editingProvider,
         showingSetup,
-        showServiceAccount,
     } = useValues(workloadTrustPoliciesLogic)
     const { setEditingPolicyId, submitEditingPolicy, setScopeLevel, setScopeSearchTerm } =
         useActions(workloadTrustPoliciesLogic)
@@ -68,7 +67,6 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
                 onSubmit={submitEditingPolicy}
                 providers={providers?.supported ?? []}
                 showConditions={!!editingProvider?.condition_claims.length}
-                showServiceAccount={showServiceAccount}
                 scopeSearchTerm={scopeSearchTerm}
                 onScopeSearchTermChange={setScopeSearchTerm}
                 scopeRows={scopeRows.map(renderScopeRow)}
@@ -133,7 +131,7 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
                         />
                     </LemonField>
                     <WorkloadSubjectFields />
-                    {showServiceAccount ? <WorkloadServiceAccountField /> : null}
+                    <WorkloadServiceAccountField />
                     {editingProvider?.condition_claims.length ? (
                         <LemonField
                             name="conditions"

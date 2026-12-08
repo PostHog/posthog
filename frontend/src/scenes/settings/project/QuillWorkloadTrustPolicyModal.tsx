@@ -38,7 +38,6 @@ export function QuillWorkloadTrustPolicyModal({
     onSubmit,
     providers,
     showConditions,
-    showServiceAccount,
     scopeSearchTerm,
     onScopeSearchTermChange,
     scopeRows,
@@ -53,7 +52,6 @@ export function QuillWorkloadTrustPolicyModal({
     onSubmit: () => void
     providers: WorkloadProviderApi[]
     showConditions: boolean
-    showServiceAccount: boolean
     scopeSearchTerm: string
     onScopeSearchTermChange: (searchTerm: string) => void
     scopeRows: JSX.Element[]
@@ -126,7 +124,7 @@ export function QuillWorkloadTrustPolicyModal({
                                     )}
                                 </KeaField>
                                 <WorkloadSubjectFields />
-                                {showServiceAccount ? <WorkloadServiceAccountField /> : null}
+                                <WorkloadServiceAccountField />
                                 {showConditions ? (
                                     <KeaField name="conditions" noStyle>
                                         {({ error }) => (

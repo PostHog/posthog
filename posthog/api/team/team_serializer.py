@@ -79,9 +79,9 @@ tracer = trace.get_tracer(__name__)
 
 
 # Credentials a project response carries that outlive a workload token: the heatmaps
-# screenshot secret and the 7-day live events token. A workload token acts as the
-# organization owner, so without this a workload could read one and keep access after
-# its token expires. The public project token (`api_token`) stays.
+# screenshot secret and the 7-day live events token. A workload token acts as a service
+# account that can read the project, so without this a workload could read one and keep
+# access after its token expires. The public project token (`api_token`) stays.
 TEAM_SECRET_FIELDS_HIDDEN_FROM_WORKLOAD_TOKENS = (
     "heatmaps_screenshot_secret",
     "live_events_token",

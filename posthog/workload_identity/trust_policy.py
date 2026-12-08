@@ -1,7 +1,7 @@
 """Workload trust policies: which workloads, such as CI jobs, may exchange an OIDC token for a project
 token.
 
-A policy hands out tokens that act as the organization owner, so it is a standing credential. Only an
+A policy hands out tokens that act as its service account, so it is a standing credential. Only an
 organization admin or owner can read or write one, and writes need a browser session with recent
 authentication, so no token can create or widen a policy. Any member can ask for a policy through a request.
 """
@@ -36,6 +36,7 @@ from posthog.models.workload_trust_policy import (
     CONDITIONS_MAX_BYTES,
     WorkloadTrustPolicy,
     WorkloadTrustPolicyRequest,
+    workload_provider_choices,
     workload_trust_policy_grantable_scopes,
     workload_trust_policy_request_url,
     workload_trust_policy_scopes_not_grantable,
@@ -80,6 +81,13 @@ PROVIDER_MISMATCH_MESSAGE = "This issuer doesn't belong to the policy's workload
 FALLBACK_SUBJECT_LABEL = "Subject"
 FALLBACK_SUBJECT_NAME_LABEL = "Name"
 SERVICE_ACCOUNT_NOT_FOUND_MESSAGE = "This isn't an active service account in the organization."
+SERVICE_ACCOUNT_NAME_MAX_LENGTH = 150
+
+
+def service_account_name_for_policy(name: str, provider: str) -> str:
+    """Names the account after the policy it was made for, cut to fit the account's name field."""
+    suffix = f" ({workload_provider_choices().get(provider, provider)})"
+    return name[: SERVICE_ACCOUNT_NAME_MAX_LENGTH - len(suffix)] + suffix
 
 
 def _validate_exact_value(value: str, field_label: str) -> str:
@@ -312,18 +320,10 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
         required=False, help_text="Whether the policy can mint tokens. Disabling it cuts off its tokens."
     )
     service_account = WorkloadServiceAccountSerializer(
-        read_only=True,
-        allow_null=True,
-        help_text="The service account tokens from this policy act as, or null when they act as the oldest owner.",
+        read_only=True, help_text="The service account tokens from this policy act as."
     )
     service_account_id = serializers.UUIDField(
-        write_only=True,
-        required=False,
-        allow_null=True,
-        help_text=(
-            "The ID of the service account tokens from this policy act as. Null makes tokens act as the oldest "
-            "owner of the organization."
-        ),
+        write_only=True, help_text="The ID of the service account tokens from this policy act as."
     )
     created_by = UserBasicSerializer(read_only=True, allow_null=True)
 
@@ -360,9 +360,6 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
         if "service_account_id" not in attrs:
             return
         account_id = attrs.pop("service_account_id")
-        if account_id is None:
-            attrs["service_account"] = None
-            return
         team = cast(Team, self.context["get_team"]())
         membership = (
             service_account_operations.service_accounts(team.organization)
@@ -551,7 +548,8 @@ class NotImpersonatedWritePermission(BasePermission):
     policies but not change them, or ask for them."""
 
     message = (
-        "Workload trust policies act as the organization owner, so they can't be changed while impersonating a user."
+        "Workload trust policies hand out tokens that act as a service account, so they can't be changed while "
+        "impersonating a user."
     )
 
     def has_permission(self, request: Request, view: APIView) -> bool:
@@ -778,7 +776,8 @@ def resolve_workload_trust_policy_request(
     *, team_id: int, request_id: str, approve: bool, resolver: User, policy_serializer_context: dict[str, Any]
 ) -> WorkloadTrustPolicyRequest:
     """Approve or reject a pending request. Approving creates the policy from the request's own values,
-    checked again against today's rules, in the same transaction that marks the request approved."""
+    checked again against today's rules, and a service account for it to act as, in the same transaction
+    that marks the request approved."""
     with transaction.atomic():
         policy_request = WorkloadTrustPolicyRequest.objects.select_for_update().get(pk=request_id, team_id=team_id)
         if policy_request.effective_status != WorkloadTrustPolicyRequest.Status.PENDING:
@@ -787,10 +786,19 @@ def resolve_workload_trust_policy_request(
             # The policy serializer derives the provider from the issuer again, so this check keeps an
             # approval from turning a request for one provider into a policy for another.
             supported_provider_for(policy_request.issuer, policy_request.provider)
+            # The person who asked can't pick an account, so the policy gets one of its own.
+            team = cast(Team, policy_serializer_context["get_team"]())
+            membership = service_account_operations.create_service_account(
+                team.organization,
+                name=service_account_name_for_policy(policy_request.name, policy_request.provider),
+            )
             policy_serializer = WorkloadTrustPolicySerializer(
                 data={
-                    field: getattr(policy_request, field)
-                    for field in ("name", "issuer", "subject_name", "subject", "conditions", "scopes")
+                    **{
+                        field: getattr(policy_request, field)
+                        for field in ("name", "issuer", "subject_name", "subject", "conditions", "scopes")
+                    },
+                    "service_account_id": str(membership.user.uuid),
                 },
                 context=policy_serializer_context,
             )

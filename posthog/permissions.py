@@ -895,8 +895,8 @@ def get_authenticator_scoped_organization_ids(authenticator) -> list[str] | None
         # (cross-org confused-deputy defense).
         return [authenticator.organization_id]
     if isinstance(authenticator, WorkloadAccessTokenAuthentication):
-        # A workload token acts as an owner, who belongs to the whole organization. The trust policy only
-        # covers the project the exchange named, so the token is confined to that organization and project.
+        # A workload token acts as a service account, which belongs to the whole organization. The trust policy
+        # only covers the project the exchange named, so the token is confined to that organization and project.
         return [authenticator.organization_id]
     return None
 

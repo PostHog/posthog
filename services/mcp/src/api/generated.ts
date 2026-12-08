@@ -95316,13 +95316,10 @@ export namespace Schemas {
       scopes: string[];
       /** Whether the policy can mint tokens. Disabling it cuts off its tokens. */
       enabled?: boolean;
-      /** The service account tokens from this policy act as, or null when they act as the oldest owner. */
-      readonly service_account: WorkloadServiceAccount | null;
-      /**
-         * The ID of the service account tokens from this policy act as. Null makes tokens act as the oldest owner of the organization.
-         * @nullable
-         */
-      service_account_id?: string | null;
+      /** The service account tokens from this policy act as. */
+      readonly service_account: WorkloadServiceAccount;
+      /** The ID of the service account tokens from this policy act as. */
+      service_account_id: string;
       readonly created_by: UserBasic | null;
       readonly created_at: string;
       readonly updated_at: string;
@@ -107208,13 +107205,10 @@ export namespace Schemas {
       scopes?: string[];
       /** Whether the policy can mint tokens. Disabling it cuts off its tokens. */
       enabled?: boolean;
-      /** The service account tokens from this policy act as, or null when they act as the oldest owner. */
-      readonly service_account?: WorkloadServiceAccount | null;
-      /**
-         * The ID of the service account tokens from this policy act as. Null makes tokens act as the oldest owner of the organization.
-         * @nullable
-         */
-      service_account_id?: string | null;
+      /** The service account tokens from this policy act as. */
+      readonly service_account?: WorkloadServiceAccount;
+      /** The ID of the service account tokens from this policy act as. */
+      service_account_id?: string;
       readonly created_by?: UserBasic | null;
       readonly created_at?: string;
       readonly updated_at?: string;

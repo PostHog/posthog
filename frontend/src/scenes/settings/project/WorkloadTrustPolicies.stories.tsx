@@ -5,7 +5,6 @@ import { waitFor, within } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 
-import { FEATURE_FLAGS } from 'lib/constants'
 import { userLogic } from 'scenes/userLogic'
 
 import { useStorybookMocks } from '~/mocks/browser'
@@ -214,6 +213,7 @@ function TrustedWorkloads(): JSX.Element {
                 claim_labels: claimLabels,
                 scopes: ['error_tracking:write'],
                 enabled: true,
+                service_account: { id: 'deploys', name: 'Deploys', is_active: true },
                 created_by: createdBy,
                 created_at: '2026-10-03T10:00:00Z',
                 updated_at: '2026-10-03T10:00:00Z',
@@ -272,6 +272,7 @@ function TrustedWorkloads(): JSX.Element {
                         claim_labels: claimLabels,
                         scopes: ['error_tracking:write'],
                         enabled: false,
+                        service_account: { id: 'deploys', name: 'Deploys', is_active: true },
                         created_by: createdBy,
                         created_at: '2026-10-02T10:00:00Z',
                         updated_at: '2026-10-02T10:00:00Z',
@@ -313,20 +314,13 @@ export const AfterAddingShowsTheJobSnippet: Story = {
         await AddingAGitHubRepository.play?.(context)
         const body = within(context.canvasElement.ownerDocument.body)
         await userEvent.type(await body.findByPlaceholderText('Production deploys'), 'Deploys')
+        await userEvent.click(await body.findByText('Choose a service account'))
+        await userEvent.click(await body.findByText('Deploys', { selector: '.LemonButton__content' }))
         await userEvent.click((await body.findAllByText('Write'))[1])
         const submit = (await body.findAllByText('Add trusted workload')).at(-1)
         if (submit) {
             await userEvent.click(submit)
         }
         await body.findByText('Set up the workload')
-    },
-}
-
-export const AddingAPolicyThatActsAsAServiceAccount: Story = {
-    render: () => <TrustedWorkloads />,
-    parameters: { featureFlags: [FEATURE_FLAGS.SERVICE_ACCOUNTS] },
-    play: async (context) => {
-        await AddingAGitHubRepository.play?.(context)
-        await within(context.canvasElement.ownerDocument.body).findByText('None (acts as the organization owner)')
     },
 }

@@ -16,7 +16,7 @@ import {
     SelectValue,
 } from '@posthog/quill'
 
-import { NEW_SERVICE_ACCOUNT, NO_SERVICE_ACCOUNT, NO_SERVICE_ACCOUNT_LABEL } from './workloadTrustPoliciesLogic'
+import { NEW_SERVICE_ACCOUNT } from './workloadTrustPoliciesLogic'
 
 export function QuillWorkloadServiceAccountField({
     accounts,
@@ -79,16 +79,10 @@ export function QuillWorkloadServiceAccountField({
                         </div>
                     ) : (
                         <Select<string | null>
-                            items={[
-                                { value: NO_SERVICE_ACCOUNT, label: NO_SERVICE_ACCOUNT_LABEL },
-                                ...accounts,
-                                { value: NEW_SERVICE_ACCOUNT, label: 'Create a service account' },
-                            ]}
-                            value={value ?? NO_SERVICE_ACCOUNT}
+                            items={[...accounts, { value: NEW_SERVICE_ACCOUNT, label: 'Create a service account' }]}
+                            value={value ?? null}
                             onValueChange={(next) =>
-                                next === NEW_SERVICE_ACCOUNT
-                                    ? onStartCreating()
-                                    : onChange(next === NO_SERVICE_ACCOUNT ? null : next)
+                                next === NEW_SERVICE_ACCOUNT ? onStartCreating() : onChange(next)
                             }
                         >
                             <SelectTrigger
@@ -100,7 +94,6 @@ export function QuillWorkloadServiceAccountField({
                                 <SelectValue placeholder="Choose a service account" />
                             </SelectTrigger>
                             <SelectContent>
-                                <SelectItem value={NO_SERVICE_ACCOUNT}>{NO_SERVICE_ACCOUNT_LABEL}</SelectItem>
                                 {accounts.map((account) => (
                                     <SelectItem key={account.value} value={account.value}>
                                         {account.label}

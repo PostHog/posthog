@@ -19,7 +19,7 @@ from rest_framework import status
 
 from posthog.api.oauth.cimd import CIMDFetchError
 from posthog.auth import WorkloadAccessTokenAuthentication
-from posthog.models import Organization, OrganizationMembership, Team, User
+from posthog.models import Organization, OrganizationMembership, Team
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user_integration import UserIntegration
@@ -89,6 +89,7 @@ class TestWorkloadTokenExchange(APIBaseTest):
         self.addCleanup(jwks_patcher.stop)
         self.organization_membership.level = OrganizationMembership.Level.OWNER
         self.organization_membership.save()
+        self.service_account = service_account_operations.create_service_account(self.organization, name="CI").user
         self.policy = self._create_policy()
 
     def _create_policy(self, team: Team | None = None, **overrides: Any) -> WorkloadTrustPolicy:
@@ -103,6 +104,12 @@ class TestWorkloadTokenExchange(APIBaseTest):
             "scopes": ["annotation:write"],
             **overrides,
         }
+        if "service_account" not in fields:
+            fields["service_account"] = (
+                self.service_account
+                if target.organization_id == self.organization.id
+                else service_account_operations.create_service_account(target.organization, name="CI").user
+            )
         return WorkloadTrustPolicy.objects.for_team(target.id).create(team=target, **fields)
 
     def _exchange(
@@ -134,11 +141,7 @@ class TestWorkloadTokenExchange(APIBaseTest):
         return getattr(self.client, method)(path, data or {}, format="json", HTTP_AUTHORIZATION=f"Bearer {token}")
 
     @covers_authentication(WorkloadAccessTokenAuthentication)
-    def test_token_acts_as_the_oldest_owner_with_the_policy_ceiling(self) -> None:
-        newer_owner = User.objects.create_and_join(
-            self.organization, "newer-owner@example.com", None, level=OrganizationMembership.Level.OWNER
-        )
-
+    def test_token_acts_as_the_policys_service_account_with_the_policy_ceiling(self) -> None:
         response = self._exchange()
         body = response.json()
         created = self._call(
@@ -159,7 +162,7 @@ class TestWorkloadTokenExchange(APIBaseTest):
         annotation = get_annotation(
             team_id=self.team.id, organization_id=self.team.organization_id, annotation_id=created.json()["id"]
         )
-        assert annotation.created_by_id == self.user.id != newer_owner.id
+        assert annotation.created_by_id == self.service_account.id
         entry = ActivityLog.objects.filter(scope="Annotation", item_id=str(annotation.id)).get()
         assert (entry.credential_type, entry.credential_id) == ("oidc_workload", str(self.policy.pk))
         assert entry.client == "workload:acme/web"
@@ -194,24 +197,13 @@ class TestWorkloadTokenExchange(APIBaseTest):
             },
         }
 
-    def test_token_acts_as_the_policys_service_account_until_it_is_disabled(self) -> None:
-        account = service_account_operations.create_service_account(self.organization, name="Deploys").user
-        self.policy.service_account = account
-        self.policy.save()
+    def test_a_disabled_service_account_stops_its_tokens_and_exchanges(self) -> None:
         path = f"/api/projects/{self.team.id}/annotations/"
-
         token = self._access_token()
-        created = self._call(
-            "post", path, token, {"content": "Deployed", "date_marker": "2026-01-01T00:00:00Z", "scope": "project"}
-        )
-        assert created.status_code == status.HTTP_201_CREATED, created.json()
-        annotation = get_annotation(
-            team_id=self.team.id, organization_id=self.team.organization_id, annotation_id=created.json()["id"]
-        )
-        assert annotation.created_by_id == account.id
+        assert self._call("get", path, token).status_code == status.HTTP_200_OK
 
-        account.is_active = False
-        account.save(update_fields=["is_active"])
+        self.service_account.is_active = False
+        self.service_account.save(update_fields=["is_active"])
 
         assert self._call("get", path, token).status_code == status.HTTP_401_UNAUTHORIZED
         refused = self._exchange()
@@ -449,7 +441,7 @@ class TestWorkloadTokenExchange(APIBaseTest):
 
         assert 0 < body["expires_in"] <= 90
 
-    @parameterized.expand([("policy_disabled",), ("policy_narrowed",), ("policy_deleted",), ("owner_demoted",)])
+    @parameterized.expand([("policy_disabled",), ("policy_narrowed",), ("policy_deleted",), ("account_removed",)])
     def test_token_stops_working(self, case: str) -> None:
         token = self._access_token()
         path = f"/api/projects/{self.team.id}/annotations/"
@@ -465,8 +457,7 @@ class TestWorkloadTokenExchange(APIBaseTest):
             elif case == "policy_deleted":
                 self.policy.delete()
             else:
-                self.organization_membership.level = OrganizationMembership.Level.ADMIN
-                self.organization_membership.save()
+                OrganizationMembership.objects.filter(user=self.service_account).delete()
 
         assert self._call("get", path, token).status_code == status.HTTP_401_UNAUTHORIZED
 
@@ -553,7 +544,7 @@ class TestWorkloadTokenExchange(APIBaseTest):
             ("github_link_existing", ["integration:write"], "post", "integrations/github/link_existing/"),
         ]
     )
-    def test_workload_tokens_cannot_use_the_owners_own_connections(
+    def test_workload_tokens_cannot_use_their_accounts_own_connections(
         self, _name: str, scopes: list[str], method: str, path: str
     ) -> None:
         self.policy.scopes = scopes
@@ -566,7 +557,7 @@ class TestWorkloadTokenExchange(APIBaseTest):
 
     def test_workload_tokens_see_no_connection_state_in_the_canvas_connector_catalog(self) -> None:
         UserIntegration.objects.create(
-            user=self.user,
+            user=self.service_account,
             kind=UserIntegration.IntegrationKind.GITHUB,
             integration_id="12345",
             config={"installation_id": "12345", "account": {"type": "User", "name": "octocat"}},
@@ -583,9 +574,9 @@ class TestWorkloadTokenExchange(APIBaseTest):
         github = next(entry for entry in response.json()["connectors"] if entry["provider"] == "github")
         assert github["connected"] is None
 
-    def test_a_staff_owners_workload_token_cannot_change_global_dashboard_templates(self) -> None:
-        self.user.is_staff = True
-        self.user.save()
+    def test_a_staff_accounts_workload_token_cannot_change_global_dashboard_templates(self) -> None:
+        self.service_account.is_staff = True
+        self.service_account.save()
         self.policy.scopes = ["dashboard_template:write"]
         self.policy.save()
         template = DashboardTemplate.objects.create(template_name="Global", scope=DashboardTemplate.Scope.GLOBAL)

@@ -34,7 +34,7 @@ from posthog.api.oauth.client_assertion import ClientAssertionError, JWKSUnavail
 from posthog.auth import WORKLOAD_ACCESS_TOKEN_TYPE
 from posthog.dataclasses import frozen
 from posthog.jwt import ASYMMETRIC_SIGNING_ALGORITHMS
-from posthog.models import OrganizationMembership, Team, User
+from posthog.models import Team, User
 from posthog.models.user import UserType
 from posthog.models.workload_trust_policy import (
     WorkloadTrustPolicy,
@@ -110,7 +110,6 @@ class WorkloadExchangeErrorCode(StrEnum):
     NO_MATCHING_POLICY = "workload_no_matching_policy"
     POLICY_REQUEST_PENDING = "workload_policy_request_pending"
     NO_USABLE_SCOPES = "workload_no_usable_scopes"
-    NO_OWNER = "workload_no_owner"
     SERVICE_ACCOUNT_UNAVAILABLE = "workload_service_account_unavailable"
     NOT_CONFIGURED = "workload_not_configured"
     PROVIDER_UNAVAILABLE = "workload_provider_unavailable"
@@ -410,48 +409,24 @@ def _pending_request_for(
     )
 
 
-def oldest_owner(organization_id: Any) -> User | None:
-    membership = (
-        OrganizationMembership.objects.filter(
-            organization_id=organization_id,
-            level=OrganizationMembership.Level.OWNER,
-            user__is_active=True,
-        )
-        .select_related("user")
-        .order_by("joined_at", "id")
-        .first()
-    )
-    return membership.user if membership else None
-
-
 def _principal(policy: WorkloadTrustPolicy, organization_id: Any) -> User:
-    """The user the token acts as: the policy's service account, or for a policy without one, the oldest owner."""
-    if policy.service_account_id is not None:
-        account = User.objects.filter(
-            pk=policy.service_account_id,
-            is_active=True,
-            type=UserType.SERVICE_ACCOUNT,
-            organization_membership__organization_id=organization_id,
-        ).first()
-        if account is None:
-            raise WorkloadExchangeError(
-                WorkloadExchangeErrorCode.SERVICE_ACCOUNT_UNAVAILABLE,
-                "The service account this workload acts as is disabled, deleted or no longer in the organization. "
-                "Ask an admin to edit the trust policy.",
-                http_status=status.HTTP_403_FORBIDDEN,
-                oauth_error="access_denied",
-                details={"policy_id": str(policy.pk)},
-            )
-        return account
-    owner = oldest_owner(organization_id)
-    if owner is None:
+    """The user the token acts as: the policy's service account, while it is active and in the organization."""
+    account = User.objects.filter(
+        pk=policy.service_account_id,
+        is_active=True,
+        type=UserType.SERVICE_ACCOUNT,
+        organization_membership__organization_id=organization_id,
+    ).first()
+    if account is None:
         raise WorkloadExchangeError(
-            WorkloadExchangeErrorCode.NO_OWNER,
-            "The project's organization has no active owner for workload tokens to act as.",
+            WorkloadExchangeErrorCode.SERVICE_ACCOUNT_UNAVAILABLE,
+            "The service account this workload acts as is disabled, deleted or no longer in the organization. "
+            "Ask an admin to edit the trust policy.",
             http_status=status.HTTP_403_FORBIDDEN,
             oauth_error="access_denied",
+            details={"policy_id": str(policy.pk)},
         )
-    return owner
+    return account
 
 
 def _sign(payload: dict[str, Any]) -> str:

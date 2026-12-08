@@ -2920,7 +2920,7 @@ def send_workload_trust_policy_changed(
 ) -> None:
     """Tell every organization admin and owner that a workload trust policy changed.
 
-    A policy hands out tokens that act as the organization owner, so each change reaches every admin,
+    A policy hands out tokens that act as a service account, so each change reaches every admin,
     the one who made it included.
     """
     if not is_email_available(with_absolute_urls=True):

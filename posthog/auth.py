@@ -15,7 +15,6 @@ from django.contrib.auth.backends import BaseBackend
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
-from django.db.models import Q
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.utils import timezone
 
@@ -882,11 +881,11 @@ class WorkloadAccessTokenAuthentication(ActivityCredentialMixin, authentication.
                 detail="The workload trust policy behind this token was changed, disabled or deleted. Exchange a new OIDC token."
             )
 
-        # The token acts as the policy's service account or as an owner, so it stops working as soon as that
-        # account is disabled or leaves the organization, or the owner is no longer an owner.
+        # The token acts as the policy's service account, so it stops working as soon as that account is
+        # disabled or leaves the organization.
         membership = (
             OrganizationMembership.objects.filter(
-                Q(user__type=UserType.SERVICE_ACCOUNT) | Q(level=OrganizationMembership.Level.OWNER),
+                user__type=UserType.SERVICE_ACCOUNT,
                 organization_id=str(claims["org_id"]),
                 user__uuid=str(claims["user_uuid"]),
                 user__is_active=True,
@@ -895,9 +894,7 @@ class WorkloadAccessTokenAuthentication(ActivityCredentialMixin, authentication.
             .first()
         )
         if membership is None:
-            raise AuthenticationFailed(
-                detail="The service account or organization owner this workload token acts as can no longer use it."
-            )
+            raise AuthenticationFailed(detail="The service account this workload token acts as can no longer use it.")
 
         raw_workload = claims.get("workload")
         workload = raw_workload if isinstance(raw_workload, dict) else {}

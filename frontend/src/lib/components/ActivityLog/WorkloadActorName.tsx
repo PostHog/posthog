@@ -6,7 +6,7 @@ import { urls } from 'scenes/urls'
 
 import { WorkloadAttribution, workloadActorLabel } from './parseWorkloadAttribution'
 
-/** The workload that made a change, in place of the organization owner its token acts as. */
+/** The workload that made a change, in place of the service account its token acts as. */
 export function WorkloadActorName({
     attribution,
     teamId,

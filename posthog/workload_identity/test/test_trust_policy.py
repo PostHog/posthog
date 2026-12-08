@@ -19,6 +19,7 @@ from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.user import UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
 from posthog.service_accounts import operations as service_account_operations
@@ -88,13 +89,22 @@ class TestWorkloadTrustPolicyAPI(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         self.url = f"/api/projects/{self.team.id}/workload_trust_policies/"
+        self.service_account = service_account_operations.create_service_account(self.organization, name="CI").user
+
+    def _policy_payload(self, **overrides: Any) -> dict[str, Any]:
+        return _payload(**{"service_account_id": str(self.service_account.uuid), **overrides})
 
     def _set_level(self, level: OrganizationMembership.Level) -> None:
         self.organization_membership.level = level
         self.organization_membership.save()
 
     def _create_policy(self, team: Team | None = None, **overrides: Any) -> WorkloadTrustPolicy:
-        fields = {**_payload(), "provider": FAKE_WORKLOAD_PROVIDER.key, **overrides}
+        fields = {
+            **_payload(),
+            "provider": FAKE_WORKLOAD_PROVIDER.key,
+            "service_account": self.service_account,
+            **overrides,
+        }
         return WorkloadTrustPolicy.objects.for_team((team or self.team).id).create(team=team or self.team, **fields)
 
     def _use_token(self, kind: str) -> None:
@@ -112,7 +122,7 @@ class TestWorkloadTrustPolicyAPI(APIBaseTest):
     ) -> None:
         self._set_level(level)
 
-        response = self.client.post(self.url, _payload(), format="json")
+        response = self.client.post(self.url, self._policy_payload(), format="json")
 
         assert response.status_code == expected_status, response.json()
         if expected_status == status.HTTP_201_CREATED:
@@ -122,7 +132,7 @@ class TestWorkloadTrustPolicyAPI(APIBaseTest):
     def test_risky_scopes_are_grantable_and_come_with_a_warning(self) -> None:
         self._set_level(OrganizationMembership.Level.ADMIN)
 
-        created = self.client.post(self.url, _payload(scopes=["organization_member:write"]), format="json")
+        created = self.client.post(self.url, self._policy_payload(scopes=["organization_member:write"]), format="json")
         providers = self.client.get(f"{self.url}providers/").json()
 
         assert created.status_code == status.HTTP_201_CREATED, created.json()
@@ -173,7 +183,9 @@ class TestWorkloadTrustPolicyAPI(APIBaseTest):
         self._use_token(kind)
 
         list_response = self.client.get(self.url)
-        create_response = self.client.post(self.url, _payload(conditions={"ref": "refs/heads/other"}), format="json")
+        create_response = self.client.post(
+            self.url, self._policy_payload(conditions={"ref": "refs/heads/other"}), format="json"
+        )
         patch_response = self.client.patch(f"{self.url}{policy.id}/", {"enabled": False}, format="json")
         delete_response = self.client.delete(f"{self.url}{policy.id}/")
 
@@ -220,7 +232,7 @@ class TestWorkloadTrustPolicyAPI(APIBaseTest):
     def test_rejects_invalid_policies(self, _name: str, overrides: dict[str, Any], field: str) -> None:
         self._set_level(OrganizationMembership.Level.ADMIN)
 
-        response = self.client.post(self.url, _payload(**overrides), format="json")
+        response = self.client.post(self.url, self._policy_payload(**overrides), format="json")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == field
@@ -245,26 +257,36 @@ class TestWorkloadTrustPolicyAPI(APIBaseTest):
         )
 
         with patch("posthog.workload_identity.providers.SUPPORTED_WORKLOAD_PROVIDERS", (provider,)):
-            response = self.client.post(self.url, _payload(conditions=conditions), format="json")
+            response = self.client.post(self.url, self._policy_payload(conditions=conditions), format="json")
 
         assert response.status_code == expected_status, response.json()
 
-    def test_a_policy_can_name_and_clear_the_service_account_it_acts_as(self) -> None:
+    def test_a_policy_needs_a_service_account_and_can_change_it(self) -> None:
         self._set_level(OrganizationMembership.Level.ADMIN)
-        account = service_account_operations.create_service_account(self.organization, name="Deploys").user
+        other = service_account_operations.create_service_account(self.organization, name="Deploys").user
 
-        created = self.client.post(self.url, _payload(service_account_id=str(account.uuid)), format="json")
+        missing = self.client.post(self.url, _payload(), format="json")
+        assert missing.status_code == status.HTTP_400_BAD_REQUEST, missing.json()
+        assert missing.json()["attr"] == "service_account_id"
+
+        created = self.client.post(self.url, self._policy_payload(), format="json")
         assert created.status_code == status.HTTP_201_CREATED, created.json()
-        assert created.json()["service_account"] == {"id": str(account.uuid), "name": "Deploys", "is_active": True}
+        assert created.json()["service_account"] == {
+            "id": str(self.service_account.uuid),
+            "name": "CI",
+            "is_active": True,
+        }
         policy_url = f"{self.url}{created.json()['id']}/"
 
         renamed = self.client.patch(policy_url, {"name": "Renamed"}, format="json")
-        assert renamed.json()["service_account"]["id"] == str(account.uuid)
+        assert renamed.json()["service_account"]["id"] == str(self.service_account.uuid)
+
+        changed = self.client.patch(policy_url, {"service_account_id": str(other.uuid)}, format="json")
+        assert changed.json()["service_account"]["id"] == str(other.uuid)
 
         cleared = self.client.patch(policy_url, {"service_account_id": None}, format="json")
-        assert cleared.status_code == status.HTTP_200_OK, cleared.json()
-        assert cleared.json()["service_account"] is None
-        assert WorkloadTrustPolicy.objects.for_team(self.team.id).get().service_account_id is None
+        assert cleared.status_code == status.HTTP_400_BAD_REQUEST, cleared.json()
+        assert WorkloadTrustPolicy.objects.for_team(self.team.id).get().service_account_id == other.id
 
     @parameterized.expand([("disabled",), ("other_organization",), ("human",)])
     def test_rejects_a_user_that_is_not_an_active_service_account_of_the_organization(self, case: str) -> None:
@@ -279,7 +301,7 @@ class TestWorkloadTrustPolicyAPI(APIBaseTest):
         else:
             account = self.user
 
-        response = self.client.post(self.url, _payload(service_account_id=str(account.uuid)), format="json")
+        response = self.client.post(self.url, self._policy_payload(service_account_id=str(account.uuid)), format="json")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == "service_account_id"
@@ -292,7 +314,7 @@ class TestWorkloadTrustPolicyAPI(APIBaseTest):
         with patch("posthog.workload_identity.trust_policy.is_impersonated", return_value=True):
             list_response = self.client.get(self.url)
             create_response = self.client.post(
-                self.url, _payload(conditions={"ref": "refs/heads/other"}), format="json"
+                self.url, self._policy_payload(conditions={"ref": "refs/heads/other"}), format="json"
             )
             patch_response = self.client.patch(f"{self.url}{policy.id}/", {"enabled": False}, format="json")
             delete_response = self.client.delete(f"{self.url}{policy.id}/")
@@ -342,7 +364,8 @@ class TestWorkloadTrustPolicyAPI(APIBaseTest):
         self, _name: str, model: type[WorkloadTrustPolicy] | type[WorkloadTrustPolicyRequest]
     ) -> None:
         with self.assertRaises(IntegrityError), transaction.atomic():
-            model.objects.for_team(self.team.id).create(team=self.team, **_payload())
+            extra = {"service_account": self.service_account} if model is WorkloadTrustPolicy else {}
+            model.objects.for_team(self.team.id).create(team=self.team, **_payload(), **extra)
 
     def test_rejects_a_second_policy_whose_conditions_differ_only_by_an_empty_value(self) -> None:
         self._set_level(OrganizationMembership.Level.ADMIN)
@@ -350,7 +373,7 @@ class TestWorkloadTrustPolicyAPI(APIBaseTest):
 
         response = self.client.post(
             self.url,
-            _payload(name="Duplicate", conditions={"environment": "", "ref": "refs/heads/main"}),
+            self._policy_payload(name="Duplicate", conditions={"environment": "", "ref": "refs/heads/main"}),
             format="json",
         )
 
@@ -404,7 +427,7 @@ class TestWorkloadTrustPolicyAPI(APIBaseTest):
         self._set_level(OrganizationMembership.Level.ADMIN)
 
         with self.captureOnCommitCallbacks(execute=True):
-            policy_id = self.client.post(self.url, _payload(), format="json").json()["id"]
+            policy_id = self.client.post(self.url, self._policy_payload(), format="json").json()["id"]
         with self.captureOnCommitCallbacks(execute=True):
             self.client.patch(f"{self.url}{policy_id}/", {"scopes": ["annotation:write"]}, format="json")
         with self.captureOnCommitCallbacks(execute=True):
@@ -628,6 +651,10 @@ class TestWorkloadTrustPolicyRequestAPI(APIBaseTest):
             {"ref": "refs/heads/main"},
             ["annotation:write", "error_tracking:write"],
             self.user.id,
+        )
+        assert (policy.service_account.type, policy.service_account.first_name) == (
+            UserType.SERVICE_ACCOUNT,
+            "Production deploys (Fake CI)",
         )
         assert [call.args[3] for call in mock_send.delay.call_args_list] == ["created"]
         assert list(

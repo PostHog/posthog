@@ -7,12 +7,7 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonField } from 'lib/lemon-ui/LemonField'
 
 import { QuillWorkloadServiceAccountField } from './QuillWorkloadServiceAccountField'
-import {
-    NEW_SERVICE_ACCOUNT,
-    NO_SERVICE_ACCOUNT,
-    NO_SERVICE_ACCOUNT_LABEL,
-    workloadTrustPoliciesLogic,
-} from './workloadTrustPoliciesLogic'
+import { NEW_SERVICE_ACCOUNT, workloadTrustPoliciesLogic } from './workloadTrustPoliciesLogic'
 
 export function WorkloadServiceAccountField(): JSX.Element {
     const { serviceAccounts, serviceAccountsLoading, newServiceAccountName } = useValues(workloadTrustPoliciesLogic)
@@ -25,7 +20,7 @@ export function WorkloadServiceAccountField(): JSX.Element {
     const createDisabledReason = !name.trim() ? 'Enter a name for the service account' : undefined
     const help = creating
         ? 'Creates a service account in this organization. Tokens from this policy act as it, with its access to the project.'
-        : 'Tokens from this policy act as this service account, with its access to the project. With none, they act as the oldest owner of the organization.'
+        : 'Tokens from this policy act as this service account, with its access to the project.'
     const create = (): void => {
         if (!createDisabledReason && !serviceAccountsLoading) {
             createServiceAccount()
@@ -80,14 +75,11 @@ export function WorkloadServiceAccountField(): JSX.Element {
                 ) : (
                     <LemonSelect
                         fullWidth
-                        value={value ?? NO_SERVICE_ACCOUNT}
+                        value={value}
                         onChange={(next) =>
-                            next === NEW_SERVICE_ACCOUNT
-                                ? setNewServiceAccountName('')
-                                : onChange(next === NO_SERVICE_ACCOUNT ? null : next)
+                            next === NEW_SERVICE_ACCOUNT ? setNewServiceAccountName('') : onChange(next)
                         }
                         options={[
-                            { options: [{ value: NO_SERVICE_ACCOUNT, label: NO_SERVICE_ACCOUNT_LABEL }] },
                             { options: accounts },
                             {
                                 options: [

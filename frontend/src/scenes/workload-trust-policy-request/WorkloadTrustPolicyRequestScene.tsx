@@ -229,8 +229,8 @@ function RequestDetails({
 
             {isPending ? (
                 <p className="m-0 text-sm">
-                    Approving adds a trusted workload to this project. Workloads that match it get short-lived tokens
-                    that act as the organization owner, with only the scopes below.
+                    Approving adds a trusted workload to this project and a service account for it. Workloads that match
+                    it get short-lived tokens that act as that account, with only the scopes below.
                 </p>
             ) : null}
 
