@@ -148,4 +148,41 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "created_at": "Timestamp when the file was downloaded.",
         },
     },
+    "session_replay_pages": {
+        "description": "One recorded browser tab of a session replay, with its timing and the path of its HLS playlist.",
+        "docs_url": "https://docs.browserbase.com/reference/api/session-replays",
+        "columns": {
+            "session_id": "Identifier of the session the replay belongs to.",
+            "page_id": "Position of the recorded tab within the session's replay.",
+            "url": "Path of the tab's HLS playlist, relative to https://api.browserbase.com.",
+            "start_time_ms": "When the tab's recording starts, in milliseconds from session start.",
+            "end_time_ms": "When the tab's recording ends, in milliseconds from session start.",
+        },
+    },
+    "function_builds": {
+        "description": "A build of a Browserbase Functions project, with its status and the function versions it produced.",
+        "docs_url": "https://docs.browserbase.com/reference/api/list-function-builds",
+        "columns": {
+            "id": "Unique identifier for the build.",
+            "project_id": "Identifier of the project the build belongs to.",
+            "request": "Entrypoint and function names the build was requested with.",
+            "status": "Current status of the build (PENDING, RUNNING, COMPLETED, or FAILED).",
+            "built_functions": "Functions the build produced, each with the version it created.",
+            "cause": "Error code and message explaining why a failed build failed.",
+            "created_at": "Timestamp when the build was created.",
+            "updated_at": "Timestamp when the build was last updated.",
+            "started_at": "Timestamp when the build started running.",
+            "ended_at": "Timestamp when the build ended.",
+            "expires_at": "Timestamp when the build expires.",
+        },
+    },
+    "function_build_logs": {
+        "description": "One log line written while a Browserbase Functions build ran.",
+        "docs_url": "https://docs.browserbase.com/reference/api/get-function-build-logs",
+        "columns": {
+            "build_id": "Identifier of the build the log line belongs to.",
+            "message": "Text of the log line.",
+            "timestamp": "When the log line was written, as a numeric epoch timestamp.",
+        },
+    },
 }
