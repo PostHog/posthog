@@ -17,6 +17,7 @@ from posthog.admin.admins.personal_api_key_admin import PersonalAPIKeyAdmin
 from posthog.admin.admins.user_admin import UserAdmin, UserChangeForm
 from posthog.admin.inlines.organization_ip_restrictions_inline import OrganizationIPRestrictionsForm
 from posthog.admin.inlines.organization_member_inline import OrganizationMemberForUserInline, OrganizationMemberInline
+from posthog.constants import UserType
 from posthog.models import Organization, PersonalAPIKey, User
 from posthog.models.event_ingestion_restriction_config import EventIngestionRestrictionConfig
 from posthog.models.global_rate_limit_threshold_config import GlobalRateLimitThresholdConfig
@@ -132,20 +133,21 @@ class TestUserAdmin(BaseTest):
 
     @parameterized.expand(
         [
-            ("revoke_last", False, True, False, False),
-            ("deactivate_last", True, False, False, False),
-            ("revoke_and_deactivate_last", False, False, False, False),
-            ("keep_last", True, True, False, True),
-            ("revoke_with_another_active_staff", False, True, True, True),
-            ("deactivate_with_another_active_staff", True, False, True, True),
+            ("revoke_last", False, True, False, UserType.HUMAN, False),
+            ("deactivate_last", True, False, False, UserType.HUMAN, False),
+            ("revoke_and_deactivate_last", False, False, False, UserType.HUMAN, False),
+            ("service_account_is_not_a_replacement", False, True, True, UserType.SERVICE_ACCOUNT, False),
+            ("keep_last", True, True, False, UserType.HUMAN, True),
+            ("revoke_with_another_active_staff", False, True, True, UserType.HUMAN, True),
+            ("deactivate_with_another_active_staff", True, False, True, UserType.HUMAN, True),
         ]
     )
     def test_staff_access_change_form(
-        self, _name: str, is_staff: bool, is_active: bool, other_staff_active: bool, allowed: bool
+        self, _name: str, is_staff: bool, is_active: bool, other_staff_active: bool, other_type: UserType, allowed: bool
     ) -> None:
         self.user.is_staff = True
         self.user.save(update_fields=["is_staff"])
-        self._create_user("second@posthog.com", is_staff=True, is_active=other_staff_active)
+        self._create_user("second@posthog.com", is_staff=True, is_active=other_staff_active, type=other_type)
         form_class = modelform_factory(User, form=UserChangeForm, fields=["is_staff", "is_active"])
         form = form_class({"is_staff": is_staff, "is_active": is_active}, instance=self.user)
 
