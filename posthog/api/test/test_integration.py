@@ -5970,11 +5970,18 @@ class TestGitHubTeamIntegrationComplete:
         mock_verify.assert_not_called()
         mock_from_install.assert_not_called()
 
-    @pytest.mark.parametrize("action", ["prepare_callback", "oauth_authorize"])
-    @pytest.mark.parametrize("linked_to_own_project", [True, False])
+    @pytest.mark.parametrize(
+        "action,linked_to_own_project,expected_status",
+        [
+            ("prepare_callback", True, 204),
+            ("prepare_callback", False, 400),
+            ("oauth_authorize", True, 400),
+            ("oauth_authorize", False, 400),
+        ],
+    )
     @override_settings(GITHUB_APP_CLIENT_ID="test-client-id")
     def test_project_scoped_key_starts_github_link_only_for_installation_in_scope(
-        self, action, linked_to_own_project, client: HttpClient
+        self, action, linked_to_own_project, expected_status, client: HttpClient
     ):
         if linked_to_own_project:
             self._team_github_integration(installation_id="777")
@@ -5988,7 +5995,7 @@ class TestGitHubTeamIntegrationComplete:
             HTTP_AUTHORIZATION=self._scoped_key("project"),
         )
 
-        assert response.status_code < 300 if linked_to_own_project else response.status_code == 400
+        assert response.status_code == expected_status
 
 
 class TestStripeIntegration:

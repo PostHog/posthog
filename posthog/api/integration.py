@@ -2971,7 +2971,11 @@ class IntegrationViewSet(
     @action(methods=["POST"], detail=False, url_path="github/oauth_authorize")
     def github_oauth_authorize(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Mint a User OAuth URL to bootstrap a fresh `code` when the install flow returns without one."""
-        self._check_restricted_token_installation(request, str(request.data.get("installation_id") or "") or None)
+        # This flow exists to prove personal GitHub access, which a restricted token has none of to lend.
+        if get_request_reachable_organization_ids(request) is not None:
+            raise ValidationError(
+                "This token can't start a GitHub authorization. Sign in to PostHog to connect GitHub."
+            )
         oauth_url = build_team_oauth_authorize_url(
             user_id=cast(User, request.user).id,
             team_id=self.team_id,
