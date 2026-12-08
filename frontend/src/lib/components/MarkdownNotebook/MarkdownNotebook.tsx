@@ -240,6 +240,7 @@ import {
 } from './remoteCarets'
 import { renderNode } from './renderNode'
 import {
+    deleteTableCellSelectionRanges,
     getTableCellAtPosition,
     getTableCellPositionFromElement,
     getTableCellPositions,
@@ -249,6 +250,7 @@ import {
     isTableEmpty,
     makeEmptyTableRow,
     normalizeTableRow,
+    TableCellSelectionRange,
     tableCellPositionsEqual,
 } from './tableModel'
 import {
@@ -2226,6 +2228,83 @@ function MarkdownNotebookEditor({
         [commitDocument]
     )
 
+    const deleteTableCellRangeAtCurrentSelection = useCallback(
+        (replacementText: string = ''): boolean => {
+            const selection = window.getSelection()
+            if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+                return false
+            }
+
+            const range = selection.getRangeAt(0)
+            const currentDocument = documentRef.current
+            const nodes = currentDocument.nodes.length ? currentDocument.nodes : [emptyNodeRef.current]
+            const node = nodes.find((currentNode) => {
+                const blockElement = blockRefs.current[currentNode.id]
+                return (
+                    currentNode.type === 'table' &&
+                    !!blockElement?.contains(range.startContainer) &&
+                    blockElement.contains(range.endContainer)
+                )
+            })
+            if (!node || node.type !== 'table') {
+                return false
+            }
+
+            // A range inside one cell is left to the browser, which only edits that cell's synced DOM.
+            const startElement = getClosestEditableBlockElement(getElementForNode(range.startContainer))
+            const endElement = getClosestEditableBlockElement(getElementForNode(range.endContainer))
+            if (startElement && startElement === endElement) {
+                return false
+            }
+
+            const cellRanges: TableCellSelectionRange[] = getTableCellPositions(node).flatMap((position) => {
+                const cellElement = tableCellRefs.current[getTableCellRefKey(node.id, position)]
+                const cellRange = cellElement ? getSelectionRange(cellElement, node.id) : null
+                if (!cellRange) {
+                    return []
+                }
+                return [
+                    {
+                        position,
+                        start: Math.min(cellRange.start, cellRange.end),
+                        end: Math.max(cellRange.start, cellRange.end),
+                    },
+                ]
+            })
+
+            // A zero-length range at the selection's edge is a boundary touch that selects
+            // nothing in that cell.
+            while (cellRanges.length > 1 && cellRanges[0].start === cellRanges[0].end) {
+                cellRanges.shift()
+            }
+            while (
+                cellRanges.length > 1 &&
+                cellRanges[cellRanges.length - 1].start === cellRanges[cellRanges.length - 1].end
+            ) {
+                cellRanges.pop()
+            }
+            const firstRange = cellRanges[0]
+            if (!firstRange) {
+                return false
+            }
+
+            const nextNode = deleteTableCellSelectionRanges(node, cellRanges, replacementText)
+            const caretOffset = firstRange.start + replacementText.length
+            restoreSelectionRef.current = {
+                nodeId: node.id,
+                tableCell: firstRange.position,
+                start: caretOffset,
+                end: caretOffset,
+            }
+            commitDocument({
+                ...currentDocument,
+                nodes: nodes.map((currentNode) => (currentNode.id === node.id ? nextNode : currentNode)),
+            })
+            return true
+        },
+        [commitDocument]
+    )
+
     const insertTableRowAtCurrentSelection = useCallback(
         (source: 'enter' | 'tab' = 'enter'): boolean => {
             const element = getSelectedInlineEditableElementOfType(
@@ -2724,7 +2803,8 @@ function MarkdownNotebookEditor({
                 typeof nativeEvent.data === 'string' &&
                 nativeEvent.data.length > 0 &&
                 (deleteSelectedNotebookBlocks(nativeEvent.data) ||
-                    deleteListItemRangeAtCurrentSelection(nativeEvent.data))
+                    deleteListItemRangeAtCurrentSelection(nativeEvent.data) ||
+                    deleteTableCellRangeAtCurrentSelection(nativeEvent.data))
             ) {
                 event.preventDefault()
                 event.stopPropagation()
@@ -2745,6 +2825,7 @@ function MarkdownNotebookEditor({
                 (nativeEvent.inputType === 'deleteContentBackward' ||
                     nativeEvent.inputType === 'deleteContentForward') &&
                 (deleteListItemRangeAtCurrentSelection() ||
+                    deleteTableCellRangeAtCurrentSelection() ||
                     deleteListItemAtCurrentSelection(
                         nativeEvent.inputType === 'deleteContentBackward' ? 'backward' : 'forward'
                     ) ||
@@ -2790,6 +2871,7 @@ function MarkdownNotebookEditor({
         deleteListItemAtCurrentSelection,
         deleteListItemRangeAtCurrentSelection,
         deleteSelectedNotebookBlocks,
+        deleteTableCellRangeAtCurrentSelection,
         deleteTextAtCurrentSelection,
         logDebugEntry,
         insertNewlineInCodeBlockAtCurrentSelection,
@@ -3713,7 +3795,11 @@ function MarkdownNotebookEditor({
             event.preventDefault()
             notebookClipboardMarkdownRef.current = markdown
             setClipboardMarkdown(event.clipboardData, markdown)
-            if (!deleteSelectedNotebookBlocks() && !deleteListItemRangeAtCurrentSelection('', true)) {
+            if (
+                !deleteSelectedNotebookBlocks() &&
+                !deleteListItemRangeAtCurrentSelection('', true) &&
+                !deleteTableCellRangeAtCurrentSelection()
+            ) {
                 deleteTextAtCurrentSelection('forward')
             }
             return
@@ -6907,6 +6993,7 @@ function MarkdownNotebookEditor({
             !event.metaKey &&
             !event.ctrlKey &&
             (deleteListItemRangeAtCurrentSelection() ||
+                deleteTableCellRangeAtCurrentSelection() ||
                 deleteListItemAtCurrentSelection(event.key === 'Backspace' ? 'backward' : 'forward') ||
                 deleteEmptyCodeBlockAtCurrentSelection() ||
                 deleteEmptyTableAtCurrentSelection())
