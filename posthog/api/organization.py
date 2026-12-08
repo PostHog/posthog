@@ -63,6 +63,7 @@ from posthog.permissions import (
     TimeSensitiveActionPermission,
     extract_organization,
     get_authenticator_scoped_organization_ids,
+    get_personal_api_key_two_factor_blocked_organization_ids,
     request_subject,
 )
 from posthog.rate_limit import PostHogAIAccessRequestIPThrottle, PostHogAIAccessRequestUserThrottle
@@ -856,6 +857,10 @@ class OrganizationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         # `APIScopePermission`, so narrowing by its teams' organizations would only turn that 403 into a 404.
         if scoped_organizations := get_authenticator_scoped_organization_ids(self.request.successful_authenticator):
             queryset = queryset.filter(id__in=scoped_organizations)
+        if self.action == "list" and (
+            blocked_org_ids := get_personal_api_key_two_factor_blocked_organization_ids(self.request)
+        ):
+            queryset = queryset.exclude(id__in=blocked_org_ids)
 
         return annotate_signed_baa(queryset)
 

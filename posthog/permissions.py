@@ -1,6 +1,7 @@
 import os
 import uuid
 from collections.abc import Iterable
+from datetime import datetime
 from typing import Any, Optional, cast
 
 from django.core.cache import cache
@@ -414,14 +415,17 @@ class TwoFactorEnforcementPermission(BasePermission):
         if not organization.enforce_2fa:
             return
         membership = get_cached_organization_membership(organization.pk, user)
-        # Rolling a key runs the same 2FA check as minting it, so the newer of the two times counts.
-        issued_at = max(key.created_at, key.last_rolled_at or key.created_at)
-        if membership is None or issued_at >= membership.joined_at:
+        if membership is None or personal_api_key_issued_at(key) >= membership.joined_at:
             return
         raise PermissionDenied(
             detail="This personal API key was created before you joined this organization, which requires 2FA. Create or roll the key to use it here.",
             code="personal_api_key_two_factor_required",
         )
+
+
+def personal_api_key_issued_at(key: PersonalAPIKey) -> datetime:
+    # Rolling a key runs the same 2FA check as minting it, so the newer of the two times counts.
+    return max(key.created_at, key.last_rolled_at or key.created_at)
 
 
 def url_target_organization(view) -> Optional[Organization]:
@@ -1010,6 +1014,19 @@ def organization_refuses_human_member_api_key(request: Request, organization: Or
     )
 
 
+def get_personal_api_key_two_factor_blocked_organization_ids(request: Request) -> frozenset[uuid.UUID]:
+    """The organizations that require 2FA and that the user joined after the request's personal API key
+    was issued. `TwoFactorEnforcementPermission` refuses the key there, so root lists leave them out."""
+    key = get_authenticator_user_credential(getattr(request, "successful_authenticator", None))
+    if not isinstance(key, PersonalAPIKey) or not isinstance(request.user, User):
+        return frozenset()
+    return frozenset(
+        OrganizationMembership.objects.filter(
+            user=request.user, organization__enforce_2fa=True, joined_at__gt=personal_api_key_issued_at(key)
+        ).values_list("organization_id", flat=True)
+    )
+
+
 def get_personal_api_key_blocked_organization_ids(request: Request) -> frozenset[uuid.UUID]:
     if not isinstance(
         get_authenticator_user_credential(getattr(request, "successful_authenticator", None)), PersonalAPIKey
@@ -1031,7 +1048,7 @@ def get_personal_api_key_blocked_organization_ids(request: Request) -> frozenset
         membership.organization_id
         for membership in memberships
         if membership.organization.is_feature_available(AvailableFeature.ORGANIZATION_SECURITY_SETTINGS)
-    )
+    ) | get_personal_api_key_two_factor_blocked_organization_ids(request)
 
 
 def check_team_within_credential_scope(request: Request, team_id: int) -> None:

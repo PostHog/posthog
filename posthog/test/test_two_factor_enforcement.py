@@ -809,6 +809,28 @@ class TestTwoFactorPolicyOfTheTargetOrganization(APIBaseTest):
         if expected_status == status.HTTP_403_FORBIDDEN:
             self.assertEqual(response.json()["code"], "personal_api_key_two_factor_required")
 
+    @parameterized.expand(
+        [
+            ("/api/organizations/", "organization:read", "strict_organization"),
+            ("/api/projects/", "project:read", "strict_team"),
+        ]
+    )
+    def test_root_list_leaves_out_an_organization_the_key_predates(self, path: str, scope: str, target: str) -> None:
+        minted_key = mint_personal_api_key(
+            self.user, label="Key", scopes=[scope], teams=AccessibleTeams.all_for(self.user)
+        )
+        OrganizationMembership.objects.filter(user=self.user, organization=self.strict_organization).update(
+            joined_at=minted_key.key.created_at + datetime.timedelta(minutes=1)
+        )
+        self.client.logout()
+
+        response = self.client.get(path, HTTP_AUTHORIZATION=f"Bearer {minted_key.value}")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        listed_ids = {str(item["id"]) for item in response.json()["results"]}
+        self.assertNotIn(str(getattr(self, target).id), listed_ids)
+        self.assertTrue(listed_ids)
+
     @parameterized.expand([("a project",), ("the organization",), ("every organization",)])
     def test_personal_api_key_creation_follows_the_target_organization(self, reach: str) -> None:
         response = self.client.post(
