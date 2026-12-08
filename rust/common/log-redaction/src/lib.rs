@@ -455,7 +455,7 @@ fn cookie_value_end(text: &str, from: usize) -> usize {
         let closes_quote = ch == '\''
             && (chars.peek().is_none_or(|&(_, after)| {
                 after.is_whitespace() || matches!(after, ',' | ';' | ':' | ')' | ']' | '}')
-            }) || starts_field_name(&text[from + offset + 1..]));
+            }) || starts_field_name(&text.as_bytes()[from + offset + 1..]));
         if closes_quote || ch.is_whitespace() || matches!(ch, ';' | ',' | '"' | '\\') {
             return from + offset;
         }
@@ -463,8 +463,7 @@ fn cookie_value_end(text: &str, from: usize) -> usize {
     text.len()
 }
 
-fn starts_field_name(rest: &str) -> bool {
-    let rest = rest.as_bytes();
+fn starts_field_name(rest: &[u8]) -> bool {
     let lead = rest
         .iter()
         .take(9)
@@ -524,16 +523,20 @@ fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
             _ => at += 1,
         }
     }
+    if !bytes[at..].starts_with(close) {
+        return None;
+    }
     let end = at + close.len();
     let ends_value = bytes.get(end).is_none_or(|&after| {
         after.is_ascii_whitespace() || matches!(after, b';' | b',' | b'"' | b'\'' | b'\\')
     });
     let unspaced = !bytes[from..at].iter().any(u8::is_ascii_whitespace)
-        && bytes[at + close.len()..]
+        && !starts_field_name(&bytes[end..])
+        && bytes[end..]
             .iter()
             .find(|&&b| b.is_ascii_whitespace() || matches!(b, b';' | b',' | b'"' | b'\\'))
             .is_none_or(|&b| b != b'"');
-    (bytes[at..].starts_with(close) && (ends_value || unspaced)).then_some(end)
+    (ends_value || unspaced).then_some(end)
 }
 
 fn skip_while(text: &str, from: usize, keep: impl Fn(char) -> bool) -> usize {

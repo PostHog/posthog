@@ -11,6 +11,8 @@
         ["Cookie: JSESSIONID=\"fake-session\"x done", "Cookie: [REDACTED] done"],
         ["'Cookie: theme=O'Brien; JSESSIONID=fake-session'", "'Cookie: [REDACTED]'"],
         ["Cookie: theme=\"cut\"password\": fake-secret sent", "Cookie: [REDACTED]\"password\": [REDACTED] sent"],
+        ["Cookie: theme=\"cut\"|Authorization: Basic ZmFrZTpmYWtl", "Cookie: [REDACTED]\"|Authorization: Basic [REDACTED]"],
+        ["Cookie: a=x; b=\\\"x,", "Cookie: [REDACTED],"],
         ["https://user@example.com/a", "https://example.com/a"],
         [" \nhttps://user:pw@example.com/x", " \nhttps://example.com/x"],
         ["http://user:p@ss@[::1/path", "http://[::1/path"],
