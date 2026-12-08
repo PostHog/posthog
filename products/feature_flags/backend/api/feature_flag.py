@@ -193,7 +193,7 @@ from products.feature_flags.backend.facade.config_validation import (
     canonical_value,
 )
 from products.feature_flags.backend.facade.enums import VERSION_RESTORE_JOB_TYPE
-from products.feature_flags.backend.facade.references import InvalidIds, references
+from products.feature_flags.backend.facade.references import references
 from products.feature_flags.backend.filters_validation import collect_cross_field_violations, flatten_structural_errors
 from products.feature_flags.backend.flag_analytics import (
     increment_local_evaluation_request_counts,
@@ -846,6 +846,13 @@ def _runtime_supports_dependency(dependent_runtime: str | None, dependency_runti
     # as false. The dependency must therefore evaluate everywhere the dependent does.
     dependency = _runtime(dependency_runtime)
     return dependency == "all" or dependency == _runtime(dependent_runtime)
+
+
+def _flag_reference_not_an_id_error(reference: JsonValue) -> serializers.ValidationError:
+    return serializers.ValidationError(
+        "Flag dependencies must reference flag IDs (integers), not flag keys. "
+        f"Invalid reference: '{reference}'. Replace it with the flag's ID."
+    )
 
 
 def _missing_dependency_error(flag_id: int) -> serializers.ValidationError:
@@ -3272,6 +3279,7 @@ class FeatureFlagSerializer(
         if has_person_condition:
             self._check_flag_circular_dependencies(merged)
         else:
+            self._reject_added_non_id_flag_references(merged)
             self._validate_dependency_formats(merged, traverse=True)
 
         if structurally_valid:
@@ -3743,10 +3751,7 @@ class FeatureFlagSerializer(
             # Respelling a stored reference is a new reference, because the dependents queries cannot match it.
             if stored and not required:
                 return None
-            raise serializers.ValidationError(
-                f"Flag dependencies must reference flag IDs (integers), not flag keys. "
-                f"Invalid reference: '{flag_reference}'"
-            )
+            raise _flag_reference_not_an_id_error(flag_reference)
 
         queryset = FeatureFlag.objects.filter(id=flag_id, team__project_id=self.context["project_id"])
         try:
@@ -3782,6 +3787,14 @@ class FeatureFlagSerializer(
             for prop in group.get("properties", []):
                 if property_type is None or prop.get("type") == property_type:
                     yield prop
+
+    def _reject_added_non_id_flag_references(self, filters: Mapping[str, JsonValue]) -> None:
+        # Group-only filters skip the cycle walk, which is where _validate_flag_reference rejects these references.
+        stored_filters = (self.instance.filters if self.instance is not None else None) or {}
+        stored_references = {str(reference) for reference in flag_dependency_references(stored_filters) if reference}
+        for reference in flag_dependency_references(filters):
+            if reference and parse_flag_reference(reference) is None and str(reference) not in stored_references:
+                raise _flag_reference_not_an_id_error(reference)
 
     def _get_group_key_properties_from_filters(self, filters: dict):
         """Extract $group_key properties from group-type filters."""
@@ -4418,9 +4431,12 @@ class FeatureFlagSerializer(
             # cannot read. Under the row lock _apply_v2_update rejects it through config_writes.validate_stored,
             # or, when the request also sends filters, _resolve_v2_document validates the replacement.
             return []
-        # A non-integer flag id raises in v1, as it always did; v2 skips it and leaves the 400 to the validator.
-        invalid_ids: InvalidIds = "raise" if isinstance(config, ConfigV1) else "skip"
-        dependency_ids = references(config, invalid_flag_ids=invalid_ids).flag_ids
+        if isinstance(config, ConfigV1):
+            # Edits keep a stored reference that is not a flag ID, but the flags service cannot evaluate it.
+            for reference in flag_dependency_references(config.filters):
+                if parse_flag_reference(reference) is None:
+                    raise _flag_reference_not_an_id_error(reference)
+        dependency_ids = references(config).flag_ids
         if not dependency_ids:
             return []
 

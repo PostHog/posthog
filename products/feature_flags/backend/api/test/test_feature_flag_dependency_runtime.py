@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from posthog.test.base import APIBaseTest, NonAtomicBaseTest
 
 from django.db import connection, transaction
+from django.test import override_settings
 
 from parameterized import parameterized
 from rest_framework import status
@@ -397,13 +398,42 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
 
-    @parameterized.expand([("space", " {id}"), ("underscore", "{id}_0"), ("arabic_digit", "٧")])
-    def test_adding_a_non_canonical_flag_reference_is_rejected(self, _name: str, template: str) -> None:
+    @parameterized.expand([("flag_key", "{key}"), ("space", " {id}"), ("empty", "")])
+    def test_enabling_a_flag_with_a_stored_reference_that_is_not_a_flag_id_is_rejected(
+        self, _name: str, template: str
+    ) -> None:
+        target = self._flag("target_key", "all")
+        reference = template.format(key=target.key, id=target.id)
+        filters = _depends_on(target.id)
+        filters["groups"][0]["properties"][0]["key"] = reference
+        dependent = self._flag("dependent", "all", filters=filters, active=False)
+
+        response = self._patch(dependent, {"active": True})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert f"Invalid reference: '{reference}'" in response.json()["detail"]
+        dependent.refresh_from_db()
+        assert not dependent.active
+
+    @parameterized.expand(
+        [
+            ("space", " {id}", None),
+            ("underscore", "{id}_0", None),
+            ("arabic_digit", "٧", None),
+            ("flag_key_in_group_condition", "{key}", 0),
+            ("space_in_group_condition", " {id}", 0),
+        ]
+    )
+    @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
+    def test_adding_a_non_canonical_flag_reference_is_rejected(
+        self, _name: str, template: str, aggregation_group_type_index: int | None
+    ) -> None:
         target = self._flag("target", "all")
         dependent = self._flag("dependent", "all")
-        key = template.format(id=target.id)
+        key = template.format(id=target.id, key=target.key)
         filters = {
-            "groups": [{"properties": [{"key": key, "type": "flag", "value": "true"}], "rollout_percentage": 100}]
+            "aggregation_group_type_index": aggregation_group_type_index,
+            "groups": [{"properties": [{"key": key, "type": "flag", "value": "true"}], "rollout_percentage": 100}],
         }
 
         response = self._patch(dependent, {"filters": filters})
@@ -525,13 +555,19 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
         assert flag.evaluation_runtime == "client"
         assert flag.filters == stale_flag["filters"]
 
-    @parameterized.expand([("plus_sign", "+{id}"), ("zero_padded", "0{id}")])
-    def test_stored_non_canonical_reference_does_not_block_a_filter_edit(self, _name: str, template: str) -> None:
+    @parameterized.expand(
+        [("plus_sign", "+{id}", None), ("zero_padded", "0{id}", None), ("flag_key_in_group_condition", "{key}", 0)]
+    )
+    @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
+    def test_stored_non_canonical_reference_does_not_block_a_filter_edit(
+        self, _name: str, template: str, aggregation_group_type_index: int | None
+    ) -> None:
         target = self._flag("target", "all")
 
         def depends_on_key(rollout_percentage: int) -> dict:
             filters = _depends_on(target.id, rollout_percentage=rollout_percentage)
-            filters["groups"][0]["properties"][0]["key"] = template.format(id=target.id)
+            filters["aggregation_group_type_index"] = aggregation_group_type_index
+            filters["groups"][0]["properties"][0]["key"] = template.format(id=target.id, key=target.key)
             return filters
 
         dependent = self._flag("dependent", "all", filters=depends_on_key(100))
