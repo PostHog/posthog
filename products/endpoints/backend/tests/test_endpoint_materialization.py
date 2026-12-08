@@ -2957,6 +2957,59 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
+            ("description_only", {"description": "renamed"}, status.HTTP_200_OK),
+            ("new_freshness", {"data_freshness_seconds": 43200}, status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_a_member_denied_the_source_of_a_materialized_variable_query(self, _name, payload, expected_status):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name="later_denied_source",
+            columns={"id": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
+            format=DataWarehouseTable.TableFormat.Parquet,
+            url_pattern="s3://test-bucket/later-denied-source/*.parquet",
+        )
+        endpoint = create_endpoint_with_version(
+            name="later-denied-endpoint",
+            team=self.team,
+            query={
+                "kind": "HogQLQuery",
+                "query": "SELECT id FROM later_denied_source WHERE id = {variables.source_id}",
+                "variables": {
+                    "source-id-variable": {
+                        "variableId": "source-id-variable",
+                        "code_name": "source_id",
+                        "value": "abc",
+                    }
+                },
+            },
+            created_by=self.user,
+            is_active=True,
+        )
+        url = f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/"
+
+        with mock.patch("posthog.hogql.database.database.feature_enabled_or_false", return_value=True):
+            enabled = self.client.patch(url, {"is_materialized": True, "data_freshness_seconds": 86400}, format="json")
+            self.assertEqual(enabled.status_code, status.HTTP_200_OK, enabled.json())
+            create_access_control(
+                team_id=self.team.pk,
+                resource="warehouse_table",
+                resource_id=str(table.id),
+                access_level="none",
+                organization_member_id=self.organization_membership.id,
+            )
+            response = self.client.patch(url, payload, format="json")
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+
+    @parameterized.expand(
+        [
             ("deleted_from_the_warehouse", lambda sq: (sq.revert_materialization(), sq.soft_delete())),
             ("schedule_disabled", lambda sq: type(sq).objects.filter(pk=sq.pk).update(is_materialized=False)),
         ]

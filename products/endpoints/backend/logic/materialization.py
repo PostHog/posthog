@@ -419,7 +419,8 @@ class EndpointMaterializationService:
                 version.query,
                 self.team,
                 bucket_overrides=bucket_overrides,
-                user=self.user,
+                user=self.user if check_source_access else None,
+                bypass_warehouse_access_control=not check_source_access,
             )
         except TableAccessDeniedError as e:
             raise PermissionDenied(str(e)) from e
