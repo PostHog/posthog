@@ -108,6 +108,12 @@ def _data_row(value: bytes) -> bytes:
     return _pg_message(b"D", body)
 
 
+def _copy_out_response(overall_format: int) -> bytes:
+    body = overall_format.to_bytes(1, "big") + (1).to_bytes(2, "big")
+    body += (0).to_bytes(2, "big")  # the column format stays text
+    return _pg_message(b"H", body)
+
+
 def _startup_ok() -> list[bytes]:
     messages = [_pg_message(b"R", (0).to_bytes(4, "big"))]  # AuthenticationOk
     for name, value in [
@@ -125,7 +131,10 @@ _CANCEL_REQUEST_CODE = 80877102
 
 
 class _FakeUserDatabaseServer:
-    """Answer every query on a loopback socket with one row in the given column format."""
+    """Answer every query on a loopback socket with one row in the given column format.
+
+    A COPY gets the format as its overall format only, and its column stays text.
+    """
 
     def __init__(self, binary_column_format: int) -> None:
         self._binary_column_format = binary_column_format
@@ -133,17 +142,23 @@ class _FakeUserDatabaseServer:
         self._socket.bind(("127.0.0.1", 0))
         self._socket.listen()
         self.port = self._socket.getsockname()[1]
+        self._closing = threading.Event()
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
 
     def close(self) -> None:
+        # Closing a listening socket does not wake a blocked `accept()` on Linux, so a last
+        # connection wakes it and the thread exits before the socket closes.
+        self._closing.set()
+        socket.create_connection(("127.0.0.1", self.port)).close()
+        self._thread.join()
         self._socket.close()
 
     def _serve(self) -> None:
         while True:
-            try:
-                connection, _ = self._socket.accept()
-            except OSError:
+            connection, _ = self._socket.accept()
+            if self._closing.is_set():
+                connection.close()
                 return
             threading.Thread(target=self._serve_connection, args=(connection,), daemon=True).start()
 
@@ -170,7 +185,10 @@ class _FakeUserDatabaseServer:
             length = int.from_bytes(header[1:5], "big")
             body = self._recv_exact(connection, length - 4) if length > 4 else b""
             if tag == b"Q":
-                self._answer_query(connection)
+                if body.lstrip().upper().startswith(b"COPY"):
+                    self._answer_copy(connection)
+                else:
+                    self._answer_query(connection)
             elif tag == b"P":  # Parse: a statement name, then the query text
                 declaring = body.split(b"\x00")[1].lstrip().upper().startswith(b"DECLARE")
                 self._send_all(connection, _pg_message(b"1", b""))
@@ -206,6 +224,18 @@ class _FakeUserDatabaseServer:
             ],
         )
 
+    def _answer_copy(self, connection: socket.socket) -> None:
+        self._send_all(
+            connection,
+            [
+                _copy_out_response(self._binary_column_format),
+                _pg_message(b"d", self._value() + b"\n"),
+                _pg_message(b"c", b""),
+                _pg_message(b"C", b"COPY 1\x00"),
+                _pg_message(b"Z", b"I"),
+            ],
+        )
+
     def _send_all(self, connection: socket.socket, messages: bytes | list[bytes]) -> None:
         connection.sendall(b"".join(messages if isinstance(messages, list) else [messages]))
 
@@ -219,25 +249,35 @@ class _FakeUserDatabaseServer:
         return bytes(data)
 
 
+def _execute(cursor: psycopg.Cursor) -> list[tuple]:
+    return cursor.execute("SELECT a FROM example").fetchall()
+
+
+def _stream(cursor: psycopg.Cursor) -> list[tuple]:
+    return list(cursor.stream("SELECT a FROM example"))
+
+
+def _copy_out(cursor: psycopg.Cursor) -> bytes:
+    with cursor.copy("COPY example TO STDOUT") as copy:
+        return b"".join(copy)
+
+
 class TestRefuseBinaryResults:
-    @parameterized.expand(
-        [
-            ("execute", lambda cursor: cursor.execute("SELECT a FROM example")),
-            ("stream", lambda cursor: list(cursor.stream("SELECT a FROM example"))),
-        ]
-    )
+    @parameterized.expand([("execute", _execute), ("stream", _stream), ("copy", _copy_out)])
     def test_user_server_cursor_refuses_a_binary_format_result(self, _name, read) -> None:
         server = _FakeUserDatabaseServer(binary_column_format=1)
+        # Not a context manager: its exit sends COMMIT, which a refused COPY leaves no room for.
+        connection = psycopg.connect(
+            host="127.0.0.1", port=server.port, sslmode="disable", cursor_factory=UserServerCursor
+        )
         try:
-            with psycopg.connect(
-                host="127.0.0.1", port=server.port, sslmode="disable", cursor_factory=UserServerCursor
-            ) as connection:
-                with connection.cursor() as cursor:
-                    with pytest.raises(BinaryResultRefusedError, match="binary-format result"):
-                        read(cursor)
-                    with pytest.raises(psycopg.ProgrammingError):
-                        cursor.fetchall()
+            with connection.cursor() as cursor:
+                with pytest.raises(BinaryResultRefusedError, match="binary-format result"):
+                    read(cursor)
+                with pytest.raises(psycopg.ProgrammingError):
+                    cursor.fetchall()
         finally:
+            connection.close()
             server.close()
 
     def test_user_server_server_cursor_refuses_a_binary_format_description(self) -> None:
@@ -250,15 +290,15 @@ class TestRefuseBinaryResults:
         finally:
             server.close()
 
-    def test_user_server_cursor_accepts_a_text_format_result(self) -> None:
+    @parameterized.expand([("execute", _execute, [("hello",)]), ("copy", _copy_out, b"hello\n")])
+    def test_user_server_cursor_accepts_a_text_format_result(self, _name, read, expected) -> None:
         server = _FakeUserDatabaseServer(binary_column_format=0)
         try:
             with psycopg.connect(
                 host="127.0.0.1", port=server.port, sslmode="disable", cursor_factory=UserServerCursor
             ) as connection:
                 with connection.cursor() as cursor:
-                    cursor.execute("SELECT a FROM example")
-                    assert cursor.fetchall() == [("hello",)]
+                    assert read(cursor) == expected
         finally:
             server.close()
 

@@ -170,8 +170,9 @@ class BinaryResultRefusedError(psycopg.errors.ProtocolViolation):
 def _reject_binary_result_formats(result: PGresult | None) -> None:
     if result is None:
         return
-    # `fformat` returns 0 for text. Any other value is a binary format code.
-    if any(result.fformat(field) for field in range(result.nfields)):
+    # `fformat` returns 0 for text. Any other value is a binary format code. A COPY result also has
+    # one overall format, and psycopg picks its COPY formatter from that flag alone.
+    if result.binary_tuples or any(result.fformat(field) for field in range(result.nfields)):
         raise BinaryResultRefusedError(BINARY_RESULT_ERROR)
 
 
