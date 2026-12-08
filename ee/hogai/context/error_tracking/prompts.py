@@ -9,3 +9,6 @@ ERROR_TRACKING_ISSUE_CONTEXT_TEMPLATE = """
 
 {stacktrace}
 """.strip()
+
+ERROR_TRACKING_DATA_TAG = "error_tracking_data"
+ERROR_TRACKING_DATA_ORIGIN = "exception events, which anyone who holds the project's public token can send"
