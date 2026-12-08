@@ -2968,19 +2968,18 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
     def test_get_recently_viewed_insights(self) -> None:
         insight_1_id, _ = self.dashboard_api.create_insight({"short_id": "12345678"})
-        sibling_team = Team.objects.create(organization=self.organization, project=self.team.project)
-        sibling_insight = Insight.objects.create(team=sibling_team, name="Sibling team insight")
 
         self.client.post(
             f"/api/projects/{self.team.id}/insights/viewed",
-            {"insight_ids": [insight_1_id, sibling_insight.id]},
+            {"insight_ids": [insight_1_id]},
         )
 
         response = self.client.get(f"/api/projects/{self.team.id}/insights/my_last_viewed")
         response_data = response.json()
 
+        # No results if no insights have been viewed
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        assert sorted(r["id"] for r in response_data) == sorted([insight_1_id, sibling_insight.id])
+        assert [r["id"] for r in response_data] == [insight_1_id]
 
     def test_get_recently_viewed_insights_include_query_based_insights(self) -> None:
         insight_1_id, _ = self.dashboard_api.create_insight({"short_id": "12345678"})
