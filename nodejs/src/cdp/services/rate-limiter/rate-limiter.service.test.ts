@@ -280,11 +280,11 @@ describe('RateLimiterService', () => {
             expect(await limiter.chargeWithDebt({ ...bucket, requested: 15 })).toEqual({ charged: 5, balance: -10 })
             expect(await limiter.chargeWithDebt({ ...bucket, requested: 1 })).toEqual({ charged: 0, balance: -10 })
 
-            const claim = await limiter.claimOrReserve({ ...bucket, refillPerSecond: 1, requested: 10 }, 3_600_000)
+            const claim = await limiter.claimOrReserve({ ...bucket, refillPerSecond: 0.1, requested: 10 }, 3_600_000)
 
             expect(claim).toMatchObject({ granted: 0, reserved: true })
-            expect(claim.retryAfterMs).toBeGreaterThan(19_000)
-            expect(claim.retryAfterMs).toBeLessThanOrEqual(20_000)
+            expect(claim.retryAfterMs).toBeGreaterThan(190_000)
+            expect(claim.retryAfterMs).toBeLessThanOrEqual(200_000)
         })
 
         it('charges nothing and keeps the debt when a charge at a larger capacity left the pool deeper', async () => {
@@ -522,7 +522,7 @@ describe('RateLimiterService', () => {
 
                 expect(claim).toMatchObject({ granted: 0, reserved: true })
                 expect(claim.retryAfterMs).toBeGreaterThan(440_000)
-                expect(claim.retryAfterMs).toBeLessThanOrEqual(550_000)
+                expect(claim.retryAfterMs).toBeLessThanOrEqual(520_000)
             }
         )
 
