@@ -191,8 +191,7 @@ export class OrganizationAdmission {
                 PostgresUse.COMMON_WRITE,
                 DEACTIVATED_TEAMS_QUERY_TAG,
                 `SELECT t.id FROM posthog_team t
-                 JOIN posthog_organization o ON o.id = t.organization_id
-                 WHERE o.is_active = false`
+                 WHERE t.organization_id = ANY(ARRAY(SELECT o.id FROM posthog_organization o WHERE NOT o.is_active))`
             )
             this.snapshot = { deactivatedTeamIds: new Set(rows.map((row) => row.id)), takenAt }
         } catch (error) {
