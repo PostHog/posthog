@@ -183,6 +183,8 @@ class ViewLinkSerializer(serializers.ModelSerializer, ViewLinkValidationMixin):
             team_id = self.context["team_id"]
             self._validate_join_key(join["source_table_key"], join["source_table_name"], team_id)
             self._validate_join_key(join["joining_table_key"], join["joining_table_name"], team_id)
+            if _takes_a_new_field(instance, join):
+                self._validate_key_uniqueness(join["field_name"], join["source_table_name"], team_id)
             self._assert_user_can_read_join(join)
         return super().update(instance, validated_data)
 
@@ -216,6 +218,14 @@ class ViewLinkSerializer(serializers.ModelSerializer, ViewLinkValidationMixin):
         modeling_api.assert_user_can_read_scheduled_views_through_join(
             team_id, user, join["field_name"], database=database
         )
+
+
+def _takes_a_new_field(instance: DataWarehouseJoin, join: dict[str, Any]) -> bool:
+    return (
+        instance.deleted
+        or join["field_name"] != instance.field_name
+        or join["source_table_name"] != instance.source_table_name
+    )
 
 
 class ViewLinkValidationSerializer(serializers.Serializer, ViewLinkValidationMixin):

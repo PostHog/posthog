@@ -738,6 +738,19 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
                 {"deleted": True},
                 status.HTTP_200_OK,
             ),
+            ("rename_onto_an_existing_field", {}, {"field_name": "properties"}, status.HTTP_400_BAD_REQUEST),
+            (
+                "move_onto_an_existing_field",
+                {"source_table_name": "persons", "source_table_key": "id", "field_name": "uuid"},
+                {"source_table_name": "events", "source_table_key": "person_id"},
+                status.HTTP_400_BAD_REQUEST,
+            ),
+            (
+                "restore_onto_an_existing_field",
+                {"field_name": "timestamp", "deleted": True},
+                {"deleted": False},
+                status.HTTP_400_BAD_REQUEST,
+            ),
             (
                 "point_the_asof_timestamp_at_the_denied_property",
                 {"joining_table_name": "events", "joining_table_key": "distinct_id", "source_table_key": "distinct_id"},
