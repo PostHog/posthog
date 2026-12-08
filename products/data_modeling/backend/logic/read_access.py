@@ -71,10 +71,10 @@ def resume_saved_query(
 
 
 def assert_user_can_read_query_properties(sql: str, team_id: int, user: User, *, database: Database) -> None:
-    """Raise PermissionDenied when `sql` reads a property denied to `user` but not to the whole team."""
-    denied_properties = _properties_denied_only_to(user, team_id)
-    if denied_properties:
-        _assert_reads_nothing_hidden_from(user, sql, Team.objects.get(pk=team_id), database, denied_properties)
+    """Raise PermissionDenied when `sql` reads a property or rows hidden from `user` but not from the whole team."""
+    _assert_reads_nothing_hidden_from(
+        user, sql, Team.objects.get(pk=team_id), database, _properties_denied_only_to(user, team_id)
+    )
 
 
 def _assert_reads_nothing_hidden_from(

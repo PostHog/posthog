@@ -666,12 +666,22 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
                 "properties.secret_field",
                 status.HTTP_403_FORBIDDEN,
             ),
+            (
+                "create_reading_rows_of_a_denied_dashboard",
+                None,
+                "(select count() from system.dashboards)",
+                status.HTTP_403_FORBIDDEN,
+                False,
+            ),
         ]
     )
-    def test_saved_expressions_check_properties_denied_to_the_member(
-        self, _name, stored_expression, expression, expected_status
+    def test_saved_expressions_check_what_is_hidden_from_the_member(
+        self, _name, stored_expression, expression, expected_status, denies_a_property=True
     ):
-        self._deny_event_property_to_editor("secret_field")
+        if denies_a_property:
+            self._deny_event_property_to_editor("secret_field")
+        else:
+            self._create_access_control(self.editor_user, resource="dashboard", resource_id="1", access_level="none")
         url = f"/api/environments/{self.team.pk}/warehouse_expressions/"
         if stored_expression is None:
             response = self.client.post(

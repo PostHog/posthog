@@ -280,6 +280,16 @@ class HogQLContext:
             and database.has_table(["posthog", "flag_evaluations"])
         )
 
+    def has_readable_table(self, table_name: str, access_scope: "APIScopeObject") -> bool:
+        """Whether the catalog has `table_name`; a table hidden from the user records `access_scope` as restricted."""
+        if self.database is None:
+            return False
+        if self.database.has_table(table_name):
+            return True
+        if self.database.user_access_control is not None:
+            self.access_control_restricted_resources.add(access_scope)
+        return False
+
     def add_value(self, value: Any) -> str:
         key = f"hogql_val_{len(self.values)}"
         self.values[key] = value

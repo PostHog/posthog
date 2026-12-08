@@ -2781,13 +2781,9 @@ class _ActivityLogsTable(PostgresTable):
     def get_predicates(self, context: Optional[HogQLContext] = None) -> list[Expr]:
         # The Canvas rule reads `system.canvases`, which access control removes from the schema for a
         # caller denied the canvas resource; without the table it drops Canvas rows instead.
-        canvases_readable = (
-            context is not None and context.database is not None and context.database.has_table(CANVASES_TABLE)
-        )
+        canvases_readable = context is not None and context.has_readable_table(CANVASES_TABLE, "canvas")
         # The board rule reads `system._dashboard_v2_boards`, removed the same way for a caller denied dashboards.
-        boards_readable = (
-            context is not None and context.database is not None and context.database.has_table(BOARDS_TABLE)
-        )
+        boards_readable = context is not None and context.has_readable_table(BOARDS_TABLE, "dashboard")
         return list(activity_visibility_predicates(canvases_readable, boards_readable))
 
     def retention_start(self, team: Optional["Team"], team_id: Optional[int]) -> Optional[datetime]:

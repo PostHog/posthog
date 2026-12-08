@@ -12,7 +12,7 @@ from posthog.hogql.parser import parse_expr
 
 class _CustomerTasksTable(PostgresTable):
     def get_predicates(self, context: HogQLContext | None = None) -> list[Expr]:
-        if context is None or context.database is None or not context.database.has_table("system.accounts"):
+        if context is None or not context.has_readable_table("system.accounts", "account"):
             return [parse_expr("account_id IS NULL")]
         return super().get_predicates(context)
 

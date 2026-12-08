@@ -231,7 +231,7 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
                             ]
                         }
                     )
-                if dialect == "clickhouse":
+                if source is None:
                     modeling_api.assert_user_can_read_query_properties(
                         probe_sql, team.pk, cast(User, self.context["request"].user), database=database
                     )

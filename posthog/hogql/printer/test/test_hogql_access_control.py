@@ -240,6 +240,35 @@ class TestAccessControlGuard(BaseTest):
 
         assert context.access_control_restricted_resources == {resource}
 
+    @parameterized.expand(
+        [
+            ("activity_logs_canvases", "canvas", "SELECT id FROM system.activity_logs"),
+            ("activity_logs_boards", "dashboard", "SELECT id FROM system.activity_logs"),
+        ]
+    )
+    def test_rules_reading_a_table_hidden_from_the_user_record_its_resource(self, _name, hidden_resource, sql):
+        from posthog.hogql.parser import parse_select
+
+        from posthog.constants import AvailableFeature
+
+        from products.access_control.backend.models.access_control import AccessControl
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        membership = OrganizationMembership.objects.get(user=self.user, organization=self.organization)
+        membership.level = OrganizationMembership.Level.MEMBER
+        membership.save()
+        AccessControl.objects.create(team=self.team, resource=hidden_resource, resource_id=None, access_level="none")
+
+        context = HogQLContext(team_id=self.team.pk, team=self.team, user=self.user, enable_select_queries=True)
+        prepared = prepare_ast_for_printing(parse_select(sql), context=context, dialect="clickhouse")
+        assert prepared is not None
+        print_prepared_ast(prepared, context=context, dialect="clickhouse")
+
+        assert hidden_resource in context.access_control_restricted_resources
+
     def test_no_warning_when_nothing_filtered(self):
         # Admins have no deny set, so no guard and no warning - otherwise every query would nag.
         from posthog.hogql.parser import parse_select
