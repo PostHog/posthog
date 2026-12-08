@@ -4501,8 +4501,6 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
     def test_all_activity_returns_only_entries_for_flags_the_list_shows(
         self, _name, level, is_creator, access_control, denied_key, expected_keys
     ):
-        from posthog.models.activity_logging.activity_log import Detail, log_activity
-
         if access_control:
             enable_access_control(self.organization, role_based=True)
 
@@ -4515,17 +4513,6 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         AccessControl.objects.create(
             resource="feature_flag", resource_id=flags[denied_key].id, team=self.team, access_level="none"
         )
-        for flag in flags.values():
-            log_activity(
-                organization_id=self.organization.id,
-                team_id=self.team.id,
-                user=self.user,
-                was_impersonated=False,
-                item_id=flag.id,
-                scope="FeatureFlag",
-                activity="updated",
-                detail=Detail(name=flag.key),
-            )
         keys_by_item_id = {str(flag.id): key for key, flag in flags.items()}
         flags["hard-deleted"].delete()
 
