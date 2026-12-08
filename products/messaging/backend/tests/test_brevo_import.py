@@ -10,6 +10,8 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.models.organization import OrganizationMembership
+
 from products.messaging.backend.models.email_hard_bounce import GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
 from products.messaging.backend.models.message_category import MessageCategory
 from products.messaging.backend.models.message_preferences import (
@@ -538,6 +540,22 @@ class TestBrevoImport(BaseTest):
 
         notes = {item["label"]: item["notes"] for item in run.progress["blocked_contacts"]["items"]}
         assert "blocked-domain.example.com" in notes["Blocked domains"][0]
+
+    def test_an_unverified_domain_is_listed_without_being_locked(self) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        locked: list[str] = []
+        self._patch(
+            "products.messaging.backend.provider_imports.domain_setup.lock_sender_domain",
+            lambda cursor, name: locked.append(name),
+        )
+
+        run = self._run(["domain_setup"])
+
+        assert "pending.example.org" not in locked
+        items = {item["label"]: item for item in run.progress["domain_setup"]["items"]}
+        assert items["pending.example.org"]["notes"][0].startswith("Brevo hasn't verified this domain")
+        assert run.progress["domain_setup"]["counts"]["not_verified"] == 1
 
     def test_a_long_account_id_keeps_each_consent_group_apart(self) -> None:
         self.fake.data["account"] = {**self.fake.data["account"], "organization_id": "o" * 64}

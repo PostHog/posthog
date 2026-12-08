@@ -13,6 +13,7 @@ import hashlib
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
@@ -356,7 +357,7 @@ class BrevoImportProvider(ImportProvider):
                     yield ImportPage(processed=len(domains), save=partial(_save_domains, context, domains))
                 case "domain_setup":
                     domains = _domains(client)
-                    yield ImportPage(processed=len(domains), save=partial(save_domain_setup, context, domains, "Brevo"))
+                    yield ImportPage(processed=len(domains), save=partial(_save_domain_setup, context, domains))
                 case "contacts":
                     yield from _fetch_contacts(client, context)
                 case "new_people":
@@ -378,6 +379,24 @@ def _ip_guidance() -> str:
         "If your Brevo account only accepts API calls from authorized IP addresses, contact PostHog support for the "
         "addresses to add to that list."
     )
+
+
+def _save_domain_setup(context: ImportContext, domains: list[ProviderDomain]) -> SavedPage:
+    # The shared step locks every domain it gets until the page commits, so an unverified domain, which it never adds,
+    # is listed here instead of holding up someone verifying it.
+    saved = save_domain_setup(context, [domain for domain in domains if domain.verified], "Brevo")
+    skipped = [domain for domain in domains if not domain.verified and domain.name.strip()]
+    note = "Brevo hasn't verified this domain, so it wasn't added. Add it yourself if you send from it."
+    items = tuple(
+        ImportItem(label=domain.name.strip().lower(), status="listed", url=sender_url([]), notes=(note, *domain.notes))
+        for domain in skipped
+    )
+    counts = (
+        {**saved.counts, "not_verified": saved.counts.get("not_verified", 0) + len(skipped)}
+        if skipped
+        else saved.counts
+    )
+    return replace(saved, items=(*saved.items, *items), counts=counts)
 
 
 def _clean_key(api_key: str | None) -> str:
