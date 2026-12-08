@@ -997,12 +997,19 @@ function takePkceVerifier(uiHost: string): string | null {
 
 async function exchangeCodeForTokens(
     uiHost: string,
-    { code, clientId, project }: ToolbarAuthParams,
+    { code, clientId, project, issuer }: ToolbarAuthParams,
     actions: TokenActions
 ): Promise<boolean> {
     if (!project) {
         toolbarPosthogJS.capture('toolbar oauth exchange', { status: 'error', error: 'missing_project' })
         toolbarLogger.error('auth', 'The OAuth callback named no project, cannot exchange code')
+        lemonToast.error('Authentication failed. Please try again.')
+        return false
+    }
+    // A uiHost can forward the sign-in to another PostHog, so the code only goes to the PostHog that issued it.
+    if (issuer !== null && canonicalizeUiHost(issuer) !== uiHost) {
+        toolbarPosthogJS.capture('toolbar oauth exchange', { status: 'error', error: 'issuer_mismatch' })
+        toolbarLogger.error('auth', 'The OAuth code was issued by a different host, cannot exchange code')
         lemonToast.error('Authentication failed. Please try again.')
         return false
     }

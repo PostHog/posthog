@@ -81,6 +81,8 @@ export interface ToolbarAuthParams {
     clientId: string
     /** Null when the PostHog that issued the code does not name the project in the callback. */
     project: ToolbarProject | null
+    /** The PostHog that issued the code. Null when that PostHog predates naming it in the callback. */
+    issuer: string | null
 }
 
 /**
@@ -103,10 +105,12 @@ export function parseToolbarAuthHash(rawHash: string): ToolbarAuthParams | null 
         return null
     }
     const projectMatch = hash.match(/__posthog_toolbar=code:[^,]+,client_id:[^,&]+,team_id:(\d+),project_id:(\d+)/)
+    const issuerMatch = hash.match(/__posthog_toolbar=[^&]*,iss:([^,&]+)/)
     return {
         code: codeMatch[1],
         clientId: codeMatch[2],
         project: projectMatch ? asToolbarProject(projectMatch[1], projectMatch[2]) : null,
+        issuer: issuerMatch ? issuerMatch[1] : null,
     }
 }
 

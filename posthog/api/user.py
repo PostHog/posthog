@@ -2054,10 +2054,12 @@ def toolbar_oauth_callback(request):
     quoted_code = urllib.parse.quote(code, safe="")
     quoted_client_id = urllib.parse.quote(oauth_app.client_id, safe="")
     # The toolbar builds every API path from these ids. The grant above is scoped to this team, so they name the only
-    # project its token can reach. Older toolbar builds read up to client_id and ignore the rest.
+    # project its token can reach. The issuer lets the toolbar refuse to send the code to any other host, since a host
+    # can forward the sign-in here. Older toolbar builds read up to client_id and ignore the rest.
+    quoted_issuer = urllib.parse.quote(settings.SITE_URL.rstrip("/"), safe="")
     toolbar_param = (
         f"__posthog_toolbar=code:{quoted_code},client_id:{quoted_client_id},"
-        f"team_id:{team.id},project_id:{team.project_id}"
+        f"team_id:{team.id},project_id:{team.project_id},iss:{quoted_issuer}"
     )
     if original_fragment:
         # SPA hash routes (e.g. `#/login`) treat the entire post-`#` substring

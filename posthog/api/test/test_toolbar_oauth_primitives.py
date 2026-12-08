@@ -3,7 +3,7 @@ import base64
 import hashlib
 from datetime import timedelta
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
@@ -360,7 +360,9 @@ class TestToolbarOAuthCallbackExchange(ToolbarOAuthAuthorizeMixin, APIBaseTest):
         assert redirect_url.startswith("https://example.com/page#")
         assert "__posthog_toolbar=code:auth_code_123" in redirect_url
         assert "client_id:" in redirect_url
-        assert redirect_url.endswith(f",team_id:{self.team.id},project_id:{self.team.project_id}")
+        assert redirect_url.endswith(
+            f",team_id:{self.team.id},project_id:{self.team.project_id},iss:{quote(settings.SITE_URL.rstrip('/'), safe='')}"
+        )
 
     def test_callback_preserves_original_url_fragment(self):
         state = self._authorize_and_get_state(redirect_url="https://example.com/page#section1")

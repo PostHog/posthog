@@ -1278,7 +1278,11 @@ describe('toolbar toolbarConfigLogic', () => {
 
         it('uses uiHost-derived URLs for token exchange', async () => {
             setCloudPkce()
-            window.history.pushState({}, '', '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1')
+            window.history.pushState(
+                {},
+                '',
+                '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1,iss:https%3A%2F%2Fus.posthog.com'
+            )
             mockTokenExchangeSuccess()
 
             const logic = toolbarConfigLogic.build({
@@ -1301,6 +1305,26 @@ describe('toolbar toolbarConfigLogic', () => {
             expect(tokenExchangeCall[1].redirect).toBe('error')
             const body = new URLSearchParams(tokenExchangeCall[1].body)
             expect(body.get('redirect_uri')).toBe('https://us.posthog.com/toolbar_oauth/callback')
+        })
+
+        it('does not exchange a code issued by a different host', async () => {
+            setCloudPkce()
+            window.history.pushState(
+                {},
+                '',
+                '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1,iss:https%3A%2F%2Feu.posthog.com'
+            )
+            mockTokenExchangeSuccess()
+
+            const logic = toolbarConfigLogic.build({
+                posthog: { config: { ui_host: 'https://us.posthog.com' } } as any,
+            } as any)
+            logic.mount()
+
+            await expectLogic(logic).delay(0).toMatchValues({ accessToken: null, isAuthenticated: false })
+            expect(global.fetch).not.toHaveBeenCalled()
+            // The verifier stays for the sign-in that belongs to this host.
+            expect(localStorage.getItem(PKCE_STORAGE_KEY)).not.toBeNull()
         })
 
         it('does not exchange a code when the callback names no project', async () => {
@@ -1423,7 +1447,7 @@ describe('toolbar toolbarConfigLogic', () => {
             window.history.pushState({}, '', '/#__posthog_toolbar=code:abc,client_id:xyz')
             const replaceStateSpy = jest.spyOn(window.history, 'replaceState')
             const result = readToolbarAuthHash()
-            expect(result).toEqual({ code: 'abc', clientId: 'xyz', project: null })
+            expect(result).toEqual({ code: 'abc', clientId: 'xyz', project: null, issuer: null })
             expect(replaceStateSpy).not.toHaveBeenCalled()
             replaceStateSpy.mockRestore()
         })
@@ -1446,7 +1470,7 @@ describe('toolbar toolbarConfigLogic', () => {
             [
                 'standard params',
                 '/#__posthog_toolbar=code:abc,client_id:xyz',
-                { code: 'abc', clientId: 'xyz', project: null },
+                { code: 'abc', clientId: 'xyz', project: null, issuer: null },
             ],
             [
                 'base64url-safe code with dashes and underscores',
@@ -1455,47 +1479,58 @@ describe('toolbar toolbarConfigLogic', () => {
                     code: 'a2gGQw68uN8fzaKelhTZZY-cuSDnP7H_x',
                     clientId: 'QUKsGDyHrQqrbBwdMYaL2rmp2rPDfHJICOM5EZzY',
                     project: null,
+                    issuer: null,
                 },
             ],
             [
                 'team and project ids from the callback',
                 '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1',
-                { code: 'abc', clientId: 'xyz', project: { teamId: 2, projectId: 1 } },
+                { code: 'abc', clientId: 'xyz', project: { teamId: 2, projectId: 1 }, issuer: null },
             ],
             [
                 'team and project ids followed by another hash param',
                 '/#/login?__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1&foo=bar',
-                { code: 'abc', clientId: 'xyz', project: { teamId: 2, projectId: 1 } },
+                { code: 'abc', clientId: 'xyz', project: { teamId: 2, projectId: 1 }, issuer: null },
             ],
             [
                 'percent-encoded team and project ids',
                 '/#__posthog_toolbar=code%3Aabc%2Cclient_id%3Axyz%2Cteam_id%3A2%2Cproject_id%3A1',
-                { code: 'abc', clientId: 'xyz', project: { teamId: 2, projectId: 1 } },
+                { code: 'abc', clientId: 'xyz', project: { teamId: 2, projectId: 1 }, issuer: null },
+            ],
+            [
+                'the issuer from the callback',
+                '/#/login?__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1,iss:https%3A%2F%2Fus.posthog.com&foo=bar',
+                {
+                    code: 'abc',
+                    clientId: 'xyz',
+                    project: { teamId: 2, projectId: 1 },
+                    issuer: 'https://us.posthog.com',
+                },
             ],
             [
                 'a non-numeric team id',
                 '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:@current,project_id:1',
-                { code: 'abc', clientId: 'xyz', project: null },
+                { code: 'abc', clientId: 'xyz', project: null, issuer: null },
             ],
             [
                 'preceded by hash-based SPA route',
                 '/#/login&__posthog_toolbar=code:abc,client_id:xyz',
-                { code: 'abc', clientId: 'xyz', project: null },
+                { code: 'abc', clientId: 'xyz', project: null, issuer: null },
             ],
             [
                 'preceded by multiple hash params',
                 '/#section1&tab=2&__posthog_toolbar=code:abc,client_id:xyz',
-                { code: 'abc', clientId: 'xyz', project: null },
+                { code: 'abc', clientId: 'xyz', project: null, issuer: null },
             ],
             [
                 'coexists with __posthog= param',
                 '/#__posthog=%7B%7D&__posthog_toolbar=code:abc,client_id:xyz',
-                { code: 'abc', clientId: 'xyz', project: null },
+                { code: 'abc', clientId: 'xyz', project: null, issuer: null },
             ],
             [
                 'percent-encoded delimiters',
                 '/#__posthog_toolbar=code%3Aabc%2Cclient_id%3Axyz',
-                { code: 'abc', clientId: 'xyz', project: null },
+                { code: 'abc', clientId: 'xyz', project: null, issuer: null },
             ],
         ])('extracts params for: %s', (_label, url, expected) => {
             window.history.pushState({}, '', url)
