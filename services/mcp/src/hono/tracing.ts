@@ -58,8 +58,8 @@ function parseSampleRatio(value: string | undefined): number {
 }
 
 export function tracingConfigFromEnv(env: Record<string, string | undefined>): TracingConfig | null {
-    const endpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT
-    if (!endpoint || env.OTEL_SDK_DISABLED === 'true') {
+    const endpoint = env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT || env.OTEL_EXPORTER_OTLP_ENDPOINT
+    if (!endpoint || env.OTEL_SDK_DISABLED?.toLowerCase() === 'true') {
         return null
     }
     return {

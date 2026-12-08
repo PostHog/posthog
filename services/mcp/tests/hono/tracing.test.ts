@@ -29,7 +29,17 @@ describe('tracingConfigFromEnv', () => {
         ['no endpoint', {}, null],
         ['empty endpoint', { OTEL_EXPORTER_OTLP_ENDPOINT: '' }, null],
         ['SDK disabled', { OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_SDK_DISABLED: 'true' }, null],
+        ['SDK disabled in capitals', { OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_SDK_DISABLED: 'TRUE' }, null],
         ['endpoint only', { OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT }, { ...DEFAULTS, sampleRatio: 0 }],
+        ['traces endpoint only', { OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ENDPOINT }, { ...DEFAULTS, sampleRatio: 0 }],
+        [
+            'traces endpoint over the general one',
+            {
+                OTEL_EXPORTER_OTLP_ENDPOINT: 'http://general.example.com:4317',
+                OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ENDPOINT,
+            },
+            { ...DEFAULTS, sampleRatio: 0 },
+        ],
         [
             'SDK explicitly enabled',
             { OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT, OTEL_SDK_DISABLED: 'false' },

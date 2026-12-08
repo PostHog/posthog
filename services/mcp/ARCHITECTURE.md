@@ -159,7 +159,7 @@ These attributes correlate every request, including the ones that tracing does n
 
 #### Distributed tracing
 
-The Hono runtime exports OpenTelemetry traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (`src/hono/tracing.ts`).
+The Hono runtime exports OpenTelemetry traces when `OTEL_EXPORTER_OTLP_ENDPOINT` is set (`src/hono/tracing.ts`). `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` takes precedence when both are set.
 Without that variable, or with `OTEL_SDK_DISABLED=true`, it creates no spans and sends no trace headers.
 
 - `tracingMiddleware` starts one `SERVER` span for each request and continues the trace of a caller that sends `traceparent`. It reads no other trace header, so `tracestate` and `baggage` from the public internet are neither parsed nor sent to the API. Health and metrics routes get no span.
