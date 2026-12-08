@@ -18,6 +18,7 @@ from products.exports.backend.facade.testing import create_exported_asset
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.logic.synthetic_playlists import (
     ExpiringPlaylistSource,
+    ExportedPlaylistSource,
     FrustrationSignalsPlaylistSource,
 )
 from products.session_replay.backend.models import SessionRecording, SessionRecordingPlaylist
@@ -178,10 +179,27 @@ class TestSyntheticPlaylists(APIBaseTest):
             export_context={"session_recording_id": "exported-session-2"},
             created_by_id=self.user.id,
         )
+        create_exported_asset(
+            team_id=self.team.id,
+            export_format="image/png",
+            export_context={"session_recording_id": []},
+            created_by_id=self.user.id,
+        )
+        create_exported_asset(
+            team_id=self.team.id,
+            export_format="image/png",
+            export_context={"session_recording_id": 123},
+            created_by_id=self.user.id,
+        )
 
         playlist = self._get_synthetic_playlist("synthetic-exported")
 
-        assert playlist["recordings_counts"]["collection"]["count"] == 2
+        assert playlist["recordings_counts"]["collection"]["count"] == 3
+        assert ExportedPlaylistSource().get_session_ids(self.team, self.user) == [
+            "123",
+            "exported-session-2",
+            "exported-session-1",
+        ]
 
     def test_list_counts_each_session_once_including_numeric_export_ids(self) -> None:
         other_user = self._create_user("other@posthog.com")

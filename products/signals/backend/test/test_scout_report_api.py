@@ -606,7 +606,12 @@ class TestScoutReportAPI(APIBaseTest):
     def test_brief_lifecycle_through_emit_and_edit(self) -> None:
         run = _make_run(self.team)
         brief = "Checkout p99 doubled after the 4.2 deploy. Needs an owner for the checkout handler."
-        with _safe_judge() as judge, patch(EMBED_PATH), patch(CAPTURE_PATH) as capture:
+        with (
+            _safe_judge() as judge,
+            patch(EMBED_PATH),
+            patch(CAPTURE_PATH) as capture,
+            patch("products.signals.backend.scout_harness.tools.report.queue_configured_scout_slack_delivery") as queue,
+        ):
             without = self.client.post(self._emit_url(str(run.id)), data=self._payload(), format="json").json()
             emitted = self.client.post(
                 self._emit_url(str(run.id)), data=self._payload(title="Second report", brief=brief), format="json"
@@ -617,11 +622,16 @@ class TestScoutReportAPI(APIBaseTest):
                 data={"report_id": emitted["report_id"], "summary": "The /checkout p99 tripled."},
                 format="json",
             ).json()
+            queue.reset_mock()
             brief_only = self.client.post(
                 self._edit_url(str(run.id)),
                 data={"report_id": emitted["report_id"], "brief": "Checkout p99 tripled. Needs an owner."},
                 format="json",
             ).json()
+            # The Slack post leads with the brief, so a brief-only edit re-delivers the full report.
+            queue.assert_called_once_with(
+                run_id=run.id, output_type="report", output_id=emitted["report_id"], edit_note=None
+            )
             edit_judge_input = "\n".join(signal.content for signal in judge.await_args.kwargs["signals"])
             cleared = self.client.post(
                 self._edit_url(str(run.id)), data={"report_id": emitted["report_id"], "brief": ""}, format="json"
