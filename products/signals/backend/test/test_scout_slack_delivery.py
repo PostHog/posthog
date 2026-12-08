@@ -116,13 +116,11 @@ class TestSelfImprovementTopic(SimpleTestCase):
             ("colon_separator", "Scout self-improvement: signals-scout-apm: Skip idle services", "Skip idle services"),
             ("no_skill_segment", "Scout self-improvement: Skip idle services", "Skip idle services"),
             ("lenient_prefix", "scout self improvement : signals-scout-apm – Skip idle services", "Skip idle services"),
-            # Another scout's name is part of the topic, not this scout's skill segment.
             (
                 "other_skill",
                 "Scout self-improvement: signals-scout-web – Skip idle services",
                 "signals-scout-web – Skip idle services",
             ),
-            # A longer skill name that starts with this one is not this scout's segment.
             (
                 "longer_skill_name",
                 "Scout self-improvement: signals-scout-apm-traces – Skip idle services",

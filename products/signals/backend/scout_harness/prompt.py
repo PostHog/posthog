@@ -1066,14 +1066,10 @@ This scout's skill was authored by your team, and you are the only one who sees 
 # definition and can't silently drift apart.
 SELF_IMPROVEMENT_REPORT_TITLE_PREFIX = "Scout self-improvement:"
 
-# Tolerant matcher for `SELF_IMPROVEMENT_REPORT_TITLE_PREFIX`: anchored at the start of the title, but
-# forgiving of the case, spacing, and hyphen drift LLM-authored titles show ("scout self improvement :",
-# "  Scout Self-Improvement:"). A missed match silently undercounts the self-improvement funnel, so
-# lenient-but-anchored beats exact. Lives next to the prefix so modules that `tools/report.py` imports
-# (the Slack delivery path among them) can classify a title without an import cycle.
+# Anchored, but lenient on case, spacing and hyphens, because LLM-written titles drift and a missed
+# match undercounts the self-improvement funnel. Kept here and not in `tools/report.py` because Slack
+# delivery needs it, and `tools/report.py` imports Slack delivery.
 _SELF_IMPROVEMENT_TITLE_RE = re.compile(r"^\s*scout\s+self[\s-]?improvement\s*:", re.IGNORECASE)
-# Import-time guard: if the mandated prefix ever changes shape, classification must be updated with
-# it — fail loudly here rather than silently undercounting.
 assert _SELF_IMPROVEMENT_TITLE_RE.match(SELF_IMPROVEMENT_REPORT_TITLE_PREFIX)
 
 

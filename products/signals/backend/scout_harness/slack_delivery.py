@@ -388,9 +388,6 @@ def _scout_post_context_block(kind: str, scout_name: str, *details: str) -> dict
     return {"type": "context", "elements": [{"type": "mrkdwn", "text": " · ".join(parts)}]}
 
 
-# A scout files a suggestion about its own skill as a report titled
-# `Scout self-improvement: <skill-name> – <topic>`. Slack labels it by kind and heads it with the
-# topic alone, so a reader can tell it from a finding without reading the whole title.
 _SELF_IMPROVEMENT_POST_KIND = "Suggestion for this scout"
 # What separates the skill name from the topic. A bare hyphen counts only between spaces, because
 # skill names are hyphenated and one name can be the start of another.
