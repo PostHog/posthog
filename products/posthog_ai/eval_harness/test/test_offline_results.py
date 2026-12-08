@@ -211,7 +211,7 @@ def test_prepare_omits_raw_logs_and_oversized_fields_without_mutating_results() 
     assert case.output == original_output
 
 
-def test_prepare_omits_the_transcript_from_multi_turn_output() -> None:
+def test_prepare_omits_the_raw_logs_and_tool_output() -> None:
     case = _case()
     original_output = {
         "raw_log": "local trace",
@@ -225,11 +225,13 @@ def test_prepare_omits_the_transcript_from_multi_turn_output() -> None:
 
     payload = _items(_prepare(_publisher(), [case]))[0].to_dict()["payload"]
 
-    assert payload["output"] == {"answer": "There are 3 events"}
+    assert payload["output"] == {
+        "messages": [{"role": "assistant", "content": "tool output"}],
+        "answer": "There are 3 events",
+    }
     assert set(payload["metadata"]["omitted_fields"]) == {
         "output.raw_log",
         "output.turn_logs",
-        "output.messages",
         "output.stdout",
         "output.stderr",
     }

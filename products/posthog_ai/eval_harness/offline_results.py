@@ -38,7 +38,6 @@ LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _LOCAL_ONLY_OUTPUT_KEYS = (
     "raw_log",
     "turn_logs",
-    "messages",
     "git_diff",
     "files_changed",
     "stdout",
