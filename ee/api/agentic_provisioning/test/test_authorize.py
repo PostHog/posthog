@@ -235,6 +235,30 @@ class TestAgenticAuthorize(AuthorizeTestBase):
         if policy_unmet:
             assert Team.objects.count() == team_count
 
+    def test_auto_created_project_applies_the_organizations_ip_policy(self) -> None:
+        partner = self._make_skip_consent_partner()
+        self.team.is_demo = True
+        self.team.save()
+        self.organization.available_product_features = [UNLIMITED_PROJECTS_FEATURE]
+        self.organization.save()
+        # The IP middleware checks only the current project's organization, not the one a project goes in.
+        elsewhere = Team.objects.create(organization=Organization.objects.create(name="Elsewhere"), is_demo=True)
+        self.user.current_team = elsewhere
+        self.user.current_organization = elsewhere.organization
+        self.user.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            OrganizationIPRestrictions.objects.create(
+                organization=self.organization, ip_restrictions=["203.0.113.0/24"]
+            )
+        self._set_pending_auth("state_ip_create", self.user.email, partner=partner, consent_required=False)
+        team_count = Team.objects.count()
+
+        res = self.client.get("/api/agentic/authorize?state=state_ip_create", REMOTE_ADDR="198.51.100.7")
+
+        assert res.status_code == 302
+        assert res["Location"].endswith("/agentic/authorize?state=state_ip_create")
+        assert Team.objects.count() == team_count
+
     def test_paying_partner_goes_to_consent_without_touching_the_users_projects(self) -> None:
         partner = self._make_skip_consent_partner()
         partner.update_provisioning(pays_for_customers=True)

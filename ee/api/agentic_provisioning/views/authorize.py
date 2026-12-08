@@ -160,6 +160,10 @@ def _reachable_teams_or_new_project(user: User, memberships: list[OrganizationMe
 
 
 def _login_policy_unmet(request: Any, user: User, organization: Organization) -> bool:
+    try:
+        enforce_ip_restrictions(request, user, organization_id=str(organization.id))
+    except PermissionDenied:
+        return True
     return missing_two_factor_step(
         request, user, organization
     ) is not None or OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, organization)
@@ -226,8 +230,8 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
         capture_provisioning_event("authorize", "no_organization")
         return HttpResponseRedirect(f"{settings.SITE_URL}?error=no_organization")
 
-    # A plain Django view skips session auth's 2FA and domain checks. The consent page enforces them,
-    # so nothing is created or approved here for a user who has not met them.
+    # A plain Django view skips session auth's 2FA and domain checks, and the IP middleware checks only
+    # the current organization. The consent page enforces all three, so nothing is created or approved here.
     organization = memberships[0].organization
     if _login_policy_unmet(request, user, organization):
         return _consent_page_redirect(state)
