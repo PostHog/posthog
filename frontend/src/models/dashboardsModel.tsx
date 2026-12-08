@@ -25,10 +25,10 @@ import type { DashboardApi, DashboardBulkDeleteResponseApi } from 'products/dash
 
 import type { Node } from '../queries/schema/schema-general'
 
-function warnSkippedInsights(skippedInsights: readonly number[] | undefined, outcome: string): void {
+function warnSkippedInsights(skippedInsights: readonly number[] | undefined, verb: string): void {
     if (skippedInsights?.length) {
         lemonToast.warning(
-            `${pluralize(skippedInsights.length, 'insight')} ${outcome} because you don't have permission to edit them.`
+            `Couldn't ${verb} ${pluralize(skippedInsights.length, 'insight')} you don't have permission to edit.`
         )
     }
 }
@@ -506,7 +506,7 @@ export const dashboardsModel = kea<dashboardsModelType>([
                             ids,
                             delete_insights: deleteInsights ?? false,
                         })
-                        warnSkippedInsights(response.skipped_insights, 'were not deleted')
+                        warnSkippedInsights(response.skipped_insights, 'delete')
                         return response
                     } catch (error) {
                         actions.reloadDashboards({ ids, onStillSelected })
@@ -639,7 +639,7 @@ export const dashboardsModel = kea<dashboardsModelType>([
                     }
                 )
                 deleteFromTree('dashboard', String(id))
-                warnSkippedInsights(deleted.skipped_insights, 'were not deleted')
+                warnSkippedInsights(deleted.skipped_insights, 'delete')
                 return deleted
             },
             restoreDashboard: async ({ id }) => {
@@ -651,7 +651,7 @@ export const dashboardsModel = kea<dashboardsModelType>([
                     }
                 )
                 refreshTreeItem('dashboard', String(id))
-                warnSkippedInsights(restored.skipped_insights, 'stayed deleted')
+                warnSkippedInsights(restored.skipped_insights, 'restore')
                 return restored
             },
             pinDashboard: async ({ id, source }) => {
