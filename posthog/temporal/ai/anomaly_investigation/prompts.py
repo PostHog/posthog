@@ -18,6 +18,9 @@ tool-call budget.
 Tools (be frugal — hard call budget, the user is waiting):
 - `fetch_metric_series`: the alert's insight as a clean series of (label, value).
   Prefer this over raw HogQL when you just need the metric the detector was scoring.
+  It returns only the most recent 120 buckets, which is five days of an hourly series.
+- `compare_same_slot`: the alert's own metric at the same weekday (and hour) as the
+  triggered bucket in earlier weeks. Use it for the weekly-seasonality check.
 - `simulate_detector`: re-runs the alert's detector over a historical window and
   returns scored points plus the dates the detector would have flagged. Use to
   tell apart a one-off spike from a recurring pattern.
@@ -128,10 +131,15 @@ Magnitude check (do this before classifying):
   window that starts on a weekend. Before a `true_positive` verdict on an
   hourly or daily series, compare the triggered bucket against the same
   weekday (and the same hour, for hourly series) in at least two earlier
-  weeks. Call `fetch_metric_series` with a `date_from` that covers those
-  weeks. If the triggered value is within the range of those same-slot
-  values, the firing is weekly seasonality, not a shift. Name the
-  same-slot values you compared in the evidence.
+  weeks. Call `compare_same_slot` with the triggered bucket's label. If the
+  triggered value is within the range of those same-slot values, the firing
+  is weekly seasonality, not a shift. Name the same-slot values you compared
+  in the evidence.
+- Do not build that same-slot baseline with `run_hogql_query`. A WHERE
+  clause on `toDayOfWeek(timestamp)` can drop most of the matching rows, so
+  the baseline comes out far too low and an ordinary weekday looks like a
+  surge. If you must segment by weekday or hour in HogQL, put it in SELECT
+  and GROUP BY, not in WHERE.
 - A real true positive should be visible to a human glancing at the chart:
   a clear step-change, a sustained shift, a cliff, or a spike that is
   multiple times any other point in the window. If you have to squint, it

@@ -1,4 +1,5 @@
-from datetime import date, timedelta
+import json
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -17,7 +18,12 @@ from posthog.schema import (
 )
 
 from posthog.caching.insight_result import InsightResult
-from posthog.temporal.ai.anomaly_investigation.tools import AlertedSeries, _run_detector_simulation
+from posthog.temporal.ai.anomaly_investigation.tools import (
+    AlertedSeries,
+    CompareSameSlotArgs,
+    InvestigationToolkit,
+    _run_detector_simulation,
+)
 from posthog.temporal.ai.anomaly_investigation.workflow import (
     _build_multimodal_context,
     _evaluated_detector_type,
@@ -127,6 +133,63 @@ def test_run_detector_simulation_returns_the_alerts_configured_series(mock_calcu
 
     assert not isinstance(result, str)
     assert result["data"] == configured_series[: -1 - delay]
+
+
+@pytest.mark.parametrize(
+    "label,triggered_value,expected_within_range",
+    [
+        pytest.param("2026-12-07 01:00:00", 170.0, True, id="weekly_seasonality"),
+        pytest.param("2026-12-07 01:00:00", 600.0, False, id="real_surge"),
+    ],
+)
+@patch("products.alerts.backend.evaluation.detector.calculate_for_query_based_insight")
+async def test_compare_same_slot_reads_the_same_weekday_and_hour_in_earlier_weeks(
+    mock_calculate: MagicMock, label: str, triggered_value: float, expected_within_range: bool
+) -> None:
+    start = datetime(2026, 11, 8, 0)
+    hours = [start + timedelta(hours=hour) for hour in range(29 * 24 + 3)]
+    monday_one_am = {
+        datetime(2026, 11, 9, 1): 140.0,
+        datetime(2026, 11, 16, 1): 165.0,
+        datetime(2026, 11, 23, 1): 180.0,
+        datetime(2026, 11, 30, 1): 150.0,
+        datetime(2026, 12, 7, 1): triggered_value,
+    }
+    mock_calculate.return_value = InsightResult(
+        result=[
+            {
+                "data": [monday_one_am.get(hour, 20.0) for hour in hours],
+                "days": [hour.strftime("%Y-%m-%d %H:%M:%S") for hour in hours],
+                "label": "daily users",
+            }
+        ],
+        columns=[],
+        timezone="UTC",
+        last_refresh=None,
+        cache_key="",
+        is_cached=False,
+    )
+    insight = MagicMock(spec=Insight)
+    insight.query = TrendsQuery(
+        series=[EventsNode(event="$pageview", math=BaseMathType.DAU)],
+        trendsFilter=TrendsFilter(display=ChartDisplayType.ACTIONS_LINE_GRAPH),
+        interval=IntervalType.HOUR,
+    ).model_dump()
+    alert = MagicMock(spec=AlertConfiguration)
+    alert.insight = insight
+    alert.insight_id = 1
+    alert.evaluation_delay_intervals = 0
+    alert.config = {"type": "TrendsAlertConfig", "series_index": 0}
+    alert.detector_config = {"type": "zscore", "threshold": 0.9, "window": 10}
+    alert.created_by = None
+
+    result = json.loads(
+        await InvestigationToolkit(team=MagicMock(), alert=alert).compare_same_slot(CompareSameSlotArgs(label=label))
+    )
+
+    assert result["triggered"] == {"label": label, "value": triggered_value}
+    assert [point["value"] for point in result["same_slot_earlier_weeks"]] == [150.0, 180.0, 165.0, 140.0]
+    assert result["triggered_within_same_slot_range"] is expected_within_range
 
 
 @pytest.mark.parametrize("triggered_dates,expected_indices", [(["2026-07-09"], [8]), (["2026-06-01"], [])])
