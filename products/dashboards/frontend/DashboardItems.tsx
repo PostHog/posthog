@@ -59,6 +59,8 @@ import { QuillDashboardEmptyGroupAddButton } from './QuillDashboardEmptyGroupAdd
 import { getDashboardWidgetFetchDisplayError } from './widgets/constants'
 
 const ROW_HEIGHT = 80
+// Slower than a move, because each scrolled row also grows the tile and the page.
+const RESIZE_AUTO_SCROLL = { edgeDistancePx: 40, pixelsPerSecond: 360 }
 const CONTAINER_PADDING: [number, number] = [0, 0]
 
 interface DashboardItemsProps {
@@ -235,6 +237,11 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
     const dragEndTimeout = useRef<number | null>(null)
     const layoutGesture = useRef<LayoutGestureMonitor | null>(null)
     const { startAutoScroll, autoScrollOnDrag, stopAutoScroll } = useDragAutoScroll()
+    const {
+        startAutoScroll: startResizeAutoScroll,
+        autoScrollOnDrag: autoScrollOnResize,
+        stopAutoScroll: stopResizeAutoScroll,
+    } = useDragAutoScroll(undefined, RESIZE_AUTO_SCROLL)
     const lastScrollSignalRef = useRef(scrollToBottomSignal)
 
     useEffect(() => {
@@ -592,13 +599,28 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
             setLayoutGestureActive(true)
             startInteraction(layout, newItem, 'resize')
             startLayoutGesture()
+            startResizeAutoScroll()
             carryHeld(resizeHandle, 'resize')
         },
-        [startInteraction, setLayoutGestureActive, startLayoutGesture, carryHeld]
+        [startInteraction, setLayoutGestureActive, startLayoutGesture, startResizeAutoScroll, carryHeld]
+    )
+
+    const handleResize = useCallback(
+        (
+            _layout: Layout,
+            _oldItem: LayoutItem | null,
+            _newItem: LayoutItem | null,
+            _placeholder: LayoutItem | null,
+            event: Event
+        ) => {
+            autoScrollOnResize(event)
+        },
+        [autoScrollOnResize]
     )
 
     const handleResizeStop = useCallback(() => {
         const releasedAt = performance.now()
+        stopResizeAutoScroll()
         setLayoutGestureActive(false)
         finishInteraction()
         const input = tileCarryInputRef.current
@@ -610,7 +632,14 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
                 : null,
             releasedAt
         )
-    }, [dashboard?.id, finishInteraction, finishLayoutGesture, setLayoutGestureActive, tileCarryInputRef])
+    }, [
+        dashboard?.id,
+        finishInteraction,
+        finishLayoutGesture,
+        setLayoutGestureActive,
+        stopResizeAutoScroll,
+        tileCarryInputRef,
+    ])
 
     // Toggled on the DOM rather than in state, so a drag does not re-render every tile.
     const setTileDragActive = useCallback(
@@ -928,6 +957,7 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
         resizeConfig,
         compactor: gridCompactor,
         onResizeStart: handleResizeStart,
+        onResize: handleResize,
         onResizeStop: handleResizeStop,
         onDragStart: handleDragStart,
         onDrag: handleDrag,
