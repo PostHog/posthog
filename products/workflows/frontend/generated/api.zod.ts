@@ -2783,6 +2783,64 @@ export const HogFlowsPublishCreateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Replace every schedule of the workflow with the given one, or with none, in one step.
+ *
+ * Separate deletes and creates can interleave with a launch from another tab or client and leave
+ * the workflow with two schedules or none. This takes the same lock as a workflow update instead.
+ */
+export const hogFlowsReplaceSchedulesCreateBodyScheduleOneTimezoneMax = 64
+
+export const hogFlowsReplaceSchedulesCreateBodyRequireDraftDefault = true
+
+export const HogFlowsReplaceSchedulesCreateBody = /* @__PURE__ */ zod.object({
+    schedule: zod
+        .union([
+            zod.object({
+                id: zod.uuid(),
+                rrule: zod
+                    .string()
+                    .describe(
+                        "iCalendar RRULE string (e.g. 'FREQ=DAILY;INTERVAL=1'). Must produce occurrences at most once per hour."
+                    ),
+                starts_at: zod.iso.datetime({ offset: true }).describe('ISO 8601 datetime the schedule starts from.'),
+                timezone: zod
+                    .string()
+                    .max(hogFlowsReplaceSchedulesCreateBodyScheduleOneTimezoneMax)
+                    .optional()
+                    .describe("IANA timezone for interpreting the RRULE (default 'UTC')."),
+                variables: zod
+                    .unknown()
+                    .optional()
+                    .describe('Variable value overrides merged with the workflow defaults on each run.'),
+                status: zod
+                    .enum(['active', 'paused', 'completed'])
+                    .describe('\* `active` - Active\n\* `paused` - Paused\n\* `completed` - Completed')
+                    .describe(
+                        "active, paused, or completed (set once the RRULE's COUNT\/UNTIL is exhausted).\n\n\* `active` - Active\n\* `paused` - Paused\n\* `completed` - Completed"
+                    ),
+                next_run_at: zod.iso
+                    .datetime({ offset: true })
+                    .nullable()
+                    .describe('Next scheduled fire time, computed by the scheduler.'),
+                created_at: zod.iso.datetime({ offset: true }),
+                updated_at: zod.iso.datetime({ offset: true }),
+            }),
+            zod.null(),
+        ])
+        .describe('The one schedule the workflow keeps. Null removes every schedule.'),
+    require_draft: zod
+        .boolean()
+        .default(hogFlowsReplaceSchedulesCreateBodyRequireDraftDefault)
+        .describe(
+            'Refuse with 409 unless the workflow is a draft. Checked under the same lock as a launch, so a draft-only replace never lands on a workflow that went live meanwhile.'
+        ),
+    confirm_token: zod
+        .string()
+        .optional()
+        .describe('Audience confirm token from user_blast_radius. Agents need it to schedule a batch send.'),
+})
+
+/**
  * Rerun past invocations of this hog flow from their stored payloads.
  *
  * Same shape and semantics as the hog function rerun endpoint —

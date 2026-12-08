@@ -235,6 +235,15 @@ class WorkflowScheduleNotFound(Exception):
 
 
 @frozen
+class ReplacedSchedules:
+    """What a schedule replace removed and added, and the schedules the workflow has after it."""
+
+    removed: list[WorkflowSchedule]
+    created: WorkflowSchedule | None
+    schedules: list[WorkflowSchedule]
+
+
+@frozen
 class ProcessedSchedules:
     """The schedule ids one scheduler pass fired, initialized, or failed on."""
 
@@ -824,6 +833,10 @@ class WorkflowDraftChanged(Exception):
 
 class WorkflowStale(Exception):
     """The workflow was written elsewhere after the caller loaded the version it edits."""
+
+
+class WorkflowNotDraft(Exception):
+    """A write that only a draft accepts found the workflow launched or otherwise out of draft."""
 
 
 class WorkflowHasNoDraft(Exception):

@@ -38,8 +38,7 @@ import {
     hogFlowsCreate,
     hogFlowsPartialUpdate,
     hogFlowsRetrieve,
-    hogFlowsSchedulesCreate,
-    hogFlowsSchedulesDestroy,
+    hogFlowsReplaceSchedulesCreate,
     hogFlowsUserBlastRadiusCreate,
 } from 'products/workflows/frontend/generated/api'
 import type {
@@ -2538,7 +2537,6 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 }
                 let broadcastId = values.broadcastId
                 let activated: HogFlowApi | null = null
-                let launchScheduleId: string | null = null
                 try {
                     // Save the latest edits (creating the draft if the user skipped ahead).
                     const saved = await saves.run(() =>
@@ -2601,23 +2599,21 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                         saves.run(() =>
                             patchWithoutClobbering(projectId, toActivate, { status: 'active' }, saved.updated_at)
                         )
-                    // An old schedule would fire alongside the new one, and a paused one can't be resumed, so
-                    // launch replaces them. The flow stays a draft until the swap is done, and the scheduler
-                    // skips drafts, so a failure part way never leaves two live schedules or none.
                     // Stop before touching schedules if the assistant saved meanwhile. Otherwise the guarded
-                    // activation below would 409 after the old schedule is already gone.
+                    // activation below would 409 after the schedule was already replaced.
                     const current = await hogFlowsRetrieve(projectId, toActivate)
                     if (current.updated_at !== saved.updated_at) {
                         throw new EditedElsewhereError(current)
                     }
-                    // Read from the server, because another tab's autosave can add a schedule this tab never saw.
-                    const oldScheduleIds = (current.schedules ?? []).map((existing) => existing.id)
+                    // An old schedule would fire alongside the new one, and a paused one can't be resumed, so launch
+                    // replaces them. The draft-only replace stops a launch that lost to another tab's.
+                    const schedule = values.scheduleMode === 'now' ? null : wizardSchedule(values)
+                    await replaceSchedules(projectId, broadcastId, schedule, true)
+                    activated = await activate()
+                    // Another tab's autosave can replace the schedule before the activation lands. The server
+                    // refuses autosaves once the broadcast is live, so this replace is the last one.
+                    await replaceSchedules(projectId, broadcastId, schedule, false)
                     if (values.scheduleMode === 'now') {
-                        for (const id of oldScheduleIds) {
-                            await deleteSchedule(projectId, broadcastId, id)
-                        }
-                        activated = await activate()
-                        await keepOnlyLaunchSchedule(projectId, broadcastId, null)
                         const batchJob = await hogFlowsBatchJobsCreate(projectId, broadcastId, {
                             hog_flow: broadcastId,
                             variables: {},
@@ -2629,27 +2625,9 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                                 : 'Broadcast is sending'
                         )
                     } else {
-                        const schedule = wizardSchedule(values)
-                        launchScheduleId = (await hogFlowsSchedulesCreate(projectId, broadcastId, schedule as any)).id
-                        for (const id of oldScheduleIds) {
-                            await deleteSchedule(projectId, broadcastId, id)
-                        }
-                        activated = await activate()
-                        await keepOnlyLaunchSchedule(projectId, broadcastId, { id: launchScheduleId, schedule })
                         lemonToast.success('Broadcast scheduled')
                     }
                 } catch (error: any) {
-                    // Only a refused activation proves this launch didn't go live. Another tab launched first, and
-                    // this schedule would fire on top of its send.
-                    if (error instanceof EditedElsewhereError && launchScheduleId && broadcastId) {
-                        try {
-                            await deleteSchedule(projectId, broadcastId, launchScheduleId)
-                        } catch {
-                            lemonToast.error(
-                                "This broadcast was launched from another tab, and the send time picked here couldn't be removed. Check its schedule before it sends."
-                            )
-                        }
-                    }
                     if (error instanceof EditedElsewhereError) {
                         captureLaunchFailed(broadcastId, 'edited_elsewhere')
                         actions.applyExternalEdit(error.latest, values.broadcast)
@@ -2933,41 +2911,15 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             }
             const projectId = String(values.currentProjectId)
             try {
-                // Inside the queued save, so a Continue queued behind it sees this schedule and doesn't create a second.
+                // Queued, so a launch or Continue never runs between this tab's own schedule writes.
                 await getSaveQueue(cache, values).run(async () => {
-                    const loaded = values.broadcast!
-                    // Schedule writes skip the flow's edit check, so a broadcast launched or edited in another tab is
-                    // left for Continue to report.
-                    const latest = await hogFlowsRetrieve(projectId, loaded.id)
-                    if (
-                        values.launching ||
-                        values.scheduleMode === 'now' ||
-                        latest.status !== 'draft' ||
-                        latest.updated_at !== loaded.updated_at
-                    ) {
+                    if (values.launching || values.scheduleMode === 'now') {
                         return
                     }
-                    // Another tab's autosave can add a schedule this tab never saw, so replace the server's list.
-                    const withSchedule = await saveDraftSchedule(
-                        projectId,
-                        { ...loaded, schedules: latest.schedules },
-                        values
-                    )
-                    // A launch in another tab can land during the write and miss this schedule, so take it back.
-                    const after = await hogFlowsRetrieve(projectId, loaded.id)
-                    if (after.status !== 'draft') {
-                        const existed = new Set((latest.schedules ?? []).map((schedule) => schedule.id))
-                        for (const schedule of withSchedule.schedules ?? []) {
-                            if (!existed.has(schedule.id)) {
-                                await deleteSchedule(projectId, loaded.id, schedule.id)
-                            }
-                        }
-                        return
-                    }
-                    actions.draftAutosaved(withSchedule)
+                    actions.draftAutosaved(await saveDraftSchedule(projectId, values.broadcast!, values))
                 })
             } catch {
-                // Continue saves the schedule again and reports a lasting failure.
+                // A broadcast launched in another tab refuses the save. Continue reports that and any lasting failure.
             }
             actions.replayDeferredEdit()
         },
@@ -3124,40 +3076,32 @@ async function saveDraftAndSchedule(
 }
 
 /**
- * Stores the timing picked in the wizard on the draft, so the workflow editor and a reload open with it.
- * The scheduler skips drafts. Returns the draft with the schedules it now has.
+ * Leaves the broadcast with exactly this schedule, or none, in one server step. With requireDraft the server refuses
+ * a broadcast that went live meanwhile, which surfaces as an edit made elsewhere.
  */
-/** Another tab can delete the same schedule first, and gone is the outcome every caller wants. */
-async function deleteSchedule(projectId: string, broadcastId: string, scheduleId: string): Promise<void> {
+async function replaceSchedules(
+    projectId: string,
+    broadcastId: string,
+    schedule: ReturnType<typeof wizardSchedule> | null,
+    requireDraft: boolean
+): Promise<HogFlowApi['schedules']> {
     try {
-        await hogFlowsSchedulesDestroy(projectId, broadcastId, scheduleId)
+        return await hogFlowsReplaceSchedulesCreate(projectId, broadcastId, {
+            schedule: schedule as any,
+            require_draft: requireDraft,
+        })
     } catch (error: any) {
-        if (error?.status !== 404) {
-            throw error
+        if (requireDraft && error?.status === 409) {
+            throw new EditedElsewhereError(await hogFlowsRetrieve(projectId, broadcastId))
         }
+        throw error
     }
 }
 
 /**
- * Another tab's autosave can add or replace a schedule while launch swaps them, so once the broadcast is live this
- * leaves exactly the launch's own schedule, restoring it if that tab deleted it.
+ * Stores the timing picked in the wizard on the draft, so the workflow editor and a reload open with it.
+ * The scheduler skips drafts. Returns the draft with the schedules it now has.
  */
-async function keepOnlyLaunchSchedule(
-    projectId: string,
-    broadcastId: string,
-    keep: { id: string; schedule: ReturnType<typeof wizardSchedule> } | null
-): Promise<void> {
-    const { schedules } = await hogFlowsRetrieve(projectId, broadcastId)
-    for (const existing of schedules ?? []) {
-        if (existing.id !== keep?.id) {
-            await deleteSchedule(projectId, broadcastId, existing.id)
-        }
-    }
-    if (keep && !(schedules ?? []).some((existing) => existing.id === keep.id)) {
-        await hogFlowsSchedulesCreate(projectId, broadcastId, keep.schedule as any)
-    }
-}
-
 async function saveDraftSchedule(
     projectId: string,
     broadcast: HogFlowApi,
@@ -3166,22 +3110,10 @@ async function saveDraftSchedule(
     if (values.stepValidationErrors.schedule.length > 0) {
         return broadcast
     }
-    const existing = broadcast.schedules ?? []
+    // Another tab can change the schedule without this tab seeing it, so always send it. The server keeps an
+    // identical schedule as it is.
     const wanted = values.scheduleMode === 'now' ? null : wizardSchedule(values)
-    const unchanged = wanted
-        ? existing.length === 1 &&
-          existing[0].rrule === wanted.rrule &&
-          dayjs(existing[0].starts_at).isSame(dayjs(wanted.starts_at)) &&
-          existing[0].timezone === wanted.timezone
-        : existing.length === 0
-    if (unchanged) {
-        return broadcast
-    }
-    const created = wanted ? await hogFlowsSchedulesCreate(projectId, broadcast.id, wanted as any) : null
-    for (const schedule of existing) {
-        await deleteSchedule(projectId, broadcast.id, schedule.id)
-    }
-    return { ...broadcast, schedules: created ? [created] : [] }
+    return { ...broadcast, schedules: await replaceSchedules(projectId, broadcast.id, wanted, true) }
 }
 
 function seedTeamUtmDefaults(

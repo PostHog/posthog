@@ -243,6 +243,7 @@ from products.workflows.backend.facade.contracts import (
     WorkflowHasNoDraft,
     WorkflowListFiltersInvalid,
     WorkflowListQuery,
+    WorkflowNotDraft,
     WorkflowNotFound,
     WorkflowProposalConflicts,
     WorkflowProposalNotFound,
@@ -344,6 +345,7 @@ from products.workflows.backend.facade.schedules import (
     get_schedule,
     list_schedules,
     process_due_schedules,
+    replace_schedules as replace_workflow_schedules,
     update_schedule,
     validate_rrule,
 )
@@ -3350,6 +3352,30 @@ class HogFlowScheduleSerializer(serializers.Serializer):
             raise serializers.ValidationError({"rrule": "Schedules must run at most once per hour."})
 
         return data
+
+
+class HogFlowReplaceSchedulesSerializer(serializers.Serializer):
+    schedule = HogFlowScheduleSerializer(
+        allow_null=True,
+        help_text="The one schedule the workflow keeps. Null removes every schedule.",
+    )
+    require_draft = serializers.BooleanField(
+        default=True,
+        help_text=(
+            "Refuse with 409 unless the workflow is a draft. Checked under the same lock as a launch, "
+            "so a draft-only replace never lands on a workflow that went live meanwhile."
+        ),
+    )
+    confirm_token = serializers.CharField(
+        required=False,
+        help_text="Audience confirm token from user_blast_radius. Agents need it to schedule a batch send.",
+    )
+
+
+class WorkflowNotDraftError(exceptions.APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "This workflow is no longer a draft, so its schedules were left as they are."
+    default_code = "not_draft"
 
 
 class SendCalendarQuerySerializer(serializers.Serializer):
@@ -6412,6 +6438,7 @@ class HogFlowViewSet(
         "destroy",
         "invocations",
         "schedule_detail",
+        "replace_schedules",
         "run",
         "bulk_delete",
         "rerun",
@@ -6486,7 +6513,7 @@ class HogFlowViewSet(
             if request.method in ("GET", "HEAD", "OPTIONS"):
                 return ["hog_flow:read"]
             return ["hog_flow_proposal:write"]
-        if self.action in ("batch_jobs", "schedules"):
+        if self.action in ("batch_jobs", "schedules", "replace_schedules"):
             # Dispatching (or scheduling) fans out to persons and renders person properties into
             # outbound messages, so it's person-data access on top of the workflow write.
             # Listing jobs/schedules stays workflow-read.
@@ -9235,28 +9262,7 @@ class HogFlowViewSet(
         hog_flow = self._workflow_ref()
 
         if request.method == "POST":
-            # A schedule on a batch trigger is a recurring batch dispatch - without this, an agent
-            # could sidestep the batch_jobs token gate by scheduling the send instead. Same scoping:
-            # the web builder keeps its own confirm UI, headless callers stay token-free. A schedule
-            # trigger runs once per firing with no person audience, so there is nothing to size.
-            if get_event_source(request) in AGENT_EVENT_SOURCES and trigger_has_audience(
-                {"type": hog_flow.trigger_type}
-            ):
-                # A draft's trigger can still be edited after the audience was sized, so a schedule
-                # staged on a draft could fire on a broadened audience once enabled. Same rule the
-                # MCP tool enforces, applied at the API boundary.
-                if hog_flow.status != HogFlowState.ACTIVE:
-                    raise exceptions.ValidationError(
-                        "Workflow must be active before scheduling - a draft's audience can still be "
-                        "edited after previewing. Enable it with workflows-enable, then preview and "
-                        "schedule."
-                    )
-                self._require_audience_confirm_token(request, hog_flow)
-            if trigger_has_audience({"type": hog_flow.trigger_type}):
-                reject_launch_reading_restricted_properties(
-                    self.team_id, hog_flow.trigger_filters, cast(User, request.user)
-                )
-
+            self._require_schedule_create_allowed(request, hog_flow)
             serializer = HogFlowScheduleSerializer(data=request.data, context=self.get_serializer_context())
             serializer.is_valid(raise_exception=True)
             self._require_replay_vision_caller_access(request, self._edit_state().actions)
@@ -9273,6 +9279,75 @@ class HogFlowViewSet(
         schedules = list_schedules(team_id=self.team_id, hog_flow_id=hog_flow.id)
         serializer = HogFlowScheduleSerializer(schedules, many=True)
         return Response(serializer.data)
+
+    def _require_schedule_create_allowed(self, request: Request, hog_flow: WorkflowRef) -> None:
+        # A schedule on a batch trigger is a recurring batch dispatch - without this, an agent
+        # could sidestep the batch_jobs token gate by scheduling the send instead. Same scoping:
+        # the web builder keeps its own confirm UI, headless callers stay token-free. A schedule
+        # trigger runs once per firing with no person audience, so there is nothing to size.
+        if get_event_source(request) in AGENT_EVENT_SOURCES and trigger_has_audience({"type": hog_flow.trigger_type}):
+            # A draft's trigger can still be edited after the audience was sized, so a schedule
+            # staged on a draft could fire on a broadened audience once enabled. Same rule the
+            # MCP tool enforces, applied at the API boundary.
+            if hog_flow.status != HogFlowState.ACTIVE:
+                raise exceptions.ValidationError(
+                    "Workflow must be active before scheduling - a draft's audience can still be "
+                    "edited after previewing. Enable it with workflows-enable, then preview and "
+                    "schedule."
+                )
+            self._require_audience_confirm_token(request, hog_flow)
+        if trigger_has_audience({"type": hog_flow.trigger_type}):
+            reject_launch_reading_restricted_properties(
+                self.team_id, hog_flow.trigger_filters, cast(User, request.user)
+            )
+
+    @extend_schema(
+        request=HogFlowReplaceSchedulesSerializer,
+        responses={
+            200: HogFlowScheduleSerializer(many=True),
+            409: OpenApiResponse(description="require_draft was set and the workflow is no longer a draft."),
+        },
+    )
+    @action(detail=True, methods=["POST"], pagination_class=None, filter_backends=[])
+    def replace_schedules(self, request: Request, *args, **kwargs) -> Response:
+        """
+        Replace every schedule of the workflow with the given one, or with none, in one step.
+
+        Separate deletes and creates can interleave with a launch from another tab or client and leave
+        the workflow with two schedules or none. This takes the same lock as a workflow update instead.
+        """
+        hog_flow = self._workflow_ref()
+        serializer = HogFlowReplaceSchedulesSerializer(data=request.data, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        fields = serializer.validated_data["schedule"]
+        if fields is not None:
+            self._require_schedule_create_allowed(request, hog_flow)
+            self._require_replay_vision_caller_access(request, self._edit_state().actions)
+        try:
+            result = replace_workflow_schedules(
+                team_id=self.team_id,
+                hog_flow_id=hog_flow.id,
+                fields=fields,
+                require_draft=serializer.validated_data["require_draft"],
+            )
+        except WorkflowNotDraft:
+            raise WorkflowNotDraftError()
+        except BroadcastLocked:
+            raise SentBroadcastLockedError()
+        for removed in result.removed:
+            self._log_schedule_activity(hog_flow, before=removed, after=None)
+        if result.created is not None:
+            self._log_schedule_activity(hog_flow, before=None, after=result.created)
+        if result.removed or result.created is not None:
+            self._report_workflow_action(
+                "hog_flow_schedules_replaced",
+                hog_flow,
+                {
+                    "removed_schedule_ids": [str(schedule.id) for schedule in result.removed],
+                    "created_schedule_id": None if result.created is None else str(result.created.id),
+                },
+            )
+        return Response(HogFlowScheduleSerializer(result.schedules, many=True).data)
 
     @extend_schema(
         methods=["PATCH"],
