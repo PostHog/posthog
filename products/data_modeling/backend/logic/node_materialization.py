@@ -107,6 +107,8 @@ def start_node_materialization(
     `triggered_by_id` is the person who asked for this run, and only they are told if it fails.
     Callers with no person behind them leave it unset.
     """
+    if node.saved_query is not None:
+        _raise_unless_materializable(node.saved_query)
     requested_at = timezone.now()
     if resume:
         # An explicit run is a request to try again, so it gets a fresh failure window.
@@ -248,6 +250,12 @@ def _assert_user_can_run_nodes(node: Node, node_ids: set[str], user: User) -> di
             # query compile at run time, so letting it run could read what the user is denied.
             unresolved[str(run_node.id)] = _first_error_message(error)
     return unresolved
+
+
+def _raise_unless_materializable(saved_query: DataWarehouseSavedQuery) -> None:
+    materialize = saved_query.engine.can_materialize
+    if not materialize.available:
+        raise exceptions.ValidationError(materialize.reason)
 
 
 def _first_error_message(error: exceptions.ValidationError) -> str:

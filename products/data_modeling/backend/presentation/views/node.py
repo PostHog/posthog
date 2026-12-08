@@ -521,6 +521,9 @@ def _write_cadence(
     if pinned and target is None:
         raise serializers.ValidationError(PIN_NEEDS_A_CADENCE)
     if target is not None:
+        materialize = saved_query.engine.can_materialize
+        if not materialize.available:
+            raise serializers.ValidationError(materialize.reason)
         # Scheduling a view is the same grant as materializing it directly.
         assert_user_can_read_saved_query(saved_query, cast(User, request.user))
     try:
