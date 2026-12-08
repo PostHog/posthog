@@ -13,10 +13,13 @@ from pydantic import JsonValue
 from posthog.llm.gateway_client import build_openai_client, openai_gateway_configured
 from posthog.settings.session_replay import SESSION_REPLAY_AI_REGEX_MODEL
 
-from products.session_replay.backend.ai_data.ai_regex_prompts import AI_REGEX_PROMPTS
-from products.session_replay.backend.ai_data.ai_regex_schema import AiRegexSchema
+from products.session_replay.backend.ai.ai_regex_prompts import AI_REGEX_PROMPTS
+from products.session_replay.backend.ai.ai_regex_schema import AiRegexSchema
 from products.session_replay.backend.facade.contracts import RegexSuggestionError
-from products.session_replay.backend.utils import clean_prompt_whitespace
+
+
+def _collapse_whitespace(text: str) -> str:
+    return " ".join(text.split())
 
 
 def create_openai_messages(system_content: str, user_content: str) -> list[ChatCompletionMessageParam]:
@@ -29,8 +32,8 @@ def create_openai_messages(system_content: str, user_content: str) -> list[ChatC
 
 def suggest_regex(*, team_id: int, distinct_id: str, description: str) -> JsonValue:
     messages = create_openai_messages(
-        system_content=clean_prompt_whitespace(AI_REGEX_PROMPTS),
-        user_content=clean_prompt_whitespace(description),
+        system_content=_collapse_whitespace(AI_REGEX_PROMPTS),
+        user_content=_collapse_whitespace(description),
     )
 
     if not openai_gateway_configured():

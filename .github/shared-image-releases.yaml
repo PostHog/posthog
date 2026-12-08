@@ -54,7 +54,7 @@ filters:
         - posthog/caching/organization_serializer_cache.py
         - posthog/admin/__init__.py
         - posthog/api/file_system/registrations.py
-        - products/session_replay/backend/file_system.py
+        - products/session_replay/backend/logic/file_system.py
         - products/cdp/backend/tasks/__init__.py
         - products/cdp/backend/tasks/hog_functions.py
         - posthog/security/url_validation.py
@@ -699,7 +699,7 @@ filters:
         - posthog/taxonomy/dynamic_properties.py
         - products/session_replay/backend/facade/clickhouse.py
         - 'products/session_replay/backend/sql/**'
-        - products/session_replay/backend/utils.py
+        - products/session_replay/backend/logic/recordings_query_params.py
         - products/session_replay/backend/facade/contracts.py
         - 'products/session_replay/backend/queries/**'
         - 'products/session_replay/backend/models/**'
@@ -1700,7 +1700,7 @@ filters:
         - 'posthog/{hogql,hogql_queries,clickhouse,query_cache,schema_migrations}/**'
         - 'posthog/{llm,integrations,credentials_service,egress,slack}/**'
         - 'products/{canvas,cdp,cohorts,data_tools,endpoints,feature_flags}/backend/{*.py,{facade,models,logic}/**}'
-        - 'products/{mcp_analytics,posthog_ai,replay_vision,session_replay,stamphog,subscriptions}/backend/{*.py,{facade,models,logic,tasks,api,queries,recordings,ai_data}/**}'
+        - 'products/{mcp_analytics,posthog_ai,replay_vision,session_replay,stamphog,subscriptions}/backend/{*.py,{facade,models,logic,tasks,api,queries,recordings,ai}/**}'
         - 'posthog/*.py'
         - 'posthog/{api/{element,id_jag,person,utils},tasks/{alerts/utils,usage_report}}.py'
         - 'posthog/{helpers,temporal/entitlement_reactions}/**'
@@ -1850,7 +1850,7 @@ filters:
         - 'products/web_analytics/backend/temporal/health_checks/**'
         - products/web_analytics/backend/models/health_rollups.py
         - products/web_analytics/backend/rollups/host_proxy.py
-        - products/session_replay/backend/prompts.py
+        - products/session_replay/backend/ai/prompts.py
         - products/signals/backend/facade/api.py
         - products/signals/backend/facade/source_configs.py
         - products/signals/backend/facade/trial.py
@@ -1896,7 +1896,7 @@ filters:
         - posthog/temporal/ai_observability/evaluation_hog.py
         - posthog/temporal/ai_observability/evaluation_errors.py
         - posthog/temporal/ai_observability/evaluation_types.py
-        - products/session_replay/backend/playlist_filters.py
+        - products/session_replay/backend/logic/playlist_filters.py
         - 'products/session_replay/backend/queries/**'
         - 'posthog/temporal/health_checks/**'
         - 'posthog/tasks/alerts/**'
@@ -1960,17 +1960,17 @@ filters:
         - products/session_replay/backend/facade/contracts.py
         - 'products/session_replay/backend/logic/**'
         - 'products/session_replay/backend/models/**'
-        - products/session_replay/backend/export_access.py
+        - products/session_replay/backend/logic/export_access.py
         - 'products/authorization/backend/**'
         - '!products/authorization/backend/tests/**'
         - 'products/access_control/backend/facade/**'
         - '!products/session_replay/backend/temporal/**/tests/**'
         - 'products/session_replay/backend/queries/**'
         - '!products/session_replay/backend/queries/test/**'
-        - products/session_replay/backend/data_retention.py
-        - products/session_replay/backend/playlist_filters.py
+        - products/session_replay/backend/logic/data_retention.py
+        - products/session_replay/backend/logic/playlist_filters.py
         - 'products/session_replay/backend/presentation/**'
-        - products/session_replay/backend/utils.py
+        - products/session_replay/backend/logic/recordings_query_params.py
         - products/session_replay/backend/models/metadata.py
         - products/session_replay/backend/models/__init__.py
         - products/session_replay/backend/__init__.py
@@ -1981,7 +1981,7 @@ filters:
         - products/session_replay/backend/recordings/recording_api_jwt.py
         - products/session_replay/backend/recordings/replay_blocks_jwt.py
         - products/session_replay/backend/recordings/replay_proxy_jwt.py
-        - products/session_replay/backend/playlist_templates.py
+        - products/session_replay/backend/logic/playlist_templates.py
         - products/exports/backend/analytics.py
         - products/exports/backend/source_authentication.py
         - products/exports/backend/tasks/failure_handler.py
@@ -2030,7 +2030,7 @@ filters:
         - products/session_replay/backend/facade/contracts.py
         - 'products/session_replay/backend/logic/**'
         - 'products/session_replay/backend/models/**'
-        - products/session_replay/backend/export_access.py
+        - products/session_replay/backend/logic/export_access.py
         - 'products/authorization/backend/**'
         - '!products/authorization/backend/tests/**'
         - 'products/access_control/backend/facade/**'
@@ -2045,7 +2045,7 @@ filters:
         - products/exports/backend/facade/contracts.py
         - 'products/session_replay/backend/queries/**'
         - '!products/session_replay/backend/queries/test/**'
-        - products/session_replay/backend/session_recording_v2_service.py
+        - products/session_replay/backend/recordings/block_listing.py
         - products/session_replay/backend/models/metadata.py
         - products/session_replay/backend/models/__init__.py
         - products/session_replay/backend/__init__.py
@@ -2279,7 +2279,7 @@ filters:
         - products/session_replay/backend/facade/api.py
         - products/session_replay/backend/facade/contracts.py
         - 'products/session_replay/backend/logic/**'
-        - products/session_replay/backend/data_retention.py
+        - products/session_replay/backend/logic/data_retention.py
         - 'products/session_replay/backend/queries/**'
         - '!products/session_replay/backend/queries/test/**'
         - products/data_catalog/backend/temporal/__init__.py
@@ -2349,7 +2349,7 @@ filters:
         - products/session_replay/backend/logic/playlists.py
         - products/session_replay/backend/logic/playlist_counts.py
         - products/session_replay/backend/models/session_recording_playlist.py
-        - products/session_replay/backend/playlist_templates.py
+        - products/session_replay/backend/logic/playlist_templates.py
         - posthog/email.py
         - posthog/helpers/email_utils.py
         - posthog/celery_queues.py
