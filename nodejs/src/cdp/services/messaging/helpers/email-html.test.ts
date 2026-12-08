@@ -76,6 +76,11 @@ describe('removeNonWebUrls', () => {
                 '<svg><foreignObject><div><style>p{content:"<![CDATA["}</style></div></foreignObject></svg><a  data-ph-web-url>x</a><p>]]></p>',
         },
         {
+            case: 'a link after CDATA directly inside an SVG description, which stays SVG',
+            html: '<svg><desc><![CDATA[><style>]]></desc></svg><a href="javascript:alert(1)" data-ph-web-url>x</a><style>p{}</style>',
+            expected: '<svg><desc><![CDATA[><style>]]></desc></svg><a  data-ph-web-url>x</a><style>p{}</style>',
+        },
+        {
             case: 'an unmarked link whose text holds the marker name',
             html: '<a title="data-ph-web-url" href="javascript:alert(1)">x</a><img src="javascript:alert(2)" data-ph-web-url />',
             expected: '<a title="data-ph-web-url" href="javascript:alert(1)">x</a><img  data-ph-web-url />',
