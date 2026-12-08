@@ -37,8 +37,9 @@ rules:
           - '/personhog-router/'
           - '/personhog-writer/'
           - '/property-defs-rs/'
-          - '/property-vals-rs/'
       owners: team-ingestion
+    - match: '/property-vals-rs/'
+      owners: team-query-performance
     - match:
           - '/ai-research/'
           - '/replay-anonymizer/'
