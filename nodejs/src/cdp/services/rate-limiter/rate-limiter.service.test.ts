@@ -275,34 +275,28 @@ describe('RateLimiterService', () => {
     describe('chargeWithDebt', () => {
         const bucket = { key: KEY, capacity: 10, refillPerSecond: 0 }
 
-        it('charges into debt down to the floor, which one bucket of refill repays', async () => {
-            expect(await limiter.chargeWithDebt({ ...bucket, requested: 15 }, -10)).toEqual({
-                charged: 15,
-                balance: -5,
-            })
-            expect(await limiter.chargeWithDebt({ ...bucket, requested: 15 }, -10)).toEqual({
-                charged: 5,
-                balance: -10,
-            })
-            expect(await limiter.chargeWithDebt({ ...bucket, requested: 1 }, -10)).toEqual({ charged: 0, balance: -10 })
+        it('charges into debt down to one bucket below empty, which one bucket of refill repays', async () => {
+            expect(await limiter.chargeWithDebt({ ...bucket, requested: 15 })).toEqual({ charged: 15, balance: -5 })
+            expect(await limiter.chargeWithDebt({ ...bucket, requested: 15 })).toEqual({ charged: 5, balance: -10 })
+            expect(await limiter.chargeWithDebt({ ...bucket, requested: 1 })).toEqual({ charged: 0, balance: -10 })
 
             await redis.useClient({ name: 'test-clock' }, (client) => client.hincrby(KEY, 'ts', -20_000))
             expect(await limiter.claimUpTo({ ...bucket, refillPerSecond: 1, requested: 10 })).toBe(10)
         })
 
-        it('charges nothing and keeps the debt when an earlier charge left the pool below the floor', async () => {
-            expect(await limiter.chargeWithDebt({ ...bucket, requested: 30 }, -20)).toEqual({
-                charged: 30,
+        it('charges nothing and keeps the debt when a charge at a larger capacity left the pool deeper', async () => {
+            expect(await limiter.chargeWithDebt({ ...bucket, capacity: 20, requested: 40 })).toEqual({
+                charged: 40,
                 balance: -20,
             })
 
-            expect(await limiter.chargeWithDebt({ ...bucket, requested: 5 }, -10)).toEqual({ charged: 0, balance: -20 })
+            expect(await limiter.chargeWithDebt({ ...bucket, requested: 5 })).toEqual({ charged: 0, balance: -20 })
         })
 
-        it.each([1, NaN, Infinity, -Infinity])('charges nothing when the floor is %s', async (minBalance) => {
-            expect(await limiter.chargeWithDebt({ ...bucket, requested: 15 }, minBalance)).toBeNull()
+        it('reports a fractional debt without rounding it', async () => {
+            await redis.useClient({ name: 'test-seed' }, (client) => client.hset(KEY, { ts: '0', pool: '-0.5' }))
 
-            expect(await limiter.claimUpTo({ ...bucket, requested: 10 })).toBe(10)
+            expect(await limiter.chargeWithDebt({ ...bucket, requested: 1 })).toEqual({ charged: 1, balance: -1.5 })
         })
     })
 

@@ -45,9 +45,8 @@ const claimLatency = new Histogram({
 //                  a bucket that cannot cover the whole request grants nothing and
 //                  consumes nothing, so a caller retrying a multi-token claim cannot
 //                  drain the bucket while never succeeding. 2 grants it as debt, down to a
-//                  pool of ARGV[8].
+//                  pool of minus ARGV[2].
 //   ARGV[7]      = 1 records ARGV[2] and ARGV[3] as `lcap` and `lrate`.
-//   ARGV[8]      = lowest pool a debt grant may leave (<= 0).
 //
 // `now` is sourced via `redis.call('TIME')` so all pods share a single
 // monotonic clock — NTP drift between workers can't over- or under-refill
@@ -80,7 +79,6 @@ local ttlSeconds = tonumber(ARGV[4])
 local reserveOnDenyMaxMs = tonumber(ARGV[5])
 local grantMode = tonumber(ARGV[6])
 local recordSettings = ARGV[7] == '1'
-local minBalance = tonumber(ARGV[8])
 
 local time = redis.call('TIME')
 -- TIME returns {seconds, microseconds}; flatten to epoch ms.
@@ -119,7 +117,7 @@ end
 
 local rawGranted = math.min(available, requested)
 if grantMode == 2 then
-    rawGranted = math.max(0, math.min(requested, available - minBalance))
+    rawGranted = math.max(0, math.min(requested, available + capacity))
 elseif rawGranted < 0 or (grantMode == 1 and available < requested) then
     rawGranted = 0
 end
@@ -139,7 +137,7 @@ end
 redis.call('expire', key, ttlSeconds)
 
 if granted > 0 or reserveOnDenyMaxMs <= 0 or refillPerSecond <= 0 then
-    return {granted, 0, 0, tokensAfter}
+    return {granted, 0, 0, tostring(tokensAfter)}
 end
 
 -- First in line: wait only for the tokens that are actually missing. A partly
@@ -157,10 +155,10 @@ else
     slotAt = now + (deficit / refillPerSecond) * 1000
 end
 if slotAt - now > reserveOnDenyMaxMs then
-    return {0, reserveOnDenyMaxMs, 0, tokensAfter}
+    return {0, reserveOnDenyMaxMs, 0, tostring(tokensAfter)}
 end
 redis.call('hset', key, 'resv', slotAt)
-return {0, math.ceil(slotAt - now), 1, tokensAfter}
+return {0, math.ceil(slotAt - now), 1, tostring(tokensAfter)}
 `
 
 const MARK_CLAIM_SPENT_LUA = `
@@ -404,18 +402,8 @@ export class RateLimiterService {
         return reply === null ? 'unavailable' : reply === 1 ? 'granted' : reply === 0 ? 'denied' : 'exceeds_capacity'
     }
 
-    public async chargeWithDebt(
-        req: ClaimRequest,
-        minBalance: number
-    ): Promise<{ charged: number; balance: number } | null> {
-        if (!Number.isFinite(minBalance) || minBalance > 0) {
-            logger.warn('🪙', `RateLimiterService(${this.config.name}) chargeWithDebt got an invalid floor`, {
-                key: req.key,
-                minBalance,
-            })
-            return null
-        }
-        const { granted, balance } = await this.evalClaim(req, 0, 'debt', minBalance)
+    public async chargeWithDebt(req: ClaimRequest): Promise<{ charged: number; balance: number } | null> {
+        const { granted, balance } = await this.evalClaim(req, 0, 'debt')
         return balance === null ? null : { charged: granted, balance }
     }
 
@@ -566,8 +554,7 @@ export class RateLimiterService {
     private async evalClaim(
         req: ClaimRequest,
         reserveOnDenyMs: number,
-        grantMode: 'upTo' | 'allOrNothing' | 'debt' = 'upTo',
-        minBalance = 0
+        grantMode: 'upTo' | 'allOrNothing' | 'debt' = 'upTo'
     ): Promise<{ granted: number; retryAfterMs: number | null; reserved: boolean; balance: number | null }> {
         const endTimer = claimLatency.startTimer({ limiter: this.config.name })
         const ttlSeconds = req.ttlSeconds ?? 3600
@@ -591,8 +578,7 @@ export class RateLimiterService {
                         String(ttlSeconds),
                         String(reserveOnDenyMs),
                         { upTo: '0', allOrNothing: '1', debt: '2' }[grantMode],
-                        req.recordSettings ? '1' : '0',
-                        String(minBalance)
+                        req.recordSettings ? '1' : '0'
                     )
             )
 

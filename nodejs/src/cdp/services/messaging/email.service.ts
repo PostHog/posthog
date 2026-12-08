@@ -1086,7 +1086,7 @@ export class EmailService {
             return
         }
         const { limiter, key, capacity, refillPerSecond } = this.sesCopyBucket
-        const charge = await limiter.chargeWithDebt({ key, requested: copies, capacity, refillPerSecond }, -capacity)
+        const charge = await limiter.chargeWithDebt({ key, requested: copies, capacity, refillPerSecond })
         if (!charge) {
             sesCopyTokensTotal.inc({ outcome: 'error' }, copies)
             return
