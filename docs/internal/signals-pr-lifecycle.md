@@ -399,7 +399,7 @@ For code reports, they inspect specific ownership rules and substantive implemen
 When no exact owner is known, scouts route to a best match: first a project member with a substantive change to the affected file, then a member of the team that owns the path or product. When two or three members have comparable best-match evidence, scouts name each of them, strongest first.
 The saved reason identifies this as a best match and names the signal.
 A best-match reviewer receives the report, but autostart never runs as that reviewer.
-For teams in the reviewer-selection trial, autostart never runs as any reviewer a scout picked. It uses the team fallback runner instead.
+Autostart never runs as any reviewer a scout picked, for every team. The reviewer still receives the report, and autostart uses the team fallback runner when the report meets the team threshold.
 Broad directory activity, commit counts, mechanical changes, and team roster order alone do not establish responsibility or qualify for the fallback.
 Each reason names the affected behavior and cites its source. Responsibility and review expertise are distinct reasons to include someone.
 Recipients are ordered by relevance, with at most three. The first recipient is the person most responsible for the affected work and meets the full evidence bar.

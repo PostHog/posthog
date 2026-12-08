@@ -1882,7 +1882,8 @@ async def _maybe_autostart_report(*, team_id: int, report_id: str) -> None:
     """Best-effort autostart hand-off after a report surfaced. Reconstructs the autostart inputs from
     the report's artefacts (the same shared entry point the reviewer-edit hook uses) and swallows
     failures so a draft-PR hiccup never fails the emit. No-ops unless the report is immediately
-    actionable, has a repo + priority, and a suggested reviewer clears their autonomy threshold."""
+    actionable, has a repo + priority, and a runner resolves. A reviewer a scout picked is never the
+    runner, so their own autonomy threshold does not start a run; the team fallback still can."""
     from products.signals.backend.auto_start import (
         maybe_autostart_from_report_artefacts,  # noqa: PLC0415 — break worker-boot import cycle
     )
