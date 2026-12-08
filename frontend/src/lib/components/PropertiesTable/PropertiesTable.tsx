@@ -5,7 +5,7 @@ import { useActions, useValues } from 'kea'
 import { combineUrl } from 'kea-router'
 import { useMemo, useState } from 'react'
 
-import { IconPencil, IconTrash, IconWarning } from '@posthog/icons'
+import { IconColumns, IconPencil, IconTrash, IconWarning } from '@posthog/icons'
 import { LemonCheckbox, LemonDialog, LemonInput, LemonMenu, LemonTag, Link, Tooltip } from '@posthog/lemon-ui'
 
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
@@ -240,6 +240,12 @@ export interface PropertiesTableProps extends BasePropertyType {
      * that can be expanded on demand, rather than being expanded inline. Threads through nesting.
      */
     collapsible?: boolean
+    addToColumns?: PropertiesTableAddToColumns
+}
+
+export interface PropertiesTableAddToColumns {
+    onAdd: (key: string) => void
+    isAdded: (key: string) => boolean
 }
 
 export function PropertiesTable({
@@ -260,6 +266,7 @@ export function PropertiesTable({
     type,
     parent,
     collapsible = false,
+    addToColumns,
 }: PropertiesTableProps): JSX.Element {
     const [searchTerm, setSearchTerm] = useState('')
     const { hidePostHogPropertiesInTable, hideNullValues } = useValues(userPreferencesLogic)
@@ -493,6 +500,29 @@ export function PropertiesTable({
                 )
             },
         })
+
+        if (addToColumns && nestingLevel === 0) {
+            columns.push({
+                key: 'add-to-columns',
+                title: '',
+                width: 0,
+                render: function AddToColumns(_, item: any): JSX.Element {
+                    const key = String(item[0])
+                    const isAdded = addToColumns.isAdded(key)
+                    return (
+                        <LemonButton
+                            icon={<IconColumns />}
+                            size="xsmall"
+                            noPadding
+                            data-attr="properties-table-add-to-columns"
+                            tooltip="Add as column"
+                            disabledReason={isAdded ? 'Already a column' : undefined}
+                            onClick={() => addToColumns.onAdd(key)}
+                        />
+                    )
+                },
+            })
+        }
 
         if (onDelete && nestingLevel === 0) {
             const onClickDelete = (property: string): void => {

@@ -2,9 +2,11 @@ import './DataTable.scss'
 
 import clsx from 'clsx'
 import { BindLogic, BuiltLogic, LogicWrapper, useActions, useValues } from 'kea'
+import posthog from 'posthog-js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { PreAggregatedBadge } from 'lib/components/PreAggregatedBadge'
+import type { PropertiesTableAddToColumns } from 'lib/components/PropertiesTable/PropertiesTable'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { TaxonomicPopover } from 'lib/components/TaxonomicPopover/TaxonomicPopover'
 import ViewRecordingButton, { RecordingPlayerType } from 'lib/components/ViewRecordingButton/ViewRecordingButton'
@@ -41,6 +43,7 @@ import { SavedQueries } from '~/queries/nodes/DataTable/SavedQueries'
 import { TableViewSelector } from '~/queries/nodes/DataTable/TableView/TableViewSelector'
 import {
     extractExpressionComment,
+    getColumnsForQuery,
     getDataNodeDefaultColumns,
     orderByForSelectKey,
     removeAsAlias,
@@ -794,6 +797,35 @@ export function DataTable({
         ]
     )
 
+    // onAdd reads the latest query through a ref so addToColumns, and with it expandableConfig,
+    // keeps its identity across query changes that don't change the columns.
+    const queryRef = useRef(query)
+    queryRef.current = query
+    const canAddToColumns = !!setQuery && !isReadOnly && isEventsQuery(query.source)
+    const addToColumns = useMemo((): PropertiesTableAddToColumns | undefined => {
+        if (!setQuery || !canAddToColumns) {
+            return undefined
+        }
+        const toColumn = (key: string): string =>
+            taxonomicEventFilterToHogQL(TaxonomicFilterGroupType.EventProperties, key) as string
+        const existingColumns = new Set(columnsInQuery.map((column) => removeAsAlias(removeExpressionComment(column))))
+        return {
+            isAdded: (key: string) => existingColumns.has(toColumn(key)),
+            onAdd: (key: string) => {
+                const latestQuery = queryRef.current
+                const { columns: _discardColumns, ...queryWithoutColumns } = latestQuery
+                setQuery({
+                    ...queryWithoutColumns,
+                    source: {
+                        ...(latestQuery.source as EventsQuery),
+                        select: [...getColumnsForQuery(latestQuery), toColumn(key)],
+                    },
+                })
+                posthog.capture('event property added as column', { property: key })
+            },
+        }
+    }, [setQuery, canAddToColumns, columnsInQuery])
+
     // Hoisted from the LemonTable JSX so these props keep their identity between renders — an
     // inline object/closure would defeat TableRow's memo for every row on every render.
     const contextExpandable = context?.expandable
@@ -816,13 +848,13 @@ export function DataTable({
                             if (!event) {
                                 return undefined
                             }
-                            return <ExpandedEventRow event={event} />
+                            return <ExpandedEventRow event={event} addToColumns={addToColumns} />
                         },
                         rowExpandable: ({ result }: DataTableRow) => !!result,
                         noIndent: true,
                     }
                   : undefined,
-        [contextExpandable, expandable, columnsInResponse, expandedRows, toggleRowExpanded, query.source]
+        [contextExpandable, expandable, columnsInResponse, expandedRows, toggleRowExpanded, query.source, addToColumns]
     )
 
     const rowActions = useMemo(
