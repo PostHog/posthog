@@ -41,6 +41,12 @@ class TestBackfillWorkloadTrustPolicyServiceAccounts(BaseTest):
         }
         return WorkloadTrustPolicy.objects.for_team(self.team.id).create(team=self.team, **fields)
 
+    def _set_access_control(self, available: bool) -> None:
+        self.organization.available_product_features = (
+            [{"key": AvailableFeature.ACCESS_CONTROL, "name": "Access control"}] if available else []
+        )
+        self.organization.save()
+
     def _account_rules(self, policy: WorkloadTrustPolicy) -> list[tuple[str, str | None, str]]:
         membership = OrganizationMembership.objects.get(user=policy.service_account)
         rules = access_rules(
@@ -93,8 +99,17 @@ class TestBackfillWorkloadTrustPolicyServiceAccounts(BaseTest):
             organization=self.organization, user__type=UserType.SERVICE_ACCOUNT
         ).exists()
 
-    @parameterized.expand([("private_project", "none", True), ("open_project", None, False)])
-    def test_keeps_access_to_a_private_project(self, _case: str, default_level: str | None, expect_rule: bool) -> None:
+    @parameterized.expand(
+        [
+            ("private_project", "none", True, True),
+            ("open_project", None, True, False),
+            ("rule_without_access_control", "none", False, False),
+        ]
+    )
+    def test_keeps_access_to_a_private_project(
+        self, _case: str, default_level: str | None, access_control: bool, expect_rule: bool
+    ) -> None:
+        self._set_access_control(access_control)
         if default_level:
             replace_object_access_rules(
                 team_id=self.team.id,
@@ -110,10 +125,7 @@ class TestBackfillWorkloadTrustPolicyServiceAccounts(BaseTest):
         assert self._account_rules(policy) == ([("project", str(self.team.id), "member")] if expect_rule else [])
 
     def test_keeps_access_to_scoped_resources_that_rules_restrict(self) -> None:
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": "Access control"}
-        ]
-        self.organization.save()
+        self._set_access_control(True)
         set_resource_access_rule(team_id=self.team.id, resource="feature_flag", access_level="none")
         set_resource_access_rule(team_id=self.team.id, resource="notebook", access_level="none")
         # A stored scope that is no longer grantable never reaches a token, so it needs no rule.
@@ -148,6 +160,7 @@ class TestBackfillWorkloadTrustPolicyServiceAccounts(BaseTest):
         ]
 
     def test_waits_for_terraform_on_a_project_it_manages(self) -> None:
+        self._set_access_control(True)
         replace_object_access_rules(
             team_id=self.team.id,
             resource="project",
@@ -163,21 +176,21 @@ class TestBackfillWorkloadTrustPolicyServiceAccounts(BaseTest):
         assert policy.service_account is None
         assert list(result.failed) == [str(policy.id)]
 
-    @parameterized.expand([("no_active_owner",), ("owner_outside_verified_domains",)])
-    def test_starts_the_account_disabled_when_the_owner_could_not_use_the_tokens(self, case: str) -> None:
+    @parameterized.expand([("no_active_owner",), ("owner_outside_verified_domains",), ("policy_disabled",)])
+    def test_starts_the_account_disabled_when_its_tokens_could_not_be_used(self, case: str) -> None:
         if case == "no_active_owner":
             self.organization_membership.level = OrganizationMembership.Level.ADMIN
             self.organization_membership.save()
-        else:
+        elif case == "owner_outside_verified_domains":
             OrganizationDomain.objects.create(
                 organization=self.organization, domain="verified.example.com", verified_at=timezone.now()
             )
             self.organization.enforce_verified_domains = True
             self.organization.save()
-        policy = self._policy()
+        policy = self._policy(enabled=case != "policy_disabled")
 
         self._run(dry_run=False)
 
         policy.refresh_from_db()
-        assert policy.enabled
+        assert policy.enabled == (case != "policy_disabled")
         assert not policy.service_account.is_active

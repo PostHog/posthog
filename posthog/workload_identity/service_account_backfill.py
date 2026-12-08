@@ -5,6 +5,7 @@ from typing import cast
 
 from django.db import transaction
 
+from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.models import Organization, OrganizationMembership
 from posthog.models.organization_domain import OrganizationDomain
@@ -43,7 +44,11 @@ def service_account_name_for_policy(policy: WorkloadTrustPolicy) -> str:
     return policy.name[: SERVICE_ACCOUNT_NAME_MAX_LENGTH - len(suffix)] + suffix
 
 
-def _project_is_private(team_id: int) -> bool:
+def _project_is_private(team_id: int, organization: Organization) -> bool:
+    # A stored rule applies only while the organization has access control, and a member rule written
+    # now would apply as soon as it gets it back.
+    if not organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
+        return False
     return any(
         rule.resource_id == str(team_id)
         and rule.organization_member_id is None
@@ -77,13 +82,13 @@ class _AccessGrant:
     access_level: str
 
 
-def _grants_needed(team_id: int, scopes: Sequence[str]) -> list[_AccessGrant]:
+def _grants_needed(team_id: int, organization: Organization, scopes: Sequence[str]) -> list[_AccessGrant]:
     """The member rules the account needs to keep what the owner the policy acted as could reach. The owner
     bypassed the access rules of the project. The new account has no roles and no rules of its own, so it
     needs a rule wherever the rules for everyone leave the project, a scoped resource, or one of its objects
     below what the policy uses."""
     grants: list[_AccessGrant] = []
-    if _project_is_private(team_id):
+    if _project_is_private(team_id, organization):
         grants.append(_AccessGrant(resource="project", resource_id=str(team_id), access_level="member"))
     for resource, level in _scoped_resource_levels(scopes).items():
         if not member_without_rules_has_resource_access(team_id=team_id, resource=resource, required_level=level):
@@ -155,7 +160,7 @@ def _link_policy(policy_id: str) -> tuple[bool, bool]:
         if policy.service_account_id is not None:
             return False, False
 
-        grants = _grants_needed(policy.team_id, policy.scopes)
+        grants = _grants_needed(policy.team_id, policy.team.organization, policy.scopes)
         # Only the Terraform account may write rules on a project Terraform manages, so those rules go in
         # through Terraform and the policy waits for them.
         if grants and get_terraform_lock(team_id=policy.team_id).managed:
@@ -170,8 +175,9 @@ def _link_policy(policy_id: str) -> tuple[bool, bool]:
         update_fields = ["service_account", "updated_at"]
         # A service account is exempt from the checks that stopped the owner. For a policy whose tokens the
         # owner could not use, the account starts disabled, so the policy still matches and the exchange
-        # still refuses, rather than a broader policy matching instead. An admin enables the account.
-        if not _owner_could_use_tokens(policy.team.organization):
+        # still refuses, rather than a broader policy matching instead. A disabled policy gets a disabled
+        # account too, so an API key for the account cannot use the grants before an admin reviews it.
+        if not policy.enabled or not _owner_could_use_tokens(policy.team.organization):
             membership.user.is_active = False
             membership.user.save(update_fields=["is_active"])
         policy.save(update_fields=update_fields)
