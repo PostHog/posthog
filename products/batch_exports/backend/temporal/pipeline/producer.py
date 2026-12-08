@@ -234,25 +234,28 @@ class Producer:
             state = resume_states[key]
             base_offset = state.offset
 
-            reader = asyncpa.AsyncRecordBatchReader(
-                stream.iter_chunks(chunk_size=128 * 1024),  # 128 KiB
-                # Schema will be set on the state if we managed to fully read and
-                # enqueue at least one batch before failing and retrying. This is
-                # required as the schema message is only present at the start.
-                schema=state.schema,
-            )
+            async with stream:
+                reader = asyncpa.AsyncRecordBatchReader(
+                    stream.iter_chunks(chunk_size=128 * 1024),  # 128 KiB
+                    # Schema will be set on the state if we managed to fully read and
+                    # enqueue at least one batch before failing and retrying. This is
+                    # required as the schema message is only present at the start.
+                    schema=state.schema,
+                )
 
-            async for batch in reader:
-                for record_batch_slice in slice_record_batch(batch, max_record_batch_size_bytes, min_records_per_batch):
-                    with self._queue_put_wait_timer.time():
-                        await queue.put(record_batch_slice)
-                    self.records_produced += record_batch_slice.num_rows
-                    self.bytes_produced += record_batch_slice.nbytes
+                async for batch in reader:
+                    for record_batch_slice in slice_record_batch(
+                        batch, max_record_batch_size_bytes, min_records_per_batch
+                    ):
+                        with self._queue_put_wait_timer.time():
+                            await queue.put(record_batch_slice)
+                        self.records_produced += record_batch_slice.num_rows
+                        self.bytes_produced += record_batch_slice.nbytes
 
-                # Only advance the resume point once every slice of this batch is enqueued.
-                state.offset = base_offset + reader.bytes_consumed
-                if not state.schema:
-                    state.schema = reader.schema
+                    # Only advance the resume point once every slice of this batch is enqueued.
+                    state.offset = base_offset + reader.bytes_consumed
+                    if not state.schema:
+                        state.schema = reader.schema
 
             self.logger.info("Finished stream", key=key)
 
