@@ -706,6 +706,11 @@ class MissingDates(StrEnum):
     ZERO = "zero"
 
 
+class PivotInitialState(StrEnum):
+    EXPANDED = "expanded"
+    COLLAPSED = "collapsed"
+
+
 class BIDateBucket(StrEnum):
     MINUTE = "minute"
     HOUR = "hour"
@@ -2287,6 +2292,7 @@ class MarketingAnalyticsRecommendationLevel(StrEnum):
     ACCOUNT = "account"
     CAMPAIGN = "campaign"
     SEARCH_TERM = "search_term"
+    AD_GROUP = "ad_group"
 
 
 class MarketingAnalyticsRecommendationResolutionState(StrEnum):
@@ -2308,6 +2314,7 @@ class MarketingAnalyticsRecommendationRule(StrEnum):
     KEYWORD_TRACKING = "keyword_tracking"
     CONVERSION_MISMATCH = "conversion_mismatch"
     SEARCH_SETTINGS = "search_settings"
+    AD_COPY = "ad_copy"
 
 
 class MarketingAnalyticsRecommendationsConversionSourceKind(StrEnum):

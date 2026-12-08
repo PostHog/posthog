@@ -370,7 +370,7 @@ Re-audited 2026-11-19 against <https://docs.airbrake.io/docs/devops-tools/api/>:
 
 ## Aircall — gaps
 
-Today (19): `call_custom_summary_results`, `call_evaluations`, `call_predicted_csats`, `call_sentiments`, `call_summaries`, `call_topics`, `call_transcriptions`, `calls`, `campaign_call_outcomes`, `campaign_outcomes`, `campaign_stats`, `campaigns`, `contacts`, `numbers`, `tags`, `teams`, `trackers`, `user_availabilities`, `users`
+Today (20): `call_action_items`, `call_custom_summary_results`, `call_evaluations`, `call_predicted_csats`, `call_sentiments`, `call_summaries`, `call_topics`, `call_transcriptions`, `calls`, `campaign_call_outcomes`, `campaign_outcomes`, `campaign_stats`, `campaigns`, `contacts`, `numbers`, `tags`, `teams`, `trackers`, `user_availabilities`, `users`
 
 Diffed against: <https://developer.aircall.io/api-references/>
 
@@ -380,10 +380,10 @@ Diffed against: <https://developer.aircall.io/api-references/>
 - [x] `call evaluations (GET /v1/calls/{call_id}/evaluations)` — QA scorecards per call - the main agent-quality metric (high)
 - [x] `call summary and custom summary result` — generated call summaries joinable to the calls table (medium)
 - [x] `predicted CSAT (GET /v1/calls/{call_id}/predicted_csat)` — per-call satisfaction prediction, a core support KPI (medium)
-- [ ] `call action items` — extracted follow-ups per call for outcome tracking (medium)
+- [x] `call action items` — extracted follow-ups per call for outcome tracking (medium)
 - [x] `user availabilities (GET /v1/users/availabilities)` — agent availability state, needed for staffing and utilization analysis (medium)
-- [ ] `analytics report export (POST/GET /v1/analytics/report/export)` — Aircall's own aggregated analytics reports (volumes, service level) as a ready-made fact table (medium)
-- [ ] `company (GET /v1/company)` — account-level lookup row giving the tenant these calls belong to (low)
+- [ ] `analytics report export (POST/GET /v1/analytics/report/export)` — Aircall's own aggregated analytics reports (volumes, service level) as a ready-made fact table (medium) — Skipped: an async export job (POST, poll, then a CSV from a presigned URL) behind the Analytics+ entitlement, not a list endpoint; its rows come from the calls and users data we already sync.
+- [ ] `company (GET /v1/company)` — account-level lookup row giving the tenant these calls belong to (low) — Skipped: one row with no id (name, users_count, numbers_count); the counts derive from the users and numbers tables.
 - [x] `campaigns (GET /v1/campaigns)` — outbound Campaigns, the dimension every Campaign call outcome hangs off (medium)
 - [x] `campaign stats (GET /v1/campaigns/{id}/stats)` — per-Campaign progress snapshot (contacts done, connected, average duration) (medium)
 - [x] `campaign call outcomes (GET /v1/campaigns/{id}/call_outcomes)` — disposition log per Campaign, joinable to calls (medium)
@@ -1096,7 +1096,7 @@ Note: Diffed against the upstream swagger spec (82 paths). PostHog's deployment_
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/argoproj/argo-cd/master/assets/swagger.json>
 
 - [x] `ApplicationSet events (GET /api/v1/applicationsets/{name}/events)` — Kubernetes events for each ApplicationSet, showing generator errors and app creation; fan-out like project_events (medium)
-- [ ] `Repository apps (GET /api/v1/repositories/{repo}/apps)` — deferred because Argo CD requires permission to create or update applications (low)
+- [ ] `Repository apps (GET /api/v1/repositories/{repo}/apps)` — deferred because Argo CD requires permission to create or update applications (low) Skipped: the server refuses tokens without application create or update permission, and each call clones the repo to discover apps; not a read-only table.
 - [x] `Application sync windows (GET /api/v1/applications/{name}/syncwindows)` — whether the windows allow a manual sync for each app, and which windows apply (low)
 
 Note (2026-11-19): Listed all GET routes in the current swagger (about 60) and diffed against the 13 tables. Existing appendix items are all built. Remaining routes are account, certificates, gpgkeys, repocreds, notifications, settings, session, logs and streams, which are config or ephemeral, so excluded. applicationsets/{name}/resource-tree and links routes were left out as low value.
@@ -3036,7 +3036,7 @@ Note: developers.maxio.com is an APIMatic SPA that returns a 121-byte shell to c
 
 ## ChartHop — gaps
 
-Today (11): `changes`, `comp_bands`, `compensation_history`, `group_types`, `groups`, `job_codes`, `job_levels`, `jobs`, `persons`, `time_off`, `time_off_policies`
+Today (14): `changes`, `comp_bands`, `comp_reviews`, `compensation_history`, `goals`, `group_types`, `groups`, `job_codes`, `job_levels`, `jobs`, `persons`, `stock_grants`, `time_off`, `time_off_policies`
 
 Diffed against: <https://api.charthop.com/swagger.json>
 
@@ -3044,10 +3044,10 @@ Diffed against: <https://api.charthop.com/swagger.json>
 - [ ] `/v1/org/{orgId}/timeoff/policy/balances` — accrued vs used balance per person per policy - the number HR actually reports on (high) — the vendor spec declares no response schema for this path (one of 7 bare `{"type": "object"}` GETs out of 556) and it takes no `limit`/`from` pagination params, so the row shape, the id fields, and how the walk terminates are all unverifiable; left open pending a real response sample
 - [x] `/v1/org/{orgId}/change/compensation-history` — compensation change history per person, the analytical spine for pay-equity and raise analysis (high)
 - [x] `/v1/org/{orgId}/band` — comp band lookup that resolves the band a job/job_level sits in (high)
-- [ ] `/v1/org/{orgId}/timeoff-ledger/data` — per-entry accrual/usage ledger behind the balances (medium)
-- [ ] `/v1/org/{orgId}/comp-review` — compensation review cycles and their in-cycle changes (medium)
-- [ ] `/v1/org/{orgId}/stockgrant` — equity grants per person - missing half of total compensation (medium)
-- [ ] `/v1/org/{orgId}/goal and /goal-progress` — performance goals and their progress over time (medium)
+- [ ] `/v1/org/{orgId}/timeoff-ledger/data` — per-entry accrual/usage ledger behind the balances (medium) — Skipped: a required fromDate/untilDate report window with no `from`/`limit` paging, free-form rows shaped by the `fields` param with no id, and a 202 while the snapshot builds; not a pageable list.
+- [x] `/v1/org/{orgId}/comp-review` — compensation review cycles and their in-cycle changes (medium) — built as `comp_reviews`; the per-cycle `/in-cycle/changes` view is not a paged list and is not synced
+- [x] `/v1/org/{orgId}/stockgrant` — equity grants per person - missing half of total compensation (medium)
+- [x] `/v1/org/{orgId}/goal and /goal-progress` — performance goals and their progress over time (medium) — built `/goal` as `goals`; `/goal-progress` Skipped: it takes only `limit` and no cursor param, so a walk cannot go past the first page.
 - [ ] `/v1/org/{orgId}/assessment` — performance review cycles and calibration participants (medium)
 - [ ] `/v1/org/{orgId}/form-response` — survey/form responses (engagement, onboarding, offboarding) keyed to persons (medium)
 - [ ] `/v1/user` — lookup mapping ChartHop user accounts to person ids for adoption analysis (medium)
@@ -3579,7 +3579,7 @@ Note: `/custom_field_schema/{object_type}/` was skipped while ticking the custom
 
 ## Cloudbeds — **thin**
 
-Today (9): `guests`, `hotels`, `rate_plans`, `reservations`, `reservations_with_rate_details`, `room_types`, `rooms`, `transactions`, `users`
+Today (14): `guests`, `hotels`, `house_accounts`, `item_categories`, `items`, `rate_plans`, `reservations`, `reservations_with_rate_details`, `room_types`, `rooms`, `sources`, `taxes_and_fees`, `transactions`, `users`
 
 Diffed against: <https://hotels.cloudbeds.com/api/docs/index.html>
 
@@ -3587,10 +3587,10 @@ Diffed against: <https://hotels.cloudbeds.com/api/docs/index.html>
 - [x] `getReservationsWithRateDetails (or getReservationRoomDetails)` — Per-room, per-night rate line items behind a reservation; reservations today are header-only (high) — added as `reservations_with_rate_details`. `getReservationRoomDetails` is a single-record lookup keyed by `subReservationID` and returns a subset of the `rooms` array the list method already carries, so it was not added.
 - [ ] `getDashboard` — Cloudbeds' headline property metrics (occupancy, ADR, RevPAR) precomputed per date (high). Not added: the method returns a single unkeyed object of current-day counters (`roomsOccupied`, `percentageOccupied`, `arrivals`, `departures`, `inHouse`) with no ADR or RevPAR, and neither a date nor a property ID in the payload, so there is nothing to key a table on.
 - [x] `getUsers` — Staff lookup resolving the user IDs stamped on transactions and reservation changes (high) — added as `users`. `data` is an object keyed by property ID, so rows are exploded out of the map with the property ID copied in.
-- [ ] `getSources` — Booking source / channel lookup that resolves the source ID on reservations - the key channel-mix dimension (medium)
-- [ ] `getItems and getItemCategories` — Sellable item catalog behind transaction line items, so ancillary revenue can be categorized (medium)
-- [ ] `getTaxesAndFees and getRoomsFeesAndTaxes` — Tax and fee definitions needed to split gross transaction amounts into net revenue vs tax (medium)
-- [ ] `getHouseAccountList` — House accounts carry non-reservation folio activity that transactions alone cannot attribute (medium)
+- [x] `getSources` — Booking source / channel lookup that resolves the source ID on reservations - the key channel-mix dimension (medium) — added as `sources`, keyed by `propertyID` and `sourceID` because the docs do not say a source ID is unique across properties.
+- [x] `getItems and getItemCategories` — Sellable item catalog behind transaction line items, so ancillary revenue can be categorized (medium) — added as `items` and `item_categories`.
+- [x] `getTaxesAndFees and getRoomsFeesAndTaxes` — Tax and fee definitions needed to split gross transaction amounts into net revenue vs tax (medium) — added `getTaxesAndFees` as `taxes_and_fees`, with deleted and expired versions included, because editing a tax or fee gives it a new ID. `getRoomsFeesAndTaxes` was not added: it is a checkout quote that needs a stay window, a room total and a room count, not a list of definitions.
+- [x] `getHouseAccountList` — House accounts carry non-reservation folio activity that transactions alone cannot attribute (medium) — added as `house_accounts`. The method lists active house accounts only.
 - [ ] `getReservationAssignments` — Which physical room a reservation occupied and when - links reservations to the rooms table over time (medium)
 - [ ] `getGroups, getRoomBlocks, getAllotmentBlocks` — Group bookings and blocked inventory, a major revenue segment invisible in individual reservations (medium)
 - [ ] `getGuestsByStatus` — Arrival / departure / in-house state per guest, the basis of daily operational and pace reporting (medium)
@@ -4194,10 +4194,10 @@ Diffed against: <https://compass.coupa.com/en-us/products/product-documentation/
 - [x] `/commodities` — spend category lookup referenced by requisitions, POs, and invoices; the standard breakdown dimension (high) — added as `commodities`.
 - [x] `/departments` — lookup resolving the department IDs on users, requisitions, and approvals (high) — added as `departments`.
 - [x] `/receiving_transactions (Receipts API)` — goods-receipt transactions needed for three-way match and PO fulfillment analysis (high) — added as `receiving_transactions`.
-- [ ] `/items and /supplier_items` — catalog item lookup resolving item IDs on PO and requisition lines (medium)
-- [ ] `/coupa_pay/payments and /coupa_pay/statements` — actual payment transactions closing the invoice-to-cash loop (medium)
-- [ ] `Order Line Allocations and Req Line Allocation APIs` — cost-center/account splits per line - the breakdown dimension for allocated spend (medium)
-- [ ] `/purchase_orders/{id}/changes (Purchase Order Change / Revisions API)` — PO amendment history for change-order and cycle-time analysis (medium)
+- [x] `/items and /supplier_items` — catalog item lookup resolving item IDs on PO and requisition lines (medium) — added as `items` and `supplier_items`.
+- [x] `/coupa_pay/payments and /coupa_pay/statements` — actual payment transactions closing the invoice-to-cash loop (medium) — added as `coupa_pay_payments` and `coupa_pay_statements`.
+- [ ] `Order Line Allocations and Req Line Allocation APIs` — cost-center/account splits per line - the breakdown dimension for allocated spend (medium) Skipped: no endpoint of their own; allocations are elements of the PO and requisition line responses, and `account_allocations` already lands on `purchase_order_lines`.
+- [x] `/purchase_orders/{id}/changes (Purchase Order Change / Revisions API)` — PO amendment history for change-order and cycle-time analysis (medium) — added as `purchase_order_changes` on the top-level `/api/purchase_order_changes`.
 
 Note: Coupa Core API is very large (several hundred documented resources across Reference, Shared, and Transactional groups). PostHog exposes 8 header-level objects plus PO and expense lines, and no lookup tables, so most analytical grain is still missing. Coupa documents many line-level resources that have no endpoint of their own and are only reachable inside their parent object, so a gap naming a nested path is worth checking against the resource page before building it. The linked doc in the payload is the legacy Compass page; the maintained index is docs.coupa.com. A GraphQL API and flat-file (CSV) export path also exist.
 
@@ -4253,7 +4253,7 @@ Diffed against: <https://crates.io/api/openapi.json>
 - [x] `/api/v1/crates/{name}/reverse_dependencies` — who depends on your crate; the headline adoption metric for a crate owner (high)
 - [x] `/api/v1/categories (and /api/v1/category_slugs)` — lookup table resolving the category slugs carried on every crate record (medium). `/api/v1/category_slugs` returns a strict subset of the `/api/v1/categories` fields (id, slug, description), so only `categories` is synced.
 - [x] `/api/v1/keywords` — lookup table resolving the keyword IDs on crates, plus per-keyword crate counts (medium)
-- [ ] `/api/v1/users/{user} and /api/v1/teams/{team}` — lookup resolving the user/team IDs returned by the owners endpoints (low). Not synced: the owners endpoint already returns the full user and team records (id, login, name, avatar, url, kind), and these endpoints look up by login, so a lookup table would only add the user `created_at`.
+- [ ] `/api/v1/users/{user} and /api/v1/teams/{team}` — lookup resolving the user/team IDs returned by the owners endpoints (low). Not synced: the owners endpoint already returns the full user and team records (id, login, name, avatar, url, kind), and these endpoints look up by login, so a lookup table would only add the user `created_at`. Skipped: owners already carry the user and team records; these lookups add only `created_at`.
 - [x] `/api/v1/crates/{name}/{version}/downloads` — per-version download series, finer grain than the crate-level downloads table (low). Synced as `version_downloads` for the 25 most recently published versions of each crate.
 
 Note: Verified against the live OpenAPI document at https://crates.io/api/openapi.json (returns 403 without a descriptive User-Agent - crates.io requires one). The payload's https://crates.io/data-access page now 404s. Source is static: the user supplies a crate list and PostHog fans out per crate.
@@ -4945,11 +4945,11 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/dodopayments/d
 
 - [x] `Invoices (GET /billing/invoices)` — invoice-level status, amounts and due dates for billing-invoice subscriptions; filterable by created_at, customer and subscription (high)
 - [x] `Invoice events (GET /billing/invoices/{invoice_id}/events)` — invoice lifecycle history (sent, paid, voided, retried) for collections analysis (medium)
-- [ ] `Customer credit entitlements (GET /customers/{customer_id}/credit-entitlements)` — credit entitlements attached to each customer on the customers table (low)
+- [ ] `Customer credit entitlements (GET /customers/{customer_id}/credit-entitlements)` — credit entitlements attached to each customer on the customers table (low) Skipped: same customer balance and overage as credit_entitlement_balances, plus name and unit from credit_entitlements, at one request per customer.
 - [x] `Subscription credit usage (GET /subscriptions/{subscription_id}/credit-usage)` — credit consumption per subscription (low)
 - [x] `Blocklisted customers (GET /blocklist/customers)` — fraud blocklist entries to flag customers (low)
-- [ ] `Product short links (GET /products/short_links)` — checkout short links per product (low)
-- [ ] `Product localized prices (GET /products/{product_id}/localized-prices)` — per-currency prices for products we sync (low)
+- [x] `Product short links (GET /products/short_links)` — checkout short links per product (low)
+- [x] `Product localized prices (GET /products/{product_id}/localized-prices)` — per-currency prices for products we sync (low)
 
 Note (2026-11-19): Source is the official Python SDK api.md plus the resource modules, which carry the real paths and list params. Invoices list takes page_number and page_size. Customer entitlement-grants is the same data as entitlement_grants, and payment-methods, invoice PDFs and webhooks were excluded. Invoices appear to be a newer billing feature, so check account availability.
 
@@ -5787,7 +5787,7 @@ Note: Finnworlds publishes no machine-readable spec; the resource list was read 
 
 ## Fintoc — gaps
 
-Today (22): `accounts`, `business_account_movements`, `business_accounts`, `charges`, `checkout_sessions`, `customers`, `disputes`, `entities`, `events`, `fiscal_invoices`, `invoices`, `links`, `movements`, `payment_intents`, `payment_links`, `payment_methods`, `refunds`, `subscriptions`, `tax_returns`, `tax_statements`, `transfer_batches`, `transfers`
+Today (24): `account_numbers`, `accounts`, `business_account_movements`, `business_accounts`, `charges`, `checkout_sessions`, `customers`, `disputes`, `entities`, `events`, `fiscal_invoices`, `invoices`, `links`, `movements`, `payment_intents`, `payment_links`, `payment_methods`, `payout_resources`, `refunds`, `subscriptions`, `tax_returns`, `tax_statements`, `transfer_batches`, `transfers`
 
 Diffed against: <https://docs.fintoc.com/_llms/v2026-02-01/en/api-reference.txt>
 
@@ -5796,8 +5796,8 @@ Diffed against: <https://docs.fintoc.com/_llms/v2026-02-01/en/api-reference.txt>
 - [x] `Business account movements (GET /v2/accounts/{account_id}/movements)` — reconcile transfer activity and business account balances with the complete account ledger (high)
 - [x] `Disputes (GET /v1/disputes)` — measure disputed payment amounts, outcomes, and revenue losses (high)
 - [x] `Events (GET /v2/events)` — analyze payment, subscription, invoice, and transfer state changes over time (medium)
-- [ ] `Account numbers (GET /v2/account_numbers)` — analyze virtual collection accounts, including accounts without transfers and their recent activity (medium)
-- [ ] `Payout resources (GET /v1/payouts/{id}/resources)` — connect settlement payouts to the payments, charges, and refunds they include (medium)
+- [x] `Account numbers (GET /v2/account_numbers)` — analyze virtual collection accounts, including accounts without transfers and their recent activity (medium)
+- [x] `Payout resources (GET /v1/payouts/{id}/resources)` — connect settlement payouts to the payments, charges, and refunds they include (medium)
 - [x] `Entities (GET /v2/entities)` — group business accounts and transfer activity by legal account holder (medium)
 - [x] `Fiscal invoices and tax filings (GET /v1/invoices; GET /v1/tax_returns; GET /v1/tax_statements)` — analyze fiscal sales records and tax filings separately from recurring payment invoices (medium)
 - [x] `Payment links (GET /v1/payment_links)` — track requested payment amounts, link status, and collection activity across payment links (medium)
@@ -6016,10 +6016,10 @@ Re-audited 2026-11-19 against: <https://www.flowlu.com/api/json/openapien.json>
 - [x] `Account categories (GET /crm/account_category/list)` — Lookup for the category on synced CRM accounts (medium) — added as `account_categories`
 - [x] `Industries (GET /crm/industry/list)` — Lookup for the industry on synced CRM accounts (medium) — added as `industries`
 - [x] `Recurring invoices (GET /fin/recurring_invoice/list)` — Recurring billing schedules, for subscription revenue forecasts (medium) — added as `recurring_invoices`
-- [ ] `Project types (GET /st/project_types/list)` — Lookup for the type on synced projects (medium)
+- [x] `Project types (GET /st/project_types/list)` — Lookup for the type on synced projects (medium) — added as `project_types` (the spec calls them project templates; resolves `project_type_id` on projects and project stages)
 - [x] `Product categories (GET /products/category/list)` — Lookup for the category on synced products (medium) — added as `product_categories` (resolves `section_id` on products)
 - [x] `Telephony calls (GET /telephony/calls/list)` — Call log with duration and direction for sales activity analysis (medium) — added as `telephony_calls`
-- [ ] `Knowledge base articles (GET /knowledgebase/article/list)` — Help article content and status (low)
+- [x] `Knowledge base articles (GET /knowledgebase/article/list)` — Help article content and status (low) — added as `knowledgebase_articles` (article metadata and status; the body is in `/knowledgebase/version/list`, which stays open)
 
 Note (2026-11-19): Parsed the ReDoc spec: 135 paths end in /list. Compared them with the 24 synced tables. Chose lookups for IDs on synced tables first, then finance and telephony. Other untouched clusters remain: im, email, businessprocess, asset, loans, calendar, customfields, and products store documents.
 
@@ -6868,7 +6868,7 @@ Re-audited 2026-11-19 against <https://docs.granola.ai/api-reference/openapi.jso
 
 ## Greenhouse — gaps
 
-Today (22): `applications`, `candidate_tags`, `candidates`, `close_reasons`, `custom_field_options`, `custom_fields`, `demographic_answers`, `departments`, `eeoc`, `job_interview_stages`, `job_posts`, `jobs`, `notes`, `offers`, `offices`, `openings`, `rejection_reasons`, `scheduled_interviews`, `scorecards`, `sources`, `user_roles`, `users`
+Today (30): `applications`, `approval_flows`, `approver_groups`, `approvers`, `candidate_tags`, `candidates`, `close_reasons`, `custom_field_options`, `custom_fields`, `demographic_answer_options`, `demographic_answers`, `demographic_question_sets`, `demographic_questions`, `departments`, `eeoc`, `job_interview_stages`, `job_posts`, `jobs`, `notes`, `offers`, `offices`, `openings`, `prospect_pool_stages`, `prospect_pools`, `rejection_reasons`, `scheduled_interviews`, `scorecards`, `sources`, `user_roles`, `users`
 
 Diffed against: <https://developers.greenhouse.io/harvest.html>
 
@@ -6878,12 +6878,12 @@ Diffed against: <https://developers.greenhouse.io/harvest.html>
 - [x] `custom_fields + custom_field_options (GET /v1/custom_fields, /v1/custom_fields/{id}/custom_field_options)` — lookup that decodes the custom-field IDs embedded in synced jobs, candidates and applications (high). Shipped as `custom_fields` and `custom_field_options` from `GET /v3/custom_fields` and `GET /v3/custom_field_options` (Harvest v3 only).
 - [x] `activity_feed (GET /v1/candidates/{id}/activity_feed)` — candidate-level event/state history - the only source of note and email activity timestamps (medium). Shipped as `notes` from the top-level `GET /v3/notes`, which replaces the v1 activity feed (Harvest v3 only).
 - [x] `demographic_answers (GET /v1/demographic/answers, /v1/applications/{id}/demographic/answers)` — DEI breakdown dimension joined to applications (medium). Shipped as `demographic_answers` from `GET /v3/demographic_answers` (Harvest v3 only).
-- [ ] `demographic_questions + question_sets + answer_options (GET /v1/demographic/questions, /question_sets, /answer_options)` — lookup tables that label the demographic answer IDs (medium)
+- [x] `demographic_questions + question_sets + answer_options (GET /v1/demographic/questions, /question_sets, /answer_options)` — lookup tables that label the demographic answer IDs (medium). Shipped as `demographic_question_sets`, `demographic_questions` and `demographic_answer_options` from `GET /v3/demographic_question_sets`, `/v3/demographic_questions` and `/v3/demographic_answer_options` (Harvest v3 only). The questions and answer options take no timestamp filter, so they sync as full refresh.
 - [x] `eeoc (GET /v1/eeoc, /v1/applications/{id}/eeoc)` — compliance reporting dimension per application (medium). Shipped as `eeoc` from `GET /v3/eeoc` (Harvest v3 only).
 - [x] `candidate_tags (GET /v1/tags/candidate, /v1/candidates/{id}/tags)` — segmentation dimension and lookup for tag IDs on candidates (medium). Shipped as `candidate_tags` from `GET /v3/candidate_tags` (Harvest v3 only). The tags on each candidate are already in the `tags` column of `candidates`.
-- [ ] `prospect_pools (GET /v1/prospect_pools)` — lookup resolving prospect_pool_id / stage on prospect candidates (low)
-- [ ] `approvals (GET /v1/jobs/{id}/approval_flows, /v1/users/{id}/pending_approvals)` — job approval state and cycle-time analysis (low)
-- [ ] `degrees / disciplines / schools (GET /v1/degrees, /v1/disciplines, /v1/schools)` — lookup tables for the education records on candidates (low)
+- [x] `prospect_pools (GET /v1/prospect_pools)` — lookup resolving prospect_pool_id / stage on prospect candidates (low). Shipped as `prospect_pools` and `prospect_pool_stages` from `GET /v3/prospect_pools` and `GET /v3/prospect_pool_stages` (Harvest v3 only).
+- [x] `approvals (GET /v1/jobs/{id}/approval_flows, /v1/users/{id}/pending_approvals)` — job approval state and cycle-time analysis (low). Shipped as `approval_flows`, `approver_groups` and `approvers` from the top-level `GET /v3/approval_flows`, `/v3/approver_groups` and `/v3/approvers` (Harvest v3 only). Pending approvals are the `approvers` rows with status `due`.
+- [ ] `degrees / disciplines / schools (GET /v1/degrees, /v1/disciplines, /v1/schools)` — lookup tables for the education records on candidates (low). Skipped: Harvest v3 has no such lists. Greenhouse moved degrees, disciplines and schools to candidate custom-field options, which the `custom_field_options` table already syncs.
 
 Note: Harvest API only; the docs page is a single static HTML reference so the full GET list is reliable. Sub-resource-only endpoints (activity_feed, openings, per-application eeoc/demographics) require iterating parent IDs we already sync.
 
@@ -7010,7 +7010,7 @@ Note: Used the current documentation index and parsed version 2026-06-15 OpenAPI
 
 ## Harness — **thin**
 
-Today (11): `approval_instances`, `environments`, `execution_annotations`, `execution_notes`, `executions`, `infrastructures`, `organizations`, `pipelines`, `projects`, `services`, `user_groups`
+Today (12): `approval_instances`, `environments`, `execution_annotations`, `execution_notes`, `executions`, `infrastructures`, `license_usage`, `organizations`, `pipelines`, `projects`, `services`, `user_groups`
 
 Diffed against: <https://apidocs.harness.io/_bundle/index.yaml>
 
@@ -7021,7 +7021,7 @@ Diffed against: <https://apidocs.harness.io/_bundle/index.yaml>
 - [x] `Pipeline execution notes (GET /pipeline/api/pipelines/execution/{planExecutionId}/notes)` — connect execution outcomes with operator comments and explanations (medium) Shipped as `execution_notes`, fanned out over `executions`.
 - [x] `Pipeline execution annotations (GET /pipeline/api/pipelines/execution/{planExecutionId}/annotations)` — join execution outcomes with structured annotations and deployment context (medium) Shipped as `execution_annotations`, fanned out over `executions`.
 - [x] `User groups (GET /ng/api/user-groups)` — analyze project team membership and connect approval responsibilities with named groups (medium) Shipped as `user_groups`.
-- [ ] `Module license usage (GET /ng/api/usage/{module})` — compare module consumption across reporting periods and monitor license usage (medium)
+- [x] `Module license usage (GET /ng/api/usage/{module})` — monitor current license usage (medium) Shipped as `license_usage`: a snapshot of the current CD usage, one row for each `CDLicenseType`, off by default. ng-manager serves this route for CD only; CCM, CV and SRM have their own usage routes. Not verified on a live account, and a Harness user reported HTTP 500 from this route.
 
 Note: Downloaded the official bundled OpenAPI specification and enumerated GET collections and execution sub-resources across its 2,147 paths. The source currently exposes four static tables from one configured project, including POST-based pipeline and execution lists. Approval instances, notes, and annotations need execution fan-out; organization, project, and usage reads require wider scope. Excluded secrets, connectors, input configuration, health checks, and artifact downloads.
 
@@ -7104,17 +7104,17 @@ Re-audit 2026-11-19: could not verify. Airbyte documents that Height wound down 
 
 ## Helicone — gaps
 
-Today (6): `eval_scores`, `prompts`, `properties`, `requests`, `sessions`, `users`
+Today (9): `dashboard_scores`, `eval_scores`, `model_registry_models`, `prompts`, `properties`, `requests`, `sessions`, `user_metrics`, `users`
 
 Diffed against: <https://docs.helicone.ai/llms.txt>
 
 - ~~`POST /v1/evals/query`~~ — not table material: it returns one aggregate row per score name (avg/min/max/count plus hourly series over the requested window) and ignores `limit`/`offset`; the per-request scores it rolls up are already on `requests.scores`
 - [x] `GET /v1/evals/scores` — lookup of the eval score names that eval results reference (high). Added as `eval_scores`. It returns score names only, not definitions.
 - [x] `POST /v1/property/query` — catalog of the custom property keys attached to requests (high). Added as `properties`. It returns the org's non-hidden keys; per-request values are already on `requests.request_properties`.
-- [ ] `POST /v1/user/metrics/query` — per-user aggregated cost/token/request metrics, complements the raw users table we sync (medium)
-- [ ] `POST /v1/session/metrics/query` — per-session cost and latency rollups for the sessions we already sync (medium)
-- [ ] `GET /v1/public/model-registry/models` — lookup table resolving model ids on requests to provider, context window and pricing (medium)
-- [ ] `POST /v1/dashboard/scores/query` — dashboard scoring metrics over time (medium)
+- [x] `POST /v1/user/metrics/query` — per-user aggregated cost/token/request metrics, complements the raw users table we sync (medium). Added as `user_metrics`: all-time first/last active, active days and averages per user, paged by `user_id`.
+- ~~`POST /v1/session/metrics/query`~~ — not table material: it returns histogram buckets and averages of session count, duration and cost across the org, not one row per session; per-session cost and latency are already on `sessions.total_cost` and `sessions.avg_latency`
+- [x] `GET /v1/public/model-registry/models` — lookup table resolving model ids on requests to provider, context window and pricing (medium). Added as `model_registry_models`. It is Helicone's public gateway catalog, the same for every org.
+- [x] `POST /v1/dashboard/scores/query` — dashboard scoring metrics over time (medium). Added as `dashboard_scores`: the daily average per score key (the API names it `score_sum`), full refresh because late scores change old days.
 - ~~`GET /v1/request/inputs`~~ — not table material: the API only serves `GET /v1/request/{requestId}/inputs`, a point lookup that would mean one call per logged request; requests already carry `prompt_id` and `prompt_version` for the join to prompts
 - [ ] `POST /v1/evals/score-distributions/query` — score distribution breakdowns for eval reporting (low)
 - [ ] `GET /v1/prompt-2025/tags` — prompt tag lookup for grouping the prompts table (low)
@@ -7145,7 +7145,7 @@ Note: The API is read-only (GET only) and drf-yasg generated, so the swagger.jso
 
 ## Help Scout — gaps
 
-Today (13): `conversations`, `customers`, `happiness_ratings`, `mailbox_fields`, `mailboxes`, `organizations`, `tags`, `team_members`, `teams`, `threads`, `user_conversation_history`, `users`, `workflows`
+Today (16): `conversations`, `customer_properties`, `customers`, `happiness_ratings`, `mailbox_fields`, `mailbox_folders`, `mailboxes`, `organizations`, `system_users`, `tags`, `team_members`, `teams`, `threads`, `user_conversation_history`, `users`, `workflows`
 
 Diffed against: <https://developer.helpscout.com/mailbox-api/>
 
@@ -7161,9 +7161,9 @@ Note: Compared the official endpoint index and individual request examples with 
 
 Re-audited 2026-11-19 against: <https://developer.helpscout.com/mailbox-api/>
 
-- [ ] `Inbox folders (GET /v2/mailboxes/{mailboxId}/folders)` — Folder names, types and active or total counts per mailbox, to resolve the folderId carried on conversations (medium)
-- [ ] `Customer property definitions (GET /v2/customer-properties)` — Property slugs, types and dropdown options, to read custom customer property values by name (medium)
-- [ ] `System users (GET /v3/system-users)` — Lists AI agent and other system users that act on conversations but are missing from the users table (medium)
+- [x] `Inbox folders (GET /v2/mailboxes/{mailboxId}/folders)` — Folder names, types and active or total counts per mailbox, to resolve the folderId carried on conversations (medium). Added as `mailbox_folders` (fan-out over `mailboxes`).
+- [x] `Customer property definitions (GET /v2/customer-properties)` — Property slugs, types and dropdown options, to read custom customer property values by name (medium). Added as `customer_properties`.
+- [x] `System users (GET /v3/system-users)` — Lists AI agent and other system users that act on conversations but are missing from the users table (medium). Added as `system_users` (v3-only route, called on v3 for both version pins).
 - [ ] `Organization property definitions (GET /v2/organizations/properties)` — Property slugs, types and options for custom organization fields (low)
 - [ ] `Saved replies (GET /v2/mailboxes/{mailboxId}/saved-replies)` — Canned reply names and previews per mailbox, to study reply template content (low)
 
@@ -7225,20 +7225,20 @@ Re-audited 2026-11-19 against <https://docs.hetzner.cloud/cloud.spec.json>: no n
 
 ## Hex — gaps
 
-Today (9): `cells`, `collections`, `data_connections`, `groups`, `project_runs`, `projects`, `queried_tables`, `threads`, `users`
+Today (11): `cells`, `collections`, `data_connections`, `draft_guides`, `groups`, `project_runs`, `projects`, `queried_tables`, `threads`, `topics`, `users`
 
 Diffed against: <https://learn.hex.tech/docs/api-integrations/api/reference>
 
 - [x] `ListDataConnections` — lookup table resolving the data connection ids referenced by projects and queried tables (high)
 - [x] `GetQueriedTables` — per-project list of warehouse tables a project queries — the lineage table Hex users actually want (high)
-- [ ] `ListTopics` — semantic layer topic lookup, resolves topic references on semantic projects (medium)
+- [x] `ListTopics` — thread topic lookup (`GET /v1/context/topics`), resolves the topic ids on the threads table (medium)
 - [x] `ListCells` — the cells that make up each project we already sync, needed to analyze notebook composition (medium)
 - [x] `GetCell` — skipped: returns the same cell object as `ListCells`, which the cells table already syncs (low)
 - [x] `ListThreads` — Hex agent threads (title, intent, summary, topics, feedback) — a genuine event stream of analyst questions (medium)
-- [ ] `GetThreadMessages` — skipped: rows are rendered text blocks with no stable id to key on, fetched per thread under a 30 requests per minute limit (low)
-- [ ] `ListDraftGuides` — draft guides alongside the projects and collections we sync (low)
+- [x] `GetThreadMessages` — skipped: rows are rendered text blocks with no stable id to key on, fetched per thread under a 30 requests per minute limit (low)
+- [x] `ListDraftGuides` — draft guide files (`GET /v1/guides/draft/list`, id and file path) alongside the projects and collections we sync (low)
 
-Note: learn.hex.tech renders the reference client-side from Docusaurus; the operation list above was parsed out of the page's rendered headings (operation ids), not from a raw OpenAPI file — Hex does not publish one at a guessable URL. GetProjectRuns, ListProjects, ListUsers, ListGroups and ListCollections are already covered.
+Note: learn.hex.tech renders the reference client-side from Docusaurus; the operation list above was parsed out of the page's rendered headings (operation ids), not from a raw OpenAPI file — Hex does not publish one at a guessable URL. The page loads its spec from <https://static.hex.site/openapi.json>, which curl can fetch. GetProjectRuns, ListProjects, ListUsers, ListGroups and ListCollections are already covered.
 
 ## HeyGen — gaps
 
@@ -7373,15 +7373,15 @@ Today (31): `accounting_accounts`, `contact_groups`, `contacts`, `credit_notes`,
 Diffed against: <https://www.holded.com/en-us/developers/api-reference/accounting/list-chart-of-accounts>
 
 - [x] `Recurring invoices (GET /api/v2/recurring-invoices)` — subscription-style billing templates, needed for MRR and forecast reporting; invoices synced today show only the generated documents (high) → `recurring_invoices` (full refresh)
-- [ ] `Payslips (GET /api/v2/payslips)` — payroll cost per employee and period, joins to the employees table we sync (medium)
-- [ ] `Salary records (GET /api/v2/salary-records)` — salary history per employee for headcount cost analysis (medium)
+- [x] `Payslips (GET /api/v2/payslips)` — payroll cost per employee and period, joins to the employees table we sync (medium) → `payslips` (full refresh)
+- [x] `Salary records (GET /api/v2/salary-records)` — salary history per employee for headcount cost analysis (medium) → `salary_records` (full refresh)
 - [x] `Employee time-off requests (GET /api/v2/employees/time-offs)` — absences and holidays per employee, joins to employees (medium) → `employee_time_offs` (full refresh, over one wide `start_date_from`/`start_date_to` range, which the endpoint requires)
 - [x] `Production orders (GET /api/v2/production-orders)` — manufacturing orders that consume and create stock, joins to products and warehouses (medium) → `production_orders` (full refresh)
 - [x] `Bank account movements (GET /api/v2/treasury/accounts/{accountId}/movements)` — transaction-level cash movements for the treasury_accounts we sync, fan-out per account (high) → `bank_movements` (full refresh, fan-out over `treasury_accounts`). The real path is `/api/v2/treasury/accounts/{id}/bank-movements`. Cash-type accounts return an empty list there; their entries are at `/cash-movements`, which is not built yet.
 - [ ] `Remittances (GET /api/v2/treasury/remittances)` — SEPA remittance batches grouping payments (low)
 - [ ] `Price lists (GET /api/v2/price-lists)` — lookup for price list IDs used on contacts and products (medium)
-- [ ] `Sales channels (GET /api/v2/sales-channels)` — lookup for the sales channel carried on sales documents (medium)
-- [ ] `Expenses accounts (GET /api/v2/expenses-accounts)` — expense account lookup used to categorize purchases (medium)
+- [x] `Sales channels (GET /api/v2/sales-channels)` — lookup for the sales channel carried on sales documents (medium) → `sales_channels` (full refresh, one unpaged response)
+- [x] `Expenses accounts (GET /api/v2/expenses-accounts)` — expense account lookup used to categorize purchases (medium) → `expenses_accounts` (full refresh, one unpaged response)
 
 Note: Docs pages are server-rendered HTML with no OpenAPI file, so I read the endpoint index at /developers/api-reference and the path shown on each list page. Excluded: attachments, PDFs, webhooks, API usage, single-record GETs, booking slot lookups. Also listed but not ranked: tags, bookings, inbox documents, invoicing forecasts, business plan goals, numbering series. Treasury paths sit under /treasury/ and some may be plan gated.
 
@@ -7474,7 +7474,7 @@ Note: Fetched the OpenAPI spec at https://api.hoorayhr.io/swagger.json (linked f
 
 ## Housecall Pro — gaps
 
-Today (10): `customers`, `employees`, `estimates`, `invoices`, `job_appointments`, `job_line_items`, `job_types`, `jobs`, `leads`, `pipeline_statuses`
+Today (12): `customers`, `employees`, `estimates`, `invoices`, `job_appointments`, `job_input_materials`, `job_line_items`, `job_types`, `jobs`, `lead_sources`, `leads`, `pipeline_statuses`
 
 Diffed against: <https://stoplight.io/api/v1/projects/housecallpro/housecall-public-api/nodes/reference/housecall.v1.yaml?fromExportButton=true&snapshotType=http_service>
 
@@ -7482,12 +7482,12 @@ Diffed against: <https://stoplight.io/api/v1/projects/housecallpro/housecall-pub
 - [x] `Job Appointments (GET /jobs/{job_id}/appointments)` — analyze appointment schedules, assigned technicians, and repeat visits for each job (high)
 - [x] `Job line items (GET /jobs/{job_id}/line_items)` — break job revenue into services, materials, quantities, and unit prices (high)
 - [x] `Pipeline Statuses (GET /pipeline/statuses)` — map lead pipeline statuses to names and status types for funnel analysis (medium)
-- [ ] `Lead Sources (GET /lead_sources)` — compare the available acquisition sources with source names on customers, leads, jobs, and estimates (medium)
+- [x] `Lead Sources (GET /lead_sources)` — compare the available acquisition sources with source names on customers, leads, jobs, and estimates (medium)
 - [ ] `Estimate option line items (GET /estimates/{estimate_id}/options/{option_id}/line_items)` — compare quoted services and prices across estimate options and completed jobs (medium)
-- [ ] `Job input materials (GET /jobs/{job_id}/job_input_materials)` — measure materials consumed on jobs and compare usage with billed items (medium)
-- [ ] `Routes (GET /routes)` — analyze daily technician assignments and scheduled work grouped into routes (medium)
+- [x] `Job input materials (GET /jobs/{job_id}/job_input_materials)` — measure materials consumed on jobs and compare usage with billed items (medium)
+- [ ] `Routes (GET /routes)` — analyze daily technician assignments and scheduled work grouped into routes (medium). Skipped: the spec lists only the Application API Key and OAuth for this endpoint, not the Company API Key the source uses, and each call returns the routes of one date
 - [ ] `Events (GET /events)` — include calendar events outside jobs when measuring employee workload and scheduling capacity (medium)
-- [ ] `Checklists (GET /checklists)` — measure task completion and required work on jobs and estimates (medium)
+- [ ] `Checklists (GET /checklists)` — measure task completion and required work on jobs and estimates (medium). Skipped: the spec lists only the Application API Key and OAuth for this endpoint, not the Company API Key the source uses, and it needs `job_uuids` or `estimate_uuids` query arrays
 
 Note: Parsed all collection GET operations in the official Stoplight YAML export, including job and estimate sub-resources. Existing records embed some labels, so lead sources and pipeline statuses receive medium priority. Appointments, materials, and line items need parent fan-out; booking configuration, uploads, and write operations are excluded.
 
@@ -7536,7 +7536,7 @@ Note (2026-11-19): Pulled the 2026-09 (or latest) OpenAPI spec per product from 
 
 ## HuggingFace — **thin**
 
-Today (10): `collections`, `commits`, `dataset_tags`, `datasets`, `discussions`, `likes`, `model_tags`, `models`, `organization_members`, `spaces`
+Today (12): `collections`, `commits`, `dataset_tags`, `datasets`, `discussions`, `jobs`, `likes`, `model_tags`, `models`, `organization_members`, `refs`, `spaces`
 
 Diffed against: <https://huggingface.co/.well-known/openapi.json>
 
@@ -7545,12 +7545,12 @@ Diffed against: <https://huggingface.co/.well-known/openapi.json>
 - [x] `/api/models-tags-by-type and /api/datasets-tags-by-type` — lookup tables resolving the tag strings carried on every model and dataset row (high)
 - [ ] `/api/trending` — Hub-wide trending repos - the headline discovery metric (medium). Skipped: Hub-wide snapshot capped at 20 rows (`limit` max 20), not scoped to the connected namespace; the repo tables already carry `trendingScore`.
 - [x] `/api/models|datasets|spaces/{namespace}/{repo}/commits/{rev}` — commit history per repo, the change/velocity fact table for repos we sync (medium). Added as `commits`, the `main` history of every model, dataset and Space of the namespace, keyed on `repo_type`, `repo_name` and the commit `id`
-- [ ] `/api/daily_papers and /api/papers` — papers linked to models and datasets, plus daily paper rankings (medium). Skipped: both list the Hub-wide paper catalog, not data of the connected namespace; neither filters by repo owner, and `/api/papers` pages through every paper on the Hub.
+- [x] `/api/daily_papers and /api/papers` — papers linked to models and datasets, plus daily paper rankings (medium). Skipped: both list the Hub-wide paper catalog, not data of the connected namespace; neither filters by repo owner, and `/api/papers` pages through every paper on the Hub.
 - [x] `/api/organizations/{name}/members` — org membership roster resolving repo owners (medium). Added as `organization_members`; empty when the namespace is a user (the Hub answers 404)
-- [ ] `/api/spaces/{namespace}/{repo}/metrics` — runtime usage metrics for spaces we already sync (medium)
+- [x] `/api/spaces/{namespace}/{repo}/metrics` — runtime usage metrics for spaces we already sync (medium). Skipped: a live Server-Sent Events stream of current usage (such as Zero-GPU), not a list of stored records.
 - [x] `/api/users/{username}/likes` — per-user likes, the engagement edge between users and repos (medium)
-- [ ] `/api/jobs/{namespace} (and /{jobId}/metrics)` — compute job runs and their metrics for cost/usage analysis (low)
-- [ ] `/api/models|datasets/{namespace}/{repo}/refs` — branches and tags per repo, needed to interpret revision-scoped data (low)
+- [x] `/api/jobs/{namespace} (and /{jobId}/metrics)` — compute job runs and their metrics for cost/usage analysis (low). Added `/api/jobs/{namespace}` as `jobs` (hardware flavor, status and durations per run; plain `environment` values are dropped). Skipped `/{jobId}/metrics`: a live Server-Sent Events stream, not stored records.
+- [x] `/api/models|datasets/{namespace}/{repo}/refs` — branches and tags per repo, needed to interpret revision-scoped data (low). Added as `refs`: branches, tags, conversion refs and pull request refs of every model, dataset and Space of the namespace, keyed on `repo_type`, `repo_name` and `ref`
 - [ ] `/api/models|datasets/{namespace}/{repo}/lfs-files` — per-file storage footprint for repo size analysis (low)
 
 Note: PostHog exposes only 3 tables against a 252-path API. Diffed against the official machine-readable spec at https://huggingface.co/.well-known/openapi.json. Note the spec does not itself document the /api/models, /api/datasets and /api/spaces list endpoints PostHog already uses, so the spec undercounts rather than overcounts. Source dir products/warehouse_sources/.../hugging_face uses a static ENDPOINTS tuple - no dynamic discovery.
@@ -7973,11 +7973,11 @@ Re-audited 2026-11-19 against: <https://github.com/intercom/Intercom-OpenAPI/blo
 
 - [x] `Calls (GET /calls)` — Phone call records with timing and outcome, for call volume and handling analysis next to conversations (high). Added as `calls` for sources pinned to 2.15 or later, full refresh (no timestamp filter).
 - [x] `Contact notes (GET /contacts/{contact_id}/notes)` — Internal notes teammates write on the contacts we sync, fanned out over contacts (medium). Added as `contact_notes`, fanned out over the contacts search, full refresh because a new note does not reliably move the contact's `updated_at`.
-- [ ] `Company notes (GET /companies/{company_id}/notes)` — Internal notes on the companies we sync, fanned out over companies (low)
+- [x] `Company notes (GET /companies/{company_id}/notes)` — Internal notes on the companies we sync, fanned out over companies (low). Added as `company_notes` for sources pinned to 2.15 or later, fanned out over the companies scroll like `company_segments`, full refresh.
 - [x] `Conversation handling events (GET /conversations/{id}/handling_events)` — Assignment, Fin and teammate handling history per conversation, fanned out over conversations (medium). Added as `conversation_handling_events` for sources pinned to 2.15 or later. The endpoint returns only teammate pause and resume events, not assignment or Fin history. Incremental on the parent's `updated_at`, like `conversation_hitl_events`.
-- [ ] `Brands (GET /brands)` — Workspace brands, a lookup for multi-brand setups (low)
-- [ ] `Away status reasons (GET /away_status_reasons)` — Lookup for the reasons an admin can set when away; admins carry away mode state (low)
-- [ ] `Office hours schedules (GET /office_hours_schedules; GET /office_hours_schedules/{id}/office_hours_exceptions)` — Support hours and exceptions, context for response and SLA metrics (low)
+- [x] `Brands (GET /brands)` — Workspace brands, a lookup for multi-brand setups (low). Added as `brands` for sources pinned to 2.15 or later, full refresh.
+- [x] `Away status reasons (GET /away_status_reasons)` — Lookup for the reasons an admin can set when away; admins carry away mode state (low). Added as `away_status_reasons` for sources pinned to 2.15 or later (the endpoint starts in 2.14, which the source does not support), full refresh.
+- [x] `Office hours schedules (GET /office_hours_schedules; GET /office_hours_schedules/{id}/office_hours_exceptions)` — Support hours and exceptions, context for response and SLA metrics (low). Added as `office_hours_schedules` and `office_hours_exceptions` (fanned out over the schedules) for sources pinned to 2.16 or later, full refresh.
 - [ ] `Internal articles (GET /internal_articles)` — Internal knowledge articles for teammates, separate from public articles (low)
 - [ ] `Article versions (GET /articles/{article_id}/versions)` — Edit history of the articles we sync, fanned out over articles (low)
 - [x] `Data connectors (GET /data_connectors)` — Definitions of external data connectors used by Fin and workflows (low). Added as `data_connectors` for sources pinned to 2.16 or later, full refresh (no timestamp filter).
@@ -8453,8 +8453,8 @@ Note: Located and parsed the official OpenAPI specification through the API refe
 
 Re-audited 2026-11-19 against: <https://kestra.io/kestra.yml>
 
-- [ ] `Namespaces (GET /api/v1/{tenant}/namespaces/search)` — list namespaces with descriptions, to resolve the namespace column on flows, executions and triggers (medium)
-- [ ] `Concurrency limits (GET /api/v1/{tenant}/concurrency-limit/search)` — see which flows cap concurrent runs and how many executions are running against each limit (low)
+- [x] `Namespaces (GET /api/v1/{tenant}/namespaces/search)` — list namespaces with descriptions, to resolve the namespace column on flows, executions and triggers (medium)
+- [x] `Concurrency limits (GET /api/v1/{tenant}/concurrency-limit/search)` — see which flows cap concurrent runs and how many executions are running against each limit (low)
 
 Note (2026-11-19): Parsed the OpenAPI spec at kestra.io/kestra.yml (all GET and list-style routes). Execution, flow, trigger, log, metric and output routes are already covered. Excluded plugins, blueprints, AI, KV, secrets, namespace files, dashboards, graph and follow streams, and all action or export routes. The spec has no enterprise user, group or audit-log collection routes, so none are reported.
 
@@ -8896,7 +8896,7 @@ Re-audited 2026-11-19 against <https://docs.public-api.leexi.ai/llms.txt>: no ne
 
 ## Lemlist — gaps
 
-Today (9): `activities`, `campaign_leads`, `campaign_reports`, `campaign_sequences`, `campaigns`, `contacts`, `team`, `team_senders`, `unsubscribes`
+Today (12): `activities`, `campaign_leads`, `campaign_reports`, `campaign_sequences`, `campaigns`, `companies`, `contacts`, `inbox_conversations`, `tasks`, `team`, `team_senders`, `unsubscribes`
 
 Diffed against: <https://developer.lemlist.com/api-reference/openapi/v2.json>
 
@@ -8904,10 +8904,10 @@ Diffed against: <https://developer.lemlist.com/api-reference/openapi/v2.json>
 - [x] `GET /contacts` — unified contact records with custom variables; the identity table for joining activities to people (high)
 - [x] `GET /campaigns/reports and GET /v2/campaigns/{campaignId}/stats` — headline campaign performance metrics (sends, opens, replies, interested) without re-aggregating raw activities (high)
 - [x] `GET /campaigns/{campaignId}/sequences` — lookup resolving the sequence and step ids carried on every activity row (high)
-- [ ] `GET /campaigns/{campaignId}/statutes` — per-lead campaign state (paused, finished, interested) - the transition status behind funnel reporting (medium)
-- [ ] `GET /companies (and GET /companies/{companyId}/notes)` — company records for account-level outreach reporting (medium)
-- [ ] `GET /inbox and GET /inbox/{contactId}` — conversations and messages, the reply side of outreach that activities only summarize (medium)
-- [ ] `GET /tasks` — manual task queue tied to leads and campaigns (medium)
+- [ ] `GET /campaigns/{campaignId}/statutes` — per-lead campaign state (paused, finished, interested) - the transition status behind funnel reporting (medium) Skipped: returns live launch-validation warnings for one campaign, not per-lead state, and has no row id.
+- [x] `GET /companies (and GET /companies/{companyId}/notes)` — company records for account-level outreach reporting (medium) Company notes not built: one request per company.
+- [x] `GET /inbox and GET /inbox/{contactId}` — conversations and messages, the reply side of outreach that activities only summarize (medium) Per-contact messages not built: one request per conversation, and activities already hold the sent and replied messages.
+- [x] `GET /tasks` — manual task queue tied to leads and campaigns (medium) Built on `GET /v2/tasks`, which also returns done tasks.
 - [ ] `GET /contacts/lists` — lookup resolving the contact lists that contacts are grouped into (medium)
 - [ ] `GET /team/crmUsers` — lookup resolving the user ids stamped on campaigns, activities and senders (medium)
 - [ ] `GET /schedules (and /campaigns/{campaignId}/schedules/)` — sending schedules attached to campaigns, useful for timing analysis (low)
@@ -9042,10 +9042,10 @@ Note: The X-Series docs are a ReadMe.io site with no downloadable OpenAPI; the e
 
 Re-audited 2026-11-19 against: <https://x-series-api.lightspeedhq.com/reference/listtags>
 
-- [ ] `Purchase orders (GET /purchase_orders; deliveries and line items via listpurchaseorderdeliveries, listpurchaseorderlineitems)` — supplier purchase orders, a different flow from consignments (medium)
-- [ ] `Tags (GET /tags)` — tag lookup for products and customers (medium)
-- [ ] `Product types (GET /product_types)` — lookup for the type on each product (medium)
-- [ ] `Price book products (GET /price_book_products)` — per-price-book product prices, needed to explain price differences on sales (medium)
+- [x] `Purchase orders (GET /purchase_orders; deliveries and line items via listpurchaseorderdeliveries, listpurchaseorderlineitems)` — supplier purchase orders, a different flow from consignments (medium)
+- [x] `Tags (GET /tags)` — tag lookup for products and customers (medium)
+- [ ] `Product types (GET /product_types)` — lookup for the type on each product (medium) Skipped: deprecated by the vendor in favour of product_categories, which is already synced.
+- [x] `Price book products (GET /price_book_products)` — per-price-book product prices, needed to explain price differences on sales (medium)
 - [ ] `Audit log events (GET /auditlog_events)` — who changed what, for change history (low)
 - [ ] `Variant attributes (GET /variant_attributes)` — lookup for variant option names on products (low)
 - [ ] `Channels (GET /channels)` — sales channel records (low)
@@ -9170,7 +9170,7 @@ Diffed against: <https://api.cloud.llamaindex.ai/api/openapi.json>
 
 ## Lob — gaps
 
-Today (16): `addresses`, `bank_accounts`, `billing_groups`, `booklets`, `campaigns`, `card_orders`, `cards`, `checks`, `letters`, `postcards`, `qr_code_analytics`, `self_mailers`, `snap_packs`, `template_versions`, `templates`, `uploads`
+Today (20): `addresses`, `bank_accounts`, `billing_groups`, `booklets`, `buckslip_orders`, `buckslips`, `campaigns`, `card_orders`, `cards`, `checks`, `informed_delivery_campaigns`, `letters`, `links`, `postcards`, `qr_code_analytics`, `self_mailers`, `snap_packs`, `template_versions`, `templates`, `uploads`
 
 Diffed against: <https://raw.githubusercontent.com/lob/lob-openapi/main/lob-api-public.yml>
 
@@ -9182,9 +9182,9 @@ Diffed against: <https://raw.githubusercontent.com/lob/lob-openapi/main/lob-api-
 - [x] `GET /booklets` — a first-class mailpiece type missing from the current set (medium). Added as `booklets` (incremental on `date_created`).
 - [x] `GET /cards and /cards/{card_id}/orders` — card inventory plus order line items (spend and quantity) (medium). Added `cards` and `card_orders` (full refresh, fan-out per card).
 - [x] `GET /templates/{tmpl_id}/versions` — template version lookup resolving the version id stamped on each mailpiece (medium). Added as `template_versions` (full refresh, fan-out per template).
-- [ ] `GET /links` — tracked link definitions that resolve click/scan attribution (medium)
-- [ ] `GET /buckslips and /buckslips/{buckslip_id}/orders` — buckslip inserts and their orders, same shape as cards (low)
-- [ ] `GET /informed_delivery_campaigns` — USPS Informed Delivery campaign records tied to mailpieces (low)
+- [x] `GET /links` — tracked link definitions that resolve click/scan attribution (medium). Added as `links` (full refresh: the list only accepts the `before`/`after` cursor).
+- [x] `GET /buckslips and /buckslips/{buckslip_id}/orders` — buckslip inserts and their orders, same shape as cards (low). Added `buckslips` and `buckslip_orders` (full refresh, fan-out per buckslip, off by default).
+- [x] `GET /informed_delivery_campaigns` — USPS Informed Delivery campaign records tied to mailpieces (low). Added as `informed_delivery_campaigns` (full refresh, off by default).
 
 ## Lodgify — adequate
 
@@ -9522,10 +9522,10 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/AdobeDocs/mark
 - [x] `Segments (GET /rest/asset/v1/segmentation/{id}/segments.json)` — segment names that dynamic content and campaigns target, fan-out over segmentations (medium). Added as `segments` (fan-out over segmentations with offset paging, full refresh, keyed on `segmentationId` + `id`).
 - [x] `Smart lists (GET /rest/asset/v1/smartLists.json)` — smart list definitions with earliestUpdatedAt and latestUpdatedAt filters; we sync static lists only (medium). Added as `smart_lists` (incremental on `updatedAt` through `earliestUpdatedAt`, partitioned on `createdAt`).
 - [x] `Email templates (GET /rest/asset/v1/emailTemplates.json)` — lookup for the template id on emails we already sync (medium). Added as `email_templates` (full refresh).
-- [ ] `Landing page templates (GET /rest/asset/v1/landingPageTemplates.json)` — lookup for the template id on landing pages (low)
-- [ ] `Snippets (GET /rest/asset/v1/snippets.json)` — reusable content blocks used by emails and pages (low)
-- [ ] `Tag types (GET /rest/asset/v1/tagTypes.json)` — program tag types that classify programs (low)
-- [ ] `Custom activity types (GET /rest/v1/activities/external/types.json)` — custom activity type definitions, to resolve custom type ids on activities (medium)
+- [x] `Landing page templates (GET /rest/asset/v1/landingPageTemplates.json)` — lookup for the template id on landing pages (low). Added as `landing_page_templates` (full refresh, keyed on `id` + `status` because a draft and the approved version share an id).
+- [x] `Snippets (GET /rest/asset/v1/snippets.json)` — reusable content blocks used by emails and pages (low). Added as `snippets` (full refresh, keyed on `id` + `status` because a draft and the approved version share an id).
+- [x] `Tag types (GET /rest/asset/v1/tagTypes.json)` — program tag types that classify programs (low). Added as `tag_types` (full refresh, keyed on `tagType` because the records have no id).
+- [x] `Custom activity types (GET /rest/v1/activities/external/types.json)` — custom activity type definitions, to resolve custom type ids on activities (medium). Added as `custom_activity_types` (full refresh, one request).
 - [ ] `Deleted leads (GET /rest/v1/activities/deletedleads.json)` — lead ids deleted over time, to reconcile the leads table; needs a paging token (low)
 - [ ] `Lead partitions (GET /rest/v1/leads/partitions.json)` — workspace and partition names that scope leads (low)
 
@@ -12026,12 +12026,12 @@ Today (17): `companies`, `components`, `entity_configurations`, `entity_relation
 Diffed against: <https://developer.productboard.com/reference/listentityfieldvalues>
 
 - [x] `GET /v2/entities/configurations/{type}` — defines every custom field and status for each entity type - the lookup that names the field/status IDs stored on entities (high)
-- [ ] `GET /v2/entities/fields/{fieldId}/values` — actual custom-field and status values per entity (e.g. status per feature); without it the entity rows carry no field data (high)
+- [ ] `GET /v2/entities/fields/{fieldId}/values` — actual custom-field and status values per entity (e.g. status per feature); without it the entity rows carry no field data (high) Skipped: lists the allowed options of a select or status field, not per-entity values; options are already inline in `entity_configurations` and entity rows carry their own `fields`.
 - [x] `GET /v2/entities/{id}/relationships` — the join table linking features to subfeatures, components, products, objectives and initiatives (high)
 - [x] `GET /v2/notes/{id}/relationships` — links each piece of customer feedback to the feature/company it belongs to - the core insight-to-feature join (high)
-- [ ] `GET /v2/teams/{id}/members` — team membership join table for the teams and members already synced (high)
-- [ ] `GET /v2/entities/{id}/score` — customer/user impact score per feature - a headline prioritization metric (medium)
-- [ ] `GET /v2/analytics/member-activities` — per-member activity events for adoption and engagement reporting (medium)
+- [x] `GET /v2/teams/{id}/members` — team membership join table for the teams and members already synced (high)
+- [ ] `GET /v2/entities/{id}/score` — customer/user impact score per feature - a headline prioritization metric (medium) Skipped: Beta endpoint that the vendor says may change or be removed without notice and should not be used in production; it also needs one request per hierarchy entity.
+- [x] `GET /v2/analytics/member-activities` — per-member activity events for adoption and engagement reporting (medium)
 - [ ] `GET /v2/notes/configurations` — custom field definitions for notes; resolves note field IDs (medium)
 - [ ] `GET /v2/jira-integrations/{integrationId}/connections` — feature-to-Jira-issue mapping, letting roadmap data join delivery data (medium)
 - [ ] `GET /v2/plugin-integrations/{integrationId}/connections` — feature-to-external-tracker mapping for non-Jira integrations (medium)
@@ -13786,8 +13786,8 @@ Note: Parsed both official OpenAPI files, openapi.yaml for V1 and openapi-v2.yam
 
 Re-audited 2026-11-19 against: <https://sleekplan.com/docs/api/openapi-v2.yaml>
 
-- [ ] `Work items (GET /v2/work-items)` — Prioritised work items linked to feedback posts, with status, stage and vote totals; shows what was planned from feedback (medium)
-- [ ] `Work item activity (GET /v2/work-items/{number}/activities)` — Reports, decisions and changes per work item; fan-out over work items (low)
+- [x] `Work items (GET /v2/work-items)` — Prioritised work items linked to feedback posts, with status, stage and vote totals; shows what was planned from feedback (medium) → `WorkItems` (full refresh)
+- [x] `Work item activity (GET /v2/work-items/{number}/activities)` — Reports, decisions and changes per work item; fan-out over work items (low) → `WorkItemActivities` (full refresh, fan-out over `WorkItems`)
 
 Note (2026-11-19): Diffed the v2 and v1 OpenAPI files against the 10 tables. v1 post metadata is already listed as skipped. Work items are new in the v2 spec. The activities route pages with a before cursor and a limit of 100, and work items page with page and per_page. v2 features can answer HTTP 200 with a plan-gate body, as noted in settings.py.
 
@@ -14913,10 +14913,10 @@ Diffed against: <https://developer.tenable.com/reference/exports-assets-request-
 - [x] `scan history (GET /scans/{scan_id}/history)` — each individual run of a scan with status and timing; the scans table alone has no run-level history (high)
 - [x] `compliance findings export (POST /compliance/export + status/chunks)` — audit/compliance results, the second half of Tenable's findings data alongside vulnerabilities (high)
 - [x] `tag values (GET /tags/values)` — lookup table for the asset tags used to slice every asset and vulnerability report (high)
-- [ ] `tag categories (GET /tags/categories)` — parent dimension for tag values, needed to group tags into category/value pairs (medium)
-- [ ] `plugin families (GET /plugins/families)` — grouping dimension for plugins, standard breakdown axis in vulnerability reporting (medium)
-- [ ] `networks (GET /networks)` — lookup resolving the network_id on assets and scanners (medium)
-- [ ] `scanners (GET /scanners)` — lookup resolving scanner_id on scans, plus scanner fleet health (medium)
+- [x] `tag categories (GET /tags/categories)` — parent dimension for tag values, needed to group tags into category/value pairs (medium)
+- [x] `plugin families (GET /plugins/families)` — grouping dimension for plugins, standard breakdown axis in vulnerability reporting (medium)
+- [x] `networks (GET /networks)` — lookup resolving the network_id on assets and scanners (medium)
+- [x] `scanners (GET /scanners)` — lookup resolving scanner_id on scans, plus scanner fleet health (medium)
 - [ ] `agents (GET /scanners/{scanner_id}/agents)` — agent inventory and last-seen, the basis of agent scan coverage analysis (medium)
 - [ ] `policies / scan templates (GET /policies)` — lookup resolving the policy_id on synced scans to a named scan template (medium)
 - [ ] `recast/accept rules (POST /api/v3/findings/vulnerabilities/recast/rules/search)` — severity overrides and acceptances that explain why a finding's severity differs from the plugin default (medium)
@@ -15269,10 +15269,10 @@ Diffed against: <https://raw.githubusercontent.com/tremendous-rewards/tremendous
 - [x] `topups` — funding top-up transactions that explain balance movements (medium)
 - [x] `fields` — custom field definitions that decode the custom_fields carried on orders and rewards (medium)
 - [x] `organizations` — org roster for multi-org accounts; resolves the organization id on orders, members and invoices (medium)
-- [ ] `connected_organizations` — platform-partner child orgs, needed to attribute spend for resellers (medium)
-- [ ] `connected_organization_members` — member roster per connected org (low)
-- [ ] `fraud_reviews` — orders held for fraud review and their disposition (low)
-- [ ] `reports` — generated report inventory (low)
+- [x] `connected_organizations` — platform-partner child orgs, needed to attribute spend for resellers (medium)
+- [x] `connected_organization_members` — member roster per connected org (low)
+- [x] `fraud_reviews` — orders held for fraud review and their disposition (low)
+- [ ] `reports` — generated report inventory (low) Skipped: no list endpoint; reports are async export jobs created by POST and read by id.
 - [ ] `forex` — exchange rates used to convert multi-currency reward amounts (low)
 
 Note: developers.tremendous.com is a JS-rendered ReadMe site and the documented reference slugs now 404; the endpoint list was taken from Tremendous's own generated Python SDK (tremendous-rewards/tremendous-python), which enumerates every API path. Webhooks and organizations/create_api_key were excluded as plumbing.
@@ -15630,16 +15630,16 @@ Re-audited 2026-11-19 against <https://aff-api.uppromote.com/docs/v2/llms.txt>: 
 
 ## Upstash — gaps
 
-Today (9): `audit_logs`, `qstash_stats`, `redis_databases`, `redis_stats`, `search_indexes`, `team_members`, `teams`, `vector_index_stats`, `vector_indexes`
+Today (11): `audit_logs`, `qstash_stats`, `qstash_users`, `redis_backups`, `redis_databases`, `redis_stats`, `search_indexes`, `team_members`, `teams`, `vector_index_stats`, `vector_indexes`
 
 Diffed against: <https://upstash.com/docs/llms.txt>
 
 - [x] `GET /v2/teams/{team_id} (Get Team Members)` — membership rows resolving which users belong to each team we already sync (high)
 - [x] `GET /v2/vector/index/stats (Get Vector Stats)` — per-index query/usage metrics — the vector equivalent of redis_stats, which we do sync (high) — synced as `vector_index_stats` from the per-index `GET /v2/vector/index/{id}/stats`; the listed endpoint is one account-wide total with no id
 - [x] `GET /v2/search (List Search Indexes)` — Upstash Search is a first-class product with no table at all today (medium)
-- [ ] `GET /v2/qstash (List QStash Users)` — QStash is the third product line and is entirely unrepresented (medium)
+- [x] `GET /v2/qstash (List QStash Users)` — QStash is the third product line and is entirely unrepresented (medium) — synced as `qstash_users` from `GET /v2/qstash/users`, with the QStash tokens stripped
 - [x] `GET /v2/qstash/stats/{id} (Get QStash Stats)` — daily request/bandwidth/billing time series for QStash usage analysis (medium)
-- [ ] `GET /v2/redis/list-backup/{id} (List Backup)` — backup inventory per Redis database for retention/compliance reporting (low)
+- [x] `GET /v2/redis/list-backup/{id} (List Backup)` — backup inventory per Redis database for retention/compliance reporting (low) — synced as `redis_backups`, fanned out over every database
 
 Note: Diffed against the Developer API inventory in the docs llms.txt; individual endpoint paths confirmed by fetching the per-endpoint .md pages (each embeds the OpenAPI operation, e.g. `get /teams/{team\_id}`, `get /vector/index/stats`, `get /search`, `get /qstash/stats/{id}`). Source already fans out redis_stats per database, so the same fan-out shape would work for vector/search stats.
 
@@ -15751,7 +15751,7 @@ Re-audited 2026-11-19 against <https://api.swaggerhub.com/apis/usersnap6/usersna
 
 ## Uservoice — gaps
 
-Today (18): `categories`, `comments`, `external_accounts`, `external_users`, `features`, `feedback_records`, `forums`, `labels`, `notes`, `nps_ratings`, `status_updates`, `suggestion_statuses`, `suggestions`, `supporters`, `teams`, `ticket_messages`, `tickets`, `users`
+Today (25): `categories`, `comments`, `external_accounts`, `external_users`, `features`, `feedback_records`, `forums`, `importance_responses`, `importance_scores`, `internal_status_updates`, `internal_statuses`, `labels`, `notes`, `nps_ratings`, `product_areas`, `segmented_values`, `segments`, `status_updates`, `suggestion_statuses`, `suggestions`, `supporters`, `teams`, `ticket_messages`, `tickets`, `users`
 
 Diffed against: <https://uservoice.uservoice.com/api/v2/public/doc/api-v2-reference>
 
@@ -15762,10 +15762,10 @@ Diffed against: <https://uservoice.uservoice.com/api/v2/public/doc/api-v2-refere
 - [x] `GET /admin/external_accounts` — the CRM account (and its revenue/MRR fields) that feedback is attributed to (high)
 - [x] `GET /admin/external_users` — lookup joining UserVoice users to CRM contacts/accounts (high)
 - [x] `GET /admin/feedback_records` — raw captured feedback items that suggestions and impact scores are derived from (high)
-- [ ] `GET /admin/segments and GET /admin/segmented_values` — the segment dimensions UserVoice reporting breaks feedback down by (medium)
-- [ ] `GET /admin/importance_scores and GET /admin/importance_responses` — prioritization scoring per suggestion — the core PM ranking metric (medium)
-- [ ] `GET /admin/internal_statuses and GET /admin/internal_status_updates` — internal (non-public) status plus its change history, a lookup for suggestion pipelines (medium)
-- [ ] `GET /admin/product_areas` — lookup resolving product area ids on suggestions and feedback (medium)
+- [x] `GET /admin/segments and GET /admin/segmented_values` — the segment dimensions UserVoice reporting breaks feedback down by (medium)
+- [x] `GET /admin/importance_scores and GET /admin/importance_responses` — prioritization scoring per suggestion — the core PM ranking metric (medium)
+- [x] `GET /admin/internal_statuses and GET /admin/internal_status_updates` — internal (non-public) status plus its change history, a lookup for suggestion pipelines (medium)
+- [x] `GET /admin/product_areas` — lookup resolving product area ids on suggestions and feedback (medium)
 - [x] `GET /admin/teams` — lookup resolving owning team on suggestions/features (medium)
 
 Note: Full Swagger 2.0 spec recovered from the ReDoc spec-url on developer.uservoice.com (the rendered page is JS-only and unusable via curl/WebFetch). The admin API exposes ~45 GET-able collections; we sync 10. Also missing but below the cut: /admin/feature_statuses, /admin/suggestion_activity_entries, /admin/supporter_messages, /admin/custom_fields, /admin/impact_reports, /admin/feedback_atoms, /admin/attachments. Note the source's `tickets` and `ticket\_messages` tables are not in this v2 admin spec, so they come from a separate/undocumented surface.
@@ -15891,10 +15891,10 @@ Diffed against: <https://docs.virtuoussoftware.com/api/collections/19331481/UVeA
 - [x] `Volunteers (GET /api/Volunteer/Search)` — volunteer sign-ups per opportunity and contact. The search route documents `skip` and `take`; `POST /api/Volunteer/Query` does not. (high)
 - [x] `Volunteer opportunities (POST /api/VolunteerOpportunity/Query)` — opportunities that volunteers sign up for, with dates and volunteer needs. (high)
 - [x] `Communications (GET /api/Communication/ByCampaign/:campaignId)` — campaign communications. This route returns `communicationId` for joins to segments. The documented query response omits it. (high)
-- [ ] `Recurring gift payments (GET /api/RecurringGiftPayment/:recurringGiftId)` — payment history per recurring gift. The reference lists `skip` and `take` but shows one payment object, not a page. Confirm the response format before adding a table. (medium)
-- [ ] `Project expenses (GET /api/ProjectExpense)` — costs booked against projects, to compare against gifts for project ROI (medium)
-- [ ] `Volunteer attendance (GET /api/VolunteerOpportunity/:volunteerOpportunityId/Volunteers/:volunteerId/Attendance)` — hours and attendance per volunteer (low)
-- [ ] `Project notes (GET /api/ProjectNote/ByProject/:projectId)` — notes on synced projects (low)
+- [ ] `Recurring gift payments (GET /api/RecurringGiftPayment/:recurringGiftId)` — payment history per recurring gift. The reference lists `skip` and `take` but shows one payment object, not a page. Confirm the response format before adding a table. (medium) Skipped: the reference shows one payment object, not a page, so the response format cannot be confirmed.
+- [ ] `Project expenses (GET /api/ProjectExpense)` — costs booked against projects, to compare against gifts for project ROI (medium) Skipped: the route documents `take` and `count` but no `skip`, so pages after the first cannot be read reliably.
+- [x] `Volunteer attendance (GET /api/VolunteerOpportunity/:volunteerOpportunityId/Volunteers/:volunteerId/Attendance)` — hours and attendance per volunteer (low)
+- [x] `Project notes (GET /api/ProjectNote/ByProject/:projectId)` — notes on synced projects (low)
 - [ ] `Event contacts (GET /api/Event/:eventId/Contacts)` — contacts linked to synced events, such as hosts and sponsors (low)
 
 Note: The Postman collection lists about 230 requests. Most query endpoints use `skip` and `take`, with a maximum `take` of 1,000. Recurring gift payments, volunteer attendance, project notes, and event contacts need a request per parent record. Excluded: email send and search, deprecated reminders, configuration lookups, webhooks, and imports.
@@ -15909,8 +15909,8 @@ Diffed against: <https://docs.vitally.io/en/collections/10410457-rest-api>
 - [x] `GET /resources/projectTemplates` — lookup resolving the template behind each Project we already sync (high)
 - [x] `GET /resources/meetings (and /resources/accounts/{id}/meetings)` — customer meeting activity records, a core engagement object with no equivalent today (high)
 - [x] `GET /resources/projectCategories` — lookup resolving the category grouping on project templates and projects (medium)
-- [ ] `GET /resources/surveys/{surveyId}/responses` — custom survey responses — analytical feedback data distinct from the NPS responses already synced (medium)
-- [ ] `GET /resources/customFields?model={model}` — custom trait definitions that give names and types to the opaque trait keys on accounts, users and custom objects (medium)
+- [ ] `GET /resources/surveys/{surveyId}/responses` — custom survey responses — analytical feedback data distinct from the NPS responses already synced (medium) Skipped: Vitally has no endpoint that lists surveys; a survey ID comes only from the app URL, so there is no parent to fan out from.
+- [x] `GET /resources/customFields?model={model}` — custom trait definitions that give names and types to the opaque trait keys on accounts, users and custom objects (medium)
 
 Note: The source already discovers per-custom-object instance tables dynamically at sync time (CUSTOM_OBJECT_SCHEMA_PREFIX in source.py calls /resources/customObjects/:id/instances), so the static Custom_Objects table is only the definitions and the real records are covered. Vitally has no OpenAPI spec; the resource list came from the 19-article REST API collection index, cross-checked by fetching each endpoint article for its exact path.
 
@@ -16307,7 +16307,7 @@ Note: The reference is a ReadMe SPA; the operation list was read from developers
 
 ## Writesonic — gaps
 
-Today (13): `content_citations`, `content_keywords`, `content_optimize_issues`, `content_optimize_issues_summary`, `content_optimize_pages`, `content_optimize_recommendations`, `performance_answers`, `performance_prompts`, `performance_summary`, `platforms`, `prompts`, `topics`, `websites`
+Today (15): `content_citations`, `content_keywords`, `content_optimize_issues`, `content_optimize_issues_summary`, `content_optimize_pages`, `content_optimize_recommendations`, `content_optimize_scanned_urls`, `performance_answers`, `performance_prompts`, `performance_summary`, `platforms`, `prompts`, `seo_audit_issues`, `topics`, `websites`
 
 Diffed against: <https://docs.writesonic.com/reference/content_citations_v2_geo_presence_business_export_content_citations_get>
 
@@ -16315,8 +16315,8 @@ Diffed against: <https://docs.writesonic.com/reference/content_citations_v2_geo_
 - [x] `GET /v2/geo/presence/business/export/actionable/content-optimize/pages` — page-level optimization scores that the issues and recommendations hang off (high)
 - [x] `GET /v2/geo/presence/business/export/actionable/content-optimize/recommendations` — recommended fixes per page, joins to pages and issues (medium)
 - [x] `GET /v2/geo/presence/business/export/actionable/content-optimize/issues-summary` — issue counts by type, the rollup dimension for reporting (medium)
-- [ ] `GET /v2/geo/presence/business/export/actionable/content-optimize/scanned-urls` — crawl inventory that resolves which URLs the issue rows refer to (medium)
-- [ ] `GET /v2/seo-auditor/business/export/issues/get-issues` — SEO auditor issue export, a separate product surface with no coverage at all (medium)
+- [x] `GET /v2/geo/presence/business/export/actionable/content-optimize/scanned-urls` — crawl inventory that resolves which URLs the issue rows refer to (medium)
+- [x] `GET /v2/seo-auditor/business/export/issues/get-issues` — SEO auditor issue export, a separate product surface with no coverage at all (medium)
 - [x] `GET /v2/geo/presence/business/export/actionable/content-optimize/recommendations/all` — account-wide recommendation list rather than per-page (low)
 
 Note: The GEO presence export family (citations, keywords, performance answers/prompts/summary, and the config lookups platforms/prompts/topics/websites) is fully covered. Everything else in the Writesonic docs is POST content-generation (article writer, ad copy, social captions) which has no queryable resource semantics and is correctly excluded.

@@ -23,6 +23,7 @@ import {
 
 import { AiVisibilityTopicInput } from './AiVisibilityTopicInput'
 import { contentAutopilotPromptDetailLogic } from './contentAutopilotPromptDetailLogic'
+import { PROMPT_PERSONAL_DATA_NOTE } from './utils'
 
 export const ContentAutopilotPromptEditModal = (): JSX.Element | null => {
     const { prompt, promptEditing, promptSaving } = useValues(contentAutopilotPromptDetailLogic)
@@ -65,6 +66,7 @@ export const ContentAutopilotPromptEditModal = (): JSX.Element | null => {
                             maxLength={aeoPromptsPartialUpdateBodyPromptMax}
                             autoFocus
                         />
+                        <FieldDescription>{PROMPT_PERSONAL_DATA_NOTE}</FieldDescription>
                     </Field>
                     <Field>
                         <FieldLabel htmlFor={`${id}-topic`}>Topic</FieldLabel>

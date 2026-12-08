@@ -123,6 +123,27 @@ class TestImageExporter(APIBaseTest):
         assert asset.export_context == {**context, **expected}
         assert mock_screenshot.call_args.args[-1] is read_site_style
 
+    @parameterized.expand(
+        [
+            ("recording", {"session_recording_id": "rec-1"}),
+            ("heatmap", {"heatmap_url": "https://example.com/page"}),
+        ]
+    )
+    def test_oversized_viewport_is_bounded_before_the_browser_opens(
+        self, _remove: Any, _open: Any, mock_screenshot: Any, _name: str, target: dict
+    ) -> None:
+        asset = ExportedAsset.objects.create(
+            team=self.team,
+            export_format=ExportedAsset.ExportFormat.PNG,
+            export_context={**target, "width": 10_000_000, "height": 10_000_000},
+        )
+
+        with patch("products.exports.backend.tasks.image_exporter.is_heatmap_url_allowed", return_value=(True, None)):
+            image_exporter._export_rendered_asset(asset)
+
+        viewport = (mock_screenshot.call_args.args[2], mock_screenshot.call_args.args[4])
+        assert viewport == (image_exporter.MAX_WIDTH_PIXELS, 8000)
+
     def test_export_without_renderable_target_raises_invalid_export_context(self, *args: Any) -> None:
         exported_asset = ExportedAsset.objects.create(
             team=self.team,
@@ -1342,6 +1363,22 @@ class TestDimensionHelpers(SimpleTestCase):
     )
     def test_resolve_width(self, _name: str, raw_width: Any, screenshot_width: int, expected: int) -> None:
         assert image_exporter._resolve_width(raw_width, screenshot_width, "https://example.com") == expected
+
+    @parameterized.expand(
+        [
+            ("within_bounds", 1440, 1440),
+            ("fraction_rounded", 1023.6, 1024),
+            ("numeric_string", "900", 900),
+            ("above_max_capped", 10_000_000, 3000),
+            ("infinite_uses_default", "1e400", 1400),
+            ("none_uses_default", None, 1400),
+            ("zero_uses_default", 0, 1400),
+            ("bool_uses_default", True, 1400),
+            ("not_a_number_uses_default", "wide", 1400),
+        ]
+    )
+    def test_viewport_dimension(self, _name: str, value: Any, expected: int) -> None:
+        assert image_exporter._viewport_dimension(value, 1400, 3000) == expected
 
     @parameterized.expand(
         [

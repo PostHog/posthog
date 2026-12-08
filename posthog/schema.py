@@ -275,6 +275,7 @@ from posthog.schema_enums import (
     PersonsJoinMode as PersonsJoinMode,
     PersonsOnEventsMode as PersonsOnEventsMode,
     PinterestAdsDefaultSources as PinterestAdsDefaultSources,
+    PivotInitialState as PivotInitialState,
     PlanningStepStatus as PlanningStepStatus,
     Platform as Platform,
     Position as Position,
@@ -6752,8 +6753,31 @@ class HogQLQueryModifiers(BaseModel):
         description=("If these are provided, the query will fail if these skip indexes are not used"),
     )
     formatCsvAllowDoubleQuotes: bool | None = None
+    ignoreUnreadColumnSkipIndexes: bool | None = Field(
+        default=None,
+        description=(
+            "On a query that filters on a bot classification (`$virt_is_bot`,"
+            " `$virt_traffic_type` and the related fields and functions), set"
+            " `ignore_data_skipping_indices` to the minmax indexes of the materialized"
+            " event columns that the query never reads. ClickHouse otherwise builds a"
+            " condition from the whole filter for each of them. The rows returned do"
+            " not change."
+        ),
+    )
     inCohortVia: InCohortVia | None = None
     inlineCohortCalculation: InlineCohortCalculation | None = None
+    keepBotClassificationOutOfPrewhere: bool | None = Field(
+        default=None,
+        description=(
+            "Print the other filters of an events read as an explicit `PREWHERE` when"
+            " its WHERE filters on a bot classification (`$virt_is_bot`,"
+            " `$virt_traffic_type` and the related fields and functions), so ClickHouse"
+            " evaluates the classification after them and does not prepare it again for"
+            " every part it reads. The rows returned do not change. A read that keeps"
+            " only bots reads the columns it selects for every row the other filters"
+            " keep."
+        ),
+    )
     materializationMode: MaterializationMode | None = None
     materializeRepeatedCTEs: bool | None = Field(
         default=None,
@@ -7527,9 +7551,13 @@ class MarketingAnalyticsRecommendationsSource(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    adGroupStatsTable: str | None = Field(
+        default=None,
+        description=("Google Ads daily ad group stats table, used for the spend of each ad group."),
+    )
     adGroupTable: str | None = Field(
         default=None,
-        description=("Google Ads ad group table, used to tell which ad groups are paused or removed."),
+        description=("Google Ads ad group table, used for the name and status of each ad group."),
     )
     adTable: str | None = Field(
         default=None,
@@ -8887,6 +8915,7 @@ class SurveyAppearanceSchema(BaseModel):
     ratingButtonActiveColor: str | None = None
     ratingButtonColor: str | None = None
     shuffleQuestions: bool | None = None
+    skipButtonText: str | None = None
     surveyPopupDelaySeconds: float | None = None
     tabPosition: SurveyTabPosition | None = None
     textColor: str | None = None
@@ -37005,6 +37034,13 @@ class TraceSpansAggregationQuery(BaseModel):
     modifiers: HogQLQueryModifiers | None = Field(default=None, description="Modifiers used when performing the query")
     response: TraceSpansAggregationQueryResponse | None = None
     serviceNames: list[str] | None = None
+    sessionId: constr(max_length=200) | None = Field(
+        default=None,
+        description=(
+            "Only include spans whose session id attribute, under any of the team's"
+            " session id keys, matches this value."
+        ),
+    )
     tags: QueryLogTags | None = None
     version: float | None = Field(default=None, description="version of the node, used for schema migrations")
 
@@ -37059,6 +37095,13 @@ class TraceSpansAttributeBreakdownQuery(BaseModel):
     )
     response: TraceSpansAttributeBreakdownQueryResponse | None = None
     serviceNames: list[str] | None = None
+    sessionId: constr(max_length=200) | None = Field(
+        default=None,
+        description=(
+            "Only include spans whose session id attribute, under any of the team's"
+            " session id keys, matches this value."
+        ),
+    )
     tags: QueryLogTags | None = None
     version: float | None = Field(default=None, description="version of the node, used for schema migrations")
 
@@ -37108,6 +37151,13 @@ class TraceSpansQuery(BaseModel):
     response: TraceSpansQueryResponse | None = None
     rootSpans: bool | None = None
     serviceNames: list[str] | None = None
+    sessionId: constr(max_length=200) | None = Field(
+        default=None,
+        description=(
+            "Only include spans whose session id attribute, under any of the team's"
+            " session id keys, matches this value."
+        ),
+    )
     statusCodes: list[int] | None = None
     tags: QueryLogTags | None = None
     traceId: str | None = None
@@ -37138,6 +37188,13 @@ class TraceSpansTreeQuery(BaseModel):
         ),
     )
     serviceNames: list[str] | None = None
+    sessionId: constr(max_length=200) | None = Field(
+        default=None,
+        description=(
+            "Only include spans whose session id attribute, under any of the team's"
+            " session id keys, matches this value."
+        ),
+    )
     spanName: str = Field(
         ...,
         description=(
@@ -37252,6 +37309,10 @@ class BIConfig(BaseModel):
     panes: BIPaneSettings | None = Field(
         default=None,
         description=("Split the returned groups into charts using these ordered dimension IDs."),
+    )
+    pivotInitialState: PivotInitialState | None = Field(
+        default=None,
+        description=("Initial state of row and column groups, including on dashboard tiles. Unset means expanded."),
     )
     querySnapshot: HogQLQuery | None = Field(
         default=None,

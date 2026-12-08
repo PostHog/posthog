@@ -11,7 +11,8 @@ hash bucket and are not in this registry.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
@@ -42,6 +43,14 @@ class ExperimentVaries(StrEnum):
     SKILL_BODY = "skill_body"
 
 
+class ScoutPromptSection(StrEnum):
+    REPORT_WRITING_STYLE = "report_writing_style"
+    RESEARCH_WRITING_STYLE = "research_writing_style"
+    IMPLEMENTATION_WRITING_STYLE = "implementation_writing_style"
+    SPEND = "spend"
+    SPEND_SELF_IMPROVEMENT = "spend_self_improvement"
+
+
 @frozen
 class ScoutExperiment:
     flag_key: str
@@ -51,6 +60,7 @@ class ScoutExperiment:
     description: str
     # Empty means every scout in the fleet.
     scouts: frozenset[str] = frozenset()
+    prompt_sections: Mapping[ScoutPromptSection, Mapping[str, str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.flag_key:
@@ -61,6 +71,8 @@ class ScoutExperiment:
             raise ValueError(f"Scout experiment {self.flag_key} needs a variant other than {CONTROL_VARIANT!r}")
         if len(set(self.variants)) != len(self.variants):
             raise ValueError(f"Scout experiment {self.flag_key} repeats a variant")
+        if any(variants.keys() - self.variants for variants in self.prompt_sections.values()):
+            raise ValueError(f"Scout experiment {self.flag_key} has prompt text for an undeclared variant")
 
     def applies_to(self, skill_name: str) -> bool:
         return not self.scouts or skill_name in self.scouts
@@ -110,10 +122,94 @@ def validated_registry(*experiments: ScoutExperiment) -> tuple[ScoutExperiment, 
     duplicates = sorted({flag_key for flag_key in flag_keys if flag_keys.count(flag_key) > 1})
     if duplicates:
         raise ValueError(f"Scout experiments share a flag key: {', '.join(duplicates)}")
+    sections = [section for experiment in experiments for section in experiment.prompt_sections]
+    if len(sections) != len(set(sections)):
+        raise ValueError("Scout experiments share a prompt section")
     return experiments
 
 
-SCOUT_EXPERIMENTS: tuple[ScoutExperiment, ...] = validated_registry()
+_PLAIN_WRITING_STYLE = "Write everything you produce in plain, direct language."
+_POSTHOG_VOICE_WRITING_STYLE = (
+    "Write everything you produce the way a PostHog engineer tells a colleague what they found: direct, friendly, "
+    "plain words. Say what happened and what to do next. No jargon, no hype, no clever phrasing. Use sentence case "
+    "and no em-dashes."
+)
+
+SPEND_AWARE_VARIANT = "spend-aware"
+
+_SPEND = """# Spend
+
+Every run is metered: it costs this project AI credits, and a run that finds nothing costs credits too. Work economically:
+
+- When nothing your skill watches has changed since your last run, close out early with a short summary instead of repeating its reads.
+- Do not re-read what this run already holds, and prefer narrow reads: `keys_only` or a short `content_max_chars` on scratchpad searches, a `limit` and only the columns you need on queries.
+- Your skill body and any note for this run come first. Exploration your skill asks for is work, not waste: never skip a check it requires or drop a finding to save credits.
+
+*Your spend*, at the end of this prompt, gives this scout's recent recorded usage on this project. It is absent when the scout is not billed or has too few runs to read."""
+
+# A config change is suggested, never applied: the owner decides, and a scout run holds no scope to
+# change its own config.
+_SPEND_SELF_IMPROVEMENT = """# Suggest changes that cut spend
+
+This adds to *Suggest improvements to your own skill*, and the same bar, escalation and upkeep apply. Spending for no result is a reason to suggest a change too. When this run shows that the scout spends credits without producing anything (a step that has paid off on none of the recent runs, a read that returns far more than the run uses, a run that could only repeat the last one because its input had not changed), suggest the cheapest fix. Prefer removing or narrowing a step to adding a rule, because a longer skill body costs every later run. This is the one case where an `improve:` entry can suggest a change to your config instead of your skill body: a pre-check query that skips runs with nothing new, a slower or cron schedule, a workflow trigger with a backstop schedule, or a spend limit. Name the `managing-self-driving-spend` skill, which explains these controls to the owner. Key the entry `improve:<your-skill-name>:spend`. In it, and in any report, give the figures from *Your spend* (credits with their USD value), what the change would save in rough terms, and what the owner would give up. A report about a config change uses the same fields, with the setting in place of the skill change, and its suggested prompt names the scout and the setting. Never change your own config, and suggest nothing about spend when *Your spend* is absent."""
+
+SPEND_AWARENESS_EXPERIMENT = ScoutExperiment(
+    flag_key="scout-spend-awareness",
+    variants=(CONTROL_VARIANT, SPEND_AWARE_VARIANT),
+    unit=ExperimentUnit.PROJECT,
+    varies=ExperimentVaries.PROMPT_SECTION,
+    description="Scouts are told that runs cost credits, shown their own recent spend, and may suggest a cheaper config",
+    prompt_sections={
+        ScoutPromptSection.SPEND: {SPEND_AWARE_VARIANT: _SPEND},
+        ScoutPromptSection.SPEND_SELF_IMPROVEMENT: {SPEND_AWARE_VARIANT: _SPEND_SELF_IMPROVEMENT},
+    },
+)
+
+SCOUT_EXPERIMENTS: tuple[ScoutExperiment, ...] = validated_registry(
+    ScoutExperiment(
+        flag_key="scout-report-writing-style",
+        variants=(CONTROL_VARIANT, "plain", "posthog-voice"),
+        unit=ExperimentUnit.PROJECT,
+        varies=ExperimentVaries.PROMPT_SECTION,
+        description="Simplified Technical English against plain language in reports, research and implementation",
+        prompt_sections={
+            ScoutPromptSection.REPORT_WRITING_STYLE: {
+                "plain": "- **Style:** write the title and summary in plain, direct language.",
+                "posthog-voice": (
+                    "- **Style:** write the title and summary the way a PostHog engineer tells a colleague what they "
+                    "found: direct, friendly, plain words. Say what happened and what to do next. No jargon, no hype, "
+                    "no clever phrasing. Use sentence case and no em-dashes."
+                ),
+            },
+            ScoutPromptSection.RESEARCH_WRITING_STYLE: {
+                "plain": _PLAIN_WRITING_STYLE,
+                "posthog-voice": _POSTHOG_VOICE_WRITING_STYLE,
+            },
+            ScoutPromptSection.IMPLEMENTATION_WRITING_STYLE: {
+                "plain": _PLAIN_WRITING_STYLE,
+                "posthog-voice": _POSTHOG_VOICE_WRITING_STYLE,
+            },
+        },
+    ),
+    SPEND_AWARENESS_EXPERIMENT,
+)
+
+
+def experiment_prompt_text(
+    resolution: ScoutExperimentResolution | None,
+    section: ScoutPromptSection,
+    *,
+    default: str,
+) -> str | None:
+    """Return late text for an exposed arm, or None to keep the default in place."""
+    if resolution is None:
+        return None
+
+    exposed_variants = {assignment.flag_key: assignment.variant for assignment in resolution.exposed}
+    for experiment in SCOUT_EXPERIMENTS:
+        if section in experiment.prompt_sections and experiment.flag_key in exposed_variants:
+            return experiment.prompt_sections[section].get(exposed_variants[experiment.flag_key], default)
+    return None
 
 
 def assignment_from_flag_response(experiment: ScoutExperiment, response: object) -> ScoutExperimentAssignment:
