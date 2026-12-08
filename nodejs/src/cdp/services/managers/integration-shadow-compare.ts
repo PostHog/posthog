@@ -40,14 +40,48 @@ const UNREADABLE_SECRET_CODE = 'unreadable_secret'
 const ALWAYS_HIDDEN_KEYS: ReadonlySet<string> = new Set(['refresh_token'])
 const OAUTH_HIDDEN_KEYS: ReadonlySet<string> = new Set(['refresh_token', 'client_secret'])
 const OAUTH_AUTH_TYPE = 'oauth'
-// These defaults follow posthog/integrations/catalogue.py because Postgres stores only overrides.
-const CDP_AUTH_DEFAULTS: ReadonlyMap<string, string> = new Map([
-    ['slack', OAUTH_AUTH_TYPE],
-    ['posthog', OAUTH_AUTH_TYPE],
-    ['apns', 'credentials'],
-    ['email', 'credentials'],
-    ['email_sandbox', 'credentials'],
-    ['firebase', 'credentials'],
+const TOKEN_AUTH_TYPE = 'token'
+const CREDENTIALS_AUTH_TYPE = 'credentials'
+// Kinds whose default is not `credentials`, from posthog/integrations/catalogue.py. Postgres stores
+// only overrides, and Django's `effective_auth_type` gives every other kind `credentials`.
+const NON_CREDENTIALS_AUTH_DEFAULTS: ReadonlyMap<string, string> = new Map([
+    ...[
+        'apple-ads',
+        'bing-ads',
+        'clickup',
+        'github',
+        'google-admob',
+        'google-ads',
+        'google-analytics',
+        'google-calendar',
+        'google-search-console',
+        'google-sheets',
+        'helpscout',
+        'hubspot',
+        'instagram',
+        'intercom',
+        'jira',
+        'linear',
+        'linkedin-ads',
+        'meta-ads',
+        'pardot',
+        'pinterest-ads',
+        'posthog',
+        'reddit-ads',
+        'resend',
+        'salesforce',
+        'slack',
+        'slack-posthog-code',
+        'snapchat',
+        'stripe',
+        'tiktok-ads',
+        'twitter-ads',
+        'vercel',
+        'youtube-analytics',
+    ].map((kind): [string, string] => [kind, OAUTH_AUTH_TYPE]),
+    ...['anthropic', 'customerio-app', 'customerio-track', 'customerio-webhook', 'gitlab', 'twilio'].map(
+        (kind): [string, string] => [kind, TOKEN_AUTH_TYPE]
+    ),
 ])
 
 /** The data of one Postgres row that the compare reads. Optional fields are compared only when set. */
@@ -163,7 +197,10 @@ function postgresAuthType(row: PostgresShadowRow): string | null | undefined {
         return row.authType
     }
     const stored = row.config.auth_type
-    return stored == null ? CDP_AUTH_DEFAULTS.get(row.kind) : typeof stored === 'string' ? stored : undefined
+    if (stored == null) {
+        return NON_CREDENTIALS_AUTH_DEFAULTS.get(row.kind) ?? CREDENTIALS_AUTH_TYPE
+    }
+    return typeof stored === 'string' ? stored : undefined
 }
 
 function metadataDifferences(
