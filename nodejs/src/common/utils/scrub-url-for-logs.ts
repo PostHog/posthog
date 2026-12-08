@@ -81,7 +81,7 @@ const COOKIE_NAME = /^(?:set-)?cookie$/
 const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?!(?:(?<="')|(?<=\[REDACTED\]'))[^\s\w;,"']{0,8}[A-Za-z][\w.-]{0,47}:|[\s,;:)\]}]|$|[^\s\w;,"']{0,8}[A-Za-z][\w.-]{0,47}:\s))*`
 const QUOTED_COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?!(?:(?<="')|(?<=\[REDACTED\]'))[^\s\w;,"']{0,8}[A-Za-z][\w.-]{0,47}:|[\s,;:)\]}]|$|[^\s\w;,"']{1,8}[A-Za-z][\w.-]{0,47}:|[A-Za-z][\w.-]{0,47}:\s))*`
 // A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
-const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\(?:[0-7]{3}|["\\])[^"\\;,\r\n]*)*"(?![^\s;,"'\\])|\\"[^"\\;,\r\n]*\\"(?![^\s;,"'\\])|(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\")(?=[A-Za-z0-9_.-]*(?:[\s;,]|$))|\\?"(?=[^\s;,"'\\]))`
+const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\(?:[0-7]{3}|["\\])[^"\\;,\r\n]*)*"(?![^\s;,"'\\])|\\"[^"\\;,\r\n]*\\"(?![^\s;,"'\\])|(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\")(?=[A-Za-z0-9_.-]*(?:[;,]|$|\s(?!\s*[:=])))|\\?"(?=[^\s;,"'\\]))`
 const cookieRest = (unquoted: string): RegExp =>
     new RegExp(
         String.raw`(?:(?<==)${COOKIE_QUOTED})?${unquoted}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_QUOTED}?${unquoted})*`,

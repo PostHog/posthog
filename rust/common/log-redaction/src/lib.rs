@@ -547,11 +547,20 @@ fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
     let ends_value = bytes.get(end).is_none_or(|&after| {
         after.is_ascii_whitespace() || matches!(after, b';' | b',' | b'"' | b'\'' | b'\\')
     });
+    let run = bytes[end..]
+        .iter()
+        .take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+        .count();
+    let after = &bytes[end + run..];
     let unspaced = !bytes[from..at].iter().any(u8::is_ascii_whitespace)
-        && bytes[end..]
-            .iter()
-            .find(|&&b| !b.is_ascii_alphanumeric() && !matches!(b, b'_' | b'.' | b'-'))
-            .is_none_or(|&b| b.is_ascii_whitespace() || matches!(b, b';' | b','));
+        && after.first().is_none_or(|&b| match b {
+            b';' | b',' => true,
+            b if b.is_ascii_whitespace() => !matches!(
+                after.iter().find(|b| !b.is_ascii_whitespace()),
+                Some(b':' | b'=')
+            ),
+            _ => false,
+        });
     (ends_value || unspaced).then_some(end)
 }
 
