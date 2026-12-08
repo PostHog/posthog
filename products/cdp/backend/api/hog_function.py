@@ -922,8 +922,10 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         if is_create:
             if not attrs.get("hog"):
                 raise serializers.ValidationError({"hog": "Required."})
-            if hog_type == HogFunctionType.INTERNAL_DESTINATION and not self.context.get(
-                "allow_managed_alert_destination"
+            if (
+                hog_type == HogFunctionType.INTERNAL_DESTINATION
+                and not self.context.get("allow_managed_alert_destination")
+                and self._runs_template_code(attrs)
             ):
                 self._create_warnings = alert_destination_create_advice(
                     team_id=team.id,
@@ -944,6 +946,12 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                     )
 
         return attrs
+
+    @staticmethod
+    def _runs_template_code(attrs: dict[str, Any]) -> bool:
+        template_id = attrs.get("template_id")
+        template = HogFunctionTemplate.get_template(template_id) if template_id else None
+        return template is not None and (attrs.get("hog") or "").strip() == (template.code or "").strip()
 
     @extend_schema_field(serializers.ListField(child=serializers.CharField()))
     def get_warnings(self, _: HogFunction) -> list[str]:

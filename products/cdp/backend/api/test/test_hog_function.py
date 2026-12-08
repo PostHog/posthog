@@ -286,17 +286,19 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
 
     @parameterized.expand(
         [
-            ("stock", "", True),
-            ("customized", "Our own words", False),
+            ("stock", "", None, True),
+            ("customized", "Our own words", None, False),
+            ("custom code", "", "return event", False),
         ]
     )
     def test_generic_api_advises_the_native_endpoint_for_a_stock_insight_alert_destination(
-        self, _: str, text: str, advised: bool
+        self, _: str, text: str, hog: str | None, advised: bool
     ) -> None:
         alert_id = "01936a2e-0000-7000-8000-0000000000aa"
         response = self.client.post(
             f"/api/projects/{self.team.id}/hog_functions/",
             data={
+                **({"hog": hog} if hog else {}),
                 "name": "Insight alert destination",
                 "type": "internal_destination",
                 "template_id": template_slack.id,

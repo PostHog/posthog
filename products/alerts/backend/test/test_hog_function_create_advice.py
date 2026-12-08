@@ -1,30 +1,40 @@
 from typing import Any
 
-from django.test import TestCase
+from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
+from products.alerts.backend.logic.destination_configs import destination_filter
 from products.alerts.backend.logic.destination_eligibility import STOCK_INPUT_VALUES
 from products.alerts.backend.logic.hog_function_create_advice import stock_insight_alert_destination_advice
 from products.alerts.backend.logic.insight_alert_destinations import (
+    ALERT_WEBHOOK_BODY,
     build_insight_alert_slack_config,
-    build_insight_alert_url_config,
 )
 from products.alerts_platform.backend.facade.contracts import AlertDestinationData, DestinationType
 
 ALERT_ID = "01936a2e-0000-7000-8000-0000000000aa"
 SLACK_DATA: AlertDestinationData = {"type": DestinationType.SLACK, "slack_workspace_id": 1, "slack_channel_id": "C1"}
-WEBHOOK_DATA: AlertDestinationData = {"type": DestinationType.WEBHOOK, "webhook_url": "https://hooks.example.com/a"}
-DISCORD_DATA: AlertDestinationData = {
-    "type": DestinationType.DISCORD,
-    "webhook_url": "https://discord.com/api/webhooks/1/abc",
+FILTERS = destination_filter(ALERT_ID, "$insight_alert_firing")
+SLACK = build_insight_alert_slack_config(alert_id=ALERT_ID, alert_name="A", data=SLACK_DATA).payload
+WEBHOOK: dict[str, Any] = {
+    "template_id": "template-webhook",
+    "filters": FILTERS,
+    "inputs": {"url": {"value": "https://hooks.example.com/a"}, "body": {"value": ALERT_WEBHOOK_BODY}},
 }
-
-
-def _stock_payload(data: AlertDestinationData) -> dict[str, Any]:
-    if data["type"] == DestinationType.SLACK:
-        return build_insight_alert_slack_config(alert_id=ALERT_ID, alert_name="A", data=data).payload
-    return build_insight_alert_url_config(alert_id=ALERT_ID, alert_name="A", data=data).payload
+DISCORD: dict[str, Any] = {
+    "template_id": "template-discord",
+    "filters": FILTERS,
+    "inputs": {
+        "webhookUrl": {"value": "https://discord.com/api/webhooks/1/abc"},
+        "content": {"value": STOCK_INPUT_VALUES["template-discord"]["content"][0]},
+    },
+}
+PAGERDUTY: dict[str, Any] = {
+    "template_id": "template-pagerduty",
+    "filters": FILTERS,
+    "inputs": {"routing_key": {"value": "a" * 32}, "severity": {"value": "critical"}, "region": {"value": "us"}},
+}
 
 
 def _advice(payload: dict[str, Any], **overrides: Any) -> str | None:
@@ -39,18 +49,18 @@ def _advice(payload: dict[str, Any], **overrides: Any) -> str | None:
     )
 
 
-class TestStockInsightAlertDestinationAdvice(TestCase):
+class TestStockInsightAlertDestinationAdvice(SimpleTestCase):
     @parameterized.expand(
         [
-            ("slack", SLACK_DATA, "destinations "),
-            ("webhook", WEBHOOK_DATA, "destinations/webhook "),
-            ("discord", DISCORD_DATA, "destinations/webhook "),
+            ("slack", SLACK, "destinations "),
+            ("webhook", WEBHOOK, "destinations/webhook "),
+            ("discord", DISCORD, "destinations/webhook "),
         ]
     )
     def test_points_a_stock_destination_at_its_native_endpoint(
-        self, _: str, data: AlertDestinationData, path: str
+        self, _: str, payload: dict[str, Any], path: str
     ) -> None:
-        advice = _advice(_stock_payload(data))
+        advice = _advice(payload)
 
         assert advice is not None
         assert f"POST /api/projects/7/alerts/{ALERT_ID}/{path}" in advice
@@ -59,7 +69,7 @@ class TestStockInsightAlertDestinationAdvice(TestCase):
         return {**payload["inputs"], key: {"value": value}}
 
     def test_leaves_alone_a_destination_native_delivery_cannot_reproduce(self) -> None:
-        slack, webhook = _stock_payload(SLACK_DATA), _stock_payload(WEBHOOK_DATA)
+        slack, webhook = SLACK, WEBHOOK
         other_alert_filters = {
             **slack["filters"],
             "properties": [{"key": "alert_id", "value": ALERT_ID, "operator": "is_not", "type": "event"}],
@@ -81,6 +91,14 @@ class TestStockInsightAlertDestinationAdvice(TestCase):
                 },
             ),
             "other event": _advice(slack, filters={**slack["filters"], "events": [{"id": "$pageview"}]}),
+            "per-event restriction": _advice(
+                slack,
+                filters={
+                    **slack["filters"],
+                    "events": [{"id": "$insight_alert_firing", "properties": [{"key": "breaches", "value": "x"}]}],
+                },
+            ),
+            "pagerduty on the firing event": _advice(PAGERDUTY),
             "unknown template": _advice(slack, template_id="template-custom"),
         }
 

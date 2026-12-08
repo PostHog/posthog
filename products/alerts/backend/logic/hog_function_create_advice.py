@@ -20,7 +20,6 @@ _NATIVE_PATH_BY_TYPE: Final[dict[DestinationType, str]] = {
     DestinationType.WEBHOOK: "destinations/webhook",
     DestinationType.DISCORD: "destinations/webhook",
     DestinationType.TEAMS: "destinations/webhook",
-    DestinationType.PAGERDUTY: "destinations/pagerduty",
 }
 
 
@@ -36,7 +35,8 @@ def stock_insight_alert_destination_advice(
     """A pointer to the native endpoint when this create is a stock destination of one insight alert, or None."""
     spec = SPEC_BY_TEMPLATE_ID.get(template_id or "")
     alert_id = _bound_alert_id(filters)
-    if spec is None or alert_id is None:
+    # Native PagerDuty listens on the incident events, so a firing-event PagerDuty function has no equivalent.
+    if spec is None or spec.type not in _NATIVE_PATH_BY_TYPE or alert_id is None:
         return None
     # A refused address is left out too, because the native endpoint refuses it as well.
     if unsaved_hold_backs(
@@ -59,7 +59,10 @@ def stock_insight_alert_destination_advice(
 
 def _bound_alert_id(filters: dict[str, Any]) -> str | None:
     events = filters.get("events") or []
-    if not any(isinstance(event, dict) and event.get("id") in INSIGHT_ALERT_EVENT_IDS for event in events):
+    if not events or not all(
+        isinstance(event, dict) and event.get("id") in INSIGHT_ALERT_EVENT_IDS and not event.get("properties")
+        for event in events
+    ):
         return None
     # Only an exact match on one alert id, and no narrower filter, matches what a native row sends.
     properties = filters.get("properties") or []

@@ -131,8 +131,11 @@ def alert_destination_create_advice(
     mappings: list[JsonValue] | None,
 ) -> list[str]:
     """What the alert products advise about creating this destination through the generic API."""
+    events = filters.get("events")
     event_ids = {
-        event_filter.get("id") for event_filter in filters.get("events") or [] if isinstance(event_filter, dict)
+        event_filter.get("id")
+        for event_filter in (events if isinstance(events, list) else [])
+        if isinstance(event_filter, dict)
     }
     advice = (
         advisor(
