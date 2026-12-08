@@ -24,7 +24,7 @@ from products.data_quality.backend.facade.enums import (
     SubjectType,
     SuiteRunTrigger,
 )
-from products.data_quality.backend.logic.runner import run_check
+from products.data_quality.backend.logic.runner import SUBJECT_NAME_TAKEN, run_check
 from products.data_quality.backend.logic.staged_audit import StagedSubjectOverride
 from products.data_quality.backend.models import DataQualityCheck, DataQualityCheckRun, DataQualitySuiteRun
 from products.warehouse_sources.backend.facade.models import DataWarehouseCredential, DataWarehouseTable
@@ -425,7 +425,7 @@ class TestCheckRunner(BaseTest):
         assert query.call_args.kwargs["bypass_warehouse_access_control"] is not runs_as_author
         assert query.call_args.kwargs["user"] == (self.user if runs_as_author else None)
 
-    def test_an_automated_check_on_a_view_shadowed_by_a_same_name_table_runs_as_its_author(self) -> None:
+    def test_a_check_on_a_view_shadowed_by_a_same_name_table_errors_without_running(self) -> None:
         self._materialize_view()
         DataWarehouseTable.objects.create(
             team=self.team,
@@ -439,10 +439,14 @@ class TestCheckRunner(BaseTest):
         )
         check = self._check(created_by=self.user)
 
-        with patch(RUNNER_QUERY, return_value=_Response(["failure_count", "observed_value"], [0, 0])) as query:
-            run_check(check, suite_run, self.team)
+        with patch(RUNNER_QUERY) as query:
+            outcome = run_check(check, suite_run, self.team)
 
-        assert query.call_args.kwargs["user"] == self.user
+        assert (outcome.status, outcome.error) == (
+            CheckRunStatus.ERRORED,
+            SUBJECT_NAME_TAKEN.format(name="orders"),
+        )
+        query.assert_not_called()
 
     @parameterized.expand([("custom_sql", CheckType.CUSTOM_SQL), ("relationships", CheckType.RELATIONSHIPS)])
     def test_a_manual_referencing_check_without_an_initiator_never_reaches_the_warehouse(

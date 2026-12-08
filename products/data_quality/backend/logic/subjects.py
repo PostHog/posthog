@@ -14,7 +14,7 @@ from posthog.schema import DatabaseSerializedFieldType
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
-from posthog.hogql.database.models import DatabaseField, ExpressionField, Table
+from posthog.hogql.database.models import DatabaseField, ExpressionField, SavedQuery, Table
 from posthog.hogql.errors import BaseHogQLError
 from posthog.hogql.resolver import resolve_types
 
@@ -248,6 +248,15 @@ def reads_only_the_subject(database: Database, team_id: int, subject: SubjectRef
     if _stored_subject_id(table, subject.subject_type) != subject.subject_uuid:
         return False
     return not column_name or _resolves_to_a_stored_field(database, team_id, subject, table, column_name)
+
+
+def subject_name_resolves_to_its_id(database: Database, subject: SubjectRef) -> bool:
+    if subject.subject_type not in (SubjectType.TABLE, SubjectType.VIEW):
+        return True
+    table = database.get_table(subject.queryable_name)
+    if isinstance(table, SavedQuery):
+        return subject.subject_type == SubjectType.VIEW and table.id == subject.subject_uuid
+    return _stored_subject_id(table, subject.subject_type) == subject.subject_uuid
 
 
 def _stored_subject_id(table: Table, subject_type: SubjectType) -> str | None:

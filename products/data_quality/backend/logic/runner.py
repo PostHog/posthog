@@ -39,7 +39,7 @@ from .registry import get_spec
 from .run_records import record_check_run
 from .staged_audit import StagedSubjectOverride, build_staged_database, replayable_failing_rows_query
 from .subject_access import check_type_reads_beyond_subject, pin_referenced_subjects
-from .subjects import reads_only_the_subject, resolve_subject
+from .subjects import reads_only_the_subject, resolve_subject, subject_name_resolves_to_its_id
 from .types.common import within_bounds
 
 QUERY_TYPE = "data_quality_check"
@@ -47,6 +47,10 @@ QUERY_TYPE = "data_quality_check"
 FAILING_STATUSES = (CheckRunStatus.FAILED, CheckRunStatus.ERRORED)
 
 STAGED_FILES_UNREADABLE = "The staged files could not be read, so this data was not audited."
+
+SUBJECT_NAME_TAKEN = (
+    "Another table or view is also named {name}, so this check did not run. Rename one of them to run it."
+)
 
 MAX_CACHED_DATABASES = 4
 
@@ -320,6 +324,8 @@ def _execute_compiled(
         # Falling back to the unmodified database would read the live view and rule on data the
         # publish would not write, so a staged run that cannot repoint errors instead.
         return CheckOutcome(status=CheckRunStatus.ERRORED, error=STAGED_FILES_UNREADABLE)
+    if not subject_name_resolves_to_its_id(database, subject):
+        return _subject_name_taken(subject)
 
     try:
         response = _query(check, subject, compiled, team, authorization, staged, database)
@@ -330,8 +336,14 @@ def _execute_compiled(
         fresh = _database(team, staged, authorization, database_cache)
         if fresh is None or (authorization.bypass and not _reads_only_its_subject(check, subject, team, fresh)):
             raise
+        if not subject_name_resolves_to_its_id(fresh, subject):
+            return _subject_name_taken(subject)
         response = _query(check, subject, compiled, team, authorization, staged, fresh)
     return _interpret(compiled, check.config, response.results, response.columns or [])
+
+
+def _subject_name_taken(subject: SubjectRef) -> CheckOutcome:
+    return CheckOutcome(status=CheckRunStatus.ERRORED, error=SUBJECT_NAME_TAKEN.format(name=subject.name))
 
 
 def _query(

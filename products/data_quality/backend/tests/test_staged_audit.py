@@ -12,6 +12,7 @@ from products.data_quality.backend.facade.api import compile_check
 from products.data_quality.backend.facade.enums import CheckType, SubjectType
 from products.data_quality.backend.logic.contracts import SubjectRef
 from products.data_quality.backend.logic.staged_audit import build_staged_database, replayable_failing_rows_query
+from products.data_quality.backend.logic.subjects import subject_name_resolves_to_its_id
 from products.warehouse_sources.backend.models.credential import DataWarehouseCredential
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
 
@@ -78,6 +79,25 @@ class TestStagedAudit(BaseTest):
         )
 
         assert build_staged_database(self.team, view.id, STAGED_FOLDER) is None
+
+    @parameterized.expand([("own_view", False, True), ("view_shadowed_by_a_synced_table", True, False)])
+    def test_the_staged_database_resolves_the_view_name_to_the_view(
+        self, _name: str, shadowed: bool, resolves_to_view: bool
+    ) -> None:
+        view = self._materialized_view()
+        if shadowed:
+            DataWarehouseTable.objects.create(
+                team=self.team,
+                name="orders",
+                format=DataWarehouseTable.TableFormat.Parquet,
+                url_pattern="s3://bucket/synced_orders",
+                columns={"customer_id": "String"},
+            )
+
+        database = build_staged_database(self.team, view.id, STAGED_FOLDER)
+
+        assert database is not None
+        assert subject_name_resolves_to_its_id(database, self._subject(view)) is resolves_to_view
 
     @parameterized.expand(
         [
