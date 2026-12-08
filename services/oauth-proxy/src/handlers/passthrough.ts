@@ -194,14 +194,18 @@ async function revokeInBothRegions(request: Request, kv: KVNamespace, path: stri
     // A region answers 200 for a token it never issued (RFC 7009 §2.2), so no region hint or
     // first success proves the token is gone: only the issuing region can revoke it.
     const [us, eu] = await Promise.all([revokeIn('us'), revokeIn('eu')])
-    return pickRevokeResponse(us, eu)
+    return pickRevokeResponse(us, eu, mapping !== null)
 }
 
 // A region that answers 429 or 5xx may still hold the token, so its error wins over a 200 and the client retries.
-function pickRevokeResponse(us: Response, eu: Response): Response {
+// Both regions know a mapped client, so any rejection from either one means its token may still be live there.
+function pickRevokeResponse(us: Response, eu: Response, mapped: boolean): Response {
     const unavailable = [us, eu].find((response) => response.status === 429 || response.status >= 500)
     if (unavailable) {
         return unavailable
+    }
+    if (mapped) {
+        return us.ok ? eu : us
     }
     return us.ok ? us : eu.ok ? eu : preferClientError(us, eu)
 }
