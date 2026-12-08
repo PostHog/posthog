@@ -179,17 +179,17 @@ class TestSyntheticPlaylists(APIBaseTest):
             export_context={"session_recording_id": "exported-session-2"},
             created_by_id=self.user.id,
         )
-        ExportedAsset.objects.create(
-            team=self.team,
-            export_format=ExportedAsset.ExportFormat.PNG,
+        create_exported_asset(
+            team_id=self.team.id,
+            export_format="image/png",
             export_context={"session_recording_id": []},
-            created_by=self.user,
+            created_by_id=self.user.id,
         )
-        ExportedAsset.objects.create(
-            team=self.team,
-            export_format=ExportedAsset.ExportFormat.PNG,
+        create_exported_asset(
+            team_id=self.team.id,
+            export_format="image/png",
             export_context={"session_recording_id": 123},
-            created_by=self.user,
+            created_by_id=self.user.id,
         )
 
         playlist = self._get_synthetic_playlist("synthetic-exported")
