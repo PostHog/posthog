@@ -1507,12 +1507,9 @@ def _get_query(
             )
 
         operator = incremental_type_to_operator(incremental_field_type)
-        conditions = [f"`{incremental_field}` {operator} {last_value}", *filter_conditions]
-        query = (
-            f"SELECT {select_clause} FROM {table_ref} "
-            f"WHERE {' AND '.join(conditions)} "
-            f"ORDER BY `{incremental_field}` ASC"
-        )
+        quoted_field = _BQ_QUOTER.quote(incremental_field)
+        conditions = [f"{quoted_field} {operator} {last_value}", *filter_conditions]
+        query = f"SELECT {select_clause} FROM {table_ref} WHERE {' AND '.join(conditions)} ORDER BY {quoted_field} ASC"
         return query, query_parameters
 
     if filter_conditions:

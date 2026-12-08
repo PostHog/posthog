@@ -86,8 +86,8 @@ PAGED_READ_INITIAL_ROWS = 500_000
 PAGED_READ_MIN_ROWS = 1_000
 
 # Quoter for user-supplied row-filter column names — the allowlist-validated
-# safety rail the shared predicate renderer expects. Trusted internal
-# identifiers (table/incremental columns) keep using `_quote_identifier`.
+# safety rail the shared predicate renderer expects. Table and incremental
+# column names keep using `_quote_identifier`, which escapes instead.
 _ROW_FILTER_IDENTIFIER_QUOTER = BacktickIdentifierQuoter()
 
 
@@ -132,13 +132,12 @@ NOT_A_CLICKHOUSE_HTTP_RESPONSE = (
 def _quote_identifier(identifier: str) -> str:
     """Quote a ClickHouse identifier with backticks.
 
-    ClickHouse allows arbitrary identifiers when wrapped in backticks. We
-    escape backticks inside the name and refuse identifiers containing
-    null bytes — both of which would be unusable in any sane schema.
+    ClickHouse reads backslash escapes inside backticks, so a backslash left
+    unescaped can close the identifier early. Null bytes are refused.
     """
     if "\x00" in identifier:
         raise ValueError(f"identifier contains null byte: {identifier!r}")
-    escaped = identifier.replace("`", "``")
+    escaped = identifier.replace("\\", "\\\\").replace("`", "``")
     return f"`{escaped}`"
 
 

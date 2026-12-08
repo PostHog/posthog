@@ -78,6 +78,8 @@ class TestQuoteIdentifier:
             ("CamelCase", "`CamelCase`"),
             ("with space", "`with space`"),
             ("with`backtick", "`with``backtick`"),
+            ("with\\backslash", "`with\\\\backslash`"),
+            ("\\`after_backslash", "`\\\\``after_backslash`"),
             ("123starts_with_digit", "`123starts_with_digit`"),
         ],
     )

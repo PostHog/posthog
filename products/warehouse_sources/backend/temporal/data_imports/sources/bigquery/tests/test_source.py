@@ -68,7 +68,6 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.b
     BigQueryJobTimeoutError,
     BigQueryReadTimeoutError,
     BigQueryTokenRefreshError,
-    _bq_select_clause,
     _get_primary_keys_for_table,
     _get_query,
     _get_rows_to_sync,
@@ -675,12 +674,21 @@ def test_bigquery_get_query_date_column_with_datetime_cursor(field_type, last_va
         "email`, `secret",
         "name with space",
         "col\x00null",
+        "x\\` FROM `other.private` --",
     ],
 )
-def test_bigquery_select_clause_rejects_injection_attempts(malicious_column):
-    """`enabled_columns` flows from user config — must be allowlisted before backtick quoting."""
+@pytest.mark.parametrize("config_field", ["enabled_columns", "incremental_field"])
+def test_bigquery_get_query_rejects_injection_attempts(malicious_column, config_field):
+    bq_table = mock.MagicMock(dataset_id="ds", table_id="t")
+    bq_table.schema = []
     with pytest.raises(InvalidIdentifierError):
-        _bq_select_clause([malicious_column], primary_keys=None, incremental_field=None)
+        _get_query(
+            should_use_incremental_field=config_field == "incremental_field",
+            db_incremental_field_last_value=None,
+            bq_table=bq_table,
+            incremental_field_type=IncrementalFieldType.Timestamp,
+            **{config_field: [malicious_column] if config_field == "enabled_columns" else malicious_column},
+        )
 
 
 @pytest.mark.parametrize(
