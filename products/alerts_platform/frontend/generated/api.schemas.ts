@@ -736,6 +736,8 @@ export interface DataQualityAlertConfigApi {
     /**
      * Watches every check that carries one of these tags. Matching ignores case.
      * @maxItems 50
+     * @items.minLength 1
+     * @items.maxLength 255
      */
     tags?: string[]
     /** error alerts only on error-severity checks. warn also alerts on warn-severity checks. */

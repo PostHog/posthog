@@ -39479,10 +39479,19 @@ export namespace Schemas {
       /**
          * Watches every check that carries one of these tags. Matching ignores case.
          * @maxItems 50
+         * @items.minLength 1
+         * @items.maxLength 255
          */
       tags?: string[];
       /** error alerts only on error-severity checks. warn also alerts on warn-severity checks. */
       min_severity?: DataQualityCheckSeverityEnum;
+    }
+
+    export interface DataQualityAlertDestination {
+      /** Where the alert sends: slack, webhook, teams, discord, or pagerduty. */
+      type: string;
+      /** The Slack channel name, or empty for a destination that has none. */
+      name: string;
     }
 
     /**
@@ -39850,10 +39859,8 @@ export namespace Schemas {
     }
 
     export interface DataQualityFailingCheckCount {
-      /** Where the alert sends: slack, webhook, teams, discord, or pagerduty. */
-      type: string;
-      /** The Slack channel name, or empty for a destination that has none. */
-      name: string;
+      /** Enabled checks whose last run reported a failure. */
+      count: number;
     }
 
     export interface DataQualityFailureAlert {
@@ -39862,7 +39869,7 @@ export namespace Schemas {
       /** Name of the alert. */
       name: string;
       /** The alert's enabled destinations. */
-      destinations: DataQualityFailingCheckCount[];
+      destinations: DataQualityAlertDestination[];
     }
 
     /**
@@ -59222,11 +59229,6 @@ export namespace Schemas {
       SeverityText: 'severity_text',
       ServiceName: 'service_name',
     } as const;
-
-    export interface FailingCheckCount {
-      /** Enabled checks whose last run reported a failure. */
-      count: number;
-    }
 
     /**
      * * `generating_source` - generating_source

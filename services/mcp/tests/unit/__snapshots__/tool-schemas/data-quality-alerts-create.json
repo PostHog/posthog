@@ -66,6 +66,7 @@
                     "default": [],
                     "description": "Watch every check that carries one of these tags. Matching ignores case.",
                     "items": {
+                        "maxLength": 255,
                         "minLength": 1,
                         "type": "string"
                     },

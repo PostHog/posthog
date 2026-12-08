@@ -20,6 +20,7 @@ import type {
     DataQualityChecksOutputSchemaRetrieveParams,
     DataQualityChecksScheduleRetrieveParams,
     DataQualityChecksSubjectsListParams,
+    DataQualityFailingCheckCountApi,
     DataQualityFailureAlertApi,
     DataQualityMetricSubjectApi,
     DataQualityOutputSchemaApi,
@@ -29,7 +30,6 @@ import type {
     DataQualitySubjectHealthApi,
     DataQualitySubjectScheduleApi,
     DataQualitySuiteRunApi,
-    FailingCheckCountApi,
     PaginatedDataQualityOverviewCheckListApi,
     PaginatedDataQualitySuiteRunListApi,
     PatchedDataQualityCheckApi,
@@ -182,7 +182,7 @@ export const getDataQualityChecksFailureAlertsListUrl = (projectId: string, id: 
 }
 
 /**
- * The enabled data quality alerts that would send this check's failures, with their destinations. Alerts whose creator is deactivated are left out.
+ * The enabled data quality alerts you can read that would send this check's failures, with the destinations that hear a failure. Alerts whose creator can no longer see the check are left out.
  */
 export const dataQualityChecksFailureAlertsList = async (
     projectId: string,
@@ -274,8 +274,8 @@ export const getDataQualityChecksFailingCountRetrieveUrl = (projectId: string) =
 export const dataQualityChecksFailingCountRetrieve = async (
     projectId: string,
     options?: RequestInit
-): Promise<FailingCheckCountApi> => {
-    return apiMutator<FailingCheckCountApi>(getDataQualityChecksFailingCountRetrieveUrl(projectId), {
+): Promise<DataQualityFailingCheckCountApi> => {
+    return apiMutator<DataQualityFailingCheckCountApi>(getDataQualityChecksFailingCountRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
     })

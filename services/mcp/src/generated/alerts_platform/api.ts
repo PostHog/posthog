@@ -69,6 +69,8 @@ export const platformAlertsCreateBodyOneNameMax = 255
 export const platformAlertsCreateBodyOneEnabledDefault = true
 export const platformAlertsCreateBodyOneSourceConfigOneCheckIdsMax = 100
 
+export const platformAlertsCreateBodyOneSourceConfigOneTagsItemMax = 255
+
 export const platformAlertsCreateBodyOneSourceConfigOneTagsMax = 50
 
 export const platformAlertsCreateBodyOneSourceConfigOneMinSeverityDefault = `error`
@@ -309,7 +311,7 @@ export const PlatformAlertsCreateBody = () => zod.union([
                             'Checks the alert watches. With tags, a check matches when it is listed here or carries one of the tags. Both empty watches every check in the project, including checks added later. The grouping must be by_result_labels with keys [check_id].'
                         ),
                     tags: zod
-                        .array(zod.string())
+                        .array(zod.string().min(1).max(platformAlertsCreateBodyOneSourceConfigOneTagsItemMax))
                         .max(platformAlertsCreateBodyOneSourceConfigOneTagsMax)
                         .optional()
                         .describe('Watches every check that carries one of these tags. Matching ignores case.'),
@@ -5045,6 +5047,8 @@ export const platformAlertsPartialUpdateBodyOneNameMax = 255
 
 export const platformAlertsPartialUpdateBodyOneSourceConfigOneCheckIdsMax = 100
 
+export const platformAlertsPartialUpdateBodyOneSourceConfigOneTagsItemMax = 255
+
 export const platformAlertsPartialUpdateBodyOneSourceConfigOneTagsMax = 50
 
 export const platformAlertsPartialUpdateBodyOneSourceConfigOneMinSeverityDefault = `error`
@@ -5266,7 +5270,7 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                             'Checks the alert watches. With tags, a check matches when it is listed here or carries one of the tags. Both empty watches every check in the project, including checks added later. The grouping must be by_result_labels with keys [check_id].'
                         ),
                     tags: zod
-                        .array(zod.string())
+                        .array(zod.string().min(1).max(platformAlertsPartialUpdateBodyOneSourceConfigOneTagsItemMax))
                         .max(platformAlertsPartialUpdateBodyOneSourceConfigOneTagsMax)
                         .optional()
                         .describe('Watches every check that carries one of these tags. Matching ignores case.'),
