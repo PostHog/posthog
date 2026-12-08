@@ -2506,6 +2506,7 @@ class TestCanvasState(CanvasAPIBaseTest):
         assert self._set_state(canvas_id, "user", "draft", "mine").status_code == status.HTTP_200_OK
         # Publishing now rejects these capabilities, so write them the way an older publish stored them.
         version = CanvasSourceVersion.objects.unscoped().get(canvas_id=canvas_id)
+        assert version.capabilities is not None
         capabilities = {**version.capabilities, **extra}
         capabilities["posthog"] = {**capabilities["posthog"], **posthog_extra}
         CanvasSourceVersion.objects.unscoped().filter(id=version.id).update(capabilities=capabilities)
