@@ -42,6 +42,7 @@ import { SurveyRatingScaleValue, WEB_SAFE_FONTS } from 'scenes/surveys/constants
 import type {
     ErrorTrackingAIFeatureEnumApi,
     FlagEvaluationsModeEnumApi,
+    OrganizationApi,
     OrganizationMemberNoticeApi,
     OrganizationExternalProjectLinkApi,
     OrganizationTeamBasicApi,
@@ -676,6 +677,7 @@ export interface OrganizationType extends OrganizationBasicType {
     ip_restrictions_warning?: string | null
     metadata?: OrganizationMetadata
     member_count: number
+    human_member_count?: OrganizationApi['human_member_count']
     default_anonymize_ips?: boolean
     default_role_id?: string | null
     external_project_links?: OrganizationExternalProjectLinkApi[]

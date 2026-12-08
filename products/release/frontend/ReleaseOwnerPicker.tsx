@@ -26,8 +26,8 @@ const NO_OWNER = 'none'
 export function ReleaseOwnerPicker({ row }: { row: ReleaseRow }): JSX.Element {
     const { user, releasesLoading } = useValues(releaseLogic)
     const { updateRelease } = useActions(releaseLogic)
-    const { meFirstMembers } = useValues(membersLogic({ excludeServiceAccounts: true }))
-    const { ensureAllMembersLoaded } = useActions(membersLogic({ excludeServiceAccounts: true }))
+    const { meFirstMembers } = useValues(membersLogic({ userType: 'human' }))
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ userType: 'human' }))
     const triggerRef = useRef<HTMLButtonElement>(null)
     // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [pendingOwnerId, setPendingOwnerId] = useState<number | null | undefined>(undefined)

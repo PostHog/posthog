@@ -35,8 +35,8 @@ export function MetricOwnerCombobox({
     loading,
     disabledReason,
 }: MetricOwnerComboboxProps): JSX.Element {
-    const { meFirstMembers } = useValues(membersLogic({ excludeServiceAccounts: true }))
-    const { ensureAllMembersLoaded } = useActions(membersLogic({ excludeServiceAccounts: true }))
+    const { meFirstMembers } = useValues(membersLogic({ userType: 'human' }))
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ userType: 'human' }))
     const triggerRef = useRef<HTMLButtonElement>(null)
     const optionLabels = new Map<string, string>([
         [UNASSIGNED, 'Unassigned'],

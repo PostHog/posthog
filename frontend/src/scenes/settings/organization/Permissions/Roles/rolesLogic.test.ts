@@ -37,6 +37,6 @@ describe('rolesLogic', () => {
             expect.arrayContaining([MOCK_DEFAULT_ORGANIZATION_MEMBER.user.uuid, serviceAccount.user.uuid])
         )
         expect(memberRequests).toHaveLength(1)
-        expect(new URL(memberRequests[0]).searchParams.get('exclude_service_accounts')).not.toBe('true')
+        expect(new URL(memberRequests[0]).searchParams.get('user_type')).toBeNull()
     })
 })

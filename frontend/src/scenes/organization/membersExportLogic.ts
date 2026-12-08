@@ -103,7 +103,7 @@ export const membersExportLogic = kea<membersExportLogicType>([
     path(['scenes', 'organization', 'membersExportLogic']),
     connect(() => ({
         values: [
-            membersLogic({ excludeServiceAccounts: true }),
+            membersLogic({ userType: 'human' }),
             ['sortedMembers', 'membersLoading'],
             organizationLogic,
             ['currentOrganization'],

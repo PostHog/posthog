@@ -69,10 +69,10 @@ export const customerTasksAssigneeDropdownLogic: LogicWrapper<customerTasksAssig
             values: [
                 rolesLogic,
                 ['roles', 'rolesLoading'],
-                membersLogic({ excludeServiceAccounts: true }),
+                membersLogic({ userType: 'human' }),
                 ['me', 'meFirstMembers', 'membersLoading'],
             ],
-            actions: [membersLogic({ excludeServiceAccounts: true }), ['ensureAllMembersLoaded']],
+            actions: [membersLogic({ userType: 'human' }), ['ensureAllMembersLoaded']],
         })),
         actions({
             setSearch: (search: string) => ({ search }),

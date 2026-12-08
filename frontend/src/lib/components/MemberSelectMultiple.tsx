@@ -10,30 +10,30 @@ import { fullNameOrEmail } from 'lib/utils/strings'
 import { membersLogic } from '~/models/membersLogic'
 import { UserBasicType } from '~/types'
 
+import type { MembersListUserType } from 'products/platform_features/frontend/generated/api.schemas'
+
 type UserIdType = string | number
 
 export type MemberSelectMultipleProps = {
-    excludeServiceAccounts?: boolean
+    userType?: MembersListUserType
     idKey: 'email' | 'uuid' | 'id'
     value: UserIdType[]
     onChange: (values: UserBasicType[]) => void
 }
 
-export function MemberSelectMultiple({
-    idKey,
-    value,
-    onChange,
-    excludeServiceAccounts = false,
-}: MemberSelectMultipleProps): JSX.Element {
-    const { meFirstMembers, membersLoading } = useValues(membersLogic({ excludeServiceAccounts }))
+export function MemberSelectMultiple({ idKey, value, onChange, userType }: MemberSelectMultipleProps): JSX.Element {
+    const { meFirstMembers, membersLoading } = useValues(membersLogic({ userType }))
 
-    const { ensureAllMembersLoaded } = useActions(membersLogic({ excludeServiceAccounts }))
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ userType }))
     useOnMountEffect(ensureAllMembersLoaded)
     const quillSurface = useQuillSurface()
 
     const options = meFirstMembers.map((member) => ({
         key: member.user[idKey].toString(),
-        label: fullNameOrEmail(member.user),
+        label:
+            member.user.type === 'service_account'
+                ? `${fullNameOrEmail(member.user)} (service account: ${member.user.email})`
+                : fullNameOrEmail(member.user),
         value: member.user[idKey].toString(),
     }))
 

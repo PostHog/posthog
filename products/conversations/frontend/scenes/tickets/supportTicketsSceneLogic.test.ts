@@ -588,9 +588,7 @@ describe('supportTicketsSceneLogic', () => {
             logic = supportTicketsSceneLogic()
             logic.mount()
 
-            await expectLogic(membersLogic({ excludeServiceAccounts: true })).toDispatchActions([
-                'loadAllMembersSuccess',
-            ])
+            await expectLogic(membersLogic({ userType: 'human' })).toDispatchActions(['loadAllMembersSuccess'])
 
             expect(
                 assigneeSelectLogic.values.resolveAssignee({

@@ -156,23 +156,20 @@ describe('membersLogic', () => {
         }
         userLogic.actions.loadUserSuccess({
             ...MOCK_DEFAULT_USER,
-            organization: { ...MOCK_DEFAULT_ORGANIZATION, member_count: 1 },
+            organization: { ...MOCK_DEFAULT_ORGANIZATION, member_count: 2, human_member_count: 1 },
         })
         let serviceAccountName = 'Automation'
         useMocks({
             get: {
                 '/api/organizations/:organization/members/': ({ request }) => {
                     const params = new URL(request.url).searchParams
-                    const members =
-                        params.get('exclude_service_accounts') !== 'true'
-                            ? [
-                                  MOCK_DEFAULT_ORGANIZATION_MEMBER,
-                                  {
-                                      ...serviceAccount,
-                                      user: { ...serviceAccount.user, first_name: serviceAccountName },
-                                  },
-                              ]
-                            : [MOCK_DEFAULT_ORGANIZATION_MEMBER]
+                    const members = [
+                        MOCK_DEFAULT_ORGANIZATION_MEMBER,
+                        { ...serviceAccount, user: { ...serviceAccount.user, first_name: serviceAccountName } },
+                    ].filter(
+                        (member) =>
+                            !params.has('user_type') || (member.user.type ?? 'human') === params.get('user_type')
+                    )
                     const filtered = members.filter(
                         (member) => !params.get('search') || member.user.first_name.includes(params.get('search')!)
                     )
@@ -187,13 +184,19 @@ describe('membersLogic', () => {
                 },
             },
         })
-        const humans = membersLogic({ excludeServiceAccounts: true })
+        const humans = membersLogic({ userType: 'human' })
         humans.mount()
 
         await expectLogic(humans, () => humans.actions.loadAllMembers()).toFinishAllListeners()
         await expectLogic(logic, () => logic.actions.loadAllMembers()).toFinishAllListeners()
         expect(humans.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
         expect(logic.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER, serviceAccount])
+        const services = membersLogic({ userType: 'service_account' })
+        services.mount()
+        await expectLogic(services, () => services.actions.loadAllMembers()).toFinishAllListeners()
+        expect(services.values.members).toEqual([serviceAccount])
+        expect(logic.values.members).toHaveLength(2)
+        expect(humans.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
         expect(logic.values.memberCount).toBe(1)
         await expectLogic(humans, () => humans.actions.setSearch('Automation')).toDispatchActions([
             'loadSearchedMembersSuccess',
@@ -216,6 +219,60 @@ describe('membersLogic', () => {
         expect(humans.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
     })
 
+    it('bounds each member load to eleven requests', async () => {
+        let requests = 0
+        useMocks({
+            get: {
+                '/api/organizations/:organization/members/': () => {
+                    requests++
+                    return { results: [MOCK_DEFAULT_ORGANIZATION_MEMBER], next: '/next' }
+                },
+            },
+        })
+        await expectLogic(logic, () => logic.actions.loadAllMembers()).toFinishAllListeners()
+        expect(requests).toBe(11)
+    })
+
+    it('stops paging a search as soon as it is replaced', async () => {
+        const searches: string[] = []
+        useMocks({
+            get: {
+                '/api/organizations/:organization/members/': ({ request }) => {
+                    const search = new URL(request.url).searchParams.get('search') ?? ''
+                    searches.push(search)
+                    if (search === 'old') {
+                        logic.actions.setSearch('new')
+                        return { results: [MOCK_SECOND_ORGANIZATION_MEMBER], next: '/next' }
+                    }
+                    return { results: [MOCK_DEFAULT_ORGANIZATION_MEMBER], next: null }
+                },
+            },
+        })
+        await expectLogic(logic, () => logic.actions.setSearch('old')).toFinishAllListeners()
+        expect(searches).toEqual(['old', 'new'])
+        expect(logic.values.searchedMembers).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
+    })
+
+    it('refreshes an active search and discards results started before invalidation', async () => {
+        let invalidated = false
+        useMocks({
+            get: {
+                '/api/organizations/:organization/members/': ({ request }) => {
+                    const search = new URL(request.url).searchParams.get('search')
+                    if (search && !invalidated) {
+                        invalidated = true
+                        logic.actions.refreshMembers()
+                        return { results: [MOCK_SECOND_ORGANIZATION_MEMBER], next: '/next' }
+                    }
+                    return { results: [MOCK_DEFAULT_ORGANIZATION_MEMBER], next: null }
+                },
+            },
+        })
+        await expectLogic(logic, () => logic.actions.setSearch('member')).toFinishAllListeners()
+        expect(logic.values.members).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
+        expect(logic.values.searchedMembers).toEqual([MOCK_DEFAULT_ORGANIZATION_MEMBER])
+    })
+
     describe('postRemoveMember', () => {
         beforeEach(() => {
             silenceKeaLoadersErrors()
@@ -232,7 +289,7 @@ describe('membersLogic', () => {
                 logic.actions.loadAllMembers()
             }).toFinishAllListeners()
 
-            const humans = membersLogic({ excludeServiceAccounts: true })
+            const humans = membersLogic({ userType: 'human' })
             humans.mount()
             await expectLogic(humans, () => humans.actions.loadAllMembers()).toFinishAllListeners()
             await expectLogic(logic, () => logic.actions.setSearch('Rose')).toDispatchActions([
@@ -242,7 +299,7 @@ describe('membersLogic', () => {
                 'loadSearchedMembersSuccess',
             ])
             expect(logic.values.memberCount).toBe(2)
-            const updatedOrganization = { ...MOCK_DEFAULT_ORGANIZATION, member_count: 1 }
+            const updatedOrganization = { ...MOCK_DEFAULT_ORGANIZATION, member_count: 1, human_member_count: 1 }
             useMocks({
                 get: {
                     '/api/organizations/@current/': updatedOrganization,

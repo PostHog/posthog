@@ -47,7 +47,7 @@ export function PeopleList({
             {listed.length === 0 && <span className="text-tertiary">nobody yet</span>}
             {canEdit && (
                 <MemberSelect
-                    excludeServiceAccounts
+                    userType="human"
                     value={null}
                     allowNone={false}
                     excludedMembers={listed.map((person) => person.user.id)}

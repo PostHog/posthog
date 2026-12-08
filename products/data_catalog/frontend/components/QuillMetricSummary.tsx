@@ -41,8 +41,8 @@ function Initial({ name }: { name: string }): JSX.Element {
 }
 
 export function QuillMetricSummary({ metric, saving, onSaveUnit, onSaveOwner }: QuillMetricSummaryProps): JSX.Element {
-    const { meFirstMembers } = useValues(membersLogic({ excludeServiceAccounts: true }))
-    const { ensureAllMembersLoaded } = useActions(membersLogic({ excludeServiceAccounts: true }))
+    const { meFirstMembers } = useValues(membersLogic({ userType: 'human' }))
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ userType: 'human' }))
     useOnMountEffect(() => {
         ensureAllMembersLoaded()
     })

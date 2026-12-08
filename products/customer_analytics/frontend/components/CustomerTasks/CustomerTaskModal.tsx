@@ -163,7 +163,7 @@ export function CustomerTaskModal({ logic, context }: CustomerTaskModalProps): J
                 <div className="flex flex-col gap-1">
                     <LemonLabel>Assignee (optional)</LemonLabel>
                     <MemberSelect
-                        excludeServiceAccounts
+                        userType="human"
                         value={draftAssignedTo?.id ?? null}
                         defaultLabel="Unassigned"
                         type="secondary"

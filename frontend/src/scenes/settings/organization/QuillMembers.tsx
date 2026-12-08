@@ -48,15 +48,13 @@ import { QuillMemberProjectAccessDialog } from './QuillMemberProjectAccessDialog
 const MEMBERS_PER_PAGE = 50
 
 export function QuillMembers(): JSX.Element | null {
-    const { filteredMembers, members, membersLoading, search } = useValues(
-        membersLogic({ excludeServiceAccounts: true })
-    )
+    const { filteredMembers, members, membersLoading, search } = useValues(membersLogic({ userType: 'human' }))
     const { projectAccess } = useValues(memberProjectAccessLogic)
     const { downloadMembersListDisabledReason } = useValues(membersExportLogic)
     const { currentOrganization } = useValues(organizationLogic)
     const { preflight } = useValues(preflightLogic)
     const { user } = useValues(userLogic)
-    const { setSearch } = useActions(membersLogic({ excludeServiceAccounts: true }))
+    const { setSearch } = useActions(membersLogic({ userType: 'human' }))
     const { downloadMembersList } = useActions(membersExportLogic)
     const { updateOrganization } = useActions(organizationLogic)
     const { openTwoFactorSetupModal } = useActions(twoFactorLogic)
@@ -66,7 +64,7 @@ export function QuillMembers(): JSX.Element | null {
         currentOrganization?.members_can_see_org_members === false &&
         !!adminRestrictionReason &&
         !!members?.length &&
-        members.length < currentOrganization.member_count
+        members.length < (currentOrganization.human_member_count ?? members.length)
 
     // Highest level first, matching the default sort of the members table
     const sortedMembers = useMemo(

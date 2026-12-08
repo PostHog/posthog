@@ -10,11 +10,13 @@ import { fullName } from 'lib/utils/strings'
 import { membersLogic } from '~/models/membersLogic'
 import { UserBasicType } from '~/types'
 
+import type { MembersListUserType } from 'products/platform_features/frontend/generated/api.schemas'
+
 import { MemberSelectOptions } from './MemberSelectOptions'
 import { QuillMemberSelect } from './QuillMemberSelect'
 
 export type MemberSelectProps = {
-    excludeServiceAccounts?: boolean
+    userType?: MembersListUserType
     defaultLabel?: string
     allowNone?: boolean
     extraOptions?: { label: string; onClick: () => void }[]
@@ -30,7 +32,7 @@ export type MemberSelectProps = {
 }
 
 export function MemberSelect({
-    excludeServiceAccounts = false,
+    userType,
     defaultLabel = 'Any user',
     allowNone = true,
     extraOptions = [],
@@ -44,10 +46,8 @@ export function MemberSelect({
     children,
     ...buttonProps
 }: MemberSelectProps & Pick<LemonButtonProps, 'type' | 'size'>): JSX.Element {
-    const { me, selectableMembers, meFirstMembers, search, membersLoading } = useValues(
-        membersLogic({ excludeServiceAccounts })
-    )
-    const { ensureAllMembersLoaded, setSearch } = useActions(membersLogic({ excludeServiceAccounts }))
+    const { me, selectableMembers, meFirstMembers, search, membersLoading } = useValues(membersLogic({ userType }))
+    const { ensureAllMembersLoaded, setSearch } = useActions(membersLogic({ userType }))
     const [showPopover, setShowPopover] = useState(false)
     const [optionSearch, setOptionSearch] = useState('')
     const quillSurface = useQuillSurface()

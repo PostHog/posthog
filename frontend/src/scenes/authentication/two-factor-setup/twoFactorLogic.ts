@@ -280,7 +280,7 @@ export const twoFactorLogic = kea<twoFactorLogicType>([
         actions: [
             userLogic,
             ['loadUser', 'addFullStageUserFieldsSuccess'],
-            membersLogic({ excludeServiceAccounts: true }),
+            membersLogic({ userType: 'human' }),
             ['loadAllMembers'],
         ],
     })),

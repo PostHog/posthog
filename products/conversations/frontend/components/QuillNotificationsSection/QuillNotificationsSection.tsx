@@ -52,7 +52,7 @@ export function QuillNotificationsSection({
                             </FieldDescription>
                         </FieldContent>
                         <MemberSelectMultiple
-                            excludeServiceAccounts
+                            userType="human"
                             idKey="id"
                             value={notificationRecipients}
                             onChange={onNotificationRecipientsChange}

@@ -176,7 +176,7 @@ export function AccountRelationshipsExpansion({
                         data-attr="account-relationships-assign-definition"
                     />
                     <MemberSelect
-                        excludeServiceAccounts
+                        userType="human"
                         value={null}
                         allowNone={false}
                         onChange={(user) => user && assignDefinition && assignRelationship(assignDefinition, user)}

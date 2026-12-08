@@ -36,8 +36,8 @@ interface TodaySessionHandoffDialogProps {
 
 export function TodaySessionHandoffDialog({ sessionId }: TodaySessionHandoffDialogProps): JSX.Element {
     const { user } = useValues(userLogic)
-    const { meFirstMembers } = useValues(membersLogic({ excludeServiceAccounts: true }))
-    const { ensureAllMembersLoaded } = useActions(membersLogic({ excludeServiceAccounts: true }))
+    const { meFirstMembers } = useValues(membersLogic({ userType: 'human' }))
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ userType: 'human' }))
     const { handoffUser, pendingSessionIds } = useValues(todaySessionMenuLogic)
     const { closeHandoff, setHandoffUser, handOffSession } = useActions(todaySessionMenuLogic)
     const pending = pendingSessionIds.includes(sessionId)

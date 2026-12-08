@@ -497,13 +497,13 @@ export const commentsLogic = kea<commentsLogicType>([
         actions: [
             sidePanelDiscussionLogic,
             ['incrementCommentCount', 'scrollToLastComment'],
-            membersLogic({ excludeServiceAccounts: true }),
+            membersLogic({ userType: 'human' }),
             ['ensureAllMembersLoaded'],
         ],
         values: [
             userLogic,
             ['user'],
-            membersLogic({ excludeServiceAccounts: true }),
+            membersLogic({ userType: 'human' }),
             ['meFirstMembers'],
             teamLogic,
             ['currentProjectId'],

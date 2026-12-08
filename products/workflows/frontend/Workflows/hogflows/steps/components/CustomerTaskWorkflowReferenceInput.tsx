@@ -33,8 +33,8 @@ export function CustomerTaskWorkflowReferenceInput({
     const logic = customerTaskWorkflowAccountLogic({ id, projectId })
     const { choices, choicesLoading } = useValues(logic)
     const { loadChoices } = useActions(logic)
-    const { members, meFirstMembers, membersLoading } = useValues(membersLogic({ excludeServiceAccounts: true }))
-    const { ensureAllMembersLoaded } = useActions(membersLogic({ excludeServiceAccounts: true }))
+    const { members, meFirstMembers, membersLoading } = useValues(membersLogic({ userType: 'human' }))
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ userType: 'human' }))
     const isAccount = schema.key === 'account_id'
     const rawValue = input.value == null ? '' : String(input.value)
     const accountId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawValue) ? rawValue : null
@@ -109,7 +109,7 @@ export function CustomerTaskWorkflowReferenceInput({
                         )
                     ) : (
                         <MemberSelect
-                            excludeServiceAccounts
+                            userType="human"
                             value={memberId}
                             defaultLabel="Unassigned"
                             type="secondary"

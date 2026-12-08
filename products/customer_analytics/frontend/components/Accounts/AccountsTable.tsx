@@ -173,7 +173,7 @@ function RelationshipCell({
     return (
         <div data-attr={`accounts-${column}-cell`}>
             <MemberSelect
-                excludeServiceAccounts
+                userType="human"
                 value={userIds[0] ?? null}
                 defaultLabel="Unassigned"
                 onChange={(user) => accountId && updateAccountRole(accountId, column, user)}

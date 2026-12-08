@@ -216,6 +216,7 @@ export const MOCK_DEFAULT_ORGANIZATION: OrganizationType = {
     metadata: {},
     available_product_features: [],
     member_count: 2,
+    human_member_count: 2,
     logo_media_id: null,
     is_active: true,
     is_not_active_reason: null,

@@ -6,11 +6,13 @@ import { LemonButton } from 'lib/lemon-ui/LemonButton'
 
 import { membersLogic } from '~/models/membersLogic'
 
+import type { MembersListUserType } from 'products/platform_features/frontend/generated/api.schemas'
+
 import { MemberSelectMultipleOptions } from './MemberSelectMultipleOptions'
 import { useMemberFilterClearAction } from './useMemberFilterClearAction'
 
 export type MemberSelectMultiplePopoverProps = {
-    excludeServiceAccounts?: boolean
+    userType?: MembersListUserType
     /** Currently selected member user ids. */
     value: number[]
     onChange: (value: number[]) => void
@@ -28,14 +30,14 @@ export type MemberSelectMultiplePopoverProps = {
  * use `MemberSelectMultiple`.
  */
 export function MemberSelectMultiplePopover({
-    excludeServiceAccounts = false,
+    userType,
     value,
     onChange,
     label = 'Created by',
     borderless = false,
 }: MemberSelectMultiplePopoverProps): JSX.Element {
-    const { me } = useValues(membersLogic({ excludeServiceAccounts }))
-    const { ensureAllMembersLoaded, setSearch } = useActions(membersLogic({ excludeServiceAccounts }))
+    const { me } = useValues(membersLogic({ userType }))
+    const { ensureAllMembersLoaded, setSearch } = useActions(membersLogic({ userType }))
 
     const hasSelection = value.length > 0
     const isFilteredToCurrentUser = hasSelection && value.length === 1 && value[0] === me?.user.id
@@ -54,13 +56,7 @@ export function MemberSelectMultiplePopover({
                     setSearch('')
                 }
             }}
-            overlay={
-                <MemberSelectMultipleOptions
-                    excludeServiceAccounts={excludeServiceAccounts}
-                    value={value}
-                    onChange={onChange}
-                />
-            }
+            overlay={<MemberSelectMultipleOptions userType={userType} value={value} onChange={onChange} />}
         >
             <LemonButton
                 ref={triggerRef}

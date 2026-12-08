@@ -40,7 +40,7 @@ import { QuillMembers } from './QuillMembers'
 function ActionsComponent(_: any, member: OrganizationMemberType): JSX.Element | null {
     const { user } = useValues(userLogic)
     const { currentOrganization } = useValues(organizationLogic)
-    const { changeMemberAccessLevel } = useActions(membersLogic({ excludeServiceAccounts: true }))
+    const { changeMemberAccessLevel } = useActions(membersLogic({ userType: 'human' }))
     const { open: openOffboarding } = useActions(memberOffboardingLogic)
     const { openProjectAccessModal } = useActions(memberProjectAccessLogic)
 
@@ -145,15 +145,13 @@ function ProjectAccessCell({ member }: { member: OrganizationMemberType }): JSX.
 }
 
 export function Members(): JSX.Element | null {
-    const { filteredMembers, members, membersLoading, search } = useValues(
-        membersLogic({ excludeServiceAccounts: true })
-    )
+    const { filteredMembers, members, membersLoading, search } = useValues(membersLogic({ userType: 'human' }))
     const { projectAccess } = useValues(memberProjectAccessLogic)
     const { downloadMembersListDisabledReason } = useValues(membersExportLogic)
     const { currentOrganization } = useValues(organizationLogic)
     const { preflight } = useValues(preflightLogic)
     const { user } = useValues(userLogic)
-    const { setSearch, ensureAllMembersLoaded } = useActions(membersLogic({ excludeServiceAccounts: true }))
+    const { setSearch, ensureAllMembersLoaded } = useActions(membersLogic({ userType: 'human' }))
     const { downloadMembersList } = useActions(membersExportLogic)
     const { updateOrganization } = useActions(organizationLogic)
     const { openTwoFactorSetupModal } = useActions(twoFactorLogic)
@@ -163,7 +161,7 @@ export function Members(): JSX.Element | null {
         currentOrganization?.members_can_see_org_members === false &&
         !!adminRestrictionReason &&
         !!members?.length &&
-        members.length < currentOrganization.member_count
+        members.length < (currentOrganization.human_member_count ?? members.length)
 
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 

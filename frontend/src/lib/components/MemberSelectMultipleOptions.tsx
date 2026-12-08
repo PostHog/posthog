@@ -6,12 +6,14 @@ import { LemonButton, LemonInput } from '@posthog/lemon-ui'
 
 import { membersLogic } from '~/models/membersLogic'
 
+import type { MembersListUserType } from 'products/platform_features/frontend/generated/api.schemas'
+
 import { MemberSelectRow } from './MemberSelectRow'
 
 const NO_EXCLUDED_MEMBERS: number[] = []
 
 export type MemberSelectMultipleOptionsProps = {
-    excludeServiceAccounts?: boolean
+    userType?: MembersListUserType
     /** Currently selected member user ids. */
     value: number[]
     onChange: (value: number[]) => void
@@ -20,13 +22,13 @@ export type MemberSelectMultipleOptionsProps = {
 }
 
 export function MemberSelectMultipleOptions({
-    excludeServiceAccounts = false,
+    userType,
     value,
     onChange,
     excludedMembers = NO_EXCLUDED_MEMBERS,
 }: MemberSelectMultipleOptionsProps): JSX.Element {
-    const { me, selectableMembers, membersLoading, search } = useValues(membersLogic({ excludeServiceAccounts }))
-    const { setSearch } = useActions(membersLogic({ excludeServiceAccounts }))
+    const { me, selectableMembers, membersLoading, search } = useValues(membersLogic({ userType }))
+    const { setSearch } = useActions(membersLogic({ userType }))
     const searchInputRef = useRef<HTMLInputElement>(null)
     // The dropdown unmounts this list when it closes, so each open takes a new snapshot of the selection.
     const [selectedAtOpen] = useState(() => new Set(value))

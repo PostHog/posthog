@@ -195,7 +195,7 @@ export const verifiedDomainImpactLogic = kea<verifiedDomainImpactLogicType>([
             {
                 loadDomainImpact: async ({ domain }: { domain: OrganizationDomainType }) => {
                     return await membersList(ApiConfig.getCurrentOrganizationId(), {
-                        exclude_service_accounts: true,
+                        user_type: 'human',
                         email_domain: domain.domain,
                         limit: IMPACTED_MEMBERS_FETCH_LIMIT,
                     })
@@ -207,7 +207,7 @@ export const verifiedDomainImpactLogic = kea<verifiedDomainImpactLogicType>([
             {
                 loadEnforcementImpact: async () => {
                     return await membersList(ApiConfig.getCurrentOrganizationId(), {
-                        exclude_service_accounts: true,
+                        user_type: 'human',
                         outside_verified_domains: true,
                         // Owners are never removed, so listing them would overstate the count.
                         levels: [OrganizationMembershipLevel.Member, OrganizationMembershipLevel.Admin].join(','),
@@ -279,8 +279,8 @@ export const verifiedDomainImpactLogic = kea<verifiedDomainImpactLogicType>([
                     : `Logins restricted to verified email domains. ${removed} members were removed.`
             )
             actions.loadCurrentOrganization()
-            for (const excludeServiceAccounts of [false, true]) {
-                membersLogic.findMounted({ excludeServiceAccounts })?.actions.loadAllMembers()
+            for (const userType of [undefined, 'human', 'service_account'] as const) {
+                membersLogic.findMounted({ userType })?.actions.refreshMembers()
             }
         },
     })),

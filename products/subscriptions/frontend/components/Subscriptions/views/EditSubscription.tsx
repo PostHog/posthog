@@ -248,8 +248,8 @@ export function EditSubscription({
         dashboardId,
     })
 
-    const { members, meFirstMembers, membersLoading } = useValues(membersLogic({ excludeServiceAccounts: true }))
-    const { ensureAllMembersLoaded } = useActions(membersLogic({ excludeServiceAccounts: true }))
+    const { members, meFirstMembers, membersLoading } = useValues(membersLogic({ userType: 'human' }))
+    const { ensureAllMembersLoaded } = useActions(membersLogic({ userType: 'human' }))
     const {
         subscription,
         subscriptionLoading,

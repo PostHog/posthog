@@ -162,13 +162,13 @@ export const playerCommentOverlayLogic = kea<playerCommentOverlayLogicType>([
         values: [
             sessionRecordingPlayerLogic(props),
             ['currentPlayerTime', 'currentTimestamp', 'sessionPlayerData'],
-            membersLogic({ excludeServiceAccounts: true }),
+            membersLogic({ userType: 'human' }),
             ['meFirstMembers'],
         ],
         actions: [
             sessionRecordingPlayerLogic(props),
             ['setIsCommenting'],
-            membersLogic({ excludeServiceAccounts: true }),
+            membersLogic({ userType: 'human' }),
             ['ensureAllMembersLoaded'],
             // bound at build time, so notifying the bus can't depend on it still being mounted
             playerCommentModel,

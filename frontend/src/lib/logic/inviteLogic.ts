@@ -216,15 +216,8 @@ export type inviteLogicType = MakeLogicType<inviteLogicValues, inviteLogicAction
 export const inviteLogic = kea<inviteLogicType>([
     path(['lib', 'logic', 'inviteLogic']),
     connect(() => ({
-        values: [
-            preflightLogic,
-            ['preflight'],
-            userLogic,
-            ['user'],
-            membersLogic({ excludeServiceAccounts: true }),
-            ['members'],
-        ],
-        actions: [membersLogic({ excludeServiceAccounts: true }), ['ensureAllMembersLoaded', 'loadAllMembers']],
+        values: [preflightLogic, ['preflight'], userLogic, ['user'], membersLogic({ userType: 'human' }), ['members']],
+        actions: [membersLogic({ userType: 'human' }), ['ensureAllMembersLoaded', 'loadAllMembers']],
     })),
     actions({
         showInviteModal: true,
