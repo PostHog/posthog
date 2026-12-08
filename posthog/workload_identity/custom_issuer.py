@@ -122,6 +122,11 @@ def _issuer_cache_key(issuer: str) -> str:
     return f"{_ISSUER_CACHE_PREFIX}{issuer}"
 
 
+def _without_query(url: str) -> str:
+    """The URL without its query string, which may hold a signature, for messages and logs."""
+    return urlparse(url)._replace(query="", fragment="").geturl()
+
+
 def _no_answer(error: BaseException) -> bool:
     """Whether a document fetch failed before the issuer answered, so a retry can succeed. A DNS lookup that
     timed out or failed counts, unlike one that found no such host."""
@@ -184,7 +189,7 @@ def _read_issuer(issuer: str) -> dict | None:
             except ClientAssertionError as e:
                 # A key set fetch wraps every document error, so the cause tells a refused answer from no answer.
                 raise CustomIssuerError(
-                    f"PostHog couldn't use the issuer's signing keys at {jwks_uri}: {e}.",
+                    f"PostHog couldn't use the issuer's signing keys at {_without_query(jwks_uri)}: {e}.",
                     transient=isinstance(e, JWKSUnavailableError)
                     and e.__cause__ is not None
                     and _no_answer(e.__cause__),
@@ -267,7 +272,8 @@ def check_custom_issuer(issuer: str, *, organization_id: str, policy_id: str | N
         )
     if not entry["jwks"]["keys"]:
         raise CustomIssuerError(
-            f"The issuer publishes no signing keys at {entry['jwks_uri']}. Publish a key, then save again."
+            f"The issuer publishes no signing keys at {_without_query(entry['jwks_uri'])}. Publish a key, then save "
+            "again."
         )
 
 

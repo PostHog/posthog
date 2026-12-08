@@ -77,6 +77,8 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
+# Far above any CI provider's ID token, which stays within a few kilobytes even with 100 claims.
+SUBJECT_TOKEN_MAX_LENGTH = 16 * 1024
 SUBJECT_TOKEN_TYPES = frozenset({"urn:ietf:params:oauth:token-type:jwt", "urn:ietf:params:oauth:token-type:id_token"})
 ISSUED_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
 
@@ -551,6 +553,13 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
     if not subject_token:
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.INVALID_REQUEST, "subject_token is required.", oauth_error="invalid_request"
+        )
+    # Before any parsing, so the work an untrusted issuer's token costs can't be scaled up to time the trusted path.
+    if len(subject_token) > SUBJECT_TOKEN_MAX_LENGTH:
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.INVALID_REQUEST,
+            f"subject_token can be at most {SUBJECT_TOKEN_MAX_LENGTH} characters long.",
+            oauth_error="invalid_request",
         )
     if subject_token_type not in SUBJECT_TOKEN_TYPES:
         raise WorkloadExchangeError(

@@ -821,6 +821,12 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
                 "issuer",
             ),
             (
+                "github_path_subject_without_a_repository_id",
+                {"subject": "repo:acme/deploy:ref:refs/heads/main"},
+                {},
+                "conditions",
+            ),
+            (
                 "gitlab_path_subject_without_a_project_id",
                 {"subject": "project_path:acme/deploy:ref_type:branch:ref:main"},
                 {},
@@ -943,6 +949,28 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         assert refused.json()["detail"] == (
             "Your organization checked too many issuers in the last minute. Wait a minute, then save again."
         )
+
+    def test_enabling_without_the_plan_makes_no_request_to_the_issuer(self) -> None:
+        created = self.client.post(self.url, _custom_payload(), format="json").json()
+        self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
+        self.organization.available_product_features = []
+        self.organization.save()
+
+        with patch("posthog.workload_identity.custom_issuer.fetch_json_document") as discovery:
+            response = self.client.patch(f"{self.url}{created['id']}/", {"enabled": True}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        discovery.assert_not_called()
+
+    def test_a_refusal_names_the_key_url_without_its_query_string(self) -> None:
+        self.discovery_document["jwks_uri"] = f"{_CUSTOM_ISSUER}/keys?signature=not-a-real-signature"
+        self.keys_document = {"keys": []}
+
+        response = self.client.post(self.url, _custom_payload(), format="json")
+
+        assert response.json()["detail"].startswith(
+            f"The issuer publishes no signing keys at {_CUSTOM_ISSUER}/keys."
+        ), response.json()
 
     def test_a_save_refuses_to_undo_a_disable_that_landed_while_it_read_the_issuer(self) -> None:
         created = self.client.post(self.url, _custom_payload(), format="json").json()

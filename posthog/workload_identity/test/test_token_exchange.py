@@ -27,7 +27,12 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user_integration import UserIntegration
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
+from posthog.models.workload_trust_policy import (
+    CLAIM_NAME_MAX_LENGTH,
+    CONDITION_VALUE_MAX_LENGTH,
+    WorkloadTrustPolicy,
+    WorkloadTrustPolicyRequest,
+)
 from posthog.redis import TEST_clear_clients
 from posthog.security.json_documents import JSONDocumentFetchError, JSONDocumentRejectedError
 from posthog.security.pinned_requests import SSRFBlockedError
@@ -760,6 +765,7 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
             ("policy_in_another_project", {"team": "other"}, {}, "workload_issuer_not_allowed"),
             ("plan_without_custom_issuers", {"plan": []}, {}, "workload_issuer_not_allowed"),
             ("rollout_flag_off", {"flag": False}, {}, "workload_issuer_not_allowed"),
+            ("token_longer_than_posthog_reads", {}, {"padding": "x" * 20_000}, "workload_invalid_request"),
             (
                 "rollout_flag_off_and_no_policy_matches",
                 {"flag": False},
@@ -806,14 +812,15 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
             self.discovery.assert_not_called()
 
     def test_claims_too_long_to_match_a_condition_stay_out_of_the_policy_lookup(self) -> None:
-        long_value = "v" * 100_000
-        token = _custom_token(**{"https://acme.example.com/blob": long_value, "n" * 100_000: "x"})
+        long_value = "v" * (CONDITION_VALUE_MAX_LENGTH + 1)
+        long_name = "n" * (CLAIM_NAME_MAX_LENGTH + 1)
+        token = _custom_token(**{"https://acme.example.com/blob": long_value, long_name: "x"})
 
         with CaptureQueriesContext(connection) as queries:
             response = self._exchange(token)
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        assert not any(long_value[:1000] in query["sql"] or "n" * 1000 in query["sql"] for query in queries)
+        assert not any(long_value in query["sql"] or long_name in query["sql"] for query in queries)
 
     @parameterized.expand(
         [

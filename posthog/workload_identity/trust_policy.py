@@ -89,12 +89,10 @@ PROVIDER_MISMATCH_MESSAGE = "This issuer doesn't belong to the policy's workload
 PROVIDER_CHANGE_MESSAGE = "A policy's provider can't change. Add a new policy instead."
 CONCURRENT_EDIT_FIELDS = ("enabled", "issuer", "subject", "conditions", "scopes")
 CHANGED_WHILE_SAVING_MESSAGE = "Someone else changed this policy while you were saving it. Reload it and try again."
-# GitLab's `sub` names the project by its path, which another account can claim after a rename or deletion.
-GITLAB_PATH_SUBJECT_PREFIX = "project_path:"
-GITLAB_PATH_SUBJECT_MESSAGE = (
-    "This subject names a GitLab project by its path, which someone else can take over after a rename. "
-    "Add a project_id condition with the project's ID."
-)
+# CI issuers that put a path in `sub`, which another account can claim after a rename or deletion, and the
+# immutable ID claim a policy must pin beside it: GitLab, and GitHub Enterprise Server or a customized GitHub
+# Enterprise Cloud issuer.
+PATH_SUBJECT_ID_CLAIMS = (("project_path:", "project_id"), ("repo:", "repository_id"))
 FALLBACK_SUBJECT_LABEL = "Subject"
 FALLBACK_SUBJECT_NAME_LABEL = "Name"
 
@@ -426,7 +424,10 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
             )
             or (attrs.get("enabled") is True and not self.instance.enabled)
         )
-        if is_custom and reads_issuer:
+        # Without the plan or the rollout the exchange refuses the issuer's tokens, so a save that's still allowed,
+        # like enabling, makes no outbound request. The refresh reads the issuer once access returns.
+        user = cast(User, self.context["request"].user)
+        if is_custom and reads_issuer and custom_issuers_unavailable_reason(team, str(user.distinct_id)) is None:
             try:
                 check_custom_issuer(
                     cast(str, identity["issuer"]),
@@ -455,8 +456,14 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
             raise serializers.ValidationError({"provider": reason})
         subject = str(attrs.get("subject", getattr(self.instance, "subject", "")) or "")
         conditions = attrs.get("conditions", getattr(self.instance, "conditions", None)) or {}
-        if subject.startswith(GITLAB_PATH_SUBJECT_PREFIX) and "project_id" not in conditions:
-            raise serializers.ValidationError({"conditions": GITLAB_PATH_SUBJECT_MESSAGE})
+        for prefix, id_claim in PATH_SUBJECT_ID_CLAIMS:
+            if subject.startswith(prefix) and id_claim not in conditions:
+                raise serializers.ValidationError(
+                    {
+                        "conditions": "This subject names a project or repository by its path, which someone else "
+                        f"can take over after a rename. Add a {id_claim} condition with its ID."
+                    }
+                )
 
     def _hold_issuer_quota(self, validated_data: dict[str, Any]) -> None:
         """Check the organization's issuer limit again with its row locked, so two saves can't both pass it."""
