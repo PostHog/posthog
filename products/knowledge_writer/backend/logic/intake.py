@@ -17,9 +17,17 @@ from posthog.models.team import Team
 from products.tasks.backend.facade import api as tasks_facade
 
 from ..facade.contracts import AdapterVerdict, IntakeOutcome, InvalidAdapterVerdict
+from ..facade.enums import DocsRequestSource
 from ..feature_flags import is_agent_launch_enabled
 from ..settings import WriterSettings, writer_settings
-from .caps import OPEN_PULL_REQUEST_CAP, WriterCapReached, alert_cap_reached, daily_run_cap_reached, in_flight_task_ids
+from .caps import (
+    OPEN_PULL_REQUEST_CAP,
+    WriterCapReached,
+    alert_cap_reached,
+    cap_for,
+    daily_run_cap_reached,
+    in_flight_task_ids,
+)
 from .grounding import read_source_diffs
 from .launch import docs_url_path_of, routed_page_keys_of, rules_file_paths, start_writer
 from .pull_requests import (
@@ -216,7 +224,7 @@ def launch_refusal(
         return IntakeOutcome(status="duplicate", task_id=next(iter(task_ids)))
     if not is_agent_launch_enabled(team):
         return IntakeOutcome(status="shadow")
-    if daily_run_cap_reached(writer):
+    if daily_run_cap_reached(writer, request.source):
         alert_cap_reached("daily_run", team_id=team.id, dedupe_id=request.dedupe_id)
         return IntakeOutcome(status="capped")
     return None
@@ -321,6 +329,7 @@ def page_claim_of(
         open_pull_requests,
         docs_folders_of(writer, routed_launch.queued.request.docs_content_root),
         [routed_launch.queued.request.source_url],
+        is_docs_feedback(routed_launch.queued.request),
     )
 
 
@@ -330,8 +339,14 @@ def is_batchable(lead: RoutedLaunch, other: RoutedLaunch) -> bool:
         return False
     if bool(lead.routing.page_urls) != bool(other.routing.page_urls):
         return False
+    if is_docs_feedback(lead_request) or is_docs_feedback(other_request):
+        return False
     lead_opt_in = author_opt_in_state(lead_request.source_author_login)
     return lead_opt_in is not None and lead_opt_in == author_opt_in_state(other_request.source_author_login)
+
+
+def is_docs_feedback(request: DocsRequest) -> bool:
+    return request.source == DocsRequestSource.DOCS_FEEDBACK
 
 
 def launch_routed_batch(
@@ -350,7 +365,7 @@ def launch_routed_batch(
     try:
         rules_text_by_path = docs_rules_texts(writer, base_sha, rules_file_paths(request, routing, writer))
         joined_head_branch = claim.joined.pull_request.head_branch if claim.joined is not None else None
-        if is_open_pull_request_cap_reached(writer, listed_open_count, joined_head_branch):
+        if is_open_pull_request_cap_reached(writer, listed_open_count, joined_head_branch, request.source):
             return capped_outcome("open_pull_request", requests, team.id)
         for routed_launch in batch:
             if routed_launch.queued.replacing_task_id is not None:
@@ -375,6 +390,7 @@ def launch_routed_batch(
                     for routed_launch in batch
                     if routed_launch.queued.replacing_task_id is not None
                 ),
+                request.source,
                 joined_head_branch=joined_head_branch,
             ),
             joined_pull_request=claim.joined.pull_request if claim.joined is not None else None,
@@ -496,17 +512,18 @@ def remove_held_entry(task_id: UUID, entry: object, team_id: int) -> None:
 
 
 def is_open_pull_request_cap_reached(
-    writer: WriterSettings, open_pull_request_count: int, joined_head_branch: str | None
+    writer: WriterSettings, open_pull_request_count: int, joined_head_branch: str | None, source: DocsRequestSource
 ) -> bool:
     if joined_head_branch is not None:
         return False
-    return open_pull_request_count + len(in_flight_task_ids(writer)) >= OPEN_PULL_REQUEST_CAP
+    return open_pull_request_count + len(in_flight_task_ids(writer)) >= cap_for(source, OPEN_PULL_REQUEST_CAP)
 
 
 def admit_launch(
     writer: WriterSettings,
     open_pull_request_count: int,
     replaced_dedupe_ids: Sequence[str],
+    source: DocsRequestSource,
     *,
     joined_head_branch: str | None = None,
 ) -> None:
@@ -515,7 +532,7 @@ def admit_launch(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
             [f"knowledge-writer-open-pull-request-cap:{writer.team_id}:{writer.user_id}"],
         )
-    if is_open_pull_request_cap_reached(writer, open_pull_request_count, joined_head_branch):
+    if is_open_pull_request_cap_reached(writer, open_pull_request_count, joined_head_branch, source):
         raise WriterCapReached("open_pull_request")
     for dedupe_id in replaced_dedupe_ids:
         release_request(dedupe_id, writer)

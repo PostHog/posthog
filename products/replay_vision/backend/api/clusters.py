@@ -14,10 +14,9 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.rate_limit import ReplayVisionClustersBurstRateThrottle, ReplayVisionClustersSustainedRateThrottle
 
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
-from products.replay_vision.backend.api.filters import split_csv, validate_date_bound
+from products.replay_vision.backend.api.filters import CsvField, DateBoundField
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
 from products.replay_vision.backend.scanner_access import readable_scanner_ids_in_scope
-from products.replay_vision.backend.search import parse_date_bound
 from products.replay_vision.backend.semantic_clusters import (
     EXAMPLES_PER_CLUSTER,
     ClusterKind,
@@ -29,11 +28,6 @@ from products.replay_vision.backend.semantic_clusters import (
     cluster_scanner_id,
     summarize_clusters,
 )
-
-
-def _check_date_bound(value: str) -> None:
-    validate_date_bound(value)
-
 
 DEFAULT_CLUSTER_WINDOW = timedelta(days=30)
 # Clusters with no member for this long are pruned, so a longer window would undercount.
@@ -48,19 +42,32 @@ class ClusterQuerySerializer(serializers.Serializer):
         required=False,
         help_text="Only this scanner's clusters. Defaults to every scanner you can read.",
     )
-    date_from = serializers.CharField(
+    date_from = DateBoundField(
+        end_of_range=False,
         required=False,
-        validators=[_check_date_bound],
         help_text=(
             "Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. "
             "The window spans at most 90 days with `scanner_id`, and at most 30 days without it."
         ),
     )
-    date_to = serializers.CharField(
+    date_to = DateBoundField(
+        end_of_range=True,
         required=False,
-        validators=[_check_date_bound],
         help_text="Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.",
     )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        current: datetime = self.context["now"]
+        date_to = attrs.get("date_to") or current.astimezone(self.context["timezone_info"])
+        date_from = attrs.get("date_from") or date_to - DEFAULT_CLUSTER_WINDOW
+        if date_from >= date_to:
+            raise serializers.ValidationError({"date_from": "Must be before `date_to`."})
+        # Three calendar months can run to 92 days, so the cap leaves room for `-3m`.
+        if date_to - date_from > MAX_CLUSTER_WINDOW + timedelta(days=3):
+            raise serializers.ValidationError(
+                {"date_from": f"The window can span at most {MAX_CLUSTER_WINDOW.days} days."}
+            )
+        return {**attrs, "window": ClusterWindow(date_from=date_from, date_to=date_to)}
 
 
 class GroupQuerySerializer(ClusterQuerySerializer):
@@ -71,7 +78,7 @@ class GroupQuerySerializer(ClusterQuerySerializer):
             "Use it for experiment scanners, where the question is how each variant's users behave."
         ),
     )
-    variant = serializers.CharField(
+    variant = CsvField(
         required=False,
         help_text=(
             "Experiment scanners only: count only members attributed to these variant keys (comma-separated). "
@@ -177,68 +184,58 @@ class _ClusterViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     permission_classes = [ReplayVisionCloudOnly]
     throttle_classes = [ReplayVisionClustersBurstRateThrottle, ReplayVisionClustersSustainedRateThrottle]
 
-    def _window(self, params: dict[str, Any], scanner_id: uuid.UUID | None, current: datetime) -> ClusterWindow:
-        timezone_info = self.team.timezone_info
-        date_to = parse_date_bound(params.get("date_to") or "now", timezone_info, end_of_range=True, now=current)
-        date_from = (
-            parse_date_bound(params["date_from"], timezone_info, end_of_range=False, now=current)
-            if params.get("date_from")
-            else date_to - DEFAULT_CLUSTER_WINDOW
-        )
-        if date_from >= date_to:
-            raise ValidationError({"date_from": "Must be before `date_to`."})
-        # Three calendar months can run to 92 days, so the cap leaves room for `-3m`.
-        if date_to - date_from > MAX_CLUSTER_WINDOW + timedelta(days=3):
-            raise ValidationError({"date_from": f"The window can span at most {MAX_CLUSTER_WINDOW.days} days."})
-        if scanner_id is None and date_to - date_from > MAX_CROSS_SCANNER_WINDOW + timedelta(days=1):
+    def _params(self, serializer_class: type[ClusterQuerySerializer], request: Request) -> dict[str, Any]:
+        context = {"timezone_info": self.team.timezone_info, "now": now()}
+        params = serializer_class(data=request.query_params, context=context)
+        params.is_valid(raise_exception=True)
+        return {**params.validated_data, "now": context["now"]}
+
+    def _summarize(
+        self, params: dict[str, Any], scanner_id: uuid.UUID | None, cluster_id: uuid.UUID | None = None
+    ) -> ClusterPage:
+        window: ClusterWindow = params["window"]
+        # Without a scanner the counts run live across every scanner, so the window stays shorter.
+        if scanner_id is None and window.date_to - window.date_from > MAX_CROSS_SCANNER_WINDOW + timedelta(days=1):
             raise ValidationError(
                 {
                     "date_from": f"Without `scanner_id`, the window can span at most {MAX_CROSS_SCANNER_WINDOW.days} days."
                 }
             )
-        return ClusterWindow(date_from=date_from, date_to=date_to)
-
-    def _summarize(
-        self, params: dict[str, Any], scanner_id: uuid.UUID | None, cluster_id: uuid.UUID | None = None
-    ) -> ClusterPage:
-        current = now()
         return summarize_clusters(
             kind=self.kind,
             team_id=self.team_id,
             access=self.user_access_control,
             scanner_ids=readable_scanner_ids_in_scope(self.user_access_control, self.team_id, scanner_id),
-            window=self._window(params, scanner_id, current),
+            window=window,
             order=ClusterOrder(params.get("order", ClusterOrder.PEOPLE)),
             limit=params.get("limit", 1),
             offset=params.get("offset", 0),
             cluster_id=cluster_id,
             scope=ClusterScope(
                 include_routine=params.get("include_routine", False),
-                variants=tuple(split_csv(params.get("variant") or "")),
+                variants=tuple(params.get("variant", ())),
             ),
             by_variant=params.get("by_variant", False),
-            now=current,
+            now=params["now"],
         )
 
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        params = self.list_query_serializer(data=request.query_params)
-        params.is_valid(raise_exception=True)
-        page = self._summarize(params.validated_data, params.validated_data.get("scanner_id"))
+        params = self._params(self.list_query_serializer, request)
+        page = self._summarize(params, params.get("scanner_id"))
         return Response(ClusterListSerializer({"results": page.results, "has_more": page.has_more}).data)
 
     def retrieve(self, request: Request, *args: Any, pk: str, **kwargs: Any) -> Response:
-        params = self.query_serializer(data=request.query_params)
-        params.is_valid(raise_exception=True)
+        params = self._params(self.query_serializer, request)
         try:
             cluster_id = uuid.UUID(pk)
         except ValueError:
             raise NotFound()
         # A cluster lives on one scanner, so reading only that scanner keeps a 90-day window cheap.
         scanner_id = cluster_scanner_id(self.kind, self.team_id, cluster_id)
-        asked = params.validated_data.get("scanner_id")
+        asked = params.get("scanner_id")
         if scanner_id is None or (asked is not None and asked != scanner_id):
             raise NotFound()
-        page = self._summarize(params.validated_data, scanner_id, cluster_id=cluster_id)
+        page = self._summarize(params, scanner_id, cluster_id=cluster_id)
         # Not-found also covers a cluster with no readable member in the window.
         if not page.results:
             raise NotFound()

@@ -2,10 +2,12 @@ import os
 import re
 import json
 import uuid
+import base64
 import smtplib
 import datetime
-from collections.abc import Callable
-from contextlib import nullcontext
+import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from hashlib import sha256
 from types import SimpleNamespace
 from typing import Any, cast
@@ -21,13 +23,18 @@ from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.http import HttpResponse
 from django.shortcuts import redirect
-from django.test import RequestFactory, override_settings
+from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.utils import timezone
 
 import jwt
 import responses
 import redis.exceptions as redis_exceptions
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
+from onelogin.saml2.constants import OneLogin_Saml2_Constants
+from onelogin.saml2.utils import OneLogin_Saml2_Utils
 from parameterized import parameterized
 from requests import Response, Timeout
 from rest_framework import status
@@ -43,6 +50,7 @@ from posthog.api.authentication import (
     social_require_idp_email_verification,
 )
 from posthog.api.oidc import MultitenantOIDCAuth
+from posthog.api.saml_signature_screen import screen_saml_response
 from posthog.api.sso import SAML_BROWSER_COOKIE, CustomGoogleOAuth2, MultitenantSAMLAuth
 from posthog.api.test.test_code_based_verification import enable_code_sending, workflows_refuses_the_recipient
 from posthog.constants import AvailableFeature
@@ -91,6 +99,45 @@ CHATGPT_ISSUER = "https://auth.openai.com"
 CHATGPT_SIGNING_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 CURRENT_FOLDER = os.path.dirname(__file__)
+
+SAML_XSLT_MARKER = "example-saml-xslt-stylesheet-ran"
+SAML_XSLT_TRANSFORM = (
+    '<ds:Transform Algorithm="http://www.w3.org/TR/1999/REC-xslt-19991116">'
+    '<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">'
+    f'<xsl:template match="/"><xsl:message terminate="yes">{SAML_XSLT_MARKER}</xsl:message></xsl:template>'
+    "</xsl:stylesheet></ds:Transform>"
+)
+
+
+def _saml_fixture_xml(name: str = "saml_login_response") -> str:
+    with open(os.path.join(CURRENT_FOLDER, "fixtures", name), encoding="utf_8") as f:
+        return base64.b64decode(f.read()).decode()
+
+
+def _forged_saml_response(forge: Callable[[str], str]) -> str:
+    return base64.b64encode(forge(_saml_fixture_xml()).encode()).decode()
+
+
+def _with_first_reference_transforms(transforms: str) -> Callable[[str], str]:
+    def forge(xml: str) -> str:
+        start = xml.index("<ds:Transforms>")
+        end = xml.index("</ds:Transforms>") + len("</ds:Transforms>")
+        return f"{xml[:start]}<ds:Transforms>{transforms}</ds:Transforms>{xml[end:]}"
+
+    return forge
+
+
+@contextmanager
+def _captured_stderr_fd() -> Iterator[Callable[[], str]]:
+    # libxslt writes xsl:message output to file descriptor 2, which sys.stderr capture does not see.
+    with tempfile.TemporaryFile() as captured:
+        saved = os.dup(2)
+        os.dup2(captured.fileno(), 2)
+        try:
+            yield lambda: (captured.seek(0), captured.read().decode(errors="replace"))[1]
+        finally:
+            os.dup2(saved, 2)
+            os.close(saved)
 
 
 @pytest.mark.parametrize(
@@ -3789,6 +3836,25 @@ YotAcSbU3p5bzd11wpyebYHB"""
         response = self.client.get("/api/users/@me/")
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
+    @time_machine.travel("2021-08-25T22:09:14.252Z", tick=False)
+    def test_saml_login_rejects_a_response_with_an_xslt_transform(self):
+        User.objects.create(email="engineering@posthog.com", distinct_id=str(uuid.uuid4()))
+        config = self.organization_domain.saml_identity_provider_configs.get()
+
+        with _captured_stderr_fd() as stderr:
+            response = self.client.post(
+                "/complete/saml/",
+                {
+                    "SAMLResponse": _forged_saml_response(_with_first_reference_transforms(SAML_XSLT_TRANSFORM)),
+                    "RelayState": str(config.saml_relay_state),
+                },
+                format="multipart",
+            )
+            self.assertNotIn(SAML_XSLT_MARKER, stderr())
+
+        self._assert_saml_login_social_failure_redirect(response, "SAML response is invalid.")
+        self.assertNotIn("_auth_user_id", self.client.session)
+
     # Remove after we figure out saml / xmlsec issues
     # Test login with SAML on dev prod before removing
     def test_xmlsec_and_lxml(self):
@@ -3797,6 +3863,118 @@ YotAcSbU3p5bzd11wpyebYHB"""
 
         assert "1.3.18" == cast(str, getattr(xmlsec, "__version__", None))
         assert "6.0.2" == lxml.__version__
+
+
+class TestSAMLSignatureScreen(SimpleTestCase):
+    @staticmethod
+    def _example_idp_key_and_cert() -> tuple[str, str]:
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "idp.example.com")])
+        now = datetime.datetime.now(datetime.UTC)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .sign(key, hashes.SHA256())
+        )
+        key_pem = key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        ).decode()
+        return key_pem, cert.public_bytes(serialization.Encoding.PEM).decode()
+
+    @parameterized.expand(
+        [
+            ("xslt", _with_first_reference_transforms(SAML_XSLT_TRANSFORM)),
+            (
+                "xpath",
+                _with_first_reference_transforms(
+                    '<ds:Transform Algorithm="http://www.w3.org/TR/1999/REC-xpath-19991116">'
+                    "<ds:XPath>count(//node()) &gt; 0</ds:XPath></ds:Transform>"
+                ),
+            ),
+            ("file_reference", lambda xml: xml.replace('URI="#', 'URI="file:///etc/hostname#', 1)),
+            (
+                "retrieval_method",
+                lambda xml: xml.replace("<ds:KeyInfo>", '<ds:KeyInfo><ds:RetrievalMethod URI="#example"/>', 1),
+            ),
+            (
+                "second_reference_with_xpointer",
+                lambda xml: xml.replace(
+                    "</ds:Reference>",
+                    '</ds:Reference><ds:Reference URI="#xpointer(//*)">'
+                    '<ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/>'
+                    "<ds:DigestValue>AAAA</ds:DigestValue></ds:Reference>",
+                    1,
+                ),
+            ),
+            ("xpointer_reference", lambda xml: xml.replace('URI="#', 'URI="#xpointer(//*)#', 1)),
+            ("barename_with_quote", lambda xml: xml.replace('URI="#', "URI=\"#x')|//*|id('", 1)),
+            (
+                "namespaced_reference_uri",
+                lambda xml: xml.replace('URI="#', 'xmlns:x="urn:x" x:URI="#xpointer(//*)" URI="#', 1),
+            ),
+            (
+                "namespaced_transform_algorithm",
+                lambda xml: xml.replace(
+                    "<ds:Transform Algorithm=",
+                    '<ds:Transform xmlns:x="urn:x" x:Algorithm="http://www.w3.org/TR/1999/REC-xslt-19991116" Algorithm=',
+                    1,
+                ),
+            ),
+            ("namespaced_id", lambda xml: xml.replace(' ID="', ' xmlns:x="urn:x" x:ID="_other" ID="', 1)),
+            ("xml_id", lambda xml: xml.replace("<ds:Signature ", '<ds:Signature xml:id="_planted" ', 1)),
+            (
+                "oversized_response",
+                lambda xml: xml.replace("</saml2p:Response>", f"<!--{'x' * 2_000_000}--></saml2p:Response>"),
+            ),
+        ]
+    )
+    def test_screen_rejects_forged_signatures(self, _name: str, forge: Callable[[str], str]) -> None:
+        self.assertIsNotNone(screen_saml_response(_forged_saml_response(forge)))
+
+    @parameterized.expand(
+        [("saml_login_response",), ("saml_login_response_alt_attribute_names",), ("saml_login_response_no_first_name",)]
+    )
+    def test_screen_accepts_idp_responses(self, fixture: str) -> None:
+        self.assertIsNone(screen_saml_response(base64.b64encode(_saml_fixture_xml(fixture).encode()).decode()))
+
+    @parameterized.expand(
+        [
+            ("rsa_sha1", OneLogin_Saml2_Constants.RSA_SHA1, OneLogin_Saml2_Constants.SHA1, "_example_response"),
+            ("rsa_sha256", OneLogin_Saml2_Constants.RSA_SHA256, OneLogin_Saml2_Constants.SHA256, "_example_response"),
+            ("rsa_sha512", OneLogin_Saml2_Constants.RSA_SHA512, OneLogin_Saml2_Constants.SHA512, "_example_response"),
+            ("non_ascii_id", OneLogin_Saml2_Constants.RSA_SHA256, OneLogin_Saml2_Constants.SHA256, "édition·1"),
+        ]
+    )
+    def test_python3_saml_signed_response_passes_screen_and_xmlsec(
+        self, _name: str, sign_algorithm: str, digest_algorithm: str, response_id: str
+    ) -> None:
+        key_pem, cert_pem = self._example_idp_key_and_cert()
+        unsigned = (
+            f'<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" ID="{response_id}" Version="2.0">'
+            '<saml:Issuer xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion">https://idp.example.com</saml:Issuer>'
+            "</samlp:Response>"
+        )
+        signed = OneLogin_Saml2_Utils.add_sign(
+            unsigned, key_pem, cert_pem, sign_algorithm=sign_algorithm, digest_algorithm=digest_algorithm
+        )
+
+        self.assertIsNone(screen_saml_response(base64.b64encode(signed).decode()))
+        self.assertTrue(OneLogin_Saml2_Utils.validate_sign(signed, cert_pem, raise_exceptions=True))
+
+    def test_xmlsec_refuses_an_xslt_transform_without_running_it(self) -> None:
+        forged = _with_first_reference_transforms(SAML_XSLT_TRANSFORM)(_saml_fixture_xml())
+        cert = re.search(r"<ds:X509Certificate>(.*?)</ds:X509Certificate>", forged, re.DOTALL)
+        assert cert is not None
+
+        with _captured_stderr_fd() as stderr:
+            valid = OneLogin_Saml2_Utils.validate_sign(forged, OneLogin_Saml2_Utils.format_cert(cert.group(1)))
+            self.assertNotIn(SAML_XSLT_MARKER, stderr())
+        self.assertFalse(valid)
 
 
 class TestCustomGoogleOAuth2(APILicensedTest):
