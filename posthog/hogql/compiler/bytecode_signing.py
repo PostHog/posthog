@@ -173,6 +173,8 @@ def _programs_compiled_here(value: Any) -> bool | None:
             if not isinstance(item, ServerCompiledBytecode):
                 return False
             found = True
+        elif isinstance(item, tuple):
+            return False
         elif isinstance(item, list):
             stack.extend(item)
         elif isinstance(item, dict):
