@@ -73,6 +73,7 @@ import { toolStreamEventsLogic } from '../../logics/toolStreamEventsLogic'
 import { welcomeOverrideLogic } from '../../logics/welcomeOverrideLogic'
 import type { RepositoryConfig, Task } from '../../types/taskTypes'
 import type { TaskListParams } from '../../types/taskTypes'
+import { capturePromptSent, captureTaskRunStarted } from '../../utils/agentRunAnalytics'
 import { uploadRunAttachments, uploadStagedTaskAttachments } from '../../utils/artifactUpload'
 import { rememberAttachmentPreview } from '../../utils/attachmentPreviews'
 import type { PendingAttachment } from '../../utils/attachments'
@@ -1359,6 +1360,17 @@ export const taskTrackerSceneLogic = kea<taskTrackerSceneLogicType>([
 
                 actions.consumeWarm(warmSubmission, runId ?? null)
                 warmConsumed = true
+                // Captured before the dispose check: the run started even when the user has left the composer.
+                if (createdRun?.id) {
+                    captureTaskRunStarted(newTask.id, createdRun)
+                    capturePromptSent({
+                        taskId: newTask.id,
+                        isInitial: true,
+                        content: description,
+                        sendType: 'new',
+                        files: attachedFiles,
+                    })
+                }
 
                 if (disposables.isDisposed) {
                     return

@@ -1,8 +1,9 @@
+import math
 import time
 from typing import Any
 
 from posthog.test.base import BaseTest
-from unittest.mock import PropertyMock, patch
+from unittest.mock import patch
 
 from django.db import connection
 from django.test import override_settings
@@ -12,12 +13,14 @@ from parameterized import parameterized
 
 from posthog.integrations import IntegrationManager, IntegrationPatch, IntegrationRecord
 from posthog.models import Team
+from posthog.models.integration import MetaGraphIntegration
 from posthog.models.integration.oauth import OauthIntegration
 
 from products.managed_warehouse.backend.facade.contracts import ManagedWarehouseTarget
 from products.warehouse_sources.backend.connector_gateway.contract import (
     ACTIONS,
     ConnectorAction,
+    MalformedPayload,
     ManagedWarehouseEndpoint,
     ResolvedConfig,
 )
@@ -27,7 +30,6 @@ from products.warehouse_sources.backend.connector_gateway.resolve import (
     refresh_integrations,
     resolve_config,
 )
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 
 _TARGET_READ = "products.managed_warehouse.backend.facade.api.get_managed_warehouse_target"
 ACTION = ConnectorAction.SOURCE_VALIDATE
@@ -69,8 +71,8 @@ class _ProviderRefreshTest(BaseTest):
             sensitive_config={"access_token": OLD_TOKEN, "refresh_token": "fake-refresh-token"},
         )
 
-    def _resolve(self, job_inputs: dict[str, Any]) -> ResolvedConfig:
-        return resolve_config(self.team, "Resend", job_inputs, action=ACTION, api_version="v1")
+    def _resolve(self, job_inputs: dict[str, Any], **kwargs: Any) -> ResolvedConfig:
+        return resolve_config(self.team, "Resend", job_inputs, action=ACTION, api_version="v1", **kwargs)
 
 
 class TestResolveConfig(_ProviderRefreshTest):
@@ -135,31 +137,83 @@ class TestResolveConfig(_ProviderRefreshTest):
 
         assert self._resolve(_inputs(row.id)).integrations == []
 
-    def test_several_integrations_are_resolved_in_one_call(self) -> None:
-        fresh = self._row(external_id="acct-1")
-        expiring = self._row(external_id="acct-2", refreshed_ago=2000)
-        job_inputs = {
-            "auth_method": {"selection": "oauth", "resend_integration_id": expiring.id},
-            "backup": {"resend_integration_id": fresh.id},
-            "duplicate": {"resend_integration_id": expiring.id},
-        }
-        paths = frozenset(
-            {
-                ("auth_method", "resend_integration_id"),
-                ("backup", "resend_integration_id"),
-                ("duplicate", "resend_integration_id"),
-            }
+    def test_a_pointer_under_an_option_that_is_not_selected_gets_no_snapshot(self) -> None:
+        row = self._row(refreshed_ago=2000)
+        job_inputs = {"auth_method": {"selection": "api_key", "api_key": "fake-key", "resend_integration_id": row.id}}
+
+        assert self._resolve(job_inputs).integrations == []
+        assert self.refreshes == []
+
+    def test_a_pointer_to_a_row_of_another_kind_gets_no_snapshot(self) -> None:
+        row = IntegrationManager.linear.oauth.create(
+            self.team.id,
+            external_id="acct-1",
+            config={"expires_in": 3600, "refreshed_at": int(time.time()) - 2000},
+            sensitive_config={"access_token": OLD_TOKEN, "refresh_token": "fake-refresh-token"},
         )
-        source_class = type(SourceRegistry.get_source("Resend"))
 
-        with patch.object(source_class, "oauth_pointer_paths", new_callable=PropertyMock, return_value=paths):
-            config = self._resolve(job_inputs)
+        assert self._resolve(_inputs(row.id)).integrations == []
+        assert self._resolve({}, integration_ids=[row.id]).integrations == []
+        assert self.refreshes == []
 
-        assert [(s.id, s.sensitive_config["access_token"]) for s in config.integrations] == [
-            (expiring.id, NEW_TOKEN),
-            (fresh.id, OLD_TOKEN),
+    @parameterized.expand(
+        [
+            ("only_the_action_args", {}, ["named"]),
+            ("the_args_and_the_inputs", "pointed", ["pointed", "named"]),
+            ("the_same_row_twice", "named", ["named"]),
         ]
-        assert self.refreshes == [expiring.id]
+    )
+    def test_rows_that_the_action_args_name_are_resolved(
+        self, _name: str, pointed: dict[str, Any] | str, expected: list[str]
+    ) -> None:
+        rows = {
+            "named": self._row(external_id="acct-1", refreshed_ago=2000),
+            "pointed": self._row(external_id="acct-2"),
+        }
+        job_inputs = _inputs(rows[pointed].id) if isinstance(pointed, str) else pointed
+
+        config = resolve_config(
+            self.team,
+            "Resend",
+            job_inputs,
+            action=ConnectorAction.SOURCE_LIST_ACCOUNTS,
+            integration_ids=[rows["named"].id, rows["named"].id],
+        )
+
+        assert [s.id for s in config.integrations] == [rows[name].id for name in expected]
+        assert self.refreshes == [rows["named"].id]
+
+    def test_a_terminal_grant_is_not_refreshed(self) -> None:
+        row = self._row(refreshed_ago=4000, refresh_terminal=True)
+
+        [snapshot] = self._resolve(_inputs(row.id)).integrations
+
+        assert self.refreshes == []
+        assert snapshot.sensitive_config["access_token"] == OLD_TOKEN
+
+    def test_a_meta_token_is_swapped_by_its_own_adapter(self) -> None:
+        row = IntegrationManager.meta_ads.oauth.create(
+            self.team.id,
+            external_id="acct-1",
+            config={"expires_in": 3600, "refreshed_at": int(time.time()) - 4000},
+            sensitive_config={"access_token": OLD_TOKEN},
+        )
+
+        with patch.object(MetaGraphIntegration, "refresh_access_token", autospec=True) as meta_refresh:
+            config = resolve_config(
+                self.team, "MetaAds", {"meta_ads_integration_id": row.id, "account_id": "1"}, action=ACTION
+            )
+            assert refresh_integrations(self.team.id, config).integrations == config.integrations
+
+        assert [s.id for s in config.integrations] == [row.id]
+        assert meta_refresh.call_count == 1
+        assert self.refreshes == []
+
+    def test_an_invalid_config_raises_without_its_values(self) -> None:
+        with self.assertRaises(MalformedPayload) as error:
+            self._resolve({**_inputs(), "not_finite": math.inf})
+
+        assert "fake-api-key-not-a-pointer" not in str(error.exception)
 
     def test_repr_hides_secrets(self) -> None:
         row = self._row()
@@ -213,6 +267,17 @@ class TestRefreshIntegrations(_ProviderRefreshTest):
         IntegrationManager.any.delete(self.team.id, row.id, ignore_usages=True)
 
         assert refresh_integrations(self.team.id, config).integrations == []
+
+    @parameterized.expand([("named", True), ("not_named", False)])
+    def test_a_row_of_another_team_is_dropped(self, _name: str, named: bool) -> None:
+        row = self._row()
+        config = self._resolve(_inputs(row.id))
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+
+        refreshed = refresh_integrations(other_team.id, config, integration_ids=[row.id] if named else [])
+
+        assert refreshed.integrations == []
+        assert self.refreshes == []
 
 
 class TestBuildTeamContext(BaseTest):

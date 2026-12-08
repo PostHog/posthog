@@ -2048,6 +2048,12 @@ class TestPromptBuilder(BaseTest):
         assert f"at most {MAX_REPORT_METRICS} metrics" in prompt
         assert "Omit it or send null" in prompt
         assert "send `metrics: []` to clear" in prompt
+        # The inbox and Slack already show the scout and the post time, so a title or summary that
+        # opens with them pushes the finding out of the line a reader scans.
+        writing_report = prompt.split("# Writing the report")[1].split("\n# ")[0]
+        writing_summary = prompt.split("# Writing the summary")[1].split("\n# ")[0]
+        assert 'Leave out your own name, the word "digest", and the run date' in writing_report
+        assert '"Summary for <scout>"' in writing_summary
         # Signal-only sections (weak-finding schema, tagging taxonomy) are dropped
         # for a report scout — it doesn't fire `emit_signal`.
         assert "scout-emit-signal" not in prompt
@@ -3708,6 +3714,15 @@ async def test_first_report_experiment_restarts_and_records_assignment(
     assert events["signals_scout_run_finished"].get("experiment_variant") == variant
     assert events["signals_scout_run_finished"]["first_report_outcome"] == "no_actionable_finding"
     assert events["signals_scout_run_finished"]["report_delivered"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
+async def test_scout_waits_for_disconnect_confirmation(ateam: Team) -> None:
+    await SignalTeamConfig.objects.aupdate_or_create(team=ateam, defaults={"github_disconnect_id": uuid4()})
+    result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-general")
+    assert result.skip_reason == "Awaiting a project decision about continuing without GitHub"
+    assert result.run_id is None and result.task_run_id is None
 
 
 @pytest.mark.asyncio

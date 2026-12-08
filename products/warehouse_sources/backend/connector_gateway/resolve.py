@@ -3,8 +3,9 @@
 Django reads the source's job inputs and every integration row that the inputs point at, refreshes an
 OAuth token that would expire before the call can end, and sends the values with the call. The service
 installs the snapshots with `SnapshotBackend`. When a connector in the service still needs a new token,
-the service answers with a `TokenRefreshError`, and Django calls `refresh_integrations` and sends the call
-again one time.
+the service answers with a `TokenRefreshError`, and Django calls `refresh_integrations`. Django sends the
+call again one time only when `is_idempotent_call` allows it, because the connector can have sent a write
+before it asked for the token.
 """
 
 import copy
@@ -12,14 +13,11 @@ from collections.abc import Collection, Mapping
 from datetime import timedelta
 from typing import Any
 
+from pydantic import ValidationError
+
 from posthog.cloud_utils import is_cloud
-from posthog.integrations import (
-    AuthType,
-    IntegrationManager,
-    IntegrationNotFound,
-    IntegrationRecord,
-    UndecryptedIntegrationSecretError,
-)
+from posthog.integrations import AuthType, IntegrationManager, IntegrationRecord, UndecryptedIntegrationSecretError
+from posthog.models.integration import InstagramIntegration, MetaAdsIntegration, MetaGraphIntegration
 from posthog.models.integration.oauth import OauthIntegration
 from posthog.models.team import Team
 from posthog.utils import get_instance_region
@@ -33,16 +31,26 @@ from products.warehouse_sources.backend.connector_gateway.contract import (
     ResolvedConfig,
     TeamContext,
 )
+from products.warehouse_sources.backend.connector_gateway.contract.messages import contract_error
 from products.warehouse_sources.backend.logic.source_inputs import SourceInputsStore
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.presentation.views.external_data_source.helpers import (
+    get_oauth_integration_kinds,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import AnySource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.oauth_pointers import (
     OAuthPointerShapeError,
-    pointer_at,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 
 # Time for the request to reach the service and for the connector to start, added to the timeout of the action.
 REFRESH_MARGIN_SECONDS = 60
+
+# Meta issues no refresh token. These kinds swap the access token in its last week through their own adapter,
+# which writes the row, so the swap must run in Django.
+_META_GRAPH_ADAPTERS: Mapping[str, type[MetaGraphIntegration]] = {
+    adapter.kind: adapter for adapter in (MetaAdsIntegration, InstagramIntegration)
+}
 
 
 def build_team_context(team: Team, *, source_type: str | None = None) -> TeamContext:
@@ -64,26 +72,37 @@ def resolve_config(
     *,
     action: ConnectorAction,
     api_version: str | None = None,
+    integration_ids: Collection[int] = (),
 ) -> ResolvedConfig:
-    """The job inputs and a snapshot of each integration row that they point at.
+    """The job inputs and a snapshot of the integration row that their OAuth pointer in use names.
+
+    `integration_ids` names more rows that the action args hold, such as the connection of a
+    `source.list_accounts` call, which has no job inputs yet. Only rows of this team and of a kind that
+    an OAuth field of the source declares get a snapshot. A pointer under an option that is not selected
+    gets none, because the connector never reads it.
 
     A pointer to a row that does not exist gets no snapshot, so the connector raises its usual error
     when it reads the row. A token refresh that fails does not raise: the snapshot holds the old token
     and the error of the row, as the row does after a failed refresh in Django.
     """
     source = SourceRegistry.get_source(source_type)
-    ids = _pointed_integration_ids(source.oauth_pointer_paths, job_inputs)
-    records = IntegrationManager.any.get_many(team.id, ids)
+    ids = _pointed_integration_ids(source, job_inputs)
+    ids += [id for id in dict.fromkeys(integration_ids) if id not in ids]
+    kinds = get_oauth_integration_kinds(source.get_source_config.fields)
+    records = IntegrationManager.kinds(*kinds, auth_types="any").get_many(team.id, ids) if ids and kinds else {}
     # Django may send any deadline up to the hard cap of the action, so the token must outlive that cap.
     expires_within_seconds = ACTIONS[action].max_timeout_seconds + REFRESH_MARGIN_SECONDS
-    return ResolvedConfig(
-        source_type=str(source_type),
-        job_inputs=copy.deepcopy(dict(job_inputs)),
-        integrations=[
-            _snapshot(_refreshed_if_expiring(records[id], expires_within_seconds)) for id in ids if id in records
-        ],
-        api_version=api_version,
-    )
+    records = {id: _refreshed_if_expiring(record, expires_within_seconds) for id, record in records.items()}
+    try:
+        return ResolvedConfig(
+            source_type=str(source_type),
+            job_inputs=copy.deepcopy(dict(job_inputs)),
+            integrations=[_snapshot(records[id]) for id in ids if id in records],
+            api_version=api_version,
+        )
+    except ValidationError as error:
+        # The text of a raw error can repeat a secret value of the inputs.
+        raise contract_error(error, "config") from None
 
 
 def resolve_source_config(source: ExternalDataSource, *, action: ConnectorAction) -> ResolvedConfig:
@@ -105,18 +124,18 @@ def refresh_integrations(
     Refreshes the rows in `integration_ids`, or every OAuth row of `config` when it is None. A row
     refreshes only while it still stores the token that the service held, so a row that another
     worker refreshed in the meantime comes back with that worker's token and no second refresh.
+    A snapshot of a row that is not in `team_id` is dropped, so a config cannot carry rows into
+    the call of another team.
     """
+    records = IntegrationManager.any.get_many(team_id, [snapshot.id for snapshot in config.integrations])
     snapshots: list[IntegrationSnapshot] = []
     for snapshot in config.integrations:
-        if not _can_refresh(snapshot.kind, snapshot.auth_type) or (
-            integration_ids is not None and snapshot.id not in integration_ids
-        ):
-            snapshots.append(snapshot)
-            continue
-        try:
-            record = IntegrationManager.any.get(team_id, snapshot.id)
-        except IntegrationNotFound:
+        record = records.get(snapshot.id)
+        if record is None:
             # The row was deleted after the first call. The connector raises its usual error without it.
+            continue
+        if not _can_refresh(record) or (integration_ids is not None and snapshot.id not in integration_ids):
+            snapshots.append(snapshot)
             continue
         if _stored_access_token(record) == (snapshot.sensitive_config.get("access_token") or ""):
             record = OauthIntegration(record).refresh_access_token()
@@ -138,25 +157,33 @@ def _managed_warehouse_endpoint(organization_id: str, source_type: str | None) -
     )
 
 
-def _pointed_integration_ids(paths: Collection[tuple[str, ...]], job_inputs: Mapping[str, Any]) -> list[int]:
-    ids: list[int] = []
-    for path in sorted(paths):
-        try:
-            pointer = pointer_at(job_inputs, path)
-        except OAuthPointerShapeError:
-            # A connector that reads this pointer raises the same error in the service.
-            continue
-        if pointer is not None and pointer.integration_id not in ids:
-            ids.append(pointer.integration_id)
-    return ids
+def _pointed_integration_ids(source: AnySource, job_inputs: Mapping[str, Any]) -> list[int]:
+    try:
+        pointer = source.in_use_oauth_pointer(job_inputs)
+    except OAuthPointerShapeError:
+        # The inputs cannot tell which pointer is in use, so no row gets a snapshot.
+        return []
+    return [] if pointer is None else [pointer.integration_id]
 
 
-def _can_refresh(kind: str, auth_type: str) -> bool:
-    return auth_type == AuthType.OAUTH and kind in OauthIntegration.supported_kinds
+def _can_refresh(record: IntegrationRecord) -> bool:
+    # A terminal grant cannot refresh, so a refresh only calls the provider to fail again.
+    return (
+        record.auth_type == AuthType.OAUTH
+        and record.kind in OauthIntegration.supported_kinds
+        and record.kind not in _META_GRAPH_ADAPTERS
+        and not record.config.get("refresh_terminal")
+    )
 
 
 def _refreshed_if_expiring(record: IntegrationRecord, expires_within_seconds: float) -> IntegrationRecord:
-    if not _can_refresh(record.kind, record.auth_type):
+    meta_adapter = _META_GRAPH_ADAPTERS.get(record.kind)
+    if meta_adapter is not None and record.auth_type == AuthType.OAUTH:
+        # The adapter swaps the token only in its last week, so the connector finds no swap to do.
+        adapter = meta_adapter(record)
+        adapter.refresh_access_token()
+        return adapter.integration
+    if not _can_refresh(record):
         return record
     oauth = OauthIntegration(record)
     # Connectors refresh a token at half of its lifetime (`access_token_expired()` with no threshold),
@@ -180,13 +207,16 @@ def _snapshot(record: IntegrationRecord) -> IntegrationSnapshot:
     # A secret field that no configured key can decrypt reads back as a raw string, not a dict.
     if not isinstance(record.sensitive_config, Mapping):
         raise UndecryptedIntegrationSecretError()
-    return IntegrationSnapshot(
-        id=record.id,
-        reference=record.reference,
-        kind=record.kind,
-        integration_id=record.integration_id,
-        auth_type=record.auth_type,
-        config=copy.deepcopy(dict(record.config)),
-        sensitive_config=copy.deepcopy(dict(record.sensitive_config)),
-        errors=record.errors,
-    )
+    try:
+        return IntegrationSnapshot(
+            id=record.id,
+            reference=record.reference,
+            kind=record.kind,
+            integration_id=record.integration_id,
+            auth_type=record.auth_type,
+            config=copy.deepcopy(dict(record.config)),
+            sensitive_config=copy.deepcopy(dict(record.sensitive_config)),
+            errors=record.errors,
+        )
+    except ValidationError as error:
+        raise contract_error(error, "integration snapshot") from None

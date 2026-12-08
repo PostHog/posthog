@@ -199,7 +199,7 @@ def _preview_resource(request: ActionRequest) -> ActionResult:
             owner_user_id=args.owner_user_id,
         )
     result = preview_to_contract(preview)
-    if len(result.model_dump_json()) > MAX_PREVIEW_BYTES:
+    if len(result.model_dump_json().encode("utf-8")) > MAX_PREVIEW_BYTES:
         return PreviewResourceResult(rows=[], row_count=0, columns=[], error=PREVIEW_TOO_LARGE_MESSAGE)
     return result
 

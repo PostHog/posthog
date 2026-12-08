@@ -564,12 +564,22 @@ def test_a_custom_source_with_an_oauth2_pointer_is_refused_only_where_the_row_is
         assert outcome.error is not None and outcome.error.code == SourceErrorCode.NOT_SUPPORTED
 
 
+@pytest.mark.parametrize(
+    "character, count",
+    [
+        ("x", MAX_PREVIEW_BYTES),
+        # Three UTF-8 bytes per character: the character count stays below the limit, the byte count does not.
+        ("世", MAX_PREVIEW_BYTES // 3 + 1),
+        # Four UTF-8 bytes per character.
+        ("😀", MAX_PREVIEW_BYTES // 4 + 1),
+    ],
+)
 def test_a_preview_over_the_response_limit_returns_a_message_instead_of_the_rows(
-    registered_source: Callable[[Any], None],
+    registered_source: Callable[[Any], None], character: str, count: int
 ) -> None:
     class HugePreview(FakeSource):
         def preview_resource(self, *args: Any, **kwargs: Any) -> PreviewResult:
-            rows = [{"blob": "x" * MAX_PREVIEW_BYTES}]
+            rows = [{"blob": character * count}]
             return PreviewResult(rows=rows, row_count=1, columns=[{"name": "blob", "type": "string"}], error=None)
 
     registered_source(HugePreview())

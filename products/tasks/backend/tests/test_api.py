@@ -3312,7 +3312,7 @@ class TestTaskAPI(BaseTaskAPITest):
         temporary_failure=False,
         nondefault_account=False,
     ):
-        from products.signals.backend.github_optional import RepositoryAccessTemporarilyUnavailable
+        from products.signals.backend.facade.github_optional import RepositoryAccessTemporarilyUnavailable
         from products.signals.backend.models import SignalReport, SignalReportArtefact
 
         if nondefault_account:
@@ -20627,7 +20627,7 @@ class TestSandboxCustomImageAPI(BaseTaskAPITest):
         self.assertEqual(response.json()["status"], "scanning")
         image.refresh_from_db()
         self.assertEqual(image.spec["apt_packages"], ["jq"])
-        mock_workflow.assert_called_once_with(str(image.id), self.team.id)
+        mock_workflow.assert_called_once_with(str(image.id), self.team.id, started_by_user_id=self.user.id)
         logged_changes = []
         for log in ActivityLog.objects.filter(
             scope="SandboxCustomImage", item_id=str(image.id), activity="updated", user=self.user
