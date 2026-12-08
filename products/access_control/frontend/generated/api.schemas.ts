@@ -163,7 +163,6 @@ export const ResolvedAccessSourceSubjectEnumApi = {
  * * `warehouse_objects` - warehouse_objects
  * * `warehouse_table` - warehouse_table
  * * `warehouse_view` - warehouse_view
- * * `warehouse_view_support` - warehouse_view_support
  * * `web_analytics` - web_analytics
  * * `webhook` - webhook
  * * `wizard_session` - wizard_session
@@ -292,7 +291,6 @@ export const ScopeObjectEnumApi = {
     WarehouseObjects: 'warehouse_objects',
     WarehouseTable: 'warehouse_table',
     WarehouseView: 'warehouse_view',
-    WarehouseViewSupport: 'warehouse_view_support',
     WebAnalytics: 'web_analytics',
     Webhook: 'webhook',
     WizardSession: 'wizard_session',
@@ -444,7 +442,6 @@ export interface ProjectAccessSourceApi {
      * * `warehouse_objects` - warehouse_objects
      * * `warehouse_table` - warehouse_table
      * * `warehouse_view` - warehouse_view
-     * * `warehouse_view_support` - warehouse_view_support
      * * `web_analytics` - web_analytics
      * * `webhook` - webhook
      * * `wizard_session` - wizard_session
@@ -616,7 +613,6 @@ export interface AccessControlObjectRuleApi {
      * * `warehouse_objects` - warehouse_objects
      * * `warehouse_table` - warehouse_table
      * * `warehouse_view` - warehouse_view
-     * * `warehouse_view_support` - warehouse_view_support
      * * `web_analytics` - web_analytics
      * * `webhook` - webhook
      * * `wizard_session` - wizard_session
@@ -1022,7 +1018,6 @@ export interface AccessControlObjectRuleResourceApi {
      * * `warehouse_objects` - warehouse_objects
      * * `warehouse_table` - warehouse_table
      * * `warehouse_view` - warehouse_view
-     * * `warehouse_view_support` - warehouse_view_support
      * * `web_analytics` - web_analytics
      * * `webhook` - webhook
      * * `wizard_session` - wizard_session
@@ -1319,7 +1314,6 @@ export interface ResolvedAccessApi {
      * * `warehouse_objects` - warehouse_objects
      * * `warehouse_table` - warehouse_table
      * * `warehouse_view` - warehouse_view
-     * * `warehouse_view_support` - warehouse_view_support
      * * `web_analytics` - web_analytics
      * * `webhook` - webhook
      * * `wizard_session` - wizard_session

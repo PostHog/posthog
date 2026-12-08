@@ -534,12 +534,10 @@ class MaterializationEligibilityTool(ConsoleTool):
         )
         heading = Notice(
             text=(
-                f"Project {team_id}. A dry run of the rules that materializing a view and setting its incremental keys "
-                "apply. Nothing changes. Access is not checked: edit access to the view and read access to its tables "
-                "depend on who turns materialization on."
-            ),
-            link_text="Back to the project",
-            href=_team_url(team_id),
+                "A dry run of the rules that materializing a view and setting its incremental keys apply. Nothing "
+                "changes. Access is not checked: edit access to the view and read access to its tables depend on who "
+                "turns materialization on."
+            )
         )
         if not form.is_valid():
             return Page(blocks=(heading, filters))

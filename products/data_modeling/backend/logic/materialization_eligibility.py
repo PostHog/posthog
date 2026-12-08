@@ -5,6 +5,7 @@ Reads only. It runs the same rule functions as the materialize and incremental-c
 calls `schedule_materialization` or saves a row.
 """
 
+import dataclasses
 from collections.abc import Sequence
 from datetime import timedelta
 from uuid import UUID
@@ -206,12 +207,14 @@ def _incremental(
     if standard.blockers:
         return ModeEligibility(blockers=("Incremental refresh needs materialization, which this view cannot use.",))
     try:
-        return _incremental_rules(view, config, database)
+        incremental = _incremental_rules(view, config, database)
     except _SchemaUnavailable:
-        return ModeEligibility(unchecked=(INCREMENTAL_CHECK_FAILED_UNCHECKED,))
+        incremental = ModeEligibility(unchecked=(INCREMENTAL_CHECK_FAILED_UNCHECKED,))
     except Exception as error:
         capture_exception(error, {"team_id": view.team_id, "saved_query_id": str(view.id)})
-        return ModeEligibility(unchecked=(INCREMENTAL_CHECK_FAILED_UNCHECKED,))
+        incremental = ModeEligibility(unchecked=(INCREMENTAL_CHECK_FAILED_UNCHECKED,))
+    # Incremental refresh runs on materialization, so a materialization rule that could not run is unchecked here too.
+    return dataclasses.replace(incremental, unchecked=(*standard.unchecked, *incremental.unchecked))
 
 
 def _incremental_rules(

@@ -156,7 +156,6 @@ APIScopeObject = Literal[
     "warehouse_objects",
     "warehouse_table",
     "warehouse_view",
-    "warehouse_view_support",
     "web_analytics",
     "webhook",
     "wizard_session",

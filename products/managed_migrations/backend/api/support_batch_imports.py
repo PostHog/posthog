@@ -4,16 +4,13 @@ import structlog
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema, extend_schema_field, extend_schema_view
 from rest_framework import filters, request, response, serializers, viewsets
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.exceptions import AuthenticationFailed
+from rest_framework.permissions import BasePermission, IsAuthenticated
+from rest_framework.views import APIView
 
 from posthog.api.ordering import StableOrderingFilter
 from posthog.auth import PersonalAPIKeyAuthentication, SessionAuthentication
-from posthog.permissions import (
-    APIScopePermission,
-    IsStaffUser,
-    UnscopedPersonalAPIKeyPermission,
-    reject_query_string_personal_api_key,
-)
+from posthog.permissions import APIScopePermission, IsStaffUser
 
 from products.managed_migrations.backend.models.batch_import_utils import (
     extract_batch_import_info,
@@ -220,6 +217,27 @@ class BatchImportSupportDetailSerializer(BatchImportSupportListSerializer):
         return redact_urls_in_json(obj.import_config)
 
 
+class UnscopedPersonalAPIKeyPermission(BasePermission):
+    """
+    Rejects personal API keys carrying scoped_teams or scoped_organizations.
+
+    This viewset is root-level and cross-team, so APIScopePermission has no routed
+    team/org to check scoping against: scoped-team keys already fail closed there,
+    but scoped-ORGANIZATION keys fall through its ValueError handler and would
+    silently bypass their organization ceiling on this cross-team surface.
+    A support key must be unscoped; a scoped one is a misconfiguration either way.
+    """
+
+    message = "This endpoint requires an unscoped personal API key (no scoped organizations or projects)."
+
+    def has_permission(self, request: request.Request, view: APIView) -> bool:
+        authenticator = request.successful_authenticator
+        if not isinstance(authenticator, PersonalAPIKeyAuthentication):
+            return True
+        key = authenticator.personal_api_key
+        return not key.scoped_organizations and not key.scoped_teams
+
+
 @extend_schema_view(
     list=extend_schema(
         description="List batch import (managed migration) jobs across all teams. PostHog staff only.",
@@ -253,7 +271,7 @@ class BatchImportSupportViewSet(viewsets.ReadOnlyModelViewSet):
     `/api/users/@me/` and hides these tools (fail-closed) when it cannot. The key must be
     unscoped - keys with scoped_teams/scoped_organizations are rejected on root-level
     endpoints (scoped_teams centrally, scoped_organizations via
-    UnscopedPersonalAPIKeyPermission - the central org check cannot anchor on a
+    UnscopedPersonalAPIKeyPermission below - the central org check cannot anchor on a
     root route and would otherwise fail open).
     Full operator guide: products/managed_migrations/docs/support-mcp-tools.md.
     """
@@ -273,7 +291,18 @@ class BatchImportSupportViewSet(viewsets.ReadOnlyModelViewSet):
     ordering = ["-created_at"]
 
     def initial(self, request: request.Request, *args, **kwargs) -> None:
-        reject_query_string_personal_api_key(request)
+        # PersonalAPIKeyAuthentication also accepts `?personal_api_key=` - but the
+        # paginator rebuilds next/previous links from the full request URL, which would
+        # reflect the plaintext staff key into the response body. Reject here, before
+        # authentication runs, so the gate holds on every auth path (including a
+        # logged-in browser session carrying a stray key, which never reaches the PAT
+        # authenticator at all). Deliberately NOT enforced in a custom authenticator:
+        # anything that raises during DRF's lazy authentication also fires inside
+        # finalize_response (the audit logger touches request.user) and escapes as a 500.
+        if "personal_api_key" in request.query_params:
+            raise AuthenticationFailed(
+                "Query-string personal API keys are not accepted on this endpoint - send the key as 'Authorization: Bearer <key>'."
+            )
         super().initial(request, *args, **kwargs)
 
     def get_serializer_class(self) -> type[BatchImportSupportListSerializer]:

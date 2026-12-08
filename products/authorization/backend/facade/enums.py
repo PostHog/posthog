@@ -186,7 +186,6 @@ class ResourceType(StrEnum):
     USER = "user"
     VISION_ACTION = "vision_action"
     VISUAL_REVIEW = "visual_review"
-    WAREHOUSE_VIEW_SUPPORT = "warehouse_view_support"
     WEBHOOK = "webhook"
     WIZARD_RUN = "wizard_run"
     WIZARD_SESSION = "wizard_session"

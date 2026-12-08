@@ -106,7 +106,17 @@ class TestDiagnoseMaterializationEligibility(BaseTest):
                 DAY_KEY,
                 False,
                 (NOT_FULLY_CHECKED, (), (NO_DAG_NODE_UNCHECKED,)),
-                (NOT_FULLY_CHECKED, (), (NO_COLUMN_TYPES_UNCHECKED,)),
+                (NOT_FULLY_CHECKED, (), (NO_DAG_NODE_UNCHECKED, NO_COLUMN_TYPES_UNCHECKED)),
+                "Materialize the view to start incremental refresh",
+            ),
+            (
+                "valid_stored_keys_without_a_node_are_not_fully_checked",
+                {"kind": "HogQLQuery", "query": DAILY_COUNTS},
+                DAILY_COUNTS_COLUMNS,
+                DAY_KEY,
+                False,
+                (NOT_FULLY_CHECKED, (), (NO_DAG_NODE_UNCHECKED,)),
+                (NOT_FULLY_CHECKED, (), (NO_DAG_NODE_UNCHECKED,)),
                 "Materialize the view to start incremental refresh",
             ),
         ]
