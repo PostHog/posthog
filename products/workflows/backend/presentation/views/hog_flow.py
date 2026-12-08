@@ -9722,7 +9722,9 @@ class InternalHogFlowViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, AppMetricsMi
         if new_status == "pilot_enqueued":
             # An A/B test pilot was enqueued and its resolver parked, so the judge can start counting.
             record_pilot_enqueued(team_id=team.id, batch_job_id=batch_job_id)
-            return Response({"id": batch_job_id, "status": new_status, "no_op": False})
+            return Response(
+                InternalBatchJobStatusSerializer({"id": batch_job_id, "status": new_status, "no_op": False}).data
+            )
         if new_status not in (HogFlowBatchJobState.COMPLETED, HogFlowBatchJobState.FAILED):
             return Response(
                 {"error": "status must be one of: completed, failed"},

@@ -1,7 +1,7 @@
 """Ends each broadcast A/B pilot, judges it at its deadline, and releases the held members to the decided arm."""
 
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from django.db.models import Q
 from django.utils import timezone
@@ -151,7 +151,7 @@ def _step(job: HogFlowBatchJob, now: datetime) -> None:
 
 def _judge(job: HogFlowBatchJob, now: datetime, deadline: datetime) -> dict[str, Any]:
     try:
-        read = read_ab_test(job.team, job.ab_test["experiment_id"])
+        read = read_ab_test(job.team, cast(dict[str, Any], job.ab_test)["experiment_id"])
     except Exception as error:
         if now < deadline + JUDGE_GRACE:
             logger.warning("broadcast_ab_test_judge_retry", batch_job_id=str(job.id), error=type(error).__name__)
@@ -179,8 +179,8 @@ def _end_experiment(job: HogFlowBatchJob, conclusion: str) -> None:
     from products.experiments.backend.facade.experiments import get_experiment  # noqa: PLC0415
     from products.experiments.backend.facade.lifecycle import end_experiment  # noqa: PLC0415
 
-    experiment = get_experiment(team=job.team, experiment_id=job.ab_test["experiment_id"])
-    creator = experiment and User.objects.filter(id=experiment.created_by_id).first()
+    experiment = get_experiment(team=job.team, experiment_id=cast(dict[str, Any], job.ab_test)["experiment_id"])
+    creator = User.objects.filter(id=experiment.created_by_id).first() if experiment else None
     if experiment is None or experiment.end_date is not None or creator is None:
         return
     end_experiment(

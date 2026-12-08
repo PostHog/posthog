@@ -1,5 +1,5 @@
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
@@ -44,7 +44,7 @@ class TestBroadcastABTestSweep(BaseTest):
             (f"{JUDGE}._end_experiment", {}),
             (f"{JUDGE}.ab_tests_enabled", {"return_value": True}),
         ):
-            patcher = patch(target, **kwargs)
+            patcher = patch(target, **cast(dict[str, Any], kwargs))
             setattr(self, target.rsplit(".", 1)[1], patcher.start())
             self.addCleanup(patcher.stop)
 
@@ -174,9 +174,8 @@ class TestReadABTest(BaseTest):
             arm = lambda key, total, chance=None: MagicMock(
                 key=key, number_of_samples=100, sum=total, chance_to_win=chance
             )
-            return CachedExperimentQueryResponse.model_construct(
-                baseline=arm("control", 5), variant_results=[arm("test", 30, chance)]
-            )
+            fields: dict[str, Any] = {"baseline": arm("control", 5), "variant_results": [arm("test", 30, chance)]}
+            return CachedExperimentQueryResponse.model_construct(**fields)
 
         runner.return_value.run.side_effect = [response(0.95), response(guardrail_chance)]
 
