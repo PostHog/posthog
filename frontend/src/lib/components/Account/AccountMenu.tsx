@@ -50,6 +50,7 @@ import { Label } from 'lib/ui/Label/Label'
 import { MenuOpenIndicator } from 'lib/ui/Menus/Menus'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
+import { getAdminUrl } from 'lib/utils/userAdmin'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
@@ -363,7 +364,7 @@ export function AccountMenu({ trigger, ...props }: AccountMenuProps): JSX.Elemen
                         <>
                             <DropdownMenuItem asChild>
                                 <Link
-                                    to="/admin/"
+                                    to={getAdminUrl('/admin/')}
                                     buttonProps={{
                                         menuItem: true,
                                     }}

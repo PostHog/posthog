@@ -4568,6 +4568,7 @@ export interface PreflightStatus {
     celery: boolean
     realm: Realm
     region: Region | null
+    admin_portal_urls?: Partial<Record<Region, string>>
     available_social_auth_providers: AuthBackends
     available_timezones?: Record<string, number>
     opt_out_capture?: boolean

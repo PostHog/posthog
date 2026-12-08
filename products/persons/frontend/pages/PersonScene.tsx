@@ -27,7 +27,7 @@ import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { isMobile } from 'lib/utils/dom'
 import { pluralize } from 'lib/utils/strings'
 import { tryDecodeURIComponent } from 'lib/utils/url'
-import { getEuUserId, getUserAdminUrl } from 'lib/utils/userAdmin'
+import { getAdminUrl, getEuUserId, getUserAdminUrl } from 'lib/utils/userAdmin'
 import { flagCallsOnlyInFlagEvaluations } from 'scenes/feature-flags/flagEvaluationsTable'
 import { NotebookSelectButton } from 'scenes/notebooks/NotebookSelectButton/NotebookSelectButton'
 import { NotebookNodeType } from 'scenes/notebooks/types'
@@ -630,7 +630,7 @@ function OpenInAdminPanelButton({ size = 'small' }: { size?: LemonButtonProps['s
             const response = await api.users.list(email)
             const userId = response.results?.[0]?.id
             if (userId) {
-                window.open(`/admin/posthog/user/${userId}/change/`, '_blank')
+                window.open(getAdminUrl(`/admin/posthog/user/${userId}/change/`), '_blank')
                 return
             }
 

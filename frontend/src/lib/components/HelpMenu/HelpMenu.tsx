@@ -16,6 +16,7 @@ import { Label } from 'lib/ui/Label/Label'
 import { MenuOpenIndicator } from 'lib/ui/Menus/Menus'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
+import { getAdminUrl } from 'lib/utils/userAdmin'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
@@ -268,7 +269,7 @@ export function HelpMenu({ iconOnly = false }: { iconOnly?: boolean }): JSX.Elem
                                                             render={(props) => (
                                                                 <Link
                                                                     {...props}
-                                                                    to="/admin/"
+                                                                    to={getAdminUrl('/admin/')}
                                                                     buttonProps={{ menuItem: true }}
                                                                     data-attr="help-menu-django-admin-button"
                                                                     disableClientSideRouting

@@ -282,6 +282,8 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
             if settings.EXPERIMENT_EXPOSURE_EVENT_CUTOFF
             else None,
         }
+        if request.user.is_staff:
+            response["admin_portal_urls"] = settings.ADMIN_PORTAL_URLS
 
     return JsonResponse(response)
 

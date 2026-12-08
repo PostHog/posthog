@@ -30,6 +30,7 @@ import { MenuOpenIndicator } from 'lib/ui/Menus/Menus'
 import { useSubmenuSafeTriangle } from 'lib/ui/Menus/useSubmenuSafeTriangle'
 import { cn } from 'lib/utils/css-classes'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
+import { getAdminUrl } from 'lib/utils/userAdmin'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { projectLogic } from 'scenes/projectLogic'
 import { isAuthenticatedTeam, teamLogic } from 'scenes/teamLogic'
@@ -389,7 +390,7 @@ export function NewAccountMenu({
                                             render={(props) => (
                                                 <Link
                                                     {...props}
-                                                    to="/admin/"
+                                                    to={getAdminUrl('/admin/')}
                                                     buttonProps={{
                                                         menuItem: true,
                                                     }}

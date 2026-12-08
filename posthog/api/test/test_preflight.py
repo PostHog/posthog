@@ -386,6 +386,15 @@ class TestPreflight(APIBaseTest, QueryMatchingTest):
             assert response.json()["realm"] == "hosted-clickhouse"
             assert response.json()["cloud"] is False
 
+    @parameterized.expand([(True, {"US": "https://admin.example.com"}), (False, None)])
+    @override_settings(ADMIN_PORTAL_URLS={"US": "https://admin.example.com"})
+    def test_preflight_shows_admin_portal_urls_only_to_staff(self, is_staff, expected):
+        self.user.is_staff = is_staff
+        self.user.save()
+        response = self.client.get("/_preflight/")
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json().get("admin_portal_urls") == expected
+
     @override_settings(DEBUG=True, ALLOW_DEV_LOGIN=True)
     def test_preflight_includes_allow_dev_login_when_enabled(self):
         with self.is_cloud(False):

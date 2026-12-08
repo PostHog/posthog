@@ -334,6 +334,10 @@ AUTH_USER_MODEL = "posthog.User"
 LOGIN_URL = "/login"
 LOGOUT_URL = "/logout"
 LOGIN_REDIRECT_URL = "/"
+try:
+    ADMIN_PORTAL_URLS: dict[str, str] = json.loads(get_from_env("ADMIN_PORTAL_URLS", "{}"))
+except ValueError:
+    ADMIN_PORTAL_URLS = {}
 APPEND_SLASH = False
 CORS_URLS_REGEX = r"^(/site_app/|/array/|/static/|/oauth/token/?|/toolbar_oauth/check|/api/(?!early_access_features|surveys|web_experiments).*$)"
 CORS_ALLOW_HEADERS = default_headers + CORS_ALLOWED_TRACING_HEADERS + ("x-posthog-client-provenance",)

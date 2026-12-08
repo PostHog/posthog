@@ -1,6 +1,7 @@
 import { IconDatabase, IconPeople, IconServer, IconShieldLock, IconToggle } from '@posthog/icons'
 import { DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from '@posthog/quill'
 
+import { getAdminUrl } from 'lib/utils/userAdmin'
 import { urls } from 'scenes/urls'
 
 import { todayMenuLinkItem } from './todayMenuLinkItem'
@@ -11,7 +12,7 @@ export function TodayStaffSubMenu(): JSX.Element {
             <DropdownMenuSubTrigger data-attr="today-rail-staff-menu">Staff (lucky you!)</DropdownMenuSubTrigger>
             <DropdownMenuSubContent>
                 <DropdownMenuItem
-                    render={todayMenuLinkItem('/admin/', { disableClientSideRouting: true })}
+                    render={todayMenuLinkItem(getAdminUrl('/admin/'), { disableClientSideRouting: true })}
                     data-attr="today-rail-django-admin"
                 >
                     <IconShieldLock />
