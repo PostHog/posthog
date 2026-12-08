@@ -22,17 +22,16 @@ pub const RESPONSE_BYTES: &str = "connector_router_response_bytes";
 
 /// The `action` label values: the actions of the connector contract
 /// (`ConnectorAction` in
-/// `products/warehouse_sources/backend/connector_gateway/contract.py`) and
-/// the worker's `health` action. A fixed set, so a caller cannot add series.
-pub const KNOWN_ACTIONS: [&str; 24] = [
-    "source.validate_credentials",
-    "source.get_schemas",
-    "source.describe_pinned_schema",
+/// `products/warehouse_sources/backend/connector_gateway/contract/table.py`)
+/// and the worker's `health` action. A fixed set, so a caller cannot add
+/// series.
+pub const KNOWN_ACTIONS: [&str; 21] = [
+    "source.validate",
+    "source.discover_schemas",
+    "source.describe_schema",
     "source.get_endpoint_permissions",
     "source.get_connection_metadata",
-    "source.host_checks",
-    "source.list_oauth_accounts",
-    "source.list_credential_accounts",
+    "source.list_accounts",
     "source.preview_resource",
     "webhook.get_info",
     "webhook.create",
@@ -45,8 +44,7 @@ pub const KNOWN_ACTIONS: [&str; 24] = [
     "cdc.cleanup_resources",
     "cdc.recreate_stream",
     "cdc.alter_tables",
-    "destination.check_postgres",
-    "destination.check_motherduck",
+    "destination.check_connection",
     "destination.run_test_step",
     "health",
 ];
@@ -67,15 +65,19 @@ mod tests {
 
     #[test]
     fn test_action_label() {
-        let cases: [(&[Option<&str>], &str); 7] = [
-            (&[Some("source.get_schemas")], "source.get_schemas"),
+        let cases: [(&[Option<&str>], &str); 8] = [
+            (
+                &[Some("source.discover_schemas")],
+                "source.discover_schemas",
+            ),
             (&[Some("health")], "health"),
             (
                 &[Some("action_1"), Some("cdc.get_status")],
                 "cdc.get_status",
             ),
             (&[None, Some("webhook.create")], "webhook.create"),
-            (&[Some("source.get_schemas_2")], "unknown"),
+            (&[Some("source.discover_schemas_2")], "unknown"),
+            (&[Some("source.get_schemas")], "unknown"),
             (&[Some("")], "unknown"),
             (&[None], "unknown"),
         ];

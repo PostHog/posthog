@@ -161,7 +161,7 @@ async fn test_only_allowlisted_headers_reach_the_worker() {
     let seen = a.calls().pop().unwrap();
     for (key, expected) in [
         ("authorization", "Bearer service-token"),
-        ("x-connector-action", "source.get_schemas"),
+        ("x-connector-action", "source.discover_schemas"),
         ("x-connector-idempotent", "true"),
         ("x-request-id", "req-123"),
     ] {

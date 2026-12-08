@@ -424,12 +424,15 @@ impl Harness {
     /// A `DoAction` call with the headers a Django caller sends.
     pub fn action(&self, body: Vec<u8>) -> Request<Action> {
         let mut request = Request::new(Action {
-            r#type: "source.get_schemas".to_string(),
+            r#type: "source.discover_schemas".to_string(),
             body,
         });
         let md = request.metadata_mut();
         md.insert("authorization", "Bearer service-token".parse().unwrap());
-        md.insert("x-connector-action", "source.get_schemas".parse().unwrap());
+        md.insert(
+            "x-connector-action",
+            "source.discover_schemas".parse().unwrap(),
+        );
         md.insert("x-connector-idempotent", "true".parse().unwrap());
         md.insert("x-request-id", "req-123".parse().unwrap());
         request

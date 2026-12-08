@@ -116,9 +116,9 @@ pub struct Config {
     #[envconfig(default = "1000")]
     pub worker_min_state_duration_ms: u64,
 
-    /// How long a worker that left the pool may finish its calls. Above the
-    /// longest action timeout.
-    #[envconfig(default = "65000")]
+    /// How long a worker that left the pool may finish its calls. Above
+    /// `MAX_DEADLINE_MS`.
+    #[envconfig(default = "115000")]
     pub worker_drain_timeout_ms: u64,
 
     #[envconfig(default = "1000")]
@@ -139,9 +139,10 @@ pub struct Config {
     #[envconfig(default = "30000")]
     pub default_deadline_ms: u64,
 
-    /// Largest budget the router accepts from a caller. The longest action
-    /// timeout of the connector contract is 60 s.
-    #[envconfig(default = "60000")]
+    /// Largest budget the router accepts from a caller: the longest hard cap
+    /// of the connector contract, 110 s. The contract's per-action limits are
+    /// checked elsewhere; the router only bounds the call.
+    #[envconfig(default = "110000")]
     pub max_deadline_ms: u64,
 
     /// Time kept back from the caller's budget, so the router's
@@ -168,13 +169,13 @@ pub struct Config {
     pub grpc_keepalive_timeout_secs: u64,
 
     /// Time the Flight server has to finish its calls after shutdown starts.
-    /// Above the longest action timeout.
-    #[envconfig(default = "65")]
+    /// Above `MAX_DEADLINE_MS`.
+    #[envconfig(default = "115")]
     pub grpc_graceful_shutdown_secs: u64,
 
     /// Bound on the whole shutdown. Keep it below the pod's termination
     /// grace period.
-    #[envconfig(default = "75")]
+    #[envconfig(default = "125")]
     pub global_shutdown_timeout_secs: u64,
 
     /// PEM certificate chain of the Flight server. With the key, the
@@ -365,6 +366,8 @@ mod tests {
         assert_eq!(c.health_probe_path, "/_readiness");
         assert_eq!(c.grpc_max_connection_age(), Some(Duration::from_secs(300)));
         assert_eq!(c.router_settings().max_request_bytes, 1024 * 1024);
+        // The longest hard cap of the connector contract.
+        assert_eq!(c.router_settings().deadline.max, Duration::from_secs(110));
         assert_eq!(c.router_settings().max_response_bytes, 16 * 1024 * 1024);
     }
 
@@ -374,14 +377,14 @@ mod tests {
             &[("WORKER_DISCOVERY_MODE", "static")],
             &[("WORKER_DISCOVERY_MODE", "static"), ("WORKER_URLS", " , ")],
             &[("WORKER_SERVICE_NAME", "")],
-            &[("DEFAULT_DEADLINE_MS", "70000")],
-            &[("GRPC_GRACEFUL_SHUTDOWN_SECS", "80")],
+            &[("DEFAULT_DEADLINE_MS", "120000")],
+            &[("GRPC_GRACEFUL_SHUTDOWN_SECS", "130")],
             &[
-                ("MAX_DEADLINE_MS", "70000"),
-                ("WORKER_DRAIN_TIMEOUT_MS", "90000"),
+                ("MAX_DEADLINE_MS", "120000"),
+                ("WORKER_DRAIN_TIMEOUT_MS", "150000"),
             ],
             &[
-                ("MAX_DEADLINE_MS", "60000"),
+                ("MAX_DEADLINE_MS", "110000"),
                 ("WORKER_DRAIN_TIMEOUT_MS", "30000"),
             ],
         ];
