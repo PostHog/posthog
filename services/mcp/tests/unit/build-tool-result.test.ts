@@ -344,7 +344,7 @@ describe('buildToolResultPayload — inline-exec UI host (forceUiDataToMeta)', (
         expect(payload.content[0]!.text).toContain(STRUCTURED_CONTENT_ONLY_TEXT)
         expect(payload.content[0]!.text).toContain(UI_APP_RENDER_NOTE)
         // The note must not stop the agent sharing the link that rides in structuredContent.
-        expect(payload.content[0]!.text).toContain('share any `_posthogUrl` link')
+        expect(payload.content[0]!.text).toContain('share the top-level `_posthogUrl` link')
         expect(payload.content[0]!.text).not.toContain('Onboarding copy')
         expect(payload._meta?.[APP_DATA_META_KEY]).toBeUndefined()
     })
