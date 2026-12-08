@@ -3484,9 +3484,8 @@ class TestInviteSignupAPI(APIBaseTest):
             },
         )
 
-        # Verify no user was created and invite was not used
-        self.assertFalse(User.objects.filter(email="test+sso@posthog.com").exists())
-        self.assertFalse(OrganizationInvite.objects.filter(target_email="test+sso@posthog.com").exists())
+        self.assertFalse(User.objects.filter(email=invite.target_email).exists())
+        self.assertTrue(OrganizationInvite.objects.filter(pk=invite.pk).exists())
 
     def test_api_signup_with_domain_enforcement_blocks_unverified_domain_invite(self):
         # A pre-existing invite to an outside domain must not be acceptable with a password once the
