@@ -12351,9 +12351,10 @@ class TestCheckCDCPrerequisitesForSource(APIBaseTest):
         )
         assert response.status_code == 200, response.content
         assert response.json() == {"valid": True, "errors": []}
-        # The adapter was handed the stored source model — not a client-supplied config dict.
-        called_source = mock_validate.call_args.args[0]
-        assert called_source.pk == source.pk
+        # The adapter was handed the stored source's connection config, not a client-supplied one.
+        called_target = mock_validate.call_args.args[0]
+        assert called_target.source_id == str(source.pk)
+        assert called_target.config.password == "pass"
 
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.PostgresCDCAdapter.validate_prerequisites",
@@ -13043,7 +13044,7 @@ class TestEnableCDC(APIBaseTest):
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.drop_publication")
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.create_slot")
     @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.create_publication")
-    @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.cdc_pg_connection")
+    @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.cdc_target_connection")
     def test_enable_cdc_posthog_rolls_back_partial_slot_on_failure(
         self,
         mock_cdc_pg_connection,
@@ -13107,7 +13108,7 @@ class TestEnableCDC(APIBaseTest):
         "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.publication_exists",
         return_value=True,
     )
-    @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.cdc_pg_connection")
+    @patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.cdc_target_connection")
     def test_enable_cdc_self_managed_rolls_back_slot_only_on_failure(
         self,
         mock_cdc_pg_connection,
@@ -13629,10 +13630,10 @@ class TestDisableCDC(APIBaseTest):
         )
         assert response.status_code == 200, response.content
 
-        # Helper called with the source model (drops schedule + slot + publication).
+        # Helper called with the source's resolved target (drops slot + publication).
         mock_cleanup.assert_called_once()
         called_with = mock_cleanup.call_args.args[0]
-        assert called_with.pk == source.pk
+        assert called_with.source_id == str(source.pk)
 
 
 BROKEN_MARKER = {"reason": "slot_missing", "at": "2026-06-29T10:40:00+00:00"}
@@ -14242,8 +14243,8 @@ class TestCDCStatus(APIBaseTest):
         assert body["publication_exists"] is True
         assert body["lag_bytes"] == 2048
         assert body["schedule_paused"] is False
-        # Read against the stored source model, not a client payload.
-        assert mock_get_status.call_args.args[0].pk == source.pk
+        # Read against the stored source, not a client payload.
+        assert mock_get_status.call_args.args[0].source_id == str(source.pk)
 
     @patch(
         "products.warehouse_sources.backend.presentation.views.external_data_source.base.is_cdc_extraction_schedule_paused",
@@ -14372,7 +14373,7 @@ class TestResumeCDC(APIBaseTest):
         mock_sync.assert_called_once()
         assert mock_sync.call_args.args[0].pk == source.pk
         mock_unpause.assert_called_once_with(str(source.pk))
-        assert mock_get_status.call_args.args[0].pk == source.pk
+        assert mock_get_status.call_args.args[0].source_id == str(source.pk)
         schema.refresh_from_db()
         assert "cdc_extraction_paused" not in schema.sync_type_config
         assert schema.sync_halted is False

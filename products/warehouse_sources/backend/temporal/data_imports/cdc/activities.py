@@ -120,6 +120,10 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.source_manager
     serves_buffered_lane,
     snapshot_can_start_in_buffer,
 )
+from products.warehouse_sources.backend.temporal.data_imports.cdc.target import (
+    management_connection_for_source,
+    read_cdc_config,
+)
 from products.warehouse_sources.backend.temporal.data_imports.cdc.types import CDCConfig, ChangeEvent
 from products.warehouse_sources.backend.temporal.data_imports.naming_convention import fold_column_name
 from products.warehouse_sources.backend.temporal.data_imports.organization_state import organization_deactivated
@@ -331,8 +335,8 @@ class CDCExtractActivity:
         # A source this run could not reach would only refuse the lag check's login a second time.
         if self._reader_connected:
             try:
-                with self.adapter.management_connection(self.source, connect_timeout=10) as conn:
-                    lag = self.adapter.get_lag(conn, self.source)
+                with management_connection_for_source(self.adapter, self.source, connect_timeout=10) as (conn, target):
+                    lag = self.adapter.get_lag(conn, target)
                 if lag is not None:
                     metrics.record_wal_lag(team_id, source_id, lag.behind_bytes)
                     observed["wal_lag_bytes"] = lag.behind_bytes
@@ -673,7 +677,7 @@ class CDCExtractActivity:
 
         self.schema_by_name = {s.name: s for s in self.cdc_schemas}
         self.adapter = get_cdc_adapter(self.source)
-        self.reader = self.adapter.create_reader(self.source)
+        self.reader = self.adapter.create_reader(self.adapter.resolve_target(self.source))
 
         # Guarded like the metric meter: CDC activity bodies are also exercised by direct
         # instantiation outside an activity context, where activity.info() raises.
@@ -1455,7 +1459,7 @@ class CDCExtractActivity:
         """
         assert self.adapter is not None
         assert self.source is not None
-        if not self.adapter.parse_cdc_config(self.source).stream_name:
+        if not read_cdc_config(self.adapter, self.source).stream_name:
             raise CDCSlotNotConfiguredError()
 
     # ------------------------------------------------------------------
@@ -1489,7 +1493,7 @@ class CDCExtractActivity:
             self._schema_log(schema).warning("cdc_schema_reset_for_slot_recovery", schema_id=str(schema.id))
 
         resource_fields = self.adapter.recreate_stream(
-            self.source, tables=[self._qualified_table_name(s) for s in self.cdc_schemas]
+            self.adapter.resolve_target(self.source), tables=[self._qualified_table_name(s) for s in self.cdc_schemas]
         )
 
         SourceInputsStore.update_runtime(self.source, resource_fields)
@@ -1787,7 +1791,7 @@ def validate_cdc_prerequisites_activity(inputs: ValidateCDCPrerequisitesInput) -
     adapter = get_cdc_adapter(source)
 
     return adapter.validate_prerequisites(
-        source=source,
+        adapter.resolve_target(source),
         management_mode=inputs.management_mode,  # type: ignore[arg-type]
         tables=inputs.tables,
         schema=inputs.schema,
@@ -1844,7 +1848,7 @@ def cleanup_orphan_slots_activity() -> None:
                 continue
 
             try:
-                cdc_config = adapter.parse_cdc_config(source)
+                cdc_config = read_cdc_config(adapter, source)
             except Exception:
                 log.exception("failed_to_parse_cdc_config", source_id=str(source.id))
                 metrics.get_sweeper_source_errors_metric().add(1)
@@ -1886,8 +1890,8 @@ def cleanup_orphan_slots_activity() -> None:
                 if cdc_config.management_mode == "posthog":
                     source_log.info("cleaning_up_deleted_source_slot")
                     try:
-                        with adapter.management_connection(source, connect_timeout=10) as conn:
-                            adapter.drop_stream(conn, source)
+                        with management_connection_for_source(adapter, source, connect_timeout=10) as (conn, target):
+                            adapter.drop_stream(conn, target)
                         slots_dropped += 1
                     except Exception:
                         source_log.exception("failed_to_cleanup_deleted_source_slot")
@@ -1953,13 +1957,13 @@ def cleanup_orphan_slots_activity() -> None:
             # 4. Active sources — check WAL lag
             source_started = dt.datetime.now(tz=dt.UTC)
             try:
-                with adapter.management_connection(source, connect_timeout=10) as conn:
-                    lag = adapter.get_lag(conn, source)
+                with management_connection_for_source(adapter, source, connect_timeout=10) as (conn, target):
+                    lag = adapter.get_lag(conn, target)
                     # No lag also means a slot that has not confirmed a position yet, so check the slot itself.
                     slot_lost = (
                         lag is None
                         and cdc_config.management_mode == "posthog"
-                        and not adapter.stream_exists(conn, source)
+                        and not adapter.stream_exists(conn, target)
                     )
             except Exception:
                 source_log.exception("failed_to_check_slot_lag")
@@ -2021,12 +2025,12 @@ def cleanup_orphan_slots_activity() -> None:
                 elif cdc_config.management_mode == "posthog" and cdc_config.auto_drop_slot:
                     source_log.warning("auto_dropping_slot_critical_lag")
                     try:
-                        with adapter.management_connection(source, connect_timeout=10) as conn:
-                            adapter.drop_stream(conn, source)
+                        with management_connection_for_source(adapter, source, connect_timeout=10) as (conn, target):
+                            adapter.drop_stream(conn, target)
                             # drop_stream is best-effort, so it logs a refused drop (an active slot, a missing
                             # grant) instead of raising. Pausing capture then would leave nothing to advance the
                             # slot, so the source keeps running and the next sweep retries the drop.
-                            if adapter.stream_exists(conn, source):
+                            if adapter.stream_exists(conn, target):
                                 raise RuntimeError(
                                     f"Replication slot {cdc_config.stream_name} still exists after the drop"
                                 )
