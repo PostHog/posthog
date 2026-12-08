@@ -329,6 +329,38 @@ describe('API helper', () => {
             expect(fakeFetch.mock.calls[0][0]).toEqual('/api/projects/2/query/HogQLQuery/')
         })
 
+        it.each([
+            ['kind', () => new ApiRequest().query(2, '../a?b#c'), 'projects/2/query/..%2Fa%3Fb%23c'],
+            [
+                'status id',
+                () => new ApiRequest().queryStatus('../a', true, 2),
+                'projects/2/query/..%2Fa?show_progress=true',
+            ],
+            [
+                'status uuid',
+                () => new ApiRequest().queryStatus('0190e3a8-8d2b-7c4e-9f1a-2b3c4d5e6f70', false, 2),
+                'projects/2/query/0190e3a8-8d2b-7c4e-9f1a-2b3c4d5e6f70',
+            ],
+            ['log id', () => new ApiRequest().queryLog('../a', 2), 'projects/2/query/..%2Fa/log'],
+            ['scan cache key', () => new ApiRequest().queryScan('../a', 2), 'projects/2/query/scan/..%2Fa'],
+            [
+                'scan real cache key',
+                () => new ApiRequest().queryScan(`cache_2_${'f'.repeat(64)}`, 2),
+                `projects/2/query/scan/cache_2_${'f'.repeat(64)}`,
+            ],
+            ['cancel id', () => new ApiRequest().queryCancel('../a', 2), 'projects/2/query/..%2Fa'],
+        ])('keeps the query %s inside one path segment', (_name, buildRequest, expectedPath) => {
+            expect(buildRequest().assembleEndpointUrl()).toEqual(expectedPath)
+        })
+
+        it.each(['.', '..'])('rejects dot segment %s as a query path component', (segment) => {
+            expect(() => new ApiRequest().query(2, segment)).toThrow('Invalid path component')
+            expect(() => new ApiRequest().queryStatus(segment, false, 2)).toThrow('Invalid path component')
+            expect(() => new ApiRequest().queryLog(segment, 2)).toThrow('Invalid path component')
+            expect(() => new ApiRequest().queryScan(segment, 2)).toThrow('Invalid path component')
+            expect(() => new ApiRequest().queryCancel(segment, 2)).toThrow('Invalid path component')
+        })
+
         it('uses the accounts table endpoint for AccountsTableQuery', async () => {
             ApiConfig.setCurrentProjectId(2)
             await api.query({ kind: NodeKind.AccountsTableQuery, columns: [], filters: [] })

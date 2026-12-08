@@ -11,6 +11,7 @@ import {
     DataNodeLogicProps,
     QUERY_SCAN_POLL_DEADLINE_MS,
     QUERY_SCAN_POLL_DELAYS_MS,
+    cancelQueryOnServer,
     dataNodeLogic,
 } from '~/queries/nodes/DataNode/dataNodeLogic'
 import { performQuery } from '~/queries/query'
@@ -168,10 +169,10 @@ describe('dataNodeLogic', () => {
 
     it('cancels a notebook query that no remount picks up within the grace period', async () => {
         jest.useFakeTimers()
+        const cancel = jest.spyOn(api, 'delete').mockResolvedValue(undefined)
         try {
             const query = setLatestVersionsOnQuery({ kind: NodeKind.HogQLQuery, query: 'SELECT 1' })
             const props: DataNodeLogicProps = { key: testUniqueKey, query, retainResponseOnUnmount: true }
-            const cancel = jest.spyOn(api, 'delete').mockResolvedValue(undefined)
             mockedQuery.mockReset()
             mockedQuery.mockReturnValueOnce(promiseResolveReject<Record<string, any>>().promise)
             logic = dataNodeLogic(props)
@@ -184,9 +185,28 @@ describe('dataNodeLogic', () => {
             expect(mockedQuery.mock.calls[0][1]?.signal?.aborted).toBe(false)
             jest.advanceTimersByTime(1)
             expect(mockedQuery.mock.calls[0][1]?.signal?.aborted).toBe(true)
-            expect(cancel).toHaveBeenCalledWith(expect.stringContaining(`/query/${queryId}/`))
+            expect(cancel).toHaveBeenCalledWith(expect.stringContaining(`/query/${queryId}`))
         } finally {
+            cancel.mockRestore()
             jest.useRealTimers()
+        }
+    })
+
+    it.each([
+        ['0190e3a8-8d2b-7c4e-9f1a-2b3c4d5e6f70', ['/api/projects/2/query/0190e3a8-8d2b-7c4e-9f1a-2b3c4d5e6f70/']],
+        ['a/../b?c#d', ['/api/projects/2/query/a%2F..%2Fb%3Fc%23d/']],
+        ['.', []],
+        ['..', []],
+    ])('keeps the cancel request for query id %s inside one path segment', async (queryId, expectedUrls) => {
+        const fetchSpy = jest
+            .spyOn(window, 'fetch')
+            .mockResolvedValue({ ok: true, status: 204, text: async () => '' } as Response)
+        try {
+            await cancelQueryOnServer(2, queryId)
+
+            expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual(expectedUrls)
+        } finally {
+            fetchSpy.mockRestore()
         }
     })
 

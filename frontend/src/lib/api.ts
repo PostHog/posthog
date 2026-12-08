@@ -569,7 +569,12 @@ export class ApiRequest {
     }
 
     private addEncodedPathComponent(component: string | number): ApiRequest {
-        this.pathComponents.push(encodeURIComponent(component.toString()))
+        const value = component.toString()
+        // encodeURIComponent leaves dot segments intact, and URL resolution collapses them.
+        if (value === '.' || value === '..') {
+            throw new Error('Invalid path component')
+        }
+        this.pathComponents.push(encodeURIComponent(value))
         return this
     }
 
@@ -1661,7 +1666,7 @@ export class ApiRequest {
     public query(teamId?: TeamType['id'], queryKind?: string): ApiRequest {
         const apiRequest = this.teamProjectDetail(teamId).addPathComponent('query')
         if (queryKind) {
-            return apiRequest.addPathComponent(queryKind)
+            return apiRequest.addEncodedPathComponent(queryKind)
         }
         return apiRequest
     }
@@ -1671,7 +1676,7 @@ export class ApiRequest {
     }
 
     public queryStatus(queryId: string, showProgress: boolean, teamId?: TeamType['id']): ApiRequest {
-        const apiRequest = this.query(teamId).addPathComponent(queryId)
+        const apiRequest = this.query(teamId).addEncodedPathComponent(queryId)
         if (showProgress) {
             return apiRequest.withQueryString('show_progress=true')
         }
@@ -1683,15 +1688,15 @@ export class ApiRequest {
     }
 
     public queryLog(queryId: string, teamId?: TeamType['id']): ApiRequest {
-        return this.query(teamId).addPathComponent(queryId).addPathComponent('log')
+        return this.query(teamId).addEncodedPathComponent(queryId).addPathComponent('log')
     }
 
     public queryScan(cacheKey: string, teamId?: TeamType['id']): ApiRequest {
-        return this.query(teamId).addPathComponent('scan').addPathComponent(cacheKey)
+        return this.query(teamId).addPathComponent('scan').addEncodedPathComponent(cacheKey)
     }
 
     public queryCancel(clientQueryId: string, teamId?: TeamType['id']): ApiRequest {
-        return this.query(teamId).addPathComponent(clientQueryId)
+        return this.query(teamId).addEncodedPathComponent(clientQueryId)
     }
 
     // Endpoints

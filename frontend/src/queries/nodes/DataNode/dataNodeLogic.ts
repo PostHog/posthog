@@ -229,8 +229,7 @@ let notebookLoadOrder = 0
 
 export async function cancelQueryOnServer(teamId: number | null, queryId: string): Promise<void> {
     try {
-        // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-        await api.delete(`api/projects/${teamId}/query/${queryId}/`)
+        await api.cancelQuery(queryId, teamId ?? undefined)
     } catch (e) {
         console.warn('Failed cancelling query', e)
     }
