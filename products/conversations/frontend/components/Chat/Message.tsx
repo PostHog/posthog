@@ -4,15 +4,14 @@ import { IconCopy, IconPencil, IconTrash, IconWarning } from '@posthog/icons'
 import { LemonButton, LemonTag, Link, ProfilePicture, Tooltip } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
-import { urls } from 'scenes/urls'
 
 import type { AiFeedbackReasonEnumApi } from '../../generated/api.schemas'
 import type { AITriageSource, AiReplyFeedbackRating, ChatMessage, MessageDeliveryStatus } from '../../types'
+import { AiKnowledgeHint } from '../AiKnowledgeHint/AiKnowledgeHint'
 import { AiReplyFeedback } from '../AiReplyFeedback/AiReplyFeedback'
 import { SupportMarkdown, SupportRichContentPreview } from '../Editor'
 import { aiCitationClickProps } from './aiCitationClickProps'
 import { aiDraftAction } from './aiDraftAction'
-import { aiKnowledgeHintClickProps, aiKnowledgeHintReason, aiKnowledgeHintText } from './aiKnowledgeHint'
 import { citationDisplay } from './citationDisplay'
 import { copyChatMessage } from './copyChatMessage'
 import { TeamOnlyBadge } from './TeamOnlyBadge'
@@ -59,7 +58,6 @@ export function Message({
     const isPrivate = message.isPrivate
     const draftAction = aiDraftAction(message)
     const citations = (message.citations ?? []).filter((item) => item.trim())
-    const knowledgeHint = aiKnowledgeHintReason(message)
 
     return (
         <div className={`flex ${isCustomer ? 'mr-10' : 'flex-row-reverse ml-10'} mb-4`}>
@@ -221,20 +219,7 @@ export function Message({
                                     })}
                                 </ol>
                             )}
-                            {knowledgeHint && (
-                                <p className="mt-2 mb-0 text-xs text-muted-alt">
-                                    {aiKnowledgeHintText[knowledgeHint]}{' '}
-                                    <Link
-                                        to={urls.businessKnowledge()}
-                                        target="_blank"
-                                        data-attr="support-ai-knowledge-hint"
-                                        {...aiKnowledgeHintClickProps(knowledgeHint)}
-                                    >
-                                        Add this topic to Business knowledge
-                                    </Link>{' '}
-                                    to improve future answers.
-                                </p>
-                            )}
+                            <AiKnowledgeHint message={message} />
                         </div>
                         {showAiReplyFeedback && onSubmitAiReplyFeedback && (
                             <AiReplyFeedback

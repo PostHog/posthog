@@ -9,10 +9,17 @@ export type AiKnowledgeHintReason = 'no_sources' | 'low_confidence'
 const LOW_CONFIDENCE_BELOW = 0.5
 
 export function aiKnowledgeHintReason(
-    message: Pick<ChatMessage, 'authorType' | 'automatedUpdate' | 'persistAs' | 'citations' | 'confidence'>
+    message: Pick<
+        ChatMessage,
+        'authorType' | 'isPrivate' | 'automatedUpdate' | 'persistAs' | 'citations' | 'confidence'
+    >
 ): AiKnowledgeHintReason | null {
+    // The customer's own ticket view renders public AI replies with the same component, so only a private note qualifies.
+    if (message.authorType !== 'AI' || !message.isPrivate || message.automatedUpdate) {
+        return null
+    }
     // A clarifying question asks the customer for details, so it has no sources by design.
-    if (message.authorType !== 'AI' || message.automatedUpdate || message.persistAs === 'clarification') {
+    if (message.persistAs === 'clarification') {
         return null
     }
     if (!(message.citations ?? []).some((item) => item.trim())) {
