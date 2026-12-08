@@ -2879,6 +2879,7 @@ describe('EmailTrackingService', () => {
             sesMessageId?: string
             code?: 'signed' | 'unsigned'
             isTest?: boolean
+            reconcileDeadline?: AbortSignal
         }
 
         const record = (
@@ -2890,10 +2891,11 @@ describe('EmailTrackingService', () => {
                 sesMessageId = 'ses-message-1',
                 code = 'signed',
                 isTest = false,
+                reconcileDeadline,
             }: Notification
         ): Promise<unknown> => {
             const invocation = { functionId: new UUIDT().toString(), id: new UUIDT().toString(), teamId: team.id }
-            return service.recordQueuedSesNotification({
+            const envelope = {
                 Type: 'Notification',
                 MessageId: new UUIDT().toString(),
                 TopicArn: TOPIC,
@@ -2916,7 +2918,8 @@ describe('EmailTrackingService', () => {
                 SignatureVersion: '1',
                 Signature: 'stubbed',
                 SigningCertURL: 'https://sns.us-east-1.amazonaws.com/cert.pem',
-            } as SnsEnvelope)
+            } as SnsEnvelope
+            return service.recordQueuedSesNotification(envelope, reconcileDeadline)
         }
 
         type Ids = { messageId: string; attemptToken: string }
@@ -3004,6 +3007,23 @@ describe('EmailTrackingService', () => {
 
             expect(await stateOf(ids.messageId)).toBe('unknown')
             expect(await noticesCounted()).toBe(counted)
+        })
+
+        it('skips reconciling once the batch deadline has passed, and still records the hard bounce', async () => {
+            const { messageId, attemptToken } = await unknownDelivery()
+            const { tracking, suppression } = trackingWith(deliveryOn(SCHEMA))
+            const skipped = await noticesCounted('skipped', 'Bounce')
+
+            const recording = await record(tracking, {
+                eventType: 'Bounce',
+                tags: tagged({ messageId, attemptToken }),
+                reconcileDeadline: AbortSignal.abort(),
+            })
+
+            expect(recording).toMatchObject({ outcome: 'recorded' })
+            expect(await stateOf(messageId)).toBe('unknown')
+            expect(await noticesCounted('skipped', 'Bounce')).toBe(skipped + 1)
+            expect(await suppression.isSuppressed(team.id, 'user@example.com')).toBe(true)
         })
 
         it('still records a hard bounce when the delivery database fails', async () => {

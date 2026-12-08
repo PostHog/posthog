@@ -208,6 +208,7 @@ export class CdpApi {
     private hogWatcherMirror: HogWatcherService
     private hogTransformer: HogTransformerService
     private invocationResultsService: InvocationResultsService
+    private stopMessageDelivery: () => Promise<void>
     private workflowsActivationReporter: WorkflowsActivationReporter
     private rerunJobManager: RerunJobManager | null = null
     private cdpSourceWebhooksConsumer: CdpSourceWebhooksConsumer
@@ -252,6 +253,7 @@ export class CdpApi {
         this.hogWatcher = services.hogWatcher
         this.hogWatcherMirror = services.hogWatcherMirror
         this.invocationResultsService = services.invocationResultsService
+        this.stopMessageDelivery = services.stopMessageDelivery
         this.workflowsActivationReporter = services.workflowsActivationReporter
 
         // API-only services. The hog-transformer's monitoring service reuses the same
@@ -361,6 +363,7 @@ export class CdpApi {
             this.rerunJobManager?.disconnect() ?? Promise.resolve(),
             this.cdpUsageReporter.shutdown(),
             this.invocationResultsService.stop(),
+            this.stopMessageDelivery(),
         ])
     }
 

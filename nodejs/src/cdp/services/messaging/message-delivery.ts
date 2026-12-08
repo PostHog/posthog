@@ -18,14 +18,14 @@ export type DeliveryAttempt = {
     carry?: DeliveryCarry
 }
 
-export type ProviderCall = (deadline: AbortSignal) => Promise<SesSendOutcome>
+export type ProviderCall = (deadline: AbortSignal, attemptToken: string) => Promise<SesSendOutcome>
 
 export type DeliveryResult =
     | { kind: 'attempted'; outcome: SesSendOutcome; carry?: DeliveryCarry }
     | { kind: 'already_sent'; providerMessageId: string | null }
     | { kind: 'already_settled'; state: 'failed'; reason: string | null }
     | { kind: 'already_settled'; state: 'unknown' }
-    | { kind: 'not_attempted'; reason: 'job_lost' | 'attempt_cap' | 'retries_exhausted' }
+    | { kind: 'not_attempted'; reason: 'job_lost' | 'attempt_cap' | 'retries_exhausted' | 'team_mismatch' }
     | { kind: 'not_attempted'; reason: 'in_flight'; retryAt: Date }
     | { kind: 'not_attempted'; reason: 'claim_failed'; carry: DeliveryCarry }
 
@@ -52,6 +52,7 @@ type NoticeRow = { state: DeliveryState; provider_message_id: string | null }
 
 type ReadRow = {
     held: boolean
+    team_id: number | null
     state: DeliveryState | null
     attempt_token: string | null
     attempts: number | null
@@ -82,6 +83,8 @@ export const MAX_ATTEMPT_WINDOW_MS = 15_000
 
 const MIN_STATEMENT_TIMEOUT_MS = 100
 
+const MAX_SWEEP_BATCH = 10_000
+
 const whole = (name: string, value: number, max = 2_147_483_647): number => {
     if (!Number.isSafeInteger(value) || value < 1 || value > max) {
         throw new Error(`The email delivery option ${name} must be a whole number from 1 to ${max}`)
@@ -94,9 +97,10 @@ const CLAIM_ROUNDS = 3
 const WRITE_TRIES = 2
 const TERMINAL_STATES = "('sent', 'failed', 'unknown')"
 
-const lockHeld = (job: string, lock: string): string =>
+const lockHeld = (job: string, lock: string, team: string): string =>
     `(${job}::uuid IS NULL OR EXISTS (SELECT 1 FROM cyclotron_jobs
-        WHERE id = ${job}::uuid AND lock_id = ${lock}::uuid AND status = 'running' AND cancel_requested_at IS NULL))`
+        WHERE id = ${job}::uuid AND lock_id = ${lock}::uuid AND team_id = ${team}::int
+          AND status = 'running' AND cancel_requested_at IS NULL))`
 
 const startedAtFor = (job: string): string =>
     `GREATEST(NOW(), (SELECT created_at FROM cyclotron_idempotency_keys WHERE id = ${job}::uuid))`
@@ -113,7 +117,7 @@ INSERT INTO cyclotron_email_deliveries
        (message_id, team_id, job_id, attempt_token, state, attempts, attempt_started_at, deadline_at, expires_at)
 SELECT $1, $6, $2::uuid, $4, 'attempt_started', 1, ${startedAtFor('$2')},
        NOW() + make_interval(secs => $5::float8 / 1000), ${expiryFor('$2')}
- WHERE ${lockHeld('$2', '$3')}
+ WHERE ${lockHeld('$2', '$3', '$6')}
 ON CONFLICT (message_id) DO NOTHING`
 
 const TAKEOVER_SQL = `
@@ -123,11 +127,11 @@ UPDATE cyclotron_email_deliveries AS d
        attempts = CASE WHEN $7 = 'owner_gone' THEN 1 ELSE d.attempts + $8::int END,
        attempt_started_at = ${startedAtFor('$2')}, deadline_at = NOW() + make_interval(secs => $5::float8 / 1000),
        expires_at = GREATEST(d.expires_at, ${expiryFor('$2')})
- WHERE d.message_id = $1 AND d.attempt_token = $6::uuid AND ${lockHeld('$2', '$3')}
+ WHERE d.message_id = $1 AND d.team_id = $10::int AND d.attempt_token = $6::uuid AND ${lockHeld('$2', '$3', '$10')}
    AND CASE WHEN $7 = 'owner_gone' THEN ${OWNER_GONE} ELSE d.state = $7 AND d.attempts + $8::int <= $9::int END`
 
 const READ_SQL = `
-SELECT ${lockHeld('$2', '$3')} AS held, d.state, d.attempt_token, d.attempts, d.provider_message_id,
+SELECT ${lockHeld('$2', '$3', '$4')} AS held, d.team_id, d.state, d.attempt_token, d.attempts, d.provider_message_id,
        d.failed_reason, ${OWNER_GONE} AS owner_gone,
        d.deadline_at <= NOW() AS observable, d.deadline_at AS observable_at
   FROM (SELECT 1) AS one LEFT JOIN cyclotron_email_deliveries d ON d.message_id = $1`
@@ -135,19 +139,19 @@ SELECT ${lockHeld('$2', '$3')} AS held, d.state, d.attempt_token, d.attempts, d.
 const OBSERVER_UNKNOWN_SQL = `
 UPDATE cyclotron_email_deliveries
    SET state = 'unknown', unknown_by = 'observer', settled_at = NOW()
- WHERE message_id = $1 AND attempt_token = $2 AND state = 'attempt_started'
+ WHERE message_id = $1 AND attempt_token = $2 AND team_id = $3 AND state = 'attempt_started'
    AND deadline_at <= NOW()`
 
 const RELEASE_UNCALLED_SQL = `
 UPDATE cyclotron_email_deliveries
    SET state = 'not_sent', attempts = GREATEST(attempts - 1, 0), settled_at = NOW(), unknown_by = NULL
- WHERE message_id = $1 AND attempt_token = $2 AND state = 'attempt_started'`
+ WHERE message_id = $1 AND attempt_token = $2 AND team_id = $3 AND state = 'attempt_started'`
 
 const SETTLE_SQL = `
 UPDATE cyclotron_email_deliveries
    SET state = $3, settled_at = NOW(), unknown_by = NULL, failed_reason = $5,
        provider_message_id = COALESCE($4, provider_message_id)
- WHERE message_id = $1 AND attempt_token = $2
+ WHERE message_id = $1 AND attempt_token = $2 AND team_id = $6
    AND (state = 'attempt_started' OR (state = 'unknown' AND unknown_by = 'observer' AND $3 IN ('sent', 'failed')))`
 
 const SWEEP_SQL = `
@@ -192,10 +196,20 @@ UPDATE cyclotron_email_deliveries
 
 const NOTICE_ROW_SQL = `SELECT state, provider_message_id FROM cyclotron_email_deliveries WHERE ${NOTICE_MATCH}`
 
+const ATTEMPT_ROW_SQL = `
+SELECT state, provider_message_id FROM cyclotron_email_deliveries
+ WHERE message_id = $1 AND attempt_token = $2 AND team_id = $3`
+
 const deliveryNoticesCounter = new Counter({
     name: 'cdp_email_delivery_reconcile_total',
     help: 'SES notices of provider acceptance checked against email delivery rows, by outcome and SES event type',
     labelNames: ['outcome', 'event_type'],
+})
+
+const deliveryWriteFailuresCounter = new Counter({
+    name: 'cdp_email_delivery_write_failures_total',
+    help: 'Email delivery row writes that failed, by operation: claim when no attempt could be claimed, so the email was not sent this time, and settle when an attempt outcome could not be recorded after every try',
+    labelNames: ['operation'],
 })
 
 const outcomeOfNoticeRow = (row: NoticeRow | undefined, providerMessageId: string): NoticeOutcome => {
@@ -219,9 +233,17 @@ const SETTLED_STATE = {
 
 const INSERT_AGAIN: ClaimAgain = { kind: 'claim_again', takeover: null }
 
-function nextStepAfterLostClaim(row: ReadRow, carry: DeliveryCarry, maxProviderAttempts: number): NextStep {
+function nextStepAfterLostClaim(
+    row: ReadRow,
+    teamId: number,
+    carry: DeliveryCarry,
+    maxProviderAttempts: number
+): NextStep {
     if (!row.held) {
         return { kind: 'not_attempted', reason: 'job_lost' }
+    }
+    if (row.team_id !== null && row.team_id !== teamId) {
+        return { kind: 'not_attempted', reason: 'team_mismatch' }
     }
     const token = row.attempt_token
     if (row.state === null || token === null) {
@@ -304,7 +326,7 @@ export class MessageDelivery {
         const carry = attempt.carry ?? noCarry()
         if (carry.uncalledTokens.length + carry.unsentTokens.length >= this.maxCarriedTokens) {
             for (const unsent of carry.unsentTokens) {
-                if (!(await this.write(attempt, SETTLE_SQL, [attempt.messageId, unsent, 'not_sent', null, null]))) {
+                if (!(await this.write(attempt, SETTLE_SQL, this.settleValues(attempt, unsent, 'not_sent')))) {
                     return this.claimFailed(attempt, 'the carried not_sent could not be recorded', carry)
                 }
             }
@@ -340,6 +362,7 @@ export class MessageDelivery {
     }
 
     async sweepExpired(batchSize: number, after: SweepCursor | null = null): Promise<SweepResult> {
+        whole('batchSize', batchSize, MAX_SWEEP_BATCH)
         const { rows } = await this.statement<{
             purged: number
             resolved: number
@@ -353,7 +376,11 @@ export class MessageDelivery {
         return { purged, resolved, next }
     }
 
-    async reconcileSesNotice(notice: SesDeliveryNotice): Promise<void> {
+    async reconcileSesNotice(notice: SesDeliveryNotice, deadline?: AbortSignal): Promise<void> {
+        if (deadline?.aborted) {
+            deliveryNoticesCounter.inc({ outcome: 'skipped', event_type: notice.eventType })
+            return
+        }
         let outcome: NoticeOutcome
         try {
             outcome = await this.reconcile(notice)
@@ -386,6 +413,7 @@ export class MessageDelivery {
     }
 
     private claimFailed(attempt: DeliveryAttempt, error: unknown, carry: DeliveryCarry): DeliveryResult {
+        deliveryWriteFailuresCounter.inc({ operation: 'claim' })
         logger.warn('Could not claim an email delivery', {
             messageId: attempt.messageId,
             teamId: attempt.teamId,
@@ -400,7 +428,14 @@ export class MessageDelivery {
         const { text, values } = takeover
             ? {
                   text: TAKEOVER_SQL,
-                  values: [...claim, takeover.expectedToken, takeover.from, takeover.step, this.maxProviderAttempts],
+                  values: [
+                      ...claim,
+                      takeover.expectedToken,
+                      takeover.from,
+                      takeover.step,
+                      this.maxProviderAttempts,
+                      attempt.teamId,
+                  ],
               }
             : { text: INSERT_CLAIM_SQL, values: [...claim, attempt.teamId] }
         const result = await this.statement(this.statementSlots, text, values)
@@ -414,8 +449,8 @@ export class MessageDelivery {
         }
         const sealing = next.kind === 'seal_not_sent'
         const { text, values } = sealing
-            ? { text: SETTLE_SQL, values: [attempt.messageId, next.token, 'not_sent', null, null] }
-            : { text: OBSERVER_UNKNOWN_SQL, values: [attempt.messageId, next.token] }
+            ? { text: SETTLE_SQL, values: this.settleValues(attempt, next.token, 'not_sent') }
+            : { text: OBSERVER_UNKNOWN_SQL, values: [attempt.messageId, next.token, attempt.teamId] }
         const written = await this.statement(this.statementSlots, text, values)
         if (written.rowCount === 1) {
             return sealing
@@ -431,8 +466,9 @@ export class MessageDelivery {
             attempt.messageId,
             attempt.job?.id ?? null,
             attempt.job?.lockId ?? null,
+            attempt.teamId,
         ])
-        return nextStepAfterLostClaim(rows[0], carry, this.maxProviderAttempts)
+        return nextStepAfterLostClaim(rows[0], attempt.teamId, carry, this.maxProviderAttempts)
     }
 
     private async callWithin(
@@ -442,18 +478,21 @@ export class MessageDelivery {
         call: ProviderCall
     ): Promise<DeliveryResult> {
         if (!deadlineRemainingMs(window)) {
-            const released = await this.write(attempt, RELEASE_UNCALLED_SQL, [attempt.messageId, token])
+            const released = await this.write(attempt, RELEASE_UNCALLED_SQL, [attempt.messageId, token, attempt.teamId])
             const carry = released ? noCarry() : { uncalledTokens: [token], unsentTokens: [] }
             return this.claimFailed(attempt, 'the claim outlasted the attempt window', carry)
         }
         let outcome: SesSendOutcome
         try {
-            outcome = await call(window)
+            outcome = await call(window, token)
         } catch (error) {
             await this.settle(attempt, token, { kind: 'unknown', message: String(error) })
             throw error
         }
         const settled = await this.settle(attempt, token, outcome)
+        if (outcome.kind === 'unknown' && settled?.rowCount === 0) {
+            return { kind: 'attempted', outcome: await this.reconciledOutcome(attempt, token, outcome) }
+        }
         if (outcome.kind !== 'not_sent') {
             return { kind: 'attempted', outcome }
         }
@@ -464,21 +503,54 @@ export class MessageDelivery {
         }
     }
 
-    private settle(attempt: DeliveryAttempt, token: string, outcome: SesSendOutcome): Promise<boolean> {
-        return this.write(attempt, SETTLE_SQL, [
-            attempt.messageId,
-            token,
-            SETTLED_STATE[outcome.kind],
-            outcome.kind === 'accepted' ? outcome.messageId : null,
-            outcome.kind === 'refused' ? refusalLabelOf(outcome.errorName) : null,
-        ])
+    private async reconciledOutcome(
+        attempt: DeliveryAttempt,
+        token: string,
+        unknown: SesSendOutcome
+    ): Promise<SesSendOutcome> {
+        try {
+            const { rows } = await this.statement<NoticeRow>(this.settleSlots, ATTEMPT_ROW_SQL, [
+                attempt.messageId,
+                token,
+                attempt.teamId,
+            ])
+            const row = rows[0]
+            return row?.state === 'sent' && row.provider_message_id
+                ? { kind: 'accepted', messageId: row.provider_message_id }
+                : unknown
+        } catch {
+            return unknown
+        }
     }
 
-    private async write(attempt: DeliveryAttempt, text: string, values: unknown[]): Promise<boolean> {
+    private settleValues(
+        attempt: DeliveryAttempt,
+        token: string,
+        state: DeliveryState,
+        providerMessageId: string | null = null,
+        failedReason: string | null = null
+    ): unknown[] {
+        return [attempt.messageId, token, state, providerMessageId, failedReason, attempt.teamId]
+    }
+
+    private settle(attempt: DeliveryAttempt, token: string, outcome: SesSendOutcome): Promise<QueryResult | null> {
+        return this.write(
+            attempt,
+            SETTLE_SQL,
+            this.settleValues(
+                attempt,
+                token,
+                SETTLED_STATE[outcome.kind],
+                outcome.kind === 'accepted' ? outcome.messageId : null,
+                outcome.kind === 'refused' ? refusalLabelOf(outcome.errorName) : null
+            )
+        )
+    }
+
+    private async write(attempt: DeliveryAttempt, text: string, values: unknown[]): Promise<QueryResult | null> {
         for (let tried = 0; tried < WRITE_TRIES; tried++) {
             try {
-                await this.statement(this.settleSlots, text, values)
-                return true
+                return await this.statement(this.settleSlots, text, values)
             } catch (error) {
                 logger.warn('Could not settle an email delivery', {
                     messageId: attempt.messageId,
@@ -487,7 +559,8 @@ export class MessageDelivery {
                 })
             }
         }
-        return false
+        deliveryWriteFailuresCounter.inc({ operation: 'settle' })
+        return null
     }
 
     private async statement<R extends QueryResultRow = QueryResultRow>(

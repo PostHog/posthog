@@ -1,3 +1,4 @@
+import { Pool } from 'pg'
 import { Counter } from 'prom-client'
 
 import { AppMetricsOutput, HogInvocationResultsOutput, LogEntriesOutput } from '~/common/outputs'
@@ -55,6 +56,7 @@ import { EmailValidationService } from './services/messaging/email-validation.se
 import { EmailService, parseTeamEmailCapMode, parseTierCaps } from './services/messaging/email.service'
 import { EmailTrackingCodeSigner, emailLinkSigningKeys } from './services/messaging/helpers/tracking-code'
 import { MessageAssetsService } from './services/messaging/message-assets.service'
+import { MessageDelivery } from './services/messaging/message-delivery'
 import { PushNotificationService } from './services/messaging/push-notification.service'
 import { RecipientPreferencesService } from './services/messaging/recipient-preferences.service'
 import { RecipientTokensService } from './services/messaging/recipient-tokens.service'
@@ -151,6 +153,8 @@ export interface CdpCoreServices {
     /** Buffers transactional email status rows. `invocationResultsService.flush()` produces them. */
     emailStatusService: EmailStatusService
     emailTrackingService: EmailTrackingService
+    /** Ends the email delivery record pool, which exists only while a delivery team list is set. Safe to call twice. */
+    stopMessageDelivery: () => Promise<void>
 }
 
 export type CdpCoreServicesConfig = Pick<
@@ -226,6 +230,8 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_EMAIL_TEXT_PART_TEAMS'
         | 'CDP_EMAIL_FLUID_COLUMNS_TEAMS'
         | 'CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS'
+        | 'CDP_EMAIL_DELIVERY_SHADOW_TEAMS'
+        | 'CDP_EMAIL_DELIVERY_ENFORCE_TEAMS'
         | 'CDP_SES_RATE_LIMIT_CHARGE_COPIES'
         | 'CDP_SES_RATE_LIMIT_CAPACITY'
         | 'CDP_SES_RATE_LIMIT_REFILL_PER_SECOND'
@@ -474,6 +480,36 @@ export function createCdpValkeyShadowPools(
     return { writer, reader }
 }
 
+// The statement and settle slots of MessageDelivery, so a settle always finds a connection.
+const MESSAGE_DELIVERY_POOL_CONNECTIONS = 6
+// Half of the delivery statement timeout at most, which MessageDelivery checks.
+const MESSAGE_DELIVERY_CONNECT_TIMEOUT_MS = 500
+
+type MessageDeliveryRuntime = { delivery: MessageDelivery | null; stop: () => Promise<void> }
+
+export function createMessageDelivery(
+    config: Pick<
+        CdpCoreServicesConfig,
+        'CDP_EMAIL_DELIVERY_SHADOW_TEAMS' | 'CDP_EMAIL_DELIVERY_ENFORCE_TEAMS' | 'CYCLOTRON_NODE_DATABASE_URL'
+    >
+): MessageDeliveryRuntime {
+    if (!config.CDP_EMAIL_DELIVERY_SHADOW_TEAMS.trim() && !config.CDP_EMAIL_DELIVERY_ENFORCE_TEAMS.trim()) {
+        return { delivery: null, stop: () => Promise.resolve() }
+    }
+    if (!config.CYCLOTRON_NODE_DATABASE_URL) {
+        throw new Error('An email delivery team list is set, but CYCLOTRON_NODE_DATABASE_URL is not')
+    }
+    const pool = new Pool({
+        connectionString: config.CYCLOTRON_NODE_DATABASE_URL,
+        max: MESSAGE_DELIVERY_POOL_CONNECTIONS,
+        connectionTimeoutMillis: MESSAGE_DELIVERY_CONNECT_TIMEOUT_MS,
+    })
+    // pg throws an uncaught exception when an idle client errors with no listener attached.
+    pool.on('error', (error) => logger.error('⚠️', 'Email delivery record pool error', { error }))
+    let stopped: Promise<void> | null = null
+    return { delivery: new MessageDelivery({ pool }), stop: () => (stopped ??= pool.end()) }
+}
+
 export function createCdpCoreServices(
     config: CdpCoreServicesConfig,
     deps: CdpCoreServicesDeps,
@@ -599,6 +635,7 @@ export function createCdpCoreServices(
               )
             : null
     const attachmentStore = buildAttachmentStore(config)
+    const messageDelivery = createMessageDelivery(config)
     const emailService = new EmailService(
         {
             sesAccessKeyId: config.SES_ACCESS_KEY_ID,
@@ -615,6 +652,8 @@ export function createCdpCoreServices(
             textPartTeams: config.CDP_EMAIL_TEXT_PART_TEAMS,
             fluidColumnsTeams: config.CDP_EMAIL_FLUID_COLUMNS_TEAMS,
             sesOneAttemptTeams: config.CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS,
+            deliveryShadowTeams: config.CDP_EMAIL_DELIVERY_SHADOW_TEAMS,
+            deliveryEnforceTeams: config.CDP_EMAIL_DELIVERY_ENFORCE_TEAMS,
         },
         deps.integrationManager,
         teamWorkflowsConfigService,
@@ -629,7 +668,8 @@ export function createCdpCoreServices(
         workflowEmailRateLimiter,
         teamEmailRateLimiter,
         attachmentStore,
-        sesCopyBucket
+        sesCopyBucket,
+        messageDelivery.delivery
     )
     const recipientTokensService = new RecipientTokensService(linkSigningKeys, config.SITE_URL)
     const hogInputsService = new HogInputsService(deps.integrationManager, recipientTokensService, deps.encryptedFields)
@@ -782,7 +822,8 @@ export function createCdpCoreServices(
         emailSuppressionService,
         emailStatusService,
         redis,
-        outputs
+        outputs,
+        messageDelivery.delivery
     )
 
     const nativeDestinationExecutorService = new NativeDestinationExecutorService(config)
@@ -823,5 +864,6 @@ export function createCdpCoreServices(
         messageAssetsService,
         emailStatusService,
         emailTrackingService,
+        stopMessageDelivery: messageDelivery.stop,
     }
 }

@@ -299,6 +299,11 @@ export type CdpConfig = ClickhouseConfig & {
     // Comma-separated team ids, or "*", whose sends get Unlayer columns that shrink to the screen without a media query.
     CDP_EMAIL_FLUID_COLUMNS_TEAMS: string
     CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: string
+    // Comma-separated team ids, or "*", whose SES sends record a delivery row and only count what the record would
+    // stop. A team in CDP_EMAIL_DELIVERY_ENFORCE_TEAMS too is enforced. Either list needs CYCLOTRON_NODE_DATABASE_URL.
+    CDP_EMAIL_DELIVERY_SHADOW_TEAMS: string
+    // Comma-separated team ids, or "*", whose SES sends go out only through the delivery record, at most once.
+    CDP_EMAIL_DELIVERY_ENFORCE_TEAMS: string
     CDP_EMAIL_ATTACHMENTS_S3_BUCKET: string
     CDP_EMAIL_ATTACHMENTS_S3_REGION: string
     CDP_EMAIL_ATTACHMENTS_S3_PREFIX: string
@@ -615,6 +620,8 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_EMAIL_TEXT_PART_TEAMS: '',
         CDP_EMAIL_FLUID_COLUMNS_TEAMS: '*',
         CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: '',
+        CDP_EMAIL_DELIVERY_SHADOW_TEAMS: '',
+        CDP_EMAIL_DELIVERY_ENFORCE_TEAMS: '',
         CDP_EMAIL_ATTACHMENTS_S3_BUCKET: isDevEnv() || isTestEnv() ? 'email-attachments' : '',
         CDP_EMAIL_ATTACHMENTS_S3_REGION: 'us-east-1',
         CDP_EMAIL_ATTACHMENTS_S3_PREFIX: 'attachments',

@@ -241,13 +241,21 @@ describe('MessageDelivery', () => {
         const job = await runningJob()
         const ses = provider(ACCEPTED)
 
-        const first = await delivery().deliverOnce(attemptOf(messageId, job), ses.call)
-        const again = await delivery().deliverOnce(attemptOf(messageId, await resetByJanitor(job)), ses.call)
+        const tokens: string[] = []
+        const call = (_deadline: AbortSignal, attemptToken: string): Promise<SesSendOutcome> => {
+            tokens.push(attemptToken)
+            return ses.call()
+        }
+
+        const first = await delivery().deliverOnce(attemptOf(messageId, job), call)
+        const again = await delivery().deliverOnce(attemptOf(messageId, await resetByJanitor(job)), call)
 
         expect(first).toEqual({ kind: 'attempted', outcome: ACCEPTED })
         expect(again).toEqual({ kind: 'already_sent', providerMessageId: 'ses-message-1' })
         expect(ses.calls).toHaveLength(1)
-        expect(await rowOf(messageId)).toMatchObject({ state: 'sent', attempts: 1, job_id: job.id })
+        const row = await rowOf(messageId)
+        expect(row).toMatchObject({ state: 'sent', attempts: 1, job_id: job.id })
+        expect(tokens).toEqual([row!.attempt_token])
     })
 
     it.each<[string, SesSendOutcome, Partial<Row>, DeliveryResult]>([
@@ -324,6 +332,10 @@ describe('MessageDelivery', () => {
             (job) => db.query('UPDATE cyclotron_jobs SET cancel_requested_at = NOW() WHERE id = $1', [job.id]),
         ],
         ['the job is gone', finishJob],
+        [
+            'the job belongs to another team',
+            (job) => db.query('UPDATE cyclotron_jobs SET team_id = $2 WHERE id = $1', [job.id, TEAM_ID + 1]),
+        ],
     ])('does not send when %s', async (_, loseJob) => {
         const messageId = uuidv4()
         const job = await runningJob()
@@ -347,6 +359,22 @@ describe('MessageDelivery', () => {
         expect(again.kind).toBe('already_sent')
         expect(ses.calls).toHaveLength(1)
         expect(await rowOf(messageId)).toMatchObject({ state: 'sent', job_id: null })
+    })
+
+    it('does not send, or touch the row, when another team holds the message id', async () => {
+        const messageId = uuidv4()
+        await delivery().deliverOnce(attemptOf(messageId, null), provider(ACCEPTED).call)
+        const ses = provider(ACCEPTED)
+
+        const result = await delivery().deliverOnce({ ...attemptOf(messageId, null), teamId: TEAM_ID + 1 }, ses.call)
+
+        expect(result).toEqual({ kind: 'not_attempted', reason: 'team_mismatch' })
+        expect(ses.calls).toHaveLength(0)
+        expect(await rowOf(messageId)).toMatchObject({
+            state: 'sent',
+            attempts: 1,
+            provider_message_id: 'ses-message-1',
+        })
     })
 
     describe('when another attempt holds the message', () => {
@@ -1107,20 +1135,33 @@ describe('MessageDelivery', () => {
             const messageId = uuidv4()
             const job = await runningJob()
 
-            const outcomes = await outcomesOf(() =>
-                delivery().deliverOnce(attemptOf(messageId, job), async () => {
+            let first: DeliveryResult | undefined
+            const outcomes = await outcomesOf(async () => {
+                first = await delivery().deliverOnce(attemptOf(messageId, job), async () => {
                     await delivery().reconcileSesNotice(await noticeFor(messageId))
                     return UNKNOWN
                 })
-            )
+            })
             await ageRow(messageId, `deadline_at = NOW() - interval '1 minute'`)
             const ses = provider(ACCEPTED)
             const again = await delivery().deliverOnce(attemptOf(messageId, await resetByJanitor(job)), ses.call)
 
             expect(outcomes).toEqual(['reconciled Send'])
+            expect(first).toEqual({ kind: 'attempted', outcome: { kind: 'accepted', messageId: 'ses-message-1' } })
             expect(again).toEqual({ kind: 'already_sent', providerMessageId: 'ses-message-1' })
             expect(ses.calls).toHaveLength(0)
             expect(await stateOf(messageId)).toMatchObject({ state: 'sent', unknown_by: null })
+        })
+
+        it('skips a notice whose deadline has passed, counts it, and leaves the row alone', async () => {
+            const messageId = await settledWith(UNKNOWN)
+
+            const outcomes = await outcomesOf(() =>
+                noticeFor(messageId).then((notice) => delivery().reconcileSesNotice(notice, AbortSignal.abort()))
+            )
+
+            expect(outcomes).toEqual(['skipped Send'])
+            expect(await stateOf(messageId)).toMatchObject({ state: 'unknown' })
         })
 
         it('answers a repeated notice as a duplicate and leaves the row as the first notice left it', async () => {
@@ -1355,6 +1396,10 @@ describe('MessageDelivery', () => {
 
         beforeEach(async () => {
             await db.query('DELETE FROM cyclotron_email_deliveries')
+        })
+
+        it.each([0, -1, 1.5, NaN, 10_001])('rejects a sweep batch size of %s', async (batchSize) => {
+            await expect(delivery().sweepExpired(batchSize)).rejects.toThrow(/batchSize/)
         })
 
         it('purges expired terminal rows without a job and resolves orphaned attempts for the next sweep', async () => {

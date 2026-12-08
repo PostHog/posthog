@@ -344,6 +344,10 @@ const renderRedirectConfirmationPage = (target: string): string | null => {
 `
 }
 
+// How long one batch of SES notifications may spend reconciling delivery rows. Past it, the rest of the batch skips
+// reconciling, so a slow Cyclotron database cannot hold back the suppression writes of the batches behind it.
+export const DELIVERY_RECONCILE_BUDGET_MS = 5_000
+
 export class EmailTrackingService {
     private sesWebhookHandler: SesWebhookHandler
 
@@ -361,6 +365,11 @@ export class EmailTrackingService {
         private deliveryReconciler: Pick<MessageDelivery, 'reconcileSesNotice'> | null = null
     ) {
         const allowedTopicArns = (process.env.SES_ALLOWED_SNS_TOPIC_ARNS ?? '').split(',')
+        if (this.deliveryReconciler && allowedTopicArns.every((arn) => !arn.trim())) {
+            logger.error(
+                '[EmailTrackingService] The email delivery record is on, but SES_ALLOWED_SNS_TOPIC_ARNS is empty, so no SES notice reconciles a delivery'
+            )
+        }
         this.sesWebhookHandler = new SesWebhookHandler(this.trackingCodeSigner, allowedTopicArns)
     }
 
@@ -648,8 +657,11 @@ export class EmailTrackingService {
     }
 
     // The signature was verified on the request that queued this envelope.
-    public async recordQueuedSesNotification(envelope: SnsEnvelope): Promise<SesRecordingOutcome> {
-        const recording = await this.recordSesNotification(envelope)
+    public async recordQueuedSesNotification(
+        envelope: SnsEnvelope,
+        reconcileDeadline: AbortSignal = AbortSignal.timeout(DELIVERY_RECONCILE_BUDGET_MS)
+    ): Promise<SesRecordingOutcome> {
+        const recording = await this.recordSesNotification(envelope, reconcileDeadline)
         if (recording.outcome === 'recorded') {
             sesQueuedNotificationsCounter.inc({ stage: 'recorded' })
         } else {
@@ -688,7 +700,10 @@ export class EmailTrackingService {
     }
 
     // Queues the Kafka writes; the caller flushes.
-    private async recordSesNotification(envelope: SnsEnvelope): Promise<SesRecordingOutcome> {
+    private async recordSesNotification(
+        envelope: SnsEnvelope,
+        reconcileDeadline: AbortSignal
+    ): Promise<SesRecordingOutcome> {
         let repeatSendsCounted: Promise<void> = Promise.resolve()
         try {
             const {
@@ -818,7 +833,7 @@ export class EmailTrackingService {
                 emailTrackingErrorsCounter.inc({ error_type: 'suppression_update_failed', source: 'ses' })
             }
 
-            await this.reconcileDeliveries(deliveryNotices ?? [])
+            await this.reconcileDeliveries(deliveryNotices ?? [], reconcileDeadline)
 
             return { outcome: 'recorded', body }
         } catch (error) {
@@ -829,13 +844,13 @@ export class EmailTrackingService {
         }
     }
 
-    private async reconcileDeliveries(notices: SesDeliveryNotice[]): Promise<void> {
+    private async reconcileDeliveries(notices: SesDeliveryNotice[], deadline: AbortSignal): Promise<void> {
         if (!this.deliveryReconciler) {
             return
         }
         for (const notice of notices) {
             try {
-                await this.deliveryReconciler.reconcileSesNotice(notice)
+                await this.deliveryReconciler.reconcileSesNotice(notice, deadline)
             } catch (error) {
                 logger.warn('[EmailTrackingService] Could not reconcile an email delivery', {
                     messageId: notice.messageId,

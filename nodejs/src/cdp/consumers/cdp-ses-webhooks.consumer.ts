@@ -9,7 +9,10 @@ import { parseJSON } from '~/common/utils/json-parse'
 import { logger, serializeError } from '~/common/utils/logger'
 
 import { HealthCheckResult, PluginsServerConfig } from '../../types'
-import { sesQueuedNotificationsCounter } from '../services/messaging/email-tracking.service'
+import {
+    DELIVERY_RECONCILE_BUDGET_MS,
+    sesQueuedNotificationsCounter,
+} from '../services/messaging/email-tracking.service'
 import { SES_NOTIFICATIONS_PER_BATCH } from '../services/messaging/helpers/ses'
 import { SnsEnvelope, parseSnsEnvelope } from '../services/messaging/helpers/sns-envelope'
 import { CdpConsumerBase, CdpConsumerBaseDeps } from './cdp-base.consumer'
@@ -90,6 +93,7 @@ export class CdpSesWebhooksConsumer extends CdpConsumerBase {
     public async processBatch(messages: Message[]): Promise<void> {
         const notifications = messages.map(parseQueuedNotification)
         const marks: BatchMarks = { skip: await this.recordedEarlier(notifications), recorded: [] }
+        const reconcileDeadline = AbortSignal.timeout(DELIVERY_RECONCILE_BUDGET_MS)
         let next = 0
         const errors: unknown[] = []
         const recordNext = async (): Promise<void> => {
@@ -97,7 +101,7 @@ export class CdpSesWebhooksConsumer extends CdpConsumerBase {
                 const notification = notifications[next++]
                 const { message } = notification
                 try {
-                    const skipReason = await this.record(notification, marks)
+                    const skipReason = await this.record(notification, marks, reconcileDeadline)
                     if (skipReason) {
                         logger.error('[CdpSesWebhooksConsumer] Skipping an SES notification that can never record', {
                             topic: message.topic,
@@ -129,7 +133,11 @@ export class CdpSesWebhooksConsumer extends CdpConsumerBase {
         }
     }
 
-    private async record(notification: QueuedNotification, marks: BatchMarks): Promise<SkipReason | null> {
+    private async record(
+        notification: QueuedNotification,
+        marks: BatchMarks,
+        reconcileDeadline: AbortSignal
+    ): Promise<SkipReason | null> {
         if ('parseError' in notification) {
             counterParseError.labels({ error: 'unparseable_ses_notification' }).inc()
             return notification.parseError
@@ -141,7 +149,7 @@ export class CdpSesWebhooksConsumer extends CdpConsumerBase {
         }
         marks.skip.add(envelope.MessageId)
         try {
-            const recording = await this.emailTrackingService.recordQueuedSesNotification(envelope)
+            const recording = await this.emailTrackingService.recordQueuedSesNotification(envelope, reconcileDeadline)
             if (recording.outcome !== 'recorded') {
                 return 'rejected'
             }

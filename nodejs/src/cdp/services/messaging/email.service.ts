@@ -33,6 +33,7 @@ import {
     AttachmentStoreUnavailableError,
     LoadedAttachment,
 } from './attachment-store'
+import { DeliveryFence, DeliveryHeldError, deliveryProgressOf, withDeliveryProgress } from './delivery-fence'
 import { getEmailQueuePriorityClass } from './email-priority'
 import { selectEmailSenderIntegrationId } from './email-sender-selection'
 import {
@@ -54,7 +55,7 @@ import { plainTextFromHtml } from './helpers/email-text'
 import { makeUnlayerColumnsFluid } from './helpers/fluid-columns'
 import { mailDevTransport, mailDevWebUrl } from './helpers/maildev'
 import { SES_EMAIL_STATUS_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
-import { SES_MESSAGE_ID_TAG } from './helpers/ses-delivery-notice'
+import { SES_ATTEMPT_TOKEN_TAG, SES_MESSAGE_ID_TAG } from './helpers/ses-delivery-notice'
 import {
     parseAddressList as parseMailboxList,
     quoteMailbox,
@@ -81,6 +82,7 @@ import {
     requireAdmission,
 } from './in-flight-registry'
 import { MessageAssetsService } from './message-assets.service'
+import { MessageDelivery } from './message-delivery'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './message-estimate'
 import { messageIdOf } from './message-id'
 import {
@@ -578,6 +580,8 @@ export interface EmailServiceConfig {
     textPartTeams?: string
     fluidColumnsTeams?: string
     sesOneAttemptTeams?: string
+    deliveryShadowTeams?: string
+    deliveryEnforceTeams?: string
     attachmentSendDeadlineMs?: number
 }
 
@@ -785,6 +789,7 @@ export class EmailService {
     private textPartTeams: ValueMatcher<number>
     private fluidColumnsTeams: ValueMatcher<number>
     private sesOneAttemptTeams: ValueMatcher<number>
+    private deliveryFence: DeliveryFence
 
     constructor(
         private sesConfig: EmailServiceConfig,
@@ -803,7 +808,8 @@ export class EmailService {
         private workflowEmailRateLimiter: RateLimiterService | null = null,
         private teamEmailRateLimiter: RateLimiterService | null = null,
         private attachmentStore: AttachmentStore | null = null,
-        private sesCopyBucket: SesBucket | null = null
+        private sesCopyBucket: SesBucket | null = null,
+        messageDelivery: Pick<MessageDelivery, 'deliverOnce'> | null = null
     ) {
         this.sesTransport = this.sesConfig.sesRegion
             ? new SesTransport({
@@ -817,6 +823,10 @@ export class EmailService {
         this.textPartTeams = buildIntegerMatcher(this.sesConfig.textPartTeams, true)
         this.fluidColumnsTeams = buildIntegerMatcher(this.sesConfig.fluidColumnsTeams, true)
         this.sesOneAttemptTeams = buildIntegerMatcher(this.sesConfig.sesOneAttemptTeams, true)
+        this.deliveryFence = new DeliveryFence(messageDelivery, {
+            shadowTeams: this.sesConfig.deliveryShadowTeams,
+            enforceTeams: this.sesConfig.deliveryEnforceTeams,
+        })
     }
 
     private textPart(params: CyclotronInvocationQueueParametersEmailType, teamId: number): string {
@@ -963,7 +973,10 @@ export class EmailService {
                 isTest,
                 addLog
             )
-            messageId = await this.deliver(result, provider, sendParams, from, trackingEnabled, isTest, queueWait)
+            messageId = await this.deliver(result, provider, sendParams, from, trackingEnabled, isTest, {
+                queueWait,
+                storedDelivery: invocation.queueMetadata?.delivery,
+            })
             assetRow = this.logAcceptedSend(invocation, sendParams, from, isTest, addLog)
             success = true
             result.emailSendResult = { status: 'accepted' }
@@ -976,6 +989,10 @@ export class EmailService {
             }
         } catch (error) {
             if (this.rescheduleAfterSendError(error, result, invocation, params, isTest, teamBudgetCharged, addLog)) {
+                const progress = deliveryProgressOf(error)
+                if (progress) {
+                    result.invocation.queueMetadata = { ...result.invocation.queueMetadata, delivery: progress }
+                }
                 // On throttle, skip both the VM-state push and the business-metric
                 // emit. The eventual successful retry will produce `email_sent` and
                 // push the success bit to the VM stack — pushing them now would
@@ -1138,7 +1155,7 @@ export class EmailService {
         from: EmailSender,
         trackingEnabled: boolean,
         isTest: boolean,
-        queueWait: EmailQueueWait | undefined
+        { queueWait, storedDelivery }: { queueWait: EmailQueueWait | undefined; storedDelivery: unknown }
     ): Promise<string | undefined> {
         const sendDeadlineMs = this.sesConfig.attachmentSendDeadlineMs ?? ATTACHMENT_SEND_DEADLINE_MS
         const deadline = sendParams.attachments?.length ? AbortSignal.timeout(sendDeadlineMs) : undefined
@@ -1149,7 +1166,9 @@ export class EmailService {
             await this.sendEmailWithMaildev(result, sendParams, from, trackingEnabled, isTest, files)
             return undefined
         }
-        return this.sendEmailWithSES(result, sendParams, from, trackingEnabled, isTest, queueWait, files, deadline)
+        return this.sendEmailWithSES(result, sendParams, from, trackingEnabled, isTest, queueWait, files, deadline, {
+            storedDelivery,
+        })
     }
 
     private logAcceptedSend(
@@ -1194,6 +1213,20 @@ export class EmailService {
             result.invocation.queueMetadata = invocation.queueMetadata
             result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: error.retryAfterMs })
             addLog('warn', `SES rate-limited (${error.errorCode}); rescheduling email in ${error.retryAfterMs}ms`)
+            return true
+        }
+        if (error instanceof DeliveryHeldError) {
+            const retryDelayMs = error.retryAt
+                ? Math.max(0, error.retryAt.getTime() - Date.now()) + pickThrottleRetryDelayMs()
+                : pickAttachmentLoadRetryDelayMs(1)
+            result.finished = false
+            result.invocation.queueParameters = params
+            result.invocation.queueMetadata = {
+                ...invocation.queueMetadata,
+                ...(teamBudgetCharged ? { teamBudgetClaimed: true } : {}),
+            }
+            result.invocation.queueScheduledAt = DateTime.utc().plus({ milliseconds: retryDelayMs })
+            addLog('warn', `${error.message} in ${Math.round(retryDelayMs / 1000)}s`)
             return true
         }
         if (isRetryableBeforeSes(error) && attachmentLoadRetries(invocation) < MAX_ATTACHMENT_LOAD_RETRIES) {
@@ -1871,9 +1904,11 @@ export class EmailService {
         isTest = false,
         queueWait?: EmailQueueWait,
         files: LoadedAttachment[] = [],
-        deadline?: AbortSignal
-    ): Promise<string> {
-        if (!this.sesTransport) {
+        deadline?: AbortSignal,
+        { storedDelivery }: { storedDelivery?: unknown } = {}
+    ): Promise<string | undefined> {
+        const sesTransport = this.sesTransport
+        if (!sesTransport) {
             throw new Error('SES is not configured - set SES_REGION and AWS credentials')
         }
         if (!trackingEnabled && !this.sesConfig.sesUntrackedConfigurationSet) {
@@ -1929,25 +1964,53 @@ export class EmailService {
                 .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
         }
 
-        const send: SesSend = deadline
-            ? { email: sendEmailParams, files, deadline }
-            : {
-                  email: sendEmailParams,
-                  mode: this.sesOneAttemptTeams(result.invocation.teamId) ? 'one_attempt' : 'pooled',
-              }
-        const outcome = await this.sesTransport.send(send)
+        const sendFor = (attemptToken: string | null, fenceDeadline: AbortSignal | null): SesSend => {
+            const email = attemptToken
+                ? {
+                      ...sendEmailParams,
+                      EmailTags: [...emailTags, { Name: SES_ATTEMPT_TOKEN_TAG, Value: attemptToken }],
+                  }
+                : sendEmailParams
+            if (deadline) {
+                return { email, files, deadline: fenceDeadline ? AbortSignal.any([deadline, fenceDeadline]) : deadline }
+            }
+            if (fenceDeadline) {
+                return { email, mode: 'one_attempt', deadline: fenceDeadline }
+            }
+            return { email, mode: this.sesOneAttemptTeams(result.invocation.teamId) ? 'one_attempt' : 'pooled' }
+        }
+        let mode = sesClientMode(sendFor(null, null))
+        const fenced = await this.deliveryFence.send(
+            result.invocation,
+            storedDelivery,
+            isTest,
+            (attemptToken, fenceDeadline) => {
+                const send = sendFor(attemptToken, fenceDeadline)
+                mode = sesClientMode(send)
+                return sesTransport.send(send)
+            }
+        )
+        if (fenced.kind === 'already_sent') {
+            return fenced.providerMessageId ?? undefined
+        }
+        const { outcome } = fenced
         if (!isTest && (outcome.kind === 'accepted' || outcome.kind === 'unknown')) {
             const { CcAddresses = [], BccAddresses = [] } = sendEmailParams.Destination ?? {}
             void this.chargeSesCopies(CcAddresses.length + BccAddresses.length)
         }
-        const messageId = messageIdOrSendError(outcome, from.email)
+        let messageId: string
+        try {
+            messageId = messageIdOrSendError(outcome, from.email)
+        } catch (error) {
+            throw withDeliveryProgress(error, fenced.progress)
+        }
         if (queueWait) {
             emailAcceptToSesMs
                 .labels({
                     source: queueWait.source,
                     priority_class: priorityClass,
                     with_files: withFiles,
-                    mode: sesClientMode(send),
+                    mode,
                 })
                 .observe(Math.max(0, Date.now() - queueWait.startedAt.toMillis()))
         }

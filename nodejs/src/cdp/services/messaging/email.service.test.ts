@@ -5,8 +5,11 @@ import { mockFetch } from '~/tests/helpers/mocks/request.mock'
 import { DateTime } from 'luxon'
 import { KafkaConsumer, Message, Metadata, TopicPartitionOffset } from 'node-rdkafka'
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
 import { AddressInfo } from 'node:net'
+import { join } from 'node:path'
+import { Pool } from 'pg'
 import { register } from 'prom-client'
 import supertest from 'supertest'
 import { v5 as uuidv5 } from 'uuid'
@@ -72,6 +75,7 @@ import { HogFunctionMonitoringService } from '../monitoring/hog-function-monitor
 import { MAX_PENDING_EMAIL_REPORTS, WorkflowsActivationReporter } from '../monitoring/workflows-activation-reporter'
 import { RateLimiterService } from '../rate-limiter/rate-limiter.service'
 import { AttachmentStore } from './attachment-store'
+import { MAX_DELIVERY_RETRIES } from './delivery-fence'
 import { selectEmailSenderIntegrationId } from './email-sender-selection'
 import { EmailStatus, EmailStatusService } from './email-status.service'
 import { EmailSuppressionService, emailSuppressionConfigFromEnv } from './email-suppression.service'
@@ -89,6 +93,7 @@ import { SesWebhookHandler } from './helpers/ses'
 import { EmailTrackingCodeSigner, MESSAGE_CREATED_HEADER_NAME } from './helpers/tracking-code'
 import { InFlightRegistry } from './in-flight-registry'
 import { MessageAssetsService } from './message-assets.service'
+import { MessageDelivery } from './message-delivery'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './message-estimate'
 import { RecipientTokensService } from './recipient-tokens.service'
 
@@ -265,6 +270,7 @@ describe('EmailService', () => {
             attachmentStore?: AttachmentStore
             teamConfigDb?: PostgresRouter
             emailStatusService?: EmailStatusService
+            messageDelivery?: MessageDelivery
         } = {}
     ): EmailService =>
         new EmailService(
@@ -291,7 +297,8 @@ describe('EmailService', () => {
             limiters.workflowEmailRateLimiter ?? null,
             limiters.teamEmailRateLimiter ?? null,
             collaborators.attachmentStore ?? null,
-            limiters.sesCopyBucket ?? null
+            limiters.sesCopyBucket ?? null,
+            collaborators.messageDelivery ?? null
         )
     // The limiter's script reads the time from Redis, which a test cannot freeze. This client answers
     // TIME from Date.now instead, so a test that freezes Date.now also stops the bucket's refill.
@@ -1925,6 +1932,214 @@ describe('EmailService', () => {
                 failValkey(new Error('connection lost'))
                 await new Promise((resolve) => setImmediate(resolve))
                 expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })).toBe(before + 1)
+            })
+        })
+
+        describe('delivery record', () => {
+            const SCHEMA = `email_delivery_record_test_${randomUUID().replace(/-/g, '')}`
+            const CYCLOTRON_URL = getDefaultCdpConfig().CYCLOTRON_NODE_DATABASE_URL
+            const poolOn = (schema: string): Pool =>
+                new Pool({
+                    connectionString: `${CYCLOTRON_URL}?options=${encodeURIComponent(`-c search_path=${schema}`)}`,
+                    connectionTimeoutMillis: 1_000,
+                })
+            let cyclotron: Pool
+            let pools: Pool[] = []
+
+            beforeAll(async () => {
+                cyclotron = poolOn(SCHEMA)
+                await cyclotron.query(`CREATE SCHEMA ${SCHEMA}`)
+                for (const table of ['cyclotron_jobs', 'cyclotron_idempotency_keys']) {
+                    await cyclotron.query(`CREATE TABLE ${table} (LIKE public.${table} INCLUDING ALL)`)
+                }
+                await cyclotron.query(
+                    readFileSync(
+                        join(
+                            __dirname,
+                            '../../../../../rust/cyclotron-node-migrations/20261204000001_add_email_deliveries.sql'
+                        ),
+                        'utf8'
+                    )
+                )
+            })
+
+            beforeEach(() => {
+                invocation.id = new UUIDT().toString()
+            })
+
+            afterEach(async () => {
+                await Promise.all(pools.map((pool) => pool.end()))
+                pools = []
+            })
+
+            afterAll(async () => {
+                await cyclotron.query(`DROP SCHEMA ${SCHEMA} CASCADE`)
+                await cyclotron.end()
+            })
+
+            const deliveryOn = (schema = SCHEMA): MessageDelivery => {
+                const pool = poolOn(schema)
+                pools.push(pool)
+                return new MessageDelivery({ pool })
+            }
+
+            const recording = (mode: 'shadow' | 'enforce', schema = SCHEMA): EmailService =>
+                createService(
+                    mode === 'shadow' ? { deliveryShadowTeams: `${team.id}` } : { deliveryEnforceTeams: '*' },
+                    {},
+                    { messageDelivery: deliveryOn(schema) }
+                )
+
+            const rowOf = async (
+                messageId: string
+            ): Promise<{ state: string; attempt_token: string; provider_message_id: string | null } | undefined> =>
+                (
+                    await cyclotron.query(
+                        'SELECT state, attempt_token, provider_message_id FROM cyclotron_email_deliveries WHERE message_id = $1',
+                        [messageId]
+                    )
+                ).rows[0]
+
+            const insertRow = (
+                state: string,
+                deadline: string,
+                providerMessageId: string | null = null
+            ): Promise<unknown> =>
+                cyclotron.query(
+                    `INSERT INTO cyclotron_email_deliveries
+                     (message_id, team_id, attempt_token, state, attempts, attempt_started_at, deadline_at, expires_at, provider_message_id)
+                     VALUES ($1, $2, $3, $4, 1, NOW(), ${deadline}, NOW() + interval '1 day', $5)`,
+                    [invocation.id, team.id, randomUUID(), state, providerMessageId]
+                )
+
+            const fenceCount = (mode: string, result: string): Promise<number> =>
+                metricValue('cdp_email_delivery_fence_total', { mode, result })
+
+            it('sends once with the attempt token SES reports back, and answers a retry from the record', async () => {
+                const sender = recording('enforce')
+
+                const first = await sender.executeSendEmail(invocation)
+                const retry = await sender.executeSendEmail(invocation)
+
+                const row = await rowOf(invocation.id)
+                expect({
+                    first: [first.finished, first.error],
+                    retry: [retry.finished, retry.error, retry.metrics.map((metric) => metric.metric_name)],
+                    sent: ses.sent.length,
+                    row: row?.state,
+                }).toEqual({
+                    first: [true, undefined],
+                    retry: [true, undefined, ['email_sent']],
+                    sent: 1,
+                    row: 'sent',
+                })
+                expect(ses.sent[0].tags).toMatchObject({ ph_msg: invocation.id, ph_tok: row!.attempt_token })
+            })
+
+            it('fails without a resend when an earlier attempt may have sent the email', async () => {
+                ses.failOnce({ acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' } })
+                const sender = recording('enforce')
+
+                await sender.executeSendEmail(invocation)
+                const retry = await sender.executeSendEmail(invocation)
+
+                expect({ finished: retry.finished, error: retry.error, sent: ses.sent.length }).toEqual({
+                    finished: true,
+                    error: 'SES may have sent this email on an earlier attempt, so it is not sent again',
+                    sent: 1,
+                })
+            })
+
+            it('carries a throttled attempt to its retry, which sends the email', async () => {
+                ses.failOnce({ status: 429, type: 'TooManyRequestsException', message: 'Too many requests' })
+                const sender = recording('enforce')
+
+                const throttled = await sender.executeSendEmail(invocation)
+                const retry = await sender.executeSendEmail(throttled.invocation)
+
+                expect({
+                    throttled: [throttled.finished, throttled.invocation.queueMetadata?.delivery?.retries],
+                    retry: [retry.finished, retry.error],
+                    sent: ses.sent.length,
+                    row: (await rowOf(invocation.id))?.state,
+                }).toEqual({ throttled: [false, 0], retry: [true, undefined], sent: 1, row: 'sent' })
+            })
+
+            it('waits for another attempt that still runs, without a send', async () => {
+                await insertRow('attempt_started', `NOW() + interval '1 hour'`)
+                const before = await fenceCount('enforce', 'in_flight')
+
+                const result = await recording('enforce').executeSendEmail(invocation)
+
+                expect({
+                    finished: result.finished,
+                    later: result.invocation.queueScheduledAt!.toMillis() > Date.now() + 59 * 60 * 1000,
+                    retries: result.invocation.queueMetadata?.delivery?.retries,
+                    metrics: result.metrics,
+                    sent: ses.sent.length,
+                    counted: (await fenceCount('enforce', 'in_flight')) - before,
+                }).toEqual({ finished: false, later: true, retries: 1, metrics: [], sent: 0, counted: 1 })
+            })
+
+            it('stops without a send once a held email runs out of retries', async () => {
+                await insertRow('attempt_started', `NOW() + interval '1 hour'`)
+                invocation.queueMetadata = {
+                    ...invocation.queueMetadata,
+                    delivery: {
+                        messageId: invocation.id,
+                        retries: MAX_DELIVERY_RETRIES,
+                        uncalledTokens: [],
+                        unsentTokens: [],
+                    },
+                }
+
+                const result = await recording('enforce').executeSendEmail(invocation)
+
+                expect({ finished: result.finished, error: result.error, sent: ses.sent.length }).toEqual({
+                    finished: true,
+                    error: 'Another attempt of this email is still running, and it ran out of retries, so it was not sent',
+                    sent: 0,
+                })
+            })
+
+            it.each<[string, () => Promise<unknown>, string]>([
+                ['a duplicate of a sent email', () => insertRow('sent', 'NOW()', 'ses-earlier'), 'already_sent'],
+                ['an unreachable record', () => Promise.resolve(), 'claim_failed'],
+            ])('sends as before in shadow mode for %s, and counts it', async (_, setUp, counted) => {
+                await setUp()
+                const before = await fenceCount('shadow', counted)
+
+                const result = await recording(
+                    'shadow',
+                    counted === 'claim_failed' ? `missing_${SCHEMA}` : SCHEMA
+                ).executeSendEmail(invocation)
+
+                expect({
+                    finished: result.finished,
+                    error: result.error,
+                    sent: ses.sent.length,
+                    token: ses.sent[0]?.tags.ph_tok,
+                    counted: (await fenceCount('shadow', counted)) - before,
+                }).toEqual({ finished: true, error: undefined, sent: 1, token: undefined, counted: 1 })
+            })
+
+            it('sends an editor test send without a record', async () => {
+                const result = await recording('enforce').executeSendEmail(invocation, true)
+
+                expect({ error: result.error, sent: ses.sent.length, row: await rowOf(invocation.id) }).toEqual({
+                    error: undefined,
+                    sent: 1,
+                    row: undefined,
+                })
+            })
+
+            it.each<[string, Partial<EmailServiceConfig>, boolean, RegExp]>([
+                ['a team list entry that is not a team id', { deliveryEnforceTeams: '2,abc' }, true, /"abc"/],
+                ['a team list without a record', { deliveryShadowTeams: '2' }, false, /no email delivery record/],
+            ])('refuses to start with %s', (_, config, withRecord, reason) => {
+                expect(() =>
+                    createService(config, {}, { messageDelivery: withRecord ? deliveryOn() : undefined })
+                ).toThrow(reason)
             })
         })
 
