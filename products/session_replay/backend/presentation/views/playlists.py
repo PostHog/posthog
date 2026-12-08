@@ -201,8 +201,7 @@ def _session_recording_ids(request: Request) -> list[str]:
     if len(session_recording_ids) > 20:
         raise ValidationError("Cannot process more than 20 recordings at once")
 
-    # The ids reach one Postgres query together, so a single id Postgres can't store would fail the whole batch.
-    # CharField refuses what the column can't hold: blanks, over-long values, NUL and lone surrogates.
+    # All ids share one Postgres query, so refuse any the column can't hold (NUL, lone surrogate, too long).
     session_id_field = serializers.CharField(max_length=200)
     try:
         return [session_id_field.run_validation(session_id) for session_id in session_recording_ids]
