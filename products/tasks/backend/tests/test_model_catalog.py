@@ -267,8 +267,18 @@ class TestAvailableModelChoices:
                     context_window=1048000,
                     api_shapes=(*_CODEX_SHAPES, "anthropic-messages"),
                 ),
-                ("Deepseek V4 Flash 0731", (), None),
+                ("DeepSeek V4 Flash", (), None),
                 id="vendor_prefixed_id_without_a_name",
+            ),
+            pytest.param(
+                GatewayModel(
+                    id="deepseek-ai/deepseek-v4.1-flash-1017-fast",
+                    owned_by="posthog",
+                    context_window=1048000,
+                    api_shapes=(*_CODEX_SHAPES, "anthropic-messages"),
+                ),
+                ("DeepSeek V4.1 Flash Fast", (), None),
+                id="revision_stamp_inside_the_id",
             ),
             pytest.param(
                 _codex(

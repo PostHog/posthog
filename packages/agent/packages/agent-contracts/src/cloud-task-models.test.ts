@@ -57,7 +57,11 @@ describe("formatGatewayModelName", () => {
     [model("zai-org/glm-5.3-flash", "baseten"), "GLM-5.3 Flash"],
     [
       model("deepseek-ai/deepseek-v4-flash-0731", "baseten"),
-      "Deepseek V4 Flash 0731",
+      "DeepSeek V4 Flash",
+    ],
+    [
+      model("deepseek-ai/deepseek-v4.1-flash-1017-fast", "baseten"),
+      "DeepSeek V4.1 Flash Fast",
     ],
     [
       model("@cf/meta/llama-3.1-8b-instruct", "cloudflare"),
@@ -421,7 +425,7 @@ describe("buildCloudTaskConfigOptions", () => {
     expect(claudeModelOptions).toEqual([
       expect.objectContaining({
         value: "deepseek-ai/deepseek-v4-flash-0731",
-        name: "Deepseek V4 Flash 0731",
+        name: "DeepSeek V4 Flash",
       }),
     ]);
 

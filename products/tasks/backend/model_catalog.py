@@ -247,13 +247,15 @@ def model_line(model_id: str) -> str:
 
 
 _MODEL_ACRONYMS: dict[str, str] = {"gpt": "GPT", "glm": "GLM"}
+_MODEL_BRAND_NAMES: dict[str, str] = {"deepseek": "DeepSeek"}
+_SERVING_REVISION = re.compile(r"(?<=[a-z])-\d{4}(?=-[a-z]|$)")
 
 
 def _titled(word: str) -> str:
     """Capitalise a name part, leaving bare version numbers alone."""
     if re.fullmatch(r"[0-9.]+", word):
         return word
-    return word[:1].upper() + word[1:].lower()
+    return _MODEL_BRAND_NAMES.get(word.lower()) or word[:1].upper() + word[1:].lower()
 
 
 def format_model_id(model_id: str) -> str:
@@ -264,7 +266,7 @@ def format_model_id(model_id: str) -> str:
     touching a lookup table.
     """
     # Collapse `4-8` into `4.8` so version components survive the dash split.
-    clean = re.sub(r"(\d)-(\d)", r"\1.\2", normalize_model_id(model_id))
+    clean = re.sub(r"(\d)-(\d)", r"\1.\2", _SERVING_REVISION.sub("", normalize_model_id(model_id)))
     words = re.split(r"[-_]", clean)
     acronym = _MODEL_ACRONYMS.get(words[0].lower())
     if acronym is None:

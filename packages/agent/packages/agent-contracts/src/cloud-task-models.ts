@@ -107,6 +107,8 @@ const CLAUDE_MODE_PRESETS: readonly CloudTaskModePreset[] = [
 const MODEL_FAMILY_ORDER = ["fable", "opus", "sonnet", "haiku"];
 const PROVIDER_PREFIXES = ["anthropic/", "openai/", "google-vertex/"];
 const KNOWN_ACRONYMS = new Set(["gpt", "glm"]);
+const BRAND_NAMES = new Map([["deepseek", "DeepSeek"]]);
+const SERVING_REVISION = /(?<=[a-z])-\d{4}(?=-[a-z]|$)/gi;
 
 /**
  * Go AI gateway origin for a PostHog host. A custom cloud's `gatewayUrl` wins,
@@ -451,11 +453,16 @@ export function formatGatewayModelName(model: GatewayModel): string {
 
 function titled(word: string): string {
   if (/^[0-9.]+$/.test(word)) return word;
-  return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+  return (
+    BRAND_NAMES.get(word.toLowerCase()) ??
+    word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()
+  );
 }
 
 export function formatModelId(modelId: string): string {
-  const cleanId = stripProviderPrefix(modelId).replace(/(\d)-(\d)/g, "$1.$2");
+  const cleanId = stripProviderPrefix(modelId)
+    .replace(SERVING_REVISION, "")
+    .replace(/(\d)-(\d)/g, "$1.$2");
   const [first, version, ...rest] = cleanId.split(/[-_]/);
   if (!KNOWN_ACRONYMS.has(first.toLowerCase())) {
     return cleanId.split(/[-_]/).map(titled).join(" ");

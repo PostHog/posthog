@@ -230,7 +230,7 @@
         {
             "runtime_adapter": "claude",
             "model": "deepseek-ai/deepseek-v4-flash-0731",
-            "display_name": "Deepseek V4 Flash 0731",
+            "display_name": "DeepSeek V4 Flash",
             "supported_efforts": [
                 "low",
                 "high",
@@ -245,7 +245,7 @@
         {
             "runtime_adapter": "claude",
             "model": "deepseek-ai/deepseek-v4.1-flash-1017-fast",
-            "display_name": "Deepseek V4.1 Flash 1017 Fast",
+            "display_name": "DeepSeek V4.1 Flash Fast",
             "supported_efforts": [],
             "cost_multiplier": "≈0.27×",
             "cost_summary": "Input $0.60 · Output $2.40 per 1M tokens",

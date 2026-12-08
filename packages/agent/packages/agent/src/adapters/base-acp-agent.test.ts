@@ -70,7 +70,7 @@ describe("BaseAcpAgent", () => {
     expect(result.options).toContainEqual(
       expect.objectContaining({
         value: "deepseek-ai/deepseek-v4-flash-0731",
-        name: "Deepseek V4 Flash 0731",
+        name: "DeepSeek V4 Flash",
       }),
     );
   });
