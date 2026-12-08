@@ -1,6 +1,6 @@
 """Activities for the scheduled experiment recalculation workflow.
 
-Each one wraps `scheduled_recalculation_logic` and reports its outcome to product analytics.
+Each one wraps `scheduled_recalculation.selection` and reports its outcome to product analytics.
 A failure skips one experiment and never stops the batch, because the recalculation workflow
 it starts owns its own retries and error reporting.
 """
@@ -37,13 +37,9 @@ from products.experiments.backend.recalculation.admission import (
 )
 from products.experiments.backend.recalculation.kill_switch import recalculation_enabled, team_recalculation_paused
 from products.experiments.backend.recalculation.runs import get_active_recalculation
-from products.experiments.backend.temporal.models import (
-    ScheduledRecalculationRunInputs,
-    ScheduledRecalculationStartResult,
-)
 from products.experiments.backend.temporal.recalculation import run_state
 from products.experiments.backend.temporal.recalculation.dispatch import metrics_recalculation_workflow_id
-from products.experiments.backend.temporal.scheduled_recalculation_logic import (
+from products.experiments.backend.temporal.scheduled_recalculation.selection import (
     MIN_TOTAL_EXPOSURES,
     SKIP_ACTIVE_RUN,
     SKIP_DISPATCH_UNCERTAIN,
@@ -57,6 +53,10 @@ from products.experiments.backend.temporal.scheduled_recalculation_logic import 
     find_scheduled_recalculation_candidates,
     recent_recalculation_skip,
     record_exposure_check,
+)
+from products.experiments.backend.temporal.scheduled_recalculation.types import (
+    ScheduledRecalculationRunInputs,
+    ScheduledRecalculationStartResult,
 )
 
 logger = structlog.get_logger(__name__)
