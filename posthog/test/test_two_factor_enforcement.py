@@ -24,6 +24,7 @@ from posthog.auth import (
     ProjectSecretAPIKeyUser,
     SessionAuthentication,
 )
+from posthog.constants import AvailableFeature
 from posthog.helpers.two_factor_session import (
     TWO_FACTOR_ENFORCEMENT_FROM_DATE,
     TWO_FACTOR_VERIFIED_SESSION_KEY,
@@ -762,26 +763,51 @@ class TestTwoFactorPolicyOfTheTargetOrganization(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("minted after joining", False, status.HTTP_200_OK),
-            ("minted before joining", True, status.HTTP_403_FORBIDDEN),
+            ("minted after joining", "after", None, "GET", status.HTTP_200_OK),
+            ("minted before joining", "before", None, "GET", status.HTTP_403_FORBIDDEN),
+            ("rolled after joining", "before", "after", "GET", status.HTTP_200_OK),
+            ("minted before joining, root write", "before", None, "POST", status.HTTP_403_FORBIDDEN),
         ]
     )
-    def test_personal_api_key_request_follows_when_the_key_was_minted(
-        self, _name: str, minted_before_joining: bool, expected_status: int
+    def test_personal_api_key_request_follows_when_the_key_was_issued(
+        self, _name: str, minted: str, rolled: str | None, method: str, expected_status: int
     ) -> None:
-        value = self._mint_key(self.strict_team)
-        if minted_before_joining:
-            key = PersonalAPIKey.objects.get(user=self.user)
-            OrganizationMembership.objects.filter(user=self.user, organization=self.strict_organization).update(
-                joined_at=key.created_at + datetime.timedelta(minutes=1)
+        minted_key = mint_personal_api_key(
+            self.user,
+            label="Key",
+            scopes=["dashboard:read", "project:write"],
+            teams=AccessibleTeams.all_for(self.user),
+        )
+        joined_at = minted_key.key.created_at + datetime.timedelta(minutes=1 if minted == "before" else -1)
+        OrganizationMembership.objects.filter(user=self.user, organization=self.strict_organization).update(
+            joined_at=joined_at
+        )
+        if rolled == "after":
+            PersonalAPIKey.objects.filter(pk=minted_key.key.pk).update(
+                last_rolled_at=joined_at + datetime.timedelta(minutes=1)
             )
+        self.user.current_organization = self.strict_organization
+        self.user.current_team = self.strict_team
+        self.user.save()
         self.client.logout()
 
-        response = self.client.get(
-            f"/api/environments/{self.strict_team.id}/dashboards/", HTTP_AUTHORIZATION=f"Bearer {value}"
-        )
+        if method == "POST":
+            self.strict_organization.available_product_features = [
+                {"key": AvailableFeature.ORGANIZATIONS_PROJECTS, "name": "Projects", "limit": None}
+            ]
+            self.strict_organization.save()
+            response = self.client.post(
+                "/api/projects/", {"name": "New"}, HTTP_AUTHORIZATION=f"Bearer {minted_key.value}"
+            )
+        else:
+            response = self.client.get(
+                f"/api/environments/{self.strict_team.id}/dashboards/",
+                HTTP_AUTHORIZATION=f"Bearer {minted_key.value}",
+            )
 
         self.assertEqual(response.status_code, expected_status, response.content)
+        if expected_status == status.HTTP_403_FORBIDDEN:
+            self.assertEqual(response.json()["code"], "personal_api_key_two_factor_required")
 
     @parameterized.expand([("a project",), ("the organization",), ("every organization",)])
     def test_personal_api_key_creation_follows_the_target_organization(self, reach: str) -> None:

@@ -31,7 +31,7 @@ from posthog.auth import (
 from posthog.cloud_utils import is_cloud
 from posthog.constants import AvailableFeature
 from posthog.exceptions import Conflict, EnterpriseFeatureException, InsufficientScope, PaidFeatureException
-from posthog.helpers.two_factor_session import enforce_two_factor, is_domain_sso_enforced
+from posthog.helpers.two_factor_session import enforce_two_factor
 from posthog.helpers.verified_domain_enforcement import VERIFIED_DOMAIN_REQUIRED_ERROR, is_enforcement_disable_request
 from posthog.models import Organization, OrganizationDomain, OrganizationMembership, Project, Team, User
 from posthog.models.oauth import OAuthAccessToken
@@ -351,11 +351,21 @@ class TwoFactorEnforcementPermission(BasePermission):
     organization, for the same reason as `VerifiedDomainEnforcementPermission`. A token meets the
     policy when it is minted (`enforce_credential_two_factor`). That check sees only the
     organizations the user belonged to at that time, so a personal API key minted before the user
-    joined an organization that requires 2FA is refused there.
+    joined an organization that requires 2FA is refused there. The Rust feature-flags service
+    validates personal API keys itself and does not apply this rule.
     """
 
     def has_permission(self, request: Request, view) -> bool:
-        if not self._applies(request) or not view_targets_one_organization(view):
+        if not self._applies(request):
+            return True
+        # A root write lands in the current organization. `SessionAuthentication` checks that organization
+        # for a session, but nothing checks it for a key, so the key is checked here.
+        key_root_write = (
+            isinstance(request.successful_authenticator, PersonalAPIKeyAuthentication)
+            and request.method not in SAFE_METHODS
+            and not getattr(view, "detail", False)
+        )
+        if not view_targets_one_organization(view) and not key_root_write:
             return True
 
         organization = url_target_organization(view)
@@ -404,13 +414,12 @@ class TwoFactorEnforcementPermission(BasePermission):
         if not organization.enforce_2fa:
             return
         membership = get_cached_organization_membership(organization.pk, user)
-        if membership is None or key.created_at >= membership.joined_at:
-            return
-        # Minting skips 2FA for a user whose email domain enforces SSO, so such a key met the policy.
-        if is_domain_sso_enforced(request):
+        # Rolling a key runs the same 2FA check as minting it, so the newer of the two times counts.
+        issued_at = max(key.created_at, key.last_rolled_at or key.created_at)
+        if membership is None or issued_at >= membership.joined_at:
             return
         raise PermissionDenied(
-            detail="This personal API key was created before you joined this organization, which requires 2FA. Create a new key.",
+            detail="This personal API key was created before you joined this organization, which requires 2FA. Create or roll the key to use it here.",
             code="personal_api_key_two_factor_required",
         )
 
