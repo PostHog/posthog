@@ -1972,6 +1972,8 @@ export const messagingTemplatesDesignPartialUpdateBodyOperationsItemPathItemMin 
 
 export const messagingTemplatesDesignPartialUpdateBodyOperationsItemPathMax = 32
 
+export const messagingTemplatesDesignPartialUpdateBodyOperationsMax = 100
+
 export const MessagingTemplatesDesignPartialUpdateBody = /* @__PURE__ */ zod.object({
     operations: zod
         .array(
@@ -2046,6 +2048,7 @@ export const MessagingTemplatesDesignPartialUpdateBody = /* @__PURE__ */ zod.obj
                     .describe('add_\*\/move_content only. 0-based insert position; omit to append to the end.'),
             })
         )
+        .max(messagingTemplatesDesignPartialUpdateBodyOperationsMax)
         .optional()
         .describe(
             "Ordered edits applied atomically to a template's Unlayer design: the stored design is read, the ops are applied in order, the result is validated and re-rendered to HTML, and it's saved only if valid — otherwise the template is unchanged. Reference blocks by id so you never resend the whole design."

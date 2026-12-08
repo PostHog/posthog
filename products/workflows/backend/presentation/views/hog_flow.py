@@ -5234,6 +5234,7 @@ class HogFlowActionEmailUpdateSerializer(serializers.Serializer):
         child=DesignOperationSerializer(),
         required=False,
         allow_empty=False,
+        max_length=100,
         help_text=(
             "Ordered design edits applied atomically to this step's email design - the same operations as "
             "the email template patch. The result is re-rendered to HTML server-side, so the sent email "
