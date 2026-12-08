@@ -375,11 +375,15 @@ class TestPublishQueryableFilesDoubleBuffer:
 
 
 class TestHistoryTableRegistration:
+    # Its batches can still be queued after the schema stops keeping history or moves to full refresh, and the
+    # table keeps old values.
+    @parameterized.expand([("still_incremental", True), ("moved_to_full_refresh", False)])
     @pytest.mark.asyncio
-    async def test_a_history_table_hides_columns_the_user_stopped_syncing(self) -> None:
-        # Its batches can still be queued after the schema stops keeping history, and the table keeps old values.
+    async def test_a_history_table_hides_columns_the_user_stopped_syncing(
+        self, _name: str, still_incremental: bool
+    ) -> None:
         schema = _make_schema(is_cdc=False)
-        schema.is_incremental = True
+        schema.is_incremental = still_incremental
         schema.keeps_history = False
         schema.enabled_columns = ["id"]
         schema.primary_key_columns = ["id"]

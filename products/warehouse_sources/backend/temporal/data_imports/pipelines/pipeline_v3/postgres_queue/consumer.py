@@ -55,7 +55,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     INCOMPLETE_RUN_ERROR,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.scd2_projection import (
-    HISTORY_PROJECTION_ERROR,
+    HistoryProjectionError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.table_handles import (
     release_group_table_handle,
@@ -234,8 +234,6 @@ NON_RETRYABLE_ERROR_PATTERNS: tuple[str, ...] = (
     DESTINATION_CONFIGURATION_ERROR_MARKER,
     # an earlier batch of the run did not load, and a retry of the final batch cannot load it
     INCOMPLETE_RUN_ERROR,
-    # the history settings or the batch's version times are wrong, which no retry changes
-    HISTORY_PROJECTION_ERROR,
 )
 
 # The specific upstream shape of a destination connect failing with a dropped connection when an
@@ -1227,8 +1225,9 @@ class DeltaBatchConsumerAdapter:
         return is_dead
 
     def is_retryable_error(self, err: Exception) -> bool:
-        # Matched by type: a destination's own error text could carry any wording.
-        if _raised_from(err, HistorySourceLimitError):
+        # Matched by type: a destination's own error text could carry any wording. A history projection error
+        # means the history settings or the batch's version times are wrong, which no retry changes.
+        if _raised_from(err, (HistorySourceLimitError, HistoryProjectionError)):
             return False
         message = str(err)
         return not any(pattern in message for pattern in NON_RETRYABLE_ERROR_PATTERNS)
@@ -1287,7 +1286,7 @@ class DeltaBatchConsumerAdapter:
         return sets
 
 
-def _raised_from(err: BaseException, error_type: type[BaseException]) -> bool:
+def _raised_from(err: BaseException, error_type: type[BaseException] | tuple[type[BaseException], ...]) -> bool:
     seen: set[int] = set()
     current: BaseException | None = err
     while current is not None and id(current) not in seen:
