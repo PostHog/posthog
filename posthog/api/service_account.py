@@ -25,6 +25,7 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import action
 from posthog.auth import SessionAuthentication
+from posthog.helpers.impersonation import is_impersonated
 from posthog.helpers.two_factor_session import enforce_credential_two_factor
 from posthog.ip_restrictions import enforce_credential_ip_restrictions
 from posthog.models import OrganizationMembership, PersonalAPIKey, User
@@ -354,7 +355,7 @@ class ServiceAccountViewSet(
             organization_id=membership.organization_id,
             team_id=None,
             user=cast(User, self.request.user),
-            was_impersonated=is_impersonated_session(self.request),
+            was_impersonated=is_impersonated(self.request),
             item_id=membership.id,
             scope="OrganizationMembership",
             activity=activity,
