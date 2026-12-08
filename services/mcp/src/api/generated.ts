@@ -87600,6 +87600,7 @@ export namespace Schemas {
      * * `metrics` - Metrics
      * * `traces` - Traces
      * * `error_tracking` - Error tracking
+     * * `billing` - Billing
      */
     export type PlatformAlertConfigurationSourceKindEnum = typeof PlatformAlertConfigurationSourceKindEnum[keyof typeof PlatformAlertConfigurationSourceKindEnum];
 
@@ -87612,6 +87613,7 @@ export namespace Schemas {
       Metrics: 'metrics',
       Traces: 'traces',
       ErrorTracking: 'error_tracking',
+      Billing: 'billing',
     } as const;
 
     /**
@@ -87741,7 +87743,8 @@ export namespace Schemas {
        * * `warehouse_destination` - Warehouse destination
        * * `metrics` - Metrics
        * * `traces` - Traces
-       * * `error_tracking` - Error tracking */
+       * * `error_tracking` - Error tracking
+       * * `billing` - Billing */
       readonly source_kind: PlatformAlertConfigurationSourceKindEnum;
       /** How the alert's checks decide. threshold compares a value with a bound. appearance announces each new, or returning, identity once, such as a new log pattern.
        *
@@ -108893,7 +108896,8 @@ export namespace Schemas {
        * * `warehouse_destination` - Warehouse destination
        * * `metrics` - Metrics
        * * `traces` - Traces
-       * * `error_tracking` - Error tracking */
+       * * `error_tracking` - Error tracking
+       * * `billing` - Billing */
       value: PlatformAlertConfigurationSourceKindEnum;
       /** How many alerts are of this source kind. */
       count: number;
@@ -160600,6 +160604,7 @@ export namespace Schemas {
      * * `metrics` - Metrics
      * * `traces` - Traces
      * * `error_tracking` - Error tracking
+     * * `billing` - Billing
      * @minLength 1
      */
     source_kind?: PlatformAlertsListSourceKind;
@@ -160616,6 +160621,7 @@ export namespace Schemas {
       Metrics: 'metrics',
       Traces: 'traces',
       ErrorTracking: 'error_tracking',
+      Billing: 'billing',
     } as const;
 
     export type PlatformAlertsEventsListParams = {

@@ -34,7 +34,7 @@ import {
     platformAlertFacets,
     platformAlertsListFilterParams,
 } from './platformAlertFacets'
-import { PlatformAlertListRow, configurationListRows } from './platformAlertFormat'
+import { PlatformAlertListRow, configurationListRows, editableSourceKind } from './platformAlertFormat'
 import type { GroupSnoozeDuration } from './platformAlertLogic'
 
 export const PLATFORM_ALERTS_PAGE_SIZE = 50
@@ -421,7 +421,7 @@ export const platformAlertsLogic = kea<platformAlertsLogicType>([
                     configuration,
                     (projectId) =>
                         platformAlertsPartialUpdate(projectId, configuration.id, {
-                            source_kind: configuration.source_kind,
+                            source_kind: editableSourceKind(configuration),
                             enabled,
                         }),
                     'platform alert enabled toggled',

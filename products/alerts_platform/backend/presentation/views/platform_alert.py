@@ -44,6 +44,7 @@ from products.alerts_platform.backend.facade.contracts import (
     MAX_INSTANCES_CEILING,
     MAX_SOURCE_EVALUATION_PERIODS,
     MAX_STORED_INTEGER,
+    ORGANIZATION_SOURCE_KINDS,
     AlertDestinationData,
     AlertDestinationValidationError,
     AlertEventKind,
@@ -704,10 +705,13 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
     @cached_property
     def open_source_kinds(self) -> frozenset[str]:
         """The kinds whose flag is on for the caller: a kind's `access_flag` when it has one, and
-        `platform-alerts` otherwise."""
+        `platform-alerts` otherwise. An organization's alerts are never open here, because they are
+        for its admins and this API checks a project's `alert` scope instead."""
         specs = editable_source_configs()
         flag_of_kind: dict[str, str] = {}
         for source_kind in SOURCE_KIND_RESOURCE:
+            if SourceKind(source_kind) in ORGANIZATION_SOURCE_KINDS:
+                continue
             spec = specs.get(SourceKind(source_kind))
             flag_of_kind[source_kind] = (
                 spec.access_flag if spec is not None and spec.access_flag else PLATFORM_ALERTS_FLAG
