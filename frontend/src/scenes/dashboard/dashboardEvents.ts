@@ -153,7 +153,7 @@ export function reportDashboardInsightDeleteAfterRemovalClicked(otherDashboardCo
 export function reportDashboardTileRepositioned(
     dashboardId: number,
     action: 'moved' | 'resized',
-    input: 'drag' | 'click' = 'drag',
+    input: 'drag' = 'drag',
     gesturePerformance?: LayoutGesturePerformance
 ): void {
     posthog.capture('dashboard tile repositioned', {

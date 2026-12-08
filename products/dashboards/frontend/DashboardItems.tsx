@@ -2,7 +2,6 @@ import clsx from 'clsx'
 import { useActions, useAsyncActions, useMountedLogic, useValues } from 'kea'
 import { router } from 'kea-router'
 import { RefObject, memo, useCallback, useEffect, useMemo, useRef } from 'react'
-import { createPortal } from 'react-dom'
 import { GridLayout, Responsive as ReactGridLayout } from 'react-grid-layout'
 import type { Layout, LayoutItem } from 'react-grid-layout'
 import { calcGridItemPosition, type PositionStrategy, setTransform } from 'react-grid-layout/core'
@@ -151,7 +150,6 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
         queryLoadQueue,
         isEditablePlacement,
         canEditLayout,
-        carryingTile,
         showTextTileModal,
         showImageTileModal,
         showButtonTileModal,
@@ -203,7 +201,6 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
         selectTileGroupTab,
         updateTileGroupSectionLayout,
         moveTileToSection,
-        setCarryingTile,
         undoLayoutChange,
         redoLayoutChange,
     } = useActions(dashboardLogic)
@@ -289,13 +286,12 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
     const { width: gridWidth, containerRef } = useDashboardContainerWidth()
     const showBands = tileGroupSections.length > 0
     const activeTabIndex = tileGroupSections.findIndex((section) => getSectionGroupKey(section) === activeTileGroupTab)
-    // Inputs keep their own text undo, so the layout shortcuts stand down while one has focus. A modal or a
-    // carried tile sits over the grid, so an undo there would move tiles the viewer cannot see or is holding.
+    // Inputs keep their own text undo, so the layout shortcuts stand down while one has focus. A modal sits
+    // over the grid, so an undo there would move tiles the viewer cannot see.
     // Undo belongs to the dashboard page: an embed shows no Undo controls and can share a page with other dashboards.
     const layoutShortcutsEnabled =
         canEditLayout &&
         placement === DashboardPlacement.Dashboard &&
-        !carryingTile &&
         !showTextTileModal &&
         !showImageTileModal &&
         !showButtonTileModal &&
@@ -446,9 +442,6 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
     const { tileCarryInputRef, carryHeld } = useCarryTile({
         containerRef: containerRef as RefObject<HTMLElement>,
         enabled: dragConfig.enabled,
-        handleSelector: dragConfig.handle,
-        cancelSelector: dragConfig.cancel,
-        onCarryingChange: setCarryingTile,
         // A canceled move returns by releasing at the pick-up point. A resize cannot, so the grid restores its layout.
         onCarryCanceled: (kind) => {
             if (kind === 'resize') {
@@ -1074,7 +1067,6 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
                     </ReactGridLayout>
                 </div>
             )}
-            <TileCarryHint />
             {dashboardStreaming && (
                 <div className="mt-4 flex items-center justify-center">
                     <div className="flex items-center gap-2 text-muted">
@@ -1084,25 +1076,5 @@ export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: 
                 </div>
             )}
         </div>
-    )
-}
-
-// Reads carryingTile itself, so a carry starting or ending re-renders only this pill and not every tile in the grid.
-// The portal keeps the pill out of the grid's subtree, where inserting a node restyles every tile.
-function TileCarryHint(): JSX.Element | null {
-    const { carryingTile } = useValues(dashboardLogic)
-    if (!carryingTile) {
-        return null
-    }
-    return createPortal(
-        // Ignores the pointer, because the next click drops the tile wherever this pill is.
-        <div
-            role="status"
-            className="pointer-events-none fixed bottom-6 left-1/2 z-top flex -translate-x-1/2 items-center gap-2 rounded-full border bg-surface-primary px-3 py-1 text-sm shadow"
-        >
-            <span>{carryingTile === 'resize' ? 'Click to set the size' : 'Click to drop the tile'}</span>
-            <span className="text-secondary">· Esc to cancel</span>
-        </div>,
-        document.body
     )
 }
