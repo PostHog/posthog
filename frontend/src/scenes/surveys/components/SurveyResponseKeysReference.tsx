@@ -2,16 +2,19 @@ import { IconCopy } from '@posthog/icons'
 import { LemonButton, LemonCollapse } from '@posthog/lemon-ui'
 
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
-import { SURVEY_EVENT_TOKEN, SURVEY_STATUS_TOKEN } from 'scenes/surveys/surveyNotificationModalLogic'
+import {
+    SURVEY_EVENT_TOKEN,
+    SURVEY_STATUS_TOKEN,
+    getResponseToken,
+    hasResponseToken,
+} from 'scenes/surveys/surveyNotificationModalLogic'
 
-import { SurveyQuestion, SurveyQuestionType } from '~/types'
-
-import { getSurveyIdBasedResponseKey } from '../utils'
+import { SurveyQuestion } from '~/types'
 
 export function SurveyResponseKeysReference({ questions }: { questions: SurveyQuestion[] }): JSX.Element | null {
-    const applicableQuestions = questions
-        .map((q, index) => ({ question: q, originalIndex: index }))
-        .filter(({ question }) => question.type !== SurveyQuestionType.Link && question.id)
+    const applicableQuestions = questions.flatMap((question, originalIndex) =>
+        hasResponseToken(question) ? [{ question, originalIndex }] : []
+    )
     const commonFields = [
         { label: 'Survey name', templateKey: "{event.properties['$survey_name']}" },
         { label: 'Survey ID', templateKey: "{event.properties['$survey_id']}" },
@@ -51,7 +54,7 @@ export function SurveyResponseKeysReference({ questions }: { questions: SurveyQu
                                 </div>
                             ))}
                             {applicableQuestions.map(({ question, originalIndex }) => {
-                                const templateKey = `{event.properties['${getSurveyIdBasedResponseKey(question.id!)}']}`
+                                const templateKey = getResponseToken(question.id)
                                 return (
                                     <div
                                         key={question.id}

@@ -51,6 +51,8 @@ pub enum VmError {
     IndexOutOfBounds(usize, usize),
     #[error("Out of resource: {0}")]
     OutOfResource(String),
+    #[error("Panicked: {0}")]
+    Panicked(String),
     #[error("Invalid bytecode: {0}")]
     InvalidBytecode(String),
     #[error("Invalid call: {0}")]
