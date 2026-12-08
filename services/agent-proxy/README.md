@@ -54,15 +54,17 @@ the durable run log when its cursor has been trimmed out of Redis.
 
 ## Rotating the callback secret
 
-This service always sends `AGENT_PROXY_CALLBACK_SECRET`.
-Django accepts that value, and every entry of `AGENT_PROXY_CALLBACK_SECRET_FALLBACKS`.
+This service always sends its `AGENT_PROXY_CALLBACK_SECRET`.
+Django accepts its own `AGENT_PROXY_CALLBACK_SECRET`, and every entry of `AGENT_PROXY_CALLBACK_SECRET_FALLBACKS`.
 The fallbacks are a comma-separated list that only Django reads, so a fallback entry cannot contain a comma.
 
 To rotate with no rejected callbacks, wait for the restarts to finish after each step.
 
-1. Set `AGENT_PROXY_CALLBACK_SECRET_FALLBACKS` on Django to `old,new`.
-2. Set `AGENT_PROXY_CALLBACK_SECRET` to `new` on Django and this service.
-3. Clear `AGENT_PROXY_CALLBACK_SECRET_FALLBACKS`.
+1. Set `AGENT_PROXY_CALLBACK_SECRET_FALLBACKS` on Django to `new`.
+2. Set `AGENT_PROXY_CALLBACK_SECRET` to `new` on this service.
+3. On Django, set `AGENT_PROXY_CALLBACK_SECRET` to `new` and clear `AGENT_PROXY_CALLBACK_SECRET_FALLBACKS` in the same deploy.
+
+Django stops accepting `old` when step 3 finishes.
 
 ## Running locally (end to end)
 
