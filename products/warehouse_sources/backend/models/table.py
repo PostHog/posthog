@@ -1343,6 +1343,49 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
                 matched[table.id] = list(owners_by_id.values())
         return matched
 
+    @classmethod
+    def retained_unlinked_tables_for_schema(cls, schema: ExternalDataSchema) -> list["DataWarehouseTable"]:
+        """Live non-history tables formerly linked to this schema (e.g. a consolidated table left behind in `cdc_only`)."""
+        from products.warehouse_sources.backend.temporal.data_imports.pipelines.helpers import (
+            build_table_name,
+            resolve_table_and_folder_names,
+        )
+
+        config = schema.sync_type_config if isinstance(schema.sync_type_config, dict) else {}
+        raw_ids = config.get("retained_table_ids")
+        retained_ids: list[UUID] = []
+        if isinstance(raw_ids, list):
+            for raw_id in raw_ids:
+                if not isinstance(raw_id, str):
+                    continue
+                try:
+                    parsed = UUID(raw_id)
+                except ValueError:
+                    continue
+                if parsed != schema.table_id:
+                    retained_ids.append(parsed)
+
+        found_by_id: dict[UUID, DataWarehouseTable] = {}
+        if retained_ids:
+            for table in cls.objects.filter(
+                team_id=schema.team_id, id__in=retained_ids, external_data_source_id=schema.source_id
+            ).exclude(deleted=True):
+                found_by_id[table.id] = table
+
+        # Pre-existing `cdc_only` schemas may have unlinked their consolidated table before `retained_table_ids` existed.
+        if schema.sync_type == ExternalDataSchema.SyncType.CDC and schema.cdc_table_mode == "cdc_only":
+            names = resolve_table_and_folder_names(schema.name, schema.resolved_s3_folder_name)
+            consolidated_name = build_table_name(schema.source, names.table_storage_name)
+            for table in cls.objects.filter(
+                team_id=schema.team_id,
+                external_data_source_id=schema.source_id,
+                name=consolidated_name,
+            ).exclude(deleted=True):
+                if table.id != schema.table_id and not table.is_history_table:
+                    found_by_id.setdefault(table.id, table)
+
+        return list(found_by_id.values())
+
     def _owning_schema_projection_rows(self) -> list[_OwningSchemaProjectionRow]:
         """Return projection/masking fields from owning schemas (active or soft-deleted with pending history masks)."""
         schema_rows = self.__dict__.get("_active_external_data_schemas")
@@ -1391,6 +1434,18 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
 
     def _effective_column_source_names(self, row: _OwningSchemaProjectionRow) -> dict[str, str] | None:
         table_key = str(self.id)
+        if self.queryable_folder:
+            raw_by_folder = row.sync_type_config.get("snapshot_column_mappings_by_folder")
+            folder_entry = (
+                raw_by_folder.get(f"{table_key}:{self.queryable_folder}") if isinstance(raw_by_folder, dict) else None
+            )
+            if isinstance(folder_entry, dict) and isinstance(folder_entry.get("mapping"), dict):
+                return {k: v for k, v in folder_entry["mapping"].items() if isinstance(k, str) and isinstance(v, str)}
+        raw_folders = row.sync_type_config.get("column_source_names_folder_by_table_id")
+        recorded_folder = raw_folders.get(table_key) if isinstance(raw_folders, dict) else None
+        if isinstance(recorded_folder, str) and recorded_folder and self.queryable_folder != recorded_folder:
+            # The schema's mapping belongs to a newer snapshot than this table pointer; fail closed.
+            return None
         raw_by_table = row.sync_type_config.get("column_source_names_by_table_id")
         raw_table_map = raw_by_table.get(table_key) if isinstance(raw_by_table, dict) else None
         raw_source_map = (
@@ -1404,6 +1459,18 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
 
     def _effective_ambiguous_storage_columns(self, row: _OwningSchemaProjectionRow) -> list[str] | None:
         table_key = str(self.id)
+        if self.queryable_folder:
+            raw_by_folder = row.sync_type_config.get("snapshot_column_mappings_by_folder")
+            folder_entry = (
+                raw_by_folder.get(f"{table_key}:{self.queryable_folder}") if isinstance(raw_by_folder, dict) else None
+            )
+            if isinstance(folder_entry, dict):
+                raw_folder_ambig = folder_entry.get("ambiguous")
+                return (
+                    [col for col in raw_folder_ambig if isinstance(col, str)]
+                    if isinstance(raw_folder_ambig, list) and raw_folder_ambig
+                    else None
+                )
         raw_by_table = row.sync_type_config.get("column_source_names_by_table_id")
         has_table_map = isinstance(raw_by_table, dict) and isinstance(raw_by_table.get(table_key), dict)
         raw_ambig_by_table = row.sync_type_config.get("ambiguous_storage_columns_by_table_id")
@@ -1502,35 +1569,33 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
                 if not row.is_deleted and row.masked_columns is not None
                 else []
             )
-            row_masked_exact, row_masked_unmapped = expand_masked_storage_names(
-                row_masked_raw, column_source_names, known_source_columns
-            )
-            masked_exact.update(row_masked_exact)
-            masked_unmapped.update(row_masked_unmapped)
+            row_masked = expand_masked_storage_names(row_masked_raw, column_source_names, known_source_columns)
+            masked_exact.update(row_masked.mapped_exact)
+            masked_unmapped.update(row_masked.unmapped_folded)
             if not row.is_deleted and row.sync_type_config.get("mask_rebuild_pending") is True:
                 pending_list = row.sync_type_config.get("pending_masked_columns")
                 if isinstance(pending_list, list):
-                    p_exact, p_unmapped = expand_masked_storage_names(
+                    pending_masked = expand_masked_storage_names(
                         [column for column in pending_list if isinstance(column, str)],
                         column_source_names,
                         known_source_columns,
                     )
-                    pending_masked_exact.update(p_exact)
-                    pending_masked_unmapped.update(p_unmapped)
+                    pending_masked_exact.update(pending_masked.mapped_exact)
+                    pending_masked_unmapped.update(pending_masked.unmapped_folded)
                 else:
-                    pending_masked_exact.update(row_masked_exact)
-                    pending_masked_unmapped.update(row_masked_unmapped)
+                    pending_masked_exact.update(row_masked.mapped_exact)
+                    pending_masked_unmapped.update(row_masked.unmapped_folded)
             raw_by_table = row.sync_type_config.get("history_pending_masks_by_table_id")
             if isinstance(raw_by_table, dict):
                 table_pending = raw_by_table.get(table_id_str)
                 if isinstance(table_pending, list):
-                    hp_exact, hp_unmapped = expand_masked_storage_names(
+                    history_pending = expand_masked_storage_names(
                         [column for column in table_pending if isinstance(column, str)],
                         column_source_names,
                         known_source_columns,
                     )
-                    pending_masked_exact.update(hp_exact)
-                    pending_masked_unmapped.update(hp_unmapped)
+                    pending_masked_exact.update(history_pending.mapped_exact)
+                    pending_masked_unmapped.update(history_pending.unmapped_folded)
         return _TableMaskState(
             masked_exact=masked_exact,
             masked_unmapped=masked_unmapped,

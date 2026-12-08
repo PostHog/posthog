@@ -135,7 +135,6 @@ from products.warehouse_sources.backend.facade.source_management import (
     reserved_column_collisions,
     reserved_column_names,
     resnapshot_stays_in_buffer,
-    retained_unlinked_tables,
     source_type_supports_cdc,
     stage_access_rules_copy,
     stage_handed_over_reset,
@@ -2611,7 +2610,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 history_for_mask = registered_history_table(instance)
                 if history_for_mask is not None and history_for_mask.id != instance.table_id:
                     require_companion_table_editor(request, view, history_for_mask)
-            for retained_table in retained_unlinked_tables(instance):
+            for retained_table in DataWarehouseTable.retained_unlinked_tables_for_schema(instance):
                 if retained_table.id != instance.table_id:
                     require_companion_table_editor(request, view, retained_table)
 
@@ -2623,7 +2622,9 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             def _retained_mask_table_ids(locked: ExternalDataSchema) -> list[uuid.UUID]:
                 if not adds_a_mask:
                     return []
-                ids: list[uuid.UUID] = [table.id for table in retained_unlinked_tables(locked)]
+                ids: list[uuid.UUID] = [
+                    table.id for table in DataWarehouseTable.retained_unlinked_tables_for_schema(locked)
+                ]
                 if reseeds_history:
                     history = registered_history_table(locked)
                     if history is not None:
@@ -2725,7 +2726,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             history_table = registered_history_table(instance)
             if history_table is not None:
                 tables_by_id.setdefault(history_table.id, history_table)
-            for retained_table in retained_unlinked_tables(instance):
+            for retained_table in DataWarehouseTable.retained_unlinked_tables_for_schema(instance):
                 tables_by_id.setdefault(retained_table.id, retained_table)
             # Check editor access on every companion/retained table before mutating any table's columns.
             view = self.context.get("view")
@@ -2912,7 +2913,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 mask_tables_by_id[updated_instance.table.id] = updated_instance.table
             if history_table is not None:
                 mask_tables_by_id.setdefault(history_table.id, history_table)
-            for retained_table in retained_unlinked_tables(updated_instance):
+            for retained_table in DataWarehouseTable.retained_unlinked_tables_for_schema(updated_instance):
                 mask_tables_by_id.setdefault(retained_table.id, retained_table)
             raw_mask_by_table = (updated_instance.sync_type_config or {}).get("column_source_names_by_table_id")
             for table_id in {updated_instance.table_id, *mask_tables_by_id.keys()}:
@@ -3788,8 +3789,24 @@ def require_companion_table_editor(request: Request | None, view: Any, table: Da
     user_access_control = getattr(view, "user_access_control", None)
     if user_access_control is None:
         return
-    level = user_access_control.get_user_access_level(table)
-    if level is None or not access_level_satisfied_for_resource("warehouse_table", level, "editor"):
+    from products.authorization.backend.facade import api as authorization
+    from products.authorization.backend.facade.contracts import Parent, Resource, Subject
+    from products.authorization.backend.facade.enums import Action, ResourceType
+
+    authorization.reuse_current_rules(user_access_control)
+    user_id = getattr(request.user, "id", None)
+    subject = Subject(user_id=user_id) if user_id is not None else None
+    resource = Resource(
+        type=ResourceType.WAREHOUSE_TABLE,
+        id=str(table.id),
+        project_id=table.team_id,
+        created_by_id=table.created_by_id,
+        parent=Parent(
+            type=ResourceType.EXTERNAL_DATA_SOURCE,
+            id=str(table.external_data_source_id) if table.external_data_source_id is not None else None,
+        ),
+    )
+    if not authorization.check(resource=resource, action=Action.EDIT, subject=subject):
         raise PermissionDenied("You do not have editor access to a table affected by this change.")
 
 

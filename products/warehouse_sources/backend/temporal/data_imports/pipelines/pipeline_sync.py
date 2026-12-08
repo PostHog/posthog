@@ -100,7 +100,10 @@ REGISTERED_SCHEMA_FINGERPRINT_KEY = "registered_schema_fingerprint"
 # Extract stages each run's source-to-storage mapping under this key so live readers keep using the
 # active snapshot's mapping until load switches `queryable_folder` and promotes the mapping atomically.
 PENDING_COLUMN_SOURCE_NAMES_KEY = "pending_column_source_names_by_run_id"
+SNAPSHOT_COLUMN_MAPPINGS_KEY = "snapshot_column_mappings_by_folder"
+COLUMN_MAPPING_FOLDER_BY_TABLE_KEY = "column_source_names_folder_by_table_id"
 _MAX_PENDING_COLUMN_MAPPINGS = 8
+_MAX_SNAPSHOT_MAPPINGS_PER_TABLE = 4
 
 
 def apply_column_source_names_update(
@@ -150,14 +153,60 @@ def apply_column_source_names_update(
     return True
 
 
+def _record_snapshot_column_mapping(
+    schema_config: dict[str, Any],
+    table_key: str,
+    queryable_folder: str | None,
+    mapping: dict[str, str] | None,
+    ambiguous: list[str] | None,
+    *,
+    previous_queryable_folder: str | None = None,
+    previous_mapping: dict[str, str] | None = None,
+    previous_ambiguous: list[str] | None = None,
+) -> None:
+    if not queryable_folder:
+        return
+    raw_by_folder = schema_config.get(SNAPSHOT_COLUMN_MAPPINGS_KEY)
+    by_folder = dict(raw_by_folder) if isinstance(raw_by_folder, dict) else {}
+    prefix = f"{table_key}:"
+    if (
+        previous_queryable_folder
+        and previous_queryable_folder != queryable_folder
+        and previous_mapping is not None
+        and f"{prefix}{previous_queryable_folder}" not in by_folder
+    ):
+        by_folder[f"{prefix}{previous_queryable_folder}"] = {
+            "mapping": dict(previous_mapping),
+            "ambiguous": list(previous_ambiguous or ()),
+        }
+    if mapping is not None:
+        folder_key = f"{prefix}{queryable_folder}"
+        by_folder.pop(folder_key, None)
+        by_folder[folder_key] = {
+            "mapping": dict(mapping),
+            "ambiguous": list(ambiguous or ()),
+        }
+        table_keys = [k for k in by_folder if isinstance(k, str) and k.startswith(prefix)]
+        for stale_key in table_keys[:-_MAX_SNAPSHOT_MAPPINGS_PER_TABLE]:
+            by_folder.pop(stale_key, None)
+        schema_config[SNAPSHOT_COLUMN_MAPPINGS_KEY] = by_folder
+        raw_folders = schema_config.get(COLUMN_MAPPING_FOLDER_BY_TABLE_KEY)
+        folders = dict(raw_folders) if isinstance(raw_folders, dict) else {}
+        folders[table_key] = queryable_folder
+        schema_config[COLUMN_MAPPING_FOLDER_BY_TABLE_KEY] = folders
+        schema_config["snapshot_mapping_updated_at"] = timezone.now().isoformat()
+
+
 def promote_pending_column_source_names(
     schema_config: dict[str, Any],
     table_id: uuid.UUID,
     run_id: str,
     *,
+    queryable_folder: str | None = None,
+    previous_queryable_folder: str | None = None,
     update_schema_config: bool = True,
 ) -> bool:
-    """Promote staged column mapping for `run_id` into server-owned `schema_config` keyed by `table_id`.
+    """Promote staged column mapping for `run_id` into server-owned `schema_config` keyed by `table_id` and `queryable_folder`.
 
     Returns whether `schema_config` was modified.
     """
@@ -166,6 +215,25 @@ def promote_pending_column_source_names(
     by_table = dict(raw_by_table) if isinstance(raw_by_table, dict) else {}
     raw_ambig_by_table = schema_config.get("ambiguous_storage_columns_by_table_id")
     ambig_by_table = dict(raw_ambig_by_table) if isinstance(raw_ambig_by_table, dict) else {}
+
+    prior_table_map = (
+        {k: v for k, v in by_table[table_key].items() if isinstance(k, str) and isinstance(v, str)}
+        if isinstance(by_table.get(table_key), dict)
+        else (
+            {k: v for k, v in schema_config["column_source_names"].items() if isinstance(k, str) and isinstance(v, str)}
+            if isinstance(schema_config.get("column_source_names"), dict)
+            else None
+        )
+    )
+    prior_table_ambig = (
+        [name for name in ambig_by_table[table_key] if isinstance(name, str)]
+        if isinstance(ambig_by_table.get(table_key), list)
+        else (
+            [name for name in schema_config["ambiguous_storage_columns"] if isinstance(name, str)]
+            if isinstance(schema_config.get("ambiguous_storage_columns"), list)
+            else None
+        )
+    )
 
     table_target: dict[str, Any] = {}
     if isinstance(by_table.get(table_key), dict):
@@ -206,6 +274,16 @@ def promote_pending_column_source_names(
                     schema_config["ambiguous_storage_columns_by_table_id"] = ambig_by_table
                 else:
                     schema_config.pop("ambiguous_storage_columns_by_table_id", None)
+            _record_snapshot_column_mapping(
+                schema_config,
+                table_key,
+                queryable_folder,
+                table_target.get("column_source_names"),
+                table_target.get("ambiguous_storage_columns"),
+                previous_queryable_folder=previous_queryable_folder,
+                previous_mapping=prior_table_map,
+                previous_ambiguous=prior_table_ambig,
+            )
             changed = True
         if update_schema_config:
             apply_column_source_names_update(
@@ -228,6 +306,8 @@ def promote_pending_column_source_names(
         raw_schema_map = schema_config.get("column_source_names")
         raw_schema_ambiguous = schema_config.get("ambiguous_storage_columns")
         changed = False
+        copied_map: dict[str, str] | None = None
+        copied_ambig: list[str] | None = None
         if isinstance(raw_schema_map, dict):
             copied_map = {k: v for k, v in raw_schema_map.items() if isinstance(k, str) and isinstance(v, str)}
             if by_table.get(table_key) != copied_map:
@@ -246,6 +326,18 @@ def promote_pending_column_source_names(
                 schema_config["ambiguous_storage_columns_by_table_id"] = ambig_by_table
             else:
                 schema_config.pop("ambiguous_storage_columns_by_table_id", None)
+            changed = True
+        if copied_map is not None and queryable_folder:
+            _record_snapshot_column_mapping(
+                schema_config,
+                table_key,
+                queryable_folder,
+                copied_map,
+                copied_ambig,
+                previous_queryable_folder=previous_queryable_folder,
+                previous_mapping=prior_table_map,
+                previous_ambiguous=prior_table_ambig,
+            )
             changed = True
         return changed
 
@@ -722,7 +814,14 @@ async def validate_schema_and_update_table(
                             id=_schema_id, team_id=team_id
                         )
                         config = dict(locked_schema.sync_type_config or {})
-                        if promote_pending_column_source_names(config, table.id, run_id, update_schema_config=True):
+                        if promote_pending_column_source_names(
+                            config,
+                            table.id,
+                            run_id,
+                            queryable_folder=queryable_folder,
+                            previous_queryable_folder=previous_queryable_folder,
+                            update_schema_config=True,
+                        ):
                             locked_schema.sync_type_config = config
                             locked_schema.save(update_fields=["sync_type_config", "updated_at"], skip_activity_log=True)
                             external_data_schema.sync_type_config = config
@@ -749,7 +848,13 @@ async def validate_schema_and_update_table(
                             **table_params,
                         )
                         config = dict(locked_schema.sync_type_config or {})
-                        if promote_pending_column_source_names(config, created.id, run_id, update_schema_config=True):
+                        if promote_pending_column_source_names(
+                            config,
+                            created.id,
+                            run_id,
+                            queryable_folder=queryable_folder,
+                            update_schema_config=True,
+                        ):
                             locked_schema.sync_type_config = config
                             locked_schema.save(update_fields=["sync_type_config", "updated_at"], skip_activity_log=True)
                             external_data_schema.sync_type_config = config
@@ -1000,6 +1105,8 @@ async def register_cdc_companion_table(
                                 config,
                                 table.id,
                                 run_id,
+                                queryable_folder=queryable_folder,
+                                previous_queryable_folder=previous_queryable_folder,
                                 update_schema_config=set_as_schema_table,
                             ):
                                 locked_schema.sync_type_config = config
@@ -1056,6 +1163,8 @@ async def register_cdc_companion_table(
                             config,
                             companion_table.id,
                             run_id,
+                            queryable_folder=queryable_folder,
+                            previous_queryable_folder=previous_queryable_folder,
                             update_schema_config=set_as_schema_table,
                         ):
                             locked_schema.sync_type_config = config

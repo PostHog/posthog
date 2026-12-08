@@ -177,7 +177,7 @@ class TestWarehouseColumnStatistics(APIBaseTest):
                 "___email": {"clickhouse": "Nullable(String)"},
             },
         )
-        ExternalDataSchema.objects.create(
+        schema = ExternalDataSchema.objects.create(
             team=self.team,
             source=source,
             name="contacts_stats",
@@ -214,7 +214,7 @@ class TestWarehouseColumnStatistics(APIBaseTest):
             "id"
         ]
 
-        # When `___email` has its own exact-keyed row, `___email` is hidden while `_email` is safely served.
+        # Adding a `___email` companion row alone must NOT unhide the existing legacy `_email` row.
         exact_deselected_stat = self._make_stat(
             table,
             "___email",
@@ -223,9 +223,47 @@ class TestWarehouseColumnStatistics(APIBaseTest):
             max_value="deselected_max@example.com",
             has_min_max=True,
         )
+        with_companion_list = self.client.get(self._url(f"?table_id={table.id}"))
+        assert with_companion_list.status_code == 200, with_companion_list.json()
+        assert [row["column_name"] for row in with_companion_list.json()["results"]] == ["id"]
+        assert self.client.get(self._url(f"{legacy_alias_stat.id}/")).status_code == 404
+        assert self.client.get(self._url(f"{exact_deselected_stat.id}/")).status_code == 404
+        assert [stat.column_name for stat in list_column_statistics(self.team.pk) if stat.table_id == table.id] == [
+            "id"
+        ]
+
+        # Once `___email` is gone from the table and invalidated, an incremental fold (only bumping
+        # `computed_at`) still cannot unhide `_email`, whereas a fresh full scan (`full_scan_at`) can.
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        invalidated_at = timezone.now()
+        table.columns = {"id": {"clickhouse": "String"}, "_email": {"clickhouse": "Nullable(String)"}}
+        table.save(update_fields=["columns"])
+        schema.sync_type_config = {
+            **schema.sync_type_config,
+            "materialization_invalidated_at": invalidated_at.isoformat(),
+        }
+        schema.save(update_fields=["sync_type_config"])
+
+        legacy_alias_stat.computed_at = invalidated_at + timedelta(seconds=5)
+        legacy_alias_stat.full_scan_at = invalidated_at - timedelta(seconds=5)
+        legacy_alias_stat.save(update_fields=["computed_at", "full_scan_at"])
+        assert [
+            row["column_name"] for row in self.client.get(self._url(f"?table_id={table.id}")).json()["results"]
+        ] == ["id"]
+        assert self.client.get(self._url(f"{legacy_alias_stat.id}/")).status_code == 404
+
+        legacy_alias_stat.full_scan_at = invalidated_at + timedelta(seconds=10)
+        legacy_alias_stat.computed_at = invalidated_at + timedelta(seconds=10)
+        legacy_alias_stat.min_value = "selected_min@example.com"
+        legacy_alias_stat.max_value = "selected_max@example.com"
+        legacy_alias_stat.save(update_fields=["full_scan_at", "computed_at", "min_value", "max_value"])
         exact_list = self.client.get(self._url(f"?table_id={table.id}"))
         assert exact_list.status_code == 200, exact_list.json()
         assert [row["column_name"] for row in exact_list.json()["results"]] == ["_email", "id"]
+        assert self.client.get(self._url(f"{legacy_alias_stat.id}/")).status_code == 200
         assert self.client.get(self._url(f"{exact_deselected_stat.id}/")).status_code == 404
         assert sorted(
             stat.column_name for stat in list_column_statistics(self.team.pk) if stat.table_id == table.id
@@ -374,6 +412,7 @@ class TestWarehouseColumnStatistics(APIBaseTest):
         from products.warehouse_sources.backend.facade.api import (
             visible_stat_columns_by_table as real_visible_stat_columns_by_table,
         )
+        from products.warehouse_sources.backend.facade.contracts import ColumnStatisticsVisibility
 
         source = ExternalDataSource.objects.create(team=self.team, source_type="Stripe")
         table = DataWarehouseTable.objects.create(
@@ -394,7 +433,7 @@ class TestWarehouseColumnStatistics(APIBaseTest):
         )
         self._make_stat(table, "id", row_count=10, min_value="cus_1", max_value="cus_9", has_min_max=True)
 
-        def classify_then_insert(team_id: int, stat_rows: list) -> tuple[set, set]:
+        def classify_then_insert(team_id: int, stat_rows: list) -> ColumnStatisticsVisibility:
             result = real_visible_stat_columns_by_table(team_id, stat_rows)
             self._make_stat(
                 table,
@@ -421,6 +460,7 @@ class TestWarehouseColumnStatistics(APIBaseTest):
         from products.warehouse_sources.backend.facade.api import (
             visible_stat_columns_by_table as real_visible_stat_columns_by_table,
         )
+        from products.warehouse_sources.backend.facade.contracts import ColumnStatisticsVisibility
 
         other_table = DataWarehouseTable.objects.create(
             name="stripe_other_bounded",
@@ -435,7 +475,7 @@ class TestWarehouseColumnStatistics(APIBaseTest):
 
         classified_counts: list[int] = []
 
-        def spy_classify(team_id: int, stat_rows: list) -> tuple[set, set]:
+        def spy_classify(team_id: int, stat_rows: list) -> ColumnStatisticsVisibility:
             classified_counts.append(len(stat_rows))
             return real_visible_stat_columns_by_table(team_id, stat_rows)
 

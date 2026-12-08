@@ -1139,20 +1139,29 @@ def list_column_statistics(team_id: int) -> list[contracts.ColumnStatistics]:
     """Every column profile for a team, for describing warehouse tables in a query schema."""
     rows = list(
         _WarehouseColumnStatistics.objects.for_team(team_id).values_list(
-            "table_id", "column_name", "null_fraction", "min_value", "max_value", "computed_at"
+            "table_id", "column_name", "null_fraction", "min_value", "max_value", "computed_at", "full_scan_at"
         )
     )
     if not rows:
         return []
 
-    excluded_pairs, masked_pairs = visible_stat_columns_by_table(
-        team_id, [(table_id, column_name, computed_at) for table_id, column_name, _, _, _, computed_at in rows]
+    visibility = visible_stat_columns_by_table(
+        team_id,
+        [
+            contracts.ColumnStatisticsRow(
+                table_id=table_id,
+                column_name=column_name,
+                computed_at=computed_at,
+                full_scan_at=full_scan_at,
+            )
+            for table_id, column_name, _, _, _, computed_at, full_scan_at in rows
+        ],
     )
     result: list[contracts.ColumnStatistics] = []
-    for table_id, column_name, null_fraction, min_value, max_value, _computed_at in rows:
-        if (table_id, column_name) in excluded_pairs:
+    for table_id, column_name, null_fraction, min_value, max_value, _computed_at, _full_scan_at in rows:
+        if (table_id, column_name) in visibility.excluded_pairs:
             continue
-        if (table_id, column_name) in masked_pairs:
+        if (table_id, column_name) in visibility.masked_pairs:
             min_value = None
             max_value = None
         result.append(
@@ -1421,9 +1430,9 @@ def masked_stat_columns_by_table(team_id: int, table_ids: Collection[UUID]) -> d
 
 def visible_stat_columns_by_table(
     team_id: int,
-    stat_rows: Sequence[tuple[UUID, str, datetime | None]],
-) -> tuple[set[tuple[UUID, str]], set[tuple[UUID, str]]]:
-    """Return ``(excluded_pairs, masked_pairs)`` of ``(table_id, column_name)`` for stored column statistics."""
+    stat_rows: Sequence[contracts.ColumnStatisticsRow],
+) -> contracts.ColumnStatisticsVisibility:
+    """Classify stored column statistics into hidden and bound-redacted ``(table_id, column_name)`` pairs."""
     from products.warehouse_sources.backend.models.column_statistics import (
         visible_stat_columns_by_table as _visible_stat_columns_by_table,
     )

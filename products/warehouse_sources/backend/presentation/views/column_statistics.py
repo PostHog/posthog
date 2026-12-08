@@ -10,8 +10,10 @@ from rest_framework.response import Response
 
 from posthog.api.pagination import offset_page_links
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.dataclasses import frozen
 
 from products.warehouse_sources.backend.facade.api import visible_stat_columns_by_table
+from products.warehouse_sources.backend.facade.contracts import ColumnStatisticsRow
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, WarehouseColumnStatistics
 
 # Cap how many raw rows a single list request scans past `offset` while filling a page, so
@@ -19,6 +21,12 @@ from products.warehouse_sources.backend.facade.models import DataWarehouseTable,
 MAX_STATISTICS_LIST_SCAN_ROWS = 2000
 MAX_STATISTICS_LIST_LIMIT = 500
 DEFAULT_STATISTICS_LIST_LIMIT = 100
+
+
+@frozen
+class _ListPagination:
+    limit: int
+    offset: int
 
 
 class WarehouseColumnStatisticsSerializer(serializers.ModelSerializer):
@@ -109,7 +117,7 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
     serializer_class = WarehouseColumnStatisticsSerializer
     ordering = "column_name"
 
-    def _list_limit_and_offset(self, request: Any) -> tuple[int, int]:
+    def _list_limit_and_offset(self, request: Any) -> _ListPagination:
         paginator = self.paginator
         limit = DEFAULT_STATISTICS_LIST_LIMIT
         offset = 0
@@ -120,7 +128,7 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
             raw_offset = paginator.get_offset(request) if hasattr(paginator, "get_offset") else 0
             if isinstance(raw_offset, int) and raw_offset > 0:
                 offset = raw_offset
-        return limit, offset
+        return _ListPagination(limit=limit, offset=offset)
 
     @extend_schema(
         parameters=[
@@ -134,7 +142,9 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
     )
     def list(self, request: Any, *args: Any, **kwargs: Any) -> Any:
         queryset = self.filter_queryset(self.get_queryset())
-        limit, offset = self._list_limit_and_offset(request)
+        pagination = self._list_limit_and_offset(request)
+        limit = pagination.limit
+        offset = pagination.offset
         batch_size = min(max(limit * 2, 100), MAX_STATISTICS_LIST_LIMIT)
         max_scan = offset + MAX_STATISTICS_LIST_SCAN_ROWS
 
@@ -147,13 +157,21 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
             if not chunk:
                 exhausted = True
                 break
-            excluded, masked = visible_stat_columns_by_table(
+            visibility = visible_stat_columns_by_table(
                 self.team_id,
-                [(row.table_id, row.column_name, row.computed_at) for row in chunk],
+                [
+                    ColumnStatisticsRow(
+                        table_id=row.table_id,
+                        column_name=row.column_name,
+                        computed_at=row.computed_at,
+                        full_scan_at=row.full_scan_at,
+                    )
+                    for row in chunk
+                ],
             )
-            masked_pairs.update(masked)
+            masked_pairs.update(visibility.masked_pairs)
             for row in chunk:
-                if (row.table_id, row.column_name) not in excluded:
+                if (row.table_id, row.column_name) not in visibility.excluded_pairs:
                     visible_rows.append(row)
             scan_offset += len(chunk)
             if len(chunk) < batch_size:
@@ -177,13 +195,20 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
     def retrieve(self, request: Any, *args: Any, **kwargs: Any) -> Any:
         # Resolve the single requested row before classification so detail reads never scan the project.
         instance = self.get_object()
-        excluded, masked = visible_stat_columns_by_table(
+        visibility = visible_stat_columns_by_table(
             self.team_id,
-            [(instance.table_id, instance.column_name, instance.computed_at)],
+            [
+                ColumnStatisticsRow(
+                    table_id=instance.table_id,
+                    column_name=instance.column_name,
+                    computed_at=instance.computed_at,
+                    full_scan_at=instance.full_scan_at,
+                )
+            ],
         )
-        if (instance.table_id, instance.column_name) in excluded:
+        if (instance.table_id, instance.column_name) in visibility.excluded_pairs:
             raise Http404
-        self._masked_stat_pairs = masked
+        self._masked_stat_pairs = visibility.masked_pairs
         serializer = self.get_serializer(instance)
         return Response(serializer.data)
 

@@ -225,14 +225,21 @@ def filter_dwh_columns_by_enabled_columns(
     return filtered
 
 
+@frozen
+class MaskedStorageNames:
+    """Resolved physical storage names for a set of masked source columns."""
+
+    mapped_exact: set[str]
+    unmapped_folded: set[str]
+
+
 def expand_masked_storage_names(
     raw_names: Iterable[str],
     column_source_names: Mapping[str, str] | None = None,
     known_source_columns: Iterable[str] | None = None,
-) -> tuple[set[str], set[str]]:
+) -> MaskedStorageNames:
     """Resolve raw masked source column names to physical storage column names.
 
-    Returns ``(mapped_exact, unmapped_folded)``:
     - ``mapped_exact`` contains exact storage names (and lowercase variants) resolved through
       ``column_source_names``, including ``_``-prefixed collision aliases such as ``_email`` for ``"Email"``.
     - ``unmapped_folded`` contains folded raw names that had no unambiguous entry in
@@ -240,10 +247,10 @@ def expand_masked_storage_names(
     """
     raw_set = {name for name in raw_names if isinstance(name, str)}
     if not raw_set:
-        return set(), set()
+        return MaskedStorageNames(mapped_exact=set(), unmapped_folded=set())
     folded_raw = {_normalize_for_match(name) for name in raw_set}
     if not column_source_names:
-        return set(), folded_raw
+        return MaskedStorageNames(mapped_exact=set(), unmapped_folded=folded_raw)
 
     known_groups: dict[str, set[str]] = {}
     for source_name in known_source_columns or ():
@@ -272,7 +279,7 @@ def expand_masked_storage_names(
             continue
         unmapped_folded.add(folded)
 
-    return mapped_exact, unmapped_folded
+    return MaskedStorageNames(mapped_exact=mapped_exact, unmapped_folded=unmapped_folded)
 
 
 def is_storage_column_masked(

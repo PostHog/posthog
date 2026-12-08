@@ -1,6 +1,7 @@
 import uuid
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from django.db import models
 
@@ -12,6 +13,9 @@ from products.warehouse_sources.backend.temporal.data_imports.naming_convention 
     _shorten_identifier,
     fold_column_name,
 )
+
+if TYPE_CHECKING:
+    from products.warehouse_sources.backend.facade.contracts import ColumnStatisticsRow, ColumnStatisticsVisibility
 
 
 class WarehouseColumnStatistics(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFields, UUIDTModel):
@@ -125,9 +129,9 @@ def clear_masked_column_bounds(
         is_storage_column_masked,
     )
 
-    mapped_exact, unmapped_folded = expand_masked_storage_names(
-        masked_columns, column_source_names, known_source_columns
-    )
+    resolved = expand_masked_storage_names(masked_columns, column_source_names, known_source_columns)
+    mapped_exact = resolved.mapped_exact
+    unmapped_folded = resolved.unmapped_folded
     if not (mapped_exact or unmapped_folded):
         return
     masked_stat_keys: set[str] = set()
@@ -210,27 +214,26 @@ def _parse_iso_timestamp(value: object) -> datetime | None:
 
 def visible_stat_columns_by_table(
     team_id: int,
-    stat_rows: Sequence[tuple[uuid.UUID, str, datetime | None]],
-) -> tuple[set[tuple[uuid.UUID, str]], set[tuple[uuid.UUID, str]]]:
-    """Return ``(excluded_pairs, masked_pairs)`` of ``(table_id, column_name)`` for stored column statistics.
+    stat_rows: Sequence["ColumnStatisticsRow"],
+) -> "ColumnStatisticsVisibility":
+    """Classify stored column statistics into hidden and bound-redacted ``(table_id, column_name)`` pairs.
 
-    Enforces exact physical column identity against the table's active projection and discards
-    ambiguous legacy rows whose folded key collided with a deselected column (e.g. ``___email``
-    collapsing onto ``_email`` under older profiler keys).
+    Enforces exact physical column identity against the table's active projection and keeps
+    ambiguous legacy rows hidden until the row itself has been rewritten by a full exact-keyed
+    scan after invalidation (e.g. ``___email`` collapsing onto ``_email`` under older profiler keys).
     """
+    from products.warehouse_sources.backend.facade.contracts import ColumnStatisticsVisibility
+
     if not stat_rows:
-        return set(), set()
+        return ColumnStatisticsVisibility(excluded_pairs=set(), masked_pairs=set())
     from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
     from products.warehouse_sources.backend.models.table import DataWarehouseTable
 
-    table_ids = {table_id for table_id, _, _ in stat_rows}
-    stored_names_by_table: dict[uuid.UUID, set[str]] = {}
-    for table_id, col_name, _ in stat_rows:
-        stored_names_by_table.setdefault(table_id, set()).add(col_name)
+    table_ids = {row.table_id for row in stat_rows}
 
     tables = list(DataWarehouseTable.objects.filter(team_id=team_id, id__in=table_ids))
     if not tables:
-        return set(), set()
+        return ColumnStatisticsVisibility(excluded_pairs=set(), masked_pairs=set())
 
     schemas_by_table_id: dict[uuid.UUID, list[ExternalDataSchema]] = {}
     for schema in (
@@ -252,8 +255,8 @@ def visible_stat_columns_by_table(
             schemas_by_table_id[tid] = owners
 
     rows_by_table_id: dict[uuid.UUID, list[tuple[str, datetime | None]]] = {}
-    for table_id, col_name, computed_at in stat_rows:
-        rows_by_table_id.setdefault(table_id, []).append((col_name, computed_at))
+    for stat_row in stat_rows:
+        rows_by_table_id.setdefault(stat_row.table_id, []).append((stat_row.column_name, stat_row.full_scan_at))
 
     excluded_pairs: set[tuple[uuid.UUID, str]] = set()
     masked_pairs: set[tuple[uuid.UUID, str]] = set()
@@ -282,10 +285,11 @@ def visible_stat_columns_by_table(
         all_known_physical: set[str] = {col for col in raw_columns if isinstance(col, str)}
         table_key = str(table.id)
         for row in projection_rows:
-            inv = _parse_iso_timestamp(row.sync_type_config.get("materialization_invalidated_at"))
-            if inv is not None and (invalidated_at is None or inv > invalidated_at):
-                invalidated_at = inv
-            for key in ("last_mask_rebuild_at", "materialization_invalidated_at"):
+            for key in ("materialization_invalidated_at", "snapshot_mapping_updated_at"):
+                inv = _parse_iso_timestamp(row.sync_type_config.get(key))
+                if inv is not None and (invalidated_at is None or inv > invalidated_at):
+                    invalidated_at = inv
+            for key in ("last_mask_rebuild_at", "materialization_invalidated_at", "snapshot_mapping_updated_at"):
                 ts = _parse_iso_timestamp(row.sync_type_config.get(key))
                 if ts is not None and (mask_rebuilt_at is None or ts > mask_rebuilt_at):
                     mask_rebuilt_at = ts
@@ -342,23 +346,7 @@ def visible_stat_columns_by_table(
             if allowed_exact_keys is not None and exact_key not in allowed_exact_keys:
                 deselected_legacy_collisions.setdefault(legacy_key, set()).add(exact_key)
 
-        needed_companions: set[str] = set()
-        for col_name, _ in rows_by_table_id.get(table.id, ()):
-            if col_name in deselected_legacy_collisions:
-                needed_companions.update(deselected_legacy_collisions[col_name])
-            if col_name in masked_legacy_collisions:
-                needed_companions.update(masked_legacy_collisions[col_name])
-        stored_names = set(stored_names_by_table.get(table.id, ()))
-        missing_companions = needed_companions - stored_names
-        if missing_companions:
-            # Detail and bounded list reads pass a subset of a table's rows, so check the unique
-            # index directly for any colliding companion keys rather than assuming all rows were passed.
-            stored_names.update(
-                WarehouseColumnStatistics.objects.for_team(team_id)
-                .filter(table_id=table.id, column_name__in=missing_companions)
-                .values_list("column_name", flat=True)
-            )
-        for col_name, computed_at in rows_by_table_id.get(table.id, ()):
+        for col_name, full_scan_at in rows_by_table_id.get(table.id, ()):
             if allowed_exact_keys is not None and col_name not in allowed_exact_keys:
                 excluded_pairs.add((table.id, col_name))
                 continue
@@ -367,22 +355,23 @@ def visible_stat_columns_by_table(
                 recomputed_single = (
                     len(raw_exact_key_to_physical.get(col_name, ())) == 1
                     and invalidated_at is not None
-                    and computed_at is not None
-                    and computed_at > invalidated_at
+                    and full_scan_at is not None
+                    and full_scan_at > invalidated_at
                 )
                 if not recomputed_single:
                     excluded_pairs.add((table.id, col_name))
                     continue
             colliding_deselected = deselected_legacy_collisions.get(col_name)
             if colliding_deselected:
-                all_have_own_rows = colliding_deselected <= stored_names
+                # Only a full exact-keyed scan written after the colliding column left the table
+                # proves this row belongs to `col_name` itself rather than a legacy collision.
                 recomputed_cleanly = (
                     invalidated_at is not None
-                    and computed_at is not None
-                    and computed_at > invalidated_at
+                    and full_scan_at is not None
+                    and full_scan_at > invalidated_at
                     and not (colliding_deselected & raw_exact_keys)
                 )
-                if not all_have_own_rows and not recomputed_cleanly:
+                if not recomputed_cleanly:
                     excluded_pairs.add((table.id, col_name))
                     continue
             if mask_state is not None:
@@ -391,14 +380,13 @@ def visible_stat_columns_by_table(
                     continue
                 colliding_masked = masked_legacy_collisions.get(col_name)
                 if colliding_masked:
-                    all_have_own_rows = colliding_masked <= stored_names
                     recomputed_cleanly = (
-                        mask_rebuilt_at is not None and computed_at is not None and computed_at > mask_rebuilt_at
+                        mask_rebuilt_at is not None and full_scan_at is not None and full_scan_at > mask_rebuilt_at
                     )
-                    if not all_have_own_rows and not recomputed_cleanly:
+                    if not recomputed_cleanly:
                         masked_pairs.add((table.id, col_name))
 
-    return excluded_pairs, masked_pairs
+    return ColumnStatisticsVisibility(excluded_pairs=excluded_pairs, masked_pairs=masked_pairs)
 
 
 def masked_stat_columns_by_table(team_id: int, table_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, set[str]]:

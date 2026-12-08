@@ -9586,6 +9586,45 @@ class TestExternalDataSchemaMaskedColumns(APIBaseTest):
         assert schema.sync_type_config.get("column_source_names") == {"id": "id", "email": "Email"}
         assert PENDING_COLUMN_SOURCE_NAMES_KEY not in schema.sync_type_config
 
+        # A stale in-memory table holding the pre-rebuild queryable_folder (loaded before the rebuild
+        # committed) paired with the newly-loaded schema still hides `_email` via the folder-bound mapping.
+        stale_table = DataWarehouseTable(
+            id=table.id,
+            team=self.team,
+            name=table.name,
+            format=table.format,
+            url_pattern=table.url_pattern,
+            queryable_folder="contacts_atomic_map__query_1",
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "_email": {"clickhouse": "Nullable(String)"},
+                "email": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        stale_fields = stale_table.hogql_definition().fields
+        assert "_email" not in stale_fields
+        assert "email" in stale_fields
+
+        # Even if the old folder's mapping was evicted, a folder mismatch rejects the newer mapping and fails closed.
+        evicted_table = DataWarehouseTable(
+            id=table.id,
+            team=self.team,
+            name=table.name,
+            format=table.format,
+            url_pattern=table.url_pattern,
+            queryable_folder="contacts_atomic_map__query_0",
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "_email": {"clickhouse": "Nullable(String)"},
+                "email": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        evicted_fields = evicted_table.hogql_definition().fields
+        assert "_email" not in evicted_fields
+        assert "email" not in evicted_fields
+
     def test_rejected_when_no_masking_key_is_set(self) -> None:
         schema = self._create()
         with mock.patch(f"{self.VIEWS}.masking_key_unavailable", return_value=True):
