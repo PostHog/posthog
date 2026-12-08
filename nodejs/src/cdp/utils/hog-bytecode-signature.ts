@@ -77,21 +77,25 @@ type SignatureConfig = { mode: HogBytecodeSignatureMode; keys: string[] }
 
 let config: SignatureConfig | undefined
 
-function parseMode(raw: string | undefined): HogBytecodeSignatureMode {
+/** Unset means 'metric'. Any other value that is not a mode throws, so a mistyped 'enforce' cannot run as 'metric'. */
+export function parseHogBytecodeSignatureMode(raw: string | undefined): HogBytecodeSignatureMode {
     const value = raw?.trim().toLowerCase()
-    if (value === 'off' || value === 'enforce') {
+    if (!value) {
+        return 'metric'
+    }
+    if (value === 'off' || value === 'metric' || value === 'enforce') {
         return value
     }
-    if (value && value !== 'metric') {
-        logger.error('🔏', `Unknown CDP_HOG_BYTECODE_SIGNATURE_MODE "${value}", counting failures without refusing`)
-    }
-    return 'metric'
+    throw new Error(`Invalid CDP_HOG_BYTECODE_SIGNATURE_MODE "${raw}": expected off, metric or enforce`)
 }
+
+// Read when the module loads, so a process that can run Hog fails at startup on an invalid mode.
+const configuredMode = parseHogBytecodeSignatureMode(defaultConfig.CDP_HOG_BYTECODE_SIGNATURE_MODE)
 
 function getConfig(): SignatureConfig {
     if (!config) {
         setHogBytecodeSignatureConfig({
-            mode: parseMode(defaultConfig.CDP_HOG_BYTECODE_SIGNATURE_MODE),
+            mode: configuredMode,
             keys: defaultConfig.HOG_BYTECODE_SIGNING_KEYS,
         })
     }

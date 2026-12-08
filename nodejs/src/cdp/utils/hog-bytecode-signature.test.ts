@@ -9,6 +9,7 @@ import {
     HogBytecodeSignatureMode,
     canonicalJson,
     hogBytecodeSignatureChecks,
+    parseHogBytecodeSignatureMode,
     setHogBytecodeSignatureConfig,
     signBytecode,
     verifyBytecode,
@@ -42,6 +43,20 @@ describe('hog bytecode signatures', () => {
 
     afterAll(() => {
         setHogBytecodeSignatureConfig({ mode: 'off', keys: [] })
+    })
+
+    it.each([
+        [undefined, 'metric'],
+        ['', 'metric'],
+        ['metric', 'metric'],
+        ['off', 'off'],
+        [' Enforce ', 'enforce'],
+    ])('reads the mode %p as %s', (raw, mode) => {
+        expect(parseHogBytecodeSignatureMode(raw)).toBe(mode)
+    })
+
+    it.each(['enforced', 'on', 'true', '"enforce"'])('refuses the unknown mode %s', (raw) => {
+        expect(() => parseHogBytecodeSignatureMode(raw)).toThrow('Invalid CDP_HOG_BYTECODE_SIGNATURE_MODE')
     })
 
     it.each<[string, any]>(VECTORS.cases.map((c: any) => [c.name, c]))('matches the Django signer: %s', (_name, c) => {
