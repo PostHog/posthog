@@ -14,16 +14,17 @@ from posthog.schema import PersonsOnEventsMode, RecordingsQuery
 from posthog.clickhouse.client import sync_execute
 from posthog.models.group.util import create_group
 from posthog.models.person.util import create_person_distinct_id
-from posthog.session_recordings.queries.sub_queries.events_subquery import (
-    UNSESSIONED_EVENTS_FLAG,
-    UNSESSIONED_EVENTS_MAX_SESSION_IDS,
-    ReplayFiltersEventsSubQuery,
-)
-from posthog.session_recordings.queries.test.listing_recordings.test_utils import assert_query_matches_session_ids
 from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.session_recordings.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 from posthog.test.persons import create_person
 from posthog.test.test_utils import create_group_type_mapping_without_created_at
+
+from products.session_replay.backend.queries.sub_queries.events_subquery import (
+    UNSESSIONED_EVENTS_FLAG,
+    UNSESSIONED_EVENTS_MAX_SESSION_IDS,
+    ReplayFiltersEventsSubQuery,
+)
+from products.session_replay.backend.queries.test.listing_recordings.test_utils import assert_query_matches_session_ids
 
 FROZEN_NOW = "2021-08-21T20:00:00Z"
 RECORDING_START = datetime(2021, 8, 21, 10, 0, tzinfo=UTC)
@@ -91,7 +92,7 @@ class TestSessionRecordingsListByUnsessionedEvents(ClickhouseTestMixin, APIBaseT
     @contextmanager
     def _flag(self, enabled: bool) -> Iterator[None]:
         with patch(
-            "posthog.session_recordings.queries.sub_queries.events_subquery.feature_enabled_or_false",
+            "products.session_replay.backend.queries.sub_queries.events_subquery.feature_enabled_or_false",
             side_effect=lambda flag, *args, **kwargs: enabled and flag == UNSESSIONED_EVENTS_FLAG,
         ):
             yield
@@ -201,7 +202,7 @@ class TestSessionRecordingsListByUnsessionedEvents(ClickhouseTestMixin, APIBaseT
             self._create_order_paid("busy", busy.uuid, RECORDING_START - timedelta(hours=5, minutes=minute))
         flush_persons_and_events()
 
-        with patch("posthog.session_recordings.queries.sub_queries.events_subquery.EVENTS_SUBQUERY_ROW_LIMIT", 1):
+        with patch("products.session_replay.backend.queries.sub_queries.events_subquery.EVENTS_SUBQUERY_ROW_LIMIT", 1):
             self._assert_matches([ORDER_PAID], ["recording-of-user-1"])
 
     @parameterized.expand(
