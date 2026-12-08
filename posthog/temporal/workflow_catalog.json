@@ -460,6 +460,11 @@
     "task_queues": "DATA_MODELING_TASK_QUEUE,DATA_WAREHOUSE_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "data-quality-alert-evaluate",
+    "product": "data_quality",
+    "task_queues": "ALERTS_PLATFORM_EVALUATION_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "data-quality-reconcile-metric-schedules",
     "product": "data_quality",
     "task_queues": "DATA_MODELING_TASK_QUEUE"
