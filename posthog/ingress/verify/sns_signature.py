@@ -14,8 +14,6 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlparse
 
-from django.core.cache import cache
-
 import requests
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
@@ -23,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from cryptography.x509 import load_pem_x509_certificate
 
+from posthog.caching.plain_data_cache import plain_data_cache as cache
 from posthog.ingress.verify.errors import VerifierUnavailable
 
 logger = logging.getLogger(__name__)

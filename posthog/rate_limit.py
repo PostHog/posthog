@@ -33,6 +33,7 @@ from posthog.auth import (
     ProjectSecretAPIKeyAuthentication,
     SessionAuthentication,
 )
+from posthog.caching.plain_data_cache import plain_data_cache
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
 from posthog.metrics import LABEL_PATH, LABEL_ROUTE, LABEL_TEAM_ID
@@ -370,6 +371,7 @@ class UserOrEmailRateThrottle(SimpleRateThrottle):
     """
 
     scope = "user"
+    cache = plain_data_cache
 
     def get_cache_key(self, request, view):
         if request.user and request.user.is_authenticated:
@@ -410,6 +412,8 @@ class IPThrottle(SimpleRateThrottle):
     This is a general purpose throttle that can be used to rate limit any endpoint by IP address.
     You should subclass this and set the rate and scope.
     """
+
+    cache = plain_data_cache
 
     def get_cache_key(self, request, view):
         from posthog.utils import get_ip_address

@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, TypedDict, cast
 from urllib.parse import urlparse
 
 from django.conf import settings
-from django.core.cache import cache
 from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
 from django.db import IntegrityError, transaction
 from django.utils import timezone
@@ -30,6 +29,7 @@ from oauth2_provider.models import AbstractApplication
 from rest_framework import serializers
 from rest_framework.throttling import SimpleRateThrottle
 
+from posthog.caching.plain_data_cache import plain_data_cache as cache
 from posthog.exceptions_capture import capture_exception
 from posthog.models.oauth import (
     OIDC_SIGNING_KEY_MISSING_MESSAGE,

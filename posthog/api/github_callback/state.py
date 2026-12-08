@@ -2,7 +2,6 @@ from typing import cast
 from urllib.parse import parse_qsl, urlencode
 from uuid import UUID, uuid4
 
-from django.core.cache import cache
 from django.utils.crypto import get_random_string
 
 from rest_framework.exceptions import ValidationError
@@ -17,6 +16,7 @@ from posthog.api.github_callback.types import (
     github_oauth_authorize_url,
     team_id_from_next_url,
 )
+from posthog.caching.plain_data_cache import plain_data_cache as cache
 from posthog.dataclasses import frozen
 from posthog.models import Team, User
 from posthog.models.organization import OrganizationMembership

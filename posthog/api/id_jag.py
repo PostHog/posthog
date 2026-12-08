@@ -13,7 +13,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, TypedDict, cast
 
 from django.conf import settings
-from django.core.cache import cache
 from django.db import IntegrityError
 
 import jwt
@@ -22,6 +21,7 @@ import structlog
 from oauth2_provider.utils import jwk_from_pem
 from rest_framework import status
 
+from posthog.caching.plain_data_cache import plain_data_cache as cache
 from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.helpers.email_utils import EmailLookupHandler

@@ -20,13 +20,13 @@ from urllib.parse import urlencode, urlparse, urlunparse
 
 from django.conf import settings
 from django.core import signing
-from django.core.cache import cache
 from django.db import transaction
 
 import requests
 import structlog
 
 from posthog.api.utils import canonicalize_encoded_url, strip_url_userinfo, unparsed_hostname_in_allowed_url_list
+from posthog.caching.plain_data_cache import plain_data_cache as cache
 from posthog.models import Team, User
 from posthog.models.oauth import (
     OIDC_SIGNING_KEY_MISSING_MESSAGE,

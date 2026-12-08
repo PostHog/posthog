@@ -10,7 +10,6 @@ import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
-from django.core.cache import cache as real_cache
 from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 from django.utils.html import escape
@@ -45,6 +44,7 @@ from posthog.api.oauth.cimd import (
 )
 from posthog.api.oauth.client_name import sanitize_client_name
 from posthog.api.oauth.device import DEVICE_CODE_GRANT_TYPE
+from posthog.caching.plain_data_cache import plain_data_cache as real_cache
 from posthog.models import Organization
 from posthog.models.oauth import (
     OAuthAccessToken,

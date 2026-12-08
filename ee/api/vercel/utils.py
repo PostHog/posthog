@@ -1,11 +1,11 @@
 from typing import Any
 
-from django.core.cache import cache
-
 import requests
 import structlog
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
+
+from posthog.caching.plain_data_cache import plain_data_cache as cache
 
 from ee.api.vercel.types import VercelClaims, VercelUser, VercelUserClaims
 

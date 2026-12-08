@@ -822,6 +822,16 @@ CACHES: dict[str, dict[str, Any]] = {
     }
 }
 
+PLAIN_DATA_PICKLE_SERIALIZER = "posthog.caching.plain_data_pickle_serializer.PlainDataPickleSerializer"
+
+
+def with_plain_data_serializer(config: dict[str, Any]) -> dict[str, Any]:
+    return {**config, "OPTIONS": {**config.get("OPTIONS", {}), "SERIALIZER": PLAIN_DATA_PICKLE_SERIALIZER}}
+
+
+# Same Redis and key prefix as default, for reads that anonymous requests make at keys the caller can compute.
+CACHES["plain_data"] = with_plain_data_serializer(CACHES["default"])
+
 WAREHOUSE_SOURCE_CATALOG_CACHE_CONFIG = {
     **CACHES["default"],
     "OPTIONS": {
@@ -861,10 +871,7 @@ CACHES["cohort_dependencies"] = {
 # The inbound webhook dedup lease must read what it wrote: the fence in `release()` compares a
 # holder token against the value the primary holds, and a replica that still serves the previous
 # token would let a run delete a mark a newer run owns.
-CACHES["ingress_dedup"] = {
-    **CACHES["default"],
-    "LOCATION": REDIS_URL,
-}
+CACHES["ingress_dedup"] = with_plain_data_serializer({**CACHES["default"], "LOCATION": REDIS_URL})
 
 CACHES["task_artifact_preview"] = {
     **CACHES["default"],
@@ -886,10 +893,7 @@ CACHES["cdp_invocation_replay"] = {
 
 # The signup throttle reads its per-IP history, changes it and writes it back under a lock. A lagging
 # replica would hand it a stale history, and the write-back would erase another request's reservation.
-CACHES["signup_throttle"] = {
-    **CACHES["default"],
-    "LOCATION": REDIS_URL,
-}
+CACHES["signup_throttle"] = with_plain_data_serializer({**CACHES["default"], "LOCATION": REDIS_URL})
 
 # Metrics dashboard tiles wait for one loader to write the variable options and hold a lock while it runs.
 # A replica that lags would hide the result and the lock, so another tile would run the same query again.
@@ -957,7 +961,7 @@ def provisioning_caches(default: dict[str, Any], primary_location: str) -> dict[
     # the same URL set other socket deadlines, so the factory keeps these on pools with their own deadlines.
     options = {
         **default.get("OPTIONS", {}),
-        "SERIALIZER": "posthog.caching.plain_data_pickle_serializer.PlainDataPickleSerializer",
+        "SERIALIZER": PLAIN_DATA_PICKLE_SERIALIZER,
         "CONNECTION_FACTORY": "posthog.caching.deadline_keyed_connection_factory.DeadlineKeyedConnectionFactory",
         "SOCKET_CONNECT_TIMEOUT": PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS,
         "SOCKET_TIMEOUT": PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS,
@@ -978,10 +982,7 @@ CACHES.update(provisioning_caches(CACHES["default"], REDIS_URL))
 # a lagging replica would miss the units that an earlier send charged and let a batch past its limit.
 # Keep default's key prefix and primary: other throttles count single requests through default and must see
 # the units their batches reserved here.
-CACHES["throttle_history"] = {
-    **CACHES["default"],
-    "LOCATION": REDIS_URL,
-}
+CACHES["throttle_history"] = with_plain_data_serializer({**CACHES["default"], "LOCATION": REDIS_URL})
 
 # The `@current` dedupe runs inside the request, so a stalled Redis must drop an event, not hold a worker.
 CACHES["current_alias_usage"] = {
@@ -998,11 +999,13 @@ CACHES["slack_app_frustration_gif"] = {
 
 # A pending WorkOS Radar login attempt is read when the session signs in, seconds after the password step wrote it.
 # Read from the writer, and give up fast, so the optional report never holds a login.
-CACHES["radar_login_attempt"] = {
-    **CACHES["default"],
-    "LOCATION": REDIS_URL,
-    "OPTIONS": {**CACHES["default"]["OPTIONS"], "SOCKET_CONNECT_TIMEOUT": 0.2, "SOCKET_TIMEOUT": 0.2},
-}
+CACHES["radar_login_attempt"] = with_plain_data_serializer(
+    {
+        **CACHES["default"],
+        "LOCATION": REDIS_URL,
+        "OPTIONS": {**CACHES["default"]["OPTIONS"], "SOCKET_CONNECT_TIMEOUT": 0.2, "SOCKET_TIMEOUT": 0.2},
+    }
+)
 
 # Vercel installation tokens only save a token request, so a stalled Redis must cost that request, not hold the call.
 # The entry is an encrypted string, so JSON keeps pickle out of the read.
@@ -1077,6 +1080,7 @@ else:
 
 if TEST:
     CACHES["default"] = {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}
+    CACHES["plain_data"] = CACHES["default"]
     CACHES["warehouse_source_catalog"] = CACHES["default"]
     CACHES["workflows_email_infrastructure_health"] = CACHES["default"]
     CACHES["query_cache"] = CACHES["default"]

@@ -6,7 +6,6 @@ from uuid import UUID
 
 from django.conf import settings
 from django.core import signing
-from django.core.cache import cache
 from django.db import connection, transaction
 from django.http import HttpResponse, HttpResponseRedirect
 
@@ -16,6 +15,7 @@ from rest_framework import decorators, exceptions, permissions, serializers, vie
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from posthog.caching.plain_data_cache import plain_data_cache as cache
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.oauth_pending_connection import shared_cookie_domain
 from posthog.integrations import CrossTeamFilter, IntegrationManager, IntegrationNotFound, IntegrationRecord

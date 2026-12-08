@@ -5,9 +5,10 @@ import base64
 import hashlib
 
 from django.conf import settings
-from django.core.cache import cache
 
 from cryptography.fernet import Fernet
+
+from posthog.caching.plain_data_cache import plain_data_cache as cache
 
 USED_TOKEN_CACHE_PREFIX = "vercel_token_used:"
 

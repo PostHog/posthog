@@ -17,7 +17,6 @@ from dataclasses import field
 from typing import Any
 
 from django.conf import settings
-from django.core.cache import cache
 
 import jwt
 import structlog
@@ -34,6 +33,7 @@ from posthog.api.oauth.cimd import (
     jwks_domain_mismatch_message,
     jwks_uri_shares_client_domain,
 )
+from posthog.caching.plain_data_cache import plain_data_cache as cache
 from posthog.dataclasses import frozen
 from posthog.jwt import ASYMMETRIC_SIGNING_ALGORITHMS
 from posthog.models.oauth import OAuthApplication

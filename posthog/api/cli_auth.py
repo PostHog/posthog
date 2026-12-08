@@ -23,7 +23,6 @@ import secrets
 from datetime import datetime
 from typing import cast
 
-from django.core.cache import cache
 from django.utils import timezone
 
 from drf_spectacular.utils import extend_schema
@@ -36,6 +35,7 @@ from rest_framework.response import Response
 from posthog.accessible_teams import AccessibleTeams, CredentialScopeDenied
 from posthog.api.personal_api_key import validate_personal_api_key_scopes
 from posthog.auth import SessionAuthentication
+from posthog.caching.plain_data_cache import plain_data_cache as cache
 from posthog.helpers.impersonation import is_impersonated
 from posthog.helpers.two_factor_session import enforce_credential_two_factor
 from posthog.models import PersonalAPIKey, Team, User

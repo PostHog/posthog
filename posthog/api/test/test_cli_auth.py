@@ -1,13 +1,17 @@
 from datetime import timedelta
+from typing import Any
 
 import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
-from django.core.cache import cache
+from django.conf import settings
+from django.core.cache import cache, caches
 from django.core.signing import TimestampSigner
+from django.test import override_settings
 from django.utils import timezone
 
+from django_redis.cache import RedisCache
 from loginas import settings as loginas_settings
 from parameterized import parameterized
 from rest_framework import status
@@ -23,8 +27,21 @@ from posthog.constants import AvailableFeature
 from posthog.models import PersonalAPIKey, Team, User
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.utils import hash_key_value
+from posthog.settings.data_stores import with_plain_data_serializer
+from posthog.test.lagging_redis_reader import unique_key_prefix
 
 from products.access_control.backend.models.access_control import AccessControl
+
+LOADED_CALLS: list[str] = []
+
+
+def _record_load() -> None:
+    LOADED_CALLS.append("loaded")
+
+
+class _RunsCodeWhenLoaded:
+    def __reduce__(self) -> tuple[Any, tuple[()]]:
+        return (_record_load, ())
 
 
 class TestCLIAuthDeviceCodeEndpoint(APIBaseTest):
@@ -447,6 +464,28 @@ class TestCLIAuthPollEndpoint(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         data = response.json()
         self.assertEqual(data["status"], "expired")
+
+    def test_poll_refuses_a_cached_value_that_would_run_code(self) -> None:
+        LOADED_CALLS.clear()
+        redis_cache = {
+            "BACKEND": "django_redis.cache.RedisCache",
+            "LOCATION": settings.REDIS_URL,
+            "KEY_PREFIX": unique_key_prefix("cli-auth"),
+        }
+        with override_settings(
+            CACHES={**settings.CACHES, "default": redis_cache, "plain_data": with_plain_data_serializer(redis_cache)}
+        ):
+            default_cache = caches["default"]
+            assert isinstance(default_cache, RedisCache)
+            default_cache.set(get_device_cache_key("planted"), _RunsCodeWhenLoaded())
+            self.client.logout()
+            self.client.raise_request_exception = False
+            try:
+                self.client.post("/api/cli-auth/poll/", {"device_code": "planted"})
+            finally:
+                default_cache.delete_pattern("*")
+
+        self.assertEqual(LOADED_CALLS, [])
 
     def test_poll_returns_expired_for_nonexistent_code(self):
         """Test that polling returns expired for non-existent device codes"""

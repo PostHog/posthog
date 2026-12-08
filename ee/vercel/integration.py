@@ -8,7 +8,6 @@ from urllib.parse import quote, urlencode
 
 from django.conf import settings
 from django.contrib.auth import login
-from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django.utils.text import slugify
@@ -19,6 +18,7 @@ from rest_framework import exceptions
 from posthog.api.email_verification import email_verification_code_verifier
 from posthog.api.signup import SIGNUP_BLOCKED_DETAIL, signup_refused
 from posthog.auth import ACCOUNT_BLOCKED_LOGIN_URL, account_refused
+from posthog.caching.plain_data_cache import plain_data_cache as cache
 from posthog.cloud_utils import get_cached_instance_license
 from posthog.dataclasses import frozen
 from posthog.event_usage import report_user_signed_up
@@ -1177,17 +1177,21 @@ class VercelIntegration:
     @staticmethod
     def _get_cached_claims(code: str) -> VercelUserClaims | None:
         claims_key = VercelIntegration._get_cache_key(code)
-        claims = cache.get(claims_key)
+        try:
+            claims = cache.get(claims_key)
+        except ValueError:
+            # A pod on the previous release cached the claims as a dataclass, which the plain data cache refuses
+            claims = None
 
         if claims:
             cache.delete(claims_key)  # These intended as single-use codes
 
-        return claims
+        return VercelUserClaims(**claims) if isinstance(claims, dict) else None
 
     @staticmethod
     def set_cached_claims(code: str, claims: VercelUserClaims, timeout: int = 300) -> None:
         claims_key = VercelIntegration._get_cache_key(code)
-        cache.set(claims_key, claims, timeout=timeout)
+        cache.set(claims_key, asdict(claims), timeout=timeout)
 
     @staticmethod
     def _verify_email_redirect(blocked: RequiresEmailVerification, next_url: str) -> str:
