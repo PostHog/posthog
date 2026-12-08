@@ -120,6 +120,29 @@ class TestEmitAlertStateChangeSignal:
         assert kwargs["extra"]["action"] == "firing"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "team_has_rules,expected_count",
+        [
+            (True, None),
+            (False, 250),
+        ],
+    )
+    async def test_count_left_out_in_a_project_with_property_rules(self, team_has_rules, expected_count):
+        na = _notified("firing")
+        with (
+            patch(
+                "products.logs.backend.alert_signal_emitter.access_control_api.team_has_property_access_rules",
+                return_value=team_has_rules,
+            ),
+            patch("products.logs.backend.alert_signal_emitter.emit_signal", new=AsyncMock()) as mock_emit,
+        ):
+            await emit_alert_state_change_signal(MagicMock(spec=Team), na)
+
+        kwargs = mock_emit.call_args.kwargs
+        assert kwargs["extra"]["result_count"] == expected_count
+        assert ("observed" in kwargs["description"]) == (expected_count is not None)
+
+    @pytest.mark.asyncio
     async def test_swallows_emit_signal_failure(self):
         with patch(
             "products.logs.backend.alert_signal_emitter.emit_signal",

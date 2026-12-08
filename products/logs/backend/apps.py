@@ -22,6 +22,7 @@ class LogsConfig(AppConfig):
             register_legacy_webhook_body,
             register_source_alert_creator,
             register_source_describer,
+            register_value_withholder,
         )
         from products.alerts_platform.backend.facade.source_access import register_source_alert_viewer  # noqa: PLC0415
         from products.alerts_platform.backend.facade.source_configs import register_source_config  # noqa: PLC0415
@@ -31,7 +32,11 @@ class LogsConfig(AppConfig):
             describe_logs_transition,
             legacy_logs_webhook_body,
         )
-        from products.logs.backend.platform_hooks import logs_alert_creator, logs_alert_viewer  # noqa: PLC0415
+        from products.logs.backend.platform_hooks import (  # noqa: PLC0415
+            logs_alert_creator,
+            logs_alert_viewer,
+            logs_counts_withheld,
+        )
         from products.logs.backend.platform_source_config import load_logs_source_config  # noqa: PLC0415
 
         register_source_describer(SourceKind.LOGS, describe_logs_transition)
@@ -40,3 +45,4 @@ class LogsConfig(AppConfig):
         register_source_config(SourceKind.LOGS, load_logs_source_config)
         register_source_alert_creator(SourceKind.LOGS, logs_alert_creator)
         register_source_alert_viewer(SourceKind.LOGS, logs_alert_viewer)
+        register_value_withholder(SourceKind.LOGS, logs_counts_withheld)

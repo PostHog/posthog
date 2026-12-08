@@ -291,6 +291,7 @@ def record_check(
     condition: dict[str, Any] | None = None,
     query_duration_ms: int | None = None,
     source_detail: dict[str, Any] | None = None,
+    source_config: dict[str, Any] | None = None,
 ) -> None:
     """Write one ungrouped check to the platform's ClickHouse history, as a check that ran at `at`."""
     insert_events(
@@ -311,7 +312,7 @@ def record_check(
                 value=value,
                 labels={},
                 condition_snapshot=condition or {},
-                source_config_snapshot={},
+                source_config_snapshot=source_config or {},
                 query_duration_ms=query_duration_ms,
                 error_message=error_message,
                 consecutive_failures=0,

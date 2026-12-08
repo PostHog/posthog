@@ -15,6 +15,7 @@ from posthog.dataclasses import frozen
 from posthog.models import Team
 from posthog.sync import database_sync_to_async_pool
 
+from products.access_control.backend.facade import api as access_control_api
 from products.alerts_platform.backend.facade.api import list_configurations, owned_copies_by_legacy_id
 from products.alerts_platform.backend.facade.contracts import PlatformAlertConfigurationView, SourceKind
 from products.logs.backend.alert_state_machine import NotificationAction
@@ -130,10 +131,10 @@ def build_signal_description(na: NotifiedAlert) -> str:
         scope += f" Group: {group}."
 
     if na.action == "firing":
+        observed = f" (observed {na.result_count})" if na.result_count is not None else ""
         return (
             f'Logs alert "{na.alert_name}" is firing: log count went {na.threshold_operator} '
-            f"the threshold of {na.threshold_count} over a {na.window_minutes}m window "
-            f"(observed {na.result_count}).{scope}"
+            f"the threshold of {na.threshold_count} over a {na.window_minutes}m window{observed}.{scope}"
         )
     return (
         f'Logs alert "{na.alert_name}" was auto-disabled (broken) after '
@@ -143,6 +144,18 @@ def build_signal_description(na: NotifiedAlert) -> str:
 
 async def emit_alert_state_change_signal(team: Team, na: NotifiedAlert) -> bool:
     """Emit one logs-alert signal. Returns True on success. Never raises."""
+    # Everyone with inbox access reads a signal, including members whose property access hides pipeline logs.
+    # The alert's filters may have changed since the check ran, so they do not say what the count read.
+    if na.result_count is not None:
+        try:
+            hidden = await database_sync_to_async_pool(access_control_api.team_has_property_access_rules)(
+                team_id=na.team_id
+            )
+        except Exception:
+            logger.exception("Failed to read property access rules for a logs alert signal", alert_id=na.alert_id)
+            hidden = True
+        if hidden:
+            na = dataclasses.replace(na, result_count=None)
     description = build_signal_description(na)
     extra = build_signal_extra(na)
 

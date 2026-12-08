@@ -680,10 +680,10 @@ def _microseconds(moment: datetime) -> str:
 # matching check, so one query answers both the page and the count a paginated list needs.
 _NOTABLE_CHECKS_SQL = f"""
 SELECT occurred_at, evaluation_key, previous_state, state, value, condition_snapshot, query_duration_ms,
-       error_message, grouping_key, source_detail, count() OVER () AS total
+       error_message, grouping_key, source_detail, source_config_snapshot, count() OVER () AS total
 FROM (
     SELECT alert_id, evaluation_key, occurred_at, previous_state, state, value, condition_snapshot,
-           query_duration_ms, error_message, grouping_key, source_detail,
+           query_duration_ms, error_message, grouping_key, source_detail, source_config_snapshot,
            startsWith(evaluation_key, %(legacy_prefix)s) AS is_copy
     FROM {PLATFORM_ALERT_EVENTS_TABLE}
     WHERE team_id = %(team_id)s
@@ -747,8 +747,9 @@ def notable_checks(
                 error_message=error_message or None,
                 grouping_key=grouping_key,
                 source_detail=_snapshot(source_detail),
+                source_config=_snapshot(source_config_snapshot),
             )
-            for occurred_at, evaluation_key, previous_state, state, value, condition_snapshot, query_duration_ms, error_message, grouping_key, source_detail, _ in rows
+            for occurred_at, evaluation_key, previous_state, state, value, condition_snapshot, query_duration_ms, error_message, grouping_key, source_detail, source_config_snapshot, _ in rows
         ),
         total=rows[0][-1] if rows else 0,
     )

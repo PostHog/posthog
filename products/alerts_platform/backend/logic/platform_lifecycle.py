@@ -1004,6 +1004,11 @@ def write_edit(
         if configuration.first_enabled_at is None:
             configuration.first_enabled_at = now
             update_fields.append("first_enabled_at")
+    elif edit.source_config != configuration.source_config:
+        # A check already running read the old settings. Past the fence it finds the row no longer due and
+        # records nothing, so history and messages never pair its value with settings it did not read.
+        configuration.next_check_at = max(configuration.next_check_at or now, now + _REVIVE_FENCE)
+        update_fields.append("next_check_at")
     _assign_edit(configuration, edit)
     configuration.save(update_fields=update_fields)
 

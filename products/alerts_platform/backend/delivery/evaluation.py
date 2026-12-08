@@ -61,6 +61,7 @@ from products.alerts_platform.backend.delivery.transport import (
     delivery_failure,
 )
 from products.alerts_platform.backend.delivery.webhook import WebhookTransport
+from products.alerts_platform.backend.delivery.withheld_values import without_withheld_values
 from products.alerts_platform.backend.facade.contracts import (
     NO_LATE_IMAGE,
     AlertDeliveryRequest,
@@ -215,7 +216,7 @@ def announcement_to_deliver(request: AlertDeliveryRequest, *, path: str) -> Eval
         parts=request.parts,
     )
     if read.status is AnnouncementStatus.FOUND:
-        return read.announcement
+        return without_withheld_values(request, read.announcement) if read.announcement is not None else None
     outcome: DeliveryOutcomeLabel = "announcement_empty"
     if read.status is AnnouncementStatus.MISSING:
         owner = (
