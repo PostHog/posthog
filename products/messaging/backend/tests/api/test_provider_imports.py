@@ -1,11 +1,16 @@
+from datetime import timedelta
+
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
+
+from django.utils import timezone
 
 from parameterized import parameterized
 from rest_framework import status
 
 from posthog.constants import AvailableFeature
 from posthog.models.integration import Integration
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.token_bucket import BucketUnavailable, Budget
@@ -491,7 +496,7 @@ class TestProviderImportsAPI(APIBaseTest):
     ) -> None:
         url = f"{self._url()}domain_setup_check/"
         check = {"provider": "customerio", "api_key": "app-key"}
-        token = {"Authorization": f"Bearer {self.create_personal_api_key_with_scopes(['hog_flow:read'])}"}
+        token = self._oauth_header("hog_flow:read")
 
         by_token = [self.client.post(url, check, headers=token).status_code for _ in range(2)]
         in_the_app = self.client.post(url, check)
@@ -533,15 +538,34 @@ class TestProviderImportsAPI(APIBaseTest):
         assert lost_race.status_code == status.HTTP_409_CONFLICT, lost_race.json()
         assert next_start.status_code == status.HTTP_429_TOO_MANY_REQUESTS, next_start.json()
 
+    def _oauth_header(self, scope: str) -> dict[str, str]:
+        application = OAuthApplication.objects.create(
+            name="Agent",
+            client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            redirect_uris="https://example.com/callback",
+            algorithm="RS256",
+            organization=self.organization,
+            user=self.user,
+        )
+        token = OAuthAccessToken.objects.create(
+            user=self.user,
+            application=application,
+            token="pha_provider_import_test_token",
+            expires=timezone.now() + timedelta(hours=1),
+            scope=scope,
+        )
+        return {"Authorization": f"Bearer {token.token}"}
+
     @parameterized.expand(
         [
-            ("token_from_an_agent", "token", "posthog/mcp-server", True, status.HTTP_400_BAD_REQUEST),
-            ("token_from_a_script", "token", "python-requests/2.32", True, status.HTTP_400_BAD_REQUEST),
-            ("token_reusing_the_stored_key", "token", "python-requests/2.32", False, status.HTTP_201_CREATED),
+            ("oauth_token_from_an_agent", "oauth", "posthog/mcp-server", True, status.HTTP_400_BAD_REQUEST),
+            ("oauth_token_reusing_the_stored_key", "oauth", "posthog/mcp-server", False, status.HTTP_201_CREATED),
+            ("personal_api_key_from_a_script", "token", "python-requests/2.32", True, status.HTTP_201_CREATED),
             ("person_in_the_import_window", "session", "Mozilla/5.0", True, status.HTTP_201_CREATED),
         ]
     )
-    def test_takes_a_provider_key_only_from_a_signed_in_person(
+    def test_refuses_a_provider_key_sent_with_an_oauth_token(
         self,
         _mock_client_class: MagicMock,
         start_workflow: MagicMock,
@@ -560,6 +584,9 @@ class TestProviderImportsAPI(APIBaseTest):
             headers["Authorization"] = (
                 f"Bearer {self.create_personal_api_key_with_scopes(['hog_flow:write', 'person:read'])}"
             )
+            self.client.logout()
+        elif auth == "oauth":
+            headers.update(self._oauth_header("hog_flow:write person:read"))
             self.client.logout()
 
         response = self.client.post(
