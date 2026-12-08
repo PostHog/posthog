@@ -16585,16 +16585,18 @@ class TestFeatureFlagLimits(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["name"] == "Updated description"
 
-    def test_deleted_flags_do_not_count_toward_limit(self):
-        # Create two flags
-        flag1 = self._create_flag("flag-1")
+    @parameterized.expand(
+        [
+            ("deleted", {"deleted": True}, status.HTTP_201_CREATED),
+            ("archived", {"active": False, "archived": True}, status.HTTP_201_CREATED),
+            # Enabling a flag is not checked against the limit, so a disabled flag has to keep counting.
+            ("disabled_not_archived", {"active": False}, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_which_flags_count_toward_limit(self, _name, state, expected_status):
+        FeatureFlag.objects.filter(pk=self._create_flag("flag-1").pk).update(**state)
         self._create_flag("flag-2")
 
-        # Soft-delete one
-        flag1.deleted = True
-        flag1.save()
-
-        # Now we should be able to create a new flag
         with self.settings(MAX_FEATURE_FLAGS_PER_TEAM=2):
             response = self.client.post(
                 f"/api/projects/{self.team.id}/feature_flags",
@@ -16604,7 +16606,108 @@ class TestFeatureFlagLimits(APIBaseTest):
                 },
             )
 
-        assert response.status_code == status.HTTP_201_CREATED
+        assert response.status_code == expected_status, response.json()
+
+    @parameterized.expand(
+        [
+            ("unarchive_action", {"active": False, "archived": True}, "post", "unarchive/", {}),
+            ("patch_archived_false", {"active": False, "archived": True}, "patch", "", {"archived": False}),
+            ("patch_deleted_false", {"deleted": True}, "patch", "", {"deleted": False}),
+        ]
+    )
+    def test_returning_a_flag_to_the_limit_is_refused_at_the_limit(self, _name, state, method, path, body):
+        flag = self._create_flag("returning-flag")
+        FeatureFlag.objects_including_soft_deleted.filter(pk=flag.pk).update(**state)
+        self._create_flag("flag-2")
+        self._create_flag("flag-3")
+
+        with self.settings(MAX_FEATURE_FLAGS_PER_TEAM=2):
+            response = getattr(self.client, method)(
+                f"/api/projects/{self.team.id}/feature_flags/{flag.pk}/{path}", body, format="json"
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert "Maximum of 2 feature flags allowed per team. Archived flags don't count" in str(response.json())
+        stored = FeatureFlag.objects_including_soft_deleted.get(pk=flag.pk)
+        assert (stored.deleted, stored.archived) == (state.get("deleted", False), state.get("archived", False))
+
+    def test_unarchive_racing_a_concurrent_archive_is_refused_at_the_limit(self):
+        flag = self._create_flag("raced-flag")
+        FeatureFlag.objects.filter(pk=flag.pk).update(active=False)
+        self._create_flag("flag-2")
+        validate = FeatureFlagSerializer.validate
+
+        # validate() sees an unarchived flag. Another writer archives it before update() takes the row lock.
+        def validate_then_race(serializer: FeatureFlagSerializer, attrs: dict[str, Any]) -> dict[str, Any]:
+            attrs = validate(serializer, attrs)
+            FeatureFlag.objects.filter(pk=flag.pk).update(archived=True)
+            return attrs
+
+        with (
+            self.settings(MAX_FEATURE_FLAGS_PER_TEAM=1),
+            patch.object(FeatureFlagSerializer, "validate", validate_then_race),
+        ):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/feature_flags/{flag.pk}", {"archived": False}, format="json"
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert FeatureFlag.objects.get(pk=flag.pk).archived is True
+
+    def test_stale_save_that_echoes_archived_false_is_not_refused_at_the_limit(self):
+        flag = self._create_flag("stale-flag")
+        # Another writer archived the flag after this client read it at version 1.
+        FeatureFlag.objects.filter(pk=flag.pk).update(active=False, archived=True, version=2)
+        self._create_flag("flag-2")
+        self._create_flag("flag-3")
+
+        with self.settings(MAX_FEATURE_FLAGS_PER_TEAM=2):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/feature_flags/{flag.pk}",
+                {
+                    "name": "Renamed",
+                    "archived": False,
+                    "version": 1,
+                    "original_flag": {"name": flag.name, "archived": False},
+                },
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        stored = FeatureFlag.objects.get(pk=flag.pk)
+        assert (stored.name, stored.archived) == ("Renamed", True)
+
+    @parameterized.expand(
+        [
+            ("archive_action", {"active": False}, "post", "archive/", {}),
+            ("patch_archived_true", {"active": False}, "patch", "", {"archived": True}),
+            (
+                "restore_archived_flag",
+                {"active": False, "archived": True, "deleted": True},
+                "patch",
+                "",
+                {"deleted": False},
+            ),
+        ]
+    )
+    def test_archiving_is_refused_at_the_archived_flag_limit(self, _name, state, method, path, body):
+        flag = self._create_flag("archiving-flag")
+        FeatureFlag.objects_including_soft_deleted.filter(pk=flag.pk).update(**state)
+        FeatureFlag.objects.filter(pk=self._create_flag("already-archived").pk).update(active=False, archived=True)
+        # The team's override sets the limit, so this also guards that the check reads the override.
+        config = get_or_create_team_extension(self.team, TeamFeatureFlagsConfig)
+        config.max_archived_feature_flags_override = 1
+        config.save(update_fields=["max_archived_feature_flags_override"])
+
+        with self.settings(MAX_FEATURE_FLAGS_PER_TEAM=10, MAX_ARCHIVED_FEATURE_FLAGS_PER_TEAM=10):
+            response = getattr(self.client, method)(
+                f"/api/projects/{self.team.id}/feature_flags/{flag.pk}/{path}", body, format="json"
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert "Maximum of 1 archived feature flags allowed per team" in str(response.json())
+        stored = FeatureFlag.objects_including_soft_deleted.get(pk=flag.pk)
+        assert (stored.deleted, stored.archived) == (state.get("deleted", False), state.get("archived", False))
 
     def test_per_flag_filter_size_limit_on_create(self):
         # Create a filter with many properties that exceeds 1KB
@@ -16718,7 +16821,7 @@ class TestFeatureFlagLimits(APIBaseTest):
         ]
     )
     def test_flag_limit_uses_the_teams_effective_limit(self, _name, override, expected_status, rejected_at_limit):
-        # Guards the wiring: check_flag_limits_for_team must read get_max_feature_flags_for_team,
+        # Guards the wiring: check_flag_limits_for_write must read get_max_feature_flags_for_team,
         # not settings.MAX_FEATURE_FLAGS_PER_TEAM directly. A regression that reverts to reading
         # the global would pass every other test in this class (they all use the global) but
         # ignore a per-team override in either direction.

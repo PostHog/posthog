@@ -803,6 +803,23 @@ class TestFileSystemDeletion(APIBaseTest):
         )
         assert FeatureFlag.objects_including_soft_deleted.get(pk=flag.pk).deleted is True
 
+    def test_undo_delete_refuses_feature_flag_at_the_flag_limit(self) -> None:
+        flag = FeatureFlag.objects.create(team=self.team, key="undo-limit-flag", created_by=self.user)
+        file_entry = FileSystem.objects.get(team=self.team, type="feature_flag", ref=str(flag.id))
+        delete_response = self.client.delete(f"/api/environments/{self.team.id}/file_system/{file_entry.id}/")
+        assert delete_response.status_code == status.HTTP_200_OK
+        FeatureFlag.objects.create(team=self.team, key="took-its-place", created_by=self.user)
+
+        with self.settings(MAX_FEATURE_FLAGS_PER_TEAM=1):
+            undo_response = self.client.post(
+                f"/api/environments/{self.team.id}/file_system/undo_delete/",
+                {"items": [{"type": "feature_flag", "ref": str(flag.id)}]},
+            )
+
+        assert undo_response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "Maximum of 1 feature flags allowed per team" in undo_response.json()["detail"]
+        assert FeatureFlag.objects_including_soft_deleted.get(pk=flag.pk).deleted is True
+
     @parameterized.expand([("hidden", False, 200), ("hidden_and_deleted", True, 400)])
     def test_undo_delete_of_feature_flag_on_a_cohort_the_member_cannot_view(
         self, _name: str, cohort_deleted: bool, expected_status: int

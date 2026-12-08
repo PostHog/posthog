@@ -200,7 +200,7 @@ from products.feature_flags.backend.flag_analytics import (
     increment_request_count,
 )
 from products.feature_flags.backend.flag_description import FlagDescription, describe_flag
-from products.feature_flags.backend.flag_limits import get_max_feature_flags_for_team
+from products.feature_flags.backend.flag_limits import check_flag_limits_for_write
 from products.feature_flags.backend.flag_status import (
     STALE_ACTIVE_PARAM_DESCRIPTION,
     FeatureFlagStatusChecker,
@@ -1219,28 +1219,6 @@ def _same_targeting(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
     return canonical_value(_targeting_part(_with_condition_aggregation(left))) == canonical_value(
         _targeting_part(_with_condition_aggregation(right))
     )
-
-
-def check_flag_limits_for_team(
-    team_id: int,
-    is_create: bool = True,
-) -> None:
-    """
-    Check if creating a flag would exceed the team's flag count limit.
-
-    Only enforced on create -- updates to existing flags don't change the count.
-    """
-    if not is_create:
-        return
-
-    count_limit = get_max_feature_flags_for_team(team_id)
-    flag_count = FeatureFlag.objects.filter(team_id=team_id).count()
-
-    if flag_count >= count_limit:
-        raise serializers.ValidationError(
-            f"Maximum of {count_limit:,} feature flags allowed per team. "
-            f"Please delete unused flags or contact support to increase this limit."
-        )
 
 
 class _JSONNullResponse(Response):
@@ -2422,7 +2400,7 @@ class FeatureFlagSerializer(
         # A stale write is checked in update(), after its unchanged stale fields are dropped.
         if not self._is_stale_version_write():
             self._validate_dependency_runtimes(attrs)
-        self._validate_flag_limits()
+            self._validate_flag_limits(attrs, cast(FeatureFlag | None, self.instance))
 
         # Materialize the remote-config 100% rollout default here, before the approval gate runs in
         # create(), so a remote-config create trips the rollout policy instead of slipping past it.
@@ -2752,11 +2730,12 @@ class FeatureFlagSerializer(
 
         return value
 
-    def _validate_flag_limits(self) -> None:
-        """Validate that the team has not exceeded its flag count limit."""
-        check_flag_limits_for_team(
-            team_id=self.context["team_id"],
-            is_create=self.instance is None,
+    def _validate_flag_limits(self, attrs: Mapping[str, Any], instance: FeatureFlag | None) -> None:
+        check_flag_limits_for_write(
+            self.context["team_id"],
+            current=instance,
+            deleted=bool(attrs.get("deleted", instance.deleted if instance else False)),
+            archived=bool(attrs.get("archived", instance.archived if instance else False)),
         )
 
     @functools.cached_property
@@ -4136,6 +4115,9 @@ class FeatureFlagSerializer(
                 if not runtime_checked:
                     self._validate_dependency_runtimes(validated_data, locked_instance)
                 self._recheck_lifecycle_dependencies(validated_data, locked_instance)
+                # validate() compared the write with the flag as loaded before the lock. A concurrent archive or
+                # delete can change which limit this write moves the flag into, so compare with the locked row.
+                self._validate_flag_limits(validated_data, locked_instance)
 
                 # Evaluation contexts are a reverse relation. The model update below cannot set them.
                 evaluation_contexts = validated_data.pop("evaluation_contexts", None)
@@ -6132,7 +6114,9 @@ class FeatureFlagViewSet(
         detail=True,
         required_scopes=["feature_flag:write"],
         request=None,
-        responses=flag_lifecycle_responses("The flag is enabled and another active flag depends on it."),
+        responses=flag_lifecycle_responses(
+            "The flag is enabled and another active flag depends on it, or the team is at its archived flag limit."
+        ),
     )
     def archive(self, request: request.Request, **kwargs) -> Response:
         """
@@ -6143,6 +6127,9 @@ class FeatureFlagViewSet(
         they are, and linked experiment and survey history is preserved. Archiving an enabled
         flag is refused when other active flags depend on it. An already-archived flag is
         returned unchanged.
+
+        Archived flags don't count toward the team's flag limit, so archiving makes room for new
+        flags. Archived flags have a separate limit, and archiving is refused when the team is at it.
         """
         from products.feature_flags.backend.facade.api import archive_flag
 
@@ -6167,7 +6154,8 @@ class FeatureFlagViewSet(
         required_scopes=["feature_flag:write"],
         request=None,
         responses=flag_lifecycle_responses(
-            "One of the flag's release conditions targets a deleted cohort.", approval_gated=False
+            "One of the flag's release conditions targets a deleted cohort, or the team is at its flag limit.",
+            approval_gated=False,
         ),
     )
     def unarchive(self, request: request.Request, **kwargs) -> Response:
@@ -6177,6 +6165,9 @@ class FeatureFlagViewSet(
         Sets `archived` to false and changes nothing else. The flag stays disabled; enable it
         with a separate call. A flag whose release conditions target a deleted cohort is
         refused: remove that condition first. An already-unarchived flag is returned unchanged.
+
+        An unarchived flag counts toward the team's flag limit again, so unarchiving is refused
+        when the team is at that limit.
         """
         from products.feature_flags.backend.facade.api import unarchive_flag
 

@@ -144,7 +144,8 @@ tools:
             definition.
 
 
-            Returns 400 when the flag is enabled and other active flags depend on it. Returns 409 when an approval
+            Returns 400 when the flag is enabled and other active flags depend on it, or when the team is at its archived
+            flag limit. Archived flags don't count toward the team's flag limit. Returns 409 when an approval
             policy gates disabling. Archiving an already-archived flag succeeds and changes nothing, so retrying is
             safe.
 
@@ -440,7 +441,8 @@ tools:
             Returns 400 when the flag's `filters.version` is 2: those flags cannot be restored yet. Returns 400 under
             `filters` when a release condition targets a cohort that has been deleted: name that condition to the user,
             and if they agree, remove it with `update-feature-flag` and retry. Returns 404 when the flag was removed for
-            good, for example because a new flag took its key after the delete. Restoring a flag that is not deleted
+            good, for example because a new flag took its key after the delete. Returns 400 when the team is at the limit
+            the restored flag counts toward: the flag limit, or the archived flag limit for an archived flag. Restoring a flag that is not deleted
             succeeds and leaves it as it was, so retrying is safe.
         include_params: []
         inject_body:
@@ -726,7 +728,8 @@ tools:
 
 
             Returns 400 when a release condition targets a deleted cohort. Remove that condition with
-            `update-feature-flag` first.
+            `update-feature-flag` first. Also returns 400 when the team is at its flag limit, because an unarchived flag
+            counts toward that limit again. Archiving or deleting other flags makes room.
         param_overrides:
             id:
                 cast: string-int

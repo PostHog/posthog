@@ -3,9 +3,11 @@ from unittest.mock import patch
 
 from posthog.models import Team
 from posthog.models.organization import Organization
+from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.tasks.test.utils import PushGatewayTaskTestMixin
 
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
+from products.feature_flags.backend.models.team_feature_flags_config import TeamFeatureFlagsConfig
 from products.feature_flags.backend.tasks import compute_feature_flag_metrics
 
 
@@ -70,6 +72,25 @@ class TestComputeFeatureFlagMetrics(PushGatewayTaskTestMixin, BaseTest):
             {"rank": "1", "team_id": str(self.team.pk), "team_name": self.team.name},
         )
         assert flag_count == 1
+
+    def test_limit_flag_count_counts_the_flags_the_limit_counts(self) -> None:
+        for key, state in [
+            ("enabled", {}),
+            ("disabled", {"active": False}),
+            ("archived", {"active": False, "archived": True}),
+            ("deleted", {"deleted": True}),
+        ]:
+            FeatureFlag.objects.create(team=self.team, key=key, created_by=self.user, filters={"groups": []}, **state)
+        config = get_or_create_team_extension(self.team, TeamFeatureFlagsConfig)
+        config.max_feature_flags_override = 3000
+        config.save(update_fields=["max_feature_flags_override"])
+
+        compute_feature_flag_metrics()
+
+        labels = {"rank": "1", "team_id": str(self.team.pk), "team_name": self.team.name}
+        assert self.registry.get_sample_value("posthog_feature_flag_team_limit_flag_count", labels) == 2
+        assert self.registry.get_sample_value("posthog_feature_flag_team_flag_limit", labels) == 3000
+        assert self.registry.get_sample_value("posthog_feature_flag_team_flag_count", labels) == 1
 
     def test_ranks_teams_by_flag_count(self) -> None:
         org = Organization.objects.create(name="Test Org")
@@ -312,6 +333,8 @@ class TestComputeFeatureFlagMetrics(PushGatewayTaskTestMixin, BaseTest):
         # Check all five metrics have exactly 5 entries (ranks 1-5)
         metric_names = [
             "posthog_feature_flag_team_flag_count",
+            "posthog_feature_flag_team_limit_flag_count",
+            "posthog_feature_flag_team_flag_limit",
             "posthog_feature_flag_team_largest_flag_bytes",
             "posthog_feature_flag_team_largest_flag_pg_bytes",
             "posthog_feature_flag_team_total_size_bytes",

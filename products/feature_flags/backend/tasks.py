@@ -28,6 +28,7 @@ from posthog.tasks.utils import CeleryQueue, PushGatewayTask
 from products.feature_flags.backend.canary import run_local_eval_canary
 from products.feature_flags.backend.cross_region_flag_sync import sync_cross_region_flags
 from products.feature_flags.backend.flag_analytics import report_django_local_evaluation_usage
+from products.feature_flags.backend.flag_limits import flags_counted_toward_limit, get_max_feature_flags_for_team
 from products.feature_flags.backend.flags_cache import (
     cleanup_stale_expiry_tracking,
     enqueue_cohort_cache_invalidation,
@@ -399,6 +400,8 @@ def compute_feature_flag_metrics(self: PushGatewayTask) -> None:
 
     Metrics:
     - posthog_feature_flag_team_flag_count: Top 5 teams by active flag count
+    - posthog_feature_flag_team_limit_flag_count: Top 5 teams by the flag count the flag limit is enforced against
+    - posthog_feature_flag_team_flag_limit: Effective flag limit of the teams in posthog_feature_flag_team_limit_flag_count
     - posthog_feature_flag_team_largest_flag_bytes: OCTET_LENGTH for top 5 teams (ranked by pg_column_size)
     - posthog_feature_flag_team_largest_flag_pg_bytes: pg_column_size for top 5 teams
     - posthog_feature_flag_team_total_size_bytes: OCTET_LENGTH for top 5 teams (ranked by pg_column_size)
@@ -419,6 +422,20 @@ def compute_feature_flag_metrics(self: PushGatewayTask) -> None:
     flag_count_gauge = Gauge(
         "posthog_feature_flag_team_flag_count",
         "Number of active feature flags per team (top 5)",
+        labelnames=["rank", "team_id", "team_name"],
+        registry=self.metrics_registry,
+    )
+
+    limit_flag_count_gauge = Gauge(
+        "posthog_feature_flag_team_limit_flag_count",
+        "Number of feature flags per team that count toward the flag limit (top 5)",
+        labelnames=["rank", "team_id", "team_name"],
+        registry=self.metrics_registry,
+    )
+
+    flag_limit_gauge = Gauge(
+        "posthog_feature_flag_team_flag_limit",
+        "Effective feature flag limit of the teams in posthog_feature_flag_team_limit_flag_count",
         labelnames=["rank", "team_id", "team_name"],
         registry=self.metrics_registry,
     )
@@ -457,6 +474,16 @@ def compute_feature_flag_metrics(self: PushGatewayTask) -> None:
     top_by_count = list(
         base_qs.values("team_id", "team__name").annotate(flag_count=Count("id")).order_by("-flag_count", "team_id")[:5]
     )
+
+    top_by_limit_count = list(
+        flags_counted_toward_limit()
+        .values("team_id", "team__name")
+        .annotate(flag_count=Count("id"))
+        .order_by("-flag_count", "team_id")[:5]
+    )
+    top_by_limit_count_with_limit = [
+        {**row, "flag_limit": get_max_feature_flags_for_team(row["team_id"])} for row in top_by_limit_count
+    ]
 
     # Size expressions
     pg_size = Func(F("filters"), function="pg_column_size", output_field=IntegerField())
@@ -499,6 +526,8 @@ def compute_feature_flag_metrics(self: PushGatewayTask) -> None:
     )
 
     _set_ranked_team_gauge(flag_count_gauge, top_by_count, "flag_count")
+    _set_ranked_team_gauge(limit_flag_count_gauge, top_by_limit_count_with_limit, "flag_count")
+    _set_ranked_team_gauge(flag_limit_gauge, top_by_limit_count_with_limit, "flag_limit")
     _set_ranked_team_gauge(largest_flag_gauge, top_by_largest, "largest_flag_size")
     _set_ranked_team_gauge(largest_flag_pg_gauge, top_by_largest, "largest_flag_pg_size")
     _set_ranked_team_gauge(total_size_gauge, top_by_total, "total_size")
@@ -507,6 +536,7 @@ def compute_feature_flag_metrics(self: PushGatewayTask) -> None:
     logger.info(
         "Computed feature flag metrics",
         top_flag_count=top_by_count[0]["flag_count"] if top_by_count else 0,
+        top_limit_flag_count=top_by_limit_count[0]["flag_count"] if top_by_limit_count else 0,
         top_largest_flag_bytes=top_by_largest[0]["largest_flag_size"] if top_by_largest else 0,
         top_largest_flag_pg_bytes=top_by_largest[0]["largest_flag_pg_size"] if top_by_largest else 0,
         top_total_size_bytes=top_by_total[0]["total_size"] if top_by_total else 0,

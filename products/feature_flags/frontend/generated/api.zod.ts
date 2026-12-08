@@ -69,23 +69,25 @@ export const FeatureFlagsStaffCacheRebuildCreateBody = /* @__PURE__ */ zod.objec
 
 /**
  * Staff-only, unscoped read/write for TeamFeatureFlagsConfig: behavior rollout gates and the
- * per-team feature-flag count override.
+ * per-team overrides of the flag limit and the archived-flag limit.
  *
  * set() writes one team only, by design. Rollout settings are changed after staff verify SDK
- * compatibility, and max_feature_flags_override is a per-customer capacity grant. Neither is a
+ * compatibility, and the limit overrides are per-customer capacity grants. Neither is a
  * bulk operation, unlike the cache tools' rebuild and clear. flag_evaluations_mode belongs to the
  * organization, and only set_flag_evaluations_mode() writes it, for the organizations of the given
  * teams. It uses the same helpers as the set_flag_evaluations_mode command, including the guard
  * against lowering an organization, and it writes every organization of a request in one
  * transaction.
  *
- * set() takes partial updates: omit a setting to leave it unchanged, and send
- * max_feature_flags_override as null to clear the override.
+ * set() takes partial updates: omit a setting to leave it unchanged, and send a limit override as
+ * null to clear it.
  *
  * Registered on the root router so it is not team-nested; staff act on teams they do not
  * belong to, same as staff_cache.py / staff_teams.py.
  */
 export const featureFlagsStaffTeamConfigSetCreateBodyMaxFeatureFlagsOverrideMax = 20000
+
+export const featureFlagsStaffTeamConfigSetCreateBodyMaxArchivedFeatureFlagsOverrideMax = 20000
 
 export const FeatureFlagsStaffTeamConfigSetCreateBody = /* @__PURE__ */ zod.object({
     team_id: zod.number().describe('Team id to update. Exactly one team per request.'),
@@ -116,22 +118,30 @@ export const FeatureFlagsStaffTeamConfigSetCreateBody = /* @__PURE__ */ zod.obje
         .describe(
             'New per-team flag-count limit (1-20,000). Send null to clear the override so the team falls back to the global default. Omit to leave it unchanged.'
         ),
+    max_archived_feature_flags_override: zod
+        .number()
+        .min(1)
+        .max(featureFlagsStaffTeamConfigSetCreateBodyMaxArchivedFeatureFlagsOverrideMax)
+        .nullish()
+        .describe(
+            'New per-team archived-flag limit (1-20,000). Send null to clear the override so the team falls back to the global default. Omit to leave it unchanged.'
+        ),
 })
 
 /**
  * Staff-only, unscoped read/write for TeamFeatureFlagsConfig: behavior rollout gates and the
- * per-team feature-flag count override.
+ * per-team overrides of the flag limit and the archived-flag limit.
  *
  * set() writes one team only, by design. Rollout settings are changed after staff verify SDK
- * compatibility, and max_feature_flags_override is a per-customer capacity grant. Neither is a
+ * compatibility, and the limit overrides are per-customer capacity grants. Neither is a
  * bulk operation, unlike the cache tools' rebuild and clear. flag_evaluations_mode belongs to the
  * organization, and only set_flag_evaluations_mode() writes it, for the organizations of the given
  * teams. It uses the same helpers as the set_flag_evaluations_mode command, including the guard
  * against lowering an organization, and it writes every organization of a request in one
  * transaction.
  *
- * set() takes partial updates: omit a setting to leave it unchanged, and send
- * max_feature_flags_override as null to clear the override.
+ * set() takes partial updates: omit a setting to leave it unchanged, and send a limit override as
+ * null to clear it.
  *
  * Registered on the root router so it is not team-nested; staff act on teams they do not
  * belong to, same as staff_cache.py / staff_teams.py.

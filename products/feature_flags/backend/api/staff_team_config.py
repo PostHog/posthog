@@ -33,12 +33,16 @@ from products.feature_flags.backend.flag_evaluations_mode import (
     set_organizations_flag_evaluations_mode,
 )
 from products.feature_flags.backend.flag_limits import (
+    archived_flags,
+    flags_counted_toward_limit,
+    get_max_archived_feature_flags_override_for_team,
     get_max_feature_flags_override_for_team,
+    resolve_max_archived_feature_flags,
     resolve_max_feature_flags,
 )
-from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.team_feature_flags_config import (
     CACHED_SETTING_DEFAULTS,
+    MAX_ARCHIVED_FEATURE_FLAGS_OVERRIDE_CEILING,
     MAX_FEATURE_FLAGS_OVERRIDE_CEILING,
     PropertyMatchingVersion,
     TeamFeatureFlagsConfig,
@@ -60,7 +64,11 @@ MUTABLE_SETTINGS = (
     "property_matching_version",
     "null_counts_as_not_set",
     "max_feature_flags_override",
+    "max_archived_feature_flags_override",
 )
+
+# Capacity overrides apply to the whole project, so they are read and written on the project root.
+PROJECT_SCOPED_SETTINGS = {"max_feature_flags_override", "max_archived_feature_flags_override"}
 
 
 def _config_row(
@@ -70,8 +78,10 @@ def _config_row(
     property_matching_version: int,
     null_counts_as_not_set: bool,
     max_feature_flags_override: int | None,
+    max_archived_feature_flags_override: int | None,
     flag_evaluations_config: FlagEvaluationsConfig,
     feature_flag_count: int,
+    archived_feature_flag_count: int,
 ) -> dict[str, Any]:
     """Build the row shape shared by list() and set(), which both feed the same staff tools table."""
     return {
@@ -81,9 +91,12 @@ def _config_row(
         "null_counts_as_not_set": null_counts_as_not_set,
         "max_feature_flags_override": max_feature_flags_override,
         "effective_max_feature_flags": resolve_max_feature_flags(max_feature_flags_override),
+        "max_archived_feature_flags_override": max_archived_feature_flags_override,
+        "effective_max_archived_feature_flags": resolve_max_archived_feature_flags(max_archived_feature_flags_override),
         "flag_evaluations_mode": flag_evaluations_config.mode,
         "keep_writing_flag_calls_to_events": flag_evaluations_config.keeps_events_writes,
         "feature_flag_count": feature_flag_count,
+        "archived_feature_flag_count": archived_feature_flag_count,
     }
 
 
@@ -126,6 +139,19 @@ class StaffTeamConfigSerializer(serializers.Serializer):
             "otherwise the global MAX_FEATURE_FLAGS_PER_TEAM setting."
         )
     )
+    max_archived_feature_flags_override = serializers.IntegerField(
+        allow_null=True,
+        help_text=(
+            "Per-team override for the maximum number of archived feature flags this team may keep, "
+            "or null when the team uses the global default."
+        ),
+    )
+    effective_max_archived_feature_flags = serializers.IntegerField(
+        help_text=(
+            "The archived-flag limit actually enforced for this team: the override when one is set, "
+            "otherwise the global MAX_ARCHIVED_FEATURE_FLAGS_PER_TEAM setting."
+        )
+    )
     flag_evaluations_mode = serializers.ChoiceField(
         choices=FlagEvaluationsMode.choices,
         help_text=(
@@ -144,8 +170,14 @@ class StaffTeamConfigSerializer(serializers.Serializer):
     )
     feature_flag_count = serializers.IntegerField(
         help_text=(
-            "Number of feature flags the team has today, excluding soft-deleted ones, counted the "
-            "same way the limit is enforced."
+            "Number of feature flags that count toward the team's flag limit: flags that are neither "
+            "deleted nor archived. The limit is enforced against this same count."
+        )
+    )
+    archived_feature_flag_count = serializers.IntegerField(
+        help_text=(
+            "Number of archived feature flags that are not deleted. The archived-flag limit is enforced "
+            "against this same count."
         )
     )
 
@@ -190,6 +222,17 @@ class StaffTeamConfigMutationSerializer(serializers.Serializer):
         help_text=(
             f"New per-team flag-count limit (1-{MAX_FEATURE_FLAGS_OVERRIDE_CEILING:,}). Send null "
             "to clear the override so the team falls back to the global default. Omit to leave it "
+            "unchanged."
+        ),
+    )
+    max_archived_feature_flags_override = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+        max_value=MAX_ARCHIVED_FEATURE_FLAGS_OVERRIDE_CEILING,
+        help_text=(
+            f"New per-team archived-flag limit (1-{MAX_ARCHIVED_FEATURE_FLAGS_OVERRIDE_CEILING:,}). Send "
+            "null to clear the override so the team falls back to the global default. Omit to leave it "
             "unchanged."
         ),
     )
@@ -281,18 +324,18 @@ class StaffFlagEvaluationsModeResponseSerializer(serializers.Serializer):
 class FeatureFlagsStaffTeamConfigViewSet(viewsets.ViewSet):
     """
     Staff-only, unscoped read/write for TeamFeatureFlagsConfig: behavior rollout gates and the
-    per-team feature-flag count override.
+    per-team overrides of the flag limit and the archived-flag limit.
 
     set() writes one team only, by design. Rollout settings are changed after staff verify SDK
-    compatibility, and max_feature_flags_override is a per-customer capacity grant. Neither is a
+    compatibility, and the limit overrides are per-customer capacity grants. Neither is a
     bulk operation, unlike the cache tools' rebuild and clear. flag_evaluations_mode belongs to the
     organization, and only set_flag_evaluations_mode() writes it, for the organizations of the given
     teams. It uses the same helpers as the set_flag_evaluations_mode command, including the guard
     against lowering an organization, and it writes every organization of a request in one
     transaction.
 
-    set() takes partial updates: omit a setting to leave it unchanged, and send
-    max_feature_flags_override as null to clear the override.
+    set() takes partial updates: omit a setting to leave it unchanged, and send a limit override as
+    null to clear it.
 
     Registered on the root router so it is not team-nested; staff act on teams they do not
     belong to, same as staff_cache.py / staff_teams.py.
@@ -317,8 +360,8 @@ class FeatureFlagsStaffTeamConfigViewSet(viewsets.ViewSet):
         # Dedupe (preserving order) so a caller passing the same id twice doesn't get duplicate
         # rows in `results`, matching staff_cache.py's handling of team_ids.
         team_ids: list[int] = list(dict.fromkeys(request.validated_query_data["team_ids"]))
-        # Each team maps to its project root. The override and the flag count are both
-        # project-scoped: check_flag_limits_for_team reads the override off the root
+        # Each team maps to its project root. The overrides and the flag counts are all
+        # project-scoped: check_flag_limits_for_write reads the overrides off the root
         # (get_max_feature_flags_override_for_team) and counts through FeatureFlag.objects, whose
         # RootTeamManager rewrites team_id= to the root. Reading either off the environment team
         # would show a limit the validator does not enforce.
@@ -327,19 +370,27 @@ class FeatureFlagsStaffTeamConfigViewSet(viewsets.ViewSet):
         organization_id_by_team_id = {team_id: organization_id for team_id, _, organization_id in team_rows}
         root_team_ids = set(root_team_id_by_team_id.values())
         # Behavior rollouts stay per-team because evaluation readers key on the literal team, so
-        # they come from each team's row. The capacity override comes from the project root.
+        # they come from each team's row. The capacity overrides come from the project root.
         config_by_team_id = TeamFeatureFlagsConfig.objects.in_bulk(team_ids)
-        override_by_root_team_id = dict(
-            TeamFeatureFlagsConfig.objects.filter(team_id__in=root_team_ids).values_list(
-                "team_id", "max_feature_flags_override"
-            )
-        )
+        overrides_by_root_team_id = {
+            team_id: (flag_override, archived_override)
+            for team_id, flag_override, archived_override in TeamFeatureFlagsConfig.objects.filter(
+                team_id__in=root_team_ids
+            ).values_list("team_id", "max_feature_flags_override", "max_archived_feature_flags_override")
+        }
         organization_config_by_id = get_organization_flag_evaluations_configs(set(organization_id_by_team_id.values()))
-        # FeatureFlag.objects excludes soft-deleted rows, so counting the root team gives the
-        # number check_flag_limits_for_team compares against the limit. Staff reading this number
-        # next to the limit have to see the number the validator sees.
+        # Staff reading this number next to the limit have to see the number the validator compares
+        # against it, so both count through flags_counted_toward_limit.
         flag_count_by_root_team_id = dict(
-            FeatureFlag.objects.filter(team_id__in=root_team_ids)
+            flags_counted_toward_limit()
+            .filter(team_id__in=root_team_ids)
+            .values("team_id")
+            .annotate(count=Count("id"))
+            .values_list("team_id", "count")
+        )
+        archived_count_by_root_team_id = dict(
+            archived_flags()
+            .filter(team_id__in=root_team_ids)
             .values("team_id")
             .annotate(count=Count("id"))
             .values_list("team_id", "count")
@@ -353,15 +404,18 @@ class FeatureFlagsStaffTeamConfigViewSet(viewsets.ViewSet):
             # An unsaved instance stands in for a legacy team whose row predates this extension,
             # so the model's own field defaults answer for it rather than a second copy here.
             config = config_by_team_id.get(team_id) or TeamFeatureFlagsConfig()
+            flag_override, archived_override = overrides_by_root_team_id.get(root_team_id, (None, None))
             results.append(
                 _config_row(
                     team_id=team_id,
                     minimal_flag_called_events=config.minimal_flag_called_events,
                     property_matching_version=config.property_matching_version,
                     null_counts_as_not_set=config.null_counts_as_not_set,
-                    max_feature_flags_override=override_by_root_team_id.get(root_team_id),
+                    max_feature_flags_override=flag_override,
+                    max_archived_feature_flags_override=archived_override,
                     flag_evaluations_config=organization_config_by_id[organization_id_by_team_id[team_id]],
                     feature_flag_count=flag_count_by_root_team_id.get(root_team_id, 0),
+                    archived_feature_flag_count=archived_count_by_root_team_id.get(root_team_id, 0),
                 )
             )
         return response.Response({"results": results})
@@ -379,14 +433,14 @@ class FeatureFlagsStaffTeamConfigViewSet(viewsets.ViewSet):
         if team is None:
             raise NotFound(f"Team {team_id} not found.")
 
-        # The limit is enforced against the project's whole flag set, and get_max_feature_flags_for_team
-        # reads the override off the project root, so a row written here would never be read.
-        # Behavior rollouts stay per-team because evaluation readers key on the literal team. This
-        # is why only the capacity override is refused rather than the whole request.
-        if "max_feature_flags_override" in validated and team.parent_team_id is not None:
+        # The limits are enforced against the project's flags, and flag_limits reads the overrides
+        # off the project root, so a row written here would never be read. Behavior rollouts stay
+        # per-team because evaluation readers key on the literal team. This is why only the capacity
+        # overrides are refused rather than the whole request.
+        if PROJECT_SCOPED_SETTINGS & validated.keys() and team.parent_team_id is not None:
             raise serializers.ValidationError(
-                f"Team {team_id} is an environment of project {team.parent_team_id}. Set the flag limit on "
-                f"team {team.parent_team_id}: it is enforced against the whole project's flags."
+                f"Team {team_id} is an environment of project {team.parent_team_id}. Set flag limits on "
+                f"team {team.parent_team_id}: they are enforced against the whole project's flags."
             )
 
         config = get_or_create_team_extension(team, TeamFeatureFlagsConfig)
@@ -446,8 +500,14 @@ class FeatureFlagsStaffTeamConfigViewSet(viewsets.ViewSet):
                     if team.parent_team_id is None
                     else get_max_feature_flags_override_for_team(team.parent_team_id)
                 ),
+                max_archived_feature_flags_override=(
+                    config.max_archived_feature_flags_override
+                    if team.parent_team_id is None
+                    else get_max_archived_feature_flags_override_for_team(team.parent_team_id)
+                ),
                 flag_evaluations_config=get_organization_flag_evaluations_config(team.organization_id),
-                feature_flag_count=FeatureFlag.objects.filter(team_id=team.id).count(),
+                feature_flag_count=flags_counted_toward_limit().filter(team_id=team.id).count(),
+                archived_feature_flag_count=archived_flags().filter(team_id=team.id).count(),
             )
         )
 
