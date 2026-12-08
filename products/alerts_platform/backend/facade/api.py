@@ -558,6 +558,13 @@ def legacy_events_emitted_since(*, team_id: int, public_id: UUID, since: datetim
     return platform_reads.legacy_events_emitted_since(team_id=team_id, public_id=public_id, since=since)
 
 
+def firing_delivers_through_hog_functions(*, team_id: int, public_id: UUID) -> bool:
+    """Whether a firing the alert is in now stored the HogFunction path when it started. Each firing
+    keeps the path it started on, so a caller that moves the alert's HogFunctions mid-firing reads
+    this as well as the path a new firing would take."""
+    return platform_reads.firing_delivers_through_hog_functions(team_id=team_id, public_id=public_id)
+
+
 def check_page_by_public_id(
     *, team_id: int, public_id: UUID, since: datetime, until: datetime, limit: int, offset: int
 ) -> PlatformCheckPage | None:
@@ -989,6 +996,12 @@ def standalone_destination_counts(*, team_id: int, public_ids: Collection[UUID])
     leaving out subscribers. A source adds its live HogFunction destinations to count each destination once.
     An alert with none is missing from the result."""
     return alert_destinations.standalone_destination_counts(team_id=team_id, public_ids=public_ids)
+
+
+def standalone_destination_types(*, team_id: int, public_ids: Collection[UUID]) -> dict[UUID, frozenset[str]]:
+    """The types of the destinations `standalone_destination_counts` counts, by public id. A source adds
+    the types of its live HogFunction destinations. An alert with none is missing from the result."""
+    return alert_destinations.standalone_destination_types(team_id=team_id, public_ids=public_ids)
 
 
 def list_source_destinations(

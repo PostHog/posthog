@@ -2166,6 +2166,9 @@ class TestPromptBuilder(BaseTest):
         # rather than a skip — otherwise relapses on resolved/suppressed/failed reports are dropped.
         assert "relapse of a closed report" in prompt
         assert "Measuring report impact" in prompt
+        # The brief guidance rides in the author-time report-writing section, so an emit scout is told
+        # to write one; the edit-only variant below drops that whole section.
+        assert "one or two plain sentences that say what you found" in prompt
 
     def test_edit_only_report_scout_never_references_emit_tool(self) -> None:
         # The mirror case: an edit_report-only scout must never be told to author via

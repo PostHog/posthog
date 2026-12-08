@@ -131,4 +131,22 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "groupBy": "Time unit of the row.",
         },
     },
+    "namespaces": {
+        "description": "Namespaces of the tenant, including each parent namespace of a flow's namespace.",
+        "docs_url": "https://kestra.io/docs/api-reference/open-source",
+        "columns": {
+            "id": "Namespace identifier, such as company.team.",
+        },
+    },
+    "concurrency_limits": {
+        "description": "Concurrency counters of flows, namespaces, and the tenant, with running and queued executions.",
+        "docs_url": "https://kestra.io/docs/api-reference/open-source",
+        "columns": {
+            "tenant_id": "Tenant that owns the limit.",
+            "namespace": "Namespace of the limit. Empty for the tenant limit.",
+            "flow_id": "Flow of the limit. Empty for a namespace or tenant limit.",
+            "running": "Number of executions that run against the limit.",
+            "queued": "Number of executions that wait in the queue for the limit.",
+        },
+    },
 }
