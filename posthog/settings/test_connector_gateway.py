@@ -28,6 +28,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
         ("TEMPORAL_HOST", True),
         ("PERSONHOG_ADDR", True),
         ("DYNAMODB_ENDPOINT", True),
+        ("PERSONS_DB_WRITER_URL", True),
+        ("PRODUCT_DB_WAREHOUSE_SOURCES_QUEUE_WRITER_URL", True),
+        ("CELERY_BROKER_URL", True),
+        ("CELERY_RESULT_BACKEND", True),
+        ("DUCKGRES_INTERNAL_SECRET", True),
+        ("QUERYSERVICE_HOST", True),
+        ("SNUFFLE_APM_PASSWORD", True),
         ("SITE_URL", False),
         ("SECRET_KEY", False),
         ("CONNECTOR_GATEWAY_JWT_SECRETS", False),
@@ -157,11 +164,16 @@ _INHERITED_STORE_ENV = {
     "CLICKHOUSE_PASSWORD": "inherited-store-password",
     "TEMPORAL_HOST": "inherited-store-temporal",
     "PERSONHOG_ADDR": "inherited-store-personhog:50051",
+    "PERSONS_DB_WRITER_URL": "postgres://app:fake-password@inherited-store-persons-db:5432/persons",
+    "PRODUCT_DB_WAREHOUSE_SOURCES_QUEUE_WRITER_URL": "postgres://app:fake-password@inherited-store-queue-db:5432/q",
+    "CELERY_BROKER_URL": "redis://inherited-store-broker:6379/",
+    "QUERYSERVICE_HOST": "inherited-store-queryservice",
 }
 
 
 def test_worker_settings_start_django_without_stores_network_or_geoip() -> None:
-    env = {key: value for key, value in os.environ.items() if key not in {"DEBUG", "TEST", "SECRET_KEY"}}
+    # A pinned environment, so the result depends on the settings module and not on what the machine sets.
+    env = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "TMPDIR") if key in os.environ}
     env.update(_INHERITED_STORE_ENV)
     env["DJANGO_SETTINGS_MODULE"] = "posthog.settings.connector_gateway"
     env["PYTHONPATH"] = str(REPO_ROOT)

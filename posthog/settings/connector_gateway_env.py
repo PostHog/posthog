@@ -14,7 +14,23 @@ import secrets
 _NO_HOST = "connector-gateway.invalid"
 
 # A variable whose name holds one of these parts configures a store, its address or its credentials.
-_STORE_NAME_PARTS = ("REDIS", "KAFKA", "CLICKHOUSE", "POSTGRES", "DATABASE_URL", "TEMPORAL", "PERSONHOG", "DYNAMODB")
+_STORE_NAME_PARTS = (
+    "REDIS",
+    "KAFKA",
+    "CLICKHOUSE",
+    "POSTGRES",
+    "DATABASE_URL",
+    "PERSONS_DB",
+    "PRODUCT_DB",
+    "TEMPORAL",
+    "PERSONHOG",
+    "DYNAMODB",
+    "CELERY_BROKER",
+    "CELERY_RESULT_BACKEND",
+    "DUCKGRES",
+    "QUERYSERVICE",
+    "SNUFFLE",
+)
 _STORE_NAMES = frozenset(
     {"PGHOST", "PGPORT", "PGUSER", "PGPASSWORD", "POSTHOG_DB_NAME", "POSTHOG_DB_USER", "POSTHOG_DB_PASSWORD"}
 )

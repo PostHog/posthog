@@ -329,4 +329,6 @@ WAREHOUSE_QUEUE_SCHEDULER_FIRING_ENABLED: bool = get_from_env(
 # Keys that sign the token Django sends with each connector gateway call. Comma-separated, newest first: the first
 # key signs, and the gateway verifies against every key, so a key rotates without a coordinated deploy. Empty
 # disables the gateway: minting a token raises.
-CONNECTOR_GATEWAY_JWT_SECRETS: list[str] = get_list(os.getenv("CONNECTOR_GATEWAY_JWT_SECRETS", ""))
+CONNECTOR_GATEWAY_JWT_SECRETS: list[str] = [
+    secret for secret in get_list(os.getenv("CONNECTOR_GATEWAY_JWT_SECRETS", "")) if secret
+]
