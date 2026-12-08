@@ -21,6 +21,8 @@
         ["Cookie: [REDACTED]'region:west; JSESSIONID=fake-session", "Cookie: [REDACTED]"],
         ["Cookie: theme=\"light\"'lang:en; sid=fake-session", "Cookie: [REDACTED]"],
         ["Cookie: theme=\"'token:west\"; JSESSIONID=fake-session", "Cookie: [REDACTED]"],
+        ["Cookie: theme=\"x\\\"y\\\"'token:west\"; JSESSIONID=fake-session", "Cookie: [REDACTED]"],
+        ["Cookie: theme=\"a=\\\"b\\\"'token:west\"; JSESSIONID=fake-session", "Cookie: [REDACTED]"],
         ["'Cookie: theme=\"light=\"'|Authorization : Basic ZmFrZTpmYWtl", "'Cookie: [REDACTED]'|Authorization : Basic [REDACTED]"],
         ["Cookie: theme=\\\"light=\\\"'Authorization:Basic ZmFrZTpmYWtl", "Cookie: [REDACTED]'Authorization:Basic [REDACTED]"],
         ["Cookie: theme=\\\"'token:west\\\"; JSESSIONID=fake-session", "Cookie: [REDACTED]"],

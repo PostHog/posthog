@@ -173,13 +173,25 @@ const secondWordEnd = (text: string, valueStart: number, from: number): number =
 }
 
 const QUOTE_FIELD =
-    /(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\"|(?<=[\s=:])\[REDACTED\])(')[^\s\w;,"']{0,8}([A-Za-z][\w.-]{0,47})[ \t]*:/g
+    /(?:(?<==)(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\")|(?<=[\s=:])\[REDACTED\])(')[^\s\w;,"']{0,8}([A-Za-z][\w.-]{0,47})[ \t]*:/g
 
 // Returns where the field and its quote start. The scan stops there, so later cookies reuse the result.
+const opensCookieValue = (text: string, quote: number): boolean => {
+    let name = quote - 1
+    while (name > 0 && !/[\s;=,"'<>\\]/.test(text[name - 1])) {
+        name--
+    }
+    if (name === quote - 1) {
+        return false
+    }
+    const before = text.slice(Math.max(0, name - 3), name)
+    return !/=\\?"$/.test(before)
+}
+
 const nextCredentialQuote = (text: string, start: number): [number, number] => {
     QUOTE_FIELD.lastIndex = start
     for (let field = QUOTE_FIELD.exec(text); field; field = QUOTE_FIELD.exec(text)) {
-        if (isCredentialName(field[2])) {
+        if (isCredentialName(field[2]) && (field[0][0] === '[' || opensCookieValue(text, field.index))) {
             return [field.index, field.index + field[0].lastIndexOf("'")]
         }
     }

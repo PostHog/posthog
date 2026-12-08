@@ -54,7 +54,7 @@ _COOKIE_REST, _QUOTED_COOKIE_REST = (
     for u in (_COOKIE_UNQUOTED, _QUOTED_COOKIE_UNQUOTED)
 )
 _QUOTE_FIELD = re.compile(
-    r"(?:\"[^\"\s;,\\]*+\"|\\\"[^\"\s;,\\]*+\\\"|(?<=[\s=:])\[REDACTED\])(')[^\s\w;,\"']{0,8}+([A-Za-z][\w.-]{0,47}+)[ \t]*+:"
+    r"(?:(?<==)(?:\"[^\"\s;,\\]*+\"|\\\"[^\"\s;,\\]*+\\\")|(?<=[\s=:])\[REDACTED\])(')[^\s\w;,\"']{0,8}+([A-Za-z][\w.-]{0,47}+)[ \t]*+:"
 )
 _URL_PARAMETER_START = re.compile(r"(?:[?&#;]|%3[Ff]|%2[36])\Z")
 _URL_SEPARATOR = re.compile(r"=|%3[Dd]")
@@ -185,7 +185,19 @@ def _open_pair_start(text: str, value_start: int, end: int) -> int | None:
 
 # The cookie scan stops at this field, so later cookies reuse the result.
 def _next_credential_field(text: str, start: int) -> re.Match[str] | None:
-    return next((field for field in _QUOTE_FIELD.finditer(text, start) if is_credential_name(field[2])), None)
+    for field in _QUOTE_FIELD.finditer(text, start):
+        if is_credential_name(field[2]) and (field[0][0] == "[" or _opens_cookie_value(text, field.start())):
+            return field
+    return None
+
+
+def _opens_cookie_value(text: str, quote: int) -> bool:
+    name = quote - 1
+    while name > 0 and not (text[name - 1].isspace() or text[name - 1] in ";=,\"'<>\\"):
+        name -= 1
+    if name == quote - 1:
+        return False
+    return not (name > 0 and text[name - 1] == '"' and text.endswith(("=", "=\\"), 0, name - 1))
 
 
 def _starts_credential_field(value: str) -> bool:

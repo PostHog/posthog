@@ -552,7 +552,18 @@ fn quoted_string_start(text: &str, end: usize) -> Option<usize> {
     content
         .trim_end_matches(|c: char| !c.is_whitespace() && !matches!(c, '"' | ';' | ',' | '\\'))
         .strip_suffix(open)
+        .filter(|before| opens_cookie_value(before))
         .map(str::len)
+}
+
+fn opens_cookie_value(before: &str) -> bool {
+    let Some(name_end) = before.strip_suffix('=') else {
+        return false;
+    };
+    let rest = name_end.trim_end_matches(|c: char| {
+        !c.is_whitespace() && !matches!(c, ';' | '=' | ',' | '"' | '\'' | '<' | '>' | '\\')
+    });
+    rest.len() < name_end.len() && !(rest.ends_with("=\"") || rest.ends_with("=\\\""))
 }
 
 // A quote that never closes, as in a cut header, counts as part of the value.
