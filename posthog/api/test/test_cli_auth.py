@@ -477,15 +477,20 @@ class TestCLIAuthPollEndpoint(APIBaseTest):
         ):
             default_cache = caches["default"]
             assert isinstance(default_cache, RedisCache)
-            default_cache.set(get_device_cache_key("planted"), _RunsCodeWhenLoaded())
+            planted_key = get_device_cache_key("planted")
+            default_cache.set(planted_key, _RunsCodeWhenLoaded())
             self.client.logout()
             self.client.raise_request_exception = False
             try:
-                self.client.post("/api/cli-auth/poll/", {"device_code": "planted"})
+                response = self.client.post("/api/cli-auth/poll/", {"device_code": "planted"})
+                loaded_by_the_poll = list(LOADED_CALLS)
+                default_cache.get(planted_key)
             finally:
                 default_cache.delete_pattern("*")
 
-        self.assertEqual(LOADED_CALLS, [])
+        self.assertEqual(response.status_code, status.HTTP_500_INTERNAL_SERVER_ERROR)
+        self.assertEqual(loaded_by_the_poll, [])
+        self.assertEqual(LOADED_CALLS, ["loaded"])
 
     def test_poll_returns_expired_for_nonexistent_code(self):
         """Test that polling returns expired for non-existent device codes"""

@@ -115,7 +115,12 @@ class TestSnsVerification(TestCase):
         assert is_valid_sns_cert_url(url) is expected
 
 
-@override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}})
+@override_settings(
+    CACHES={
+        "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+        "plain_data": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+    }
+)
 class TestSigningCertFetch(SimpleTestCase):
     """An unauthenticated caller who learns the topic ARN reaches the fetch, so it stays cheap."""
 

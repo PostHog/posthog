@@ -8,6 +8,7 @@ from urllib.parse import quote, urlencode
 
 from django.conf import settings
 from django.contrib.auth import login
+from django.core.cache import cache as default_cache
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django.utils.text import slugify
@@ -1177,21 +1178,18 @@ class VercelIntegration:
     @staticmethod
     def _get_cached_claims(code: str) -> VercelUserClaims | None:
         claims_key = VercelIntegration._get_cache_key(code)
-        try:
-            claims = cache.get(claims_key)
-        except ValueError:
-            # A pod on the previous release cached the claims as a dataclass, which the plain data cache refuses
-            claims = None
+        # Not the plain data cache, which refuses this dataclass. No caller can compute the HMAC key to plant a value.
+        claims = default_cache.get(claims_key)
 
         if claims:
-            cache.delete(claims_key)  # These intended as single-use codes
+            default_cache.delete(claims_key)  # These intended as single-use codes
 
-        return VercelUserClaims(**claims) if isinstance(claims, dict) else None
+        return claims
 
     @staticmethod
     def set_cached_claims(code: str, claims: VercelUserClaims, timeout: int = 300) -> None:
         claims_key = VercelIntegration._get_cache_key(code)
-        cache.set(claims_key, asdict(claims), timeout=timeout)
+        default_cache.set(claims_key, claims, timeout=timeout)
 
     @staticmethod
     def _verify_email_redirect(blocked: RequiresEmailVerification, next_url: str) -> str:
