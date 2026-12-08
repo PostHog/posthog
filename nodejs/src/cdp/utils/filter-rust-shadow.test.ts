@@ -74,7 +74,8 @@ describe('the Rust filter shadow', () => {
         options: { bytecode?: unknown[]; bytecodeContract?: string; filterGlobals?: HogFunctionFilterGlobals } = {}
     ) => {
         rustResult = rust
-        const warn = jest.spyOn(logger, 'warn')
+        const warnings: unknown[][] = []
+        jest.spyOn(logger, 'warn').mockImplementation((...args) => void warnings.push(args))
         const before = await snapshot()
         await filterFunctionInstrumented({
             caller: 'build_hog_function_invocations',
@@ -87,9 +88,7 @@ describe('the Rust filter shadow', () => {
             filterGlobals: options.filterGlobals ?? globals(),
         })
         const after = await snapshot()
-        const logged = warn.mock.calls.find(
-            ([, message]) => message === 'Rust HogVM filter result differs from the Node VM'
-        )
+        const logged = warnings.find(([, message]) => message === 'Rust HogVM filter result differs from the Node VM')
         return {
             outcomes: since(before.outcomes, after.outcomes),
             budgets: since(before.budgets, after.budgets),
