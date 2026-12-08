@@ -25,7 +25,8 @@ jobs:
         name: Scan changed dependencies
         runs-on: ubuntu-24.04
         timeout-minutes: 20
-        permissions: {}
+        permissions:
+            contents: read
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
@@ -36,6 +37,24 @@ jobs:
                       tools/change-prover
                       .github/actions/setup-uv
                   sparse-checkout-cone-mode: false
+
+            - name: Fetch the changed lockfiles
+              env:
+                  FETCH_TOKEN: ${{ github.token }}
+              run: |
+                  set -euo pipefail
+                  blobs="${RUNNER_TEMP}/dependency-scan-blobs.txt"
+                  while IFS= read -r -d '' path; do
+                    for ref in HEAD^1 HEAD; do
+                      git ls-tree --format='%(objectname)' "$ref" -- "$path"
+                    done
+                  done < <(git diff --name-only --no-renames -z HEAD^1 HEAD | grep -zE '(^|/)(pnpm-lock\.yaml|uv\.lock|Cargo\.lock|go\.mod)$' || true) > "$blobs"
+                  if [ -s "$blobs" ]; then
+                    auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)
+                    echo "::add-mask::${auth}"
+                    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+                      git fetch --no-tags --no-write-fetch-head --stdin origin < "$blobs"
+                  fi
 
             - uses: ./.github/actions/setup-uv
               with:
