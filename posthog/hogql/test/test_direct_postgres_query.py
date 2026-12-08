@@ -490,6 +490,21 @@ class TestDirectPostgresQuery(APIBaseTest):
         self.assertIn(expected, sql)
         self.assertEqual(executor.direct_source_id, str(source.id))
 
+    def test_a_window_call_on_a_column_restricted_source_refuses_an_introspected_function(self):
+        source = self._create_simple_direct_source_and_table()
+        source.connection_metadata = {"available_functions": ["audit_agg"]}
+        source.save(update_fields=["connection_metadata"])
+        ExternalDataSchema.objects.create(team=self.team, source=source, name="orders", enabled_columns=["id"])
+
+        executor = HogQLQueryExecutor(
+            query="SELECT audit_agg(id) OVER () FROM orders",
+            team=self.team,
+            connection_id=str(source.id),
+        )
+
+        with self.assertRaisesMessage(QueryError, "Function 'audit_agg' is not supported"):
+            executor.generate_clickhouse_sql()
+
     def test_generate_sql_for_direct_postgres_custom_connection_metadata_function(self):
         source = ExternalDataSource.objects.create(
             team=self.team,

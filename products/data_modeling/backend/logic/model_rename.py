@@ -3,6 +3,7 @@
 import json
 import uuid
 import hashlib
+import dataclasses
 from collections.abc import Callable, Iterable
 
 from django.db.models import Q, QuerySet
@@ -28,6 +29,7 @@ from products.data_modeling.backend.facade.contracts import (
     ModelRenameRewrite,
     ModelRenameTooLargeError,
 )
+from products.data_modeling.backend.logic.flags import is_connection_models_enabled
 from products.data_modeling.backend.logic.incremental import carry_definition_fingerprint
 from products.data_modeling.backend.logic.model_bindings import (
     DOES_NOT_RUN,
@@ -241,8 +243,9 @@ def _compute_within_budget(
     refusal = _refusal(renamed)
     if refusal is not None:
         raise ModelRenameRefusedError(refusal)
-    connection_id = renamed.engine.connection_id
-    candidates = [candidate for candidate in candidates if candidate.engine.connection_id == connection_id]
+    connection_id = renamed.stored_engine.connection_id
+    candidates = [candidate for candidate in candidates if candidate.stored_engine.connection_id == connection_id]
+    connection_models_enabled = connection_id is not None and is_connection_models_enabled(team.pk)
     # Which names bind to the model is a fact about the team, so it must not depend on what the caller can read.
     # Each model reads as its query, not as its materialized table, so its name is the model's, not the table's.
     database = Database.create_for(
@@ -263,7 +266,8 @@ def _compute_within_budget(
     fingerprint: list[list[str]] = []
     for dependent in candidates:
         # Raw Trino views are not HogQL, and machine-made views are rewritten by what makes them.
-        if not is_authored_model(dependent) or not dependent.engine.has_lineage.available:
+        engine = dataclasses.replace(dependent.stored_engine, connection_models_enabled=connection_models_enabled)
+        if not is_authored_model(dependent) or not engine.has_lineage.available:
             continue
         # The stored text, not `dependent.sql`: that one binds the incremental window start.
         before = (dependent.query or {}).get("query")

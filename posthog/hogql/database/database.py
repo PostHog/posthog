@@ -2645,15 +2645,14 @@ class Database(BaseModel):
                         # `available_table_functions` (FROM func() via OpaqueFunctionCallTable) both let a
                         # user execute arbitrary SQL against the upstream DB, bypassing the table selection /
                         # row-filter / column / warehouse-object checks enforced when virtual tables are
-                        # built. Drop both so only built-in safe functions pass through.
+                        # built. Empty both so only built-in safe functions pass through.
                         introspected_function_keys = {"available_functions", "available_table_functions"}
                         if isinstance(direct_connection_metadata, dict) and (
                             introspected_function_keys & direct_connection_metadata.keys()
                         ):
                             direct_connection_metadata = {
-                                key: value
-                                for key, value in direct_connection_metadata.items()
-                                if key not in introspected_function_keys
+                                **direct_connection_metadata,
+                                **dict.fromkeys(introspected_function_keys, []),
                             }
 
         with timings.measure("filter_system_tables_for_user", emit_span=True):

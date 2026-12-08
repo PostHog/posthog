@@ -27,6 +27,7 @@ from posthog.hogql.database.database import (
     models_namespace_chain,
 )
 from posthog.hogql.database.models import SavedQuery, TableNode
+from posthog.hogql.direct_connection import get_direct_connection_source
 from posthog.hogql.direct_sql.trino_adapter import ensure_read_only_raw_trino_statement
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError
 from posthog.hogql.metadata import get_table_names
@@ -251,6 +252,7 @@ RENAME_NEEDS_PLAN_DETAIL = (
 )
 RENAMED_BY_SOMEONE_ELSE_DETAIL = "Someone else renamed this view. Reload it and try again."
 ENDPOINT_OWNED_FIELDS = frozenset({"name", "query", "incremental_config", "sync_frequency", "is_test"})
+RENAME_NEEDS_CONNECTION_ACCESS_DETAIL = "You need access to this view's connection to rename it."
 
 
 class DataWarehouseSavedQuerySerializer(
@@ -1184,6 +1186,14 @@ class DataWarehouseSavedQuerySerializer(
             raise serializers.ValidationError("Folder not found.")
         return folder
 
+    def _require_connection_access(self, view: DataWarehouseSavedQuery) -> None:
+        connection_id = view.stored_engine.connection_id
+        if connection_id is None:
+            return
+        user = self.context["request"].user
+        if get_direct_connection_source(self.context["get_team"](), connection_id, user=user) is None:
+            raise exceptions.PermissionDenied(RENAME_NEEDS_CONNECTION_ACCESS_DETAIL)
+
     def validate_name(self, name: str) -> str:
         own_models_name: str | None = None
         # if it's an upsert, we don't want to validate the name
@@ -1196,6 +1206,7 @@ class DataWarehouseSavedQuerySerializer(
                 DataWarehouseSavedQuery.Origin.MANAGED_VIEWSET,
             }:
                 raise serializers.ValidationError(MODELS_NAMESPACE_QUERY_ERROR)
+            self._require_connection_access(self.instance)
             own_chain = models_namespace_chain(self.instance)
             own_models_name = ".".join(own_chain) if own_chain is not None else None
 

@@ -2423,8 +2423,8 @@ class TestDatabase(BaseTest, QueryMatchingTest):
         database = Database.create_for(team=self.team, connection_id=str(source.id))
 
         assert database._direct_connection_metadata is not None
-        assert "available_functions" not in database._direct_connection_metadata
-        assert "available_table_functions" not in database._direct_connection_metadata
+        assert database._direct_connection_metadata.get("available_functions") == []
+        assert database._direct_connection_metadata.get("available_table_functions") == []
         assert database._direct_connection_metadata.get("engine") == "postgres"
         assert database._direct_connection_metadata.get("pgcrypto_schema") == "crypto"
 
@@ -2455,8 +2455,8 @@ class TestDatabase(BaseTest, QueryMatchingTest):
         database = Database.create_for(team=self.team, connection_id=str(source.id))
 
         assert database._direct_connection_metadata is not None
-        assert ("available_functions" in database._direct_connection_metadata) is keeps_functions
-        assert ("available_table_functions" in database._direct_connection_metadata) is keeps_functions
+        assert bool(database._direct_connection_metadata.get("available_functions")) is keeps_functions
+        assert bool(database._direct_connection_metadata.get("available_table_functions")) is keeps_functions
 
     @patch("posthog.hogql.query.sync_execute", return_value=([], []))
     def test_build_from_sources_raises_when_modifier_table_has_no_backing_row(self, patch_execute):

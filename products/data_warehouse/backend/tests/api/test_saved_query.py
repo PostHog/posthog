@@ -571,6 +571,45 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual(response.status_code, 400, response.content)
         self.assertFalse(DataWarehouseSavedQuery.objects.filter(team=self.team, name="public.accounts").exists())
 
+    @parameterized.expand([("rename",), ("rename_plan",)])
+    def test_renaming_a_connection_view_needs_access_to_its_connection(self, action: str) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        source = self._direct_postgres_source_with_orders()
+        DataWarehouseTable.objects.create(
+            name="public.accounts",
+            format="Parquet",
+            team=self.team,
+            external_data_source=source,
+            url_pattern="",
+            columns={"id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True}},
+        )
+        editor = self._create_user("editor@example.com")
+        AccessControl.objects.create(
+            team=self.team,
+            resource="external_data_source",
+            resource_id=str(source.pk),
+            organization_member=OrganizationMembership.objects.get(user=editor, organization=self.organization),
+            access_level="none",
+        )
+
+        with patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+        ):
+            saved = self._save_view_on_connection(source, "SELECT 42 AS id")
+            self.client.force_login(editor)
+            if action == "rename":
+                response = self._update_view_on_connection(saved, {"name": "public.accounts"})
+            else:
+                response = self.client.post(
+                    f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved.json()['id']}/rename_plan/",
+                    {"name": "public.accounts"},
+                )
+
+        self.assertEqual(response.status_code, 403, response.content)
+
     def test_a_view_on_a_direct_connection_cannot_move_to_another_connection(self) -> None:
         source = self._direct_postgres_source_with_orders()
         other_source = self._direct_postgres_source_with_orders(prefix="archive")
@@ -667,6 +706,41 @@ class TestSavedQuery(APIBaseTest):
             ([dependent["name"] for dependent in plan.json()["dependents"]], plan.json()["blocked"]),
             (["big_orders"], []),
         )
+
+    def test_a_rename_plan_does_not_ask_for_the_flag_once_per_view_that_mentions_the_name(self) -> None:
+        source = self._direct_postgres_source_with_orders()
+        other_source = self._direct_postgres_source_with_orders(prefix="archive")
+        flag_checks: list[str] = []
+
+        def connection_models_flag(key: str, *_: Any, **__: Any) -> bool:
+            flag_checks.append(key)
+            return key == CONNECTION_MODELS_FEATURE_FLAG
+
+        def connection_flag_checks_for_a_plan() -> int:
+            flag_checks.clear()
+            plan = self.client.post(
+                f"/api/environments/{self.team.id}/warehouse_saved_queries/{upstream.json()['id']}/rename_plan/",
+                {"name": "settled_orders"},
+            )
+            self.assertEqual(plan.status_code, 200, plan.content)
+            return flag_checks.count(CONNECTION_MODELS_FEATURE_FLAG)
+
+        with patch("posthoganalytics.feature_enabled", side_effect=connection_models_flag):
+            upstream = self._save_view_on_connection(source, "SELECT id FROM orders")
+            checks_with_no_other_views = connection_flag_checks_for_a_plan()
+            for index in range(3):
+                DataWarehouseSavedQuery.objects.create(
+                    team=self.team,
+                    name=f"archived_orders_{index}",
+                    query={
+                        "kind": "HogQLQuery",
+                        "query": "SELECT 1 FROM paid_orders",
+                        "connectionId": str(other_source.pk),
+                    },
+                )
+            checks_with_other_views = connection_flag_checks_for_a_plan()
+
+        self.assertEqual(checks_with_other_views, checks_with_no_other_views)
 
     def test_views_on_two_connections_with_one_prefix_read_separate_source_nodes(self) -> None:
         first_source = self._direct_postgres_source_with_orders()
