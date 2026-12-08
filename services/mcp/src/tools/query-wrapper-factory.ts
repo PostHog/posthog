@@ -4,7 +4,7 @@ import { PostHogValidationError } from '@/lib/errors'
 import { type TraceDetail, compactTraceResponse } from '@/lib/trace-compaction'
 import { redactTraceResults } from '@/lib/trace-redaction'
 import { casingAliasMap } from '@/tools/casing-aliases'
-import { normalizeParamAliases } from '@/tools/cast-helpers'
+import { normalizeParamAliases, registerKeyPreservingPreprocess } from '@/tools/cast-helpers'
 import {
     POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
     POSTHOG_META_KEY,
@@ -44,6 +44,38 @@ function withTraceDetail<T extends ZodObjectAny>(schema: T, kind: string): T {
             .describe(TRACE_DETAIL_DESCRIPTION),
     }) as unknown as T
 }
+
+const RECORDINGS_QUERY_KIND = 'RecordingsQuery'
+const SPACED_ORDER = /^(\S+)\s+(asc|desc)$/
+
+/** Agents send recording sorts as `desc`, `-start_time` or `start_time desc`, which the strict enums reject. */
+export function normalizeRecordingsOrder(input: unknown): unknown {
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+        return input
+    }
+    const result = { ...(input as Record<string, unknown>) }
+    if (typeof result.order_direction === 'string') {
+        result.order_direction = result.order_direction.trim().toUpperCase()
+    }
+    if (typeof result.order === 'string') {
+        let order = result.order.trim().toLowerCase()
+        let direction: string | undefined
+        const [, spacedOrder, spacedDirection] = SPACED_ORDER.exec(order) ?? []
+        if (spacedOrder && spacedDirection) {
+            order = spacedOrder
+            direction = spacedDirection.toUpperCase()
+        } else if (order.startsWith('-')) {
+            order = order.slice(1)
+            direction = 'DESC'
+        }
+        result.order = order
+        if (direction && result.order_direction === undefined) {
+            result.order_direction = direction
+        }
+    }
+    return result
+}
+registerKeyPreservingPreprocess(normalizeRecordingsOrder)
 
 interface QueryWrapperConfig<T extends ZodObjectAny> {
     name: string
@@ -208,12 +240,16 @@ export function createQueryWrapper<T extends ZodObjectAny>(config: QueryWrapperC
     // default and make omission indistinguishable from an explicit `false`.
     const schema = withTraceDetail(withoutTestAccountFilterDefault(config.schema), config.kind)
     const isTraceQuery = TRACE_QUERY_KINDS.has(config.kind)
+    const toolSchema =
+        config.kind === RECORDINGS_QUERY_KIND
+            ? (z.preprocess(normalizeRecordingsOrder, schema) as unknown as T)
+            : schema
     return () => ({
         name: config.name,
-        schema,
+        schema: toolSchema,
         handler: async (context: Context, rawParams: z.infer<T>) => {
             const projectId = await context.stateManager.getProjectId()
-            const params = schema.parse(rawParams)
+            const params = toolSchema.parse(rawParams)
             // `output_format` is a tool-level control, not part of the query body. Strip it before
             // POSTing so it doesn't leak into the backend `kind: ...Query` payload.
             const { output_format: callerOutputFormat, ...queryParams } = params as typeof params & {

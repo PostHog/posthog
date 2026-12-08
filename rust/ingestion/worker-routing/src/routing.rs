@@ -1,11 +1,11 @@
-//! Worker selection strategies for the batcher's requests.
+//! Worker selection strategies for a caller's requests.
 //!
-//! The batcher's worker assigner owns the stateful concerns (per-worker
-//! request and message load). This module is the pure decision layer: given
-//! the set of healthy workers and their per-worker load, pick a target.
-//! Keeping it free of batcher state makes the algorithms trivially
-//! unit-testable and lets the routing policy evolve (P2C cost functions,
-//! subsetting) without touching the batcher's bookkeeping.
+//! The caller owns the stateful concerns (per-worker in-flight load). This
+//! module is the pure decision layer: given the set of healthy workers and
+//! their per-worker load, pick a target. Keeping it free of caller state makes
+//! the algorithms trivially unit-testable and lets the routing policy evolve
+//! (P2C cost functions, subsetting) without touching the caller's
+//! bookkeeping.
 
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -28,8 +28,8 @@ pub enum RoutingStrategy {
     /// its weighted slice of the worker ring (see [`crate::aperture`]), with
     /// weighted P2C selection inside the slice. Consolidates small batches onto
     /// few workers while every worker gets the same share of the fleet's
-    /// slices. Requires peer awareness (`PEER_SERVICE_NAME`); behaves as plain
-    /// P2C over the full pool while the peer set is unknown.
+    /// slices. Requires peer awareness (a [`k8s_awareness::PeerTracker`]);
+    /// behaves as plain P2C over the full pool while the peer set is unknown.
     Aperture,
 }
 
@@ -100,7 +100,7 @@ fn load_of(load: &WorkerLoad, worker: &WorkerId) -> usize {
 }
 
 /// Stateful worker selector. Holds the routing strategy and, for P2C, the RNG
-/// used to sample candidates. One per batcher; selection requires `&mut self`
+/// used to sample candidates. One per caller; selection requires `&mut self`
 /// because P2C advances the RNG.
 pub struct Router {
     strategy: RoutingStrategy,
@@ -116,8 +116,9 @@ impl Router {
         }
     }
 
-    /// Deterministic constructor for tests — seeds the RNG from a fixed value.
-    #[cfg(test)]
+    /// For tests only: seeds the RNG from a fixed value, so every caller with
+    /// the same seed picks the same workers.
+    #[doc(hidden)]
     pub fn with_seed(strategy: RoutingStrategy, seed: u64) -> Self {
         Self {
             strategy,

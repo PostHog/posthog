@@ -130,6 +130,21 @@ def _keyed_map(config: CloudbedsEndpointConfig) -> Callable[[dict[str, Any]], li
     return explode
 
 
+def _row_id_map(config: CloudbedsEndpointConfig) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """Copy the first present ID of ``row_id_sources`` into ``row_id_field`` (getTaxesAndFees)."""
+    id_field = cast("str", config.row_id_field)
+    sources = config.row_id_sources
+
+    def add_id(row: dict[str, Any]) -> dict[str, Any]:
+        row_id = next((row[key] for key in sources if row.get(key) not in (None, "")), None)
+        if row_id is None:
+            # A null key would make every such row collide, so fail loud on a changed shape.
+            raise ValueError(f"Cloudbeds row has none of {sources}: cannot build {id_field}")
+        return {**row, id_field: row_id}
+
+    return add_id
+
+
 def cloudbeds_source(
     api_key: str,
     endpoint: str,
@@ -154,7 +169,7 @@ def cloudbeds_source(
 
     # Group (multi-property) credentials require the property ID to scope reads; single-property
     # credentials can omit it. Sent on every request (the paginator only touches pageNumber).
-    params: dict[str, Any] = {}
+    params: dict[str, Any] = dict(config.extra_params)
     if property_id:
         params[config.property_param] = property_id
 
@@ -188,6 +203,8 @@ def cloudbeds_source(
         endpoint_config["data_map"] = _flatten_map(config)
     elif config.keyed_by_field:
         endpoint_config["data_map"] = _keyed_map(config)
+    elif config.row_id_field:
+        endpoint_config["data_map"] = _row_id_map(config)
 
     rest_config: RESTAPIConfig = {
         "client": {

@@ -8,6 +8,7 @@ from unittest.mock import patch
 from django.core.cache import cache
 from django.test import SimpleTestCase
 
+import requests
 import responses
 from parameterized import parameterized
 
@@ -145,6 +146,24 @@ class TestNotionClient(SimpleTestCase):
         assert self.sleeps.count(notion.NOTION_BUDGET_WAIT_SECONDS) == sheds
         assert len(responses.calls) == 1
 
+    @responses.activate
+    def test_read_timeout_is_sent_again(self) -> None:
+        url = f"{NOTION_API_URL}/v1/blocks/page-1/children"
+        responses.add(responses.GET, url, body=requests.ReadTimeout())
+        responses.add(responses.GET, url, json={"results": [_block("paragraph", "Hello")], "has_more": False})
+
+        assert self.notion_client.page_markdown("page-1") == "Hello"
+        assert len(responses.calls) == 2
+
+    @parameterized.expand([("redirect_not_followed", 304), ("outside_http_range", 600)])
+    @responses.activate
+    def test_status_outside_2xx_is_not_read_as_a_result(self, _name: str, status: int) -> None:
+        url = f"{NOTION_API_URL}/v1/blocks/page-1/children"
+        responses.add(responses.GET, url, status=status, json={"object": "error"})
+
+        with self.assertRaises(notion.NotionError):
+            self.notion_client.page_markdown("page-1")
+
     @parameterized.expand(
         [
             (401, notion.INVALID_TOKEN_MESSAGE),
@@ -188,15 +207,24 @@ class TestNotionClient(SimpleTestCase):
             client.check_token()
         assert self.sleeps == []
 
+    @parameterized.expand(
+        [
+            ("past_the_deadline", 100.0, "300", notion.NotionDeadlineError),
+            ("over_the_longest_retry_after", None, "900", notion.NotionError),
+        ]
+    )
     @responses.activate
-    def test_wait_that_would_pass_the_deadline_stops_the_client(self) -> None:
-        client = notion.NotionClient(_TOKEN, deadline=100.0, sleep=self.sleeps.append, clock=lambda: 0.0)
+    def test_wait_the_client_will_not_take_stops_it_at_once(
+        self, _name: str, deadline: float | None, retry_after: str, expected_error: type[Exception]
+    ) -> None:
+        client = notion.NotionClient(_TOKEN, deadline=deadline, sleep=self.sleeps.append, clock=lambda: 0.0)
         url = f"{NOTION_API_URL}/v1/blocks/page-1/children"
-        responses.add(responses.GET, url, status=429, headers={"Retry-After": "300"})
+        responses.add(responses.GET, url, status=429, headers={"Retry-After": retry_after})
 
-        with self.assertRaises(notion.NotionDeadlineError):
+        with self.assertRaises(expected_error):
             client.page_markdown("page-1")
         assert self.sleeps == []
+        assert len(responses.calls) == 1
 
     @responses.activate
     def test_page_over_the_byte_budget_is_refused(self) -> None:

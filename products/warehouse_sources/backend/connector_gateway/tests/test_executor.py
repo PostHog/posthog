@@ -59,10 +59,11 @@ class _SourceWithoutOptionalCalls:
     pass
 
 
-# (case name, executor method, executor args, executor kwargs, expected source args, expected source kwargs, result)
-DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[Any, ...], dict[str, Any], Any]] = [
+# (case name, executor method, source method, executor args, executor kwargs, expected source args, expected source kwargs, result)
+DELEGATION_CASES: list[tuple[str, str, str, tuple[Any, ...], dict[str, Any], tuple[Any, ...], dict[str, Any], Any]] = [
     (
-        "validate_credentials_defaults",
+        "validate_defaults",
+        "validate",
         "validate_credentials",
         (),
         {},
@@ -71,7 +72,8 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
         (True, None),
     ),
     (
-        "validate_credentials_schema_and_version",
+        "validate_schema_and_version",
+        "validate",
         "validate_credentials",
         (),
         {"schema_name": "orders", "api_version": "2024-01-01"},
@@ -80,7 +82,8 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
         (False, "bad key"),
     ),
     (
-        "validate_credentials_custom_source_owner",
+        "validate_custom_source_owner",
+        "validate",
         "validate_credentials",
         (),
         {"source_id": "src-1", "owner_user_id": 42, "api_version": "v2"},
@@ -89,25 +92,48 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
         (True, None),
     ),
     (
-        "validate_credentials_for_access_method_defaults",
+        "validate_ignores_require_ssl_without_access_method",
+        "validate",
+        "validate_credentials",
+        (),
+        {"require_ssl": True},
+        (CONFIG, TEAM_ID),
+        {"schema_name": None, "api_version": None},
+        (True, None),
+    ),
+    (
+        "validate_access_method_defaults",
+        "validate",
         "validate_credentials_for_access_method",
-        ("direct",),
-        {},
+        (),
+        {"access_method": "direct"},
         (CONFIG, TEAM_ID, "direct"),
         {"schema_name": None, "api_version": None, "require_ssl": False},
         (True, None),
     ),
     (
-        "validate_credentials_for_access_method_require_ssl",
+        "validate_access_method_require_ssl",
+        "validate",
         "validate_credentials_for_access_method",
-        ("warehouse",),
-        {"require_ssl": True, "api_version": "v1", "schema_name": "orders"},
+        (),
+        {"access_method": "warehouse", "require_ssl": True, "api_version": "v1", "schema_name": "orders"},
         (CONFIG, TEAM_ID, "warehouse"),
         {"schema_name": "orders", "api_version": "v1", "require_ssl": True},
         (False, "SSL required"),
     ),
     (
-        "get_schemas_defaults",
+        "validate_access_method_ignores_custom_source_arguments",
+        "validate",
+        "validate_credentials_for_access_method",
+        (),
+        {"access_method": "direct", "source_id": "src-1", "owner_user_id": 42},
+        (CONFIG, TEAM_ID, "direct"),
+        {"schema_name": None, "api_version": None, "require_ssl": False},
+        (True, None),
+    ),
+    (
+        "discover_schemas_defaults",
+        "discover_schemas",
         "get_schemas",
         (),
         {},
@@ -116,7 +142,8 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
         [SCHEMA],
     ),
     (
-        "get_schemas_names_refresh_and_version",
+        "discover_schemas_names_refresh_and_version",
+        "discover_schemas",
         "get_schemas",
         (),
         {"names": ["orders"], "force_refresh": True, "api_version": "v3"},
@@ -125,7 +152,8 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
         [],
     ),
     (
-        "describe_pinned_schema",
+        "describe_schema",
+        "describe_schema",
         "describe_pinned_schema",
         ("orders", {"pinned": True}),
         {},
@@ -134,7 +162,8 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
         SCHEMA,
     ),
     (
-        "describe_pinned_schema_not_described",
+        "describe_schema_not_described",
+        "describe_schema",
         "describe_pinned_schema",
         ("orders", {}),
         {},
@@ -143,6 +172,7 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
         None,
     ),
     (
+        "get_endpoint_permissions",
         "get_endpoint_permissions",
         "get_endpoint_permissions",
         (["orders", "refunds"],),
@@ -154,6 +184,7 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
     (
         "get_connection_metadata_defaults",
         "get_connection_metadata",
+        "get_connection_metadata",
         (),
         {},
         (CONFIG, TEAM_ID),
@@ -162,6 +193,7 @@ DELEGATION_CASES: list[tuple[str, str, tuple[Any, ...], dict[str, Any], tuple[An
     ),
     (
         "get_connection_metadata_require_ssl",
+        "get_connection_metadata",
         "get_connection_metadata",
         (),
         {"require_ssl": True},
@@ -178,6 +210,7 @@ class TestLocalExecutor:
         self,
         _name: str,
         method: str,
+        source_method: str,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
         expected_args: tuple[Any, ...],
@@ -189,9 +222,9 @@ class TestLocalExecutor:
             returned = getattr(LocalExecutor(), method)(SOURCE_TYPE, CONFIG, TEAM_ID, *args, **kwargs)
 
         assert returned is result
-        assert source.calls == [(method, expected_args, expected_kwargs)]
+        assert source.calls == [(source_method, expected_args, expected_kwargs)]
 
-    @parameterized.expand([(case[0], case[1], case[2], case[3]) for case in DELEGATION_CASES])
+    @parameterized.expand([(case[0], case[1], case[3], case[4]) for case in DELEGATION_CASES])
     def test_source_error_propagates(
         self, _name: str, method: str, args: tuple[Any, ...], kwargs: dict[str, Any]
     ) -> None:
@@ -210,7 +243,7 @@ class TestLocalExecutor:
     def test_access_method_check_refuses_source_without_it(self) -> None:
         with patch.dict(SourceRegistry._sources, {SOURCE_TYPE: _SourceWithoutOptionalCalls()}):
             with pytest.raises(TypeError):
-                LocalExecutor().validate_credentials_for_access_method(SOURCE_TYPE, CONFIG, TEAM_ID, "direct")
+                LocalExecutor().validate(SOURCE_TYPE, CONFIG, TEAM_ID, access_method="direct")
 
 
 POSTGRES_CONFIG = {
