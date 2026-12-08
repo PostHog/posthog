@@ -2016,6 +2016,9 @@ describe('EmailService', () => {
                     [deliveryKeyOf(invocation), team.id, randomUUID(), state, providerMessageId]
                 )
 
+            const deliveryRows = async (): Promise<number> =>
+                Number((await cyclotron.query('SELECT count(*) FROM cyclotron_email_deliveries')).rows[0].count)
+
             const fenceCount = (mode: string, result: string): Promise<number> =>
                 metricValue('cdp_email_delivery_fence_total', { mode, result })
 
@@ -2072,6 +2075,18 @@ describe('EmailService', () => {
                     },
                     null,
                     2,
+                ],
+                [
+                    'no email again when a rerun reaches a sent step with a changed subject',
+                    (sent) => {
+                        sent.state.rerunAttempts = 1
+                        sent.queueParameters = {
+                            ...(sent.queueParameters as CyclotronInvocationQueueParametersEmailType),
+                            subject: 'Another email',
+                        }
+                    },
+                    null,
+                    1,
                 ],
             ])('sends %s', async (_, nextSend, firstFault, accepted) => {
                 invocation.state.globals.event.event = TRANSACTIONAL_EMAIL_EVENT
@@ -2307,6 +2322,7 @@ describe('EmailService', () => {
                         { attachmentStore: bucket.store(), messageDelivery: deliveryOn() }
                     )
                     const before = await fenceCount('shadow', 'skipped_files')
+                    const rowsBefore = await deliveryRows()
                     const admission = new InFlightRegistry({
                         budgetBytes: Number.MAX_SAFE_INTEGER,
                         heapLimitBytes: Number.MAX_SAFE_INTEGER,
@@ -2319,13 +2335,13 @@ describe('EmailService', () => {
                         error: result.error,
                         files: ses.sent.map((sent) => sent.attachments.map((file) => file.filename)),
                         token: ses.sent[0]?.tags.ph_tok,
-                        row: await rowOf(invocation),
+                        rows: (await deliveryRows()) - rowsBefore,
                         counted: (await fenceCount('shadow', 'skipped_files')) - before,
                     }).toEqual({
                         error: undefined,
                         files: [['report.pdf']],
                         token: undefined,
-                        row: undefined,
+                        rows: 0,
                         counted: 1,
                     })
                 } finally {
@@ -2355,12 +2371,18 @@ describe('EmailService', () => {
             })
 
             it('sends an editor test send without a record', async () => {
+                const rowsBefore = await deliveryRows()
+
                 const result = await recording('enforce').executeSendEmail(invocation, true)
 
-                expect({ error: result.error, sent: ses.sent.length, row: await rowOf(invocation) }).toEqual({
+                expect({
+                    error: result.error,
+                    sent: ses.sent.length,
+                    rows: (await deliveryRows()) - rowsBefore,
+                }).toEqual({
                     error: undefined,
                     sent: 1,
-                    row: undefined,
+                    rows: 0,
                 })
             })
 
