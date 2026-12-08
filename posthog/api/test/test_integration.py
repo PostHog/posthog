@@ -6029,6 +6029,7 @@ class TestStripeIntegration:
             ("id_jag", status.HTTP_403_FORBIDDEN, "outlives it"),
             ("impersonation", status.HTTP_403_FORBIDDEN, "impersonating"),
             ("sandbox_origin", status.HTTP_403_FORBIDDEN, "outlives it"),
+            ("wizard_run_token", status.HTTP_403_FORBIDDEN, "outlives it"),
         ],
     )
     @patch("posthog.api.integration.StripeIntegration")
@@ -6050,6 +6051,25 @@ class TestStripeIntegration:
         if caller == "id_jag":
             token = id_jag_access_token(self.user, self.organization, " ".join(["project:read", *stripe_scopes]))
             headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+        elif caller == "wizard_run_token":
+            stripe_settings.WIZARD_CLOUD_RUN_OAUTH_CLIENT_ID = "wizard_run_client"
+            wizard_app = OAuthApplication.objects.create(
+                name="PostHog Wizard",
+                client_id="wizard_run_client",
+                client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+                authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+                redirect_uris="https://example.com/callback",
+                algorithm="RS256",
+            )
+            OAuthAccessToken.objects.create(
+                application=wizard_app,
+                token="pha_wizard_run_token",
+                user=self.user,
+                expires=timezone.now() + timedelta(hours=6),
+                scope=" ".join(stripe_scopes),
+                scoped_teams=[self.team.pk],
+            )
+            headers = {"HTTP_AUTHORIZATION": "Bearer pha_wizard_run_token"}
         elif caller == "impersonation":
             client.force_login(self.user)
             staff = User.objects.create(email="staff@example.com", is_staff=True)

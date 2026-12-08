@@ -168,7 +168,7 @@ from posthog.models.integration.github_audit import GitHubAudit
 from posthog.models.integration.stripe import stripe_signing_secret
 from posthog.models.integration.twitter_ads import TwitterAdsIntegration
 from posthog.models.user_integration import UserIntegration
-from posthog.oauth_provenance import is_id_jag_origin_request, is_sandbox_origin_request
+from posthog.oauth_provenance import get_oauth_client_id, is_id_jag_origin_request, is_sandbox_origin_request
 from posthog.permissions import (
     AccessControlPermission,
     APIScopePermission,
@@ -1556,8 +1556,9 @@ class IntegrationSerializer(serializers.Serializer):
             if validated_data["kind"] == "stripe":
                 # The connect mints a token with StripeIntegration.SCOPES that outlives the caller's credential,
                 # so only a person's own session, key or OAuth grant may start it, never a credential whose access
-                # ends sooner (ID-JAG, workload, task sandbox, job JWT), and a scoped caller must already hold
-                # those scopes. Check before the code exchange creates anything.
+                # ends sooner (ID-JAG, workload, task sandbox, wizard run, job JWT), and a scoped caller must already
+                # hold those scopes. Check before the code exchange creates anything.
+                wizard_run_client_id = settings.WIZARD_CLOUD_RUN_OAUTH_CLIENT_ID
                 if (
                     not isinstance(
                         request.successful_authenticator,
@@ -1565,6 +1566,7 @@ class IntegrationSerializer(serializers.Serializer):
                     )
                     or is_id_jag_origin_request(request)
                     or is_sandbox_origin_request(request)
+                    or (bool(wizard_run_client_id) and get_oauth_client_id(request) == wizard_run_client_id)
                 ):
                     raise PermissionDenied(
                         "This token can't connect Stripe, because the connection gives Stripe a token that outlives it."
