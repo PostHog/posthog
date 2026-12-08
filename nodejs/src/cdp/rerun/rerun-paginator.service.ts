@@ -2,6 +2,7 @@ import { ClickHouseClient } from '@clickhouse/client'
 import { DateTime } from 'luxon'
 import { Counter } from 'prom-client'
 
+import { ClickHouseCredential } from '~/common/clickhouse-credential'
 import { logger } from '~/common/utils/logger'
 
 import { HogFunctionInvocationGlobalsSchema } from '../schema/cyclotron'
@@ -140,6 +141,8 @@ export interface RerunJobContext {
 export class RerunPaginatorService {
     constructor(
         private clickhouse: ClickHouseClient,
+        // Each query sends its auth, so a rotated token in CLICKHOUSE_PASSWORD_FILE is picked up.
+        private clickhouseCredential: ClickHouseCredential,
         private hogFunctionManager: HogFunctionManagerService,
         private hogFlowManager: HogFlowManagerService,
         private invocationResultsRowsService: HogInvocationResultsService,
@@ -531,6 +534,7 @@ export class RerunPaginatorService {
                 invocation_ids: invocationIds,
             },
             format: 'JSONEachRow',
+            auth: await this.clickhouseCredential.auth(),
         })
         const rows = (await result.json()) as { invocation_id: string }[]
         return new Set(rows.map((r) => r.invocation_id))
@@ -576,6 +580,7 @@ export class RerunPaginatorService {
                 requested_status: requestedStatus,
             },
             format: 'JSONEachRow',
+            auth: await this.clickhouseCredential.auth(),
         })
         const rows = (await result.json()) as { invocation_id: string }[]
         return new Set(rows.map((r) => r.invocation_id))
@@ -672,6 +677,7 @@ export class RerunPaginatorService {
                 limit: RERUN_PAGE_SIZE,
             },
             format: 'JSONEachRow',
+            auth: await this.clickhouseCredential.auth(),
         })
 
         return (await result.json()) as InvocationRow[]
