@@ -51,11 +51,27 @@ describe('emailPreviewPersonLogic', () => {
                     }),
                     {
                         type: PropertyFilterType.HogQL,
-                        key: 'id IN (SELECT id FROM raw_persons ORDER BY id LIMIT 10000)',
+                        key: 'id IN (SELECT id FROM raw_persons ORDER BY id ASC LIMIT 10000)',
                     },
                 ],
             })
         )
+        expect(logic.values.previewPerson?.displayName).toBe('Ada')
+    })
+
+    it('can select a default person from the opposite end when the first sample is empty', async () => {
+        const query = jest.spyOn(api, 'query')
+        query.mockResolvedValueOnce({ results: [] })
+        query.mockImplementationOnce(async (request) => ({
+            results: request.properties?.some(
+                (filter: { key: string }) =>
+                    filter.key === 'id IN (SELECT id FROM raw_persons ORDER BY id DESC LIMIT 10000)'
+            )
+                ? [ADA]
+                : [],
+        }))
+
+        await expectLogic(logic, () => logic.actions.loadPersons()).toDispatchActions(['loadPersonsSuccess'])
         expect(logic.values.previewPerson?.displayName).toBe('Ada')
     })
 
@@ -69,28 +85,27 @@ describe('emailPreviewPersonLogic', () => {
         if (error) {
             query.mockRejectedValueOnce(error)
         } else {
-            query.mockResolvedValueOnce({ results: [] })
+            query.mockResolvedValueOnce({ results: [] }).mockResolvedValueOnce({ results: [] })
         }
         query.mockResolvedValueOnce({ results: [['person-sam', { display_name: 'Sam' }, '{"plan":"Pro"}']] } as any)
 
         const { container } = render(createElement(EmailPreviewPersonBar, { templates: [], unresolvedCount: 0 }))
 
-        const picker = await screen.findByRole('button', { name: label })
+        const picker = screen.getByTestId('email-preview-person-picker')
         await waitFor(() => expect(picker).toHaveAttribute('aria-disabled', 'false'))
+        expect(picker).toHaveTextContent(label)
         fireEvent.click(picker)
-        const failureMessage = screen.queryByText(/Couldn't load preview suggestions/)
-        if (error) {
-            expect(failureMessage).toBeVisible()
-        } else {
-            expect(failureMessage).not.toBeInTheDocument()
-        }
+        const instruction = 'Search for a person or fill in a custom person.'
+        expect(
+            screen.getByText(error ? `Couldn't load a person to preview. ${instruction}` : instruction)
+        ).toBeVisible()
         expect(toast).not.toHaveBeenCalled()
 
         fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Sam' } })
-        fireEvent.click(await screen.findByRole('button', { name: 'Sam' }))
+        fireEvent.click(await screen.findByText('Sam'))
         expect(query.mock.lastCall?.[0]).toMatchObject({ kind: NodeKind.ActorsQuery, search: 'Sam' })
         expect(query.mock.lastCall?.[0]).not.toHaveProperty('properties')
-        expect(within(container).getByRole('button', { name: 'Sam' })).toBeVisible()
+        expect(within(container).getByTestId('email-preview-person-picker')).toHaveTextContent('Sam')
     })
 
     it('previews a custom person until someone is picked from search', () => {

@@ -10,19 +10,22 @@ import { AnyPersonScopeFilter, AnyPropertyFilter, PropertyFilterType, PropertyOp
 import { EmailPreviewPerson } from './emailPreview'
 
 const PREVIEW_PERSON_LIMIT = 25
-const DEFAULT_PREVIEW_PERSON_FILTERS: AnyPersonScopeFilter[] = [
-    {
-        key: 'email',
-        type: PropertyFilterType.Person,
-        operator: PropertyOperator.IsSet,
-        value: PropertyOperator.IsSet,
-    },
-    {
-        type: PropertyFilterType.HogQL,
-        // The person table is sorted by team and ID, so this caps the candidate read before filtering on email.
-        key: 'id IN (SELECT id FROM raw_persons ORDER BY id LIMIT 10000)',
-    },
-]
+
+function previewPersonSampleFilters(order: 'ASC' | 'DESC'): AnyPersonScopeFilter[] {
+    return [
+        {
+            key: 'email',
+            type: PropertyFilterType.Person,
+            operator: PropertyOperator.IsSet,
+            value: PropertyOperator.IsSet,
+        },
+        {
+            type: PropertyFilterType.HogQL,
+            // The person table is sorted by team and ID, so it can stop reading candidates before testing for email.
+            key: `id IN (SELECT id FROM raw_persons ORDER BY id ${order} LIMIT 10000)`,
+        },
+    ]
+}
 
 export interface PreviewPerson extends EmailPreviewPerson {
     displayName: string
@@ -297,6 +300,7 @@ export const emailPreviewPersonLogic = kea<emailPreviewPersonLogicType>([
                 loadPersons: async (_: void, breakpoint) => {
                     // A host hands over its audience right after mounting, so only the last lookup runs.
                     await breakpoint(1)
+                    const { audience } = values
                     const query: ActorsQuery = {
                         kind: NodeKind.ActorsQuery,
                         // Attributes the query in the ClickHouse query log. Without it the backend
@@ -305,13 +309,21 @@ export const emailPreviewPersonLogic = kea<emailPreviewPersonLogicType>([
                         tags: { productKey: ProductKey.WORKFLOWS },
                         // Audiences only offer person-scoped filters, which is all an actors query accepts.
                         // Without one, someone with no email address makes a poor preview of an email.
-                        properties: values.audience ?? DEFAULT_PREVIEW_PERSON_FILTERS,
+                        properties: audience ?? previewPersonSampleFilters('ASC'),
                         select: ['id', 'person_display_name -- Person', 'properties'],
                         limit: PREVIEW_PERSON_LIMIT,
                     }
                     let response
                     try {
                         response = await api.query<ActorsQuery>(query)
+                        // Anonymous and historical rows can fill the first sample, so try the opposite end once.
+                        if (audience === null && !response.results?.length) {
+                            breakpoint()
+                            response = await api.query<ActorsQuery>({
+                                ...query,
+                                properties: previewPersonSampleFilters('DESC'),
+                            })
+                        }
                     } catch (error) {
                         // A failure from a lookup that a newer one replaced must not end the newer one's loading.
                         breakpoint()

@@ -35,9 +35,11 @@ export function EmailPreviewPersonBar({
                     closeOnClickInside={false}
                     overlay={
                         <div className="ph-no-capture flex flex-col gap-2 p-1 w-64">
-                            {personsFailed && (
+                            {(personsFailed || !previewPerson) && (
                                 <span className="text-muted text-xs">
-                                    Couldn't load preview suggestions. Search for a person or enter custom values.
+                                    {personsFailed
+                                        ? "Couldn't load a person to preview. Search for a person or fill in a custom person."
+                                        : 'Search for a person or fill in a custom person.'}
                                 </span>
                             )}
                             <PersonSearch
