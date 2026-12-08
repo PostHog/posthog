@@ -9267,7 +9267,10 @@ class HogFlowViewSet(
 
             serializer = HogFlowScheduleSerializer(data=request.data, context=self.get_serializer_context())
             serializer.is_valid(raise_exception=True)
-            self._require_replay_vision_caller_access(request, self._edit_state().actions)
+            actions = self._edit_state().actions
+            self._require_replay_vision_caller_access(request, actions)
+            # Scheduling an A/B broadcast starts the experiment of its one send.
+            _refuse_launch_without_experiment_access({"request": request}, self.team, cast(list[dict], actions))
             try:
                 schedule = create_schedule(
                     team_id=self.team_id,
@@ -9317,8 +9320,10 @@ class HogFlowViewSet(
             schedule, data=request.data, partial=True, context=self.get_serializer_context()
         )
         serializer.is_valid(raise_exception=True)
+        actions = self._edit_state().actions
         if "variables" in serializer.validated_data:
-            self._require_replay_vision_caller_access(request, self._edit_state().actions)
+            self._require_replay_vision_caller_access(request, actions)
+        _refuse_launch_without_experiment_access({"request": request}, self.team, cast(list[dict], actions))
         previous = schedule
         try:
             schedule = update_schedule(

@@ -28,6 +28,8 @@ from posthog.constants import AvailableFeature
 from posthog.jwt import PosthogJwtAudience
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import ActivityLog
+from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.settings import CDP_API_URL
 
 from products.access_control.backend.models.access_control import AccessControl
@@ -82,12 +84,17 @@ class TestHogFlowScheduleAPI(APIBaseTest):
         return f"/api/projects/{self.team.id}/hog_flows/{workflow_id}/schedules/{schedule_id}/"
 
     @parameterized.expand(
-        [("one_time", "FREQ=DAILY;COUNT=1", status.HTTP_201_CREATED), ("recurring", "FREQ=WEEKLY;BYDAY=MO", 400)]
+        [
+            ("one_time", "FREQ=DAILY;COUNT=1", status.HTTP_201_CREATED, ["*"]),
+            ("recurring", "FREQ=WEEKLY;BYDAY=MO", 400, ["*"]),
+            ("a_key_without_experiment_write", "FREQ=DAILY;COUNT=1", 400, ["hog_flow:write", "person:read"]),
+        ]
     )
     @unittest.mock.patch("products.workflows.backend.services.ab_tests.feature_enabled_or_false", return_value=True)
     def test_an_ab_test_broadcast_starts_its_experiment_only_on_a_one_time_schedule(
-        self, _name, rrule, expected, _flag
+        self, _name, rrule, expected, scopes, _flag
     ):
+        arms = [{"key": "control", "weight": 50}, {"key": "test", "weight": 50}]
         workflow = HogFlow.objects.create(
             team=self.team,
             name="Launch",
@@ -96,11 +103,24 @@ class TestHogFlowScheduleAPI(APIBaseTest):
             trigger=BATCH_TRIGGER,
             actions=[
                 {"id": "trigger_node", "type": "trigger", "config": BATCH_TRIGGER},
-                {"id": "ab", "type": "ab_test", "config": {"metric": "clicks", "mode": "pilot"}},
+                {"id": "ab", "type": "ab_test", "config": {"arms": arms, "metric": "clicks", "mode": "pilot"}},
+                {"id": "control_email", "type": "function_email", "config": {}},
+                {"id": "test_email", "type": "function_email", "config": {}},
+            ],
+            edges=[
+                {"from": "ab", "to": "control_email", "type": "branch", "index": 0},
+                {"from": "ab", "to": "test_email", "type": "branch", "index": 1},
             ],
         )
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(label="key", user=self.user, secure_value=hash_key_value(key), scopes=scopes)
 
-        response = self.client.post(self._schedules_url(workflow.id), {**SCHEDULE_DATA, "rrule": rrule}, format="json")
+        response = self.client.post(
+            self._schedules_url(workflow.id),
+            {**SCHEDULE_DATA, "rrule": rrule},
+            format="json",
+            headers={"authorization": f"Bearer {key}"},
+        )
 
         assert response.status_code == expected, response.json()
         if expected == status.HTTP_201_CREATED:
