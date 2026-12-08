@@ -473,7 +473,7 @@ class ClickHousePrinter(BasePrinter):
             if unit.value.lower() not in DATE_UNIT_KEYWORDS:
                 units = ", ".join(sorted(DATE_UNIT_KEYWORDS))
                 raise QueryError(f"Unsupported unit in {node.name}: '{unit.value}'. Use one of: {units}")
-            return f"{relevant_clickhouse_name}({args[2]}, toInterval{unit.value.capitalize()}({args[1]}))"
+            args = [args[2], f"toInterval{unit.value.capitalize()}({args[1]})"]
 
         if node.name == "trimLeft" and len(args) == 2:
             return f"trim(LEADING {args[1]} FROM {args[0]})"

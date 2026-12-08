@@ -3726,6 +3726,11 @@ class TestPrinter(BaseTest):
                 "dateSub(toDateOrNull(%(hogql_val_1)s), toIntervalWeek(1))",
             ),
             (
+                "keeps_filter_clause",
+                "dateSub(DAY, 7, toDate('2018-01-01')) FILTER (WHERE 1)",
+                "dateSub(toDateOrNull(%(hogql_val_1)s), toIntervalDay(7)) FILTER (WHERE 1)",
+            ),
+            (
                 "interval_form",
                 "dateSub(toDate('2018-01-01'), INTERVAL 7 DAY)",
                 "dateSub(toDateOrNull(%(hogql_val_0)s), toIntervalDay(7))",
