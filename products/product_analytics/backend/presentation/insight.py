@@ -999,6 +999,9 @@ class InsightSerializer(InsightBasicSerializer):
             # A tile add reads the dashboard's share state, which share enable changes under the dashboard
             # lock, and share enable locks the dashboard before the insight.
             lock_dashboards_for_tile_add(validated_data["dashboards"])
+        elif "query" in validated_data:
+            # The query check reads each dashboard's filters, which a dashboard edit changes under this lock.
+            lock_dashboards_for_tile_add(list(instance.dashboard_tiles.values_list("dashboard_id", flat=True)))
         try:
             instance.refresh_from_db(
                 from_queryset=Insight.objects_including_soft_deleted.select_related(
