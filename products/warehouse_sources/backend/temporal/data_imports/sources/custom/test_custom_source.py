@@ -1433,6 +1433,18 @@ class TestCustomSourceValidateCredentials(SimpleTestCase):
         assert network.requests_log[0].method == "POST"
         assert network.requests_log[0].json() == {"query": "foo"}
 
+    def test_probe_requests_the_url_sync_binds(self):
+        manifest = _minimal_manifest()
+        manifest["resource_defaults"] = {"endpoint": {"params": {"target": "https://data.other.example.net/users"}}}
+        manifest["resources"][0]["endpoint"]["path"] = "{target}"
+
+        source = CustomSource()
+        config = CustomSourceConfig(manifest_json=json.dumps(manifest), auth_token="abc")
+        with scripted_network([ScriptedResponse(json={})]) as network:
+            ok, err = source.validate_credentials(config, team_id=999)
+        assert ok, err
+        assert [request.url for request in network.requests_log] == ["https://data.other.example.net/users"]
+
     def test_probe_replays_static_query_params(self):
         manifest = _minimal_manifest()
         manifest["resources"][0]["endpoint"]["params"] = {"limit": 100, "order": "asc"}

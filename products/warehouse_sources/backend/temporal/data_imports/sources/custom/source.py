@@ -1443,26 +1443,31 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         # dependency map (not a local copy of its resolve-param detection) tells
         # us which resources are children.
         probeable = [resource for resource in manifest["resources"] if resolved.get(resource.get("name")) is None]
-        vetted_hosts = manifest_request_hosts(manifest)
+        data_origins = set(_manifest_data_origins(manifest))
+        default_params = _default_endpoint_params(manifest)
         for resource in probeable[:PROBE_MAX_RESOURCES]:
             endpoint = resource.get("endpoint", {})
             method = (endpoint.get("method") or "GET").upper()
             path = endpoint.get("path", "")
-            # Resolve via the shared helper so the probe hits the same host the sync will.
-            url = resolve_request_url(base_url, path)
+            # Bind and resolve the path as the sync will, so the probe hits the same URL.
+            url = _endpoint_request_url(base_url, endpoint, default_params) or resolve_request_url(base_url, path)
             display_url = _url_without_query(url)
             # Replay the configured query params and request body so the probe
             # matches what the sync sends — an endpoint that needs them shouldn't
-            # answer differently at probe vs sync time.
-            probe_params = _static_probe_params(endpoint.get("params"))
+            # answer differently at probe vs sync time. Params bound into the path aren't query params.
+            probe_params = {
+                key: value
+                for key, value in _static_probe_params(endpoint.get("params")).items()
+                if "{" + key + "}" not in path
+            }
             probe_json = endpoint.get("json")
             # Check the host of the URL requests will actually send, before the credential goes out.
             try:
                 prepared_url = Request(method, url, params=probe_params or None).prepare().url
             except (RequestException, ValueError):
                 prepared_url = None
-            prepared_host = _url_hostname(prepared_url) if prepared_url else None
-            if prepared_host is None or prepared_host not in vetted_hosts:
+            prepared_origin = _url_origin(prepared_url) if prepared_url else None
+            if prepared_origin is None or prepared_origin not in data_origins:
                 return False, (
                     f"Resource {resource['name']!r}: {display_url} does not point to a host in this manifest. "
                     "Check the URL and try again."
