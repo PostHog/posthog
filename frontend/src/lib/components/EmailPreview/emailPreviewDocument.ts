@@ -13,11 +13,54 @@ const OUTSIDE_THE_POLICY =
 // The dashboard's own parser reads every tag it is given, and some browser releases let a referrer policy in parsed
 // markup reach the dashboard. So these tags leave the raw text before that parser sees it. Anything else in a meta or
 // link tag that names one of these words goes too, which costs a preview nothing.
-const RAW_META_OR_LINK = /<(?:meta|link)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi
+const RAW_META_OR_LINK_START = /<(?:meta|link)\b/gi
 const NAMES_OUTSIDE_THE_POLICY = /referrer|refresh|preconnect|prefetch|prerender/i
+const TAG_WHITESPACE = /[\t\n\f\r ]/
 
+// Where the tag starting at `start` ends, read the way the HTML tokenizer reads it: a quote opens a value only after
+// `=`. -1 when the text ends first, and then the tokenizer drops that tag along with everything after it.
+function tagEnd(html: string, start: number): number {
+    let i = start + 1
+    while (i < html.length) {
+        if (html[i] === '>') {
+            return i + 1
+        }
+        if (html[i] !== '=') {
+            i++
+            continue
+        }
+        i++
+        while (i < html.length && TAG_WHITESPACE.test(html[i])) {
+            i++
+        }
+        if (html[i] === '"' || html[i] === "'") {
+            const close = html.indexOf(html[i], i + 1)
+            if (close === -1) {
+                return -1
+            }
+            i = close + 1
+        }
+    }
+    return -1
+}
+
+// One pass over the text, so a crafted email of unclosed tags can't make it rescan the rest from every tag.
 function withoutRawTagsOutsideThePolicy(html: string): string {
-    return html.replace(RAW_META_OR_LINK, (tag) => (NAMES_OUTSIDE_THE_POLICY.test(tag) ? '' : tag))
+    const starts = new RegExp(RAW_META_OR_LINK_START.source, RAW_META_OR_LINK_START.flags)
+    let output = ''
+    let copied = 0
+    for (let match = starts.exec(html); match; match = starts.exec(html)) {
+        const end = tagEnd(html, match.index)
+        if (end === -1) {
+            break
+        }
+        if (NAMES_OUTSIDE_THE_POLICY.test(html.slice(match.index, end))) {
+            output += html.slice(copied, match.index)
+            copied = end
+        }
+        starts.lastIndex = end
+    }
+    return output + html.slice(copied)
 }
 
 // A doctype at the very start decides the rendering mode, so the policy goes right after it. Only the whitespace the
