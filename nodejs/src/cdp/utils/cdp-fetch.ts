@@ -2,7 +2,7 @@ import { DateTime } from 'luxon'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { Counter, Histogram } from 'prom-client'
 
-import { fetchAttribution } from '~/common/utils/fetch-attribution'
+import { destinationProxyScope, fetchAttribution } from '~/common/utils/fetch-attribution'
 import { logger } from '~/common/utils/logger'
 import { FetchOptions, FetchResponse, InvalidRequestError, SecureRequestError, fetch } from '~/common/utils/request'
 import { tryCatch } from '~/common/utils/try-catch'
@@ -206,7 +206,9 @@ export async function cdpTrackedFetch({
     const origin = loggableOrigin(url)
     const doFetch = async () => {
         const result = await fetchAttribution.run({ teamId, hogFunctionId, templateId }, () =>
-            tryCatch(async () => await fetch(url, { maxResponseBytes: MAX_FETCH_RESPONSE_BYTES, ...fetchParams }))
+            destinationProxyScope.run(true, () =>
+                tryCatch(async () => await fetch(url, { maxResponseBytes: MAX_FETCH_RESPONSE_BYTES, ...fetchParams }))
+            )
         )
         scrubUrlFromError(result[0], url, origin ?? '<url>')
         return result
