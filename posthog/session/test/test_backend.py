@@ -1,6 +1,7 @@
 import uuid
 from datetime import timedelta
 from importlib import import_module
+from typing import cast
 
 from posthog.test.base import BaseTest, NonAtomicBaseTest
 
@@ -200,7 +201,7 @@ class TestSessionStore(BaseTest):
         new.create()
 
         self.assertEqual(
-            session_public_id(session_stored_key(store)), uuid.uuid5(SESSION_PUBLIC_ID_NAMESPACE, cookie_key)
+            session_public_id(cast(str, session_stored_key(store))), uuid.uuid5(SESSION_PUBLIC_ID_NAMESPACE, cookie_key)
         )
         self.assertEqual(session_stored_key(new), hashed_session_key(new.session_key))
 

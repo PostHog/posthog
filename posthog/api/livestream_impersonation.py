@@ -16,6 +16,7 @@ from posthog.dataclasses import frozen
 from posthog.models.oauth import OAuthAccessToken
 from posthog.scopes.checks import scopes_not_covered
 from posthog.session.activity import session_public_id
+from posthog.session.keys import row_key_forms
 from posthog.session.models import Session
 from posthog.utils import get_safe_cache, safe_cache_set
 
@@ -144,6 +145,10 @@ class LivestreamImpersonation:
             stored_key = get_safe_cache(f"livestream_impersonation_session:{source_id}")
             if not isinstance(stored_key, str):
                 return False
-            source = cls._from_row(cls._live_rows().filter(session_key=stored_key).first(), user_id, impersonated_by_id)
-            return source is not None and source.source_id == source_id
+            # The binding names the row by the column value it had when the claim was issued.
+            # `hash_session_keys` can convert the row after that, so the row is read under both forms.
+            if str(session_public_id(stored_key)) != source_id:
+                return False
+            row = cls._live_rows().filter(session_key__in=row_key_forms(stored_key)).first()
+            return cls._from_row(row, user_id, impersonated_by_id) is not None
         return False

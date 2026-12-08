@@ -4,6 +4,7 @@ Hybrid session-cache storage to avoid race conditions when concurrent requests o
 
 from typing import Any, Optional
 
+from django.conf import settings
 from django.contrib.sessions.backends.base import SessionBase
 from django.core.cache import cache
 
@@ -23,14 +24,12 @@ class SessionCache:
         self.session = session
         self.session_key = session.session_key
 
-    def _get_cache_key(self, key: str) -> str:
-        session_part = hashed_session_key(self.session_key) if self.session_key else None
-        return f"{self.CACHE_KEY_PREFIX}:{session_part}:{key}"
-
     def _cache_keys(self, key: str) -> list[str]:
-        # A pod on older code wrote under the session key itself. Reads and deletes cover that entry
-        # too, so a value that such a pod stored is found and removed.
-        return [self._get_cache_key(key), f"{self.CACHE_KEY_PREFIX}:{self.session_key}:{key}"]
+        """The cache key in use, then the key of the other form. Pods agree on the form in use while
+        `SESSION_STORE_HASHED_KEYS` has one value, and a pod on older code only knows the session key."""
+        digest_part = hashed_session_key(self.session_key) if self.session_key else None
+        keys = [f"{self.CACHE_KEY_PREFIX}:{digest_part}:{key}", f"{self.CACHE_KEY_PREFIX}:{self.session_key}:{key}"]
+        return keys if settings.SESSION_STORE_HASHED_KEYS else keys[::-1]
 
     def set(
         self,
@@ -40,7 +39,10 @@ class SessionCache:
         store_in_session: bool = True,
     ) -> None:
         """Store value in cache (and optionally session)."""
-        cache.set(self._get_cache_key(key), value, timeout=timeout)
+        in_use, other = self._cache_keys(key)
+        cache.set(in_use, value, timeout=timeout)
+        # A pod with the other value of the setting can have written an older value there.
+        cache.delete(other)
 
         if store_in_session:
             self.session[key] = value
