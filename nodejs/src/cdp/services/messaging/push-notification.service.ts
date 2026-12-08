@@ -26,6 +26,7 @@ import {
     getVerifiedDevicePushSubscriptions,
     pushRecipientOtherThanRunPerson,
     runDistinctIdMatching,
+    strictestVerificationMode,
 } from '../../utils/push-subscription-utils'
 import { IntegrationManagerService } from '../managers/integration-manager.service'
 import { PersonsManagerService } from '../managers/persons-manager.service'
@@ -38,6 +39,7 @@ import {
     normalizeApnsError,
     normalizeFcmError,
 } from './push-notification-errors'
+import { PushVerificationModesService } from './push-verification-modes.service'
 
 const pushNotificationSentCounter = new Counter({
     name: 'push_notification_sent_total',
@@ -62,6 +64,20 @@ const pushNotificationSkippedCounter = new Counter({
     help: 'Push sends not delivered without an outright failure, by platform and reason. no_token = the recipient never registered a device; unregistered = the provider reported the token dead and it was removed; no_person = the distinct id the step named has no person.',
     labelNames: ['platform', 'reason'],
 })
+
+const unverifiedWorkflowDeviceCounter = new Counter({
+    name: 'push_notification_unverified_workflow_device_total',
+    help: 'Devices a workflow push found on an app id whose channels require identity verification, but not bound to this project, app and distinct id. unbound = registered without a binding; mismatched = bound to another identity. Enforce mode skips them.',
+    labelNames: ['platform', 'reason', 'binding_mode'],
+})
+
+export type WorkflowDeviceBindingMode = 'off' | 'shadow' | 'enforce'
+
+/** An unrecognized mode reads as `shadow`, so a typo in the env neither drops devices nor hides the count. */
+export function parseWorkflowDeviceBindingMode(value: string | undefined): WorkflowDeviceBindingMode {
+    const mode = (value ?? '').trim().toLowerCase()
+    return mode === 'off' || mode === 'enforce' ? mode : 'shadow'
+}
 
 const pushNotificationSendDurationMs = new Histogram({
     name: 'push_notification_send_duration_ms',
@@ -273,7 +289,9 @@ export class PushNotificationService {
         private personsManager: PersonsManagerService,
         private workflowsActivationReporter: Pick<WorkflowsActivationReporter, 'reportPushSent'>,
         private messageAssetsService?: MessageAssetsService,
-        private deviceBindingKeys = ''
+        private deviceBindingKeys = '',
+        private verificationModes?: Pick<PushVerificationModesService, 'strictestFor'>,
+        private workflowDeviceBindingMode: WorkflowDeviceBindingMode = 'off'
     ) {}
 
     // Both Valkey calls for the APNs token are failOpen, so an outage turns every send into a fresh mint —
@@ -659,21 +677,55 @@ export class PushNotificationService {
     }
 
     // A transactional push can carry a sign-in code, so it reaches only devices whose owner proved who they are when
-    // registering for this exact project, app and distinct ID. A workflow push reads every registered device.
-    private devicesFor(
+    // registering for this exact project, app and distinct ID. A workflow push does the same on an app id whose channels
+    // require verification once the binding mode is enforce. Until then it reads every registered device, so devices
+    // registered before bindings existed keep receiving while they re-register.
+    private async devicesFor(
         invocation: CyclotronJobInvocationHogFunction,
         recipient: PushRecipient,
-        appIdentifier: string
-    ): DeviceSubscription[] {
-        if (invocation.state.transactionalPush !== true) {
-            return getDevicePushSubscriptions(recipient.properties, appIdentifier, this.encryptedFields)
+        integration: IntegrationType,
+        appIdentifier: string,
+        platform: PushPlatform
+    ): Promise<DeviceSubscription[]> {
+        const verifiedDevices = () =>
+            getVerifiedDevicePushSubscriptions(
+                recipient.properties,
+                { teamId: invocation.teamId, appIdentifier, distinctId: recipient.distinctId },
+                this.encryptedFields,
+                this.deviceBindingKeys
+            )
+        if (invocation.state.transactionalPush === true) {
+            return verifiedDevices()
         }
-        return getVerifiedDevicePushSubscriptions(
-            recipient.properties,
-            { teamId: invocation.teamId, appIdentifier, distinctId: recipient.distinctId },
-            this.encryptedFields,
-            this.deviceBindingKeys
-        )
+        const devices = getDevicePushSubscriptions(recipient.properties, appIdentifier, this.encryptedFields)
+        const bindingMode = this.workflowDeviceBindingMode
+        if (bindingMode === 'off' || !this.verificationModes || devices.length === 0) {
+            return devices
+        }
+        let teamMode: string
+        try {
+            teamMode = await this.verificationModes.strictestFor(invocation.teamId, appIdentifier)
+        } catch (error) {
+            if (bindingMode === 'enforce') {
+                throw error
+            }
+            return devices
+        }
+        // The step's own channel counts at once, before the cached team lookup catches up with an edit.
+        if (strictestVerificationMode([teamMode, integration.config.push_identity_verification]) !== 'required') {
+            return devices
+        }
+        const verified = verifiedDevices()
+        const verifiedTokens = new Set(verified.map((device) => device.token))
+        for (const device of devices) {
+            if (!verifiedTokens.has(device.token)) {
+                const bound = recipient.properties?.[deviceBindingKey(appIdentifier, device.token)] !== undefined
+                unverifiedWorkflowDeviceCounter
+                    .labels({ platform, reason: bound ? 'mismatched' : 'unbound', binding_mode: bindingMode })
+                    .inc()
+            }
+        }
+        return bindingMode === 'enforce' ? verified : devices
     }
 
     private deviceKind(invocation: CyclotronJobInvocationHogFunction): string {
@@ -696,7 +748,7 @@ export class PushNotificationService {
             throw new Error('Firebase integration is missing project_id or access_token')
         }
 
-        const subscriptions = this.devicesFor(invocation, recipient, projectId)
+        const subscriptions = await this.devicesFor(invocation, recipient, integration, projectId, 'fcm')
 
         if (subscriptions.length === 0) {
             skipMessages.push(
@@ -834,7 +886,7 @@ export class PushNotificationService {
             throw new Error('APNS integration is missing required fields: signing_key, key_id, team_id, or bundle_id')
         }
 
-        const subscriptions = this.devicesFor(invocation, recipient, bundleId)
+        const subscriptions = await this.devicesFor(invocation, recipient, integration, bundleId, 'apns')
 
         if (subscriptions.length === 0) {
             skipMessages.push(

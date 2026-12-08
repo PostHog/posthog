@@ -18,6 +18,19 @@ const DEVICE_BINDING_MAC_PURPOSE = 'posthog:workflows:push_device_binding'
 
 const DEVICE_BINDING_PATTERN = new RegExp(`^v${DEVICE_BINDING_VERSION}\\.[0-9a-f]{64}$`)
 
+const VERIFICATION_MODE_PRECEDENCE: Record<string, number> = { disabled: 0, optional: 1, required: 2 }
+
+export function strictestVerificationMode(modes: unknown[]): string {
+    let strictest = 'disabled'
+    for (const mode of modes) {
+        const candidate = typeof mode === 'string' ? mode : 'disabled'
+        if ((VERIFICATION_MODE_PRECEDENCE[candidate] ?? 0) > (VERIFICATION_MODE_PRECEDENCE[strictest] ?? 0)) {
+            strictest = candidate
+        }
+    }
+    return strictest
+}
+
 /** Upper bound on devices addressed for one person and app in a single send. */
 export const MAX_DEVICE_TOKENS_PER_APP = 20
 
