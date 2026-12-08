@@ -414,7 +414,7 @@ describe('createFeatureFlagHooks batch check', () => {
         const firstBatch = `flagBatchNoted:7:${NOW}` as `flagBatchNoted:${string}`
 
         await batchNotesForCreatesAt(context, [0, 1, 2, 3, 4])
-        expect(await cache.get(firstBatch)).toBe(true)
+        expect(await cache.get(firstBatch)).toEqual(expect.any(Number))
 
         await batchNotesForCreatesAt(context, [14])
         expect(await cache.get(firstBatch)).toBeUndefined()

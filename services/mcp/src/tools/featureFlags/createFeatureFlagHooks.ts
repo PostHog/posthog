@@ -114,7 +114,7 @@ async function isNewBatch(context: Context): Promise<boolean> {
         if (createdAt.length < BATCH_SIZE) {
             return false
         }
-        return await context.cache.setIfAbsent(batchNotedKey(projectId, startedAt), true)
+        return await context.cache.setIfAbsent(batchNotedKey(projectId, startedAt), now)
     } catch {
         return false
     }

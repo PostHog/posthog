@@ -110,7 +110,7 @@ export type State = {
     Record<PrefixedString<'inboxForYouCount'>, number | undefined> &
     Record<PrefixedString<'inboxForYouCountFetchedAt'>, number | undefined> &
     Record<PrefixedString<'flagBatch'>, FlagCreateBatch | undefined> &
-    Record<PrefixedString<'flagBatchNoted'>, boolean | undefined>
+    Record<PrefixedString<'flagBatchNoted'>, number | undefined>
 
 export type Env = {
     /**
