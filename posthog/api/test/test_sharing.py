@@ -3262,6 +3262,62 @@ class TestSharedPagesNeedAccessToTheirInsights(APIBaseTest):
             assert response.status_code == status.HTTP_200_OK, response.content
             assert SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
 
+    @parameterized.expand([("denied_table", False), ("allowed", True)])
+    def test_insight_bulk_restore_keeps_tiles_hidden_on_shared_dashboards_where_the_gate_refuses(
+        self, _name: str, tile_restored: bool
+    ):
+        sql = "SELECT body FROM logs" if _name == "denied_table" else "SELECT 1"
+        AccessControl.objects.create(team=self.team, resource="logs", access_level="none")
+        insight = Insight.objects.create(
+            team=self.team,
+            query={"kind": "DataTableNode", "source": {"kind": "HogQLQuery", "query": sql}},
+            created_by=self.user,
+            deleted=True,
+        )
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        tile = DashboardTile.objects.create(dashboard=dashboard, insight=insight, deleted=True)
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/insights/bulk_restore/", {"ids": [insight.id]}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        tile.refresh_from_db()
+        assert tile.deleted is not tile_restored
+
+    @parameterized.expand([("dashboard",), ("notebook",), ("notebook_save",)])
+    def test_denial_names_the_hidden_insight_not_the_tables_it_reads(self, kind: str):
+        AccessControl.objects.create(team=self.team, resource="logs", access_level="none")
+        self.restricted.query = {
+            "kind": "DataTableNode",
+            "source": {"kind": "HogQLQuery", "query": "SELECT body FROM logs"},
+        }
+        self.restricted.save()
+        if kind == "dashboard":
+            dashboard = Dashboard.objects.create(team=self.team, created_by=self.owner)
+            DashboardTile.objects.create(dashboard=dashboard, insight=self.restricted)
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/sharing", {"enabled": True}
+            )
+        elif kind == "notebook":
+            notebook = self._notebook([self.restricted])
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/sharing", {"enabled": True}
+            )
+        else:
+            notebook = self._notebook([])
+            SharingConfiguration.objects.create(team=self.team, notebook=notebook, enabled=True)
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}",
+                {"content": self._embeds([self.restricted]), "version": notebook.version},
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        message = str(response.json())
+        assert self.restricted.short_id in message
+        assert "`logs`" not in message
+
     @parameterized.expand(
         [
             ("dashboard", "restricted", True),

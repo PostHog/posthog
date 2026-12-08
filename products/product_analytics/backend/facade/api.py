@@ -25,6 +25,9 @@ from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.product_analytics.backend import logic
 from products.product_analytics.backend.facade.contracts import (
     AgentInsightRead,
@@ -349,6 +352,53 @@ def insight_ids_modified_since(*, team_ids: Collection[int], since: datetime) ->
 def insight_ids_by_short_ids(*, team_id: int, short_ids: Collection[str]) -> set[int]:
     """Ids of the live insights of this team with these short ids, in one query. Unknown short ids are left out."""
     return logic.insight_ids_by_short_ids(team_id=team_id, short_ids=short_ids)
+
+
+def insight_ids_by_short_ids_including_deleted(*, team_id: int, short_ids: Collection[str]) -> set[int]:
+    """Ids of this team's insights with these short ids, deleted ones included, in one query."""
+    if not short_ids:
+        return set()
+    return set(
+        Insight.objects_including_soft_deleted.filter(team_id=team_id, short_id__in=list(short_ids)).values_list(
+            "id", flat=True
+        )
+    )
+
+
+def insight_queries_including_deleted(*, project_id: int, insight_ids: Collection[int]) -> dict[int, JsonValue]:
+    """The saved query of each of these insights in the project's environments, deleted ones included."""
+    if not insight_ids:
+        return {}
+    rows = Insight.objects_including_soft_deleted.filter(team__project_id=project_id, id__in=list(insight_ids))
+    return dict(rows.values_list("id", "query"))
+
+
+def insight_short_ids_hidden_from_user(
+    *, project_id: int, user_id: int, insight_ids: Collection[int]
+) -> dict[int, str]:
+    """The short id of each of these insights in the project's environments that the user may not view, deleted
+    ones included. Each insight resolves under the rules of its own environment."""
+    if not insight_ids:
+        return {}
+    rows = list(
+        Insight.objects_including_soft_deleted.filter(
+            team__project_id=project_id, id__in=list(insight_ids)
+        ).values_list("id", "short_id", "team_id", "created_by_id")
+    )
+    subject = Subject(user_id=user_id)
+    can_view = authorization.check(
+        [
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.INSIGHT, id=str(insight_id), project_id=team_id, created_by_id=created_by_id
+                ),
+                action=Action.VIEW,
+                subject=subject,
+            )
+            for insight_id, _, team_id, created_by_id in rows
+        ]
+    )
+    return {insight_id: short_id for (insight_id, short_id, _, _), allowed in zip(rows, can_view) if not allowed}
 
 
 def insight_ids_named_like(*, team_id: int, search: str) -> set[int]:

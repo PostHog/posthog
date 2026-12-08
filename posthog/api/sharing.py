@@ -414,19 +414,20 @@ class SharingConfigurationSerializer(UserAccessControlSerializerMixin, serialize
 def _publish_access_error(user: User, team: Team, config: SharingConfiguration) -> str | None:
     """Why the user may not enable this share, or None when they may. The link serves the shared
     queries and every insight a shared dashboard or notebook shows, so the publisher must be able
-    to run and view all of them."""
-    if denied_resources := denied_resources_in_share(user, team, config):
-        denied_names = ", ".join(f"`{name}`" for name in denied_resources)
-        return (
-            f"Can't enable sharing: you don't have access to {denied_names}, "
-            "which the shared queries use. Ask an admin for access, or remove those queries first."
-        )
+    to run and view all of them. Insights come first, because a table error could name a table
+    that only an insight the user can't view reads."""
     if hidden_insights := insights_hidden_in_share(user, team, config):
         shared_kind = "dashboard" if config.dashboard_id else "notebook"
         hidden_names = ", ".join(f"`{name}`" for name in hidden_insights)
         return (
             f"Can't enable sharing: you don't have access to the insights {hidden_names}, "
             f"which this {shared_kind} shows. Ask an admin for access, or remove those insights first."
+        )
+    if denied_resources := denied_resources_in_share(user, team, config):
+        denied_names = ", ".join(f"`{name}`" for name in denied_resources)
+        return (
+            f"Can't enable sharing: you don't have access to {denied_names}, "
+            "which the shared queries use. Ask an admin for access, or remove those queries first."
         )
     return None
 

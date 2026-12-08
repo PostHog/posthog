@@ -779,20 +779,32 @@ def insights_with_dashboard_edit_access(
 def restore_tiles_for_insights(insight_ids: Collection[int], *, user_access_control: UserAccessControl) -> None:
     """Re-activate soft-deleted tiles of these insights, on live dashboards the requester may edit.
 
+    A tile stays hidden where the shared-dashboard publish gate would refuse to add its insight,
+    because the restore puts the insight back on that dashboard's public link or subscription.
     Run inside the caller's transaction: it is one half of restoring the insights themselves.
     Tiles removed before the delete may also reappear; acceptable for the immediate-undo case
     this backs.
     """
+    from posthog.api.sharing_publish_gate import insight_add_error
+
     candidate_tiles = list(
         DashboardTile.objects_including_soft_deleted.filter(
             insight_id__in=insight_ids, deleted=True, dashboard__deleted=False
-        ).select_related("dashboard")
+        ).select_related("dashboard", "insight")
     )
     access_by_team = _dashboard_edit_access_by_team([tile.dashboard for tile in candidate_tiles], user_access_control)
     restorable_tile_ids = [
         tile.id
         for tile in candidate_tiles
         if access_by_team[tile.dashboard.team_id].check_access_level_for_object(tile.dashboard, "editor")
+        and insight_add_error(
+            user_access_control.user,
+            _to_summary(tile.dashboard),
+            tile.insight.query if tile.insight else None,
+            user_access_control,
+            insight_id=tile.insight_id,
+        )
+        is None
     ]
     if restorable_tile_ids:
         insight_membership_logic.restore_tiles(restorable_tile_ids)
