@@ -228,11 +228,14 @@ def test_prepare_keeps_patches_and_paths_local() -> None:
 
     payload = _items(_prepare(_publisher(), [case]))[0].to_dict()["payload"]
 
-    assert payload["output"] == {"git_changes": summary, "answer": "Done"}
+    assert payload["output"] == {
+        "messages": [{"role": "assistant", "content": "tool output"}],
+        "git_changes": summary,
+        "answer": "Done",
+    }
     assert {
         "output.git_diff",
         "output.files_changed",
-        "output.messages",
         "output.stdout",
         "output.stderr",
         "output.test_output",
