@@ -1,9 +1,7 @@
-import pytest
-
 from parameterized import parameterized
 
 from products.cdp.backend.templates.discord.template_discord import template as template_discord
-from products.cdp.backend.templates.helpers import BaseHogFunctionTemplateTest
+from products.cdp.backend.templates.helpers import SECRET_INPUT_PLACEHOLDER, BaseHogFunctionTemplateTest
 
 
 class TestTemplateDiscord(BaseHogFunctionTemplateTest):
@@ -46,19 +44,7 @@ class TestTemplateDiscord(BaseHogFunctionTemplateTest):
 
         assert self.get_mock_fetch_calls()[0][1]["body"]["allowed_mentions"] == {"parse": expected_parse}
 
-    def test_only_allow_teams_url(self):
-        for url, allowed in [
-            ["https://discord.com/api/webhooks/abc", True],
-            ["https://webhook.site/def", False],
-            ["https://webhook.site/def#https://discord.com/api/webhooks/abc", False],
-        ]:
-            if allowed:
-                self.run_function(inputs=self._inputs(webhookUrl=url))
-                assert len(self.get_mock_fetch_calls()) == 1
-            else:
-                with pytest.raises(Exception) as e:
-                    self.run_function(inputs=self._inputs(webhookUrl=url))
-                assert (
-                    e.value.message  # type: ignore[attr-defined]
-                    == "Invalid URL. The URL should match the format: https://discord.com/api/webhooks/..."
-                )
+    def test_sends_to_a_secret_placeholder_url(self):
+        self.run_function(inputs=self._inputs(webhookUrl=SECRET_INPUT_PLACEHOLDER))
+
+        assert [call[0] for call in self.get_mock_fetch_calls()] == [SECRET_INPUT_PLACEHOLDER]

@@ -89,6 +89,7 @@ from products.cdp.backend.services.destination_test_runs import (
 from products.cdp.backend.services.hog_function_content import comparable_content
 from products.cdp.backend.services.icons import CDPIconsService
 from products.cdp.backend.site_functions import get_transpiled_function
+from products.cdp.backend.templates.input_rules import webhook_url_error
 from products.cdp.backend.validation import (
     DUPLICATE_INPUT_KEYS_ERROR,
     HogFunctionFiltersSerializer,
@@ -721,7 +722,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             raise serializers.ValidationError("Cannot modify the type of an existing function")
         return value
 
-    def validate(self, attrs):
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         team = self.context["get_team"]()
         attrs["team"] = team  # NOTE: This has to be done at this level
         hog_type = self.context["function_type"]
@@ -825,6 +826,16 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             raise serializers.ValidationError(
                 {"inputs": f"Destinations on {', '.join(guarded)} can't log debug output. Turn off the debug input."}
             )
+
+        webhook_error = webhook_url_error(
+            attrs.get("template_id", instance.template_id if instance else None),
+            inputs,
+            stored_inputs=[instance.inputs or {}, instance.encrypted_inputs or {}]
+            if isinstance(instance, HogFunction)
+            else [],
+        )
+        if webhook_error:
+            raise serializers.ValidationError({"inputs": {"webhookUrl": webhook_error}})
 
         self._validate_hidden_template_not_enabled(attrs, bool(is_create))
 

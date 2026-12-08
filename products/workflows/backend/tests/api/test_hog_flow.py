@@ -41,6 +41,7 @@ from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_
 from products.cdp.backend.filters import RUNTIME_CONTRACT
 from products.cdp.backend.flag_gated_templates import gated_template_enabled
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
+from products.cdp.backend.templates.discord import template_discord
 from products.cdp.backend.templates.fixtures import template_slack
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.cdp.backend.test.liquid_validate_fake import (
@@ -10815,3 +10816,53 @@ class TestOptOutOfMessagesActionValidation(APIBaseTest):
         response = self._request("patch", f"/{flow.id}", {"status": "active"})
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+
+
+class TestWebhookUrlStepValidation(APIBaseTest):
+    def setUp(self):
+        super().setUp()
+        sync_template_to_db(template_discord.template)
+
+    def _actions(self, url: str) -> list[dict]:
+        step = {
+            "id": "action_1",
+            "name": "action_1",
+            "type": "function",
+            "config": {
+                "template_id": template_discord.template.id,
+                "inputs": {"webhookUrl": {"value": url}, "content": {"value": "Hello"}},
+            },
+        }
+        return [_TRIGGER, step]
+
+    def test_checks_a_changed_webhook_url_and_keeps_a_stored_one(self) -> None:
+        other_url = "https://webhook.site/def"
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {"name": "Discord", "status": "active", "actions": self._actions(other_url), "edges": []},
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json() == {
+            "attr": "actions__1__inputs__webhookUrl",
+            "code": "invalid_input",
+            "detail": template_discord.WEBHOOK_URL_ERROR,
+            "type": "validation_error",
+        }
+
+        saved_before_the_rule = HogFlow.objects.create(
+            team=self.team,
+            name="Discord",
+            status="active",
+            trigger=_TRIGGER["config"],
+            actions=self._actions(other_url),
+            edges=[],
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_flows/{saved_before_the_rule.id}",
+            {"name": "Renamed", "actions": self._actions(other_url)},
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()

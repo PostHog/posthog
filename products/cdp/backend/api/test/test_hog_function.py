@@ -37,6 +37,10 @@ from products.cdp.backend.models.hog_functions.hog_function import (
 )
 from products.cdp.backend.models.hog_functions.hog_function_revision import HogFunctionRevision
 from products.cdp.backend.services.hog_function_content import comparable_content
+from products.cdp.backend.templates.discord.template_discord import (
+    WEBHOOK_URL_ERROR as DISCORD_URL_ERROR,
+    template as template_discord,
+)
 from products.cdp.backend.templates.fixtures import template_slack
 from products.cdp.backend.templates.helpers import mock_transpile
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
@@ -5464,3 +5468,53 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "different types" in response.json()["detail"]
+
+
+class TestHogFunctionTemplateInputRules(APIBaseTest):
+    def test_checks_a_changed_secret_webhook_url_on_save(self) -> None:
+        sync_template_to_db(template_discord)
+        inputs_schema = [
+            {**schema, "secret": True} if schema["key"] == "webhookUrl" else schema
+            for schema in template_discord.inputs_schema
+        ]
+        invalid_url = {"value": "https://webhook.site/def"}
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_functions/",
+            data={
+                "type": "destination",
+                "template_id": template_discord.id,
+                "inputs_schema": inputs_schema,
+                "inputs": {"webhookUrl": invalid_url, "content": {"value": "Hello"}},
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json() == {
+            "type": "validation_error",
+            "code": "invalid_input",
+            "detail": DISCORD_URL_ERROR,
+            "attr": "inputs__webhookUrl",
+        }
+
+        saved_before_the_rule = HogFunction.objects.create(
+            team=self.team,
+            name="Discord",
+            type="destination",
+            template_id=template_discord.id,
+            hog=template_discord.code,
+            enabled=True,
+            inputs_schema=inputs_schema,
+            inputs={"content": {"value": "Hello"}},
+            encrypted_inputs={"webhookUrl": invalid_url},
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_functions/{saved_before_the_rule.id}/",
+            data={"enabled": False, "inputs": {"webhookUrl": {"secret": True}, "content": {"value": "Hello"}}},
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        saved_before_the_rule.refresh_from_db()
+        assert saved_before_the_rule.enabled is False
+        assert saved_before_the_rule.encrypted_inputs["webhookUrl"]["value"] == invalid_url["value"]

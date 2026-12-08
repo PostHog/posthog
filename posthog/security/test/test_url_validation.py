@@ -579,8 +579,8 @@ class TestUrlValidation:
     @pytest.mark.parametrize(
         "url",
         [
-            # Both hostnames are registrable by anyone and satisfy the unescaped-dot patterns in
-            # the CDP Teams template. They must not satisfy these.
+            # Both hostnames are registrable by anyone and differ from a Teams host only where a
+            # pattern with an unescaped dot would match any character.
             "https://evilpowerautomate.com/x",
             "https://aaaflow-microsoft.com/y",
             "https://evil.example.com/logic.azure.com/workflows/abc",
@@ -601,6 +601,25 @@ class TestUrlValidation:
     )
     def test_rejects_non_teams_webhook_url(self, url):
         assert uv.is_microsoft_teams_webhook_url(url) is False
+
+    @pytest.mark.parametrize(
+        "url,accepted",
+        [
+            ("https://discord.com/api/webhooks/123/abc", True),
+            ("https://discord.com:443/api/webhooks/123/abc", True),
+            ("https://discord-com/api/webhooks/123/abc", False),
+            ("https://discord.com.example.com/api/webhooks/123/abc", False),
+            ("https://example.com/#https://discord.com/api/webhooks/123/abc", False),
+            ("https://discord.com\\@example.com/api/webhooks/123/abc", False),
+            ("https://user@discord.com/api/webhooks/123/abc", False),
+            ("http://discord.com/api/webhooks/123/abc", False),
+            ("https://discord.com:8443/api/webhooks/123/abc", False),
+            ("https://discord.com/api/channels/123", False),
+            ("definitely not a url", False),
+        ],
+    )
+    def test_discord_webhook_url(self, url, accepted):
+        assert uv.is_discord_webhook_url(url) is accepted
 
 
 class TestOOBDomainGuard:

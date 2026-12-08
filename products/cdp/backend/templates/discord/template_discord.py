@@ -1,5 +1,7 @@
 from products.cdp.backend.templates.hog_function_template import HogFunctionTemplateDC
 
+WEBHOOK_URL_ERROR = "Invalid URL. The URL should match the format: https://discord.com/api/webhooks/..."
+
 COMMON_INPUTS_SCHEMA = [
     {
         "key": "webhookUrl",
@@ -22,10 +24,6 @@ template: HogFunctionTemplateDC = HogFunctionTemplateDC(
     category=["Customer Success"],
     code_language="hog",
     code="""
-if (not match(inputs.webhookUrl, '^https://discord.com/api/webhooks/.*')) {
-    throw Error('Invalid URL. The URL should match the format: https://discord.com/api/webhooks/...')
-}
-
 let allowedParse := [];
 if (inputs.allowedMentions == 'roles_users') {
     allowedParse := ['roles', 'users'];

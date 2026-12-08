@@ -104,6 +104,7 @@ from products.access_control.backend.presentation.access_control import (
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.cdp.backend.facade.api import webhook_url_error
 from products.cdp.backend.presentation.hog_functions import (
     COHORT_NOT_READY_CODE,
     DATA_WAREHOUSE_SOURCES,
@@ -1484,6 +1485,21 @@ def _existing_email_from_by_action(instance: WorkflowEditState, *, include_draft
             from_value = value.get("from") if isinstance(value, dict) else None
             if isinstance(from_value, dict):
                 result.setdefault(stored_action["id"], []).append(from_value)
+    return result
+
+
+def _existing_inputs_by_action(instance: WorkflowEditState) -> dict[str, list[dict]]:
+    """Stored step inputs keyed by action id, live and draft variants both kept, so validation
+    grandfathers a value matching either, as `_existing_email_from_by_action` does."""
+    result: dict[str, list[dict]] = {}
+    draft = instance.draft if isinstance(instance.draft, dict) else {}
+    for actions in (instance.actions, draft.get("actions")):
+        for stored_action in actions or []:
+            if not isinstance(stored_action, dict) or not stored_action.get("id"):
+                continue
+            inputs = (stored_action.get("config") or {}).get("inputs")
+            if isinstance(inputs, dict):
+                result.setdefault(stored_action["id"], []).append(inputs)
     return result
 
 
@@ -2915,6 +2931,16 @@ class HogFlowActionSerializer(serializers.Serializer):
                 else:
                     function_config_serializer.is_valid(raise_exception=True)
                     data["config"]["inputs"] = function_config_serializer.validated_data["inputs"]
+                    webhook_error = webhook_url_error(
+                        template_id,
+                        data["config"]["inputs"],
+                        stored_inputs=[
+                            *(self.context.get("existing_action_inputs") or {}).get(data.get("id"), []),
+                            function_inputs_context["encrypted_inputs"],
+                        ],
+                    )
+                    if webhook_error:
+                        raise serializers.ValidationError({"inputs": {"webhookUrl": webhook_error}})
 
                 if not is_draft:
                     _reject_empty_required_lists(input_schema, data["config"].get("inputs") or {})
@@ -4469,7 +4495,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         request = self.context.get("request")
         return bool(request is not None and getattr(request, "data", None) and request.data.get("stage_draft"))
 
-    def to_internal_value(self, data):
+    def to_internal_value(self, data: Any) -> dict[str, Any]:
         # When used as a nested field (the `configuration` override on test invocations) DRF never
         # binds `self.instance`, so fall back to the flow passed in via context so recovery still works.
         instance = cast(Optional[WorkflowEditState], self.instance) or self.context.get("instance")
@@ -4650,6 +4676,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             # newly written custom sender addresses to the verified-domain rule. Draft wins over
             # live for the same reason as secrets: it is the value the client last saw.
             self.context["existing_action_email_from"] = _existing_email_from_by_action(instance)
+            self.context["existing_action_inputs"] = _existing_inputs_by_action(instance)
             self.context["live_action_email_from"] = _existing_email_from_by_action(instance, include_draft=False)
             # Live "Run scout" notes, so only a new or changed note needs skill editor access.
             self.context["live_run_scout_notes"] = _live_run_scout_notes_by_action(instance)
