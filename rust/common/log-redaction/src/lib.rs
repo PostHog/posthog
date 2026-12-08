@@ -180,7 +180,13 @@ pub fn scrub_log_text(text: &str) -> String {
         text = Cow::Owned(USER_INFO.replace_all(&text, "$1").into_owned());
     }
     if text.contains(['=', ':']) || text.contains("%3") {
-        text = Cow::Owned(rewrite(&text, &ASSIGNMENT, assignment).into_owned());
+        let mut rewound_end = 0;
+        text = Cow::Owned(
+            rewrite(&text, &ASSIGNMENT, |text, found| {
+                assignment(text, found, &mut rewound_end)
+            })
+            .into_owned(),
+        );
     }
     if text.to_ascii_lowercase().contains("bearer") {
         text = Cow::Owned(rewrite(&text, &BEARER, bearer).into_owned());
@@ -248,7 +254,7 @@ fn walk(key: &str, value: Value, depth: usize) -> Value {
 fn rewrite<'a>(
     text: &'a str,
     pattern: &Regex,
-    decide: impl Fn(&str, &Captures) -> Result<(usize, String), usize>,
+    mut decide: impl FnMut(&str, &Captures) -> Result<(usize, String), usize>,
 ) -> Cow<'a, str> {
     let mut output = String::new();
     let mut kept = 0;
@@ -274,7 +280,11 @@ fn rewrite<'a>(
     Cow::Owned(output)
 }
 
-fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
+fn assignment(
+    text: &str,
+    found: &Captures,
+    rewound_end: &mut usize,
+) -> Result<(usize, String), usize> {
     let name = found.name("name").expect("the name group is set");
     let separator = found.name("separator").expect("the separator group is set");
     let lead = &found["lead"];
@@ -318,7 +328,16 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     } else if matches!(decoded.as_str(), "cookie" | "set-cookie")
         && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len)
     {
-        end = cookie_end(text, value_start, end);
+        // A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
+        let scanned = cookie_pairs_end(text, end);
+        end = if value_start >= *rewound_end {
+            open_pair_start(text, value_start, scanned).unwrap_or(scanned)
+        } else {
+            scanned
+        };
+        if end < scanned {
+            *rewound_end = scanned;
+        }
         if end == value_start {
             return Err(name.end());
         }
@@ -336,13 +355,6 @@ fn is_url_parameter(lead: &str, separator: &str, is_suffix: bool) -> bool {
     !is_suffix
         && starts_parameter
         && (separator.contains('=') || separator.to_ascii_lowercase().contains("%3d"))
-}
-
-// A cookie header holds several cookies, so the pairs after the first value go too. A `'` before
-// a space, punctuation or the end closes a quoted log string.
-fn cookie_end(text: &str, value_start: usize, from: usize) -> usize {
-    let end = cookie_pairs_end(text, from);
-    open_pair_start(text, value_start, end).unwrap_or(end)
 }
 
 // A space cuts `authorization=Basic <credential>` or a quoted value short, so the assignment scan
@@ -402,6 +414,8 @@ fn starts_field(rest: &str) -> bool {
     name > 0 && rest[name..].starts_with([':', '='])
 }
 
+// A cookie header holds several cookies, so the pairs after the first value go too. A `'` before
+// a space, punctuation or the end closes a quoted log string.
 fn cookie_pairs_end(text: &str, from: usize) -> usize {
     let bytes = text.as_bytes();
     let mut at = from;

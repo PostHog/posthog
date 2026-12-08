@@ -169,11 +169,11 @@ const secondWordEnd = (text: string, valueStart: number, from: number): number =
     return assignment && isCredentialName(assignment[1]) ? from : SECOND_WORD.lastIndex
 }
 
-const cookieEnd = (text: string, valueStart: number, from: number): number => {
+const cookieEnd = (text: string, valueStart: number, from: number, rewind: boolean): [number, number] => {
     COOKIE_REST.lastIndex = from
     COOKIE_REST.test(text)
     const end = COOKIE_REST.lastIndex
-    return openPairStart(text, valueStart, end) ?? end
+    return [(rewind ? openPairStart(text, valueStart, end) : null) ?? end, end]
 }
 
 // A space cuts `authorization=Basic <credential>` or a quoted value short, so the assignment scan reads that pair again.
@@ -226,6 +226,7 @@ const isUrlParameter = (text: string, start: number, runEnd: number, end: number
 const redactAssignments = (text: string): string => {
     let output = ''
     let last = 0
+    let rewoundEnd = 0
     NAME_RUN.lastIndex = 0
     for (let run = NAME_RUN.exec(text); run; run = NAME_RUN.exec(text)) {
         const runEnd = NAME_RUN.lastIndex
@@ -254,12 +255,17 @@ const redactAssignments = (text: string): string => {
         const scheme = separator[1]
         const isAuthorization = SCHEMED_NAME.test(name)
         const keepsScheme = !scheme || isAuthorization
-        const valueEnd =
-            isAuthorization && !scheme
-                ? secondWordEnd(text, end, VALUE.lastIndex)
-                : COOKIE_NAME.test(name) && !isUrlParameter(text, start, runEnd, end)
-                  ? cookieEnd(text, end, VALUE.lastIndex)
-                  : VALUE.lastIndex
+        let valueEnd = VALUE.lastIndex
+        if (isAuthorization && !scheme) {
+            valueEnd = secondWordEnd(text, end, VALUE.lastIndex)
+        } else if (COOKIE_NAME.test(name) && !isUrlParameter(text, start, runEnd, end)) {
+            // A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
+            const [cookieValueEnd, scanned] = cookieEnd(text, end, VALUE.lastIndex, end >= rewoundEnd)
+            if (cookieValueEnd < scanned) {
+                rewoundEnd = scanned
+            }
+            valueEnd = cookieValueEnd
+        }
         if (valueEnd === end) {
             continue
         }
