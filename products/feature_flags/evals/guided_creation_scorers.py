@@ -143,6 +143,10 @@ def _turn_logs(output: dict[str, Any] | None) -> list[str]:
     return [turn_log for turn_log in turn_logs if isinstance(turn_log, str) and turn_log]
 
 
+def _defanged(text: str) -> str:
+    return _FENCE_TAG_RE.sub(lambda match: "&lt;" + match.group(0)[1:], text)
+
+
 def _final_report(parser: LogParser) -> str:
     reports = [
         call.input.get("report")
@@ -150,7 +154,7 @@ def _final_report(parser: LogParser) -> str:
         if not call.is_error and isinstance(call.input, dict)
     ]
     written = [report for report in reports if isinstance(report, str) and report.strip()]
-    return written[-1] if written else parser.get_final_agent_message() or ""
+    return _defanged(written[-1] if written else parser.get_final_agent_message() or "")
 
 
 def _last_message(output: dict[str, Any] | None) -> str:
@@ -162,11 +166,7 @@ def last_reply(output: dict[str, Any] | None) -> str:
     turn_logs = _turn_logs(output)
     parser = LogParser.cached(turn_logs[-1]) if turn_logs else parser_for(output)
     reply = _final_report(parser) if parser is not None else ""
-    return reply or _last_message(output)
-
-
-def _defanged(text: str) -> str:
-    return _FENCE_TAG_RE.sub(lambda match: "&lt;" + match.group(0)[1:], text)
+    return reply or _defanged(_last_message(output))
 
 
 def every_reply(output: dict[str, Any] | None) -> str:
@@ -181,7 +181,7 @@ def every_reply(output: dict[str, Any] | None) -> str:
             continue
         if parts and index < len(prompts) and isinstance(prompts[index], str):
             parts.append(f"<user>\n{_defanged(prompts[index])}\n</user>")
-        reply = _defanged(_final_report(LogParser.cached(turn_log)).strip())
+        reply = _final_report(LogParser.cached(turn_log)).strip()
         parts.append(f"<agent>\n{reply or '(empty)'}\n</agent>")
     return "\n\n".join(parts) if parts else last_reply(output)
 
@@ -222,7 +222,7 @@ def opening_and_report(output: dict[str, Any] | None) -> str | None:
     opening = (first_reply(output) or "").strip()
     if not opening:
         return report
-    return f"<first_reply>\n{_defanged(opening)}\n</first_reply>\n\n<report>\n{_defanged(report.strip())}\n</report>"
+    return f"<first_reply>\n{opening}\n</first_reply>\n\n<report>\n{report.strip()}\n</report>"
 
 
 def first_reply(output: dict[str, Any] | None, *, mark_creation: bool = False) -> str | None:
@@ -245,14 +245,14 @@ def first_reply(output: dict[str, Any] | None, *, mark_creation: bool = False) -
                 if block.get("id") in created:
                     if mark_creation:
                         parts.append(_CREATION_MARKER)
-                    return "\n\n".join(parts).strip()
+                    return _defanged("\n\n".join(parts).strip())
                 raw_input = block.get("input")
                 name, tool_input = describe_tool_use(
                     block.get("name"), raw_input if isinstance(raw_input, dict) else {}
                 )
                 if name == QUESTION_TOOL:
                     parts.append(f"[Asked with the question tool: {_question_text(tool_input)}]")
-    return "\n\n".join(parts).strip()
+    return _defanged("\n\n".join(parts).strip())
 
 
 def _utc(value: Any) -> datetime | None:
