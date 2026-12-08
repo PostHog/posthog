@@ -2955,14 +2955,17 @@ def _parent_primary_key(cursor: psycopg.Cursor, schema: str, table_name: str) ->
     A key added with `ALTER TABLE ONLY` stays invalid until every child has an attached unique index,
     so an invalid key is not counted. `INCLUDE` columns carry no uniqueness and are left out.
     """
+    # Schema-qualified: an exact-type `unnest(smallint[])` in any schema on the role's search_path
+    # would otherwise win over the polymorphic built-in and run with the sync role's privileges.
     cursor.execute(
         sql.SQL("""
             SELECT a.attname
-            FROM pg_index i
-            JOIN pg_class c ON c.oid = i.indrelid
-            JOIN pg_namespace n ON n.oid = c.relnamespace
-            JOIN LATERAL unnest((i.indkey::int2[])[0:i.indnkeyatts - 1]) WITH ORDINALITY AS k(attnum, ord) ON TRUE
-            JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
+            FROM pg_catalog.pg_index i
+            JOIN pg_catalog.pg_class c ON c.oid = i.indrelid
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            JOIN LATERAL pg_catalog.unnest((i.indkey::pg_catalog.int2[])[0:i.indnkeyatts - 1])
+                WITH ORDINALITY AS k(attnum, ord) ON TRUE
+            JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
             WHERE i.indisprimary
               AND i.indisvalid
               AND n.nspname = {schema}

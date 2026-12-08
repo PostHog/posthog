@@ -9275,6 +9275,14 @@ class TestGetPrimaryKeys:
                 ["created_at", "id"],
             ),
             ("", ["ALTER TABLE ONLY {t}_2026 ADD PRIMARY KEY (id)"], None),
+            (
+                "PRIMARY KEY (id, created_at)",
+                [
+                    "CREATE FUNCTION public.unnest(smallint[]) RETURNS SETOF smallint "
+                    "LANGUAGE sql AS 'SELECT NULL::smallint WHERE false'"
+                ],
+                ["id", "created_at"],
+            ),
         ],
         ids=[
             "declared",
@@ -9282,6 +9290,7 @@ class TestGetPrimaryKeys:
             "staged_parent_key_not_yet_valid",
             "staged_parent_key_once_attached",
             "children_only",
+            "search_path_function_cannot_shadow_catalog_lookup",
         ],
     )
     def test_parent_primary_key_counts_only_a_valid_key_the_parent_declares(self, key_clause, ddl, expected):
