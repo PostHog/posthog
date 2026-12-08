@@ -38,6 +38,7 @@ from products.replay_vision.backend.queries import (
 from products.replay_vision.backend.queries.scanner_volume_estimate import (
     _ESTIMATE_EVENTS_SAMPLE_FACTOR,
     BATCH_ESTIMATE_BUDGET,
+    ESTIMATE_ENDPOINT_BUDGET,
     EXACT_ESTIMATE_MAX_BYTES,
     PREVIEW_ESTIMATE_BUDGET,
     estimate_scanner_session_volume,
@@ -198,17 +199,19 @@ def test_estimate_falls_back_to_sampling_only_when_the_exact_count_times_out(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "access_method, query, expected_budgets",
+    "budget, access_method, query, expected_budgets",
     [
-        (None, _EVENT_FILTERED_AND_QUERY, [5]),
-        (AccessMethod.OAUTH, _EVENT_FILTERED_AND_QUERY, [5]),
-        (AccessMethod.PERSONAL_API_KEY, _EVENT_FILTERED_AND_QUERY, [20]),
+        (ESTIMATE_ENDPOINT_BUDGET, None, _EVENT_FILTERED_AND_QUERY, [5]),
+        (ESTIMATE_ENDPOINT_BUDGET, AccessMethod.OAUTH, _EVENT_FILTERED_AND_QUERY, [5]),
+        (ESTIMATE_ENDPOINT_BUDGET, AccessMethod.PERSONAL_API_KEY, _EVENT_FILTERED_AND_QUERY, [20]),
         # An unsampled plan reads the whole window, so it keeps the short limit.
-        (AccessMethod.PERSONAL_API_KEY, RecordingsQuery(kind="RecordingsQuery"), [10]),
+        (ESTIMATE_ENDPOINT_BUDGET, AccessMethod.PERSONAL_API_KEY, RecordingsQuery(kind="RecordingsQuery"), [10]),
+        # Other preview callers, such as the draft endpoint, do not opt in.
+        (PREVIEW_ESTIMATE_BUDGET, AccessMethod.PERSONAL_API_KEY, _EVENT_FILTERED_AND_QUERY, [5]),
     ],
 )
 def test_api_key_previews_run_one_query_with_a_longer_budget(
-    access_method: AccessMethod | None, query: RecordingsQuery, expected_budgets: list[int]
+    budget: Any, access_method: AccessMethod | None, query: RecordingsQuery, expected_budgets: list[int]
 ) -> None:
     scanner = make_scanner()
     with (
@@ -218,7 +221,7 @@ def test_api_key_previews_run_one_query_with_a_longer_budget(
             side_effect=[MagicMock(results=[[5, None]])],
         ) as mock_execute,
     ):
-        estimate_scanner_session_volume(team=scanner.team, query=query, budget=PREVIEW_ESTIMATE_BUDGET)
+        estimate_scanner_session_volume(team=scanner.team, query=query, budget=budget)
     settings = [call.kwargs["settings"] for call in mock_execute.call_args_list]
     assert [s.max_execution_time for s in settings] == expected_budgets
     # The exact count is always capped, and so is the longer API-key query; only the unsampled plan is not.
@@ -241,7 +244,7 @@ def test_api_key_preview_respects_kill_switch_and_project_ceilings() -> None:
         ) as mock_execute,
     ):
         estimate_scanner_session_volume(
-            team=scanner.team, query=_EVENT_FILTERED_AND_QUERY, budget=PREVIEW_ESTIMATE_BUDGET
+            team=scanner.team, query=_EVENT_FILTERED_AND_QUERY, budget=ESTIMATE_ENDPOINT_BUDGET
         )
     (settings,) = [call.kwargs["settings"] for call in mock_execute.call_args_list]
     assert (settings.max_execution_time, settings.max_bytes_to_read) == (15, 10**9)

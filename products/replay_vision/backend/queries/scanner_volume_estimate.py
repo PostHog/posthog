@@ -80,12 +80,13 @@ SAVE_ESTIMATE_BUDGET = EstimateBudget(
 # sampling is unavailable they take an order-of-magnitude answer from a shorter window.
 PREVIEW_ESTIMATE_BUDGET = EstimateBudget(
     max_execution_seconds=10,
-    key_auth_max_execution_seconds=20,
     workload=Workload.DEFAULT,
     scan_window_days=7,
     unsampled_scan_window_days=2,
     result_cache_seconds=300,
 )
+# Only the `/estimate/` endpoint opts in, because its throttle is the project-wide one that bounds the longer reads.
+ESTIMATE_ENDPOINT_BUDGET = dataclasses.replace(PREVIEW_ESTIMATE_BUDGET, key_auth_max_execution_seconds=20)
 
 # The exact count is the expensive half of the exact-then-sampled pair, and on a large team it reads terabytes in
 # its few seconds before timing out. Past this cap it stops and the sampled count answers instead. ClickHouse checks
