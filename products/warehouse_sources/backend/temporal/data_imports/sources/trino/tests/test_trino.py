@@ -958,8 +958,12 @@ def test_build_pipeline_fails_permanently_when_the_table_is_gone() -> None:
                 query_id="20260101_000000_00000_abcde",
             )
         ),
+        # The driver's own fixed wording once its internal retry loop gives up on a 502/503/504.
+        "error 502: bad gateway",
+        "error 503: service unavailable",
+        "error 504: gateway timeout",
     ],
-    ids=["worker_node", "out_of_spill_space"],
+    ids=["worker_node", "out_of_spill_space", "bad_gateway", "service_unavailable", "gateway_timeout"],
 )
 def test_remote_cluster_resource_failures_are_classified_as_retryable(message: str) -> None:
     assert error_message_matches(message, TrinoSource().get_retryable_errors())

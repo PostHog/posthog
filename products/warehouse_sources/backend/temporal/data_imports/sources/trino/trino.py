@@ -145,6 +145,13 @@ TRINO_QUERY_NOT_FOUND_ERROR = "Query not found"
 # of a resource it controls, so only the cluster owner can fix it, and a later query can succeed.
 TRINO_OUT_OF_SPILL_SPACE_ERROR = "name=OUT_OF_SPILL_SPACE"
 TRINO_QUERY_CANCELED_ERROR = "Query canceled."
+# The driver's own fixed wording (`trino.client.TrinoRequest.raise_response_error`) for a 502, 503
+# or 504 response. It only reaches us once the driver's own retry loop has already retried the
+# request a few times with backoff, so a gateway or coordinator that clears up moments later is the
+# same kind of vendor-side blip as TRINO_WORKER_NODE_ERROR above, not a PostHog or customer problem.
+TRINO_BAD_GATEWAY_ERROR = "error 502: bad gateway"
+TRINO_SERVICE_UNAVAILABLE_ERROR = "error 503: service unavailable"
+TRINO_GATEWAY_TIMEOUT_ERROR = "error 504: gateway timeout"
 # Trino error types whose message describes the user's own query or the cluster's limits, so it is safe to show.
 _TRINO_USER_VISIBLE_ERROR_TYPES = frozenset({"USER_ERROR", "INSUFFICIENT_RESOURCES"})
 

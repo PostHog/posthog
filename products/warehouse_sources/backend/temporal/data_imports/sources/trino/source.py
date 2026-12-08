@@ -24,12 +24,15 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.base import SQLSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.trino import TrinoSourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.trino.trino import (
+    TRINO_BAD_GATEWAY_ERROR,
     TRINO_COLUMN_NOT_FOUND_ERROR,
+    TRINO_GATEWAY_TIMEOUT_ERROR,
     TRINO_KNOWN_ERROR_MESSAGES,
     TRINO_OUT_OF_SPILL_SPACE_ERROR,
     TRINO_QUERY_MEMORY_LIMIT_ERROR,
     TRINO_QUERY_NOT_FOUND_ERROR,
     TRINO_SCHEMA_NOT_FOUND_ERROR,
+    TRINO_SERVICE_UNAVAILABLE_ERROR,
     TRINO_TABLE_NOT_FOUND_ERROR,
     TRINO_WORKER_NODE_ERROR,
     TrinoImplementation,
@@ -308,5 +311,13 @@ class TrinoSource(SQLSource[TrinoSourceConfig], ValidateDatabaseHostMixin):
         # coordinator only raises the former after exhausting its own attempts to reach the worker,
         # and a fresh attempt gets a new query ID, so a query the coordinator no longer holds clears
         # itself. Spill exhaustion depends on the workers' free disk at that moment, which frees up
-        # as other queries finish, so a later attempt can succeed.
-        return {TRINO_WORKER_NODE_ERROR, TRINO_QUERY_NOT_FOUND_ERROR, TRINO_OUT_OF_SPILL_SPACE_ERROR}
+        # as other queries finish, so a later attempt can succeed. The gateway errors likewise only
+        # reach us once the driver's own retry loop has given up on a 502/503/504 response.
+        return {
+            TRINO_WORKER_NODE_ERROR,
+            TRINO_QUERY_NOT_FOUND_ERROR,
+            TRINO_OUT_OF_SPILL_SPACE_ERROR,
+            TRINO_BAD_GATEWAY_ERROR,
+            TRINO_SERVICE_UNAVAILABLE_ERROR,
+            TRINO_GATEWAY_TIMEOUT_ERROR,
+        }
