@@ -21,6 +21,7 @@ from posthog.api.oauth.cimd import CIMDFetchError
 from posthog.auth import WorkloadAccessTokenAuthentication
 from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
+from posthog.models.integration.stripe import StripeIntegration
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user_integration import UserIntegration
 from posthog.models.utils import generate_random_token_personal, hash_key_value
@@ -538,6 +539,23 @@ class TestWorkloadTokenExchange(APIBaseTest):
         response = self._call(method, f"/api/environments/{self.team.id}/{path}", token)
 
         assert response.status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN), response.json()
+
+    @patch("posthog.api.integration.OauthIntegration.integration_from_oauth_response")
+    def test_workload_tokens_cannot_connect_stripe(self, mock_oauth_response) -> None:
+        self.policy.scopes = ["integration:write", *StripeIntegration.SCOPES.split()]
+        self.policy.save()
+        token = self._access_token()
+
+        response = self._call(
+            "post",
+            f"/api/environments/{self.team.id}/integrations/",
+            token,
+            {"kind": "stripe", "config": {"code": "oauth_code_123"}},
+        )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert "outlives it" in response.json()["detail"]
+        mock_oauth_response.assert_not_called()
 
     def test_workload_tokens_see_no_connection_state_in_the_canvas_connector_catalog(self) -> None:
         UserIntegration.objects.create(

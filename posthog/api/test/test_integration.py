@@ -18,6 +18,7 @@ from unittest.mock import ANY, MagicMock, patch
 
 from django.conf import settings
 from django.core.cache import cache
+from django.core.signing import TimestampSigner
 from django.db import connection
 from django.test import SimpleTestCase, override_settings
 from django.test.client import Client as HttpClient
@@ -28,6 +29,7 @@ import requests
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fakeredis import FakeConnection
+from loginas import settings as loginas_settings
 from parameterized import parameterized
 from prometheus_client import REGISTRY
 from redis.exceptions import RedisError
@@ -105,6 +107,7 @@ from posthog.models.utils import hash_key_value
 from posthog.personal_api_key_minting import mint_personal_api_key
 from posthog.rate_limit import GitHubRepositoryRefreshThrottle
 from posthog.slack.channels import is_shared_channel
+from posthog.test.id_jag import id_jag_access_token
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.batch_exports.backend.facade import testing as batch_exports_testing
@@ -6018,41 +6021,57 @@ class TestStripeIntegration:
         mock_instance.write_posthog_secrets.assert_called_once_with(self.team.pk, self.user)
 
     @pytest.mark.parametrize(
-        "scopes,expected_status",
+        "caller,expected_status,refusal",
         [
-            (["integration:write"], status.HTTP_403_FORBIDDEN),
-            (["integration:write", *StripeIntegration.SCOPES.split()], status.HTTP_201_CREATED),
+            ("integration_write_key", status.HTTP_403_FORBIDDEN, "query:read"),
+            ("stripe_scopes_key", status.HTTP_201_CREATED, None),
+            ("id_jag", status.HTTP_403_FORBIDDEN, "outlives it"),
+            ("impersonation", status.HTTP_403_FORBIDDEN, "impersonating"),
         ],
-        ids=["integration_write_only", "holds_stripe_scopes"],
     )
     @patch("posthog.api.integration.StripeIntegration")
     @patch("posthog.api.integration.OauthIntegration.integration_from_oauth_response")
-    def test_scoped_key_must_hold_the_scopes_stripe_receives(
+    def test_stripe_connect_only_from_a_caller_that_covers_the_token_stripe_receives(
         self,
         mock_oauth_response,
         MockStripeIntegration,
-        scopes: list[str],
+        caller: str,
         expected_status: int,
+        refusal: str | None,
         stripe_settings,
         client: HttpClient,
     ):
         MockStripeIntegration.SCOPES = StripeIntegration.SCOPES
         mock_oauth_response.return_value = self._create_stripe_integration()
-        key_value = "phx_stripe_scope_test"
-        PersonalAPIKey.objects.create(
-            label="Test Key", user=self.user, secure_value=hash_key_value(key_value), scopes=scopes
-        )
+        stripe_scopes = ["integration:write", *StripeIntegration.SCOPES.split()]
+        headers = {}
+        if caller == "id_jag":
+            token = id_jag_access_token(self.user, self.organization, " ".join(["project:read", *stripe_scopes]))
+            headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+        elif caller == "impersonation":
+            client.force_login(self.user)
+            staff = User.objects.create(email="staff@example.com", is_staff=True)
+            session = client.session
+            session[loginas_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
+            session.save()
+        else:
+            key_value = "phx_stripe_scope_test"
+            scopes = stripe_scopes if caller == "stripe_scopes_key" else ["integration:write"]
+            PersonalAPIKey.objects.create(
+                label="Test Key", user=self.user, secure_value=hash_key_value(key_value), scopes=scopes
+            )
+            headers = {"HTTP_AUTHORIZATION": f"Bearer {key_value}"}
 
         response = client.post(
             f"/api/environments/{self.team.pk}/integrations",
             {"kind": "stripe", "config": {"code": "oauth_code_123"}},
             content_type="application/json",
-            HTTP_AUTHORIZATION=f"Bearer {key_value}",
+            **headers,
         )
 
         assert response.status_code == expected_status, response.json()
-        if expected_status == status.HTTP_403_FORBIDDEN:
-            assert "query:read" in response.json()["detail"]
+        if refusal:
+            assert refusal in response.json()["detail"]
             mock_oauth_response.assert_not_called()
             MockStripeIntegration.return_value.write_posthog_secrets.assert_not_called()
 
