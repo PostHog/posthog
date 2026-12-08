@@ -35,6 +35,7 @@ import {
     remainingSendDuration,
 } from './broadcastWizardLogic'
 
+const CATEGORY_ID = '0198c1d2-3e4f-7a5b-8c6d-9e0f1a2b3c4d'
 const LOCAL_AUDIENCE: AnyPropertyFilter[] = [
     { key: 'plan', value: ['pro'], operator: PropertyOperator.Exact, type: PropertyFilterType.Person },
 ]
@@ -163,6 +164,64 @@ describe('broadcastWizardLogic', () => {
 
     afterEach(() => {
         logic.unmount()
+    })
+
+    it.each([
+        {
+            case: 'keeps a category that is marketing now, though its saved type is missing',
+            settings: { messageCategoryId: CATEGORY_ID, messageCategoryType: null },
+            lookup: [200, { id: CATEGORY_ID, category_type: 'marketing' }],
+            sent: { message_category_id: CATEGORY_ID, message_category_type: 'marketing' },
+        },
+        {
+            case: 'drops a category that turned transactional',
+            settings: { messageCategoryId: CATEGORY_ID, messageCategoryType: 'marketing' },
+            lookup: [200, { id: CATEGORY_ID, category_type: 'transactional' }],
+            sent: {},
+        },
+        {
+            case: 'drops a deleted category',
+            settings: { messageCategoryId: CATEGORY_ID, messageCategoryType: 'marketing' },
+            lookup: [404, { detail: 'Not found.' }],
+            sent: {},
+        },
+        {
+            case: 'drops the transactional type of an email without a category',
+            settings: { messageCategoryId: null, messageCategoryType: 'transactional' },
+            lookup: null,
+            sent: {},
+        },
+        {
+            case: 'makes no copy when the category lookup fails',
+            settings: { messageCategoryId: CATEGORY_ID, messageCategoryType: 'marketing' },
+            lookup: [500, { detail: 'Simulated outage' }],
+            sent: null,
+        },
+    ])('Send again $case', async ({ settings, lookup, sent }) => {
+        let created: Record<string, any> | null = null
+        useMocks({
+            get: { '/api/projects/:team_id/messaging_categories/:id/': () => lookup ?? [404, {}] },
+            post: {
+                '/api/projects/:team_id/hog_flows/': async ({ request }) => {
+                    created = (await request.json()) as Record<string, any>
+                    return [201, savedBroadcast({ name: 'copy', subject: '', updatedAt: '2026-09-24T10:00:00Z' })]
+                },
+            },
+        })
+        logic.actions.setEmailSettings(settings)
+
+        logic.actions.duplicateBroadcast()
+        await expectLogic(logic).toDispatchActions(['duplicateBroadcastFinished'])
+
+        if (sent === null) {
+            expect(created).toBeNull()
+            return
+        }
+        const config = created!.actions.find((action: any) => action.type === 'function_email').config
+        expect({
+            message_category_id: config.message_category_id,
+            message_category_type: config.message_category_type,
+        }).toEqual(sent)
     })
 
     it('remembers a delivered test, for the address it went to, until the email changes', async () => {

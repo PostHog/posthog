@@ -193,9 +193,9 @@ class TestTransactionalStepRules(APIBaseTest):
         [
             ("reserved_step_of_a_send_api_workflow", SEND_API, ["transactional_email"], ["transactional_email"], 200),
             (
-                "extra_step_of_a_send_api_workflow",
+                "stored_extra_step_of_a_send_api_workflow",
                 SEND_API,
-                ["transactional_email"],
+                ["transactional_email", "receipt_2"],
                 ["transactional_email", "receipt_2"],
                 400,
             ),

@@ -1,4 +1,17 @@
-import { MakeLogicType, actions, afterMount, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
+import {
+    MakeLogicType,
+    actions,
+    afterMount,
+    connect,
+    isBreakpoint,
+    kea,
+    key,
+    listeners,
+    path,
+    props,
+    reducers,
+    selectors,
+} from 'kea'
 import { loaders } from 'kea-loaders'
 import { router } from 'kea-router'
 import posthog from 'posthog-js'
@@ -8,6 +21,7 @@ import { LemonDialog, lemonToast } from '@posthog/lemon-ui'
 import { dayjs } from 'lib/dayjs'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { humanFriendlyDuration } from 'lib/utils/durations'
+import { isUUIDLike } from 'lib/utils/guards'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { objectsEqual } from 'lib/utils/objects'
 import { withEmailEditorOpen } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
@@ -2831,40 +2845,62 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 )
             }
         },
-        duplicateBroadcast: async () => {
+        duplicateBroadcast: async (_, breakpoint) => {
             if (!values.currentProjectId) {
                 actions.duplicateBroadcastFinished()
                 return
             }
+            // Read the wizard now, because the category lookup below can outlast it.
+            const projectId = String(values.currentProjectId)
+            const {
+                name,
+                audienceProperties,
+                goalEnabled,
+                conversion,
+                email,
+                emailRateLimit,
+                emailSettings,
+                channel,
+                push,
+                tags,
+            } = values
             try {
                 // A fresh broadcast with this one's audience and email, so sending again goes through
                 // the wizard's review and launch like any other send.
-                let emailSettings = values.emailSettings
-                const categoryId = values.emailSettings?.messageCategoryId
-                if (values.channel !== 'push' && categoryId) {
-                    // A deleted category, or one we can't read now, leaves the copy without a category, and the
-                    // wizard asks for one.
-                    const currentType = await messagingCategoriesRetrieve(
-                        String(values.currentProjectId),
-                        categoryId
-                    ).then(
-                        (category) => category.category_type,
-                        () => null
-                    )
-                    emailSettings = { ...values.emailSettings, ...copiedEmailCategory(categoryId, currentType) }
-                }
+                const copiedSettings =
+                    channel === 'push'
+                        ? emailSettings
+                        : {
+                              ...emailSettings,
+                              ...copiedEmailCategory(
+                                  emailSettings?.messageCategoryId,
+                                  await currentCategoryType(projectId, emailSettings?.messageCategoryId)
+                              ),
+                          }
+                breakpoint()
                 const copy = await hogFlowsCreate(
-                    String(values.currentProjectId),
+                    projectId,
                     buildBroadcastPayload({
-                        ...values,
-                        emailSettings,
-                        name: `${values.name} (copy)`,
+                        name: `${name} (copy)`,
+                        audienceProperties,
+                        goalEnabled,
+                        conversion,
+                        email,
+                        emailRateLimit,
+                        emailSettings: copiedSettings,
+                        channel,
+                        push,
+                        tags,
                         broadcast: null,
                     }) as any
                 )
+                breakpoint()
                 actions.duplicateBroadcastFinished()
                 router.actions.push(urls.broadcast(copy.id))
             } catch (error: any) {
+                if (isBreakpoint(error)) {
+                    return
+                }
                 actions.duplicateBroadcastFinished()
                 lemonToast.error(`Couldn't copy the broadcast: ${error?.detail || error?.message || 'unknown error'}`)
             }
@@ -3401,6 +3437,22 @@ const MESSAGE_ACTION_TYPES = Object.values(BROADCAST_MESSAGE_ACTION_TYPES)
 
 // Serializes the wizard state into the HogFlow the broadcast is stored as: a batch trigger
 // (the audience), one email or push action, and an exit node.
+// The type a category has now. A missing or malformed id reads as no category. Other failures throw, so a copy
+// never silently loses a category that people opted out of.
+async function currentCategoryType(projectId: string, categoryId: string | null | undefined): Promise<string | null> {
+    if (!categoryId || !isUUIDLike(categoryId)) {
+        return null
+    }
+    try {
+        return (await messagingCategoriesRetrieve(projectId, categoryId)).category_type ?? null
+    } catch (error: any) {
+        if (error?.status === 404) {
+            return null
+        }
+        throw error
+    }
+}
+
 export function buildBroadcastPayload(values: {
     name: string
     audienceProperties: AnyPropertyFilter[]
