@@ -107,10 +107,7 @@ export function TodayAccountMenu({ placement = 'rail' }: { placement?: 'rail' | 
                                             className="h-auto py-1.5 ph-no-capture"
                                             data-attr="today-rail-switch-to-account"
                                         >
-                                            <ProfilePicture
-                                                name={account.first_name || account.email.split('@')[0]}
-                                                size="xs"
-                                            />
+                                            <ProfilePicture user={account} size="xs" />
                                             <span className="flex flex-col items-start min-w-0 text-left">
                                                 <span className="truncate">{account.first_name || account.email}</span>
                                                 {account.first_name && (

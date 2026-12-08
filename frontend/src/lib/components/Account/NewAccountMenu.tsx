@@ -547,13 +547,7 @@ export function NewAccountMenu({
                                                                         className="flex items-center gap-2 h-fit ph-no-capture"
                                                                         data-attr="new-account-menu-switch-to-account"
                                                                     >
-                                                                        <ProfilePicture
-                                                                            name={
-                                                                                account.first_name ||
-                                                                                account.email.split('@')[0]
-                                                                            }
-                                                                            size="xs"
-                                                                        />
+                                                                        <ProfilePicture user={account} size="xs" />
                                                                         <span className="flex flex-col truncate">
                                                                             <span className="truncate">
                                                                                 {account.first_name || account.email}

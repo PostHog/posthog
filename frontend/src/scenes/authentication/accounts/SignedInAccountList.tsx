@@ -54,8 +54,7 @@ export function SignedInAccountList({
                             type="secondary"
                             size="large"
                             fullWidth
-                            // A name without an email draws initials, so the list sends no email hash to Gravatar.
-                            icon={<ProfilePicture name={name || account.email.split('@')[0]} size="lg" />}
+                            icon={<ProfilePicture user={account} size="lg" />}
                             loading={chosenAccountId === account.id || removingAccountId === account.id}
                             disabledReason={chosenAccountId === account.id ? undefined : busyReason}
                             onClick={() => onChoose(account)}
