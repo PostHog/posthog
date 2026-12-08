@@ -88,4 +88,15 @@ describe('personEmailsLogic', () => {
         expect(logic.values.previewedEmail).toEqual(expectedPage ? null : email)
         expect(requestsOnOpen).toEqual([])
     })
+
+    test('a person the persons API cannot find shows no emails instead of failing', async () => {
+        useMocks({ get: { '/api/projects/:team_id/persons/:id/emails/': () => [404, { detail: 'Not found.' }] } })
+        const logic = personEmailsLogic({ teamId: 997, personId: 'person-1' })
+        logic.mount()
+
+        await expectLogic(logic, () => void logic.values.emails)
+            .toDispatchActions(['loadEmailsSuccess'])
+            .toNotHaveDispatchedActions(['loadEmailsFailure'])
+        expect(logic.values.emails).toEqual([])
+    })
 })

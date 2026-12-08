@@ -1,4 +1,4 @@
-import { ApiRequest } from 'lib/api'
+import { ApiError, ApiRequest } from 'lib/api'
 
 import { TeamType } from '~/types'
 
@@ -64,8 +64,7 @@ export async function getPersonMessageAssets(
     // The persons viewset accepts both numeric PKs and person UUIDs at runtime; drf-spectacular
     // only sees the numeric case, so the generated helper types `id: number`. Cast at the call
     // boundary rather than at every consumer.
-    const rows: MessageAssetApi[] = await personsEmailsList(String(teamId), personId as unknown as number, params)
-    return rows as MessageAsset[]
+    return await emptyWhenPersonIsMissing(personsEmailsList(String(teamId), personId as unknown as number, params))
 }
 
 export async function getPersonPushNotifications(
@@ -74,12 +73,23 @@ export async function getPersonPushNotifications(
     params: PersonMessageAssetsParams = {}
 ): Promise<MessageAsset[]> {
     // Same UUID-vs-numeric-PK cast as getPersonMessageAssets above.
-    const rows: MessageAssetApi[] = await personsPushNotificationsList(
-        String(teamId),
-        personId as unknown as number,
-        params
+    return await emptyWhenPersonIsMissing(
+        personsPushNotificationsList(String(teamId), personId as unknown as number, params)
     )
-    return rows as MessageAsset[]
+}
+
+// The persons API answers 404 when the persons store has no row for the person, for example after
+// a delete or a merge that the ClickHouse person list has not caught up with. Without that row the
+// endpoint cannot look up the person's messages, so the tab shows its empty state, not an error.
+async function emptyWhenPersonIsMissing(request: Promise<MessageAssetApi[]>): Promise<MessageAsset[]> {
+    try {
+        return (await request) as MessageAsset[]
+    } catch (error) {
+        if (error instanceof ApiError && error.status === 404) {
+            return []
+        }
+        throw error
+    }
 }
 
 // Same-origin URL — used as an `<iframe src>` so the browser carries session auth.
