@@ -46,6 +46,7 @@ from products.tasks.backend.constants import (
 )
 from products.tasks.backend.exceptions import (
     ProcessTaskFatalError,
+    ProcessTaskTransientError,
     SandboxNetworkPolicyError,
     TaskInvalidStateError,
     TaskRunEnrollmentUnavailableError,
@@ -54,6 +55,7 @@ from products.tasks.backend.exceptions import (
 from products.tasks.backend.facade.api import ensure_task_run_session
 from products.tasks.backend.facade.profiles import NetworkAccess, NetworkPolicy
 from products.tasks.backend.feature_flags import own_subscription_cloud_enabled
+from products.tasks.backend.github_api_resume import GitHubApiResumeUnavailable
 from products.tasks.backend.logic.model_access import ModelAccess, resolve_model_access
 from products.tasks.backend.logic.services.agent_egress_enrollment import (
     AgentEgressEnrollmentConfig,
@@ -1055,6 +1057,20 @@ def _agent_egress_observation_config(context: TaskProcessingContext, *, resumed:
     return path
 
 
+def _check_github_api_resume(task_run: TaskRun) -> None:
+    context = {"run_id": str(task_run.id)}
+    try:
+        supported = task_run.supports_github_api_resume()
+    except GitHubApiResumeUnavailable as error:
+        raise ProcessTaskTransientError(str(error), context, cause=error, capture=False) from error
+    if not supported:
+        raise TaskInvalidStateError(
+            "Scoped GitHub API runs cannot be resumed into a successor",
+            context,
+            cause=RuntimeError("GitHub API resume is unsupported"),
+        )
+
+
 @activity.defn
 @asyncify
 @close_db_connections
@@ -1104,14 +1120,8 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
     assert task.created_by is not None
 
     state = task_run.state or {}
-    if (
-        state.get("resume_from_run_id") or (task.runtime == Task.Runtime.PI and task_run.github_api_read_access is None)
-    ) and not task_run.supports_github_api_resume():
-        raise TaskInvalidStateError(
-            "Scoped GitHub API runs cannot be resumed into a successor",
-            {"run_id": run_id},
-            cause=RuntimeError("GitHub API resume is unsupported"),
-        )
+    if state.get("resume_from_run_id") or (task.runtime == Task.Runtime.PI and task_run.github_api_read_access is None):
+        _check_github_api_resume(task_run)
     trial_origin = task.is_scout_experiment
     with StepTimer("resolve_actor"):
         actor_user = get_task_run_credential_user(task, state)
