@@ -1,8 +1,13 @@
+import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
+
 import { expectLogic } from 'kea-test-utils'
 import { v4 as uuidv4 } from 'uuid'
 
 import api from 'lib/api'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { teamLogic } from 'scenes/teamLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -1810,6 +1815,37 @@ describe('the feature flag release conditions logic', () => {
                 TaxonomicFilterGroupType.PersonProperties
             )
         })
+    })
+
+    describe('account custom property targeting', () => {
+        it.each([
+            { gate: true, conditionGroupTypeIndex: 0, listed: true },
+            { gate: true, conditionGroupTypeIndex: 1, listed: false },
+            { gate: true, conditionGroupTypeIndex: null, listed: false },
+            { gate: false, conditionGroupTypeIndex: 0, listed: false },
+        ])(
+            'lists account custom properties for group $conditionGroupTypeIndex with the gate $gate: $listed',
+            ({ gate, conditionGroupTypeIndex, listed }) => {
+                featureFlagLogic.mount()
+                teamLogic.mount()
+                featureFlagLogic.actions.setFeatureFlags(gate ? [FEATURE_FLAGS.FLAG_ACCOUNT_PROPERTY_CONDITIONS] : [], {
+                    [FEATURE_FLAGS.FLAG_ACCOUNT_PROPERTY_CONDITIONS]: gate,
+                })
+                teamLogic.actions.loadCurrentTeamSuccess({
+                    ...MOCK_DEFAULT_TEAM,
+                    customer_analytics_config: {
+                        ...MOCK_DEFAULT_TEAM.customer_analytics_config,
+                        account_group_type_index: 0,
+                    },
+                })
+
+                expect(
+                    logic.values
+                        .taxonomicGroupTypesForCondition(conditionGroupTypeIndex)
+                        .includes(TaxonomicFilterGroupType.AccountCustomProperties)
+                ).toBe(listed)
+            }
+        )
     })
 
     describe('withResolvedFlagLabels', () => {

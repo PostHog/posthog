@@ -5,7 +5,11 @@ import { allOperatorsToHumanName } from 'lib/components/DefinitionPopover/utils'
 import { isPropertyFilterWithOperator } from 'lib/components/PropertyFilters/utils'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { IconSubArrowRight } from 'lib/lemon-ui/icons'
-import { isDistinctIdFilter, withResolvedFlagLabels } from 'scenes/feature-flags/featureFlagReleaseConditionsLogic'
+import {
+    isDistinctIdFilter,
+    propertyFilterDisplayKey,
+    withResolvedFlagLabels,
+} from 'scenes/feature-flags/featureFlagReleaseConditionsLogic'
 
 import { getFilterLabel } from '~/taxonomy/helpers'
 import { AnyPropertyFilter, FeatureFlagGroupType, PropertyFilterType } from '~/types'
@@ -95,7 +99,9 @@ function PropertyFilterRow({
                     {property.label || property.key}
                 </LemonSnack>
             ) : (
-                <LemonSnack>{property.type === PropertyFilterType.Cohort ? 'Cohort' : property.key}</LemonSnack>
+                <LemonSnack>
+                    {property.type === PropertyFilterType.Cohort ? 'Cohort' : propertyFilterDisplayKey(property)}
+                </LemonSnack>
             )}
             <span className="text-muted">{operator}</span>
             <PropertyValueDisplay property={property} getDistinctIdName={getDistinctIdName} />

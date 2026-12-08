@@ -5,6 +5,7 @@ import { useActions, useValues } from 'kea'
 
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { urls } from 'scenes/urls'
 
 import type { CustomPropertyDefinitionApi } from 'products/customer_analytics/frontend/generated/api.schemas'
 
@@ -103,6 +104,40 @@ describe('CustomPropertiesConfig', () => {
 
         expect(getAllByText('Workflow')).toHaveLength(2)
         expect(queryByText('Visible workflow')).not.toBeInTheDocument()
+    })
+
+    it('counts feature flags that use the property and names them in the delete dialog', () => {
+        const definitionUsedByFlag: CustomPropertyDefinitionApi = {
+            ...propertyDefinition,
+            references: [{ id: '7', name: 'plan-flag', status: 'active', type: 'feature_flag' }],
+        }
+        ;(useValues as jest.Mock).mockImplementation((logic) => {
+            if (logic === featureFlagLogic) {
+                return { featureFlags: {} }
+            }
+            if (logic === customPropertyDefinitionsLogic) {
+                return {
+                    filteredDefinitions: [definitionUsedByFlag],
+                    definitionsLoading: false,
+                    searchTerm: '',
+                    targetTypeFilter: 'all',
+                    runsBySourceId: {},
+                    runsCountBySourceId: {},
+                    runsOffsetBySourceId: {},
+                    runsSearchBySourceId: {},
+                    runsLoadingBySourceId: {},
+                    runsLoadFailedBySourceId: {},
+                }
+            }
+            throw new Error('Unexpected logic')
+        })
+
+        const { getByText } = render(<CustomPropertiesConfig />)
+        expect(getByText('1')).toBeInTheDocument()
+
+        fireEvent.click(document.querySelector('[data-attr="delete-custom-property"]') as HTMLElement)
+        const dialog = render(open.mock.calls[0][0].description)
+        expect(dialog.getByText('plan-flag').closest('a')).toHaveAttribute('href', urls.featureFlag('7'))
     })
 
     it('opens a confirmation dialog before deleting a custom property', () => {

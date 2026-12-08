@@ -28,6 +28,7 @@ import type {
 
 import { customPropertyDefinitionsLogic } from './customPropertyDefinitionsLogic'
 import { CustomPropertyModal } from './CustomPropertyModal'
+import { customPropertyReferenceUrl, featureFlagReferences } from './customPropertyReferences'
 import { CustomPropertySyncRuns } from './CustomPropertySyncRuns'
 import { labelForDisplayType, type SourceSyncStatusLevel, sourceSyncStatus } from './customPropertyTypes'
 import { QuillCustomPropertiesConfig } from './QuillCustomPropertiesConfig'
@@ -67,12 +68,30 @@ export function CustomPropertiesConfig(): JSX.Element {
     })
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const confirmDelete = (definition: CustomPropertyDefinitionApi): void => {
+        const flagReferences = featureFlagReferences(definition.references)
         LemonDialog.open({
             title: `Delete ${definition.name}?`,
             description: (
                 <>
                     <p>This action is irreversible.</p>
                     <p>All stored values for this custom property will be permanently deleted.</p>
+                    {flagReferences.length > 0 && (
+                        <>
+                            <p>
+                                Release conditions in these feature flags use this property. After you delete it, those
+                                conditions treat every account as having no value for it:
+                            </p>
+                            <ul className="list-disc pl-4">
+                                {flagReferences.map((reference) => (
+                                    <li key={reference.id}>
+                                        <Link to={urls.featureFlag(reference.id)} target="_blank">
+                                            {reference.name}
+                                        </Link>
+                                    </li>
+                                ))}
+                            </ul>
+                        </>
+                    )}
                 </>
             ),
             primaryButton: {
@@ -198,7 +217,7 @@ export function CustomPropertiesConfig(): JSX.Element {
             title: (
                 <span className="flex items-center gap-1">
                     References
-                    <Tooltip title="Workflows that set this property using an 'Update account property' action. Click the count to open them.">
+                    <Tooltip title="Workflows that set this property using an 'Update account property' action, and feature flags whose release conditions use it. Click the count to open them.">
                         <IconInfo className="text-secondary" />
                     </Tooltip>
                 </span>
@@ -349,15 +368,13 @@ function ReferencesCell({
 }): JSX.Element {
     const [open, setOpen] = useState(false)
 
-    if (!hasWorkflowReference) {
-        return <span className="text-secondary">0</span>
-    }
-
     if (!references.length) {
-        return (
+        return hasWorkflowReference ? (
             <Tooltip title="You don't have access to view the workflow.">
                 <span className="text-secondary">Workflow</span>
             </Tooltip>
+        ) : (
+            <span className="text-secondary">0</span>
         )
     }
 
@@ -370,8 +387,8 @@ function ReferencesCell({
                     <span className="text-xs text-secondary">Used in</span>
                     {references.map((reference) => (
                         <Link
-                            key={reference.id}
-                            to={urls.workflow(reference.id, 'workflow')}
+                            key={`${reference.type}-${reference.id}`}
+                            to={customPropertyReferenceUrl(reference)}
                             target="_blank"
                             targetBlankIcon
                         >

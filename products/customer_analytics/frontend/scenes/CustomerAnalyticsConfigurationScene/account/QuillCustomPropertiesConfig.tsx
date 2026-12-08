@@ -39,7 +39,6 @@ import {
 import { QuillTablePagination } from 'lib/components/QuillTablePagination/QuillTablePagination'
 import { TZLabel } from 'lib/components/TZLabel'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
-import { urls } from 'scenes/urls'
 
 import type {
     CustomPropertyDefinitionApi,
@@ -48,6 +47,7 @@ import type {
 
 import type { CustomPropertyTargetTypeFilter } from './customPropertyDefinitionsLogic'
 import { CustomPropertyModal } from './CustomPropertyModal'
+import { customPropertyReferenceUrl } from './customPropertyReferences'
 import { labelForDisplayType, type SourceSyncStatusLevel, sourceSyncStatus } from './customPropertyTypes'
 
 const PAGE_SIZE = 20
@@ -111,12 +111,12 @@ function ReferencesCell({
     hasWorkflowReference: boolean
     references: readonly CustomPropertyReferenceApi[]
 }): JSX.Element {
-    if (!hasWorkflowReference) {
-        return <MutedText>0</MutedText>
-    }
-
     if (!references.length) {
-        return <MutedText tooltip="You don't have access to view the workflow.">Workflow</MutedText>
+        return hasWorkflowReference ? (
+            <MutedText tooltip="You don't have access to view the workflow.">Workflow</MutedText>
+        ) : (
+            <MutedText>0</MutedText>
+        )
     }
 
     return (
@@ -128,12 +128,12 @@ function ReferencesCell({
                 </Text>
                 {references.map((reference) => (
                     <Button
-                        key={reference.id}
+                        key={`${reference.type}-${reference.id}`}
                         variant="link"
                         size="sm"
                         nativeButton={false}
                         className="justify-start"
-                        render={<LinkPrimitive to={urls.workflow(reference.id, 'workflow')} target="_blank" />}
+                        render={<LinkPrimitive to={customPropertyReferenceUrl(reference)} target="_blank" />}
                     >
                         {reference.name}
                     </Button>
@@ -251,7 +251,7 @@ export function QuillCustomPropertiesConfig({
                             <TableHead>
                                 <HeadWithHelp
                                     label="References"
-                                    help="Workflows that set this property using an 'Update account property' action. Click the count to open them."
+                                    help="Workflows that set this property using an 'Update account property' action, and feature flags whose release conditions use it. Click the count to open them."
                                 />
                             </TableHead>
                             <TableHead>Last updated</TableHead>

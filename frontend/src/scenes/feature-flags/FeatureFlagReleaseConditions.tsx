@@ -62,6 +62,7 @@ import {
     featureFlagReleaseConditionsLogic,
     isBlastRadiusErrorRetryable,
     isDistinctIdFilter,
+    propertyFilterDisplayKey,
     withResolvedFlagLabels,
 } from './featureFlagReleaseConditionsLogic'
 import { MatchingActorsLink } from './MatchingActorsLink'
@@ -343,7 +344,9 @@ export function FeatureFlagReleaseConditions({
                                         })()}
                                     {property.type !== PropertyFilterType.Flag && (
                                         <LemonSnack>
-                                            {property.type === PropertyFilterType.Cohort ? 'Cohort' : property.key}
+                                            {property.type === PropertyFilterType.Cohort
+                                                ? 'Cohort'
+                                                : propertyFilterDisplayKey(property)}
                                         </LemonSnack>
                                     )}
                                     {isPropertyFilterWithOperator(property) ? (

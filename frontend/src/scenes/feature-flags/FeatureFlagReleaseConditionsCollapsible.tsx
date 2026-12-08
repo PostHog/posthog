@@ -93,6 +93,7 @@ import {
     featureFlagReleaseConditionsLogic,
     isBlastRadiusErrorRetryable,
     isDistinctIdFilter,
+    propertyFilterDisplayKey,
     withResolvedFlagLabels,
 } from './featureFlagReleaseConditionsLogic'
 import { MatchingActorsLink } from './MatchingActorsLink'
@@ -150,7 +151,7 @@ export function summarizeProperties(
             const resolved = withResolvedFlagLabels([property], getFlagKey)[0]
             key = (resolved.type === PropertyFilterType.Flag && resolved.label) || 'flag'
         } else {
-            key = property.key || 'property'
+            key = propertyFilterDisplayKey(property) || 'property'
         }
         const operator = isPropertyFilterWithOperator(property) ? allOperatorsToHumanName(property.operator) : 'is'
         const groupKeyNames: Record<string, string> =
