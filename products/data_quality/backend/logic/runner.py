@@ -185,6 +185,8 @@ def _authorize(
 def _can_still_query_the_project(author: User, team: Team) -> bool:
     if not author.is_active:
         return False
+    if team.organization.is_active is False or team.organization.is_pending_deletion:
+        return False
     if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(author, team.organization):
         return False
     if _an_access_rule_blocks(author, team):

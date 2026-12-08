@@ -15,7 +15,7 @@ from posthog.hogql.printer import prepare_ast_for_printing
 
 from posthog.clickhouse.query_tagging import Feature, Product, QueryTags, get_query_tags
 from posthog.constants import AvailableFeature
-from posthog.models.organization import OrganizationMembership
+from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 
@@ -497,6 +497,8 @@ class TestCheckRunner(BaseTest):
             ("outside_the_verified_domains", "enforce_verified_domains", False),
             ("blocked_by_an_access_rule", "block_the_account", False),
             ("in_an_organization_an_access_rule_blocks", "block_the_organization", False),
+            ("in_a_deactivated_organization", "deactivate_the_organization", False),
+            ("in_an_organization_pending_deletion", "schedule_the_organization_deletion", False),
         ]
     )
     def test_an_automated_check_runs_only_as_an_author_who_can_still_access_the_project(
@@ -566,6 +568,12 @@ class TestCheckRunner(BaseTest):
             User.objects.filter(id=author.id).update(is_active=False)
         elif change == "remove_from_organization":
             OrganizationMembership.objects.filter(organization=self.organization, user=author).delete()
+        elif change == "deactivate_the_organization":
+            Organization.objects.filter(id=self.organization.id).update(is_active=False)
+            self.team.refresh_from_db()
+        elif change == "schedule_the_organization_deletion":
+            Organization.objects.filter(id=self.organization.id).update(is_pending_deletion=True)
+            self.team.refresh_from_db()
         elif change == "block_the_account":
             blocked = patch(
                 "products.data_quality.backend.logic.runner.security_access_refused",
