@@ -7041,6 +7041,33 @@ class TestSurveyQuestionLabels(APIBaseTest):
             self.assertIn("survey_id", entry)
             self.assertIn("survey_name", entry)
 
+    def test_leaves_out_surveys_the_user_cannot_view(self):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        owner = User.objects.create_and_join(self.organization, "survey-owner@example.com", password="")
+        visible = Survey.objects.create(
+            team=self.team,
+            name="Visible",
+            created_by=owner,
+            questions=[{"type": "open", "id": "q-visible", "question": "Seen?"}],
+        )
+        hidden = Survey.objects.create(
+            team=self.team,
+            name="Hidden",
+            created_by=owner,
+            questions=[{"type": "open", "id": "q-hidden", "question": "Secret?"}],
+        )
+        AccessControl.objects.create(team=self.team, resource="survey", resource_id=str(hidden.id), access_level="none")
+
+        response = self._question_labels()
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([entry["survey_id"] for entry in response.json()["labels"]], [str(visible.id)])
+
     def test_skips_questions_without_ids(self):
         # `Survey.save()` auto-assigns UUIDs via `ensure_question_ids`, so under
         # normal use every question has an `id`. But manual SQL edits, legacy

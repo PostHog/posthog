@@ -34,7 +34,7 @@ from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.event_usage import report_user_action
 from posthog.hogql_queries.ai.ai_table_resolver import AIEventsUnavailableError
 from posthog.models.team import Team
-from posthog.permissions import AccessControlPermission, is_service_auth
+from posthog.permissions import AccessControlPermission
 from posthog.rate_limit import (
     AIObservabilityEvaluationJudgeTestTeamThrottle,
     AIObservabilityEvaluationJudgeTestThrottle,
@@ -1967,9 +1967,6 @@ class EvaluationViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, Forbi
         """Each evaluation's results over a period, compared with the period of equal length before it."""
         period = self._overview_period(request)
         queryset = self.get_queryset()
-        # The base viewset narrows by access level on `list` only, so this read applies it itself.
-        if not is_service_auth(request):
-            queryset = self.user_access_control.filter_queryset_by_access_level(queryset)
         query = request.validated_query_data
         if "evaluation_ids" in query:
             queryset = queryset.filter(id__in=query["evaluation_ids"])

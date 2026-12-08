@@ -1191,9 +1191,6 @@ class TicketViewSet(
         if search:
             self._search_path = "ticket_number" if is_ticket_number_search(search) else "text"
 
-        # Hide tickets the user has been explicitly denied object-level access to (list action only).
-        queryset = self._filter_queryset_by_access_level(queryset)
-
         user = cast("User", self.request.user) if self.request.user and self.request.user.is_authenticated else None
         return apply_ticket_filters(queryset, filters, team=self.team, user=user)
 
@@ -1877,8 +1874,8 @@ class TicketViewSet(
             if cached is not None:
                 return Response(TicketAiHandoffCountsResponseSerializer(cached).data)
 
-        # `_filter_queryset_by_access_level` only filters the list action, so this aggregate filters
-        # explicitly. Without it the counts include tickets the caller is denied.
+        # This aggregate builds its own queryset instead of reading get_queryset(), so it filters by
+        # access itself. Without it the counts include tickets the caller is denied.
         visible = filter_queryset(
             Ticket.objects.filter(team_id=self.team_id),
             resource=Resource(type=ResourceType.TICKET, project_id=self.team_id),
