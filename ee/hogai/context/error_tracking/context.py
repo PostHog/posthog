@@ -177,8 +177,7 @@ class ErrorTrackingIssueContext:
 
         issue_name = self._issue_name or issue.name or f"Issue {self._issue_id}"
 
-        # These two messages leave the fence, so they identify the issue by its ID.
-        # The name comes from event content.
+        # The name comes from event content, and the two messages below leave the fence, so they give the ID.
         first_event = await self.aget_first_event(issue.first_seen)
         if first_event is None:
             return f"No events found for the issue with ID '{issue.id}'. Cannot provide stack trace data."
