@@ -22,7 +22,7 @@ import { tracingViewerLogic } from './tracingViewerLogic'
  * fetched in the drawer. Resolves the viewer instance from the enclosing BindLogic. Renders nothing.
  */
 export function TracingAgentIntegration({ sceneTabIsViewer }: { sceneTabIsViewer: boolean }): null {
-    const { filters } = useValues(tracingFiltersLogic)
+    const { filters, sessionId } = useValues(tracingFiltersLogic)
     const { setFilters } = useActions(tracingFiltersLogic)
     const { selectedTraceId, selectedSpanId } = useValues(tracingViewerLogic)
     const { openTrace } = useActions(tracingViewerLogic)
@@ -33,9 +33,10 @@ export function TracingAgentIntegration({ sceneTabIsViewer }: { sceneTabIsViewer
         () =>
             buildTracingAgentContext(
                 debouncedFilters,
-                selectedTraceId ? { traceId: selectedTraceId, spanId: selectedSpanId } : null
+                selectedTraceId ? { traceId: selectedTraceId, spanId: selectedSpanId } : null,
+                sessionId
             ),
-        [debouncedFilters, selectedTraceId, selectedSpanId]
+        [debouncedFilters, selectedTraceId, selectedSpanId, sessionId]
     )
 
     useSceneAgentPanel({

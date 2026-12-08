@@ -370,6 +370,7 @@ def span_filter_exprs(
     *,
     service_names: list[str] | None,
     status_codes: list[int] | None = None,
+    session_scope: ast.Expr | None = None,
 ) -> list[ast.Expr]:
     """The WHERE conditions for a span query's filters, without its date range."""
     exprs: list[ast.Expr] = []
@@ -396,7 +397,52 @@ def span_filter_exprs(
         exprs.append(property_to_expr(with_attribute_set_guards(list(filters.span_attribute)), team=team))
     for resource_filter in with_attribute_set_guards(list(filters.resource_attribute)):
         exprs.append(property_to_expr(resource_filter, team=team))
+    if session_scope is not None:
+        # The printer may rewrite the expression, and compare mode reuses one scope for both windows.
+        exprs.append(clone_expr(session_scope))
     return exprs
+
+
+def session_scope_expr(team: "Team", session_id: str | None) -> ast.Expr | None:
+    """Match spans that carry `session_id` under any session id key, in span or resource attributes."""
+    # Built server-side because the keys must be OR'd, and the runners AND every leaf of a filterGroup.
+    if session_id is None:
+        return None
+    session_id = session_id.strip()
+    if not session_id:
+        # property_to_expr treats an empty value as always-true, which would return every span.
+        return ast.Constant(value=False)
+
+    # Imported here because a module-level import of models is circular.
+    from .models import resolved_tracing_identity_attribute_keys  # noqa: PLC0415
+
+    key_exprs: list[ast.Expr] = []
+    for attribute_key in resolved_tracing_identity_attribute_keys(team).session:
+        key_exprs.append(
+            property_to_expr(
+                with_span_attribute_type_suffix(
+                    SpanPropertyFilter(
+                        key=attribute_key,
+                        operator=PropertyOperator.EXACT,
+                        type=SpanPropertyFilterType.SPAN_ATTRIBUTE,
+                        value=[session_id],
+                    )
+                ),
+                team=team,
+            )
+        )
+        key_exprs.append(
+            property_to_expr(
+                SpanPropertyFilter(
+                    key=attribute_key,
+                    operator=PropertyOperator.EXACT,
+                    type=SpanPropertyFilterType.SPAN_RESOURCE_ATTRIBUTE,
+                    value=[session_id],
+                ),
+                team=team,
+            )
+        )
+    return ast.Or(exprs=key_exprs)
 
 
 class TraceSpansQueryRunnerMixin(QueryRunner):
@@ -415,6 +461,7 @@ class TraceSpansQueryRunnerMixin(QueryRunner):
         self.modifiers.propertyGroupsMode = PropertyGroupsMode.OPTIMIZED
 
         self.filters = split_span_filters(self.query.filterGroup)
+        self._session_scope = session_scope_expr(self.team, self.query.sessionId)
 
     @property
     def _unbounded_trace_lookup(self) -> bool:
@@ -445,7 +492,11 @@ class TraceSpansQueryRunnerMixin(QueryRunner):
 
         exprs.extend(
             span_filter_exprs(
-                self.team, self.filters, service_names=self.query.serviceNames, status_codes=self.query.statusCodes
+                self.team,
+                self.filters,
+                service_names=self.query.serviceNames,
+                status_codes=self.query.statusCodes,
+                session_scope=self._session_scope,
             )
         )
 
@@ -1495,6 +1546,7 @@ def run_aggregation_query(
     date_range: DateRange,
     compare_filter: CompareFilter | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
     service_names: list[str] | None = None,
     limit: int | None = None,
     offset: int = 0,
@@ -1507,6 +1559,7 @@ def run_aggregation_query(
         dateRange=date_range,
         compareFilter=compare_filter,
         filterGroup=filter_group,
+        sessionId=session_id,
         serviceNames=service_names,
         includeImpact=include_impact,
         groupByEndpoint=group_by_endpoint,
@@ -1546,6 +1599,7 @@ def run_tree_query(
     service_name: str,
     compare_filter: CompareFilter | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
     service_names: list[str] | None = None,
 ) -> TraceSpansTreeQueryResponse | CachedTraceSpansTreeQueryResponse:
     """Facade-friendly entry point for running a span call-tree aggregation query."""
@@ -1558,6 +1612,7 @@ def run_tree_query(
         serviceName=service_name,
         compareFilter=compare_filter,
         filterGroup=filter_group,
+        sessionId=session_id,
         serviceNames=service_names,
     )
     runner = TraceSpansTreeQueryRunner(query, team)

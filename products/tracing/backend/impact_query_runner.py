@@ -121,6 +121,7 @@ def run_impact_query(
     service_names: list[str] | None = None,
     status_codes: list[int] | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
 ) -> TraceSpansQueryResponse | CachedTraceSpansQueryResponse:
     """Facade-friendly entry point for running a span impact query."""
     query = TraceSpansQuery(
@@ -128,6 +129,7 @@ def run_impact_query(
         serviceNames=service_names,
         statusCodes=status_codes,
         filterGroup=filter_group,
+        sessionId=session_id,
     )
     runner = TraceSpansImpactQueryRunner(query, team, identity_keys=resolved_tracing_identity_attribute_keys(team))
     # Cached, unlike the count beside it: the strip re-mounts and reloads whenever the user

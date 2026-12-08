@@ -62775,6 +62775,10 @@
                     },
                     "type": "array"
                 },
+                "sessionId": {
+                    "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "type": "string"
+                },
                 "tags": {
                     "$ref": "#/definitions/QueryLogTags"
                 },
@@ -62917,6 +62921,10 @@
                         "type": "string"
                     },
                     "type": "array"
+                },
+                "sessionId": {
+                    "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "type": "string"
                 },
                 "tags": {
                     "$ref": "#/definitions/QueryLogTags"
@@ -63074,6 +63082,10 @@
                         "type": "string"
                     },
                     "type": "array"
+                },
+                "sessionId": {
+                    "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "type": "string"
                 },
                 "statusCodes": {
                     "items": {
@@ -63330,6 +63342,10 @@
                         "type": "string"
                     },
                     "type": "array"
+                },
+                "sessionId": {
+                    "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "type": "string"
                 },
                 "spanName": {
                     "description": "Span name to scope the matched trace set. Required because the `(trace_id, parent_span_id)` self-join is prohibitive without bounding the matched traces — at high name cardinality the query becomes unsafe to run.",

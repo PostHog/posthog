@@ -78,15 +78,20 @@ export interface TracingOpenTrace {
 }
 
 // The viewer state the agent cannot fetch: what the user is filtering on and which trace they have
-// open. Small by construction (a date range, service names, a filter group, and two ids), so it
+// open. Small by construction (a date range, service names, a filter group, and a few ids), so it
 // rides along whole with no budgeting. It is an untrusted item, so user-typed filter values stay
 // intact. Dragged comparison windows are ephemeral absolute-ms positions, so only mode and preset
 // are sent.
-function serializeViewerState(filters: TracingFilters, openTrace: TracingOpenTrace | null): string {
+function serializeViewerState(
+    filters: TracingFilters,
+    openTrace: TracingOpenTrace | null,
+    sessionId: string | null
+): string {
     return JSON.stringify({
         dateRange: filters.dateRange,
         serviceNames: filters.serviceNames,
         filterGroup: filters.filterGroup,
+        sessionId,
         viewMode: filters.viewMode,
         orderBy: filters.orderBy,
         orderDirection: filters.orderDirection,
@@ -102,7 +107,8 @@ function serializeViewerState(filters: TracingFilters, openTrace: TracingOpenTra
  */
 export function buildTracingAgentContext(
     filters: TracingFilters,
-    openTrace: TracingOpenTrace | null
+    openTrace: TracingOpenTrace | null,
+    sessionId: string | null = null
 ): AttachedContextItem[] {
     return [
         PREAMBLE_CONTEXT_ITEM,
@@ -112,7 +118,7 @@ export function buildTracingAgentContext(
             type: 'tracing_viewer_state',
             hidden: true,
             dismissGroup: VIEWER_STATE_DISMISS_GROUP,
-            value: serializeViewerState(filters, openTrace),
+            value: serializeViewerState(filters, openTrace, sessionId),
         },
     ]
 }

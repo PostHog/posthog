@@ -192,6 +192,24 @@ describe('tracingSceneLogic', () => {
         expect(router.values.searchParams).not.toHaveProperty('view')
     })
 
+    it('scopes queries to the sessionId URL param until the scope is cleared', async () => {
+        const listSpans = jest.spyOn(api.tracing, 'listSpans').mockResolvedValue({ results: [], hasMore: false })
+        const filtersLogic = mountAt({ sessionId: 'session-1' })
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(filtersLogic.values.sessionId).toBe('session-1')
+        expect(router.values.searchParams.sessionId).toBe('session-1')
+        expect(listSpans).toHaveBeenCalledTimes(1)
+        expect(listSpans.mock.calls[0][0]).toMatchObject({ sessionId: 'session-1' })
+
+        filtersLogic.actions.setSessionId(null)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(router.values.searchParams).not.toHaveProperty('sessionId')
+        expect(listSpans).toHaveBeenCalledTimes(2)
+        expect(listSpans.mock.calls[1][0].sessionId).toBeUndefined()
+    })
+
     it('refetches the Operations aggregation when the impact flag resolves late', () => {
         // Flags load asynchronously, so rows can arrive while the flag is still off. Without the
         // refetch the Sessions and Users columns render over rows that carry no impact fields.

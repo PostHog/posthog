@@ -59,6 +59,7 @@ from .logic import (
     _ROW_LIMIT,
     TIME_BUCKET_DATE_RANGE_WHERE,
     assert_tracing_viewer,
+    session_scope_expr,
     span_filter_exprs,
     split_span_filters,
 )
@@ -97,6 +98,8 @@ class _SpanAggregationMixin:
 
     def _extract_filters(self) -> None:
         self.filters = split_span_filters(self.query.filterGroup)
+        # Resolved here because compare mode builds each window's WHERE on its own thread, where a Django read would open a second connection.
+        self._session_scope = session_scope_expr(self.team, self.query.sessionId)
 
     def validate_query_runner_access(self, user: "User") -> bool:
         return assert_tracing_viewer(user, self.team, self.user_access_control if self.user == user else None)
@@ -196,7 +199,11 @@ class _SpanAggregationMixin:
         # different range. We rebuild a smaller clause here that just covers filters,
         # and let `_build_query` add the time clause inline using its parameter.
         exprs: list[ast.Expr] = [ast.Placeholder(expr=ast.Field(chain=["filters"]))]
-        exprs.extend(span_filter_exprs(self.team, self.filters, service_names=self.query.serviceNames))
+        exprs.extend(
+            span_filter_exprs(
+                self.team, self.filters, service_names=self.query.serviceNames, session_scope=self._session_scope
+            )
+        )
         return ast.And(exprs=exprs)
 
     # --- subclass hooks ---

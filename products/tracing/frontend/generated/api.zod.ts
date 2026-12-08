@@ -215,6 +215,12 @@ export const TracingSpansAggregateCreateBody = /* @__PURE__ */ zod.object({
                     'Optional comparison-window configuration. When omitted, only the primary window is returned.'
                 ),
             serviceNames: zod.array(zod.string()).optional().describe('Filter by service names.'),
+            sessionId: zod
+                .string()
+                .optional()
+                .describe(
+                    "Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans."
+                ),
             filterGroup: zod
                 .array(
                     zod.object({
@@ -375,6 +381,12 @@ export const TracingSpansAttributeBreakdownCreateBody = /* @__PURE__ */ zod.obje
                     'Optional comparison-window configuration. When omitted, only the primary window is returned.'
                 ),
             serviceNames: zod.array(zod.string()).optional().describe('Filter by service names.'),
+            sessionId: zod
+                .string()
+                .optional()
+                .describe(
+                    "Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans."
+                ),
             filterGroup: zod
                 .array(
                     zod.object({
@@ -447,6 +459,12 @@ export const TracingSpansCountCreateBody = /* @__PURE__ */ zod.object({
                 .optional()
                 .describe('Date range for the count. Defaults to last hour.'),
             serviceNames: zod.array(zod.string()).optional().describe('Filter by service names.'),
+            sessionId: zod
+                .string()
+                .optional()
+                .describe(
+                    "Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans."
+                ),
             statusCodes: zod
                 .array(zod.number())
                 .optional()
@@ -594,6 +612,12 @@ export const TracingSpansDurationHistogramCreateBody = /* @__PURE__ */ zod.objec
                 .optional()
                 .describe('Date range for the query. Defaults to last hour.'),
             serviceNames: zod.array(zod.string()).optional().describe('Filter by service names.'),
+            sessionId: zod
+                .string()
+                .optional()
+                .describe(
+                    "Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans."
+                ),
             statusCodes: zod
                 .array(zod.number())
                 .optional()
@@ -716,6 +740,12 @@ export const TracingSpansImpactCreateBody = /* @__PURE__ */ zod.object({
                 .optional()
                 .describe('Date range for the count. Defaults to last hour.'),
             serviceNames: zod.array(zod.string()).optional().describe('Filter by service names.'),
+            sessionId: zod
+                .string()
+                .optional()
+                .describe(
+                    "Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans."
+                ),
             statusCodes: zod
                 .array(zod.number())
                 .optional()
@@ -863,6 +893,12 @@ export const TracingSpansLatencyHeatmapCreateBody = /* @__PURE__ */ zod.object({
                 .optional()
                 .describe('Date range for the query. Defaults to last hour.'),
             serviceNames: zod.array(zod.string()).optional().describe('Filter by service names.'),
+            sessionId: zod
+                .string()
+                .optional()
+                .describe(
+                    "Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans."
+                ),
             statusCodes: zod
                 .array(zod.number())
                 .optional()
@@ -949,6 +985,12 @@ export const TracingSpansLatencyPercentilesCreateBody = /* @__PURE__ */ zod.obje
                 .optional()
                 .describe('Date range for the query. Defaults to last hour.'),
             serviceNames: zod.array(zod.string()).optional().describe('Filter by service names.'),
+            sessionId: zod
+                .string()
+                .optional()
+                .describe(
+                    "Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans."
+                ),
             statusCodes: zod
                 .array(zod.number())
                 .optional()
@@ -1036,6 +1078,12 @@ export const TracingSpansQueryCreateBody = /* @__PURE__ */ zod.object({
                 .optional()
                 .describe('Date range for the query. Defaults to last hour.'),
             serviceNames: zod.array(zod.string()).optional().describe('Filter by service names.'),
+            sessionId: zod
+                .string()
+                .optional()
+                .describe(
+                    "Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans."
+                ),
             statusCodes: zod
                 .array(zod.number())
                 .optional()
@@ -1239,6 +1287,12 @@ export const TracingSpansSparklineCreateBody = /* @__PURE__ */ zod.object({
                 .optional()
                 .describe('Date range for the query. Defaults to last hour.'),
             serviceNames: zod.array(zod.string()).optional().describe('Filter by service names.'),
+            sessionId: zod
+                .string()
+                .optional()
+                .describe(
+                    "Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans."
+                ),
             statusCodes: zod
                 .array(zod.number())
                 .optional()
@@ -1451,6 +1505,12 @@ export const TracingSpansTreeCreateBody = /* @__PURE__ */ zod.object({
                     'Optional comparison-window configuration. When omitted, only the primary window is returned.'
                 ),
             serviceNames: zod.array(zod.string()).optional().describe('Filter by service names.'),
+            sessionId: zod
+                .string()
+                .optional()
+                .describe(
+                    "Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans."
+                ),
             filterGroup: zod
                 .array(
                     zod.object({
