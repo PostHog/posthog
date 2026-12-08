@@ -67,6 +67,30 @@ def _store_social_signup_partial(session: SessionBase) -> None:
     session["partial_pipeline_token"] = partial.token
 
 
+def _create_verified_saml_domain(domain: str, *, sso_enforcement: str) -> OrganizationDomain:
+    organization = Organization.objects.create(name="Test Org")
+    organization.available_product_features = [
+        {"key": AvailableFeature.SSO_ENFORCEMENT, "name": AvailableFeature.SSO_ENFORCEMENT},
+        {"key": AvailableFeature.SAML, "name": AvailableFeature.SAML},
+    ]
+    organization.save()
+    organization_domain = OrganizationDomain.objects.create(
+        domain=domain, organization=organization, sso_enforcement=sso_enforcement, verified_at=timezone.now()
+    )
+    config = IdentityProviderConfig.objects.create(
+        organization=organization,
+        config_scope="saml",
+        domain_scope="all",
+        saml_entity_id="https://idp.example.com",
+        saml_acs_url="https://idp.example.com/saml",
+        saml_x509_cert="test-certificate",
+    )
+    LinkedIdentityProviderConfig.objects.create(
+        organization_domain=organization_domain, identity_provider_config=config
+    )
+    return organization_domain
+
+
 class TestSignupAPI(APIBaseTest):
     @classmethod
     def setUpTestData(cls):
@@ -380,6 +404,37 @@ class TestSignupAPI(APIBaseTest):
             self.validation_error_response(message, code=code, attr="email"),
         )
         self.assertEqual(User.objects.count(), 0)
+
+    @parameterized.expand(
+        [
+            ("signup_sso_enforced", "/api/signup/", "saml", status.HTTP_400_BAD_REQUEST),
+            ("precheck_sso_enforced", "/api/signup/precheck", "saml", status.HTTP_400_BAD_REQUEST),
+            ("signup_sso_not_enforced", "/api/signup/", "", status.HTTP_201_CREATED),
+        ]
+    )
+    @pytest.mark.skip_on_multitenancy
+    def test_signup_on_verified_domain_follows_sso_enforcement(
+        self, _name: str, path: str, sso_enforcement: str, expected_status: int
+    ) -> None:
+        _create_verified_saml_domain("hogflix.example.com", sso_enforcement=sso_enforcement)
+
+        with self.is_cloud(True):
+            response = self.client.post(
+                path,
+                {"first_name": "Jane", "email": "jane@hogflix.example.com", "password": VALID_TEST_PASSWORD},
+            )
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        if expected_status == status.HTTP_400_BAD_REQUEST:
+            self.assertEqual(response.json()["code"], "sso_enforced")
+            self.assertEqual(
+                response.json()["detail"],
+                "SSO login is enforced for this domain. Please log in with your SSO credentials.",
+            )
+        self.assertEqual(
+            User.objects.filter(email="jane@hogflix.example.com").exists(),
+            expected_status == status.HTTP_201_CREATED,
+        )
 
     @pytest.mark.skip_on_multitenancy
     def test_signup_allowed_with_internationalized_domain(self):
@@ -3404,24 +3459,7 @@ class TestInviteSignupAPI(APIBaseTest):
     def test_api_signup_with_sso_enforced_fails(self):
         """Test that users cannot sign up with email/password when SSO is enforced."""
 
-        organization = Organization.objects.create(name="Test Org")
-        organization.available_product_features = [
-            {"key": AvailableFeature.SSO_ENFORCEMENT, "name": AvailableFeature.SSO_ENFORCEMENT},
-            {"key": AvailableFeature.SAML, "name": AvailableFeature.SAML},
-        ]
-        organization.save()
-        domain = OrganizationDomain.objects.create(
-            domain="posthog_sss_test.com", organization=organization, sso_enforcement="saml", verified_at=timezone.now()
-        )
-        config = IdentityProviderConfig.objects.create(
-            organization=organization,
-            config_scope="saml",
-            domain_scope="all",
-            saml_entity_id="https://idp.example.com",
-            saml_acs_url="https://idp.example.com/saml",
-            saml_x509_cert="test-certificate",
-        )
-        LinkedIdentityProviderConfig.objects.create(organization_domain=domain, identity_provider_config=config)
+        organization = _create_verified_saml_domain("posthog_sss_test.com", sso_enforcement="saml").organization
 
         invite: OrganizationInvite = OrganizationInvite.objects.create(
             target_email="test+sso@posthog_sss_test.com", organization=organization
@@ -3441,7 +3479,7 @@ class TestInviteSignupAPI(APIBaseTest):
             {
                 "type": "validation_error",
                 "code": "sso_enforced",
-                "detail": "Sign up with a password is disabled because SSO login is enforced for this domain. Please log in with your SSO credentials.",
+                "detail": "SSO login is enforced for this domain. Please log in with your SSO credentials.",
                 "attr": None,
             },
         )

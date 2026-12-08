@@ -208,6 +208,14 @@ def get_redirect_url(uuid: str, is_email_verified: bool, next_url: str | None = 
     return next_url or "/"
 
 
+SSO_ENFORCED_SIGNUP_MESSAGE = "SSO login is enforced for this domain. Please log in with your SSO credentials."
+
+
+def reject_sso_enforced_email(email: str) -> None:
+    if OrganizationDomain.objects.get_sso_enforcement_for_email_address(email):
+        raise serializers.ValidationError(SSO_ENFORCED_SIGNUP_MESSAGE, code="sso_enforced")
+
+
 class SignupSerializer(serializers.Serializer):
     _inbox_provider: InboxProvider | None = None
 
@@ -323,6 +331,7 @@ class SignupSerializer(serializers.Serializer):
         if not settings.DEMO:
             if not self.is_social_signup:
                 reject_plus_addressed_email(value)
+                reject_sso_enforced_email(value)
                 if EmailValidationHelper.user_exists_with_stripped_alias(
                     value
                 ) or EmailValidationHelper.user_exists_with_gmail_canonical(value):
@@ -575,6 +584,7 @@ class SignupEmailPrecheckViewset(generics.GenericAPIView):
             # the user fills in the rest, and only then hits the rejection on submit.
             reject_plus_addressed_email(email)
             reject_lookalike_email_characters(email)
+            reject_sso_enforced_email(email)
             email_exists = (
                 EmailValidationHelper.user_exists_with_stripped_alias(email)
                 or EmailValidationHelper.user_exists_with_gmail_canonical(email)
@@ -770,10 +780,7 @@ class InviteSignupSerializer(serializers.Serializer):
             and invite.target_email
             and OrganizationDomain.objects.get_sso_enforcement_for_email_address(invite.target_email)
         ):
-            raise serializers.ValidationError(
-                "Sign up with a password is disabled because SSO login is enforced for this domain. Please log in with your SSO credentials.",
-                code="sso_enforced",
-            )
+            raise serializers.ValidationError(SSO_ENFORCED_SIGNUP_MESSAGE, code="sso_enforced")
 
         # The check above keys on the email's own domain; this one keys on the org:
         # an org that requires a verified email domain only admits members on its verified domains,
