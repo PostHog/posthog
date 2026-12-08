@@ -16,6 +16,8 @@ export type RecordingsOrder = Extract<
 
 export const DEFAULT_DATE_FROM = '-7d'
 export const DEFAULT_LIMIT = 10
+/** As v1's replay widget caps it. */
+export const MAX_LIMIT = 25
 export const DEFAULT_ORDER: RecordingsOrder = 'start_time'
 
 export const RECORDINGS_ORDERS: RecordingsOrder[] = ['start_time', 'activity_score', 'duration', 'console_error_count']
@@ -29,7 +31,8 @@ const recordingsQuery = z.custom<PanelRecordingsQuery>((value) => {
     }
     const { order, limit } = value as { order?: unknown; limit?: unknown }
     const knownOrder = order === undefined || RECORDINGS_ORDERS.some((known) => known === order)
-    const validLimit = limit === undefined || (typeof limit === 'number' && Number.isInteger(limit) && limit > 0)
+    const validLimit =
+        limit === undefined || (typeof limit === 'number' && Number.isInteger(limit) && limit > 0 && limit <= MAX_LIMIT)
     return knownOrder && validLimit
 })
 

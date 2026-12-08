@@ -102,24 +102,28 @@ export function createSessionRecordingsPanel({
             : [],
         Component: Recordings,
         Loading,
-        menuActions: (actions, { panel, setConfig, disabledReason }): MenuAction[] => [
-            ...actions,
-            {
-                key: 'recordings-order',
-                label: 'Sort by',
-                dataAttr: 'dashboard-v2-recordings-order',
-                disabledReason,
-                group: 'panel',
-                choice: true,
-                submenu: RECORDINGS_ORDERS.map((orderBy) => ({
-                    key: `recordings-order-${orderBy}`,
-                    label: ORDER_LABELS[orderBy],
-                    dataAttr: `dashboard-v2-recordings-order-${orderBy}`,
+        menuActions: (actions, { panel, setConfig, disabledReason: editDisabledReason }): MenuAction[] => {
+            const disabledReason = canView ? editDisabledReason : 'You need access to session replay to change this'
+            return [
+                ...actions,
+                {
+                    key: 'recordings-order',
+                    label: 'Sort by',
+                    dataAttr: 'dashboard-v2-recordings-order',
                     disabledReason,
-                    checked: (panel.config.query.order ?? DEFAULT_ORDER) === orderBy,
-                    onSelect: () => setConfig({ ...panel.config, query: { ...panel.config.query, order: orderBy } }),
-                })),
-            },
-        ],
+                    group: 'panel',
+                    choice: true,
+                    submenu: RECORDINGS_ORDERS.map((orderBy) => ({
+                        key: `recordings-order-${orderBy}`,
+                        label: ORDER_LABELS[orderBy],
+                        dataAttr: `dashboard-v2-recordings-order-${orderBy}`,
+                        disabledReason,
+                        checked: (panel.config.query.order ?? DEFAULT_ORDER) === orderBy,
+                        onSelect: () =>
+                            setConfig({ ...panel.config, query: { ...panel.config.query, order: orderBy } }),
+                    })),
+                },
+            ]
+        },
     })
 }

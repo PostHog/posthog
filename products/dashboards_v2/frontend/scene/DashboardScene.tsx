@@ -160,7 +160,12 @@ function useTileLinks(
 }
 
 const openRecording = (id: string): void => sessionPlayerModalLogic.actions.openSessionPlayer({ id })
-const useRecordingScopeOptions: UseRecordingScopeOptions = () => useValues(sessionReplayWidgetSavedFiltersLogic)
+const useRecordingScopeOptions: UseRecordingScopeOptions = () => {
+    const { collectionOptions, savedFilterOptions, savedFiltersLoading, collectionsLoading } = useValues(
+        sessionReplayWidgetSavedFiltersLogic
+    )
+    return { collectionOptions, savedFilterOptions, loading: savedFiltersLoading || collectionsLoading }
+}
 
 function DashboardV2(): JSX.Element {
     const { board, dashboard, canUndo, canRedo, unavailable, invalidProblems } = useValues(savedDashboardLogic)
@@ -195,6 +200,7 @@ function DashboardV2(): JSX.Element {
     const sampleData = shouldShowSampleData || forceSampleData
     // The chart cache is keyed by runner, so a runner per visit drops results checked against this person's access
     // when they leave, instead of showing them again after their access changes.
+    const canViewRecordings = userHasAccess(AccessControlResourceType.SessionRecording, AccessControlLevel.Viewer)
     const panels = useMemo(() => {
         const runQuery =
             runsRealQueries && currentTeamId
@@ -214,11 +220,11 @@ function DashboardV2(): JSX.Element {
                 openRecording,
                 useScopeOptions: useRecordingScopeOptions,
                 sampleData,
-                canView: userHasAccess(AccessControlResourceType.SessionRecording, AccessControlLevel.Viewer),
+                canView: canViewRecordings,
             }),
             KITCHEN_SINK_CUSTOM_PANEL,
         ]
-    }, [runsRealQueries, currentTeamId, sampleData])
+    }, [runsRealQueries, currentTeamId, sampleData, canViewRecordings])
     const filterKinds = useMemo(() => analyticsFilterKinds({ timezone }), [timezone])
     const filters = useMemo<FiltersController>(
         () => ({ kinds: filterKinds, values: filterValues, onValueChange: setFilterValue, presets: DEMO_PRESETS }),

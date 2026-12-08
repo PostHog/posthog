@@ -16,6 +16,7 @@ export function SavedItemSelect({
     options,
     onChange,
     dataAttr,
+    loading,
 }: {
     label: string
     noneLabel: string
@@ -25,9 +26,11 @@ export function SavedItemSelect({
     /** Left out, the select is disabled. */
     onChange?: (value: string | undefined) => void
     dataAttr: string
+    /** While true, a value the options don't hold yet isn't called unavailable. */
+    loading?: boolean
 }): JSX.Element {
     const items = [{ value: NONE, label: noneLabel }, ...options]
-    if (value && !options.some((option) => option.value === value)) {
+    if (value && !loading && !options.some((option) => option.value === value)) {
         items.push({ value, label: unavailableLabel })
     }
     return (
@@ -37,10 +40,10 @@ export function SavedItemSelect({
             onValueChange={(next) => onChange?.(next === NONE || next === null ? undefined : String(next))}
             disabled={!onChange}
         >
-            <SelectTrigger size="sm" aria-label={label} data-attr={dataAttr}>
+            <SelectTrigger size="sm" aria-label={label} data-attr={dataAttr} className="ph-no-capture ph-replay-block">
                 <SelectValue />
             </SelectTrigger>
-            <SelectContent>
+            <SelectContent className="ph-no-capture ph-replay-block">
                 {items.map((item) => (
                     <SelectItem key={item.value} value={item.value}>
                         {item.label}

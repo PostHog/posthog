@@ -8,6 +8,7 @@ import { Badge, Skeleton, Tooltip, TooltipContent, TooltipTrigger } from '@posth
 
 import { pngHoggie } from 'lib/brand/hoggies'
 import { PropertyIcon } from 'lib/components/PropertyIcon/PropertyIcon'
+import { TZLabel } from 'lib/components/TZLabel'
 import { dayjs } from 'lib/dayjs'
 import { colonDelimitedDuration } from 'lib/utils/durations'
 import { gatherIconProperties } from 'scenes/session-recordings/playlist/gatherIconProperties'
@@ -30,6 +31,7 @@ import {
     DEFAULT_DATE_FROM,
     DEFAULT_LIMIT,
     DEFAULT_ORDER,
+    MAX_LIMIT,
     type RecordingRow,
     type RecordingsOrder,
     type SessionRecordingsConfig,
@@ -97,7 +99,7 @@ function RecordingItem({
                                 <TooltipTrigger render={<span className="SessionRecordings__icon" />}>
                                     <PropertyIcon property={property} value={value} />
                                 </TooltipTrigger>
-                                <TooltipContent>{label}</TooltipContent>
+                                <TooltipContent className="ph-no-capture">{label}</TooltipContent>
                             </Tooltip>
                         ))}
                     </span>
@@ -134,7 +136,7 @@ function RecordingItem({
                                 destructive
                             />
                         )}
-                        <span title={dayjs(row.startTime).format('LLL')}>{dayjs(row.startTime).fromNow()}</span>
+                        <TZLabel time={row.startTime} />
                         <span className="SessionRecordings__metric">
                             <SortMetric row={row} order={order} />
                         </span>
@@ -180,6 +182,7 @@ function RecordingList({
 export type UseRecordingScopeOptions = () => {
     collectionOptions: SavedItemOption[]
     savedFilterOptions: SavedItemOption[]
+    loading?: boolean
 }
 
 const NO_SCOPE_OPTIONS: ReturnType<UseRecordingScopeOptions> = { collectionOptions: [], savedFilterOptions: [] }
@@ -195,7 +198,7 @@ function ScopeBar({
     setConfig?: (config: SessionRecordingsConfig) => void
     useScopeOptions: UseRecordingScopeOptions
 }): JSX.Element {
-    const { collectionOptions, savedFilterOptions } = useScopeOptions()
+    const { collectionOptions, savedFilterOptions, loading } = useScopeOptions()
     const scope = config.query.scope ?? {}
     const withTime = (time: TimeRange | undefined): SessionRecordingsConfig => ({
         ...config,
@@ -206,7 +209,7 @@ function ScopeBar({
         const { scope: _, ...query } = base.query
         setConfig?.({ ...base, query: Object.keys(cleaned).length > 0 ? { ...query, scope: cleaned } : query })
     }
-    const ownRange = !scope.saved_filter ? ownTime(config.filterOverrides) : undefined
+    const ownRange = !scope.saved_filter && !scope.collection ? ownTime(config.filterOverrides) : undefined
     const applied = [scope.collection, scope.saved_filter, ownRange].filter(Boolean).length
     const clear = (): void => {
         const { date_from, ...query } = config.query
@@ -220,6 +223,7 @@ function ScopeBar({
                 unavailableLabel="Unavailable collection"
                 value={scope.collection}
                 options={collectionOptions}
+                loading={loading}
                 onChange={setConfig && ((collection) => setScope({ ...scope, collection }))}
                 dataAttr="dashboard-v2-recordings-collection"
             />
@@ -229,6 +233,7 @@ function ScopeBar({
                 unavailableLabel="Unavailable saved filter"
                 value={scope.saved_filter}
                 options={savedFilterOptions}
+                loading={loading}
                 onChange={
                     setConfig &&
                     ((saved_filter) => {
@@ -242,7 +247,7 @@ function ScopeBar({
                 }
                 dataAttr="dashboard-v2-recordings-saved-filter"
             />
-            {!scope.saved_filter && (
+            {!scope.saved_filter && !scope.collection && (
                 <TimeRangePicker
                     value={ownTime(config.filterOverrides)}
                     emptyLabel="Board's date range"
@@ -371,7 +376,7 @@ export function SessionRecordingsPanel({
             </Tooltip>
             <div className="SessionRecordings__faded" aria-hidden="true">
                 <RecordingList
-                    rows={sampleRows(config.query.limit ?? DEFAULT_LIMIT)}
+                    rows={sampleRows(Math.min(config.query.limit ?? DEFAULT_LIMIT, MAX_LIMIT))}
                     order={config.query.order ?? DEFAULT_ORDER}
                     icons={() => SAMPLE_ICONS}
                 />
