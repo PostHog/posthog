@@ -180,14 +180,7 @@ pub fn scrub_log_text(text: &str) -> String {
         text = Cow::Owned(USER_INFO.replace_all(&text, "$1").into_owned());
     }
     if text.contains(['=', ':']) || text.contains("%3") {
-        let mut rewound_end = 0;
-        let mut cut = None;
-        text = Cow::Owned(
-            rewrite(&text, &ASSIGNMENT, |text, found| {
-                assignment(text, found, &mut rewound_end, &mut cut)
-            })
-            .into_owned(),
-        );
+        text = Cow::Owned(rewrite(&text, &ASSIGNMENT, assignment).into_owned());
     }
     if text.to_ascii_lowercase().contains("bearer") {
         text = Cow::Owned(rewrite(&text, &BEARER, bearer).into_owned());
@@ -281,12 +274,7 @@ fn rewrite<'a>(
     Cow::Owned(output)
 }
 
-fn assignment(
-    text: &str,
-    found: &Captures,
-    rewound_end: &mut usize,
-    cut: &mut Option<(usize, usize)>,
-) -> Result<(usize, String), usize> {
+fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     let name = found.name("name").expect("the name group is set");
     let separator = found.name("separator").expect("the separator group is set");
     let lead = &found["lead"];
@@ -330,32 +318,9 @@ fn assignment(
     } else if matches!(decoded.as_str(), "cookie" | "set-cookie")
         && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len)
     {
-        // A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
-        if cut.is_none_or(|(field, _)| field < value_start) {
-            *cut = Some(next_credential_quote(text, value_start));
-        }
-        let quote = cut.map_or(text.len(), |(_, quote)| quote);
-        let mut bound = (quote + 128).min(text.len());
-        while !text.is_char_boundary(bound) {
-            bound += 1;
-        }
-        let scanned = cookie_pairs_end(
-            &text[..bound],
-            end,
-            text[..name.start()].ends_with('\'') && !text[name.end()..].starts_with('\''),
-        )
-        .min(quote);
-        end = if value_start >= *rewound_end {
-            open_pair_start(text, value_start, scanned).unwrap_or(scanned)
-        } else {
-            scanned
-        };
-        if end < scanned {
-            *rewound_end = scanned;
-        }
-        if end == value_start {
-            return Err(name.end());
-        }
+        end = text[end..]
+            .find(['\r', '\n'])
+            .map_or(text.len(), |offset| end + offset);
     }
     let kept = &text[name.start()..kept_end];
     Ok((end, format!("{lead}{kept}{REDACTED}")))
@@ -372,44 +337,6 @@ fn is_url_parameter(lead: &str, separator: &str, is_suffix: bool) -> bool {
         && (separator.contains('=') || separator.to_ascii_lowercase().contains("%3d"))
 }
 
-// A space cuts `authorization=Basic <credential>` or a quoted value short, so the assignment scan
-// reads that pair again.
-fn open_pair_start(text: &str, value_start: usize, end: usize) -> Option<usize> {
-    if !text[end..].starts_with(char::is_whitespace) {
-        return None;
-    }
-    let separator = text[value_start..end].rfind(';').map(|at| value_start + at);
-    let pair_start = separator.map_or(value_start, |at| at + 1);
-    let (name, value) = if separator.is_none() && text[..value_start].ends_with('=') {
-        ("", &text[value_start..end])
-    } else {
-        text[pair_start..end]
-            .trim_start_matches([' ', '\t'])
-            .split_once('=')?
-    };
-    let name = percent_decode(name).to_ascii_lowercase();
-    let cut_short = value.is_empty()
-        || value == REDACTED
-        || (value.starts_with(['"', '\'', '\\'])
-            && !value
-                .trim_start_matches('\\')
-                .chars()
-                .skip(1)
-                .any(|ch| ch == '"'))
-        || (AUTH_SCHEMES.contains(&value.to_ascii_lowercase().as_str())
-            && !starts_field(&text[end..]))
-        || matches!(name.as_str(), "authorization" | "proxy-authorization");
-    if !cut_short {
-        return None;
-    }
-    Some(separator.map_or(value_start, |at| {
-        value_start
-            + text[value_start..at]
-                .trim_end_matches([';', ' ', '\t'])
-                .len()
-    }))
-}
-
 fn ends_in_quote_gap(separator: &str) -> bool {
     let trimmed = separator.trim_end();
     trimmed.len() < separator.len() && trimmed.ends_with(['"', '\''])
@@ -423,215 +350,6 @@ fn starts_credential_field(value: &str) -> bool {
                 .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
             && is_credential_name(name)
     })
-}
-
-fn starts_field(rest: &str) -> bool {
-    let rest = rest.trim_start();
-    let name = rest.len()
-        - rest
-            .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "_.-".contains(c))
-            .len();
-    name > 0 && rest[name..].starts_with([':', '='])
-}
-
-// A cookie header holds several cookies, so the pairs after the first value go too. A `'` before
-// a space, punctuation, a field name or the end closes a quoted log string.
-fn cookie_pairs_end(text: &str, from: usize, quoted: bool) -> usize {
-    let bytes = text.as_bytes();
-    let mut at = from;
-    if at > 0 && bytes[at - 1] == b'=' {
-        at = quoted_cookie_end(bytes, at).unwrap_or_else(|| open_quote_end(text, at, quoted));
-    }
-    at = cookie_value_end(text, at, quoted);
-    loop {
-        let mut next = at;
-        while bytes.get(next) == Some(&b';') {
-            next = skip_while(text, next + 1, |ch| ch == ' ' || ch == '\t');
-        }
-        if next == at {
-            return at;
-        }
-        let name_start = next;
-        next = skip_while(text, next, |ch| {
-            !ch.is_whitespace() && !matches!(ch, ';' | '=' | ',' | '"' | '\'' | '<' | '>' | '\\')
-        });
-        if next == name_start || bytes.get(next) != Some(&b'=') {
-            return at;
-        }
-        next += 1;
-        next = quoted_cookie_end(bytes, next).unwrap_or_else(|| open_quote_end(text, next, quoted));
-        at = cookie_value_end(text, next, quoted);
-    }
-}
-
-fn cookie_value_end(text: &str, from: usize, quoted: bool) -> usize {
-    let mut chars = text[from..].char_indices().peekable();
-    while let Some((offset, ch)) = chars.next() {
-        let closes_quote = ch == '\''
-            && (chars.peek().is_none_or(|&(_, after)| {
-                after.is_whitespace() || matches!(after, ',' | ';' | ':' | ')' | ']' | '}')
-            }) || field_name(
-                &text.as_bytes()[from + offset + 1..],
-                if quoted { 1 } else { 9 },
-                false,
-            )
-            .is_some());
-        if closes_quote || ch.is_whitespace() || matches!(ch, ';' | ',' | '"' | '\\') {
-            return from + offset;
-        }
-    }
-    text.len()
-}
-
-fn field_name(rest: &[u8], unspaced_lead: usize, spaced_colon: bool) -> Option<(usize, usize)> {
-    let lead = rest
-        .iter()
-        .take(9)
-        .position(|&b| {
-            b.is_ascii_alphanumeric()
-                || b == b'_'
-                || b.is_ascii_whitespace()
-                || matches!(b, b';' | b',' | b'"' | b'\'')
-        })
-        .unwrap_or(9);
-    if lead > 8 || !rest.get(lead).is_some_and(u8::is_ascii_alphabetic) {
-        return None;
-    }
-    let name = rest[lead..]
-        .iter()
-        .take(49)
-        .take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-        .count();
-    let gap = if spaced_colon {
-        rest[lead + name..]
-            .iter()
-            .take_while(|&&b| matches!(b, b' ' | b'\t'))
-            .count()
-    } else {
-        0
-    };
-    let colon = lead + name + gap;
-    (name < 49
-        && rest.get(colon) == Some(&b':')
-        && (lead >= unspaced_lead || rest.get(colon + 1).is_some_and(u8::is_ascii_whitespace)))
-    .then_some((lead, lead + name))
-}
-
-// Returns where the field and its quote start. The scan stops there, so later cookies reuse the result.
-fn next_credential_quote(text: &str, from: usize) -> (usize, usize) {
-    let bytes = text.as_bytes();
-    (from..text.len())
-        .find_map(|at| {
-            if bytes[at] != b'\'' {
-                return None;
-            }
-            let field = match quoted_string_start(text, at) {
-                Some(open) => open,
-                None => {
-                    let before = text[..at].strip_suffix(REDACTED)?;
-                    before
-                        .ends_with(|c: char| c.is_whitespace() || matches!(c, '=' | ':'))
-                        .then_some(before.len())?
-                }
-            };
-            (field >= from
-                && field_name(&bytes[at + 1..], 0, true).is_some_and(|(start, end)| {
-                    is_credential_name(&text[at + 1 + start..at + 1 + end])
-                }))
-            .then_some((field, at))
-        })
-        .unwrap_or((text.len(), text.len()))
-}
-
-fn quoted_string_start(text: &str, end: usize) -> Option<usize> {
-    let close = text[..end].strip_suffix('"')?;
-    let (content, open) = match close.strip_suffix('\\') {
-        Some(content) => (content, "\\\""),
-        None => (close, "\""),
-    };
-    content
-        .trim_end_matches(|c: char| !c.is_whitespace() && !matches!(c, '"' | ';' | ',' | '\\'))
-        .strip_suffix(open)
-        .filter(|before| opens_cookie_value(before))
-        .map(str::len)
-}
-
-fn opens_cookie_value(before: &str) -> bool {
-    let Some(name_end) = before.strip_suffix('=') else {
-        return false;
-    };
-    let rest = name_end.trim_end_matches(|c: char| {
-        !c.is_whitespace() && !matches!(c, ';' | '=' | ',' | '"' | '\'' | '<' | '>' | '\\')
-    });
-    rest.len() < name_end.len() && !(rest.ends_with("=\"") || rest.ends_with("=\\\""))
-}
-
-// A quote that never closes, as in a cut header, counts as part of the value.
-fn open_quote_end(text: &str, from: usize, quoted: bool) -> usize {
-    let bytes = text.as_bytes();
-    let after = match bytes.get(from..from + 2) {
-        Some(b"\\\"") => from + 2,
-        _ if bytes.get(from) == Some(&b'"') => from + 1,
-        _ => return from,
-    };
-    if cookie_value_end(text, after, quoted) > after {
-        after
-    } else {
-        from
-    }
-}
-
-fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
-    let (open, close): (&[u8], &[u8]) = match bytes.get(from) {
-        Some(b'"') => (b"\"", b"\""),
-        Some(b'\\') => (b"\\\"", b"\\\""),
-        _ => return None,
-    };
-    if !bytes[from..].starts_with(open) {
-        return None;
-    }
-    // A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
-    let mut at = from + open.len();
-    loop {
-        match bytes.get(at)? {
-            b'\\'
-                if open.len() == 1 && bytes.get(at + 1..at + 4)?.iter().all(u8::is_ascii_digit) =>
-            {
-                at += 4
-            }
-            b'\\' if open.len() == 1 && matches!(bytes.get(at + 1), Some(b'"' | b'\\')) => at += 2,
-            b'"' | b'\\' | b';' | b',' | b'\r' | b'\n' => break,
-            _ => at += 1,
-        }
-    }
-    if !bytes[at..].starts_with(close) {
-        return None;
-    }
-    let end = at + close.len();
-    let ends_value = bytes.get(end).is_none_or(|&after| {
-        after.is_ascii_whitespace() || matches!(after, b';' | b',' | b'"' | b'\'' | b'\\')
-    });
-    let run = bytes[end..]
-        .iter()
-        .take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-        .count();
-    let after = &bytes[end + run..];
-    let unspaced = !bytes[from..at].iter().any(u8::is_ascii_whitespace)
-        && after.first().is_none_or(|&b| match b {
-            b';' | b',' => true,
-            b if b.is_ascii_whitespace() => !matches!(
-                after.iter().find(|b| !b.is_ascii_whitespace()),
-                Some(b':' | b'=')
-            ),
-            _ => false,
-        });
-    (ends_value || unspaced).then_some(end)
-}
-
-fn skip_while(text: &str, from: usize, keep: impl Fn(char) -> bool) -> usize {
-    text[from..]
-        .find(|ch: char| !keep(ch))
-        .map_or(text.len(), |offset| from + offset)
 }
 
 fn key_prefix(_text: &str, found: &Captures) -> Result<(usize, String), usize> {

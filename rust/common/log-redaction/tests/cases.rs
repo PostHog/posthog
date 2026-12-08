@@ -116,12 +116,12 @@ fn ends_each_value_where_the_scan_stops() {
         ),
         (
             "Cookie: sid=\"fake-1\"; next=fake-2 done",
-            "Cookie: [REDACTED] done",
+            "Cookie: [REDACTED]",
         ),
-        ("x.cookie=fake-1;b=fake-2 done", "x.cookie=[REDACTED] done"),
+        ("x.cookie=fake-1;b=fake-2 done", "x.cookie=[REDACTED]"),
         (
             "Cookie: sid=fake-1; HttpOnly; next=fake-2 done",
-            "Cookie: [REDACTED]; HttpOnly; next=fake-2 done",
+            "Cookie: [REDACTED]",
         ),
         (
             "replay (sessionid=0190f00d-0000-7000-8000-000000000001) done",

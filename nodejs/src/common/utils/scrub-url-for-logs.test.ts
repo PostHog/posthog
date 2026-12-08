@@ -31,7 +31,7 @@ describe('log scrubbing', () => {
         [
             'credential fields after quoted cookies',
             `a="x"'Cookie:y;`.repeat(5_000),
-            `a="x"'Cookie:${`[REDACTED]'Cookie:`.repeat(4_999)}[REDACTED];`,
+            `a="x"'Cookie:[REDACTED]`,
         ],
     ])('scrubLogText stays linear on %s', (_name, text, expected = text) => {
         const started = performance.now()

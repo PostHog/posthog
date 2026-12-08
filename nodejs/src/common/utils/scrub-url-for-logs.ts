@@ -69,25 +69,13 @@ const NAME_PREFIX = /^%(?:3F|26|23)$/i
 const MAX_SCHEME_LENGTH = 32
 const MAX_NAME_UNITS = 49
 const SCHEME_WORD = /^(?:bearer|basic|token|digest)$/i
-const FIELD_START = /^\s+[\w.-]+[:=]/
 const FIELD_NAME = /^([A-Za-z0-9_.-]{1,48})[:=]/
 const QUOTE_GAP = /["']\s+$/
 const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
-// A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
-// any character RFC 6265 allows. A `'` before a space, punctuation, a field name or the end closes a quoted log string.
-const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$|[^\s\w;,"']{0,8}[A-Za-z][\w.-]{0,47}:\s))*`
-const QUOTED_COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$|[^\s\w;,"']{1,8}[A-Za-z][\w.-]{0,47}:|[A-Za-z][\w.-]{0,47}:\s))*`
-// A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
-const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\(?:[0-7]{3}|["\\])[^"\\;,\r\n]*)*"(?![^\s;,"'\\])|\\"[^"\\;,\r\n]*\\"(?![^\s;,"'\\])|(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\")(?=[A-Za-z0-9_.-]*(?:[;,]|$|\s(?!\s*[:=])))|\\?"(?=[^\s;,"'\\]))`
-const cookieRest = (unquoted: string): RegExp =>
-    new RegExp(
-        String.raw`(?:(?<==)${COOKIE_QUOTED})?${unquoted}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_QUOTED}?${unquoted})*`,
-        'y'
-    )
-const COOKIE_REST = cookieRest(COOKIE_UNQUOTED)
-const QUOTED_COOKIE_REST = cookieRest(QUOTED_COOKIE_UNQUOTED)
+// A header holds several cookies, and a quote can hide where it ends, so the rest of the line goes too.
+const LINE_END = /[\r\n]/g
 const URL_PARAMETER_START = /(?:[?&#;]|%3F|%26|%23)$/i
 const URL_SEPARATOR = /=|%3D/i
 // A session replay id is a UUID, which on-call needs to find the recording. A Django session key never is.
@@ -172,92 +160,6 @@ const secondWordEnd = (text: string, valueStart: number, from: number): number =
     return assignment && isCredentialName(assignment[1]) ? from : SECOND_WORD.lastIndex
 }
 
-const QUOTE_FIELD =
-    /(?:(?<==)(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\")|(?<=[\s=:])\[REDACTED\])(')[^\s\w;,"']{0,8}([A-Za-z][\w.-]{0,47})[ \t]*:/g
-
-// Returns where the field and its quote start. The scan stops there, so later cookies reuse the result.
-const opensCookieValue = (text: string, quote: number): boolean => {
-    let name = quote - 1
-    while (name > 0 && !/[\s;=,"'<>\\]/.test(text[name - 1])) {
-        name--
-    }
-    if (name === quote - 1) {
-        return false
-    }
-    const before = text.slice(Math.max(0, name - 3), name)
-    return !/=\\?"$/.test(before)
-}
-
-const nextCredentialQuote = (text: string, start: number): [number, number] => {
-    QUOTE_FIELD.lastIndex = start
-    for (let field = QUOTE_FIELD.exec(text); field; field = QUOTE_FIELD.exec(text)) {
-        if (isCredentialName(field[2]) && (field[0][0] === '[' || opensCookieValue(text, field.index))) {
-            return [field.index, field.index + field[0].lastIndexOf("'")]
-        }
-    }
-    return [text.length, text.length]
-}
-
-const cookieEnd = (
-    text: string,
-    valueStart: number,
-    from: number,
-    rewind: boolean,
-    quoted: boolean,
-    quote: number
-): [number, number] => {
-    const rest = quoted ? QUOTED_COOKIE_REST : COOKIE_REST
-    const base = quote < text.length ? valueStart - 1 : 0
-    const window = quote < text.length ? text.slice(base, quote + 128) : text
-    rest.lastIndex = from - base
-    rest.test(window)
-    const end = Math.min(base + rest.lastIndex, quote)
-    return [(rewind ? openPairStart(text, valueStart, end) : null) ?? end, end]
-}
-
-// A space cuts `authorization=Basic <credential>` or a quoted value short, so the assignment scan reads that pair again.
-const openPairStart = (text: string, valueStart: number, end: number): number | null => {
-    if (!/\s/.test(text[end] ?? '')) {
-        return null
-    }
-    let separator = end - 1
-    while (separator >= valueStart && text[separator] !== ';') {
-        separator--
-    }
-    const assigned = separator < valueStart && text[valueStart - 1] === '='
-    let nameStart = separator < valueStart ? valueStart : separator + 1
-    while (text[nameStart] === ' ' || text[nameStart] === '\t') {
-        nameStart++
-    }
-    let equals = assigned ? valueStart - 1 : nameStart
-    while (equals < end && text[equals] !== '=') {
-        equals++
-    }
-    if (equals >= end) {
-        return null
-    }
-    const value = text.slice(equals + 1, end)
-    const name = decodeOnce(text.slice(nameStart, equals)).toLowerCase()
-    const openQuote = /^["'\\]/.test(value) && !value.replace(/^\\+/, '').slice(1).includes('"')
-    if (
-        value &&
-        value !== REDACTED &&
-        !openQuote &&
-        !(SCHEME_WORD.test(value) && !FIELD_START.test(text.slice(end, end + 256))) &&
-        !SCHEMED_NAME.test(name)
-    ) {
-        return null
-    }
-    if (separator < valueStart) {
-        return valueStart
-    }
-    let start = separator
-    while (start > valueStart && '; \t'.includes(text[start - 1])) {
-        start--
-    }
-    return start
-}
-
 // In a URL, a `;` after the value starts the next parameter, not another cookie. A header name takes `:` instead.
 const isUrlParameter = (text: string, start: number, runEnd: number, end: number): boolean =>
     URL_PARAMETER_START.test(text.slice(Math.max(0, start - 3), start)) && URL_SEPARATOR.test(text.slice(runEnd, end))
@@ -265,8 +167,6 @@ const isUrlParameter = (text: string, start: number, runEnd: number, end: number
 const redactAssignments = (text: string): string => {
     let output = ''
     let last = 0
-    let rewoundEnd = 0
-    let cut: [number, number] = [-1, -1]
     NAME_RUN.lastIndex = 0
     for (let run = NAME_RUN.exec(text); run; run = NAME_RUN.exec(text)) {
         const runEnd = NAME_RUN.lastIndex
@@ -299,22 +199,8 @@ const redactAssignments = (text: string): string => {
         if (isAuthorization && !scheme) {
             valueEnd = secondWordEnd(text, end, VALUE.lastIndex)
         } else if (COOKIE_NAME.test(name) && !isUrlParameter(text, start, runEnd, end)) {
-            // A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
-            if (cut[0] < end) {
-                cut = nextCredentialQuote(text, end)
-            }
-            const [cookieValueEnd, scanned] = cookieEnd(
-                text,
-                end,
-                VALUE.lastIndex,
-                end >= rewoundEnd,
-                text[start - 1] === "'" && text[runEnd] !== "'",
-                cut[1]
-            )
-            if (cookieValueEnd < scanned) {
-                rewoundEnd = scanned
-            }
-            valueEnd = cookieValueEnd
+            LINE_END.lastIndex = VALUE.lastIndex
+            valueEnd = LINE_END.test(text) ? LINE_END.lastIndex - 1 : text.length
         }
         if (valueEnd === end) {
             continue
