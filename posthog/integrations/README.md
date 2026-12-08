@@ -480,6 +480,7 @@ It holds its own rate:
 
 - A compare starts at least `1 / rows-per-second` seconds after the previous compare started. A slow compare does not let the next compares start in a burst.
 - Each scanned row uses `1 / rows-per-second` seconds of the page, also a skipped row. The next page waits for the rest of that time, so the flag evaluations of skipped rows are paced too.
+
 It counts each outcome in `integrations_shadow_read_total{kind, outcome}` with the real kind of the row, in the process counters of the worker. It never pushes to the Pushgateway.
 A difference logs `integrations_shadow_read_differs` with `operation="sweep"`, with ids and names only.
 The last page logs one `integrations_shadow_sweep_finished` line at INFO with:
