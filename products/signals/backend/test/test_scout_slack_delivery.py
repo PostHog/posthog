@@ -44,7 +44,6 @@ from products.signals.backend.tasks import (
     deliver_scout_slack_thread_replies,
     enqueue_scout_slack_delivery,
 )
-from products.slack_app.backend.facade.testing import REQUIRED_SLACK_SCOPES
 
 
 class FakeSlackResponse(dict):
@@ -266,7 +265,7 @@ class TestScoutSlackDelivery(BaseTest):
 
         assert (found.id if found else None) == (integration.id if expected_found else None)
 
-    def test_posts_safe_markdown_but_does_not_invite_followup_for_child_environment(self) -> None:
+    def test_posts_safe_markdown_through_a_child_environment_integration(self) -> None:
         emission = self._make_emission(
             "**Checkout** failures [trace](https://example.com/trace) <!channel> [ping](!here)"
         )
@@ -364,7 +363,7 @@ class TestScoutSlackDelivery(BaseTest):
         assert actions_block["elements"][0]["url"] == (
             f"{settings.SITE_URL}/project/{self.team.id}/inbox/reports/{report.id}?link_source=slack_scout"
         )
-        assert call["blocks"][-1]["type"] == "context"
+        assert call["blocks"][-1]["type"] == "actions"
         assert fake_client.chat_postMessage.call_count == 1
         assert report_id_for_slack_thread(
             slack_workspace_id=integration.integration_id,
@@ -493,13 +492,34 @@ class TestScoutSlackDelivery(BaseTest):
 
     @parameterized.expand(
         [
-            ("new_report", False, None, "New report"),
-            ("threaded_report", True, None, "New report"),
-            ("update", False, "Seen again today", "Update to a report"),
+            ("new_report", False, None, None, "New report", "Skip retried checkout errors"),
+            (
+                "new_report_with_brief",
+                False,
+                None,
+                "Retried errors count twice.",
+                "New report",
+                "Retried errors count twice.",
+            ),
+            ("threaded_report", True, None, None, "New report", "Skip retried checkout errors"),
+            (
+                "update",
+                False,
+                "Seen again today",
+                "Retried errors count twice.",
+                "Update to a report",
+                "Skip retried checkout errors",
+            ),
         ]
     )
     def test_self_improvement_report_is_labelled_with_its_topic(
-        self, _name: str, thread_reports: bool, edit_note: str | None, finding_kind: str
+        self,
+        _name: str,
+        thread_reports: bool,
+        edit_note: str | None,
+        brief: str | None,
+        finding_kind: str,
+        notification_text: str,
     ) -> None:
         emission = self._make_emission()
         integration = Integration.objects.create(team=self.team, kind=Integration.IntegrationKind.SLACK)
@@ -508,7 +528,7 @@ class TestScoutSlackDelivery(BaseTest):
         posted: dict[str, dict] = {}
         for title in (finding_title, suggestion_title):
             report = SignalReport.objects.create(
-                team=self.team, status=SignalReport.Status.READY, title=title, summary="Lead line."
+                team=self.team, status=SignalReport.Status.READY, title=title, summary="Lead line.", brief=brief
             )
             fake_client = MagicMock()
             fake_client.chat_postMessage.return_value = {"ts": "1785418710.000300"}
@@ -535,7 +555,7 @@ class TestScoutSlackDelivery(BaseTest):
         assert suggestion["blocks"][0]["elements"][0]["text"].startswith("*Suggestion for this scout* · Scout · ")
         assert suggestion["blocks"][1]["text"]["text"] == "Skip retried checkout errors"
         assert suggestion["text"].startswith("Suggestion for ")
-        assert suggestion["text"].endswith(": Skip retried checkout errors")
+        assert suggestion["text"].endswith(f": {notification_text}")
 
     def test_enqueue_omits_edit_note_kwarg_when_unset(self) -> None:
         # A worker still running the previous task signature rejects an unknown kwarg, so every
@@ -726,7 +746,7 @@ class TestScoutSlackDelivery(BaseTest):
         assert "Detail" in first_reply["blocks"][0]["text"]
         assert "Second" not in first_reply["blocks"][0]["text"]
         assert "Second" in second_reply["blocks"][0]["text"]
-        assert calls[0].kwargs["blocks"][-1]["type"] == "context"
+        assert calls[0].kwargs["blocks"][-1]["type"] == "actions"
         sleep.assert_called_once_with(1)
 
     def test_threaded_report_without_section_labels_posts_a_single_message(self) -> None:
@@ -762,7 +782,71 @@ class TestScoutSlackDelivery(BaseTest):
         markdown_texts = [block["text"] for block in calls[0].kwargs["blocks"] if block["type"] == "markdown"]
         assert len(markdown_texts) == 1
         assert "second one" in markdown_texts[0]
-        assert calls[0].kwargs["blocks"][-1]["type"] == "context"
+        assert calls[0].kwargs["blocks"][-1]["type"] == "actions"
+
+    @parameterized.expand([("threaded", True), ("unthreaded", False)])
+    def test_report_with_brief_leads_with_it_and_updates_it_in_place(self, _name, thread_reports) -> None:
+        emission = self._make_emission()
+        report = SignalReport.objects.create(
+            team=self.team,
+            status=SignalReport.Status.READY,
+            title="Checkout failures",
+            summary="Lead line.\n\n## First\nFirst body.\n\n## Second\nSecond body.",
+            brief="Checkout p99 doubled. Needs an owner.",
+        )
+        integration = Integration.objects.create(
+            team=self.team, kind=Integration.IntegrationKind.SLACK, integration_id="T_SCOUTS"
+        )
+        fake_client = MagicMock()
+        fake_client.chat_postMessage.side_effect = [
+            {"ts": f"1785418710.00010{index}", "channel": "CSCOUTS"} for index in range(4)
+        ]
+
+        def deliver(delivery_id: str) -> None:
+            deliver_scout_slack_output.run(
+                self.team.id,
+                "report",
+                str(report.id),
+                str(emission.scout_run_id),
+                delivery_id,
+                integration.id,
+                "CSCOUTS|#scout-findings",
+                thread_reports=thread_reports,
+            )
+
+        with (
+            patch("products.signals.backend.scout_harness.slack_delivery.SlackIntegration") as slack_integration,
+            patch("products.signals.backend.scout_harness.slack_delivery.time.sleep"),
+        ):
+            slack_integration.return_value.client = fake_client
+            deliver("01864f4c-6957-7d3f-8d85-1d775e527265")
+            report.brief = "<!channel> Checkout p99 tripled."
+            report.save()
+            deliver("01864f4c-6957-7d3f-8d85-1d775e527266")
+
+        posts = fake_client.chat_postMessage.call_args_list
+        lead = posts[0].kwargs
+        assert lead["blocks"][1]["text"]["text"] == "Checkout failures"
+        assert lead["blocks"][2]["type"] == "rich_text"
+        assert lead["blocks"][2]["elements"][0]["elements"][0]["text"] == "Checkout p99 doubled. Needs an owner."
+        assert lead["text"].endswith(": Checkout p99 doubled. Needs an owner.")
+        lead_markdown = [block["text"] for block in lead["blocks"] if block["type"] == "markdown"]
+        if thread_reports:
+            assert lead_markdown == []
+            assert [post.kwargs["blocks"][0]["text"].split("\n")[0] for post in posts[1:]] == [
+                "Lead line.",
+                "## First",
+                "## Second",
+            ]
+        else:
+            assert len(posts) == 1
+            assert "Lead line." in lead_markdown[0]
+            assert "Second body." in lead_markdown[0]
+
+        update = fake_client.chat_update.call_args_list[0].kwargs
+        assert update["ts"] == "1785418710.000100"
+        assert update["blocks"][2]["elements"][0]["elements"][0]["text"] == "<!channel> Checkout p99 tripled."
+        assert update["text"].endswith(": &lt;!channel&gt; Checkout p99 tripled.")
 
     @parameterized.expand(
         [
@@ -981,67 +1065,6 @@ class TestScoutSlackDelivery(BaseTest):
         retry_kwargs = apply_async.call_args.kwargs["kwargs"]
         assert retry_kwargs["chunk_offset"] == 0
         assert len(retry_kwargs["reply_blocks"]) == 2
-
-    def test_invite_posted_regardless_of_ai_approval(self) -> None:
-        # The Slack follow-up invite is unconditional — no AI-approval gate on scout output.
-        self.organization.is_ai_data_processing_approved = False
-        self.organization.save()
-        emission = self._make_emission()
-        report = SignalReport.objects.create(
-            team=self.team,
-            status=SignalReport.Status.READY,
-            title="Checkout failures",
-            summary="Checkout failed",
-        )
-        integration = Integration.objects.create(team=self.team, kind=Integration.IntegrationKind.SLACK)
-        fake_client = MagicMock()
-        fake_client.chat_postMessage.return_value = {"ts": "1785418710.000400"}
-
-        with patch("products.signals.backend.scout_harness.slack_delivery.SlackIntegration") as slack_integration:
-            slack_integration.return_value.client = fake_client
-            deliver_scout_slack_output.run(
-                self.team.id,
-                "report",
-                str(report.id),
-                str(emission.scout_run_id),
-                "01864f4c-6957-7d3f-8d85-1d775e527265",
-                integration.id,
-                "CSCOUTS|#scout-findings",
-            )
-
-        assert fake_client.chat_postMessage.call_count == 1
-        blocks = fake_client.chat_postMessage.call_args.kwargs["blocks"]
-        assert "@PostHog" in blocks[-1]["elements"][0]["text"]
-
-    @parameterized.expand(
-        [
-            ("bot_ready", REQUIRED_SLACK_SCOPES, "mention *@PostHog*"),
-            ("bot_not_ready", frozenset({"chat:write"}), "Set up the @PostHog bot"),
-        ]
-    )
-    def test_followup_invite_matches_install_readiness(
-        self, _name: str, scopes: frozenset[str], expected_fragment: str
-    ) -> None:
-        emission = self._make_emission()
-        integration = Integration.objects.create(
-            team=self.team,
-            kind=Integration.IntegrationKind.SLACK,
-            config={"scope": ",".join(sorted(scopes))},
-        )
-        fake_client = MagicMock()
-        fake_client.chat_postMessage.return_value = {"ts": "1785418710.000600"}
-
-        with patch("products.signals.backend.scout_harness.slack_delivery.SlackIntegration") as slack_integration:
-            slack_integration.return_value.client = fake_client
-            post_scout_emission_to_slack(
-                emission,
-                delivery_id=str(emission.id),
-                integration_id=integration.id,
-                channel="CSCOUTS|#scout-findings",
-            )
-
-        blocks = fake_client.chat_postMessage.call_args.kwargs["blocks"]
-        assert expected_fragment in blocks[-1]["elements"][0]["text"]
 
     @parameterized.expand(
         [
@@ -1481,17 +1504,8 @@ class TestScoutSlackDelivery(BaseTest):
             )
 
         rejected, resent = (call.kwargs["blocks"] for call in fake_client.chat_postMessage.call_args_list[:2])
-        # The strip-and-retry drops only chart blocks, so the invite footer rides both attempts.
-        assert [b["type"] for b in rejected] == [
-            "context",
-            "header",
-            "markdown",
-            "section",
-            "image",
-            "actions",
-            "context",
-        ]
-        assert [b["type"] for b in resent] == ["context", "header", "markdown", "actions", "context"]
+        assert [b["type"] for b in rejected] == ["context", "header", "markdown", "section", "image", "actions"]
+        assert [b["type"] for b in resent] == ["context", "header", "markdown", "actions"]
 
     @parameterized.expand([("shorter_summary_fits", 1, True), ("shorter_summary_still_too_long", 2, False)])
     def test_report_too_long_for_slack_is_resent_with_a_shorter_summary(

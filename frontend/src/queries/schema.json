@@ -41071,7 +41071,7 @@
             "type": "string"
         },
         "MarketingAnalyticsRecommendationLevel": {
-            "enum": ["account", "campaign", "search_term"],
+            "enum": ["account", "campaign", "search_term", "ad_group"],
             "type": "string"
         },
         "MarketingAnalyticsRecommendationResolution": {
@@ -41110,7 +41110,8 @@
                 "striking_distance",
                 "keyword_tracking",
                 "conversion_mismatch",
-                "search_settings"
+                "search_settings",
+                "ad_copy"
             ],
             "type": "string"
         },
@@ -41334,8 +41335,12 @@
         "MarketingAnalyticsRecommendationsSource": {
             "additionalProperties": false,
             "properties": {
+                "adGroupStatsTable": {
+                    "description": "Google Ads daily ad group stats table, used for the spend of each ad group.",
+                    "type": "string"
+                },
                 "adGroupTable": {
-                    "description": "Google Ads ad group table, used to tell which ad groups are paused or removed.",
+                    "description": "Google Ads ad group table, used for the name and status of each ad group.",
                     "type": "string"
                 },
                 "adTable": {
@@ -62770,6 +62775,11 @@
                     },
                     "type": "array"
                 },
+                "sessionId": {
+                    "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "maxLength": 200,
+                    "type": "string"
+                },
                 "tags": {
                     "$ref": "#/definitions/QueryLogTags"
                 },
@@ -62912,6 +62922,11 @@
                         "type": "string"
                     },
                     "type": "array"
+                },
+                "sessionId": {
+                    "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "maxLength": 200,
+                    "type": "string"
                 },
                 "tags": {
                     "$ref": "#/definitions/QueryLogTags"
@@ -63069,6 +63084,11 @@
                         "type": "string"
                     },
                     "type": "array"
+                },
+                "sessionId": {
+                    "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "maxLength": 200,
+                    "type": "string"
                 },
                 "statusCodes": {
                     "items": {
@@ -63325,6 +63345,11 @@
                         "type": "string"
                     },
                     "type": "array"
+                },
+                "sessionId": {
+                    "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "maxLength": 200,
+                    "type": "string"
                 },
                 "spanName": {
                     "description": "Span name to scope the matched trace set. Required because the `(trace_id, parent_span_id)` self-join is prohibitive without bounding the matched traces — at high name cardinality the query becomes unsafe to run.",

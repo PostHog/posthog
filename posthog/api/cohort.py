@@ -2834,6 +2834,10 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         self._validate_warehouse_access(attrs)
         self._validate_no_new_hidden_event_criteria(attrs)
 
+        # Filters win over legacy groups, so once filters are set, store only filters.
+        if attrs.get("filters") and attrs.get("groups") and not cohort_will_be_static:
+            attrs["groups"] = []
+
         if self.context["request"].method not in ("PATCH", "PUT") or self.instance is None:
             return attrs
 

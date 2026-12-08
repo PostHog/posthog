@@ -65,7 +65,6 @@ from products.signals.backend.slack_report_threads import (
     record_scout_report_slack_replies,
     scout_report_slack_message,
 )
-from products.slack_app.backend.facade.api import slack_followup_invite
 
 logger = structlog.get_logger(__name__)
 
@@ -123,8 +122,6 @@ DELIVERABLE_REPORT_STATUSES = frozenset((SignalReport.Status.READY, SignalReport
 # is clipped before Slack's own markdown-block cap applies; the report keeps the full note either
 # way.
 MAX_SLACK_NOTE_SNAPSHOT_LEN = 6000
-
-_SCOUT_INVITE_UTM_TAGS = "utm_source=posthog&utm_campaign=scout_report&utm_medium=slack"
 
 
 @dataclass(frozen=True)
@@ -189,29 +186,6 @@ def _slack_retry_after_seconds(exc: Exception) -> int | None:
     except (TypeError, ValueError):
         return None
     return min(retry_after, 3600) if retry_after is not None and retry_after > 0 else None
-
-
-def _scout_invite_footer(integration: IntegrationRecord, *, scout_team_id: int, channel_id: str) -> list[dict]:
-    """The follow-up invite footer, when the Slack connection uses the scout's environment.
-
-    A mention is answered from the connected project, so a connection pointing somewhere else would
-    answer the follow-up from data the reader never asked about. Better to say nothing.
-
-    The invite is the shared report footer, so an install that lacks the scopes the bot needs is
-    offered the setup link instead of a mention nothing would answer.
-    """
-    if integration.team_id != scout_team_id:
-        logger.info(
-            "scout_slack_followup_reply_skipped_environment_mismatch",
-            scout_team_id=scout_team_id,
-            integration_team_id=integration.team_id,
-            channel=channel_id,
-        )
-        return []
-    # Consent is enforced before a scout report is generated, so the report this footer closes is
-    # already the nudge the AI gate exists to withhold.
-    invite = slack_followup_invite(integration, utm_tags=_SCOUT_INVITE_UTM_TAGS, ai_enabled=True)
-    return [invite] if invite is not None else []
 
 
 def _scout_name(run: SignalScoutRun) -> str:
@@ -327,7 +301,6 @@ def post_scout_emission_to_slack(
     channel_id = _slack_channel_id(channel)
 
     blocks, fallback = build_scout_slack_message(emission)
-    blocks.extend(_scout_invite_footer(integration, scout_team_id=emission.team_id, channel_id=channel_id))
     slack = SlackIntegration(integration, source="signals_scout")
     client = slack.client
     try:
@@ -406,9 +379,18 @@ def _self_improvement_topic(title: str, skill_name: str) -> str:
 
 
 def _report_post_heading(
-    report: SignalReport, run: SignalScoutRun, scout_name: str, *, kind: str, fallback_lead: str
+    report: SignalReport,
+    run: SignalScoutRun,
+    scout_name: str,
+    *,
+    kind: str,
+    fallback_lead: str,
+    brief_leads_fallback: bool = True,
 ) -> tuple[list[dict], str]:
-    """The context line and header that open a report post, and the post's notification text."""
+    """The context line and header that open a report post, and the post's notification text.
+
+    The notification text carries the brief when the report has one, else the title. A note post
+    sets `brief_leads_fallback` off, because its text names the report the note was added to."""
     title = " ".join((report.title or "").split())
     if is_self_improvement_title(title):
         kind = _SELF_IMPROVEMENT_POST_KIND
@@ -420,7 +402,24 @@ def _report_post_heading(
         _scout_post_context_block(kind, scout_name),
         {"type": "header", "text": {"type": "plain_text", "text": header}},
     ]
-    return blocks, f"{fallback_lead}: {escape_slack_mrkdwn(header[:200])}"
+    fallback_text = (_report_brief(report) if brief_leads_fallback else "") or header[:200]
+    return blocks, f"{fallback_lead}: {escape_slack_mrkdwn(fallback_text)}"
+
+
+def _report_brief(report: SignalReport) -> str:
+    """The report's brief as one plain line, or an empty string when the report has none.
+
+    Only scouts write a brief, so a report the pipeline or a project member authored has none and its
+    post keeps the title-led layout."""
+    return " ".join((report.brief or "").split())
+
+
+def _report_brief_block(brief: str) -> dict:
+    # A rich text element is plain text, so the brief is never read as markup or a mention.
+    return {
+        "type": "rich_text",
+        "elements": [{"type": "rich_text_section", "elements": [{"type": "text", "text": brief}]}],
+    }
 
 
 def _report_link_block(report: SignalReport) -> dict:
@@ -430,7 +429,7 @@ def _report_link_block(report: SignalReport) -> dict:
         "elements": [
             {
                 "type": "button",
-                "text": {"type": "plain_text", "text": "View report in PostHog"},
+                "text": {"type": "plain_text", "text": "View report"},
                 "url": report_url,
             }
         ],
@@ -448,6 +447,8 @@ def build_scout_report_slack_message(
     blocks, fallback = _report_post_heading(
         report, run, scout_name, kind="New report", fallback_lead=f"Scout · {escape_slack_mrkdwn(scout_name)}"
     )
+    if brief := _report_brief(report):
+        blocks.append(_report_brief_block(brief))
 
     # Chart links in the prose still reduce to their label; the charts themselves follow the prose
     # as image blocks, the way the inbox places charts the summary doesn't reference inline.
@@ -465,12 +466,12 @@ def build_scout_report_slack_message(
 def _report_summary_chunks(report: SignalReport) -> list[str]:
     """Split the report summary into one chunk of Markdown per section.
 
-    Called only for a threaded delivery. The first chunk leads the channel and each later one
-    becomes a reply, so the thread mirrors the report's outline at any length. Length is not the
-    test: a typical digest fits inside one Slack block, so a length test leaves it as one wall of
-    text. A section is opened by a Markdown heading or a bold label, so the summary threads whether
-    the scout wrote `## Evidence` or `**Evidence**`. A summary with neither has no seam and stays
-    one chunk. A summary with more sections than `MAX_THREAD_SEGMENTS` has them grouped, so one
+    Called only for a threaded delivery. Without a brief, the first chunk leads the channel and each
+    later one becomes a reply; with one, every chunk is a reply. Either way the thread mirrors the
+    report's outline at any length. Length is not the test: a typical digest fits inside one Slack
+    block, so a length test leaves it as one wall of text. A section is opened by a Markdown heading
+    or a bold label, so the summary threads whether the scout wrote `## Evidence` or `**Evidence**`.
+    A summary with neither has no seam and stays one chunk. A summary with more sections than `MAX_THREAD_SEGMENTS` has them grouped, so one
     delivery cannot post a reply per paragraph of a malformed report. A section too long for one
     Slack block is hard-chunked on its line ends. The split runs after `strip_chart_references`
     so a chart link never straddles two messages."""
@@ -563,27 +564,33 @@ def build_scout_report_thread_slack_messages(
     delivery_id: str | None = None,
     render_budget: ChartRenderBudget | None = None,
 ) -> ScoutReportThreadMessages:
-    """Render a report as a channel lead plus one reply per remaining summary chunk.
+    """Render a report as a channel lead plus one reply per summary chunk the lead does not carry.
 
-    The lead carries the scout name, the report title, the first summary chunk, the charts, and the
-    report link. Every later chunk becomes a threaded reply, so the channel shows a short lead and
-    the thread holds the report's sections in order, with nothing clipped at the block's cap. A
-    summary that opens with a heading puts that first section in the lead, so the channel never
-    shows a title-only stub."""
+    The lead carries the scout name, the report title, the brief or else the first summary chunk, the
+    charts, and the report link. The remaining chunks become threaded replies, so the channel shows a
+    short lead and the thread holds the report's sections in order, with nothing clipped at the
+    block's cap. Without a brief, a summary that opens with a heading puts that first section in the
+    lead, so the channel never shows a title-only stub. With a brief, the whole summary goes to the
+    thread, because the brief already says what the report found."""
     scout_name = _scout_name(run)
     lead_blocks, fallback = _report_post_heading(
         report, run, scout_name, kind="New report", fallback_lead=f"Scout · {escape_slack_mrkdwn(scout_name)}"
     )
 
     chunks = _report_summary_chunks(report)
-    if chunks:
-        lead_blocks.append(slack_markdown_block(chunks[0]))
+    if brief := _report_brief(report):
+        lead_blocks.append(_report_brief_block(brief))
+        reply_chunks = chunks
+    else:
+        if chunks:
+            lead_blocks.append(slack_markdown_block(chunks[0]))
+        reply_chunks = chunks[1:]
     # Charts ride the lead rather than a reply: the lead is the message the channel sees, and the
-    # replies only carry the summary's tail for anyone who opens the thread.
+    # replies only carry the summary for anyone who opens the thread.
     lead_blocks.extend(build_scout_report_chart_blocks(report, run, delivery_id=delivery_id, budget=render_budget))
     lead_blocks.append(_report_link_block(report))
 
-    reply_blocks = [[slack_markdown_block(chunk)] for chunk in chunks[1:]]
+    reply_blocks = [[slack_markdown_block(chunk)] for chunk in reply_chunks]
     return ScoutReportThreadMessages(lead_blocks=lead_blocks, fallback=fallback, reply_blocks=reply_blocks)
 
 
@@ -602,6 +609,7 @@ def build_scout_report_note_slack_message(
         scout_name,
         kind="Update to a report",
         fallback_lead=f"Scout · {escape_slack_mrkdwn(scout_name)} posted an update on",
+        brief_leads_fallback=False,
     )
 
     note_text = strip_chart_references(note.strip())
@@ -874,10 +882,7 @@ def post_scout_report_to_slack(
     )
     slack = SlackIntegration(integration, source="signals_scout")
     client = slack.client
-    lead_blocks = [
-        *messages.lead_blocks,
-        *_scout_invite_footer(integration, scout_team_id=run.team_id, channel_id=channel_id),
-    ]
+    lead_blocks = messages.lead_blocks
     # A full delivery of a report already in this destination updates that message in place, so an
     # edit does not post the whole report again. A note-only edit is new content and always posts.
     existing = (
@@ -1010,7 +1015,7 @@ def build_scout_message_slack_message(message: SignalScoutMessage) -> tuple[list
         buttons.append(
             {
                 "type": "button",
-                "text": {"type": "plain_text", "text": "View report in PostHog"},
+                "text": {"type": "plain_text", "text": "View report"},
                 "url": build_report_url(message.team_id, message.report_id, ReportLinkSource.SLACK_SCOUT),
             }
         )
@@ -1029,7 +1034,7 @@ def build_scout_message_slack_message(message: SignalScoutMessage) -> tuple[list
 def _view_report_button(message: SignalScoutMessage, report_id: uuid.UUID) -> dict:
     return {
         "type": "button",
-        "text": {"type": "plain_text", "text": "View report in PostHog"},
+        "text": {"type": "plain_text", "text": "View report"},
         "url": build_report_url(message.team_id, report_id, ReportLinkSource.SLACK_SCOUT),
     }
 

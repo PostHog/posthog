@@ -14,7 +14,17 @@ import requests
 
 from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
-from posthog.egress.notion.transport import NotionEgressBudgetExhausted, notion_request, notion_retry_after_seconds
+from posthog.egress.notion.transport import NotionEgressBudgetExhausted, notion_request
+from posthog.egress.transport import (
+    BudgetWaits,
+    PatiencePolicy,
+    PatientCaller,
+    PatientCallFailed,
+    RateLimitWaits,
+    ResponseTooLarge,
+    TransientRetries,
+    read_capped_body,
+)
 
 NOTION_API_VERSION = "2026-03-11"
 NOTION_PAGE_SIZE = 100
@@ -29,8 +39,9 @@ NOTION_MAX_BACKOFF_SECONDS = 60.0
 # at the deadline when it is nearer.
 NOTION_BUDGET_WAIT_SECONDS = 5.0
 NOTION_MAX_BUDGET_WAITS = 24
-# Notion can ask for a wait of several minutes. A retry inside that window fails again,
-# so the client waits the full time up to this bound, or stops when its deadline is nearer.
+# Notion can ask for a wait of several minutes. A retry inside that window fails again, so the
+# client waits the full time up to this bound, or stops when its deadline is nearer. A longer wait
+# fails the request at once, and the next refresh tries again.
 NOTION_MAX_RETRY_AFTER_SECONDS = 600.0
 # The token check runs inside an API request, so it gets one short attempt and never sleeps.
 NOTION_TOKEN_CHECK_TIMEOUT_SECONDS = 10
@@ -328,36 +339,22 @@ class NotionClient:
             raise NotionDeadlineError(NOTION_OUT_OF_TIME_MESSAGE)
         self._last_request_at = self._clock()
 
-    def _send_when_admitted(
-        self,
-        method: str,
-        path: str,
-        *,
-        priority: Priority,
-        token_check: bool,
-        params: dict[str, Any] | None,
-        json_body: dict[str, Any] | None,
-        timeout: float,
-    ) -> requests.Response:
-        for _ in range(NOTION_MAX_BUDGET_WAITS):
-            try:
-                return notion_request(
-                    method,
-                    path,
-                    token=self._token,
-                    notion_version=NOTION_API_VERSION,
-                    source="business_knowledge",
-                    priority=priority,
-                    token_check=token_check,
-                    params=params,
-                    json_body=json_body,
-                    timeout=timeout,
-                    session=self._session,
-                    stream=True,
-                )
-            except NotionEgressBudgetExhausted:
-                self._wait(NOTION_BUDGET_WAIT_SECONDS)
-        raise NotionError(NOTION_UNAVAILABLE_MESSAGE)
+    def _patience(self, *, max_attempts: int) -> PatiencePolicy:
+        return PatiencePolicy(
+            transient=TransientRetries(
+                max_retries=max_attempts - 1,
+                backoff_base_seconds=2.0,
+                backoff_cap_seconds=NOTION_MAX_BACKOFF_SECONDS,
+                # Every call here reads, so a send that may have reached Notion cannot repeat a write.
+                safe_to_resend=True,
+            ),
+            rate_limit=RateLimitWaits(
+                max_waits=max_attempts - 1,
+                max_wait_seconds=NOTION_MAX_RETRY_AFTER_SECONDS,
+            ),
+            budget=BudgetWaits(max_waits=NOTION_MAX_BUDGET_WAITS, wait_seconds=lambda: NOTION_BUDGET_WAIT_SECONDS),
+            max_sends=max_attempts,
+        )
 
     def _request(
         self,
@@ -372,50 +369,51 @@ class NotionClient:
         timeout: float = NOTION_REQUEST_TIMEOUT_SECONDS,
     ) -> tuple[dict[str, Any], int]:
         """Return the JSON body and its size in bytes."""
-        for attempt in range(1, max_attempts + 1):
-            self._pace()
-            try:
-                response = self._send_when_admitted(
+        caller = PatientCaller(self._patience(max_attempts=max_attempts), sleep=self._wait, before_send=self._pace)
+        try:
+            response = caller.send(
+                lambda: notion_request(
                     method,
                     path,
+                    token=self._token,
+                    notion_version=NOTION_API_VERSION,
+                    source="business_knowledge",
                     priority=priority,
                     token_check=token_check,
                     params=params,
                     json_body=json_body,
                     timeout=timeout,
+                    session=self._session,
+                    stream=True,
                 )
-            except requests.exceptions.InvalidHeader:
+            )
+        except PatientCallFailed as error:
+            if error.error_type is not None and issubclass(error.error_type, requests.exceptions.InvalidHeader):
                 # The token cannot go in a header, so no retry can succeed.
                 raise NotionAuthError(INVALID_TOKEN_MESSAGE) from None
-            except requests.RequestException:
-                if attempt == max_attempts:
-                    raise NotionError(NOTION_UNAVAILABLE_MESSAGE) from None
-                self._wait(min(2.0**attempt, NOTION_MAX_BACKOFF_SECONDS))
-                continue
+            raise NotionError(NOTION_UNAVAILABLE_MESSAGE) from None
+        except NotionEgressBudgetExhausted:
+            raise NotionError(NOTION_UNAVAILABLE_MESSAGE) from None
 
-            with response:
-                if response.status_code == 401:
-                    raise NotionAuthError(INVALID_TOKEN_MESSAGE)
-                if response.status_code == 403:
-                    raise NotionAuthError(MISSING_CAPABILITIES_MESSAGE)
-                if response.status_code in (400, 404):
-                    raise NotionNotFoundError("Notion could not read this content.")
-                if response.status_code == 429 or response.status_code >= 500:
-                    if attempt == max_attempts:
-                        raise NotionError(NOTION_UNAVAILABLE_MESSAGE)
-                    self._wait(self._retry_wait(response, attempt))
-                    continue
-                if not response.ok:
-                    raise NotionError(NOTION_UNAVAILABLE_MESSAGE)
-                return self._read_json(response)
-        raise NotionError(NOTION_UNAVAILABLE_MESSAGE)
+        with response:
+            if response.status_code == 401:
+                raise NotionAuthError(INVALID_TOKEN_MESSAGE)
+            if response.status_code == 403:
+                raise NotionAuthError(MISSING_CAPABILITIES_MESSAGE)
+            if response.status_code in (400, 404):
+                raise NotionNotFoundError("Notion could not read this content.")
+            # requests counts any status under 400 as ok, including one outside HTTP's range. Only a
+            # 2xx carries a Notion result, and reading another as one could empty a listing.
+            if not 200 <= response.status_code < 300:
+                raise NotionError(NOTION_UNAVAILABLE_MESSAGE)
+            return self._read_json(response)
 
     @staticmethod
     def _read_json(response: requests.Response) -> tuple[dict[str, Any], int]:
-        # Read at most one byte past the limit, so an oversized body never reaches memory in full.
-        raw = response.raw.read(NOTION_MAX_RESPONSE_BYTES + 1, decode_content=True)
-        if len(raw) > NOTION_MAX_RESPONSE_BYTES:
-            raise NotionPageTooLargeError("Notion sent a response that is too large to index.")
+        try:
+            raw = read_capped_body(response, max_bytes=NOTION_MAX_RESPONSE_BYTES)
+        except ResponseTooLarge:
+            raise NotionPageTooLargeError("Notion sent a response that is too large to index.") from None
         try:
             data = json.loads(raw)
         except ValueError:
@@ -423,10 +421,3 @@ class NotionClient:
         if not isinstance(data, dict):
             raise NotionError(NOTION_UNAVAILABLE_MESSAGE)
         return data, len(raw)
-
-    @staticmethod
-    def _retry_wait(response: requests.Response, attempt: int) -> float:
-        retry_after = notion_retry_after_seconds(response)
-        if retry_after is None:
-            return min(2.0**attempt, NOTION_MAX_BACKOFF_SECONDS)
-        return float(min(retry_after, NOTION_MAX_RETRY_AFTER_SECONDS))

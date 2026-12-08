@@ -908,7 +908,7 @@ class TestPostScoutMessageToSlack(_MessagesFixture, BaseTest):
         buttons = [
             element["text"]["text"] for block in blocks if block["type"] == "actions" for element in block["elements"]
         ]
-        assert buttons.count("View report in PostHog") == report_buttons
+        assert buttons.count("View report") == report_buttons
         assert buttons.count("View scout") == 1
         assert {
             (delivery.status, delivery.slack_ts)

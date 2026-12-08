@@ -34,7 +34,8 @@ from posthog.ph_client import feature_enabled_or_false, get_feature_flag_or_none
 from posthog.types import AnyPropertyFilter
 from posthog.utils import get_instance_region
 
-from products.event_definitions.backend.models import EventProperty
+from products.event_definitions.backend.facade import api as event_definitions_api
+from products.session_replay.backend.facade.contracts import SessionRecordingQueryResult
 from products.session_replay.backend.queries.sub_queries.base_query import SessionRecordingsListingBaseQuery
 from products.session_replay.backend.queries.sub_queries.group_key_resolver import (
     GroupKeyLookupBudget,
@@ -43,7 +44,6 @@ from products.session_replay.backend.queries.sub_queries.group_key_resolver impo
 )
 from products.session_replay.backend.queries.utils import (
     INVERSE_OPERATOR_FOR,
-    SessionRecordingQueryResult,
     _entity_to_expr,
     _node_from_entity,
     is_anonymous_cohort_fix_enabled,
@@ -1143,8 +1143,8 @@ class ReplayFiltersEventsSubQuery(SessionRecordingsListingBaseQuery):
                 # so let's just do that
                 return [], property_to_expr(p, team=team, scope="replay")
 
-            events_that_have_the_property: list[str] = list(
-                EventProperty.objects.filter(team_id=team.id, property=p.key).values_list("event", flat=True)[:101]
+            events_that_have_the_property = event_definitions_api.get_event_names_with_property(
+                team_id=team.id, property_name=p.key, limit=101
             )
 
             if len(events_that_have_the_property) > 100:
