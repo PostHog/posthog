@@ -56,6 +56,7 @@ PUSH_DEVICE_COUNT_LABELS = (
     ("imported", "Devices added to people"),
     ("people_checked", "People checked for devices"),
     ("fid", "Skipped because they have a Firebase installation ID, which PostHog can't send to"),
+    ("web", "Skipped because they're browsers, which PostHog push doesn't send to"),
     (
         "marketing_opt_outs",
         "People opted out of marketing push because they unsubscribed or turned off push. Their devices still get "
@@ -93,6 +94,8 @@ class PushTokenKind(StrEnum):
     TOKEN = "token"
     # A Firebase installation ID. FCM sends only to registration tokens.
     FID = "fid"
+    # A browser's push subscription, which FCM would take as a registration token and reject.
+    WEB = "web"
 
 
 @frozen
@@ -215,6 +218,8 @@ def route_device(device: ImportedPushDevice, channels: PushChannels) -> _Routed:
     """The channel a device goes to, or why it goes to none."""
     if device.kind == PushTokenKind.FID:
         return _Routed(channel=None, skipped="fid")
+    if device.kind == PushTokenKind.WEB or "://" in device.token:
+        return _Routed(channel=None, skipped="web")
     if not device.enabled:
         return _Routed(channel=None, skipped="disabled")
     if _APNS_TOKEN.match(device.token):

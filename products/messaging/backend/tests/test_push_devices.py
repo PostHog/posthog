@@ -41,6 +41,16 @@ class TestRouteDevice(SimpleTestCase):
             ("firebase_two_projects", FCM, "", {}, {}, {"p": PROJECT, "q": OTHER}, None, "several_channels"),
             ("installation_id", FCM, "", {"kind": PushTokenKind.FID}, {}, {"p": PROJECT}, None, "fid"),
             ("turned_off", FCM, "", {"enabled": False}, {}, {"p": PROJECT}, None, "disabled"),
+            (
+                "browser_endpoint",
+                "https://fcm.googleapis.com/fcm/send/abc:APA91b",
+                "",
+                {},
+                {},
+                {"p": PROJECT},
+                None,
+                "web",
+            ),
         ]
     )
     def test_route(
