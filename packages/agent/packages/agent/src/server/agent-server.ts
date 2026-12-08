@@ -120,6 +120,7 @@ import {
   classifyAgentError,
   isPromptTooLongError,
   isRetryableUpstreamErrorClassification,
+  providerSafetyRefusalCause,
   sanitizeAgentErrorCause,
 } from "../adapters/error-classification";
 import { isSupportedReasoningEffort } from "../adapters/reasoning-effort";
@@ -3285,7 +3286,7 @@ export class AgentServer {
       classification === "turn_ended_without_response";
     const displayMessage = isUpstreamFailure
       ? UPSTREAM_PROVIDER_FAILURE_MESSAGE
-      : message || "Agent error";
+      : (providerSafetyRefusalCause(message) ?? (message || "Agent error"));
     const isInteractiveFollowup =
       phase === "followup" && this.getEffectiveMode(payload) === "interactive";
     const retryableFollowup = isTurnWithoutResponse && isInteractiveFollowup;
