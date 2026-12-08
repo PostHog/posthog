@@ -14,6 +14,17 @@ export function emailCategoryValue(
     return categoryId ?? (categoryType === 'transactional' ? TRANSACTIONAL_WITHOUT_CATEGORY : null)
 }
 
+// Broadcast email is marketing, so a copy keeps a category only while that category is marketing. The saved
+// type can be missing on older broadcasts, or stale after someone changed the category.
+export function copiedEmailCategory(
+    categoryId: string | null | undefined,
+    currentType: string | null | undefined
+): { messageCategoryId: string | null; messageCategoryType: 'marketing' | null } {
+    return categoryId && currentType === 'marketing'
+        ? { messageCategoryId: categoryId, messageCategoryType: 'marketing' }
+        : { messageCategoryId: null, messageCategoryType: null }
+}
+
 export const DELETED_CATEGORY_REASON = 'This category was deleted. Choose another category.'
 
 /** The categories an email step can choose. Mirrors require_transactional_steps_allowed in

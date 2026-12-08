@@ -30,6 +30,7 @@ import {
 } from '~/types'
 
 import { cohortsRetrieve } from 'products/cohorts/frontend/generated/api'
+import { messagingCategoriesRetrieve } from 'products/messaging/frontend/generated/api'
 import { resourceEditedLogic } from 'products/notifications/frontend/resourceEditedLogic'
 import {
     hogFlowsBatchJobsCancelCreate,
@@ -72,6 +73,7 @@ import {
     messageDraftEmail,
     parseMessageDraftPrefill,
 } from '../MessageAudience/messageDrafts'
+import { copiedEmailCategory } from '../OptOuts/messageCategoryOptions'
 import type { MissingRecipientEmailBannerProps } from '../Workflows/hogflows/steps/components/MissingRecipientEmailBanner'
 import {
     DEFAULT_STATE,
@@ -2836,12 +2838,21 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             }
             try {
                 // A fresh broadcast with this one's audience and email, so sending again goes through
-                // the wizard's review and launch like any other send. Broadcast email is marketing, so a copy
-                // keeps only a category stored as marketing; the server refuses any other.
-                const emailSettings =
-                    values.channel === 'push' || values.emailSettings?.messageCategoryType === 'marketing'
-                        ? values.emailSettings
-                        : { ...values.emailSettings, messageCategoryId: null, messageCategoryType: null }
+                // the wizard's review and launch like any other send.
+                let emailSettings = values.emailSettings
+                const categoryId = values.emailSettings?.messageCategoryId
+                if (values.channel !== 'push' && categoryId) {
+                    // A deleted category, or one we can't read now, leaves the copy without a category, and the
+                    // wizard asks for one.
+                    const currentType = await messagingCategoriesRetrieve(
+                        String(values.currentProjectId),
+                        categoryId
+                    ).then(
+                        (category) => category.category_type,
+                        () => null
+                    )
+                    emailSettings = { ...values.emailSettings, ...copiedEmailCategory(categoryId, currentType) }
+                }
                 const copy = await hogFlowsCreate(
                     String(values.currentProjectId),
                     buildBroadcastPayload({

@@ -38,6 +38,7 @@ SUPPORT_NAME_ON_AN_ANALYTICS_EVENT = {
         },
     },
 }
+SEND_API = {**ON_PAGEVIEW, "config": {"type": "api"}}
 BATCH = {
     **ON_PAGEVIEW,
     "config": {
@@ -184,6 +185,41 @@ class TestTransactionalStepRules(APIBaseTest):
 
         assert kept.status_code == 200, kept.json()
         assert added.status_code == 400, added.json()
+        flow.refresh_from_db()
+        assert flow.actions[1]["config"]["message_category_id"] == self.categories["marketing"]
+        assert flow.actions[1]["config"]["message_category_type"] == "transactional"
+
+    @parameterized.expand(
+        [
+            ("reserved_step_of_a_send_api_workflow", SEND_API, ["transactional_email"], ["transactional_email"], 200),
+            (
+                "extra_step_of_a_send_api_workflow",
+                SEND_API,
+                ["transactional_email"],
+                ["transactional_email", "receipt_2"],
+                400,
+            ),
+            (
+                "event_workflow_with_a_send_api_origin",
+                ON_PAGEVIEW,
+                ["receipt_1", "receipt_2"],
+                ["receipt_1", "receipt_2"],
+                200,
+            ),
+        ]
+    )
+    def test_update_of_a_workflow_with_a_send_api_origin(
+        self, _name: str, trigger: dict, stored_ids: list[str], submitted_ids: list[str], expected_status: int
+    ) -> None:
+        flow = self._stored(
+            trigger, *[self._email(step_id) for step_id in stored_ids], origin_product="transactional_emails"
+        )
+
+        response = self.client.patch(
+            self._url(flow), {"actions": [trigger, *[self._email(step_id) for step_id in submitted_ids]]}, format="json"
+        )
+
+        assert response.status_code == expected_status, response.json()
 
     def test_create_with_a_malformed_origin_returns_400(self) -> None:
         response = self.client.post(
