@@ -208,10 +208,15 @@ function authResultError(result: AuthSessionResult): OAuthError {
 
 export const DISCOVERY_TIMEOUT_MS = 3_000
 
-// Per host. Only an answer from the server is kept, so a timeout or a network error asks again on the next sign-in.
+// Per host. Only a lasting answer from the server is kept, so a timeout, a network error, a rate limit or a server error
+// asks again on the next sign-in.
 const accountChooserSupport = new Map<string, boolean>()
 
-async function readAccountChooserSupport(response: Response): Promise<boolean> {
+/** Null when the server could not answer now, so the answer says nothing about what it supports. */
+async function readAccountChooserSupport(response: Response): Promise<boolean | null> {
+    if (response.status === 429 || response.status >= 500) {
+        return null
+    }
     if (!response.ok) {
         return false
     }
@@ -247,8 +252,10 @@ async function supportsAccountChooser(host: string): Promise<boolean> {
             undefined,
             DISCOVERY_TIMEOUT_MS
         )
-        accountChooserSupport.set(host, supported)
-        return supported
+        if (supported !== null) {
+            accountChooserSupport.set(host, supported)
+        }
+        return supported ?? false
     } catch {
         return false
     }

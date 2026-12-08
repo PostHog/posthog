@@ -507,12 +507,22 @@ describe('several accounts on one device', () => {
         expect(useAuthStore.getState().user).toMatchObject({ uuid: 'ada' })
     })
 
-    test('keeps the answer of a server, and asks again after a check that got none', async () => {
-        const host = 'https://flaky.example.com'
+    test.each([
+        {
+            failure: 'a network error',
+            host: 'https://flaky.example.com',
+            discovery: (): Response => {
+                throw new TypeError('Network request failed')
+            },
+        },
+        {
+            failure: 'a server error',
+            host: 'https://overloaded.example.com',
+            discovery: (): Response => json(503, {}),
+        },
+    ])('keeps the answer of a server, and asks again after $failure', async ({ host, discovery }) => {
         await signIn(EU, 'bob')
-        server.discovery = () => {
-            throw new TypeError('Network request failed')
-        }
+        server.discovery = discovery
         await signIn(host, 'ada')
         server.discovery = () => json(200, { prompt_values_supported: ['select_account'] })
         await signIn(host, 'carol')
