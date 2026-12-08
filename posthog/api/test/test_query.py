@@ -1,5 +1,6 @@
 import json
 import hashlib
+from typing import Any
 
 import time_machine
 from posthog.test.base import (
@@ -78,7 +79,10 @@ from products.managed_warehouse.backend.facade.query_labels import (
     MANAGED_WAREHOUSE_QUERY_STATUS_LABEL_PREFIX,
 )
 from products.product_analytics.backend.facade.models import Insight, InsightVariable
-from products.session_replay.backend.facade.contracts import REPLAY_EMAILS_QUERY_STATUS_LABEL
+from products.session_replay.backend.facade.contracts import (
+    REPLAY_EMAILS_QUERY_STATUS_LABEL,
+    REPLAY_RECORDINGS_QUERY_STATUS_LABEL,
+)
 from products.warehouse_sources.backend.facade.models import MANAGED_WAREHOUSE_SOURCE_PREFIX, ExternalDataSource
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
@@ -2179,6 +2183,7 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
         params: str = "",
         labels: list[str] | None = None,
         insight_id: int | None = None,
+        results: Any = None,
     ):
         query_status = QueryStatus(
             id="q1",
@@ -2186,6 +2191,7 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
             complete=True,
             labels=labels if labels is not None else ["tracing-spans"],
             insight_id=insight_id,
+            results=results,
         )
         with patch("posthog.api.query.get_query_status", return_value=query_status):
             return self.client.get(f"/api/projects/{self.team.id}/query/q1/{params}", headers=headers or {})
@@ -2207,6 +2213,18 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
             "products.session_replay.backend.logic.recordings.restricted_property_names", return_value=restricted
         ):
             assert self._retrieve(labels=[REPLAY_EMAILS_QUERY_STATUS_LABEL]).status_code == expected
+
+    @parameterized.expand([(["query:read"], 403), (["query:read", "session_recording:read"], 200)])
+    def test_a_replay_result_needs_the_replay_scope(self, scopes: list[str], expected: int):
+        value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(label="replay", user=self.user, secure_value=hash_key_value(value), scopes=scopes)
+        response = self._retrieve({"Authorization": f"Bearer {value}"}, labels=[REPLAY_RECORDINGS_QUERY_STATUS_LABEL])
+        assert response.status_code == expected
+
+    @parameterized.expand([("none", 403), ("viewer", 200)])
+    def test_a_replay_result_is_readable_only_with_replay_access(self, access_level: str, expected: int):
+        AccessControl.objects.create(resource="session_recording", team=self.team, access_level=access_level)
+        assert self._retrieve(labels=[REPLAY_RECORDINGS_QUERY_STATUS_LABEL]).status_code == expected
 
     @parameterized.expand(
         [

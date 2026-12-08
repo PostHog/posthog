@@ -17,6 +17,7 @@ from posthog.models.user import User
 from posthog.taxonomy.property_access import restricted_property_names
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
+from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -134,6 +135,22 @@ def collection_session_ids(team: Team, short_id: str, user: User | None, *, limi
     # Viewing a collection doesn't grant access to every recording pinned in it.
     access = recording_viewer_access(team.pk, session_ids, Subject(user_id=user.pk))
     return [session_id for session_id in session_ids if access.get(session_id)]
+
+
+def validate_recordings_result_access(
+    team: Team, user: User, collection_short_id: str | None, session_ids: Collection[str]
+) -> None:
+    if not authorization.check(
+        resource=Resource(type=ResourceType.SESSION_RECORDING, project_id=team.pk),
+        action=Action.VIEW,
+        subject=Subject(user_id=user.pk),
+    ):
+        raise UserAccessControlError("session_recording", "viewer")
+    if collection_short_id is not None and _viewable_playlist(team, collection_short_id, "collection", user) is None:
+        raise UserAccessControlError("session_recording_playlist", "viewer")
+    access = recording_viewer_access(team.pk, session_ids, Subject(user_id=user.pk))
+    if not all(access.values()):
+        raise UserAccessControlError("session_recording", "viewer")
 
 
 def recordings_viewed_count(team_id: int) -> int:

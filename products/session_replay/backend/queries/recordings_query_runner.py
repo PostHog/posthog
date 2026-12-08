@@ -25,7 +25,11 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.authorization.backend.facade import api as authorization_api
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
-from products.session_replay.backend.facade.contracts import REPLAY_EMAILS_QUERY_STATUS_LABEL
+from products.session_replay.backend.facade.contracts import (
+    REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX,
+    REPLAY_EMAILS_QUERY_STATUS_LABEL,
+    REPLAY_RECORDINGS_QUERY_STATUS_LABEL,
+)
 from products.session_replay.backend.logic import recordings
 from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 
@@ -128,7 +132,12 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
         return recordings.email_restricted(self.team, self.user)
 
     def query_status_labels(self) -> list[str] | None:
-        return None if self._email_restricted else [REPLAY_EMAILS_QUERY_STATUS_LABEL]
+        labels = [REPLAY_RECORDINGS_QUERY_STATUS_LABEL]
+        if self.query.scope and self.query.scope.collection:
+            labels.append(f"{REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX}{self.query.scope.collection}")
+        if not self._email_restricted:
+            labels.append(REPLAY_EMAILS_QUERY_STATUS_LABEL)
+        return labels
 
     def _listing(self) -> SessionRecordingListFromQuery:
         return SessionRecordingListFromQuery(

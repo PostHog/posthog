@@ -28,6 +28,8 @@ from posthog.models import OrganizationMembership, User
 
 from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
+from products.session_replay.backend.facade.api import validate_recordings_result_access
+from products.session_replay.backend.facade.contracts import REPLAY_EMAILS_QUERY_STATUS_LABEL
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
@@ -126,8 +128,9 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             assert [recording.email for recording in runner.calculate().results] == [None]
             assert runner.get_cache_key() != open_key
             # Polling the stored result by id only rechecks email access when the run names people by email.
-            assert runner.query_status_labels() is None
-        assert RecordingsQueryRunner(query=RecordingsQuery(), team=self.team, user=self.user).query_status_labels()
+            assert REPLAY_EMAILS_QUERY_STATUS_LABEL not in (runner.query_status_labels() or [])
+        labels = RecordingsQueryRunner(query=RecordingsQuery(), team=self.team, user=self.user).query_status_labels()
+        assert REPLAY_EMAILS_QUERY_STATUS_LABEL in (labels or [])
 
     def _scope(self, kind: str) -> RecordingsQueryScope:
         if kind == "empty":
@@ -259,6 +262,34 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         admin = User.objects.create_and_join(self.organization, "admin@posthog.com", "password")
         OrganizationMembership.objects.filter(user=admin).update(level=OrganizationMembership.Level.ADMIN)
         assert runner.validate_query_runner_access(admin)
+
+    @parameterized.expand([("collection",), ("recording",)])
+    def test_a_stored_collection_result_rechecks_the_reader(self, hidden: str):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        member = User.objects.create_and_join(self.organization, "member@posthog.com", "password")
+        OrganizationMembership.objects.filter(user=member).update(level=OrganizationMembership.Level.MEMBER)
+        collection = SessionRecordingPlaylist.objects.create(
+            team=self.team, name="Pinned", type="collection", created_by=self.user
+        )
+        recording = SessionRecording.objects.create(team=self.team, session_id="s1")
+
+        validate_recordings_result_access(self.team, member, collection.short_id, ["s1"])
+        if hidden == "collection":
+            create_access_control(
+                team_id=self.team.pk,
+                resource="session_recording_playlist",
+                resource_id=str(collection.pk),
+                access_level="none",
+            )
+        else:
+            create_access_control(
+                team_id=self.team.pk, resource="session_recording", resource_id=str(recording.pk), access_level="none"
+            )
+        with self.assertRaises(UserAccessControlError):
+            validate_recordings_result_access(self.team, member, collection.short_id, ["s1"])
 
     def test_result_field_mapping(self):
         self._produce_replay("session-1", first_url="https://posthog.com")

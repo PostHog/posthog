@@ -132,7 +132,11 @@ from products.managed_warehouse.backend.facade import query_labels as managed_wa
 from products.managed_warehouse.backend.facade.query_execution import validate_managed_trino_raw_access
 from products.metrics.backend.facade.api import derived_metric_resources
 from products.metrics.backend.facade.contracts import DERIVED_SOURCE_QUERY_STATUS_LABEL_PREFIX
-from products.session_replay.backend.facade.contracts import REPLAY_EMAILS_QUERY_STATUS_LABEL
+from products.session_replay.backend.facade.contracts import (
+    REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX,
+    REPLAY_EMAILS_QUERY_STATUS_LABEL,
+    REPLAY_RECORDINGS_QUERY_STATUS_LABEL,
+)
 from products.tracing.backend.facade.contracts import TRACING_QUERY_STATUS_LABEL
 from products.warehouse_sources.backend.facade.models import is_managed_warehouse_connection_ready
 
@@ -614,7 +618,7 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
                     raise PermissionDenied(str(error)) from error
         self._enforce_derived_metric_source_access(request, query_status.labels or [])
         self._enforce_tracing_access(request, query_status.labels or [])
-        self._enforce_replay_email_access(request, query_status.labels or [])
+        self._enforce_replay_access(request, query_status)
         self._enforce_product_table_access(request, query_status)
         if managed_warehouse_query_labels.MANAGED_TRINO_RAW_QUERY_STATUS_LABEL in (query_status.labels or []):
             try:
@@ -722,15 +726,41 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         if denied:
             raise PermissionDenied(f"You do not have access to {', '.join(denied)}.")
 
-    def _enforce_replay_email_access(self, request: Request, labels: list[str]) -> None:
-        if REPLAY_EMAILS_QUERY_STATUS_LABEL not in labels:
+    def _enforce_replay_access(self, request: Request, query_status: QueryStatus) -> None:
+        labels = query_status.labels or []
+        if REPLAY_RECORDINGS_QUERY_STATUS_LABEL not in labels and REPLAY_EMAILS_QUERY_STATUS_LABEL not in labels:
             return
+        missing = scopes_caller_lacks(request, ["session_recording:read"])
+        if missing:
+            raise InsufficientScope(missing, detail="Replay query results also need: session_recording:read.")
         # Deferred: the replay facade pulls in its temporal activities, which import this module's package.
-        from products.session_replay.backend.facade.api import can_read_person_emails  # noqa: PLC0415
+        from products.session_replay.backend.facade.api import (  # noqa: PLC0415
+            can_read_person_emails,
+            validate_recordings_result_access,
+        )
 
         user = request.user
-        if not isinstance(user, User) or not can_read_person_emails(self.team, user):
+        if not isinstance(user, User):
+            # A share link reads only its own results, which the shared-link label guards above.
+            if REPLAY_EMAILS_QUERY_STATUS_LABEL in labels:
+                raise PermissionDenied("You do not have access to person emails.")
+            return
+        if REPLAY_EMAILS_QUERY_STATUS_LABEL in labels and not can_read_person_emails(self.team, user):
             raise PermissionDenied("You do not have access to person emails.")
+        collection = next(
+            (
+                label.removeprefix(REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX)
+                for label in labels
+                if label.startswith(REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX)
+            ),
+            None,
+        )
+        rows = query_status.results.get("results") if isinstance(query_status.results, dict) else None
+        session_ids = [row["id"] for row in rows or [] if isinstance(row, dict) and isinstance(row.get("id"), str)]
+        try:
+            validate_recordings_result_access(self.team, user, collection, session_ids)
+        except UserAccessControlError as error:
+            raise PermissionDenied(str(error)) from error
 
     def _enforce_tracing_access(self, request: Request, labels: list[str]) -> None:
         if TRACING_QUERY_STATUS_LABEL not in labels:

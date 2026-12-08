@@ -152,6 +152,13 @@ def can_read_person_emails(team: Team, user: User | None) -> bool:
     return not recordings.email_restricted(team, user)
 
 
+def validate_recordings_result_access(
+    team: Team, user: User, collection_short_id: str | None, session_ids: Collection[str]
+) -> None:
+    """Raise UserAccessControlError unless the user may read a stored recordings list with these rows."""
+    recordings.validate_recordings_result_access(team, user, collection_short_id, session_ids)
+
+
 def saved_filter_recordings_query(team: Team, short_id: str, user: User | None) -> RecordingsQuery | None:
     """The recordings query a saved filter holds, or None when the user can't view it."""
     return recordings.saved_filter_recordings_query(team, short_id, user)

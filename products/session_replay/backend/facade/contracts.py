@@ -564,6 +564,8 @@ class MatchedEvents:
 # Ingestion caps each console argument at 2999 characters, but a call with many arguments joins them all.
 # Marks a stored recordings list that names people by email, so reading it back by id rechecks email access.
 REPLAY_EMAILS_QUERY_STATUS_LABEL = "replay-emails"
+REPLAY_RECORDINGS_QUERY_STATUS_LABEL = "replay-recordings"
+REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX = "replay-collection:"
 
 MAX_CONSOLE_MESSAGE_LENGTH = 3000
 MAX_CONSOLE_LOGS_PAGE_SIZE = 500
