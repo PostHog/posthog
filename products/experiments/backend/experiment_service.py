@@ -66,10 +66,13 @@ from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.approvals.backend.actions.experiments import LaunchExperimentAction
 from products.approvals.backend.ownership import scope_by_owner_enabled
 from products.approvals.backend.policies import PolicyEngine
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.cohorts.backend.models.cohort import Cohort
 from products.experiments.backend.cohort_references import cohort_ids
 from products.experiments.backend.facade.contracts import (
@@ -1943,14 +1946,19 @@ class ExperimentService:
         ]
         if not ids:
             return
-        rows = ExperimentSavedMetric.objects.filter(id__in=ids, team_id=self.team.id).values_list(
-            "id", "team_id", "created_by_id"
+        saved_metrics = list(
+            ExperimentSavedMetric.objects.filter(id__in=ids, team_id=self.team.id).only(
+                "id", "team_id", "created_by_id"
+            )
         )
-        denied = UserAccessControl(user=self.user, team=self.team).denied_object_ids(
-            "experiment_saved_metric",
-            [(str(saved_metric_id), team_id, created_by_id) for saved_metric_id, team_id, created_by_id in rows],
-            "viewer",
+        subject = Subject(user_id=self.user.id)
+        viewable = authorization.check(
+            [
+                CheckRequest(resource=resource_for_object(saved_metric), action=Action.VIEW, subject=subject)
+                for saved_metric in saved_metrics
+            ]
         )
+        denied = [str(saved_metric.id) for saved_metric, ok in zip(saved_metrics, viewable, strict=True) if not ok]
         if denied:
             raise PermissionDenied(
                 f"You don't have viewer access to shared metric(s) {', '.join(denied)}. "
