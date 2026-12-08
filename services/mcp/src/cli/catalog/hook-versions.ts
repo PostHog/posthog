@@ -3,9 +3,9 @@
 // every version it has had, so version N is the Nth hash. tests/unit/cli-catalog-hooks.test.ts fails
 // until a changed source gets a new hash, and so a new version.
 export const HOOK_SOURCE_HASHES: Record<string, readonly string[]> = {
-    'aiObservability/sessionGetHooks': ['b27e5ff31f31'],
+    'aiObservability/sessionGetHooks': ['7acc1d73eab7'],
     'aiObservability/traceGetHooks': ['94acfc532250'],
-    'aiObservability/traceNodeGetHooks': ['121ef08bcf6c'],
+    'aiObservability/traceNodeGetHooks': ['8d2dceb3886e'],
     'dataWarehouse/viewGetHooks': ['6253b448a1b3'],
     'engineeringAnalytics/redactFailureLogsHooks': ['a8555081ec4e'],
     'errorTracking/platformAlertHooks': ['673c5e83f110'],

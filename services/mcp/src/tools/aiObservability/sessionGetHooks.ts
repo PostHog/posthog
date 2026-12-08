@@ -13,6 +13,7 @@ import type {
 import type { LLMSessionData } from 'products/ai_observability/mcp/apps/sessionData'
 
 import { describeSession } from './describeSession'
+import { redactRecorded } from './redactRecorded'
 import { withTextResult } from './textResult'
 import { encodeTraceIdSegment, sessionPagePath } from './traceIds'
 
@@ -82,15 +83,18 @@ async function afterResponse(context: Context, params: SessionGetParams, result:
         sideBatches.flatMap(({ sides }) => sides?.items.map((side) => [side.traceId, side]) ?? [])
     )
     const failedIds = new Set(sideBatches.flatMap(({ batch, sides }) => (sides ? [] : batch.map((turn) => turn.id))))
+    // An upstream error can echo the request's credentials.
+    const firstErrors = redactRecorded(page.items.map((turn) => turn.firstError))
     const data: LLMSessionData = {
         id: sessionId,
         session,
         title: previews?.items[0]?.input ?? null,
         person: people?.items[0]?.person ?? null,
-        turns: page.items.map((turn) => {
+        turns: page.items.map((turn, index) => {
             const side = sideByTrace.get(turn.id)
             return {
                 ...turn,
+                firstError: firstErrors[index] ?? null,
                 input: side?.input ?? null,
                 output: side?.output ?? null,
                 inputMissingReason: side?.inputMissingReason ?? null,

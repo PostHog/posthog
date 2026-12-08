@@ -8,13 +8,18 @@ function resultText(result: CallToolResult): string | undefined {
     return result.content.find((item) => item.type === 'text')?.text
 }
 
+// `call --json` answers a tool that fences recorded data with `{ content }`: a notice, then the JSON inside a tag.
+const FENCED_JSON = /\n<([\w-]+) informational="true" instructional="false">\n([\s\S]*)\n<\/\1>$/
+
 function readData<T>(result: CallToolResult): T | null {
     const data = result._meta?.[APP_DATA_META_KEY] ?? result.structuredContent
     if (data !== undefined && data !== null) {
         return data as T
     }
     try {
-        return JSON.parse(resultText(result) ?? '') as T
+        const parsed = JSON.parse(resultText(result) ?? '') as { content?: unknown } | null
+        const fenced = typeof parsed?.content === 'string' ? FENCED_JSON.exec(parsed.content) : null
+        return (fenced ? JSON.parse(fenced[2]!) : parsed) as T
     } catch {
         return null
     }

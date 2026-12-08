@@ -1,6 +1,8 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { describe, expect, it, type Mock, vi } from 'vitest'
 
+import { withInformationalResponse } from '@/tools/tool-utils'
+import { POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY } from '@/tools/types'
 import { AppToolError, callAppTool } from '@/ui-apps/lib/callAppTool'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
@@ -21,6 +23,7 @@ function fakeApp(answers: Record<string, Answer>): {
 }
 
 const text = (value: string): CallToolResult => ({ content: [{ type: 'text', text: value }] })
+const fenced = withInformationalResponse({ id: 't1' }, 'trace_step')[POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]
 
 describe('callAppTool', () => {
     it.each<[string, Record<string, Answer>]>([
@@ -39,6 +42,10 @@ describe('callAppTool', () => {
                 'llma-trace-get': { isError: true, content: [{ type: 'text', text: 'Tool not found' }] },
                 'exec-read': text('{"id":"t1"}'),
             },
+        ],
+        [
+            'fenced JSON from call --json through exec-read',
+            { 'llma-trace-get': new Error('tool not listed'), 'exec-read': text(JSON.stringify({ content: fenced })) },
         ],
         [
             'exec when the connection has no exec-read and the direct answer is not JSON',
