@@ -4077,9 +4077,12 @@ export const workflowLogic = kea<workflowLogicType>([
             }
             let createdWorkflow: HogFlow
             try {
+                const projectId = String(ApiConfig.getCurrentTeamId())
                 createdWorkflow = (await hogFlowsCreate(
-                    String(ApiConfig.getCurrentTeamId()),
-                    prepareWorkflowDuplicate(workflow) as unknown as Parameters<typeof hogFlowsCreate>[1]
+                    projectId,
+                    (await prepareWorkflowDuplicate(workflow, projectId)) as unknown as Parameters<
+                        typeof hogFlowsCreate
+                    >[1]
                 )) as unknown as HogFlow
             } catch {
                 lemonToast.error('Could not duplicate the workflow. Please try again.')

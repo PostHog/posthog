@@ -1,5 +1,7 @@
 import type { LemonSelectOptionLeaf } from '@posthog/lemon-ui'
 
+import { messagingCategoriesRetrieve } from 'products/messaging/frontend/generated/api'
+
 import type { MessageCategory } from './optOutCategoriesLogic'
 
 export const KEPT_TRANSACTIONAL_CATEGORY_REASON =
@@ -23,6 +25,37 @@ export function copiedEmailCategory(
     return categoryId && currentType === 'marketing'
         ? { messageCategoryId: categoryId, messageCategoryType: 'marketing' }
         : { messageCategoryId: null, messageCategoryType: null }
+}
+
+// The category as the server has it now, under its canonical id. Django reads a UUID with or without hyphens, so
+// both spellings can be stored. A missing or malformed id reads as no category. Other failures throw, so a copy
+// never silently loses a category that people opted out of.
+export async function currentMessageCategory(
+    projectId: string,
+    categoryId: string | null | undefined
+): Promise<{ id: string; categoryType: string | null } | null> {
+    // The stored id is raw step JSON, so it may not be a string. Django reads braced and URN UUIDs too.
+    const hex =
+        typeof categoryId === 'string'
+            ? categoryId
+                  .trim()
+                  .replace(/^urn:uuid:/i, '')
+                  .replace(/^\{(.*)\}$/, '$1')
+                  .replace(/-/g, '')
+            : ''
+    if (!/^[0-9a-f]{32}$/i.test(hex)) {
+        return null
+    }
+    const uuid = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+    try {
+        const category = await messagingCategoriesRetrieve(projectId, uuid)
+        return { id: category.id, categoryType: category.category_type ?? null }
+    } catch (error: any) {
+        if (error?.status === 404) {
+            return null
+        }
+        throw error
+    }
 }
 
 export const DELETED_CATEGORY_REASON = 'This category was deleted. Choose another category.'

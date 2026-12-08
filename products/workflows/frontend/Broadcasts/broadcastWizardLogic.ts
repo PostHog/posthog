@@ -43,7 +43,6 @@ import {
 } from '~/types'
 
 import { cohortsRetrieve } from 'products/cohorts/frontend/generated/api'
-import { messagingCategoriesRetrieve } from 'products/messaging/frontend/generated/api'
 import { resourceEditedLogic } from 'products/notifications/frontend/resourceEditedLogic'
 import {
     hogFlowsBatchJobsCancelCreate,
@@ -86,7 +85,7 @@ import {
     messageDraftEmail,
     parseMessageDraftPrefill,
 } from '../MessageAudience/messageDrafts'
-import { copiedEmailCategory } from '../OptOuts/messageCategoryOptions'
+import { copiedEmailCategory, currentMessageCategory } from '../OptOuts/messageCategoryOptions'
 import type { MissingRecipientEmailBannerProps } from '../Workflows/hogflows/steps/components/MissingRecipientEmailBanner'
 import {
     DEFAULT_STATE,
@@ -2876,7 +2875,9 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
                 // A fresh broadcast with this one's audience and email, so sending again goes through
                 // the wizard's review and launch like any other send.
                 const category =
-                    channel === 'push' ? null : await currentCategory(projectId, emailSettings?.messageCategoryId)
+                    channel === 'push'
+                        ? null
+                        : await currentMessageCategory(projectId, emailSettings?.messageCategoryId)
                 const copiedSettings =
                     channel === 'push'
                         ? emailSettings
@@ -3438,37 +3439,6 @@ function messageAction(
 }
 
 const MESSAGE_ACTION_TYPES = Object.values(BROADCAST_MESSAGE_ACTION_TYPES)
-
-// The category as the server has it now, under its canonical id. Django reads a UUID with or without hyphens, so
-// both spellings can be stored. A missing or malformed id reads as no category. Other failures throw, so a copy
-// never silently loses a category that people opted out of.
-async function currentCategory(
-    projectId: string,
-    categoryId: string | null | undefined
-): Promise<{ id: string; categoryType: string | null } | null> {
-    // The stored id is raw step JSON, so it may not be a string. Django reads braced and URN UUIDs too.
-    const hex =
-        typeof categoryId === 'string'
-            ? categoryId
-                  .trim()
-                  .replace(/^urn:uuid:/i, '')
-                  .replace(/^\{(.*)\}$/, '$1')
-                  .replace(/-/g, '')
-            : ''
-    if (!/^[0-9a-f]{32}$/i.test(hex)) {
-        return null
-    }
-    const uuid = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
-    try {
-        const category = await messagingCategoriesRetrieve(projectId, uuid)
-        return { id: category.id, categoryType: category.category_type ?? null }
-    } catch (error: any) {
-        if (error?.status === 404) {
-            return null
-        }
-        throw error
-    }
-}
 
 // Serializes the wizard state into the HogFlow the broadcast is stored as: a batch trigger
 // (the audience), one email or push action, and an exit node.

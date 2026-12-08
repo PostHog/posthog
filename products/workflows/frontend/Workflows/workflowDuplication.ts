@@ -1,3 +1,4 @@
+import { copiedEmailCategory, currentMessageCategory } from '../OptOuts/messageCategoryOptions'
 import { isEmailStep } from './hogflows/steps/email/emailStepVariants'
 import type { HogFlow, HogFlowAction } from './hogflows/types'
 
@@ -5,15 +6,26 @@ import type { HogFlow, HogFlowAction } from './hogflows/types'
 // Mirrors _RESERVED_STEPS in products/workflows/backend/services/transactional_steps.py.
 const RESERVED_STEP_IDS = new Set(['transactional_email', 'transactional_push'])
 
-// A copy is a new workflow, and only the transactional email API makes new transactional email.
-function withoutTransactionalCategory(action: HogFlowAction): HogFlowAction {
+type CategoryLookup = (categoryId: string) => ReturnType<typeof currentMessageCategory>
+
+// A copy is a new workflow, and only the transactional email API makes new transactional email. So a copied email
+// step keeps its category only while that category is marketing. An older step can store a category without its
+// type, and someone can change a category's type after a step saved it.
+async function withoutTransactionalCategory(action: HogFlowAction, lookup: CategoryLookup): Promise<HogFlowAction> {
     const config = action.config as Record<string, unknown> | undefined
     const sendsEmail = isEmailStep(action) || (action.type === 'function' && config?.template_id === 'template-email')
-    if (!sendsEmail || config?.message_category_type !== 'transactional') {
+    if (!sendsEmail || !config || (!config.message_category_id && config.message_category_type !== 'transactional')) {
         return action
     }
-    const { message_category_id: _id, message_category_type: _type, ...rest } = config
-    return { ...action, config: rest } as HogFlowAction
+    const { message_category_id: categoryId, message_category_type: categoryType, ...rest } = config
+    const category = categoryId && categoryType !== 'transactional' ? await lookup(categoryId as string) : null
+    const copied = copiedEmailCategory(category?.id, category?.categoryType)
+    return {
+        ...action,
+        config: copied.messageCategoryId
+            ? { ...rest, message_category_id: copied.messageCategoryId, message_category_type: 'marketing' }
+            : rest,
+    } as HogFlowAction
 }
 
 function copiedStepIds(actions: HogFlowAction[]): Map<string, string> {
@@ -32,17 +44,27 @@ function copiedStepIds(actions: HogFlowAction[]): Map<string, string> {
     return renamed
 }
 
-export function prepareWorkflowDuplicate(workflow: HogFlow): Partial<HogFlow> {
+export async function prepareWorkflowDuplicate(workflow: HogFlow, projectId: string): Promise<Partial<HogFlow>> {
     const renamed = copiedStepIds(workflow.actions)
     const copiedStepId = (id: string): string => renamed.get(id) ?? id
+    const lookups = new Map<string, ReturnType<typeof currentMessageCategory>>()
+    const lookup: CategoryLookup = (categoryId) => {
+        if (!lookups.has(categoryId)) {
+            lookups.set(categoryId, currentMessageCategory(projectId, categoryId))
+        }
+        return lookups.get(categoryId)!
+    }
+    const actions = await Promise.all(
+        workflow.actions.map(async (action) => ({
+            ...(await withoutTransactionalCategory(action, lookup)),
+            id: copiedStepId(action.id),
+        }))
+    )
     const duplicate: Partial<HogFlow> & { origin_product?: unknown } = {
         ...workflow,
         name: `${workflow.name} (copy)`,
         status: 'draft',
-        actions: workflow.actions.map((action) => ({
-            ...withoutTransactionalCategory(action),
-            id: copiedStepId(action.id),
-        })),
+        actions,
         edges: workflow.edges?.map((edge) => ({ ...edge, from: copiedStepId(edge.from), to: copiedStepId(edge.to) })),
     }
 

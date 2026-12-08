@@ -463,7 +463,9 @@ export const workflowsLogic = kea<workflowsLogicType>([
                     }
                 },
                 duplicateWorkflow: async ({ workflow }) => {
-                    await api.hogFlows.createHogFlow(prepareWorkflowDuplicate(workflow))
+                    await api.hogFlows.createHogFlow(
+                        await prepareWorkflowDuplicate(workflow, String(ApiConfig.getCurrentTeamId()))
+                    )
                     // The copy is a draft; reload so it only shows when it matches the current filter
                     // and lands in the right spot under the server-side sort and pagination.
                     actions.loadWorkflows()

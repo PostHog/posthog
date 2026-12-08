@@ -144,7 +144,7 @@ from products.cdp.backend.presentation.serializers import (
     require_viewer_access_to_added_actions,
 )
 from products.cohorts.backend.facade.api import get_cohort_ref
-from products.messaging.backend.facade.categories import MessageCategoryMissing, get_category
+from products.messaging.backend.facade.categories import MessageCategoryMissing, MessageCategoryRow, get_category
 from products.messaging.backend.facade.contracts import MarketingTemplate, TemplateNotSendable
 from products.messaging.backend.facade.templates import (
     MessageTemplateMissing,
@@ -2623,16 +2623,27 @@ class HogFlowActionSerializer(serializers.Serializer):
         if get_team is None or getattr(flow, "origin_product", None) in TRANSACTIONAL_ORIGINS:
             # The send APIs set the type on the workflows they own, with or without a category.
             return
-        stored_type: str | None = None
-        category_id = config.get("message_category_id")
-        if category_id:
-            known = self.context.setdefault("_message_category_types", {})
-            if str(category_id) not in known:
-                try:
-                    known[str(category_id)] = get_category(get_team().id, category_id).category_type
-                except MessageCategoryMissing:
-                    known[str(category_id)] = None
-            stored_type = known[str(category_id)]
+        category = self._current_category(get_team, config.get("message_category_id"))
+        self._classify_category_type(flow, step, config, category.category_type if category else None)
+        if category is not None:
+            # Django reads a UUID with or without hyphens, braces or a URN prefix, but Node and the opt-out checks
+            # compare the id as a string. So the step stores the id in the form the category table uses.
+            config["message_category_id"] = str(category.id)
+
+    def _current_category(self, get_team: Callable[[], Team], category_id: Any) -> MessageCategoryRow | None:
+        if not category_id:
+            return None
+        known = self.context.setdefault("_message_categories", {})
+        if str(category_id) not in known:
+            try:
+                known[str(category_id)] = get_category(get_team().id, category_id)
+            except MessageCategoryMissing:
+                known[str(category_id)] = None
+        return known[str(category_id)]
+
+    def _classify_category_type(
+        self, flow: HogFlow | None, step: dict[str, Any], config: dict[str, Any], stored_type: str | None
+    ) -> None:
         claimed = config.get("message_category_type")
         if (
             claimed == "transactional"
@@ -8284,9 +8295,6 @@ class HogFlowViewSet(
             config["message_category_id"] = str(template.message_category_id)
         if template.message_category_type is not None:
             config["message_category_type"] = template.message_category_type
-        if template.message_category_type == "transactional":
-            # The serializer drops unknown fields, so a client can't set this. Node downgrades other claims.
-            payload["verified_transactional_step_id"] = step["id"]
 
     def _testable_template(self, template_id: str) -> TemplateTestCategory:
         try:

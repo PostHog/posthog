@@ -1549,6 +1549,16 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
                 "email",
                 True,
             ),
+            (
+                "transactional_template_to_another_recipient",
+                "transactional",
+                False,
+                True,
+                "transactional",
+                "email",
+                False,
+                False,
+            ),
         ]
     )
     def test_a_saved_template_test_sends_as_the_saved_template(
@@ -1560,6 +1570,7 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         expected_type: str | None,
         template_type: str = "email",
         workflow_deleted: bool = False,
+        to_me: bool = True,
     ) -> None:
         category_id = self._category(category_type, deleted=category_deleted) if category_type else None
         if transactional:
@@ -1570,7 +1581,7 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             deleted = self.client.delete(f"/api/projects/{self.team.id}/hog_flows/{workflow_id}")
             assert deleted.status_code == 204
             self._turn_marketing(category_id)
-        step = self._sandbox_step_to_me()
+        step = self._sandbox_step_to_me() if to_me else _sandbox_step()
         step["config"].update(
             message_category_id=str(self._category("transactional", key="claimed")),
             message_category_type="transactional",
@@ -1582,7 +1593,7 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         assert self._sent_category(forwarded) == (
             str(category_id) if category_id else None,
             expected_type,
-            SANDBOX_STEP_ID if expected_type == "transactional" else None,
+            SANDBOX_STEP_ID if expected_type == "transactional" and to_me else None,
         )
 
     @parameterized.expand([("to_me", True), ("to_a_person_property", False)])

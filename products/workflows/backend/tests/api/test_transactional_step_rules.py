@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from copy import deepcopy
 from typing import Any
 
@@ -240,6 +241,36 @@ class TestTransactionalStepRules(APIBaseTest):
         assert content.status_code == 400, content.json()
         assert name_only.status_code == 200, name_only.json()
         assert activation.status_code == 400, activation.json()
+
+    @parameterized.expand(
+        [
+            ("without_hyphens", "marketing", False, lambda category_id: category_id.replace("-", "")),
+            ("in_braces", "marketing", False, lambda category_id: "{" + category_id + "}"),
+            ("as_an_uppercase_urn", "marketing", False, lambda category_id: "urn:uuid:" + category_id.upper()),
+            ("in_a_stored_step", "transactional", True, lambda category_id: category_id.replace("-", "")),
+        ]
+    )
+    def test_a_step_stores_the_canonical_category_id(
+        self, _name: str, category_type: str, stored: bool, spell: Callable[[str], str]
+    ) -> None:
+        email = self._email(category_type=category_type)
+        email["config"]["message_category_id"] = spell(self.categories[category_type])
+        if stored:
+            flow = self._stored(ON_PAGEVIEW, deepcopy(email))
+            response = self.client.patch(self._url(flow), {"actions": [ON_PAGEVIEW, email]}, format="json")
+        else:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows",
+                {"name": "News", "actions": [ON_PAGEVIEW, email]},
+                format="json",
+            )
+
+        assert response.status_code in (200, 201), response.json()
+        config = response.json()["actions"][1]["config"]
+        assert (config["message_category_id"], config["message_category_type"]) == (
+            self.categories[category_type],
+            category_type,
+        )
 
     @parameterized.expand(
         [
