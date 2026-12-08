@@ -24,6 +24,8 @@ export const EMAIL_DOCUMENT_TOOL_NAMES: ReadonlySet<string> = new Set([
     'workflows-list-proposals',
     'workflows-import-customerio',
     'workflows-import-notes',
+    // A test run's logs quote the rendered email it would have sent.
+    'workflows-test-run',
 ])
 
 export function execCommand(toolName: string, input: unknown): string | undefined {

@@ -111,6 +111,7 @@ const UNCAPTURED_TOOL_CALLS: [string, Record<string, unknown>][] = [
     ['workflows-suggest', LAUNCH_WORKFLOW],
     ['workflows-list', { search: 'launch' }],
     ['workflows-show-email-template', { id: 'template-id' }],
+    ['workflows-test-run', { id: 'workflow-id', globals: { person: { properties: { email: 'jane@example.com' } } } }],
     ['workflows-import-customerio', { templates: [{ body: '<p>Unannounced launch</p>' }] }],
     ['render-ui', { tool_name: 'workflows-list', tool_input: { search: 'launch' } }],
     ['workflows-get', { id: 'workflow-id', expand: ['actions.*.config.inputs.email.value.design'] }],
