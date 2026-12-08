@@ -4450,6 +4450,264 @@ async fn test_personal_api_key_child_team_uses_its_own_rules(
     assert_eq!(response.status(), if allowed { 200 } else { 403 });
 }
 
+/// One row of the per-flag decision table for a personal-key caller. The rules name the "target"
+/// flag. Every request is checked on the legacy feed and on the definitions v2 feed.
+#[derive(Clone, Copy)]
+struct HiddenFlagRow {
+    /// Rules on the target flag as (access level, whether the rule names the member).
+    target_rules: &'static [(&'static str, bool)],
+    flag_resource_none: bool,
+    created_by_caller: bool,
+    deleted: bool,
+    in_payload: bool,
+    on_other_team: bool,
+    non_numeric_rule: bool,
+    cohort_rules: bool,
+    dependents: bool,
+    /// The keys the response holds, or `None` for a 403.
+    served: Option<&'static [&'static str]>,
+    /// Whether the caller's hidden ids change the ETag.
+    hides: bool,
+}
+
+const ROW: HiddenFlagRow = HiddenFlagRow {
+    target_rules: &[],
+    flag_resource_none: false,
+    created_by_caller: false,
+    deleted: false,
+    in_payload: true,
+    on_other_team: false,
+    non_numeric_rule: false,
+    cohort_rules: false,
+    dependents: false,
+    served: Some(&["other", "cohort_flag", "target"]),
+    hides: false,
+};
+const EVERY_FLAG: &[&str] = &[
+    "other",
+    "cohort_flag",
+    "target",
+    "dependent",
+    "grand_dependent",
+];
+const UNHIDDEN_FLAGS: &[&str] = &["other", "cohort_flag"];
+
+#[rstest::rstest]
+#[case::row_1_viewer(HiddenFlagRow { target_rules: &[("viewer", false)], dependents: true, served: Some(EVERY_FLAG), ..ROW })]
+#[case::row_1_shared_with_member(HiddenFlagRow { target_rules: &[("none", false), ("viewer", true)], dependents: true, served: Some(EVERY_FLAG), ..ROW })]
+#[case::row_2_denied(HiddenFlagRow { target_rules: &[("none", false)], served: Some(UNHIDDEN_FLAGS), hides: true, ..ROW })]
+#[case::row_2_denied_to_member(HiddenFlagRow { target_rules: &[("viewer", false), ("none", true)], served: Some(UNHIDDEN_FLAGS), hides: true, ..ROW })]
+#[case::row_3_creator(HiddenFlagRow { target_rules: &[("none", false)], created_by_caller: true, dependents: true, served: Some(EVERY_FLAG), ..ROW })]
+#[case::row_3_creator_of_deleted_flag(HiddenFlagRow { target_rules: &[("none", false)], created_by_caller: true, deleted: true, served: Some(&["other", "cohort_flag", "target"]), ..ROW })]
+#[case::row_4_deleted_in_postgres(HiddenFlagRow { target_rules: &[("none", false)], deleted: true, served: Some(UNHIDDEN_FLAGS), hides: true, ..ROW })]
+#[case::row_5_never_in_payload(HiddenFlagRow { target_rules: &[("none", false)], in_payload: false, served: Some(UNHIDDEN_FLAGS), hides: true, ..ROW })]
+#[case::row_6_flag_on_another_team(HiddenFlagRow { target_rules: &[("none", false)], in_payload: false, on_other_team: true, served: Some(UNHIDDEN_FLAGS), hides: true, ..ROW })]
+#[case::row_7_dependents(HiddenFlagRow { target_rules: &[("none", false)], dependents: true, served: Some(UNHIDDEN_FLAGS), hides: true, ..ROW })]
+#[case::row_8_denied_cohort(HiddenFlagRow { cohort_rules: true, ..ROW })]
+#[case::row_9_non_numeric_rule(HiddenFlagRow { target_rules: &[("none", false)], non_numeric_rule: true, ..ROW })]
+#[case::row_10_resource_none(HiddenFlagRow { target_rules: &[("viewer", true)], flag_resource_none: true, served: None, ..ROW })]
+#[tokio::test]
+async fn test_personal_api_key_hides_denied_flags(
+    #[case] row: HiddenFlagRow,
+    #[values(false, true)] v2: bool,
+) {
+    use feature_flags::{config::Config, utils::test_utils::TestContext};
+    use serde_json::json;
+
+    let config = Config::default_test_config();
+    let context = TestContext::new(Some(&config)).await;
+    let (team, user_id, membership_id, api_key) =
+        common::member_with_personal_key(&context, &["access_control"], 1).await;
+
+    let flag_team_id = if row.on_other_team {
+        context.insert_new_team(None).await.unwrap().id
+    } else {
+        team.id
+    };
+    let target_id = insert_flag(
+        &context,
+        flag_team_id,
+        "target",
+        row.created_by_caller.then_some(user_id),
+        row.deleted,
+    )
+    .await;
+    let rule_flag_id = if row.non_numeric_rule {
+        "not-a-number".to_string()
+    } else {
+        target_id.to_string()
+    };
+    for &(access_level, for_member) in row.target_rules {
+        common::insert_access_control(
+            &context,
+            team.id,
+            "feature_flag",
+            Some(&rule_flag_id),
+            access_level,
+            for_member.then_some(membership_id),
+            None,
+        )
+        .await;
+    }
+    if row.flag_resource_none {
+        common::insert_access_control(&context, team.id, "feature_flag", None, "none", None, None)
+            .await;
+    }
+    let cohort_id = "424242";
+    if row.cohort_rules {
+        for resource_id in [None, Some(cohort_id)] {
+            common::insert_access_control(
+                &context,
+                team.id,
+                "cohort",
+                resource_id,
+                "none",
+                None,
+                None,
+            )
+            .await;
+        }
+    }
+
+    let flag = |id: i32, key: &str, properties: serde_json::Value| {
+        json!({
+            "id": id,
+            "key": key,
+            "active": true,
+            "filters": {"groups": [{"properties": properties, "rollout_percentage": 100}]},
+        })
+    };
+    let depends_on = |key: &str, chain: &[&str]| json!([{"key": key, "type": "flag", "value": true, "operator": "flag_evaluates_to", "dependency_chain": chain}]);
+    let mut flags = vec![
+        flag(
+            insert_flag(&context, team.id, "other", None, false).await,
+            "other",
+            json!([]),
+        ),
+        flag(
+            insert_flag(&context, team.id, "cohort_flag", None, false).await,
+            "cohort_flag",
+            json!([{"key": "id", "type": "cohort", "value": cohort_id.parse::<i32>().unwrap()}]),
+        ),
+    ];
+    if row.in_payload {
+        flags.push(flag(target_id, "target", json!([])));
+    }
+    if row.dependents {
+        flags.push(flag(
+            insert_flag(&context, team.id, "dependent", None, false).await,
+            "dependent",
+            depends_on("target", &["target"]),
+        ));
+        flags.push(flag(
+            insert_flag(&context, team.id, "grand_dependent", None, false).await,
+            "grand_dependent",
+            depends_on("dependent", &["target", "dependent"]),
+        ));
+    }
+    let legacy = json!({
+        "flags": flags,
+        "group_type_mapping": {},
+        "cohorts": {cohort_id: {"type": "AND", "values": []}},
+    });
+    let base_etag = if v2 { V2_ETAG } else { LEGACY_ETAG };
+    context
+        .populate_cache_for_team_with_flags_and_etag(team.id, legacy.clone(), LEGACY_ETAG)
+        .await
+        .unwrap();
+    let mut expected: Vec<&str> = row.served.map(<[&str]>::to_vec).unwrap_or_default();
+    if v2 {
+        let mut definitions = legacy;
+        definitions["flags"].as_array_mut().unwrap().push(json!({
+            "key": "rules_flag",
+            "active": true,
+            "filters": {"version": 2, "return_type": "boolean", "default_value": false, "rules": []},
+        }));
+        context
+            .populate_definitions_v2_entry(team.id, &definitions, V2_ETAG)
+            .await
+            .unwrap();
+        expected.push("rules_flag");
+    }
+    expected.sort_unstable();
+
+    let server = common::ServerHandle::for_config(config.clone()).await;
+    let path = format!(
+        "/api/feature_flag/local_evaluation?token={}{}",
+        team.api_token,
+        if v2 { "&v=2" } else { "" }
+    );
+    let base = weak(base_etag);
+    let full = definitions_reply(&server, &path, &api_key, None).await;
+    if row.served.is_none() {
+        assert_eq!(full.status, 403, "body: {}", full.body);
+        let conditional = definitions_reply(&server, &path, &api_key, Some(&base)).await;
+        assert_eq!(conditional.status, 403);
+        return;
+    }
+
+    let served_keys = |body: &str| {
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        let mut keys: Vec<String> = body["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|flag| flag["key"].as_str().unwrap().to_string())
+            .collect();
+        keys.sort_unstable();
+        keys
+    };
+    assert_eq!(full.status, 200, "body: {}", full.body);
+    assert_eq!(served_keys(&full.body), expected);
+    let etag = full.etag.clone().expect("a response with an ETag");
+    if row.hides {
+        assert_ne!(etag, base, "a caller with hidden ids gets its own ETag");
+    } else {
+        assert_eq!(
+            etag, base,
+            "a caller with nothing hidden gets the base ETag"
+        );
+    }
+
+    let not_modified = definitions_reply(&server, &path, &api_key, Some(&etag)).await;
+    assert_eq!(not_modified.status, 304);
+    assert_eq!(not_modified.etag.as_deref(), Some(etag.as_str()));
+
+    if row.hides {
+        let with_base_etag = definitions_reply(&server, &path, &api_key, Some(&base)).await;
+        assert_eq!(
+            with_base_etag.status, 200,
+            "the base ETag does not match a filtered response"
+        );
+        assert_eq!(served_keys(&with_base_etag.body), expected);
+        assert_eq!(with_base_etag.etag, Some(etag));
+    }
+}
+
+async fn insert_flag(
+    context: &feature_flags::utils::test_utils::TestContext,
+    team_id: i32,
+    key: &str,
+    created_by_id: Option<i32>,
+    deleted: bool,
+) -> i32 {
+    let mut conn = context.get_non_persons_connection().await.unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO posthog_featureflag \
+         (team_id, name, key, filters, deleted, active, ensure_experience_continuity, \
+          is_remote_configuration, has_encrypted_payloads, created_by_id, created_at) \
+         VALUES ($1, $2, $2, '{}'::jsonb, $3, true, false, false, false, $4, NOW()) \
+         RETURNING id",
+    )
+    .bind(team_id)
+    .bind(key)
+    .bind(deleted)
+    .bind(created_by_id)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn test_personal_api_key_access_is_cached_per_user() {
     use feature_flags::{config::Config, utils::test_utils::TestContext};

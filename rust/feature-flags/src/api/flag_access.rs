@@ -9,6 +9,7 @@ use crate::{
     team::team_models::Team,
 };
 use sqlx::FromRow;
+use std::sync::Arc;
 use std::time::Duration;
 use tracing::warn;
 use uuid::Uuid;
@@ -313,19 +314,63 @@ impl AccessRules {
     }
 
     fn allows_flag(&self, flag_id: i32, created_by_id: Option<i32>) -> bool {
-        if created_by_id == Some(self.user_id) {
-            return true;
-        }
-        let flag_id = flag_id.to_string();
+        created_by_id == Some(self.user_id) || self.allows_flag_object(&flag_id.to_string())
+    }
+
+    fn allows_flag_object(&self, flag_id: &str) -> bool {
         let object: Vec<Rule<FlagLevel>> = self
             .flag_objects
             .iter()
-            .filter(|(id, _)| *id == flag_id)
+            .filter(|(id, _)| id == flag_id)
             .map(|(_, rule)| *rule)
             .collect();
-        let resource = resource_level(&self.flags);
-        object_level(&object, resource) >= FlagLevel::Viewer
+        object_level(&object, resource_level(&self.flags)) >= FlagLevel::Viewer
     }
+
+    /// The ids of the flags whose own rules leave the user below viewer, in ascending order. The
+    /// creator exemption does not apply here. A rule whose id is not a number names no flag.
+    fn denied_flag_ids(&self) -> Vec<i32> {
+        let mut ids: Vec<i32> = self
+            .flag_objects
+            .iter()
+            .filter(|(id, _)| !self.allows_flag_object(id))
+            .filter_map(|(id, _)| id.parse().ok())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+}
+
+/// The flags among `ids` that the user created in the team. A soft-deleted flag counts, because
+/// a cached payload can still hold it.
+async fn authored_flag_ids(
+    state: &State,
+    team_id: i32,
+    user_id: i32,
+    ids: &[i32],
+    endpoint: &'static str,
+) -> Result<Vec<i32>, FlagError> {
+    let client: common_database::PostgresReader = state.database_pools.non_persons_reader.clone();
+    let mut conn = get_connection_with_metrics(&client, "non_persons_reader", endpoint)
+        .await
+        .map_err(|e| {
+            warn!("{endpoint}: failed to get db connection: {e}");
+            FlagError::DatabaseUnavailable
+        })?;
+    sqlx::query_scalar(
+        "SELECT id FROM posthog_featureflag
+         WHERE team_id = $1 AND id = ANY($2) AND created_by_id = $3",
+    )
+    .bind(team_id)
+    .bind(ids)
+    .bind(user_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|e| {
+        warn!("{endpoint}: authored flags query failed: {e}");
+        FlagError::DatabaseUnavailable
+    })
 }
 
 /// Resolves a team's `project_id`, from the cached team when it carries one and from Postgres
@@ -359,13 +404,23 @@ pub(crate) async fn project_id_for_team(
     Ok(row.map(|r| r.0))
 }
 
-/// Remembers, per team and user, whether a personal-key user may read the team's feature flags.
-/// SDKs poll `/flags/definitions` often. A cached answer keeps those polls off Postgres.
-/// Nothing evicts an entry early, so a changed access rule takes effect on each pod when its
-/// entry expires, which is up to the cache TTL after the change.
+/// What a personal-key user may read from a team's flag definitions.
+#[derive(Clone, Debug)]
+pub enum DefinitionsAccess {
+    Denied,
+    /// The ids of the flags removed from the user's response, in ascending order.
+    Allowed {
+        hidden_flag_ids: Arc<[i32]>,
+    },
+}
+
+/// Remembers, per team and user, what a personal-key user may read from the team's flag
+/// definitions. SDKs poll `/flags/definitions` often. A cached answer keeps those polls off
+/// Postgres. Nothing evicts an entry early, so a changed access rule takes effect on each pod
+/// when its entry expires, which is up to the cache TTL after the change.
 #[derive(Clone)]
 pub struct FlagDefinitionsAccessCache {
-    entries: moka::future::Cache<(i32, i32), bool>,
+    entries: moka::future::Cache<(i32, i32), DefinitionsAccess>,
 }
 
 impl FlagDefinitionsAccessCache {
@@ -378,22 +433,34 @@ impl FlagDefinitionsAccessCache {
         }
     }
 
-    /// Django's `has_permission` for the user on the team that the token names. A database
-    /// failure is not cached, so the next request asks again.
-    pub async fn allows_all_flags(
+    /// Django's `has_permission` for the user on the team that the token names, and the flags
+    /// whose own rules deny the user. A flag the user created is never hidden from them. A
+    /// database failure is not cached, so the next request asks again.
+    pub async fn definitions_access(
         &self,
         state: &State,
         team: &Team,
         user_id: i32,
-    ) -> Result<bool, FlagError> {
+    ) -> Result<DefinitionsAccess, FlagError> {
         self.entries
             .try_get_with((team.id, user_id), async {
                 const ENDPOINT: &str = "flag_definitions_access";
-                Ok::<_, FlagError>(
-                    FlagAccess::load(state, team.id, user_id, ENDPOINT)
-                        .await?
-                        .allows_all_flags(),
-                )
+                let access = FlagAccess::load(state, team.id, user_id, ENDPOINT).await?;
+                if !access.allows_all_flags() {
+                    return Ok::<_, FlagError>(DefinitionsAccess::Denied);
+                }
+                let mut hidden = match &access {
+                    FlagAccess::Rules(rules) => rules.denied_flag_ids(),
+                    FlagAccess::NoMembership | FlagAccess::Unrestricted => Vec::new(),
+                };
+                if !hidden.is_empty() {
+                    let authored =
+                        authored_flag_ids(state, team.id, user_id, &hidden, ENDPOINT).await?;
+                    hidden.retain(|id| !authored.contains(id));
+                }
+                Ok(DefinitionsAccess::Allowed {
+                    hidden_flag_ids: hidden.into(),
+                })
             })
             .await
             .map_err(|_| FlagError::DatabaseUnavailable)
@@ -521,6 +588,33 @@ mod tests {
     ) {
         let access = FlagAccess::Rules(rules(&[], flags, flag_objects));
         assert_eq!(access.allows_flag(FLAG_ID, created_by_id), expected);
+    }
+
+    #[rstest]
+    #[case::no_rules(&[], &[], &[])]
+    #[case::sorted_and_deduplicated(&[], &[(43, Everyone, "none"), (42, Everyone, "none"), (42, Member, "none")], &[42, 43])]
+    #[case::shared_with_member(&[], &[(42, Everyone, "none"), (42, Member, "viewer")], &[])]
+    #[case::resource_none_hides_nothing_by_itself(&[(Everyone, "none")], &[(42, Member, "viewer")], &[])]
+    #[case::resource_none_closes_everyone_rule(&[(Everyone, "none")], &[(42, Everyone, "viewer")], &[42])]
+    fn test_denied_flag_ids(
+        #[case] flags: &[(Subject, &str)],
+        #[case] flag_objects: &[(i32, Subject, &str)],
+        #[case] expected: &[i32],
+    ) {
+        assert_eq!(rules(&[], flags, flag_objects).denied_flag_ids(), expected);
+    }
+
+    #[test]
+    fn test_denied_flag_ids_skips_a_rule_without_a_flag_id() {
+        let mut access = rules(&[], &[], &[(42, Everyone, "none")]);
+        access.flag_objects.push((
+            "not-a-number".to_string(),
+            Rule {
+                subject: Everyone,
+                level: FlagLevel::None,
+            },
+        ));
+        assert_eq!(access.denied_flag_ids(), [42]);
     }
 
     #[test]

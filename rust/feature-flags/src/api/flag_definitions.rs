@@ -4,6 +4,7 @@ use crate::{
     api::{
         auth,
         errors::{ClientFacingError, FlagError},
+        flag_access::DefinitionsAccess,
         instance_setting::{constance_key, fetch_instance_setting_raw_value},
     },
     flags::{flag_analytics::is_billable_flag_key, flag_request::FlagRequestType},
@@ -31,7 +32,9 @@ use common_types::TeamId;
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -320,16 +323,20 @@ pub async fn flags_definitions(
 
     // Runs after the rate limit so that a throttled caller cannot drive access lookups into
     // Postgres. It runs before the ETag read so that a denied caller gets no 304 either.
-    if let Some(user_id) = personal_key_user_id {
-        if !state
+    let hidden_flag_ids: Arc<[i32]> = match personal_key_user_id {
+        Some(user_id) => match state
             .flag_definitions_access_cache
-            .allows_all_flags(&state, &team, user_id)
+            .definitions_access(&state, &team, user_id)
             .await?
         {
-            inc(FLAG_DEFINITIONS_ACCESS_DENIED_COUNTER, &[], 1);
-            return Ok(StatusCode::FORBIDDEN.into_response());
-        }
-    }
+            DefinitionsAccess::Denied => {
+                inc(FLAG_DEFINITIONS_ACCESS_DENIED_COUNTER, &[], 1);
+                return Ok(StatusCode::FORBIDDEN.into_response());
+            }
+            DefinitionsAccess::Allowed { hidden_flag_ids } => hidden_flag_ids,
+        },
+        None => Arc::from([]),
+    };
 
     // Check billing quota — matches Django's DECIDE_FEATURE_FLAG_QUOTA_CHECK behavior.
     if state
@@ -344,7 +351,15 @@ pub async fn flags_definitions(
     let library = Library::from_headers(&headers);
 
     let v2_step = if requests_v2 {
-        serve_v2_entry(&state, &team, &team_key, client_etag.as_deref(), library).await?
+        serve_v2_entry(
+            &state,
+            &team,
+            &team_key,
+            client_etag.as_deref(),
+            &hidden_flag_ids,
+            library,
+        )
+        .await?
     } else {
         V2Step::Legacy {
             full_budget_spent: false,
@@ -407,15 +422,22 @@ pub async fn flags_definitions(
         }
     };
 
+    let response_etag = current_etag
+        .as_deref()
+        .map(|etag| caller_etag(etag, &hidden_flag_ids));
+
     // If client sent a matching ETag, short-circuit with 304 (skip full data fetch)
-    if let (Some(ref client_val), Some(ref current_val)) = (&client_etag, &current_etag) {
-        if client_val == current_val {
+    if let (Some(client_val), Some(current_val), Some(response_val)) =
+        (&client_etag, &current_etag, &response_etag)
+    {
+        if client_val == response_val {
             return Ok(answer_not_modified(
                 &state,
                 &state.flags_with_cohorts_hypercache_reader,
                 &team_key,
                 team.id,
                 current_val,
+                response_val,
                 library,
             )
             .await);
@@ -438,7 +460,7 @@ pub async fn flags_definitions(
     );
 
     // Retrieve cached response from HyperCache (always with cohorts)
-    let (cached_response, cache_source) = get_from_cache(&state, &team_key, team.id).await?;
+    let (mut cached_response, cache_source) = get_from_cache(&state, &team_key, team.id).await?;
     bill_full_response(
         &state,
         team.id,
@@ -448,10 +470,11 @@ pub async fn flags_definitions(
         library,
     )
     .await;
+    remove_hidden_flags(&mut cached_response, &hidden_flag_ids);
 
     Ok(ok_response_with_etag(
         cached_response,
-        current_etag.as_deref(),
+        response_etag.as_deref(),
     ))
 }
 
@@ -480,6 +503,7 @@ async fn serve_v2_entry(
     team: &Team,
     team_key: &KeyType,
     client_etag: Option<&str>,
+    hidden_flag_ids: &[i32],
     library: Library,
 ) -> Result<V2Step, FlagError> {
     let reader = &state.flags_with_cohorts_v2_hypercache_reader;
@@ -502,15 +526,25 @@ async fn serve_v2_entry(
         }
     };
 
-    if client_etag == Some(etag.as_str()) {
+    let response_etag = caller_etag(&etag, hidden_flag_ids);
+    if client_etag == Some(response_etag.as_ref()) {
         return Ok(V2Step::Served(
-            answer_not_modified(state, reader, team_key, team.id, &etag, library).await,
+            answer_not_modified(
+                state,
+                reader,
+                team_key,
+                team.id,
+                &etag,
+                &response_etag,
+                library,
+            )
+            .await,
         ));
     }
 
     // Before the payload read, so that a request the budget refuses costs no payload read.
     let full_budget_spent = spend_full_budget_on_stale_etag(state, team.id, client_etag)?;
-    let response = match reader
+    let mut response = match reader
         .get_typed_from_redis::<FlagDefinitionsResponse>(team_key)
         .await
     {
@@ -565,15 +599,22 @@ async fn serve_v2_entry(
         library,
     )
     .await;
-    Ok(V2Step::Served(ok_response_with_etag(response, Some(&etag))))
+    remove_hidden_flags(&mut response, hidden_flag_ids);
+    Ok(V2Step::Served(ok_response_with_etag(
+        response,
+        Some(&response_etag),
+    )))
 }
 
+/// `etag` is the cached entry's ETag, which keys the billing memo. `response_etag` is the
+/// caller's ETag from `caller_etag`.
 async fn answer_not_modified(
     state: &AppState,
     reader: &HyperCacheReader,
     team_key: &KeyType,
     team_id: i32,
     etag: &str,
+    response_etag: &str,
     library: Library,
 ) -> Response {
     inc(
@@ -590,7 +631,80 @@ async fn answer_not_modified(
             Some(library),
         );
     }
-    not_modified_response(etag)
+    not_modified_response(response_etag)
+}
+
+/// The ETag of a response with `hidden_flag_ids` removed. It depends on the ids alone, so the
+/// decision to answer 304 needs no payload read. Callers with the same hidden ids share it. A
+/// caller with no hidden ids gets the cached entry's ETag.
+fn caller_etag<'a>(etag: &'a str, hidden_flag_ids: &[i32]) -> Cow<'a, str> {
+    if hidden_flag_ids.is_empty() {
+        return Cow::Borrowed(etag);
+    }
+    let mut hasher = Sha256::new();
+    for id in hidden_flag_ids {
+        hasher.update(id.to_be_bytes());
+    }
+    Cow::Owned(format!("{etag}-{}", hex::encode(&hasher.finalize()[..8])))
+}
+
+/// Removes each flag whose id is hidden, and each flag that depends on a removed flag. A flag
+/// property names its target's key and lists the target's own dependencies in
+/// `dependency_chain`. The chain is empty for a cycle, so the passes repeat until one removes
+/// nothing.
+fn remove_hidden_flags(response: &mut FlagDefinitionsResponse, hidden_flag_ids: &[i32]) {
+    if hidden_flag_ids.is_empty() {
+        return;
+    }
+    let Some(flags) = response.get_mut("flags").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let is_hidden = |flag: &Value| {
+        flag.get("id")
+            .and_then(Value::as_i64)
+            .and_then(|id| i32::try_from(id).ok())
+            .is_some_and(|id| hidden_flag_ids.binary_search(&id).is_ok())
+    };
+    let mut removed_keys: HashSet<String> = HashSet::new();
+    loop {
+        let mut newly_removed = Vec::new();
+        flags.retain(|flag| {
+            let keep = !is_hidden(flag) && !names_any_flag(flag, &removed_keys);
+            if !keep {
+                if let Some(key) = flag.get("key").and_then(Value::as_str) {
+                    newly_removed.push(key.to_string());
+                }
+            }
+            keep
+        });
+        if newly_removed.is_empty() {
+            break;
+        }
+        removed_keys.extend(newly_removed);
+    }
+}
+
+/// Whether a flag property of `flag` names one of `keys`. Only `filters.groups[].properties`
+/// holds flag properties, as `flag_dependency_properties` in Django reads them.
+fn names_any_flag(flag: &Value, keys: &HashSet<String>) -> bool {
+    if keys.is_empty() {
+        return false;
+    }
+    let names_key = |value: &Value| value.as_str().is_some_and(|key| keys.contains(key));
+    flag.pointer("/filters/groups")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|group| group.get("properties").and_then(Value::as_array))
+        .flatten()
+        .filter(|property| property.get("type").and_then(Value::as_str) == Some("flag"))
+        .any(|property| {
+            property.get("key").is_some_and(names_key)
+                || property
+                    .get("dependency_chain")
+                    .and_then(Value::as_array)
+                    .is_some_and(|chain| chain.iter().any(names_key))
+        })
 }
 
 /// A stale ETag gets a full response, so it spends that budget too. Returns whether it did.
@@ -608,6 +722,8 @@ fn spend_full_budget_on_stale_etag(
     Ok(true)
 }
 
+/// Takes the team's payload before any flags are removed for the caller. The billing memo it
+/// writes is keyed by team and cached ETag and is shared by every caller of the team.
 async fn bill_full_response(
     state: &AppState,
     team_id: i32,
@@ -1047,6 +1163,48 @@ mod tests {
     #[case::only_survey_and_tour_flags(json!({"flags": [{"key": "survey-targeting-abc"}, {"key": "product-tour-targeting-xyz"}]}), false)]
     fn test_has_billable_flags(#[case] response: Value, #[case] expected: bool) {
         assert_eq!(has_billable_flags(&response), expected);
+    }
+
+    fn flag(id: i32, key: &str, depends_on: &[(&str, &[&str])]) -> Value {
+        let properties: Vec<Value> = depends_on
+            .iter()
+            .map(
+                |(target, chain)| json!({"key": target, "type": "flag", "dependency_chain": chain}),
+            )
+            .collect();
+        json!({"id": id, "key": key, "filters": {"groups": [{"properties": properties}]}})
+    }
+
+    #[rstest]
+    #[case::nothing_hidden(&[], &["a", "c", "b", "d", "e", "f"])]
+    #[case::id_without_a_flag(&[99], &["a", "c", "b", "d", "e", "f"])]
+    #[case::dependents_through_empty_chains(&[1], &["d", "e", "f"])]
+    #[case::direct_dependent(&[2], &["a", "d", "e", "f"])]
+    #[case::dependent_only(&[3], &["a", "b", "d", "e", "f"])]
+    #[case::hidden_key_only_in_a_chain(&[5], &["a", "c", "b", "d"])]
+    fn test_remove_hidden_flags(#[case] hidden: &[i32], #[case] expected: &[&str]) {
+        // Django writes an empty chain for a cycle. "c" depends on "b" and comes before it, so
+        // the removal of "c" for "a" takes a second pass. "d" holds a flag-shaped payload, not a
+        // flag property. "f" names a flag that is not in the payload, and only its chain names "e".
+        let mut response = json!({
+            "flags": [
+                flag(1, "a", &[]),
+                flag(3, "c", &[("b", &[])]),
+                flag(2, "b", &[("a", &[])]),
+                {"id": 4, "key": "d", "filters": {"payloads": {"true": {"type": "flag", "key": "a"}}}},
+                flag(5, "e", &[]),
+                flag(6, "f", &[("absent", &["e", "absent"])]),
+            ],
+            "cohorts": {},
+        });
+        remove_hidden_flags(&mut response, hidden);
+        let keys: Vec<&str> = response["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|flag| flag["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(keys, expected);
     }
 
     #[rstest]
