@@ -339,6 +339,8 @@ def build_async_anthropic_client(
     team_id: int | None = None,
     trace_id: str | None = None,
     properties: Mapping[str, str] | None = None,
+    distinct_id: str | None = None,
+    privacy_mode: bool = False,
 ) -> AsyncAnthropic:
     """Return a raw Anthropic client routed through the internal Go ai-gateway.
 
@@ -351,6 +353,7 @@ def build_async_anthropic_client(
 
     An attributed call also carries ``X-PostHog-Trace-Id``. Callers can supply a per-operation
     ``trace_id`` and custom ``properties``; otherwise the trace falls back to :func:`team_trace_id`.
+    ``privacy_mode`` keeps the request and response out of the generation the gateway captures.
     Raises GatewayNotConfiguredError when the Go ai-gateway pair is unset or malformed.
     trust_env=False keeps the in-cluster call off the egress proxy.
     """
@@ -367,6 +370,8 @@ def build_async_anthropic_client(
             ai_product=ai_product,
             trace_id=trace_id or team_trace_id(team_id),
             properties=labels,
+            distinct_id=distinct_id,
+            privacy_mode=privacy_mode,
         ),
         http_client=httpx.AsyncClient(trust_env=False),
     )

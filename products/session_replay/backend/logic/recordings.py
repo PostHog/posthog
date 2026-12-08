@@ -26,6 +26,7 @@ from products.session_replay.backend.facade.contracts import (
     RecordingViewers,
     SavedFilterViews,
 )
+from products.session_replay.backend.logic.playlist_templates import DEFAULT_PLAYLIST_NAMES, DEFAULT_PLAYLISTS
 from products.session_replay.backend.logic.recording_contracts import recording_from_model, recording_person
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
@@ -34,7 +35,6 @@ from products.session_replay.backend.models.session_recording_playlist import (
     SessionRecordingPlaylistViewed,
 )
 from products.session_replay.backend.models.session_recording_playlist_item import SessionRecordingPlaylistItem
-from products.session_replay.backend.playlist_templates import DEFAULT_PLAYLIST_NAMES, DEFAULT_PLAYLISTS
 
 
 def recording_viewer_access(team_id: int, session_ids: Collection[str], subject: Subject | None) -> dict[str, bool]:
@@ -55,7 +55,7 @@ def recording_access_ref(team_id: int, session_id: str) -> ObjectAccessRef | Non
 
 
 async def list_recording_blocks(team_id: int, session_id: str) -> list[RecordingBlock]:
-    from products.session_replay.backend.session_recording_v2_service import (  # noqa: PLC0415 -- keeps the recording-api client off the facade import path
+    from products.session_replay.backend.recordings.block_listing import (  # noqa: PLC0415 -- keeps the recording-api client off the facade import path
         list_blocks_async,
     )
 
@@ -109,7 +109,7 @@ def saved_filter_recordings_query(team: Team, short_id: str, user: User | None) 
     playlist = _viewable_playlist(team, short_id, "filters", user)
     if playlist is None:
         return None
-    from products.session_replay.backend.playlist_filters import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+    from products.session_replay.backend.logic.playlist_filters import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
         convert_playlist_to_recordings_query,
     )
 
