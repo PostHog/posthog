@@ -11,6 +11,7 @@ from posthog.dags.common import JobOwners
 
 notification_channel_per_team = {
     JobOwners.TEAM_ANALYTICS_PLATFORM.value: "#alerts-analytics-platform",
+    JobOwners.TEAM_APM.value: "#alerts-platform-alerts",
     JobOwners.TEAM_BILLING.value: "#alerts-billing",
     JobOwners.TEAM_CLICKHOUSE.value: "#alerts-clickhouse",
     JobOwners.TEAM_DATA_MODELING.value: "#alerts-data-modeling",

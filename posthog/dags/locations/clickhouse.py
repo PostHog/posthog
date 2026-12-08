@@ -10,6 +10,7 @@ from posthog.dags import (
     data_deletion_requests,
     deletes,
     drop_materialized_column,
+    export_platform_alert_events_to_s3,
     export_query_log_archive_to_s3,
     flag_evaluations_backfill,
     part_breaker,
@@ -44,6 +45,7 @@ defs = dagster.Definitions(
         deletes.delete_team_product_documents_job,
         deletes.monthly_retention_events_cleanup_job,
         export_query_log_archive_to_s3.export_query_log_archive_to_s3,
+        export_platform_alert_events_to_s3.export_platform_alert_events_to_s3,
         backfill_materialized_column.backfill_materialized_column,
         flag_evaluations_backfill.flag_evaluations_backfill_job,
         person_overrides.cleanup_orphaned_person_overrides_snapshot,
@@ -63,6 +65,7 @@ defs = dagster.Definitions(
     ],
     schedules=[
         export_query_log_archive_to_s3.query_log_archive_export_schedule,
+        export_platform_alert_events_to_s3.platform_alert_events_export_schedule,
         person_overrides.squash_schedule,
         person_pg_cleanup_drain.person_pg_cleanup_drain_schedule,
         postgres_to_clickhouse_etl.postgres_to_clickhouse_hourly_schedule,
