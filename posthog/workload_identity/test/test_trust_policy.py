@@ -24,7 +24,12 @@ from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTr
 from posthog.security.json_documents import JSONDocumentFetchError
 from posthog.tasks.email import send_workload_trust_policy_changed
 from posthog.tasks.test.utils_email_tests import mock_email_messages
-from posthog.workload_identity.custom_issuer import _READ_LOCK_PREFIX, _cached_issuer
+from posthog.workload_identity.custom_issuer import (
+    _READ_LOCK_PREFIX,
+    _SAVE_READ_SLOT_PREFIX,
+    SAVE_READS_IN_FLIGHT_PER_ORGANIZATION,
+    _cached_issuer,
+)
 from posthog.workload_identity.providers import ConditionCompanions, WorkloadClaim
 from posthog.workload_identity.subjects import (
     ResolvedWorkloadSubject,
@@ -858,6 +863,12 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
                 "conditions",
             ),
             (
+                "github_path_subject_with_no_run_condition",
+                {"subject": "repo:acme/deploy", "conditions": {"repository_id": "7"}},
+                {},
+                "conditions",
+            ),
+            (
                 "github_path_subject_with_a_branch_but_no_event_or_environment",
                 {
                     "subject": "repo:acme/deploy:ref:refs/heads/main",
@@ -977,18 +988,36 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         expected = (cached or {})["jwks"] if keeps_keys else {"keys": []}
         assert (_cached_issuer(_CUSTOM_ISSUER) or {}).get("jwks") == expected
 
-    def test_a_save_while_another_read_of_the_issuer_runs_asks_to_retry_until_it_ends(self) -> None:
-        lock = f"{_READ_LOCK_PREFIX}{_CUSTOM_ISSUER}"
-        cache.add(lock, True)
+    @parameterized.expand(
+        [
+            (
+                "issuer_read_running",
+                lambda organization_id: [f"{_READ_LOCK_PREFIX}{_CUSTOM_ISSUER}"],
+                "PostHog is reading this issuer's signing keys right now. Wait a minute, then save again.",
+            ),
+            (
+                "organization_reads_in_flight",
+                lambda organization_id: [
+                    f"{_SAVE_READ_SLOT_PREFIX}{organization_id}:{slot}"
+                    for slot in range(SAVE_READS_IN_FLIGHT_PER_ORGANIZATION)
+                ],
+                "Your organization is already checking other issuers. Wait a moment, then save again.",
+            ),
+        ]
+    )
+    def test_a_save_while_other_reads_run_asks_to_retry_until_they_end(
+        self, _name: str, held_keys: Callable[[str], list[str]], message: str
+    ) -> None:
+        keys = held_keys(str(self.organization.id))
+        for key in keys:
+            cache.add(key, True)
 
         refused = self.client.post(self.url, _custom_payload(), format="json")
-        cache.delete(lock)
+        cache.delete_many(keys)
         retried = self.client.post(self.url, _custom_payload(), format="json")
 
         assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.json()
-        assert refused.json()["detail"] == (
-            "PostHog is reading this issuer's signing keys right now. Wait a minute, then save again."
-        )
+        assert refused.json()["detail"] == message
         assert retried.status_code == status.HTTP_201_CREATED, retried.json()
 
     @patch("posthog.workload_identity.custom_issuer.SAVE_READS_PER_ORGANIZATION_PER_MINUTE", 1)

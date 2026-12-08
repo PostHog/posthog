@@ -7,6 +7,8 @@ exchange doesn't accept custom issuer tokens yet. Every fetch goes through `fetc
 """
 
 import ipaddress
+from collections.abc import Iterator
+from contextlib import contextmanager
 from http import HTTPStatus
 from urllib.parse import urlparse
 
@@ -50,6 +52,11 @@ SAVE_READS_PER_MINUTE = 100
 _SAVE_READS_PREFIX = "workload_custom_issuer_save_reads:"
 # The refresh reads every trusted issuer every few minutes, so this caps the refresh work one organization causes.
 MAX_ISSUERS_PER_ORGANIZATION = 10
+# A save waits for the issuer's two fetches, so this caps the web workers one organization's saves hold at once.
+SAVE_READS_IN_FLIGHT_PER_ORGANIZATION = 2
+# Outlasts both fetches' deadlines, so a slot a crashed request held frees itself.
+SAVE_READ_SLOT_SECONDS = 60
+_SAVE_READ_SLOT_PREFIX = "workload_custom_issuer_save_read_slot:"
 
 logger = structlog.get_logger(__name__)
 
@@ -221,6 +228,21 @@ def custom_issuer_policy_live(team: Team, author: User | None) -> bool:
     ) and custom_issuer_rollout_reaches_author(team, author)
 
 
+@contextmanager
+def _save_read_slot(organization_id: str) -> Iterator[bool]:
+    """Hold one of the organization's save-read slots, or yield False when all are taken. A slot is taken before
+    any network request, so a refused save costs no worker time."""
+    for slot in range(SAVE_READS_IN_FLIGHT_PER_ORGANIZATION):
+        key = f"{_SAVE_READ_SLOT_PREFIX}{organization_id}:{slot}"
+        if cache.add(key, True, timeout=SAVE_READ_SLOT_SECONDS):
+            try:
+                yield True
+            finally:
+                cache.delete(key)
+            return
+    yield False
+
+
 def check_issuer_quota(issuer: str, *, organization_id: str, policy_id: str | None = None) -> None:
     """Refuse an issuer that would take the organization past its limit. `policy_id` names the policy being
     edited, whose old issuer doesn't count."""
@@ -246,7 +268,12 @@ def check_custom_issuer(issuer: str, *, organization_id: str, policy_id: str | N
         )
     if not _within_budget(f"{_SAVE_READS_PREFIX}all", SAVE_READS_PER_MINUTE):
         raise CustomIssuerError("PostHog is checking too many issuers right now. Wait a minute, then save again.")
-    entry = _read_issuer(issuer)
+    with _save_read_slot(organization_id) as acquired:
+        if not acquired:
+            raise CustomIssuerError(
+                "Your organization is already checking other issuers. Wait a moment, then save again."
+            )
+        entry = _read_issuer(issuer)
     if entry is None:
         raise CustomIssuerError(
             "PostHog is reading this issuer's signing keys right now. Wait a minute, then save again."
