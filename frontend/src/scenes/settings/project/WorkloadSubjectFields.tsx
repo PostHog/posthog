@@ -22,7 +22,7 @@ export function WorkloadSubjectFields(): JSX.Element {
     const onPressEnter = canLookUp && !lookupBlocked && !subjectLookupLoading ? lookUpSubject : undefined
     const lookUpDisabledReason =
         lookupBlocked ??
-        (!editingPolicy.subject_name.trim() ? `Enter the ${claimLabels.subjectName.toLowerCase()} first` : undefined)
+        (!editingPolicy.subject_name?.trim() ? `Enter the ${claimLabels.subjectName.toLowerCase()} first` : undefined)
     const subjectHelp = found
         ? `Found through ${found.found_via}.`
         : subjectLookupError
