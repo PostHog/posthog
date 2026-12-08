@@ -297,16 +297,14 @@ def _discovery_error_response(source_impl: AnySource, error: Exception) -> Respo
     return Response(status=status.HTTP_400_BAD_REQUEST, data={"message": error_text})
 
 
-def describe_pinned_schema(
+def describe_pinned(
     executor: ConnectorExecutor, source_type: SourceKey, config: Config, schema: ExternalDataSchema
 ) -> SourceSchema | None:
     """The source's own description of a pinned schema, or None when the schema isn't pinned or the
     source can't describe it. The source also checks that the credentials can read the schema's data."""
     if not is_pinned_schema(schema):
         return None
-    return executor.describe_pinned_schema(
-        source_type, config, schema.team_id, schema.name, schema.schema_metadata or {}
-    )
+    return executor.describe_schema(source_type, config, schema.team_id, schema.name, schema.schema_metadata or {})
 
 
 def discover_existing_schema(
@@ -318,10 +316,10 @@ def discover_existing_schema(
 ) -> list[SourceSchema]:
     """What the source reports for one stored schema. Discovery can't report a pinned schema, so the
     source describes a pinned schema from its stored definition when it can."""
-    pinned = describe_pinned_schema(executor, source_type, config, schema)
+    pinned = describe_pinned(executor, source_type, config, schema)
     if pinned is not None:
         return [pinned]
-    return executor.get_schemas(source_type, config, schema.team_id, names=[schema.name], api_version=api_version)
+    return executor.discover_schemas(source_type, config, schema.team_id, names=[schema.name], api_version=api_version)
 
 
 def xmin_unavailable_errors(
@@ -361,14 +359,16 @@ def xmin_unavailable_errors(
     try:
         unpinned_names: list[str] = []
         for schema in schemas:
-            pinned = describe_pinned_schema(executor, source_type, config, schema)
+            pinned = describe_pinned(executor, source_type, config, schema)
             if pinned is None:
                 unpinned_names.append(schema.name)
             else:
                 discovered.append(pinned)
         if unpinned_names:
             discovered.extend(
-                executor.get_schemas(source_type, config, source.team_id, names=unpinned_names, api_version=api_version)
+                executor.discover_schemas(
+                    source_type, config, source.team_id, names=unpinned_names, api_version=api_version
+                )
             )
     except Exception as e:
         message, is_expected_source_error = source_helpers._classify_refresh_schemas_error(source_impl, e)
@@ -2973,7 +2973,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # Source pin only: webhook-sync schemas cannot carry a schema-level override (validate()
         # rejects it), so there is no per-schema precedence to honor here.
         effective_api_version = source_impl.resolve_api_version(source.api_version)
-        source_schemas = get_executor(schema.team_id).get_schemas(
+        source_schemas = get_executor(schema.team_id).discover_schemas(
             source_type, config, schema.team_id, api_version=effective_api_version
         )
         webhook_source_schemas = {s.name for s in source_schemas if s.supports_webhooks}
@@ -3880,14 +3880,14 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             # Discovery can't report a pinned schema, and a source-wide check can fail where the sync
             # works, for example when the key can't list the bucket root. The source checks access to
             # the schema's own data instead.
-            pinned_schema = describe_pinned_schema(executor, source_type_key, config, instance)
+            pinned_schema = describe_pinned(executor, source_type_key, config, instance)
         except Exception as e:
             return _discovery_error_response(new_source, e)
         if pinned_schema is not None:
             schemas = [pinned_schema]
         else:
             try:
-                credentials_valid, credentials_error = executor.validate_credentials(
+                credentials_valid, credentials_error = executor.validate(
                     source_type_key, config, self.team_id, schema_name=instance.name, api_version=effective_api_version
                 )
             except Exception as e:
@@ -3906,7 +3906,7 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 else None
             )
             try:
-                schemas = executor.get_schemas(
+                schemas = executor.discover_schemas(
                     source_type_key, config, self.team_id, names=[instance.name], api_version=effective_api_version
                 )
                 # A stored resource id can outlive the stored name after an upstream rename. Discover every
@@ -3918,7 +3918,7 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                         (found.schema_metadata or {}).get(SCHEMA_RESOURCE_ID_METADATA_KEY) if found else None
                     )
                     if str(found_resource_id) != str(stored_resource_id):
-                        schemas = executor.get_schemas(
+                        schemas = executor.discover_schemas(
                             source_type_key, config, self.team_id, names=None, api_version=effective_api_version
                         )
             except Exception as e:
