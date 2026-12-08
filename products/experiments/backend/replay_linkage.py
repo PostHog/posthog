@@ -528,7 +528,7 @@ def _resolve_exposure_read(team: Team, experiment: Experiment, context: Experime
                 insert_query=query_string,
                 time_range_start=experiment.start_date,
                 time_range_end=experiment_window_end(experiment, experiment.end_date or datetime.now(UTC)),
-                ttl_seconds=experiment_precompute_ttl_schedule(team.timezone),
+                ttl_seconds=experiment_precompute_ttl_schedule(),
                 table=LazyComputationTable.EXPERIMENT_EXPOSURES_PREAGGREGATED,
                 placeholders=placeholders,
                 sentinel_placeholders={"experiment_date_to"},
