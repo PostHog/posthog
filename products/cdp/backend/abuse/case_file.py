@@ -68,12 +68,15 @@ _HISTORY_VALUE_FIELDS = frozenset({"hog", "enabled"})
 # A URL in the inputs, filters or mappings. A webhook URL such as Discord's or Zapier's carries its credential in the
 # path, and its template does not mark the input secret.
 _CONFIG_URL = re.compile(
-    # Node reads `https:\\host` and `https:/host` as `https://host`. A Liquid tag in a path can hold spaces.
-    r"(?P<scheme>https?:[/\\]+|[a-z][a-z0-9+.-]*://)(?P<authority>[^\s\"'`<>/\\?#]*)"
-    r"(?P<rest>[/\\?#](?:\{\{.*?\}\}|\{%.*?%\}|[^\s\"'`<>])*)?",
+    # Node reads `https:\\host` and `https:/host` as `https://host`. A Liquid tag in a path can hold spaces. A scheme
+    # starts only where a word starts, and a tag cannot hold a brace, so a long value is scanned once.
+    r"(?<![a-z0-9+.-])(?P<scheme>https?:[/\\]+|[a-z][a-z0-9+.-]*://)(?P<authority>[^\s\"'`<>/\\?#]*)"
+    r"(?P<rest>[/\\?#](?:\{\{[^{}]*\}\}|\{%[^{}]*%\}|[^\s\"'`<>])*)?",
     re.IGNORECASE,
 )
 _PATH_HIDDEN = "/[path hidden]"
+_QUERY_HIDDEN = "?[query hidden]"
+_QUERY_OR_FRAGMENT = re.compile(r"[?#]")
 _USERINFO_HIDDEN = "[userinfo]@"
 _VERBATIM_CONFIG_FIELDS = frozenset({"code", "masking"})
 
@@ -239,19 +242,21 @@ def _without_url_credentials(value: JsonValue) -> JsonValue:
 
 
 def _shown_url(url: re.Match[str]) -> str:
-    """The scheme and host of a URL. The path shows only for a flagged host or an address DNS name, where it is
-    evidence of a probe. A public receiver, even on a raw address, can carry its credential in the path. A password
-    never shows, and a username only when it names a target itself."""
+    """The scheme and host of a URL. The path shows only for an internal host or an address DNS name, where it is
+    evidence of a probe. A public receiver, even on a raw address or a tunnel, can carry its credential in the path.
+    A query, a fragment and a password never show, and a username only when it names a target itself."""
     userinfo, at, host_and_port = url["authority"].rpartition("@")
     try:
         host = urlsplit(f"http://{host_and_port}").hostname or ""
     except ValueError:
         host = ""
-    path_is_evidence = bool(host) and (rules.is_flagged_host(host) or rules.in_address_dns_domain(host))
+    path_is_evidence = bool(host) and (rules.is_internal_host(host) or rules.in_address_dns_domain(host))
     username = userinfo.partition(":")[0]
     shown_userinfo = f"{username}@" if username and rules.shows_its_target(username) else _USERINFO_HIDDEN
-    shown_rest = url["rest"] if path_is_evidence else _PATH_HIDDEN
-    return url["scheme"] + (shown_userinfo if at else "") + host_and_port + (shown_rest if url["rest"] else "")
+    rest = url["rest"] or ""
+    path = _QUERY_OR_FRAGMENT.split(rest, maxsplit=1)[0]
+    shown_rest = (path + (_QUERY_HIDDEN if path != rest else "")) if path_is_evidence else _PATH_HIDDEN
+    return url["scheme"] + (shown_userinfo if at else "") + host_and_port + (shown_rest if rest else "")
 
 
 def _rule_evidence(content: HogFunctionContent, rule_hits: tuple[rules.Rule, ...]) -> tuple[rules.RuleEvidence, ...]:
@@ -328,10 +333,11 @@ def _history(hog_function: HogFunction) -> _History:
 
 def _redacted_test_origins(rows: list[ActivityLog], secrets: list[str]) -> list[list[str] | None]:
     """The request origins of each test, redacted in one pass so the redactor builds its pattern of every stored
-    secret once. An origin whose host names its target on its own stays whole, so a decoy cannot hide it."""
+    secret once. An origin whose host names an address stays whole, so a decoy cannot hide it. A request catcher's
+    subdomain is redacted, because the redactor keeps its registrable domain in view."""
     listed = [_test_context(row).get("request_origins") for row in rows]
     origins = [[str(origin) for origin in entry] if isinstance(entry, list) else None for entry in listed]
-    kept = {origin for entry in origins if entry for origin in entry if _shows_its_target(origin)}
+    kept = {origin for entry in origins if entry for origin in entry if _names_an_address(origin)}
     hideable = [origin for entry in origins if entry for origin in entry if origin not in kept]
     redacted = iter(redact_secrets_in_origins(hideable, secrets) if hideable else [])
     return [
@@ -340,9 +346,9 @@ def _redacted_test_origins(rows: list[ActivityLog], secrets: list[str]) -> list[
     ]
 
 
-def _shows_its_target(origin: str) -> bool:
+def _names_an_address(origin: str) -> bool:
     host = _origin_host(origin)
-    return bool(host) and rules.shows_its_target(host)
+    return bool(host) and rules.names_an_address(host)
 
 
 def _plaintext_mapping_secrets(hog_function: HogFunction) -> list[JsonValue]:
@@ -447,8 +453,8 @@ def _redacted_host(host: str, secrets: set[str]) -> str:
     """The host with every label that a stored secret overlaps hidden, as the origin redactor hides them. A secret
     with a dot in it, such as a JWT, spans labels. The function's owner chooses the secret values, so a stored value
     could be a decoy that names a probe's target. Labels are hidden only left of the last two, and a host that names
-    its target on its own is never hidden, so a decoy cannot hide where earlier versions sent requests."""
-    if rules.shows_its_target(host):
+    an address is never hidden, so a decoy cannot hide where earlier versions sent requests."""
+    if rules.names_an_address(host):
         return host
     # Node maps the ideographic full stops to dots, so they separate labels too.
     labels = _LABEL_SEPARATOR.split(host)

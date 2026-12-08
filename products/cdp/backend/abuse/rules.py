@@ -1236,18 +1236,27 @@ def _shown_hosts_in(texts: Iterable[str]) -> Iterator[str]:
 
 
 def shows_its_target(host: str) -> bool:
-    """Whether a host on its own says where a request goes: an address, a name that writes an address in it, or a
-    host that a rule flags. A bare eight-hex label counts only under an address DNS domain, because elsewhere it is
-    as likely a token as the hex form of an address."""
+    """Whether a host on its own says where a request goes: a host that names an address, or one that a rule flags."""
+    return names_an_address(host) or is_flagged_host(host)
+
+
+def names_an_address(host: str) -> bool:
+    """Whether a host is an address, an internal name, or a name that writes an address in it. A bare eight-hex
+    label counts only under an address DNS domain, because elsewhere it is as likely a token as the hex form of an
+    address. A request catcher's subdomain is left out: it is often the catcher's token."""
     canonical = canonicalize_host(host)
     return (
         ":" in host
         or host.replace(".", "").isdigit()
-        or is_flagged_host(host)
+        or _is_internal(host)
         or _runtime_ipv4(canonical) is not None
         or in_address_dns_domain(host)
         or _EMBEDDED_DOTTED_IPV4.search(canonical) is not None
     )
+
+
+def is_internal_host(host: str) -> bool:
+    return _is_internal(host)
 
 
 def in_address_dns_domain(host: str) -> bool:

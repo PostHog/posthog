@@ -263,6 +263,8 @@ class TestAbuseReview(AbuseClassificationTestCase):
                         "webhook": f"https://discord.com/api/webhooks/1234567890/{webhook_token}",
                         "fallback": f"https:\\\\discord.com\\api\\webhooks\\1\\{webhook_token}",
                         "receiver": f"https://ops:{receiver_password}@34.117.0.5/hook?token={webhook_token}",
+                        "tunnel": f"https://abc.ngrok.app/hook?token={webhook_token}",
+                        "metadata": f"http://169.254.169.254/latest/meta-data/?token={webhook_token}",
                     }
                 },
             },
@@ -333,18 +335,20 @@ class TestAbuseReview(AbuseClassificationTestCase):
         assert webhook_token not in serialized
         assert receiver_password not in serialized
         assert "https://hooks.example.com/[path hidden]" in serialized
+        assert "http://169.254.169.254/latest/meta-data/?[query hidden]" in serialized
         assert "api.stripe.com" in serialized
 
     @parameterized.expand(
         [
-            ("url", "https://{label}.example.com/hook", "hooktoken0042secret"),
-            ("bare_hostname", "{label}.example.com", "hooktoken0042secret"),
+            ("url", "https://{label}.example.com/hook", "hooktoken0042secret", "example.com"),
+            ("bare_hostname", "{label}.example.com", "hooktoken0042secret", "example.com"),
             # The worker records the punycode form of a Unicode host.
-            ("unicode_url", "https://{label}.example.com/hook", "hooktökenzwei0042"),
+            ("unicode_url", "https://{label}.example.com/hook", "hooktökenzwei0042", "example.com"),
+            ("request_catcher_url", "https://{label}.ngrok.app/hook", "hooktoken0042secret", "ngrok.app"),
         ]
     )
     def test_a_secret_host_used_as_a_test_target_is_redacted_from_test_origins(
-        self, _name: str, value: str, secret_label: str
+        self, _name: str, value: str, secret_label: str, domain: str
     ) -> None:
         recorded_label = secret_label.encode("idna").decode("ascii")
         destination = self.create_destination(
@@ -355,13 +359,14 @@ class TestAbuseReview(AbuseClassificationTestCase):
         self.log(
             destination,
             "tested",
-            context={"hog": "fetch(inputs.url)", "request_origins": [f"https://{recorded_label}.example.com"]},
+            context={"hog": "fetch(inputs.url)", "request_origins": [f"https://{recorded_label}.{domain}"]},
         )
 
         serialized = build_case_file(destination, score(destination)).to_json()
 
         assert secret_label not in serialized
         assert recorded_label not in serialized
+        assert domain in serialized
 
     @parameterized.expand(
         [
