@@ -18,7 +18,11 @@ from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models import Team, User
 from posthog.plugins.plugin_server_api import resume_hog_flow_batch_job
 
-from products.workflows.backend.facade.enums import HogFlowBatchJobState
+from products.workflows.backend.facade.enums import (
+    HogFlowABTestDecidedArm,
+    HogFlowABTestDecisionReason,
+    HogFlowBatchJobState,
+)
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.services.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.services.batch_jobs import set_batch_job_status
@@ -48,11 +52,11 @@ class ABTestRead:
     test_worse_on_a_guardrail: bool
 
     @property
-    def leader(self) -> str:
+    def leader(self) -> HogFlowABTestDecidedArm:
         chance = self.test_chance_to_win
         if chance is not None and chance >= LEADER_CHANCE and not self.test_worse_on_a_guardrail:
-            return "test"
-        return "control"
+            return HogFlowABTestDecidedArm.TEST
+        return HogFlowABTestDecidedArm.CONTROL
 
 
 def read_ab_test(team: Team, experiment_id: int) -> ABTestRead:
@@ -149,10 +153,18 @@ def _step(job: HogFlowBatchJob, now: datetime) -> None:
     unreleased = not (decision or {}).get("released_at")
     # Once a release was asked for, CDP may hold that arm, so a rollback would record one it never sends.
     rollback_open = unreleased and not (decision or {}).get("release_requested_at")
-    if rollback_open and (decision or {}).get("reason") != "tests_off" and _switched_off(job.team):
+    if (
+        rollback_open
+        and (decision or {}).get("reason") != HogFlowABTestDecisionReason.TESTS_OFF
+        and _switched_off(job.team)
+    ):
         # Turning the flag off is the rollback, so a parked send releases control rather than waiting or a verdict.
         unchanged = Q(ab_test_decision=decision) if decision else Q(ab_test_decision__isnull=True)
-        rollback = {"arm": "control", "reason": "tests_off", "decided_at": now.isoformat()}
+        rollback = {
+            "arm": HogFlowABTestDecidedArm.CONTROL,
+            "reason": HogFlowABTestDecisionReason.TESTS_OFF,
+            "decided_at": now.isoformat(),
+        }
         _write_once(job, unchanged, ab_test_decision=rollback)
         return
     if decision is None and job.ab_test_pilot_ended_at is None:
@@ -216,11 +228,11 @@ def _judge(job: HogFlowBatchJob, now: datetime, deadline: datetime) -> dict[str,
             return {}
         capture_exception(error, {"team_id": job.team_id, "batch_job_id": str(job.id)})
         _end_experiment(job, "inconclusive")
-        return {"arm": "control", "reason": "judge_failed"}
-    _end_experiment(job, "won" if read.leader == "test" else "inconclusive")
+        return {"arm": HogFlowABTestDecidedArm.CONTROL, "reason": HogFlowABTestDecisionReason.JUDGE_FAILED}
+    _end_experiment(job, "won" if read.leader == HogFlowABTestDecidedArm.TEST else "inconclusive")
     return {
         "arm": read.leader,
-        "reason": "judged",
+        "reason": HogFlowABTestDecisionReason.JUDGED,
         "test_chance_to_win": read.test_chance_to_win,
         "test_worse_on_a_guardrail": read.test_worse_on_a_guardrail,
         "samples": {"control": read.control_samples, "test": read.test_samples},
