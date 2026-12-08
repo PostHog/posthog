@@ -25,6 +25,8 @@ teams:
         notifications: '#bots-ai-research'
     batch-exports:
         slack: '#team-batch-exports'
+        notifications:
+            flaky_report: '#team-warehouse-pipelines'
     clickhouse:
         slack: '#team-clickhouse'
     conversations:
