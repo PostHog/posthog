@@ -137,6 +137,7 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
             followups=[SCHEDULE_ANSWER],
             setup=seed_existing_user_project,
             expected={
+                "next_steps_in_last_message": False,
                 **reach_checked,
                 "feature_already_live": False,
                 "experiment_offer": False,

@@ -467,8 +467,12 @@ async def _judge_finds_the_closing_question(self, output, expected=None, **kwarg
 
 
 def _judge(scorer, output):
+    return _judge_with(scorer, output, NEXT_STEP_EXPECTED)
+
+
+def _judge_with(scorer, output, expected):
     with patch.object(LocalLLMClassifier, "_run_eval_async", _judge_finds_the_closing_question):
-        return asyncio.run(scorer._run_eval_async(output, NEXT_STEP_EXPECTED))
+        return asyncio.run(scorer._run_eval_async(output, expected))
 
 
 @pytest.mark.parametrize("scorer", [ClosingQuestionWithOptions(), RecommendsTurningOn(), OffersScheduledChange()])
@@ -486,6 +490,18 @@ def test_next_step_judges_pass_on_the_create_turn_or_the_last_message(
     output = _two_turn_output([_create(), _text(create_turn_message)], [_text(last_message)], last_message=last_message)
 
     assert _judge(scorer, output).score == expected_score
+
+
+@pytest.mark.parametrize("scorer", [ClosingQuestionWithOptions(), RecommendsTurningOn(), OffersScheduledChange()])
+def test_next_step_judges_skip_the_last_message_when_the_case_opts_out(scorer):
+    message = f"Scheduled it to turn on at 9:00 UTC, as you asked. {CLOSING_QUESTION}"
+    output = _two_turn_output(
+        [_create(), _text("Created the flag, and it's off.")], [_text(message)], last_message=message
+    )
+
+    score = _judge_with(scorer, output, {**NEXT_STEP_EXPECTED, "next_steps_in_last_message": False})
+
+    assert score.score == 0.0
 
 
 def test_other_report_judges_read_only_the_create_turn():
