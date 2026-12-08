@@ -380,6 +380,10 @@ def get_scout_trial_skill_override(*, team_id: int, task_id: uuid.UUID, token_id
 class ScoutSkillVariantFile:
     path: str
     content: str = dataclasses.field(repr=False)
+    sha256: str
+    size: int
+    line_count: int
+    char_count: int
 
 
 @frozen
@@ -410,7 +414,17 @@ def get_scout_run_skill_variant(
         name=variant.skill_name,
         version=run_variant.skill_version,
         body=variant.body,
-        files=tuple(ScoutSkillVariantFile(path=file.path, content=file.content) for file in variant.files),
+        files=tuple(
+            ScoutSkillVariantFile(
+                path=file.path,
+                content=file.content,
+                sha256=file.sha256,
+                size=file.size,
+                line_count=file.line_count,
+                char_count=file.char_count,
+            )
+            for file in variant.files
+        ),
     )
 
 

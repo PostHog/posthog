@@ -35,7 +35,7 @@ from .skill_services import get_active_skill_queryset, get_skill_by_name_from_db
 if TYPE_CHECKING:
     from rest_framework.viewsets import GenericViewSet
 
-    from products.signals.backend.facade.api import ScoutRunSkillVariant, ScoutTrialSkill
+    from products.signals.backend.facade.api import ScoutRunSkillVariant, ScoutSkillVariantFile, ScoutTrialSkill
 
     class _SkillViewBase(GenericViewSet[LLMSkill]):
         @property
@@ -214,7 +214,7 @@ class SkillAccessMixin(_SkillViewBase):
         *,
         body_offset: int | None = None,
         body_length: int | None = None,
-        file_overrides: dict[str, str] | None = None,
+        file_overrides: "dict[str, ScoutSkillVariantFile] | None" = None,
     ) -> dict[str, Any]:
         context = self.get_serializer_context()
         if body_offset is not None or body_length is not None:

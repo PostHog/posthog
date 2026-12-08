@@ -14,6 +14,7 @@ from rest_framework.response import Response
 from posthog.api.monitoring import monitor
 from posthog.models import User
 
+from products.signals.backend.facade.api import ScoutSkillVariantFile
 from products.skills.backend.api.metrics import skills_track_latency
 
 from ..marketplace.packaging import frontmatter_document, render_skill_md
@@ -80,13 +81,13 @@ class SkillVersionActionsMixin(SkillAccessMixin):
         if skill is None:
             return self._skill_not_found_response(skill_name, version)
 
-        file_overrides: dict[str, str] = {}
+        file_overrides: dict[str, ScoutSkillVariantFile] = {}
         variant = self._run_skill_variant(skill)
         if variant is not None:
             if variant.body is not None:
                 skill.body = variant.body
                 skill.stamp_digest()
-            file_overrides = {file.path: file.content for file in variant.files}
+            file_overrides = {file.path: file for file in variant.files}
 
         # Cap the first page when the caller doesn't page explicitly, so body_next_offset is a
         # valid continuation offset even when the full body would be truncated in transit.

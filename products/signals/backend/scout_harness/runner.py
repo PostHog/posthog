@@ -101,6 +101,7 @@ from products.signals.backend.scout_harness.skill_loader import (
     load_skill_file_contents,
     load_skill_for_run,
     resolve_report_channel_variant,
+    skill_row_is_proven_canonical,
     skill_uses_report_channel,
 )
 from products.signals.backend.scout_harness.team_limits import (
@@ -632,11 +633,16 @@ async def _arun_signals_scout(
     )(team.id)
     # Resolved here for the same reason, so the failure and cancellation paths stamp the arms the run
     # got. A private trial holds its own settings, so it takes part in no experiment.
+    # A skill body experiment replaces the row's text, so it needs proof that the team never edited
+    # the row. A seeded row with no baseline hash reads as canonical elsewhere but proves nothing.
+    proven_canonical = skill.origin == "canonical" and await database_sync_to_async(
+        skill_row_is_proven_canonical, thread_sensitive=False
+    )(skill)
     scout_experiments = (
         ScoutExperimentResolution()
         if trial is not None
         else await database_sync_to_async(resolve_scout_experiments, thread_sensitive=False)(
-            team, skill_name=skill.name, canonical_skill=skill.origin == "canonical"
+            team, skill_name=skill.name, canonical_skill=proven_canonical
         )
     )
     if scout_experiments.exposes_skill_body_experiment():

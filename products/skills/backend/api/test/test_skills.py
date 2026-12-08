@@ -3551,7 +3551,7 @@ class TestScoutRunSkillVariantAPI(APIBaseTest):
             created_by=self.user,
         )
         self.task_run = TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
-        self.run = SignalScoutRun.objects.for_team(self.team.id).create(
+        self.scout_run = SignalScoutRun.objects.for_team(self.team.id).create(
             team=self.team,
             task_run=self.task_run,
             skill_name=_VARIANT_SCOUT,
@@ -3595,8 +3595,8 @@ class TestScoutRunSkillVariantAPI(APIBaseTest):
             variant="lean",
             body="lean body",
             files=(
-                SkillVariantFile(path="references/guide.md", content="lean guide"),
-                SkillVariantFile(path="references/added.md", content="added\nfile"),
+                SkillVariantFile.from_content(path="references/guide.md", content="lean guide"),
+                SkillVariantFile.from_content(path="references/added.md", content="added\nfile"),
             ),
         )
         self.enterContext(patch("products.signals.backend.scout_experiments.SCOUT_EXPERIMENTS", (experiment,)))
@@ -3632,11 +3632,13 @@ class TestScoutRunSkillVariantAPI(APIBaseTest):
             ("other_pinned_version",),
             ("unregistered_token",),
             ("token_for_another_task",),
+            ("finished_run",),
+            ("deleted_task",),
             ("session_user",),
         ]
     )
     def test_every_other_caller_reads_the_stored_row(self, caller: str) -> None:
-        metadata = dict(self.run.metadata)
+        metadata = dict(self.scout_run.metadata or {})
         if caller == "control_arm":
             metadata["experiments"] = {_VARIANT_FLAG: "control"}
         elif caller == "not_exposed":
@@ -3646,7 +3648,7 @@ class TestScoutRunSkillVariantAPI(APIBaseTest):
         elif caller == "private_trial":
             metadata["scout_trial"] = {"version": 1, "launch_id": str(uuid.uuid4())}
         elif caller == "other_pinned_version":
-            self.run.skill_version = 2
+            self.scout_run.skill_version = 2
         elif caller == "unregistered_token":
             self.task_run.state = {"sandbox_oauth_token_ids": [str(uuid.uuid4())]}
             self.task_run.save(update_fields=["state"])
@@ -3656,11 +3658,17 @@ class TestScoutRunSkillVariantAPI(APIBaseTest):
             )
             self.token.sandbox_task_id = other_task.id
             self.token.save(update_fields=["sandbox_task_id"])
+        elif caller == "finished_run":
+            self.task_run.status = TaskRun.Status.COMPLETED
+            self.task_run.save(update_fields=["status"])
+        elif caller == "deleted_task":
+            self.task.deleted = True
+            self.task.save(update_fields=["deleted"])
         elif caller == "session_user":
             self.client.credentials()
             self.client.force_login(self.user)
-        self.run.metadata = metadata
-        self.run.save(update_fields=["metadata", "skill_version"])
+        self.scout_run.metadata = metadata
+        self.scout_run.save(update_fields=["metadata", "skill_version"])
 
         skill, files, guide, added_status = self._read()
 

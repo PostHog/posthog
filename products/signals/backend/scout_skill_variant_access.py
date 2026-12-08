@@ -13,6 +13,7 @@ from posthog.dataclasses import frozen
 from products.signals.backend.models import SignalScoutRun
 from products.signals.backend.scout_experiments import EXPERIMENTS_PROPERTY, exposed_skill_variant, skill_variant_scouts
 from products.signals.backend.scout_skill_variants import SkillVariant
+from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.access import is_sandbox_run_request
 
 
@@ -36,11 +37,20 @@ def skill_variant_for_run(*, team_id: int, task_id: UUID, token_id: UUID, skill_
     # A retried dispatch can leave several runs on one task, and the token belongs to the newest.
     run = (
         SignalScoutRun.objects.for_team(team_id)
-        .filter(task_run__task_id=task_id, task_run__team_id=team_id, task_run__task__team_id=team_id)
+        .filter(
+            task_run__task_id=task_id,
+            task_run__team_id=team_id,
+            task_run__task__team_id=team_id,
+            task_run__task__deleted=False,
+        )
         .order_by("-created_at", "-id")
         .first()
     )
     if run is None or run.task_run_id is None or run.skill_name != skill_name:
+        return None
+    # A sandbox token outlives its run, so a finished run must not keep reading its treatment arm.
+    latest = tasks_facade.get_latest_run_by_task([task_id]).get(str(task_id))
+    if latest is None or str(latest.id) != str(run.task_run_id) or latest.is_terminal:
         return None
     metadata = run.metadata or {}
     if "scout_trial" in metadata or metadata.get("skill_origin") != "canonical":

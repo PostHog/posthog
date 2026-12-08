@@ -363,6 +363,14 @@ def load_skill_for_run(
     )
 
 
-def load_skill_file_contents(skill: LoadedSkill) -> list[tuple[str, str]]:
-    """The `(path, content)` of each bundled file on the row `skill` was loaded from."""
-    return list(LLMSkillFile.objects.filter(skill_id=skill.skill_id).values_list("path", "content"))
+def load_skill_file_contents(skill: LoadedSkill) -> dict[str, str]:
+    """The content of each bundled file on the row `skill` was loaded from, keyed by path."""
+    return dict(LLMSkillFile.objects.filter(skill_id=skill.skill_id).values_list("path", "content"))
+
+
+def skill_row_is_proven_canonical(skill: LoadedSkill) -> bool:
+    """Whether the row `skill` was loaded from provably holds the text PostHog shipped."""
+    from products.signals.backend.scout_harness.lazy_seed import scout_skill_row_is_proven_canonical
+
+    row = LLMSkill.objects.filter(id=skill.skill_id).first()
+    return row is not None and scout_skill_row_is_proven_canonical(row)

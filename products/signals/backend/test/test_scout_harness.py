@@ -4052,14 +4052,16 @@ async def test_run_shows_its_own_spend_only_in_the_spend_aware_arm(
     assert ("# Your spend" in prompt) is figures_rendered
 
 
-@pytest.mark.parametrize("edited", [False, True])
+@pytest.mark.parametrize("baseline_hash", ["matching", "edited", "missing"])
 @pytest.mark.asyncio
 @pytest.mark.django_db
-async def test_skill_body_experiment_stamps_the_served_text_only_on_a_canonical_row(
-    ateam: Team, aerrors_skill: LLMSkill, edited: bool
+async def test_skill_body_experiment_stamps_the_served_text_only_on_a_proven_canonical_row(
+    ateam: Team, aerrors_skill: LLMSkill, baseline_hash: str
 ) -> None:
+    edited = baseline_hash != "matching"
     aerrors_skill.metadata = {"seeded_by": HARNESS_SEEDED_BY}
-    aerrors_skill.metadata["canonical_hash"] = "0" * 64 if edited else _compute_row_hash(aerrors_skill, [])
+    if baseline_hash != "missing":
+        aerrors_skill.metadata["canonical_hash"] = "0" * 64 if edited else _compute_row_hash(aerrors_skill, [])
     await database_sync_to_async(aerrors_skill.save)()
     session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(ateam)
     experiment = ScoutExperiment(
@@ -4098,7 +4100,7 @@ async def test_skill_body_experiment_stamps_the_served_text_only_on_a_canonical_
     run = await database_sync_to_async(SignalScoutRun.objects.get)(id=run_result.run_id)
     started = next(c.kwargs for c in capture.call_args_list if c.kwargs["event"] == "signals_scout_run_started")
     exposures = [c.kwargs for c in capture.call_args_list if c.kwargs["event"] == "$experiment_exposure"]
-    expected = None if edited else served_skill_sha256(body="scout", files=[], variant=variant)
+    expected = None if edited else served_skill_sha256(body="scout", files={}, variant=variant)
     assert (run.metadata or {}).get("served_skill_sha256") == expected
     assert started["properties"].get("served_skill_sha256") == expected
     assert len(exposures) == (0 if edited else 1)

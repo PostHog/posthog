@@ -89,6 +89,18 @@ def _write(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
 
 
+def _symlink_outside(variant_dir: Path) -> None:
+    outside = variant_dir.parents[3] / "outside.txt"
+    _write(outside, "not part of the skill")
+    (variant_dir / "references").mkdir(parents=True, exist_ok=True)
+    (variant_dir / "references" / "outside.txt").symlink_to(outside)
+
+
+def _fill_past_the_total_cap(variant_dir: Path) -> None:
+    for index in range(17):
+        _write(variant_dir / "references" / f"part-{index}.md", "x" * 999_999)
+
+
 class TestSkillBodyExperimentRegistry(SimpleTestCase):
     def setUp(self) -> None:
         self.skills_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -111,8 +123,8 @@ class TestSkillBodyExperimentRegistry(SimpleTestCase):
 
         assert variant.body == "Lean body\n"
         assert variant.files == (
-            SkillVariantFile(path="references/guide.md", content="lean guide"),
-            SkillVariantFile(path="scripts/check.py", content="print('lean')"),
+            SkillVariantFile.from_content(path="references/guide.md", content="lean guide"),
+            SkillVariantFile.from_content(path="scripts/check.py", content="print('lean')"),
         )
         assert _compute_canonical_hash(_parse_canonical_skill(self.skill_dir)) == synced_hash
 
@@ -126,6 +138,8 @@ class TestSkillBodyExperimentRegistry(SimpleTestCase):
             ("file_outside_the_bundle", True, lambda d: _write(d / "assets" / "logo.svg", "<svg/>")),
             ("loose_file", True, lambda d: _write(d / "notes.md", "x")),
             ("file_over_the_sync_cap", True, lambda d: _write(d / "references" / "big.md", "x" * 1_000_001)),
+            ("variant_over_the_total_cap", True, _fill_past_the_total_cap),
+            ("symlink_out_of_the_repo", True, _symlink_outside),
         ]
     )
     def test_registry_rejects_variant_directories_that_disagree_with_the_experiment(
