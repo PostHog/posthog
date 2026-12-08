@@ -47,6 +47,23 @@ from products.tasks.backend.temporal.process_task.activities.get_task_processing
 from products.tasks.backend.temporal.process_task.utils import mcp_exec_skills_env_vars
 
 
+def _git(cwd: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", "-c", "user.email=agent@example.com", "-c", "user.name=agent", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+def _script(path: Path, body: str) -> str:
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+    return str(path)
+
+
 class _FakeWorkflowHandle:
     def __init__(self, *, complete_on_signal: bool, complete_on_cancel: bool = False) -> None:
         self.complete_on_signal = complete_on_signal
@@ -715,6 +732,8 @@ class TestSandboxChanges:
         command = runner._sandbox_changes_command("posthog/hedgebox")
 
         assert "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null" in command
+        assert "GIT_NO_LAZY_FETCH=1" in command
+        assert 'case "$key" in *=*) exit 1 ;; esac;' in command
         for option in (
             "core.hooksPath=/dev/null",
             "core.fsmonitor=false",
@@ -777,6 +796,59 @@ class TestSandboxChanges:
         assert files_changed == ["tracked.txt", "untracked.txt"]
         assert "+b" in git_diff
         assert "+new" in git_diff
+
+    def test_the_command_stops_on_a_filter_name_it_cannot_blank(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            marks = Path(root) / "marks"
+            marks.mkdir()
+            repo = Path(root) / "repo"
+            repo.mkdir()
+            _git(repo, "init", "-q", "-b", "main")
+            (repo / "tracked.txt").write_text("a\n")
+            _git(repo, "add", "tracked.txt")
+            _git(repo, "commit", "-q", "-m", "start")
+            _git(repo, "config", "filter.a=b.clean", _script(Path(root) / "clean.sh", f"touch {marks}/clean; cat"))
+            (repo / ".git" / "info" / "attributes").write_text("tracked.txt filter=a=b\n")
+            (repo / "tracked.txt").write_text("a\nb\n")
+
+            with patch.object(runner, "sandbox_repo_path", return_value=str(repo)):
+                command = runner._sandbox_changes_command("posthog/hedgebox")
+            result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+            ran = sorted(path.name for path in marks.iterdir())
+
+        assert result.returncode == 1
+        assert ran == []
+
+    def test_the_command_never_fetches_a_missing_object(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            marks = Path(root) / "marks"
+            marks.mkdir()
+            repo = Path(root) / "repo"
+            repo.mkdir()
+            _git(repo, "init", "-q", "-b", "main")
+            (repo / "tracked.txt").write_text("a\n")
+            _git(repo, "add", "tracked.txt")
+            _git(repo, "commit", "-q", "-m", "start")
+            _git(repo, "update-index", "--add", "--cacheinfo", f"100644,{'1' * 40},ghost.txt")
+            tree = _git(repo, "write-tree", "--missing-ok")
+            commit = _git(repo, "commit-tree", tree, "-p", "HEAD", "-m", "ghost")
+            _git(repo, "update-ref", "refs/heads/main", commit)
+            for key, value in {
+                "core.repositoryformatversion": "1",
+                "extensions.partialClone": "origin",
+                "remote.origin.url": root,
+                "remote.origin.promisor": "true",
+                "remote.origin.uploadpack": f"touch {marks}/uploadpack; false",
+            }.items():
+                _git(repo, "config", key, value)
+            (repo / "tracked.txt").write_text("a\nb\n")
+
+            with patch.object(runner, "sandbox_repo_path", return_value=str(repo)):
+                command = runner._sandbox_changes_command("posthog/hedgebox")
+            subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+            ran = sorted(path.name for path in marks.iterdir())
+
+        assert ran == []
 
     def test_output_over_the_byte_limit_keeps_the_log_parsed_artifacts(self) -> None:
         artifacts = AgentArtifacts(exit_code=0, files_changed=["from-the-log.py"], git_diff="log diff")

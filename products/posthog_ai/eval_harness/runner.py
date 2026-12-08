@@ -403,7 +403,9 @@ def _read_sandbox_changes(run_id: uuid.UUID, team_id: int, repository: str) -> t
     return _parse_sandbox_changes(result.stdout)
 
 
-SANDBOX_GIT_ENVIRONMENT = "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0"
+SANDBOX_GIT_ENVIRONMENT = (
+    "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1"
+)
 SANDBOX_GIT_OPTIONS = (
     "-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.attributesFile=/dev/null"
     " -c core.pager=cat -c diff.external= -c diff.submodule=short"
@@ -417,7 +419,8 @@ def _sandbox_changes_command(repository: str) -> str:
             f"cd {shlex.quote(sandbox_repo_path(repository))} || exit 1",
             SANDBOX_GIT_ENVIRONMENT,
             f"set -- {SANDBOX_GIT_OPTIONS}",
-            'while IFS= read -r key; do if [ -n "$key" ]; then set -- "$@" -c "$key="; fi; done <<__EVAL_GIT_FILTERS__',
+            'while IFS= read -r key; do case "$key" in *=*) exit 1 ;; esac;'
+            ' if [ -n "$key" ]; then set -- "$@" -c "$key="; fi; done <<__EVAL_GIT_FILTERS__',
             "$(git config --name-only --get-regexp '^filter\\.' 2>/dev/null)",
             "__EVAL_GIT_FILTERS__",
             'git "$@" add --all --intent-to-add || exit 1',
