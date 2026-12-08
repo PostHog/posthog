@@ -457,14 +457,21 @@ describe('SegmentDestinationExecutorService', () => {
             let controlledNow = Date.UTC(2026, 0, 1)
             let sinkSpy: jest.SpyInstance
             let nowSpy: jest.SpyInstance
+            let previousLogLevel: string
+            let pinoInstance: { level: string } & Record<symbol, { write: (chunk: string) => void }>
 
             beforeEach(() => {
                 previousMode = process.env.CDP_SEGMENT_PRESET_ACTION_MODE
                 controlledNow += 120_000
                 nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => controlledNow)
                 emittedRecords = []
-                const pinoInstance = (logger as unknown as { pino: Record<symbol, { write: (chunk: string) => void }> })
-                    .pino
+                pinoInstance = (
+                    logger as unknown as {
+                        pino: { level: string } & Record<symbol, { write: (chunk: string) => void }>
+                    }
+                ).pino
+                previousLogLevel = pinoInstance.level
+                pinoInstance.level = 'warn'
                 const sink = pinoInstance[pino.symbols.streamSym]
                 sinkSpy = jest.spyOn(sink, 'write').mockImplementation((chunk: string) => {
                     for (const line of String(chunk).split('\n')) {
@@ -479,6 +486,7 @@ describe('SegmentDestinationExecutorService', () => {
 
             afterEach(() => {
                 sinkSpy.mockRestore()
+                pinoInstance.level = previousLogLevel
                 nowSpy.mockRestore()
                 if (previousMode === undefined) {
                     delete process.env.CDP_SEGMENT_PRESET_ACTION_MODE
