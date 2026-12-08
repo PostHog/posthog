@@ -21,10 +21,9 @@ tools:
             project must be connected to GitHub, and the repository must be one the GitHub connection can access
             (integrations-github-repos-retrieve). To connect GitHub, give the user the link <base
             URL>/integrations/connect/github/?project_id=<project id>&connect_from=mcp. In a monorepo the setup agent
-            sets up one app, the one it recommends, usually the main app. Pass an idempotency_key
-            and reuse it when you retry the same request. Each user can have one setup run active per project. Returns
-            run_id; poll wizard-install-status with it about every 30 seconds until the status is completed, failed, or
-            cancelled.
+            sets up one app, the one it recommends, usually the main app. Pass an idempotency_key and reuse it when you
+            retry the same request. Each user can have one setup run active per project. Returns run_id; poll
+            wizard-install-status with it about every 30 seconds until the status is completed, failed, or cancelled.
     wizard-install-status:
         operation: wizard_installs_retrieve
         enabled: true
