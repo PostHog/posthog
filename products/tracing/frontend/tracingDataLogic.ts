@@ -242,7 +242,7 @@ export interface tracingDataLogicActions {
     } // tracingFiltersLogic
     setSessionId: (
         sessionId: string | null,
-        skipQuery?: boolean
+        skipQuery?: boolean | undefined
     ) => {
         sessionId: string | null
         skipQuery: boolean
