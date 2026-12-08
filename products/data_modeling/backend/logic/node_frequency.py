@@ -259,7 +259,7 @@ def get_schedule_overrun(properties: Mapping[str, Any] | None) -> ScheduleOverru
 def latest_schedule_overrun(properties: Iterable[Mapping[str, Any] | None]) -> ScheduleOverrun | None:
     overruns = [overrun for props in properties if (overrun := get_schedule_overrun(props)) is not None]
     latest = max(overruns, key=lambda overrun: overrun.at, default=None)
-    if latest is None or latest.at < datetime.now(UTC) - SCHEDULE_OVERRUN_NOTICE_TTL:
+    if latest is None or latest.at + latest.duration < datetime.now(UTC) - SCHEDULE_OVERRUN_NOTICE_TTL:
         return None
     return latest
 

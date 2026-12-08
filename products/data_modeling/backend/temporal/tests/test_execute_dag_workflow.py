@@ -1498,7 +1498,7 @@ class TestTrinoShadowRun:
             pytest.param(f"execute-dag-{TIER_DAG_ID}:900:5-2026-01-01T00:00:00Z", "900:5", id="anchored_tier"),
         ],
     )
-    async def test_a_tier_run_longer_than_its_interval_records_the_overrun_with_its_slowest_node(
+    async def test_a_tier_run_of_many_fast_models_records_the_overrun_without_naming_one(
         self, workflow_id: str, tier_schedule: str
     ) -> None:
         outcome = await self._run(
@@ -1521,7 +1521,7 @@ class TestTrinoShadowRun:
             duration_seconds=41 * 60,
             run_started_at="2026-01-01T00:00:00+00:00",
             node_ids=["a", "b"],
-            slowest_node_id="b",
+            slowest_node_id=None,
         )
 
     async def test_a_failure_to_record_the_overrun_does_not_fail_the_run(self) -> None:
@@ -1557,9 +1557,9 @@ class TestTrinoShadowRun:
             ExecuteDAGInputs(team_id=7, dag_id="dag"),
             workflow_id=FIFTEEN_MINUTE_TIER_RUN,
             eligible=False,
-            duration=dt.timedelta(minutes=41),
+            duration=dt.timedelta(minutes=20),
             failing_node_ids=failing_node_ids,
-            failing_child_duration=dt.timedelta(minutes=20),
+            failing_child_duration=dt.timedelta(minutes=30),
             quality_blocked_node_ids=quality_blocked_node_ids,
         )
 

@@ -1,3 +1,4 @@
+import math
 import dataclasses
 from datetime import datetime, timedelta
 
@@ -30,6 +31,7 @@ from .utils import strip_hostname_from_error
 LOGGER = get_logger(__name__)
 
 NODE_LOCK_TIMEOUT = "5s"
+MINUTES_SHOWN_AS_HOURS = 120
 
 SKIPPED_REFRESH_EXPLANATION = "A run that takes longer than its schedule can skip the next refresh, so these models may update less often than set."
 
@@ -76,9 +78,17 @@ def _marked_views(inputs: RecordScheduleOverrunInputs, marked_node_ids: set[str]
     )
 
 
-def _overrun_title(overrun: ScheduleOverrun) -> str:
-    took = humanize_cadence(timedelta(minutes=round(overrun.duration.total_seconds() / 60)))
-    return f"Models set to refresh every {humanize_cadence(overrun.interval)} took {took} to run"
+def _run_length(duration: timedelta) -> str:
+    minutes = math.ceil(duration.total_seconds() / 60)
+    if minutes < MINUTES_SHOWN_AS_HOURS:
+        return humanize_cadence(timedelta(minutes=minutes))
+    return humanize_cadence(timedelta(hours=math.ceil(minutes / 60)))
+
+
+def overrun_title(overrun: ScheduleOverrun) -> str:
+    return (
+        f"Models set to refresh every {humanize_cadence(overrun.interval)} took {_run_length(overrun.duration)} to run"
+    )
 
 
 def _overrun_notification(
@@ -88,7 +98,7 @@ def _overrun_notification(
         team_id=inputs.team_id,
         notification_type=NotificationType.MATERIALIZATION_OVERRUN,
         priority=Priority.NORMAL,
-        title=_overrun_title(overrun)[:255],
+        title=overrun_title(overrun)[:255],
         body=SKIPPED_REFRESH_EXPLANATION,
         target_type=TargetType.TEAM,
         target_id=str(inputs.team_id),
@@ -137,3 +147,4 @@ async def record_schedule_overrun_activity(inputs: RecordScheduleOverrunInputs) 
         await LOGGER.aexception(
             f"Failed to record a schedule overrun for dag {inputs.dag_id}: {strip_hostname_from_error(str(e))}"
         )
+        raise

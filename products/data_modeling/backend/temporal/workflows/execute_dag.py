@@ -73,6 +73,7 @@ KILL_SWITCH_RECHECK_INTERVAL = dt.timedelta(minutes=2)
 
 TRINO_SHADOW_DAG_RUN_PATCH = "data-modeling-trino-shadow-dag-run"
 SCHEDULE_OVERRUN_PATCH = "data-modeling-schedule-overrun-notice"
+SLOWEST_SHARE_OF_RUN_TO_NAME = 0.5
 # Under a day, so a run that uses its whole budget still ends before the next daily shadow starts.
 TRINO_SHADOW_RUN_TIMEOUT = dt.timedelta(hours=23)
 
@@ -302,8 +303,12 @@ def _schedule_overrun_inputs(
     start_time: dt.datetime,
     node_results: list[NodeResult],
 ) -> RecordScheduleOverrunInputs:
-    timed = [result for result in node_results if result.duration_seconds is not None]
-    slowest = max(timed, key=lambda result: result.duration_seconds or 0, default=None)
+    slow_enough_to_name = [
+        result
+        for result in node_results
+        if (result.duration_seconds or 0) > duration_seconds * SLOWEST_SHARE_OF_RUN_TO_NAME
+    ]
+    slowest = max(slow_enough_to_name, key=lambda result: result.duration_seconds or 0, default=None)
     return RecordScheduleOverrunInputs(
         team_id=inputs.team_id,
         dag_id=inputs.dag_id,

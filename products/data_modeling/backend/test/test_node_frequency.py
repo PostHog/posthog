@@ -117,9 +117,9 @@ class TestFrequencyTargetAccessors(BaseTest):
 
 class TestLatestScheduleOverrun(SimpleTestCase):
     @staticmethod
-    def _properties(age: timedelta) -> dict:
+    def _properties(age: timedelta, duration: timedelta = M45) -> dict:
         node = Node(properties={})
-        stage_schedule_overrun(node, ScheduleOverrun(interval=M15, duration=M45, at=timezone.now() - age))
+        stage_schedule_overrun(node, ScheduleOverrun(interval=M15, duration=duration, at=timezone.now() - age))
         return node.properties
 
     @parameterized.expand(
@@ -127,12 +127,13 @@ class TestLatestScheduleOverrun(SimpleTestCase):
             ("an_hour_old", [timedelta(hours=1)], timedelta(hours=1)),
             ("two_days_old", [timedelta(days=2)], None),
             ("newest_of_several", [timedelta(days=2), timedelta(hours=3), timedelta(hours=1)], timedelta(hours=1)),
+            ("long_run_that_ended_in_the_last_day", [timedelta(hours=30)], timedelta(hours=30), timedelta(hours=12)),
         ]
     )
     def test_only_the_newest_overrun_from_the_last_day_is_shown(
-        self, _name: str, ages: list[timedelta], expected_age: timedelta | None
+        self, _name: str, ages: list[timedelta], expected_age: timedelta | None, duration: timedelta = M45
     ) -> None:
-        latest = latest_schedule_overrun(self._properties(age) for age in ages)
+        latest = latest_schedule_overrun(self._properties(age, duration) for age in ages)
 
         if expected_age is None:
             self.assertIsNone(latest)

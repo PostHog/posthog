@@ -9,12 +9,14 @@ from temporalio.testing import ActivityEnvironment
 from posthog.models import Organization, Team, User
 from posthog.sync import database_sync_to_async
 
+from products.data_modeling.backend.facade.contracts import ScheduleOverrun
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Node, NodeType
 from products.data_modeling.backend.logic.node_frequency import node_states_by_saved_query, set_declared_target
 from products.data_modeling.backend.temporal.activities import (
     RecordScheduleOverrunInputs,
     record_schedule_overrun_activity,
 )
+from products.data_modeling.backend.temporal.activities.notify_schedule_overrun import overrun_title
 from products.notifications.backend.facade.api import TargetType
 
 ACTIVITY_MODULE = "products.data_modeling.backend.temporal.activities.notify_schedule_overrun"
@@ -66,6 +68,29 @@ def _access_allowing(views_by_user: dict[int, set[str]]) -> type:
             return obj.name in self._views
 
     return FakeAccess
+
+
+@pytest.mark.parametrize(
+    "interval,duration,expected",
+    [
+        pytest.param(
+            timedelta(minutes=15),
+            timedelta(minutes=15, seconds=10),
+            "Models set to refresh every 15 minutes took 16 minutes to run",
+            id="just_over_the_interval",
+        ),
+        pytest.param(
+            timedelta(hours=12),
+            timedelta(hours=13, minutes=5),
+            "Models set to refresh every 12 hours took 14 hours to run",
+            id="hours_long",
+        ),
+    ],
+)
+def test_the_title_never_shows_a_run_as_short_as_its_interval(
+    interval: timedelta, duration: timedelta, expected: str
+) -> None:
+    assert overrun_title(ScheduleOverrun(interval=interval, duration=duration, at=datetime.now(UTC))) == expected
 
 
 @pytest.mark.asyncio
@@ -149,6 +174,20 @@ class TestRecordScheduleOverrun:
 
         assert allowed.id in recipients
         assert denied.id not in recipients
+
+    async def test_a_failure_is_raised_so_temporal_retries_it(
+        self, activity_environment: ActivityEnvironment, ateam: Team, adag: DAG, auser: User
+    ) -> None:
+        node = await _view_node(ateam, adag, auser, "orders")
+
+        with (
+            unittest.mock.patch(f"{ACTIVITY_MODULE}.create_notification", side_effect=RuntimeError("database gone")),
+            pytest.raises(RuntimeError),
+        ):
+            await activity_environment.run(
+                record_schedule_overrun_activity,
+                _inputs(ateam, adag, [node], node, run_started_at=datetime.now(UTC).isoformat()),
+            )
 
     async def test_an_unnamed_notice_only_reaches_members_who_can_open_a_marked_view(
         self,
