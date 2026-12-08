@@ -61,7 +61,7 @@ export function SystemStatus(): JSX.Element {
             {
                 key: 'staff_users',
                 label: 'Staff Users',
-                content: <StaffUsersTab />,
+                content: <StaffUsersTab adminPortalEnabled={preflight?.admin_portal_enabled} />,
             },
         ])
     }

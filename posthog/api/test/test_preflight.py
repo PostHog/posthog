@@ -155,18 +155,25 @@ class TestPreflight(APIBaseTest, QueryMatchingTest):
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == self.preflight_dict()
 
-    def test_preflight_request(self):
+    @parameterized.expand(
+        [("member", False, True), ("staff_portal_enabled", True, True), ("staff_portal_disabled", True, False)]
+    )
+    def test_preflight_request(self, _name: str, is_staff: bool, portal_enabled: bool) -> None:
+        self.user.is_staff = is_staff
+        self.user.save(update_fields=["is_staff"])
         with self.is_cloud(False):
             with self.settings(
                 INSTANCE_PREFERENCES=self.instance_preferences(debug_queries=True),
                 OBJECT_STORAGE_ENABLED=False,
+                ADMIN_PORTAL_ENABLED=portal_enabled,
             ):
                 response = self.client.get("/_preflight/")
                 assert response.status_code == status.HTTP_200_OK
                 response = response.json()
                 available_timezones = cast(dict, response).pop("available_timezones")
 
-                assert response == self.preflight_authenticated_dict()
+                expected = {"admin_portal_enabled": portal_enabled} if is_staff else {}
+                assert response == self.preflight_authenticated_dict(expected)
                 assert {"Europe/Moscow": 3, "UTC": 0}.items() <= available_timezones.items()
 
     @patch("posthog.storage.object_storage._client")

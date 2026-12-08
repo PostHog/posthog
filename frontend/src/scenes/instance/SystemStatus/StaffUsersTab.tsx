@@ -5,21 +5,23 @@ import { LemonDivider, Link } from '@posthog/lemon-ui'
 import { LemonTable, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
 import { LemonTag } from 'lib/lemon-ui/LemonTag/LemonTag'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
+import { isObject } from 'lib/utils/guards'
 import { userLogic } from 'scenes/userLogic'
 
-import { UserBasicApi } from '~/generated/core/api.schemas'
+import type { UserApi } from '~/generated/core/api.schemas'
 
 import { staffUsersLogic } from './staffUsersLogic'
 
-export function StaffUsersTab(): JSX.Element {
+export function StaffUsersTab({ adminPortalEnabled }: { adminPortalEnabled?: boolean }): JSX.Element {
     const { user: myself } = useValues(userLogic)
     const { staffUsers, staffUsersLoading } = useValues(staffUsersLogic)
 
-    const columns: LemonTableColumns<UserBasicApi> = [
+    const columns: LemonTableColumns<UserApi> = [
         {
             key: 'profile_picture',
             render: function ProfilePictureRender(_, user) {
-                return <ProfilePicture user={user} />
+                const config = user.hedgehog_config
+                return <ProfilePicture user={{ ...user, hedgehog_config: isObject(config) ? config : null }} />
             },
             width: 32,
         },
@@ -61,9 +63,17 @@ export function StaffUsersTab(): JSX.Element {
             </div>
             <LemonDivider className="mb-4" />
             <div className="mb-4">
-                <Link to="/admin/posthog/user/" disableClientSideRouting data-attr="manage-staff-access">
-                    Manage staff access in Django admin
-                </Link>
+                {adminPortalEnabled && (
+                    <Link to="/admin/posthog/user/" disableClientSideRouting data-attr="manage-staff-access">
+                        Manage staff access in Django admin
+                    </Link>
+                )}
+                {adminPortalEnabled === false && (
+                    <span>
+                        To manage staff access, set <code>ADMIN_PORTAL_ENABLED=1</code> on the web service and restart
+                        it to enable Django admin.
+                    </span>
+                )}
             </div>
             <LemonTable dataSource={staffUsers} columns={columns} loading={staffUsersLoading} rowKey="uuid" />
         </div>

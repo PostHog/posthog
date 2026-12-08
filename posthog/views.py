@@ -283,6 +283,9 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
             else None,
         }
 
+        if request.user.is_staff:
+            response["admin_portal_enabled"] = getattr(settings, "ADMIN_PORTAL_ENABLED", False)
+
     return JsonResponse(response)
 
 

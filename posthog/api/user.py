@@ -813,7 +813,7 @@ class UserSerializer(serializers.ModelSerializer):
 
         return password
 
-    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+    def validate(self, attrs: dict[str, object]) -> dict[str, object]:
         if "is_staff" in self.initial_data:
             raise exceptions.PermissionDenied("Manage staff access in Django admin.")
         return super().validate(attrs)
