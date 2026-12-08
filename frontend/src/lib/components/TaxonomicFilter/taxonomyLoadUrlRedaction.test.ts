@@ -14,8 +14,12 @@ const SENT = {
     $session_entry_pathname: '/project/1/person/a%40example.com',
     $referrer: 'https://app.example.com/project/1/persons?search=a%40example.com',
     $session_entry_gclid: 'click-id',
+    $active_feature_flags: ['billing-access'],
+    '$feature/billing-access': true,
     current_total_amount_usd: 120,
 }
+
+const SET = { $initial_utm_source: 'newsletter' }
 
 describe('limitTaxonomyLoadProperties', () => {
     it.each([
@@ -27,10 +31,16 @@ describe('limitTaxonomyLoadProperties', () => {
                 $session_id: 'session',
                 $groups: { project: 'p1', organization: 'o1' },
             },
+            undefined,
         ],
-        ['$pageview', SENT],
-    ])('sends %s with %o', (event, expected) => {
-        const result = limitTaxonomyLoadProperties({ event, properties: SENT } as unknown as CaptureResult)
+        ['$pageview', SENT, SET],
+    ])('sends %s with %o', (event, expected, expectedSet) => {
+        const result = limitTaxonomyLoadProperties({
+            event,
+            properties: SENT,
+            $set: SET,
+        } as unknown as CaptureResult)
         expect(result?.properties).toEqual(expected)
+        expect(result?.$set).toEqual(expectedSet)
     })
 })
