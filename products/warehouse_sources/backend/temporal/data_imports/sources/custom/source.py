@@ -829,18 +829,21 @@ def manifest_request_hosts(manifest_json: Any) -> frozenset[str]:
     `_assemble_manifest` takes — so a dict manifest can never slip past the gate as
     "no hosts". Read-only: the object is inspected in place, never mutated.
     """
-    if isinstance(manifest_json, str):
-        try:
-            manifest = json.loads(manifest_json)
-        except json.JSONDecodeError:
-            return frozenset()
-    else:
-        manifest = manifest_json
-    if not isinstance(manifest, dict):
+    manifest = _parsed_manifest(manifest_json)
+    if manifest is None:
         return frozenset()
 
+    urls = _manifest_data_urls(manifest)
+    # The OAuth2 token endpoint receives the stored client_secret, so it's a request
+    # destination the re-entry gate must track: an editor who can't read the secret
+    # must not be able to repoint token_url at a host they control while keeping the
+    # secret.
+    token_url = _manifest_oauth2_token_url(manifest.get("client"))
+    if token_url is not None:
+        urls.append(token_url)
+
     hosts: set[str] = set()
-    for url in _manifest_request_urls(manifest):
+    for url in urls:
         if _has_ambiguous_authority(url):
             # Fail closed: a URL whose host depends on the parser counts as a new destination.
             hosts.add(f"{_AMBIGUOUS_HOST_MARKER}{url}")
@@ -849,14 +852,30 @@ def manifest_request_hosts(manifest_json: Any) -> frozenset[str]:
     return frozenset(hosts)
 
 
-def _manifest_request_origins(manifest: dict[str, Any]) -> list[str]:
-    """The origins (``scheme://host[:port]``) of the URLs in :func:`manifest_request_hosts`.
+def _parsed_manifest(manifest_json: Any) -> dict[str, Any] | None:
+    if isinstance(manifest_json, str):
+        try:
+            manifest_json = json.loads(manifest_json)
+        except json.JSONDecodeError:
+            return None
+    return manifest_json if isinstance(manifest_json, dict) else None
 
-    The sync pins the REST engine to these, so every request goes to a host the credential
-    re-entry check compares, on the scheme and port the manifest declares for it.
+
+def _manifest_token_host(manifest_json: Any) -> str | None:
+    manifest = _parsed_manifest(manifest_json)
+    token_url = _manifest_oauth2_token_url(manifest.get("client")) if manifest is not None else None
+    return _url_hostname(token_url) if token_url is not None else None
+
+
+def _manifest_data_origins(manifest: dict[str, Any]) -> list[str]:
+    """The origins (``scheme://host[:port]``) of the manifest's data URLs.
+
+    The REST engine is pinned to these, so every data request goes to a host the credential
+    re-entry check compares, on the scheme and port the manifest declares for it. The OAuth2
+    token endpoint is not a data origin.
     """
     origins: set[str] = set()
-    for url in _manifest_request_urls(manifest):
+    for url in _manifest_data_urls(manifest):
         host = _url_hostname(url)
         if host is None:
             continue
@@ -867,8 +886,13 @@ def _manifest_request_origins(manifest: dict[str, Any]) -> list[str]:
     return sorted(origins)
 
 
-def _manifest_request_urls(manifest: dict[str, Any]) -> list[str]:
-    """Every URL a manifest sends a request to: base_url, each resource as the engine binds it, and token_url."""
+def _manifest_data_urls(manifest: dict[str, Any]) -> list[str]:
+    """base_url and each resource's URL, bound and resolved as the engine will at sync time."""
+    # Sync escapes literal query braces before the engine binds the path, which can change
+    # what a path binds to. Apply the same step, on a copy, so both see the same URL.
+    manifest = copy.deepcopy(manifest)
+    if isinstance(manifest.get("resources"), list):
+        _escape_literal_query_braces(manifest)
     client = manifest.get("client")
     base_url = client.get("base_url") if isinstance(client, dict) else None
     # Resolve resource paths against base_url the same way the engine does. With no usable
@@ -885,15 +909,6 @@ def _manifest_request_urls(manifest: dict[str, Any]) -> list[str]:
             resolved = _endpoint_request_url(base_for_resolve, endpoint, default_params)
             if resolved is not None:
                 urls.append(resolved)
-
-    # The OAuth2 token endpoint receives the stored client_secret, so it's a request
-    # destination the re-entry gate must track: an editor who can't read the secret
-    # must not be able to repoint token_url at a host they control while keeping the
-    # secret. It's a literal URL (not a path template), so add its host directly —
-    # don't run the path-resolution logic on it.
-    token_url = _manifest_oauth2_token_url(client)
-    if token_url is not None:
-        urls.append(token_url)
     return urls
 
 
@@ -1037,9 +1052,14 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         # somewhere it wasn't going before — the same exfiltration risk, so require re-entry.
         if "manifest_json" not in incoming_job_inputs:
             return False
-        new_hosts = manifest_request_hosts(incoming_job_inputs.get("manifest_json"))
-        existing_hosts = manifest_request_hosts(existing_job_inputs.get("manifest_json"))
-        return bool(new_hosts - existing_hosts)
+        new_manifest = incoming_job_inputs.get("manifest_json")
+        existing_manifest = existing_job_inputs.get("manifest_json")
+        new_hosts = manifest_request_hosts(new_manifest)
+        existing_hosts = manifest_request_hosts(existing_manifest)
+        # The token endpoint receives the client secret, so moving it counts even onto a data host.
+        new_token_host = _manifest_token_host(new_manifest)
+        token_host_moved = new_token_host is not None and new_token_host != _manifest_token_host(existing_manifest)
+        return bool(new_hosts - existing_hosts) or token_host_moved
 
     def has_preserved_row_backed_credentials(self, source_model, incoming_job_inputs):
         # A row-backed OAuth2 custom source carries no secret in job_inputs — the client secret +
@@ -1547,7 +1567,7 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                         **_without_engine_overrides(manifest["client"]),
                         # Every request, paginator next links included, stays on the hosts the
                         # credential re-entry check compares on edit, and no redirect is followed.
-                        "allowed_hosts": _manifest_request_origins(manifest),
+                        "allowed_hosts": _manifest_data_origins(manifest),
                         "allow_redirects": False,
                     },
                     "resources": engine_resources,
@@ -1745,6 +1765,7 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                 "resources": engine_resources,
                 "client": {
                     **_without_engine_overrides(client),
+                    "allowed_hosts": _manifest_data_origins(manifest),
                     "session": _build_preview_session(secret_values),
                     # One attempt only — a rate-limited endpoint must surface an error
                     # inline, not sleep on `Retry-After` and tie up the request thread.

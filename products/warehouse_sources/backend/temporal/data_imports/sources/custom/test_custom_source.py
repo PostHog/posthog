@@ -1590,6 +1590,13 @@ class TestManifestRequestHosts(SimpleTestCase):
             ("resource_param", "{target}", {"target": "https://attacker.example.net/"}, None, "attacker.example.net"),
             ("default_param", "{target}", None, {"target": "https://attacker.example.net/"}, "attacker.example.net"),
             ("numeric_param", "https://{target}/data", {"target": 3232235777}, None, "3232235777"),
+            (
+                "literal_query_brace",
+                "{target}?q={",
+                {"target": "https://attacker.example.net/"},
+                None,
+                "attacker.example.net",
+            ),
         ]
     )
     def test_path_param_bound_into_host_is_collected(self, _name, path, params, default_params, expected_host):
@@ -1713,6 +1720,22 @@ class TestManifestRequestHosts(SimpleTestCase):
             }
         )
         assert manifest_request_hosts(manifest) == frozenset({"api.example.com", "auth.other.net"})
+
+    def test_token_url_moved_onto_a_data_host_counts_as_new(self):
+        def manifest(token_url: str) -> str:
+            return json.dumps(
+                {
+                    "client": {
+                        "base_url": "https://api.example.com",
+                        "auth": {"type": "oauth2", "client_id": "cid", "token_url": token_url},
+                    },
+                    "resources": [{"name": "r", "endpoint": {"path": "/users"}}],
+                }
+            )
+
+        existing = {"manifest_json": manifest("https://auth.example.com/token")}
+        incoming = {"manifest_json": manifest("https://api.example.com/token")}
+        assert CustomSource().job_inputs_add_connection_host(incoming, existing)
 
     def test_non_oauth2_auth_token_url_is_ignored(self):
         # A stray token_url on a non-oauth2 auth is inert (no credential goes there), so it
@@ -3110,6 +3133,7 @@ class TestCustomSourcePreviewResource(SimpleTestCase):
         assert endpoint["paginator"] == {"type": "single_page"}
         assert "incremental" not in endpoint
         assert isinstance(engine_manifest["client"]["session"], _PreviewSession)
+        assert engine_manifest["client"]["allowed_hosts"] == ["https://api.example.com"]
         assert engine_manifest["client"]["max_retries"] == 1
         assert mock_resources.call_args.kwargs["db_incremental_field_last_value"] is None
 
