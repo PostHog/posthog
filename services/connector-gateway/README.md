@@ -46,7 +46,8 @@ A handler returns the action's result model. Its failures map like this:
 ### Deadline
 
 pyarrow cannot read the gRPC deadline, so the router sends the remaining budget in the `x-connector-deadline-ms` header.
-The worker uses the smallest of that budget, the request's `deadline_seconds` and the action's `timeout_seconds`.
+The worker uses the smallest of that budget, the request's `deadline_seconds` and the action's hard cap (`max_timeout_seconds`).
+The action's `timeout_seconds` is only the default deadline that Django sends.
 Without the header, it uses the smaller of the last two.
 
 ### Authentication
