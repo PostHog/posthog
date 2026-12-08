@@ -497,8 +497,8 @@ class TestSearch(APIBaseTest):
 
         assert len(ctx_with) - len(ctx_without) >= 13
         # One query for the unioned entities, and one each for the actions, dashboards, workflows and canvases merged in through their facades.
-        # The canvas search also resolves the project's canonical team when no request viewer is passed.
-        assert len(ctx_without) == 6
+        # The canvas search also resolves the project's canonical team twice: once for its viewer and once to check its scope.
+        assert len(ctx_without) == 7
 
     def test_search_entities_returns_total_count(self):
         for i in range(5):
@@ -628,7 +628,7 @@ class TestSearchAccessLevels(APIBaseTest):
 
         assert response.status_code == 200
         assert response.json()["counts"]["canvas"] == 1
-        assert self._levels_by_result_id(response, "canvas") == {str(allowed_id): "editor"}
+        assert self._levels_by_result_id(response, "canvas") == {str(allowed_id): None}
 
     def _levels_by_result_id(self, response, entity_type: str) -> dict[str, str | None]:
         return {

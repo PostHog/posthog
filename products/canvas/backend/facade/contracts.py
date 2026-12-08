@@ -35,7 +35,6 @@ class CanvasSearchHit:
 
     id: UUID
     name: str | None
-    created_by_id: int | None
     rank: float | None
 
 

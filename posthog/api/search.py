@@ -38,7 +38,6 @@ from posthog.oauth_provenance import is_sandbox_oauth_request
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl, model_to_resource
 from products.actions.backend.facade.api import search_actions
-from products.authorization.backend.presentation.access_levels import object_access_levels
 from products.canvas.backend.facade.contracts import CanvasViewer
 from products.canvas.backend.facade.search import search_canvases
 from products.cohorts.backend.models.cohort import Cohort
@@ -204,23 +203,14 @@ def _search_canvases(
             sandbox_task_id=None,
         )
     found = search_canvases(project_id=project_id, viewer=viewer, query=query, limit=limit, include_count=include_count)
-    access_levels = (
-        object_access_levels(
-            resource="canvas",
-            team_id=viewer.team_id,
-            objects=[(str(hit.id), hit.created_by_id) for hit in found.hits],
-            access_control=access_control,
-        )
-        if with_access_levels
-        else {}
-    )
     results: list[dict[str, Any]] = []
     for hit in found.hits:
         result: dict[str, Any] = {"type": CANVAS_ENTITY, "result_id": str(hit.id), "extra_fields": {"name": hit.name}}
         if query:
             result["rank"] = hit.rank
+        # Canvas search leaves out every canvas the user may not view, and core has no SDK call that names a level.
         if with_access_levels:
-            result["user_access_level"] = access_levels.get(str(hit.id))
+            result["user_access_level"] = None
         results.append(result)
     return results, found.total_count
 

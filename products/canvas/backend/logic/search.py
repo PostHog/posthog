@@ -5,6 +5,7 @@ from typing import Any
 from django.db.models import F
 
 from posthog.helpers.full_text_search import build_rank
+from posthog.models.scoping.manager import resolve_effective_team_id
 
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import ResourceType
@@ -21,6 +22,9 @@ SEARCH_RANK_THRESHOLD = 0.05
 def search(
     *, project_id: int, viewer: CanvasViewer, query: str | None, limit: int, include_count: bool
 ) -> CanvasSearchResults:
+    # The access rules below are read for `project_id` but do not narrow rows to it, so the two scopes must agree.
+    if resolve_effective_team_id(project_id) != viewer.team_id:
+        return CanvasSearchResults(hits=[], total_count=0)
     queryset = authorized_canvases(viewer, CanvasAccess.READ).filter(**Canvas.FILED_ANALYSIS_FILTER)
     queryset = filter_queryset(
         queryset,
@@ -33,9 +37,9 @@ def search(
     else:
         queryset = queryset.order_by(F("name").asc(nulls_first=True))
     total_count = queryset.count() if include_count else 0
-    fields = ["id", "name", "created_by_id", "rank"] if query else ["id", "name", "created_by_id"]
+    fields = ["id", "name", "rank"] if query else ["id", "name"]
     hits = [
-        CanvasSearchHit(id=row["id"], name=row["name"], created_by_id=row["created_by_id"], rank=row.get("rank"))
+        CanvasSearchHit(id=row["id"], name=row["name"], rank=row.get("rank"))
         for row in queryset[:limit].values(*fields)
     ]
     return CanvasSearchResults(hits=hits, total_count=total_count)
