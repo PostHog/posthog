@@ -825,20 +825,31 @@ class WorkloadAccessTokenAuthentication(ActivityCredentialMixin, authentication.
         )
 
     @staticmethod
-    def _active_policy_version(team_id: int, policy_id: str) -> str:
-        """The enabled policy's version, or an empty string when it is disabled or gone."""
+    def _active_policy(team_id: int, policy_id: str) -> dict[str, str]:
+        """The enabled policy's `version` and `service_account_uuid` (empty when it has none), or an empty dict
+        when it is disabled or gone."""
         cache_key = workload_trust_policy_active_cache_key(policy_id)
         # The cache only spares a query, so a cache outage falls back to the database.
         cached = get_safe_cache(cache_key)
-        if cached is not None:
+        if isinstance(cached, dict):
             return cached
         # The exchange only mints tokens for a project's own team, so the id is already canonical.
         policy = (
-            WorkloadTrustPolicy.objects.for_team(team_id, canonical=True).filter(pk=policy_id, enabled=True).first()
+            WorkloadTrustPolicy.objects.for_team(team_id, canonical=True)
+            .filter(pk=policy_id, enabled=True)
+            .select_related("service_account")
+            .first()
         )
-        version = workload_trust_policy_version(policy) if policy else ""
-        safe_cache_set(cache_key, version, WORKLOAD_TRUST_POLICY_ACTIVE_CACHE_SECONDS)
-        return version
+        active = (
+            {
+                "version": workload_trust_policy_version(policy),
+                "service_account_uuid": str(policy.service_account.uuid) if policy.service_account else "",
+            }
+            if policy
+            else {}
+        )
+        safe_cache_set(cache_key, active, WORKLOAD_TRUST_POLICY_ACTIVE_CACHE_SECONDS)
+        return active
 
     @classmethod
     def verify_access_token(cls, token: str) -> VerifiedWorkloadAccessToken:
@@ -876,10 +887,16 @@ class WorkloadAccessTokenAuthentication(ActivityCredentialMixin, authentication.
         if not isinstance(team_id, int):
             raise AuthenticationFailed(detail="Workload access token is invalid.")
         policy_id = str(claims["policy_id"])
-        active_version = cls._active_policy_version(team_id, policy_id)
-        if not active_version or active_version != str(claims.get("policy_version") or ""):
+        active = cls._active_policy(team_id, policy_id)
+        if not active or active["version"] != str(claims.get("policy_version") or ""):
             raise AuthenticationFailed(
                 detail="The workload trust policy behind this token was changed, disabled or deleted. Exchange a new OIDC token."
+            )
+        # A server that predates service accounts mints tokens that act as an owner, with the current version.
+        # Once the policy names an account, only a token that acts as that account is accepted.
+        if active["service_account_uuid"] and active["service_account_uuid"] != str(claims["user_uuid"]):
+            raise AuthenticationFailed(
+                detail="This workload token doesn't act as the service account its trust policy names. Exchange a new OIDC token."
             )
 
         # The token acts as the policy's service account or as an owner, so it stops working as soon as that
