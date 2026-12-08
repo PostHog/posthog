@@ -9,7 +9,7 @@ AI data lives in two places with different retention:
 - `events` keeps the metadata (model, provider, tokens, cost, latency, error flags, trace and span IDs) for the project's normal event retention.
 - `posthog.ai_events` keeps the large content fields (`$ai_input`, `$ai_output`, `$ai_output_choices`, `$ai_tools`, `$ai_input_state`, `$ai_output_state`) for 30 days by default.
 
-So a trace older than 30 days still shows up with its costs and timings, but its prompts and outputs are empty. That means the content aged out, not that the call sent nothing. For trends, costs or counts over longer periods, query the metadata on `events` with `execute-sql` or `query-trends`.
+So a trace older than the content retention window still shows up with its costs and timings, but its prompts and outputs are empty. That means the content aged out, not that the call sent nothing. For trends, costs or counts over longer periods, query the metadata on `events` with `execute-sql` or `query-trends`.
 
 Use cases:
 
