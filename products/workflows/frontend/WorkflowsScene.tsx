@@ -21,7 +21,6 @@ import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ProductIntentContext, ProductKey } from '~/queries/schema/schema-general'
 import { AccessControlLevel, AccessControlResourceType, Breadcrumb } from '~/types'
 
-import { AdventEntry } from './AdventCalendar/entry/AdventEntry'
 import { EmailSuspensionBanner } from './EmailSuspensionBanner'
 import { workflowsEmptyState } from './emptyState/workflowsEmptyState'
 import { EngagementEventsBanner } from './EngagementEventsBanner'
@@ -30,8 +29,8 @@ import { MessagingTabActions } from './MessagingTabActions'
 import { isMessagingSetupTab } from './messagingTabs'
 import { ImportFromAnotherToolButton } from './OptOuts/ImportFromAnotherToolButton'
 import { ProviderImportModal } from './OptOuts/ProviderImportModal'
+import { ProviderImportRunBanner } from './OptOuts/ProviderImportRunBanner'
 import { SendCalendar } from './SendCalendar/SendCalendar'
-import { SendCalendarTabLabel } from './SendCalendar/SendCalendarTabLabel'
 import { MessagingSetupTabLabel } from './setupGuide/MessagingSetupTabLabel'
 import { WorkflowsOnboardingWizard } from './setupGuide/wizard/WorkflowsOnboardingWizard'
 import { useMessagingSurfaceArrival } from './useMessagingSurfaceArrival'
@@ -159,9 +158,6 @@ export const workflowsSceneLogic = kea<workflowsSceneLogicType>([
                 }
             },
             [urls.workflows(':tab' as WorkflowsSceneTab)]: ({ tab }) => {
-                if (urls.workflows(tab as WorkflowsSceneTab) === urls.workflowsAdventCalendar()) {
-                    return
-                }
                 // A shared link often drops the tab segment, so `/workflows/<id>` lands here with the id as the tab.
                 if (tab && isUUIDLike(tab)) {
                     router.actions.replace(urls.workflow(tab, 'workflow'), router.values.searchParams)
@@ -217,6 +213,7 @@ export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
         link: urls.workflows(),
     }
     const showsNewWorkflowButton = isWorkflowListTab(currentTab)
+    const importEntryPoint = currentTab === 'templates' ? 'templates' : 'workflows'
     const onNewWorkflow = (): void => {
         void addProductIntent({
             product_type: ProductKey.WORKFLOWS,
@@ -248,7 +245,7 @@ export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
                     <>
                         {showsNewWorkflowButton && (
                             <ImportFromAnotherToolButton
-                                entryPoint={currentTab === 'templates' ? 'templates' : 'workflows'}
+                                entryPoint={importEntryPoint}
                                 // pinned: data-attr predates the shared import window
                                 dataAttr="workflows-import-customerio"
                             />
@@ -281,7 +278,7 @@ export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
                 }
             />
             <ProviderImportModal />
-            <AdventEntry />
+            <ProviderImportRunBanner entryPoint={importEntryPoint} />
             <EmailSuspensionBanner />
             <EngagementEventsBanner />
             <LemonTabs<WorkflowsTopTab>
@@ -289,7 +286,7 @@ export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
                 tabs={[
                     workflowsTab,
                     {
-                        label: <SendCalendarTabLabel />,
+                        label: 'Calendar',
                         key: 'calendar',
                         link: urls.workflows('calendar'),
                         content: <SendCalendar />,

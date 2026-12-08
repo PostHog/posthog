@@ -16,6 +16,7 @@ import {
 import { GridLayout } from 'react-grid-layout'
 import type { Layout, LayoutItem } from 'react-grid-layout'
 
+import { MAX_TILE_ROWS } from '../dashboard/document/dashboardSchema'
 import {
     GRID,
     type Tile,
@@ -105,12 +106,13 @@ function toLayout(tiles: Tile[], sizeOf: SizeOf, isMovable?: (tile: Tile) => boo
             if (tile.panel.collapsed) {
                 return { ...item, minH: item.h, maxH: item.h, resizeHandles: ALL_HANDLES }
             }
-            return { ...item, minH: contentRows(tile.panel), maxH: undefined, resizeHandles: ALL_HANDLES }
+            const minH = contentRows(tile.panel)
+            return { ...item, minH, maxH: Math.max(minH, MAX_TILE_ROWS), resizeHandles: ALL_HANDLES }
         }
         const content = {
             ...item,
             minH: panelSize(tile.panel, sizeOf).minH,
-            maxH: undefined,
+            maxH: MAX_TILE_ROWS,
             resizeHandles: ALL_HANDLES,
         }
         return isMovable && !isMovable(tile)

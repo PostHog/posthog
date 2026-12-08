@@ -21,12 +21,14 @@ if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 
 
-def is_schema_flag_enabled(schema: ExternalDataSchema, flag: str) -> bool:
+def is_schema_flag_enabled(schema: ExternalDataSchema, flag: str, *, raise_on_error: bool = False) -> bool:
     """Evaluate a rollout flag for this schema.
 
     `schema_id`, `team_id`, and `source_type` are passed as person properties so the flag can be
     released to a single table — set a release condition `schema_id = <id>` to dogfood a feature
     on one schema before rolling out by team/org/project.
+
+    ``raise_on_error`` behaves as it does in `is_team_flag_enabled`.
     """
     return _is_flag_enabled_for_team(
         schema.team_id,
@@ -36,6 +38,7 @@ def is_schema_flag_enabled(schema: ExternalDataSchema, flag: str) -> bool:
             "team_id": str(schema.team_id),
             "source_type": schema.source.source_type,
         },
+        raise_on_error=raise_on_error,
     )
 
 
@@ -59,6 +62,45 @@ def is_source_flag_enabled(source: ExternalDataSource, flag: str) -> bool:
         flag,
         lambda: {"team_id": str(source.team_id), "source_type": source.source_type, "source_id": str(source.id)},
     )
+
+
+# Stops new sync runs, schema discovery, CDC capture, ad-hoc syncs and the API actions that reach the
+# source, for the source types it is released to. A run already past the lock finishes, and an
+# evaluation outage lets runs through.
+WAREHOUSE_SOURCES_PAUSED_FLAG = "warehouse-sources-paused"
+
+SOURCE_TYPE_PAUSED_MESSAGE = (
+    "PostHog has paused syncs for this type of source for now. Your synced data is kept, and syncs "
+    "start again on their own when the pause ends."
+)
+
+
+class SourceTypePausedError(Exception):
+    def __init__(self) -> None:
+        super().__init__(SOURCE_TYPE_PAUSED_MESSAGE)
+
+
+def is_source_type_paused(team_id: int, source_type: str) -> bool:
+    """Whether `WAREHOUSE_SOURCES_PAUSED_FLAG` stops this source type for this team.
+
+    Release the flag with a `source_type = <type>` condition, and add a `team_id` condition to pause
+    one team only. The check reads no database row. The distinct id names the source type rather
+    than a person, so a condition on stored person properties never applies. Never raises: an
+    evaluation failure means the source type is not paused.
+    """
+    try:
+        return bool(
+            posthoganalytics.feature_enabled(
+                WAREHOUSE_SOURCES_PAUSED_FLAG,
+                f"warehouse-source-type:{source_type}",
+                person_properties={"source_type": str(source_type), "team_id": str(team_id)},
+                only_evaluate_locally=False,
+                send_feature_flag_events=False,
+            )
+        )
+    except Exception as e:
+        capture_exception(e)
+        return False
 
 
 def _is_flag_enabled_for_team(

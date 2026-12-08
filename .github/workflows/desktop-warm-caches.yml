@@ -45,7 +45,7 @@ jobs:
         steps:
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: |
@@ -57,13 +57,13 @@ jobs:
 
             - name: Setup pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: pnpm/action-setup@v6.0.9
+              uses: pnpm/action-setup@v6.1.1
               with:
                   package_json_file: products/desktop/package.json
 
             - name: Setup Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.4.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: products/desktop/.node-version
 
@@ -117,7 +117,7 @@ jobs:
         steps:
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: |
@@ -129,13 +129,13 @@ jobs:
 
             - name: Setup pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: pnpm/action-setup@v6.0.9
+              uses: pnpm/action-setup@v6.1.1
               with:
                   package_json_file: products/desktop/package.json
 
             - name: Setup Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.4.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: products/desktop/.node-version
 

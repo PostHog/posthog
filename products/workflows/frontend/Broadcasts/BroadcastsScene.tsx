@@ -15,7 +15,6 @@ import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
-import { AdventEntry } from '../AdventCalendar/entry/AdventEntry'
 import { EmailSuspensionBanner } from '../EmailSuspensionBanner'
 import { EngagementEventsBanner } from '../EngagementEventsBanner'
 import { MessagingSetup } from '../MessagingSetup'
@@ -28,8 +27,8 @@ import {
 } from '../messagingTabs'
 import { ImportFromAnotherToolButton } from '../OptOuts/ImportFromAnotherToolButton'
 import { ProviderImportModal } from '../OptOuts/ProviderImportModal'
+import { ProviderImportRunBanner } from '../OptOuts/ProviderImportRunBanner'
 import { SendCalendar } from '../SendCalendar/SendCalendar'
-import { SendCalendarTabLabel } from '../SendCalendar/SendCalendarTabLabel'
 import { useMessagingSurfaceArrival } from '../useMessagingSurfaceArrival'
 import { NewWorkflowModal } from '../Workflows/NewWorkflowModal'
 import { BroadcastAudienceSuggestions } from './audienceSuggestions/BroadcastAudienceSuggestions'
@@ -107,7 +106,7 @@ export function BroadcastsScene(): JSX.Element {
                     )
                 }
             />
-            <AdventEntry />
+            <ProviderImportRunBanner entryPoint="broadcasts" />
             <EmailSuspensionBanner />
             <EngagementEventsBanner />
             <LemonTabs<'broadcasts' | 'calendar' | 'library' | 'messaging-setup'>
@@ -119,7 +118,7 @@ export function BroadcastsScene(): JSX.Element {
                 tabs={[
                     broadcastsTab,
                     {
-                        label: <SendCalendarTabLabel />,
+                        label: 'Calendar',
                         key: 'calendar',
                         link: urls.broadcasts('calendar'),
                         content: <SendCalendar />,

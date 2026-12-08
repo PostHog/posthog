@@ -31,7 +31,8 @@ class ShopWiredEndpointConfig:
     # Query param value for `sort` guaranteeing a stable ascending order while paginating.
     # `None` keeps the API default (creation-date order).
     sort_param: Optional[str] = None
-    # The order-statuses endpoint documents no pagination params, so it's fetched in one request.
+    # Order statuses, payment methods and product variations document no pagination params, so each
+    # is fetched in one request.
     paginated: bool = True
     fanout: DependentEndpointConfig | None = None
     page_size: int = PAGE_SIZE
@@ -79,6 +80,22 @@ SHOPWIRED_ENDPOINTS: dict[str, ShopWiredEndpointConfig] = {
         sort_param="date",
     ),
     "payouts": ShopWiredEndpointConfig(name="payouts", path="/shopwired-payments/payouts", sort_param="created_asc"),
+    "disputes": ShopWiredEndpointConfig(name="disputes", path="/shopwired-payments/disputes", sort_param="created_asc"),
+    "payment_methods": ShopWiredEndpointConfig(name="payment_methods", path="/payment-methods", paginated=False),
+    "sales": ShopWiredEndpointConfig(name="sales", path="/sales"),
+    "product_reviews": ShopWiredEndpointConfig(
+        name="product_reviews",
+        path="/products/{product_id}/reviews",
+        primary_keys=["product_id", "id"],
+        sort_param="created_asc",
+        fanout=DependentEndpointConfig(
+            parent_name="products",
+            resolve_param="product_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "product_id"},
+        ),
+    ),
 }
 
 ENDPOINTS = tuple(SHOPWIRED_ENDPOINTS.keys())

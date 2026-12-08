@@ -21,6 +21,7 @@ import { createInvocationResult } from '../../../utils/invocation-utils'
 import { HogInputsService } from '../../hog-inputs.service'
 import { ActionHandlerOptions } from '../../hogflows/actions/action.interface'
 import { SandboxEmailAction, SandboxEmailStepResult } from '../../hogflows/actions/email_sandbox'
+import { SesBucket } from '../../job-queue/job-queue-rate-limited-postgres-v2'
 import { RecipientTokensService } from '../recipient-tokens.service'
 import { capturedAnalytics, capturedFor, sandboxEventsCapturedInMemory } from './_tests/captured-analytics'
 import { SES_REJECTED, SES_SERVER_ERROR, SES_THROTTLE } from './_tests/fake-ses-endpoint'
@@ -31,7 +32,7 @@ import { SandboxEmailEvents } from './sandbox-email-events'
 import { SANDBOX_TEST_SEND_PATH, SandboxEmailTestRouteDeps, sandboxEmailTestRouter } from './sandbox-email-test-route'
 import { SandboxEmailTester, SandboxEmailTesterDeps } from './sandbox-email-tester'
 import { deliveredAddressReader } from './sandbox-render'
-import { SandboxSesBucket, sandboxTestSendBucket } from './sandbox-ses-bucket'
+import { sandboxTestSendBucket } from './sandbox-ses-bucket'
 
 describe('sandbox email test sends', () => {
     const world = useSandboxWorld()
@@ -262,7 +263,7 @@ describe('sandbox email test sends', () => {
         expect(world.ses.attempts).toBe(2)
     })
 
-    it.each<[string, (bucket: SandboxSesBucket) => Promise<unknown>, SandboxEmailStepResult, SandboxEmailStepResult]>([
+    it.each<[string, (bucket: SesBucket) => Promise<unknown>, SandboxEmailStepResult, SandboxEmailStepResult]>([
         [
             'the SES send rate refused it',
             (bucket) => world.takeSlotsLeft(bucket),
@@ -284,7 +285,7 @@ describe('sandbox email test sends', () => {
         [
             'SES failed in a way that may have sent it',
             () => Promise.resolve(world.ses.replyNext(SES_SERVER_ERROR)),
-            { status: 'pending', reason: 'ses_transient' },
+            { status: 'failed', reason: 'ses_outcome_unknown' },
             { status: 'skipped', reason: 'daily_cap_reached' },
         ],
     ])(

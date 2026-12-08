@@ -2,10 +2,13 @@ from typing import Any
 
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import TestCase
 
 from parameterized import parameterized
 from structlog.testing import capture_logs
+
+from posthog.models.organization import Organization
+from posthog.models.team import Team
 
 from products.autoresearch.backend.limits import (
     DEFAULT_MAX_ITERATIONS_PER_RUN,
@@ -16,6 +19,7 @@ from products.autoresearch.backend.limits import (
     TeamLimits,
     limits_for_team,
 )
+from products.autoresearch.backend.models import AutoresearchProjectSettings
 
 TEAM_ID = 7
 
@@ -23,7 +27,12 @@ LIMITS_PAYLOAD = {"team_configs": {str(TEAM_ID): {"max_training_runs_per_day": 1
 ACCESS_PAYLOAD = {"team_configs": {str(TEAM_ID): {"max_training_runs_per_day": 5}}}
 
 
-class TestLimitsForTeam(SimpleTestCase):
+class TestLimitsForTeam(TestCase):
+    @classmethod
+    def setUpTestData(cls) -> None:
+        # The stored cap is read through the team-scoped manager, which needs the team to exist.
+        Team.objects.create(pk=TEAM_ID, organization=Organization.objects.create(name="org"))
+
     def _limits(self, payloads: dict[str, Any], *, cloud: bool = False) -> TeamLimits:
         with (
             patch(
@@ -93,6 +102,7 @@ class TestLimitsForTeam(SimpleTestCase):
             max_iterations_per_run=12,
             max_live_pipelines=4,
             max_training_spend_usd_per_month=250,
+            training_spend_ceiling_usd_per_month=250,
             sources=LimitSources(
                 max_training_runs_per_day=LimitSource.PROJECT,
                 max_iterations_per_run=LimitSource.DEFAULT,
@@ -100,3 +110,24 @@ class TestLimitsForTeam(SimpleTestCase):
                 max_training_spend_usd_per_month=LimitSource.PROJECT,
             ),
         )
+
+    @parameterized.expand(
+        [
+            ("no_stored_cap", None, 250, LimitSource.PROJECT),
+            ("below_the_ceiling", 40, 40, LimitSource.PROJECT_SETTING),
+            ("zero_turns_training_off", 0, 0, LimitSource.PROJECT_SETTING),
+            ("above_the_ceiling_cannot_raise_it", 900, 250, LimitSource.PROJECT),
+        ]
+    )
+    def test_a_stored_training_spend_cap_applies_only_under_the_ceiling(
+        self, _name: str, stored: int | None, expected: int, expected_source: LimitSource
+    ) -> None:
+        AutoresearchProjectSettings.objects.for_team(TEAM_ID).create(
+            team_id=TEAM_ID, max_training_spend_usd_per_month=stored
+        )
+        payload = {"team_configs": {str(TEAM_ID): {"max_training_spend_usd_per_month": 250}}}
+
+        limits = self._limits({"autoresearch-limits": payload})
+
+        assert limits.max_training_spend_usd_per_month == expected
+        assert limits.sources.max_training_spend_usd_per_month == expected_source

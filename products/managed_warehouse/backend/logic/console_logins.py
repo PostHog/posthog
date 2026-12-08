@@ -1,5 +1,7 @@
 """Trino logins of the warehouse for the console.
 
+The console may change every login except root, which has its own password reset.
+
 hogtower is the only store of these logins and their password hashes. PostHog never keeps or logs a
 password: a new password goes from hogtower's response to the caller once.
 """
@@ -17,7 +19,9 @@ from products.managed_warehouse.backend.facade.contracts import (
     ControlPlaneRejectedError,
     ControlPlaneUnavailableError,
     ControlPlaneUpstreamError,
+    InvalidLoginNameError,
     InvalidLoginTeamError,
+    LoginAlreadyExistsError,
     LoginKind,
     LoginMode,
     LoginNotFoundError,
@@ -33,8 +37,11 @@ logger = structlog.get_logger(__name__)
 
 ROOT_USERNAME = "root"
 ACTIVITY_DAYS = 30
-# The only logins the console may change. Any other login is listed read-only.
-PROJECT_ACCESS_MODES = frozenset({"project_reader", "project_user"})
+# Prefix of the project logins the console derives (posthog_team_<id>, posthog_team_<id>_rw). Named logins
+# may not use it, so they cannot collide with those.
+RESERVED_LOGIN_PREFIX = "posthog_"
+# The kinds that can sign in to Trino, for a control plane that does not say so per login.
+KINDS_WITH_TRINO_FALLBACK: frozenset[LoginKind] = frozenset({"root", "other"})
 
 
 def _is_root(username: str) -> bool:
@@ -72,11 +79,19 @@ def _kind(user: dict[str, Any]) -> LoginKind:
             return "other"
 
 
+def _works_with_trino(user: dict[str, Any], kind: LoginKind) -> bool:
+    if "trino_username" not in user:
+        # A control plane that does not report it: only the logins that are not project-scoped can sign in.
+        return kind in KINDS_WITH_TRINO_FALLBACK
+    return bool(user["trino_username"])
+
+
 def _login(user: dict[str, Any], team_names: dict[int, str], activity: dict[str, int] | None) -> WarehouseLogin:
     """``activity`` is None when the login's activity is unknown."""
+    kind = _kind(user)
     return WarehouseLogin(
         username=str(user["username"]),
-        kind=_kind(user),
+        kind=kind,
         team_id=int(user["team_id"]) if user.get("team_id") is not None else None,
         scope_label=_scope_label(user, team_names),
         disabled=bool(user.get("disabled")),
@@ -84,6 +99,7 @@ def _login(user: dict[str, Any], team_names: dict[int, str], activity: dict[str,
         updated_at=user.get("updated_at"),
         queries_30d=activity.get("queries", 0) if activity is not None else None,
         billable_bytes_30d=activity.get("billable_bytes", 0) if activity is not None else None,
+        works_with_trino=_works_with_trino(user, kind),
     )
 
 
@@ -145,17 +161,16 @@ def _credential(organization_id: str, body: dict[str, Any]) -> WarehouseLoginCre
         )
 
 
-def _require_project_login(organization_id: str, username: str) -> None:
-    """Allow a change only to a project login that exists. Root and other unrestricted logins stay read-only."""
+def _require_changeable_login(organization_id: str, username: str) -> None:
+    """Allow a change only to a login that exists and is not root."""
     users = call_control_plane(lambda: hogtower.list_users(organization_id)).get("users", [])
     with malformed_body_guard():
         user = next((u for u in users if u["username"] == username), None)
         if user is None:
             raise LoginNotFoundError("The warehouse has no login with that name")
-        is_project_login = user.get("access_mode") in PROJECT_ACCESS_MODES and not _is_root(username)
-    if not is_project_login:
+    if _is_root(username):
         raise ProtectedLoginError(
-            "Only project logins can be changed here. To change the root password, use the root password "
+            "The root login can't be changed here. To change the root password, use the root password "
             "reset in the warehouse settings."
         )
 
@@ -178,8 +193,22 @@ def create_project_login(
     return credential
 
 
+def create_full_access_login(organization_id: str, *, username: str, acting_user_id: int) -> WarehouseLoginCredential:
+    """Create a named login that can read and write every project of the warehouse."""
+    if _is_root(username):
+        raise InvalidLoginNameError("The name root is reserved. Choose another name.")
+    if username.lower().startswith(RESERVED_LOGIN_PREFIX):
+        raise InvalidLoginNameError(f"Names starting with {RESERVED_LOGIN_PREFIX} are reserved. Choose another name.")
+    body = call_control_plane(lambda: hogtower.create_user(organization_id, username), conflict=LoginAlreadyExistsError)
+    credential = _credential(organization_id, body)
+    logger.info(
+        "managed_warehouse_login_created", organization_id=organization_id, username=username, user_id=acting_user_id
+    )
+    return credential
+
+
 def rotate_login(organization_id: str, username: str, *, acting_user_id: int) -> WarehouseLoginCredential:
-    _require_project_login(organization_id, username)
+    _require_changeable_login(organization_id, username)
     body = call_control_plane(
         lambda: hogtower.patch_user(organization_id, username, rotate_password=True), not_found=LoginNotFoundError
     )
@@ -191,7 +220,7 @@ def rotate_login(organization_id: str, username: str, *, acting_user_id: int) ->
 
 
 def set_login_disabled(organization_id: str, username: str, *, disabled: bool, acting_user_id: int) -> WarehouseLogin:
-    _require_project_login(organization_id, username)
+    _require_changeable_login(organization_id, username)
     body = call_control_plane(
         lambda: hogtower.patch_user(organization_id, username, disabled=disabled), not_found=LoginNotFoundError
     )
@@ -208,7 +237,7 @@ def set_login_disabled(organization_id: str, username: str, *, disabled: bool, a
 
 
 def delete_login(organization_id: str, username: str, *, acting_user_id: int) -> None:
-    _require_project_login(organization_id, username)
+    _require_changeable_login(organization_id, username)
     call_control_plane(
         lambda: hogtower.delete_user(organization_id, username), not_found=LoginNotFoundError, expect_json=False
     )

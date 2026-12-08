@@ -47,11 +47,15 @@ export class ScopedServiceJwt {
         if (!this.jwt) {
             throw new Error(`Cannot verify service token for ${this.audience}: no signing key configured`)
         }
-        return this.jwt.verify(token, this.audience, {
+        const payload = this.jwt.verify(token, this.audience, {
             // Pin HS256 to match the Python minter; don't accept other HMAC variants the
             // library would otherwise allow.
             algorithms: ['HS256'],
             clockTolerance: CLOCK_TOLERANCE_SECONDS,
         }) as jwt.JwtPayload
+        if (typeof payload.exp !== 'number') {
+            throw new Error(`Service token for ${this.audience} is missing required exp claim`)
+        }
+        return payload
     }
 }

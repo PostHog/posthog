@@ -74,12 +74,16 @@ class TestCalComEndpointPermissions:
         assert [request.path for request in network.requests_log] == ["/v2/me"]
 
     def test_org_tables_are_flagged_for_a_non_admin_member(self) -> None:
+        endpoints = [*self.endpoints, "organization_attributes", "organization_attribute_options"]
         with scripted_network(
             [ScriptedResponse(json={"data": {"organizationId": 77}}), ScriptedResponse(status=403)]
         ) as network:
-            permissions = self.source.get_endpoint_permissions(self.config, 1, self.endpoints)
+            permissions = self.source.get_endpoint_permissions(self.config, 1, endpoints)
 
         assert permissions["bookings"] is None
+        # Any organization member can read the attributes.
+        assert permissions["organization_attributes"] is None
+        assert permissions["organization_attribute_options"] is None
         assert "organization member without admin access" in (permissions["organization_users"] or "")
         assert permissions["routing_form_responses"] == permissions["organization_users"]
         assert [request.path for request in network.requests_log] == ["/v2/me", "/v2/organizations/77/memberships"]

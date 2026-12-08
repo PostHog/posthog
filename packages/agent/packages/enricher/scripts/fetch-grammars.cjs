@@ -16,8 +16,19 @@ const path = require("node:path");
 
 const GRAMMARS_DIR = path.join(__dirname, "..", "grammars");
 
+// `allowBuilds` in pnpm-workspace.yaml stops pnpm from running the tree-sitter-cli install script.
+function installCli() {
+  const cliDir = path.dirname(require.resolve("tree-sitter-cli/package.json"));
+  const binary =
+    process.platform === "win32" ? "tree-sitter.exe" : "tree-sitter";
+  if (!fs.existsSync(path.join(cliDir, binary))) {
+    execSync("node install.js", { cwd: cliDir, stdio: "inherit" });
+  }
+}
+
 function hasCli() {
   try {
+    installCli();
     execSync("npx tree-sitter --version", { stdio: "pipe" });
     return true;
   } catch {

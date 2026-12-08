@@ -6,7 +6,6 @@ from unittest.mock import patch
 import numpy as np
 from parameterized import parameterized
 
-from posthog.temporal.ai_observability.trace_clustering.constants import NOISE_CLUSTER_ID
 from posthog.temporal.ai_observability.trace_clustering.event_emission import _build_cluster_data, emit_cluster_events
 from posthog.temporal.ai_observability.trace_clustering.models import (
     ClusterData,
@@ -14,6 +13,8 @@ from posthog.temporal.ai_observability.trace_clustering.models import (
     ClusterLabel,
     TraceClusterMetadata,
 )
+
+from products.ai_observability.backend.facade.clustering_runtime import NOISE_CLUSTER_ID
 
 
 @pytest.fixture

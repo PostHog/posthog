@@ -42,6 +42,7 @@ from posthog.slack.formatting import escape_slack_mrkdwn
 from posthog.slack.markdown import opens_with_line_anchored_markdown
 from posthog.utils import absolute_uri
 
+from products.slack_app.backend.logic.slack.message_text import slack_message_to_text
 from products.slack_app.backend.services.model_catalogue import describe_run_model
 from products.slack_app.backend.services.slack_user_info import get_cached_bot_user_id, get_slack_user_info
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
@@ -154,6 +155,14 @@ def unwrap_slack_links(text: str) -> str:
     return _RE_SLACK_LINK.sub(r"\1", text)
 
 
+_RE_LABELED_SLACK_LINK = re.compile(r"<((?:https?|mailto):[^|>\s]+)(?:\|([^>]*))?>")
+
+
+def slack_links_to_labels(text: str) -> str:
+    """Rewrite Slack's `<url|label>` link tokens to the label, and `<url>` to the bare URL, for a title."""
+    return _RE_LABELED_SLACK_LINK.sub(lambda match: match.group(2) or match.group(1), text)
+
+
 def _resolve_and_decode(
     slack: SlackIntegration,
     integration: WorkspaceIntegration,
@@ -231,73 +240,6 @@ def leading_mention_prefix(text: str, slack_user_id: str | None) -> str:
         return ""
     separator = "\n\n" if opens_with_line_anchored_markdown(text) else " "
     return f"<@{slack_user_id}>{separator}"
-
-
-def flatten_block_text(node: Any) -> list[str]:
-    """Best-effort plain-text extraction from a Slack block-kit subtree.
-
-    Slack alert posts (subscriptions, log alerts, hog-function destinations) often
-    put the substantive content in `blocks` while the top-level `text` field is a
-    short fallback (or empty). Walking the block tree lets us surface that content
-    to the agent. Always wrap call sites in try/except — Slack block schemas evolve.
-    """
-    if node is None:
-        return []
-    if isinstance(node, str):
-        stripped = node.strip()
-        return [stripped] if stripped else []
-    if isinstance(node, list):
-        out: list[str] = []
-        for item in node:
-            out.extend(flatten_block_text(item))
-        return out
-    if isinstance(node, dict):
-        # `context` blocks can carry useful labels — recurse into `elements` only.
-        if node.get("type") == "context":
-            return flatten_block_text(node.get("elements"))
-        # Skip interactive/decorative blocks that carry no information for the agent.
-        if node.get("type") in ("actions", "divider", "image"):
-            return []
-        out = []
-        for key in ("text", "fields", "elements", "title", "pretext", "fallback"):
-            if key in node:
-                out.extend(flatten_block_text(node[key]))
-        return out
-    return []
-
-
-def extract_message_text(msg: dict) -> str:
-    # Always include `text` and `blocks`/`attachments`: PostHog's own alert templates put
-    # the headline in `text` and the values/details in blocks. Dedup so a string repeated
-    # across both (e.g. text == header block) shows up once.
-    pieces: list[str] = []
-    text = (msg.get("text") or "").strip()
-    if text:
-        pieces.append(text)
-
-    blocks = msg.get("blocks") or []
-    if text:
-        # A `rich_text` block is Slack's structured mirror of `text`. Flattening it drops
-        # mentions and emoji, yielding a near-duplicate the exact-match dedup below can't
-        # catch — skip it and let `text` (which keeps both) speak for that content.
-        blocks = [b for b in blocks if not (isinstance(b, dict) and b.get("type") == "rich_text")]
-    attachments = msg.get("attachments") or []
-    try:
-        pieces.extend(flatten_block_text(blocks))
-    except Exception:
-        logger.warning("slack_thread_block_flatten_failed", exc_info=True)
-    try:
-        pieces.extend(flatten_block_text(attachments))
-    except Exception:
-        logger.warning("slack_thread_attachment_flatten_failed", exc_info=True)
-
-    seen: set[str] = set()
-    deduped: list[str] = []
-    for piece in pieces:
-        if piece and piece not in seen:
-            seen.add(piece)
-            deduped.append(piece)
-    return "\n".join(deduped)
 
 
 def resolve_bot_author_label(msg: dict) -> str:
@@ -613,7 +555,7 @@ def collect_thread_messages(
             SlackThreadMessage(
                 user=username,
                 user_id=user_id or "",
-                text=_resolve_and_decode(slack, integration, extract_message_text(msg)),
+                text=_resolve_and_decode(slack, integration, slack_message_to_text(_without_reply_footer(msg))),
                 ts=msg.get("ts") or "",
                 files_json=encode_slack_file_refs(parse_slack_file_refs(msg.get("files"))),
             )
@@ -929,13 +871,60 @@ def reply_footer_block(footer: RunFooter, configure_url: str | None = None) -> d
     """
     segments: list[str] = []
     if footer.task_url:
-        segments.append(f"<{footer.task_url}|View session>")
+        segments.append(f"<{footer.task_url}|{_FOOTER_SESSION_LABEL}>")
     segments.extend(_run_context_segments(footer))
     if configure_url:
-        segments.append(f"<{configure_url}|Configure>")
+        segments.append(f"<{configure_url}|{_FOOTER_CONFIGURE_LABEL}>")
     if not segments:
         return None
     return context_block(" · ".join(segments))
+
+
+_FOOTER_SESSION_LABEL = "View session"
+_FOOTER_CONFIGURE_LABEL = "Configure"
+_RE_FOOTER_SESSION = re.compile(rf"<https?://[^|<>\s]+/tasks/[^|<>\s]+\|{_FOOTER_SESSION_LABEL}>")
+_RE_FOOTER_CONFIGURE = re.compile(
+    rf"<slack://app\?team=\w+&(?:amp;)?id=(\w+)&(?:amp;)?tab=home\|{_FOOTER_CONFIGURE_LABEL}>"
+)
+
+
+def _is_reply_footer_block(block: Any, app_id: str) -> bool:
+    """Whether ``block`` has the exact shape ``reply_footer_block`` builds, for the app that posted it.
+
+    The optional session link opens it, and the Configure link to the posting app's own Home tab
+    closes it. The segments between them (model, cost, plan, project) hold no link or mention.
+    Another app can only match by naming itself, so it cannot hide a PostHog-shaped block it
+    did not post, and a context block with any other content is kept.
+    """
+    if not isinstance(block, dict) or block.get("type") != "context":
+        return False
+    elements = block.get("elements")
+    if not isinstance(elements, list) or len(elements) != 1 or not isinstance(elements[0], dict):
+        return False
+    text = elements[0].get("text")
+    if not isinstance(text, str):
+        return False
+    segments = text.split(" · ")
+    configure = _RE_FOOTER_CONFIGURE.fullmatch(segments[-1])
+    if configure is None or configure.group(1) != app_id:
+        return False
+    head = 1 if len(segments) > 1 and _RE_FOOTER_SESSION.fullmatch(segments[0]) else 0
+    return not any("<" in segment or ">" in segment for segment in segments[head:-1])
+
+
+def _without_reply_footer(msg: dict[str, Any]) -> dict[str, Any]:
+    """``msg`` without the run footer: session links and the model name tell the agent nothing about the thread.
+
+    Our own replies are skipped before this, except a thread root. A reply from another PostHog
+    app (another region, or a test app in the same channel) is not skipped and has the same footer.
+    """
+    bot_profile = msg.get("bot_profile")
+    app_id = msg.get("app_id") or (bot_profile.get("app_id") if isinstance(bot_profile, dict) else None)
+    blocks = msg.get("blocks")
+    if not isinstance(app_id, str) or not app_id or not isinstance(blocks, list):
+        return msg
+    kept = [block for block in blocks if not _is_reply_footer_block(block, app_id)]
+    return msg if len(kept) == len(blocks) else {**msg, "blocks": kept}
 
 
 TURN_FEEDBACK_ACTION_ID = "slack_app_turn_feedback"

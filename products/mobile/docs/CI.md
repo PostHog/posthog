@@ -5,7 +5,8 @@ Three GitHub Actions workflows cover the app. They install the independent `prod
 ## Mobile CI
 
 `.github/workflows/mobile-ci.yml` is a reusable workflow. `pr-housekeeping.yml` calls it on every pull request, and `mobile-release.yml` calls it for each release commit.
-Direct pushes to `master` that match the workflow's paths only install dependencies and warm the pnpm store cache. They do not repeat validation.
+On direct pushes to `master` that match the workflow's paths, the app job warms the pnpm store cache.
+The replay job checks the committed bundle against the source that produced it. Release validation uses the same pinned replay check.
 
 A `changes` job reads the pull request diff and selects the mobile checks.
 

@@ -40,16 +40,15 @@ def _captured(capture_factory, event: str) -> list[dict]:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "flag_on, text, offered_tools",
+    "text, offered_tools",
     [
-        # Notion is named too, but one tool goes out at a time, because its connection resumes the task.
-        (True, "summarize the open Linear issues and the Notion spec", ["Linear"]),
-        (True, "why did signups drop last week?", []),
-        (False, "summarize the open Linear issues", []),
+        # Notion is named too, but one tool goes out at a time.
+        ("summarize the open Linear issues and the Notion spec", ["Linear"]),
+        ("why did signups drop last week?", []),
     ],
 )
 def test_offers_a_connect_link_only_for_named_tools_the_person_can_connect(
-    flag_on: bool, text: str, offered_tools: list[str], org_team_user
+    text: str, offered_tools: list[str], org_team_user
 ) -> None:
     _, team, user = org_team_user
     row = Integration.objects.create(
@@ -58,7 +57,6 @@ def test_offers_a_connect_link_only_for_named_tools_the_person_can_connect(
     integration = require_workspace_integration(row.id, SLACK_TEAM_ID)
 
     with (
-        patch(f"{CONNECT_TOOL}.is_slack_app_connect_tool_from_chat_enabled", return_value=flag_on),
         patch(f"{CONNECT_TOOL}.team_tools_not_connected", return_value=TEAM_TOOLS),
         patch(CAPTURE) as capture,
         patch("posthog.models.integration.slack.WebClient") as web_client,
@@ -81,8 +79,9 @@ def test_offers_a_connect_link_only_for_named_tools_the_person_can_connect(
         return
     blocks = post.call_args.kwargs["blocks"]
     buttons = blocks[1]["elements"]
-    assert [button["text"]["text"] for button in buttons[:-1]] == [f"Connect {name}" for name in offered_tools]
-    assert action_ids(blocks) == [CONNECT_TOOL_SKIP_ACTION_ID]
+    assert [button["text"]["text"] for button in buttons] == [f"Connect {name}" for name in offered_tools]
+    # The task starts without waiting for the offer, so a "Continue without it" button would have nothing to continue.
+    assert action_ids(blocks) == []
     # The button goes through a login page first, because the MCP store API answers 401 without a session.
     connect = urlparse(buttons[0]["url"])
     assert connect.path == "/complete/slack-tool-connect/"

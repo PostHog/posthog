@@ -12,6 +12,7 @@ import {
     NewExperimentQueryResponse,
 } from '~/queries/schema/schema-general'
 import { VariantTag } from '~/scenes/experiments/ExperimentView/VariantTag'
+
 import {
     ExperimentVariantResult,
     formatChanceToWinForGoal,
@@ -19,7 +20,7 @@ import {
     formatMetricValue,
     formatQuantileLevel,
     isBayesianResult,
-} from '~/scenes/experiments/MetricsView/shared/utils'
+} from 'products/experiments/frontend/components/MetricsView/shared/utils'
 
 type NotebookCompactTableProps = {
     result: NewExperimentQueryResponse

@@ -19,6 +19,7 @@ import { initKeaTests } from '~/test/init'
 import { AnyPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
 
 import { HARNESS_BY_LABEL, harnessMark } from './dashboard/harnessRegistry'
+import { dashboardSuggestedFixesLogic } from './leaderboardHome/dashboardSuggestedFixesLogic'
 import { mcpLeaderboardHomeLogic } from './leaderboardHome/mcpLeaderboardHomeLogic'
 import { mcpAnalyticsFiltersLogic } from './mcpAnalyticsFiltersLogic'
 import {
@@ -106,6 +107,9 @@ function queriesSince(callIndex: number): MCPDashboardQuery[] {
 }
 
 const SECTION_COUNT = 11
+
+// The org rejects app queries past 20 running at once; a cold load leaves a quarter of them for other tabs.
+const COLD_LOAD_QUERY_BUDGET = 15
 
 function useBatched(batched = true): void {
     const flags: Record<string, boolean> = { [FEATURE_FLAGS.MCP_ANALYTICS_DASHBOARD_BATCH]: batched }
@@ -370,6 +374,35 @@ describe('mcpDashboardOverviewLogic', () => {
             ]) {
                 expect(queries[0].sections).not.toContain(breakdown)
             }
+        })
+
+        it('keeps a cold load within the concurrent query budget', async () => {
+            useBatched(false)
+            let inFlight = 0
+            let peak = 0
+            const pending: (() => void)[] = []
+            mockApi.query.mockImplementation(
+                (node: any) =>
+                    new Promise((resolve) => {
+                        inFlight++
+                        peak = Math.max(peak, inFlight)
+                        pending.push(() => {
+                            inFlight--
+                            resolve(isDashboardQuery(node) ? sectionResponse(node.sections, () => []) : { results: [] })
+                        })
+                    }) as any
+            )
+            mcpAnalyticsFiltersLogic.mount()
+            mcpDashboardOverviewLogic.mount()
+            dashboardSuggestedFixesLogic.mount()
+
+            await expectLogic().delay(0)
+            while (pending.length > 0) {
+                pending.splice(0).forEach((answer) => answer())
+                await expectLogic().delay(0)
+            }
+
+            expect(peak).toBeLessThanOrEqual(COLD_LOAD_QUERY_BUDGET)
         })
 
         it('sends one request per section in the baseline arm', async () => {

@@ -1,38 +1,10 @@
 import { combineUrl } from 'kea-router'
 
-import {
-    MAX_NOTEBOOK_VARIABLE_LIST_ITEMS,
-    MAX_NOTEBOOK_VARIABLE_VALUE_CHARS,
-    type NotebookVariable,
-    type NotebookVariableValue,
-} from 'scenes/notebooks/Notebook/notebookVariables'
+import { type NotebookVariable, type NotebookVariableValue } from 'scenes/notebooks/Notebook/notebookVariables'
 import { urls } from 'scenes/urls'
 
 import type { NotebookAppBlockApi } from '../generated/api.schemas'
-import { isAbsoluteAppDate } from './notebookAppDate'
-
-function isText(value: unknown): value is string {
-    return typeof value === 'string' && Array.from(value).length <= MAX_NOTEBOOK_VARIABLE_VALUE_CHARS
-}
-
-function validList(value: unknown): boolean {
-    if (!Array.isArray(value) || value.length > MAX_NOTEBOOK_VARIABLE_LIST_ITEMS || !value.every(isText)) {
-        return false
-    }
-    return value.reduce((size, item) => size + Array.from(item).length, 0) <= MAX_NOTEBOOK_VARIABLE_VALUE_CHARS
-}
-
-const acceptsValue: Record<NotebookVariable['type'], (value: unknown) => boolean> = {
-    string: isText,
-    list: validList,
-    boolean: (value) => typeof value === 'boolean',
-    number: (value) => typeof value === 'number' && Number.isFinite(value),
-    date: (value) => isText(value) && isAbsoluteAppDate(value),
-}
-
-function validValue(type: NotebookVariable['type'], value: unknown): value is NotebookVariableValue {
-    return value === null ? type !== 'list' : acceptsValue[type](value)
-}
+import { acceptsNotebookInputValue } from '../notebookInputValue'
 
 function validSliderValue(block: NotebookAppBlockApi, value: NotebookVariableValue): boolean {
     const min = block.min ?? 0
@@ -64,7 +36,7 @@ export function restoreAppInputs(
     return defaults.map((variable) => {
         const value: unknown = Object.getOwnPropertyDescriptor(linked, variable.name)?.value
         const inputs = blocks.filter((block) => block.kind === 'input' && block.variable === variable.name)
-        return validValue(variable.type, value) &&
+        return acceptsNotebookInputValue(variable.type, value) &&
             (inputs.length === 0 || inputs.some((block) => allowedByInput(block, value)))
             ? { ...variable, value }
             : variable

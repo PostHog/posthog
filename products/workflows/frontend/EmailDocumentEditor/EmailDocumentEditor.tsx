@@ -33,7 +33,7 @@ import { EmailBlockKeymap, EmailLiquidHighlight, EmailVisibilityBadges } from '.
 import { hasUnsubscribeLink, insertBlock } from './emailCommands'
 import { EmailBackgroundImage, emailDocumentFromValue, emailFontUrls, resolvePageStyle } from './emailDocument'
 import { EmailDragSource } from './emailDragDrop'
-import { createEmailEditorAdapter, isDocumentEdit } from './emailEditorAdapter'
+import { AUTOMATIC_CHANGE_META, createEmailEditorAdapter, isDocumentEdit } from './emailEditorAdapter'
 import { EmailEditorContext, EmailEditorContextValue } from './emailEditorContext'
 import { buildEmailExtensions } from './emailExtensions'
 import { uploadEmailImage, uploadErrorText } from './emailMediaLibraryLogic'
@@ -295,6 +295,9 @@ export function EmailDocumentEditor(): JSX.Element {
     }, [editor])
 
     useEffect(() => {
+        // The trailing paragraph isn't added until the editor's first transaction. Left to the focus of a first click on
+        // an image or HTML block, it moves the email under that click and ProseMirror throws.
+        editor.view.dispatch(editor.state.tr.setMeta(AUTOMATIC_CHANGE_META, true).setMeta('addToHistory', false))
         const onBlur = (): void => flushPendingDesignEdit()
         editor.on('blur', onBlur)
         const adapter = createEmailEditorAdapter(editor)

@@ -58,7 +58,7 @@ runs:
     steps:
         - name: Configure AWS credentials
           if: inputs.push-to-ecr == 'true'
-          uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
+          uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
           with:
               role-to-assume: ${{ inputs.aws-role-to-assume }}
               aws-region: us-east-1
@@ -66,10 +66,10 @@ runs:
         - name: Login to Amazon ECR
           if: inputs.push-to-ecr == 'true'
           id: aws-ecr
-          uses: aws-actions/amazon-ecr-login@f2e9fc6c2b355c1890b65e6f6f0e2ac3e6e22f78 # v2.1.2
+          uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
 
         - name: Login to ghcr.io
-          uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+          uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
           with:
               registry: ghcr.io
               username: ${{ github.actor }}
@@ -77,7 +77,7 @@ runs:
               logout: false
 
         - name: Login to DockerHub
-          uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+          uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
           with:
               username: ${{ inputs.dockerhub-username }}
               password: ${{ inputs.dockerhub-password }}
@@ -137,7 +137,7 @@ runs:
 
         - name: Docker meta
           id: meta
-          uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6.0.0
+          uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
           env:
               DOCKER_METADATA_ANNOTATIONS_LEVELS: index
           with:

@@ -206,6 +206,7 @@ def _recompute_with(team_id: int, domains: list[str]) -> _Recomputed:
                 check.brand_sentiment = None
                 check.brand_sentiment_score = None
                 check.brand_sentiment_sentences = None
+                check.brand_sentiment_labeler = None
                 rescored.append(check)
             else:
                 kept.append(check)
@@ -239,7 +240,7 @@ def _recompute_check(check: AEOCitationCheck, domains: list[str]) -> bool:
 
 
 _CITATION_FIELDS = ["cited", "target_urls", "target_best_position", "own_domains_key", "names_brand"]
-_SENTIMENT_FIELDS = ["brand_sentiment", "brand_sentiment_score", "brand_sentiment_sentences"]
+_SENTIMENT_FIELDS = ["brand_sentiment", "brand_sentiment_score", "brand_sentiment_sentences", "brand_sentiment_labeler"]
 
 
 def _write_recomputed(

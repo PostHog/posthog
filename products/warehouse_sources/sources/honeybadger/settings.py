@@ -36,6 +36,8 @@ class HoneybadgerEndpointConfig:
     # Report endpoints take an ISO 8601 `start`; send one this many days back so the window is explicit.
     report_window_days: int | None = None
     query_params: dict[str, str] = field(default_factory=dict)
+    # Row keys removed before the rows are yielded.
+    excluded_fields: tuple[str, ...] = ()
     should_sync_default: bool = True
 
 
@@ -190,6 +192,17 @@ HONEYBADGER_ENDPOINTS: dict[str, HoneybadgerEndpointConfig] = {
         # Check-ins are monitor definitions plus current state, with no timestamp filter.
         incremental_fields=[],
     ),
+    "alarms": HoneybadgerEndpointConfig(
+        name="alarms",
+        path="/projects/{project_id}/alarms",
+        # Alarm ids are UUIDs; keep the parent project id in the key anyway for consistency.
+        primary_keys=["project_id", "id"],
+        # Alarm definitions with their current state, with no timestamp filter.
+        incremental_fields=[],
+        partition_key="created_at",
+        # Alarms are part of Honeybadger Insights, which not every account uses — opt-in only.
+        should_sync_default=False,
+    ),
     "alarm_history": HoneybadgerEndpointConfig(
         name="alarm_history",
         path="/projects/{project_id}/alarms/{alarm_id}/history",
@@ -268,6 +281,16 @@ HONEYBADGER_ENDPOINTS: dict[str, HoneybadgerEndpointConfig] = {
         paginated=False,
         # Status pages are an uptime monitoring add-on that not every account uses — opt-in only.
         should_sync_default=False,
+    ),
+    "teams": HoneybadgerEndpointConfig(
+        name="teams",
+        path="/teams",
+        # The teams list has no server-side timestamp filter.
+        incremental_fields=[],
+        partition_key="created_at",
+        paginated=False,
+        # Pending invitations are not team data, and an invitation record can carry its accept token.
+        excluded_fields=("invitations",),
     ),
     "team_members": HoneybadgerEndpointConfig(
         name="team_members",

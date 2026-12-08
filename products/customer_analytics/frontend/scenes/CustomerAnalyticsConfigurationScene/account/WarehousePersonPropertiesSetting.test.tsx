@@ -86,6 +86,7 @@ describe('WarehousePersonPropertiesSetting', () => {
     const propertyDefinition: CustomPropertyDefinitionApi = {
         id: 'definition-1',
         name: 'Plan tier',
+        key: null,
         description: null,
         display_type: CustomPropertyDisplayTypeEnumApi.Text,
         is_big_number: false,

@@ -318,8 +318,10 @@ export function StartupProgram(): JSX.Element {
                                             <IconCheck className="text-success" />
                                         </ItemMedia>
                                         <ItemContent>
-                                            <ItemTitle>$5,000 in Chroma credit</ItemTitle>
-                                            <ItemDescription>Great for building better AI agents</ItemDescription>
+                                            <ItemTitle>$5,000 in Depot credit</ItemTitle>
+                                            <ItemDescription>
+                                                Blazing-fast container builds and remote caching, trusted by us
+                                            </ItemDescription>
                                         </ItemContent>
                                     </Item>
                                     {isYC && (

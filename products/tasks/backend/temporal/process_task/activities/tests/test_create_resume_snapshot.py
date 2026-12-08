@@ -1,6 +1,7 @@
 from inspect import unwrap
 
 import pytest
+import time_machine
 
 from asgiref.sync import async_to_sync
 
@@ -24,7 +25,7 @@ def test_create_directory_resume_snapshot_preserves_pending_delivery(activity_en
         "pending_user_message_ts": "1.0",
     }
 
-    def capture_snapshot(path: str) -> str:
+    def capture_snapshot(path: str, *, ttl_seconds: int) -> str:
         TaskRun.update_state_atomic(str(run.id), updates=pending_state)
         return "im-dir"
 
@@ -38,12 +39,15 @@ def test_create_directory_resume_snapshot_preserves_pending_delivery(activity_en
         "products.tasks.backend.temporal.process_task.activities.create_resume_snapshot.get_sandbox_class",
         return_value=SandboxClass,
     )
-    output = activity_environment.run(
-        unwrap(create_resume_snapshot),
-        CreateResumeSnapshotInput(sandbox_id="sandbox-1", run_id=str(run.id)),
-    )
+    with time_machine.travel("2026-01-10T12:00:00+00:00", tick=False):
+        output = activity_environment.run(
+            unwrap(create_resume_snapshot),
+            CreateResumeSnapshotInput(sandbox_id="sandbox-1", run_id=str(run.id), ttl_days=7),
+        )
 
-    sandbox.create_directory_snapshot.assert_called_once_with(DEFAULT_DIRECTORY_RESUME_SNAPSHOT_MOUNT_PATH)
+    sandbox.create_directory_snapshot.assert_called_once_with(
+        DEFAULT_DIRECTORY_RESUME_SNAPSHOT_MOUNT_PATH, ttl_seconds=7 * 24 * 60 * 60
+    )
     sandbox.create_snapshot.assert_not_called()
     run.refresh_from_db()
     assert run.state == {
@@ -51,6 +55,7 @@ def test_create_directory_resume_snapshot_preserves_pending_delivery(activity_en
         "snapshot_external_id": "im-dir",
         "snapshot_kind": RESUME_SNAPSHOT_KIND,
         "snapshot_mount_path": DEFAULT_DIRECTORY_RESUME_SNAPSHOT_MOUNT_PATH,
+        "snapshot_expires_at": "2026-01-17T12:00:00+00:00",
     }
     assert output.external_id == "im-dir"
     assert output.snapshot_mount_path == DEFAULT_DIRECTORY_RESUME_SNAPSHOT_MOUNT_PATH

@@ -187,6 +187,8 @@ def _wrap_malformed_csv_row_error(err: ServerException) -> "CHQueryErrorMalforme
     )
 
 
+_FILE_READ_AFTER_EOF = "Attempt to read after eof: (in file/uri"
+
 _ARROW_PARQUET_READER_THRIFT_ERROR = "deserialize thrift"
 _PARQUET_V3_READER_THRIFT_ERROR = "Failed to parse Parquet Thrift metadata"
 _PARQUET_V3_READER_THRIFT_ERROR_CODES = ("INCORRECT_DATA", "CANNOT_EXTRACT_TABLE_STRUCTURE")
@@ -375,6 +377,16 @@ def _is_udf_timeout(name: str, raw_message: str) -> bool:
     )
 
 
+def sanitize_clickhouse_query_error(err: Exception) -> InternalCHQueryError:
+    """Replace database error details with a generic failure while preserving numeric error codes."""
+    err = _server_exception_from_http_client_error(err) or err
+    code = getattr(err, "code", None)
+    return InternalCHQueryError(
+        "ClickHouse query failed. Retry the operation.",
+        code=code if isinstance(code, int) and not isinstance(code, bool) else None,
+    )
+
+
 def wrap_clickhouse_query_error(err: Exception) -> Exception:
     "Beautifies clickhouse client errors, using custom error classes for every code"
     if isinstance(err, UnknownTypeError):
@@ -430,6 +442,10 @@ def wrap_clickhouse_query_error(err: Exception) -> Exception:
             return _wrap_s3_access_denied_error(err)
         return CHQueryErrorS3Error(f"S3 error occurred. ({raw_message})", code=err.code)
     elif name == "INCORRECT_DATA" and "Not a Parquet file" in raw_message and "(in file/uri" in raw_message:
+        return _wrap_storage_file_changed_error(err)
+    elif name == "ATTEMPT_TO_READ_AFTER_EOF" and _FILE_READ_AFTER_EOF in raw_message:
+        # The file is shorter than the size ClickHouse listed for it, so it was replaced or removed
+        # mid-read. A parse error on a value carries the same code, but not this file location.
         return _wrap_storage_file_changed_error(err)
     elif name == "INCORRECT_DATA" and "Expected end of line" in raw_message:
         # A bad row in a self-managed CSV file. Table validation reads only the first rows, so a later

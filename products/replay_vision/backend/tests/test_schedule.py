@@ -14,6 +14,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from posthog.models import Organization, Team
 
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.temporal.constants import (
     SCANNER_SCHEDULE_ID_PREFIX,
     SCANNER_SCHEDULE_INTERVAL,
@@ -170,7 +171,10 @@ async def test_upsert_deletes_when_scanner_should_not_sweep(org_team, overrides:
     _, team = org_team
     scanner = await sync_to_async(make_scanner)(team)
     # `.update()`, because any `save()` clears a pause.
-    await ReplayScanner.objects.filter(pk=scanner.pk).aupdate(**overrides)
+    if "sweep_paused_until" in overrides:
+        await ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).aupdate(**overrides)
+    else:
+        await ReplayScanner.objects.filter(pk=scanner.pk).aupdate(**overrides)
     with _patched_temporal(exists=True) as (_exists, create, _update, delete):
         await a_upsert_scanner_schedule(scanner.id, scanner.team_id)
     create.assert_not_awaited()

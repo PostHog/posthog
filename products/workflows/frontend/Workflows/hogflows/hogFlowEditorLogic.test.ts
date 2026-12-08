@@ -125,6 +125,16 @@ describe('computeMoveEdges', () => {
         ])
     })
 
+    it('inserts an A/B test with only its two arms, and no fall-through edge', () => {
+        const edges = [edge('trigger', 'exit', 'continue')]
+
+        expect(computeInsertEdges(edges, 'test', 2, edges, false)).toEqual([
+            edge('trigger', 'test', 'continue'),
+            edge('test', 'exit', 'branch', 0),
+            edge('test', 'exit', 'branch', 1),
+        ])
+    })
+
     it('moves a step after only the nested split paths', () => {
         const edges = [
             edge('trigger', 'move', 'continue'),

@@ -71,6 +71,32 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "created": "The time when the user was created.",
         },
     },
+    "dataset_snapshots": {
+        "description": "Named dataset versions, which pin a dataset to the transaction it held when the snapshot was taken.",
+        "docs_url": "https://www.braintrust.dev/docs/openapi.json",
+        "columns": {
+            "id": "The dataset snapshot's unique identifier.",
+            "dataset_id": "The identifier of the dataset that the snapshot belongs to.",
+            "name": "The dataset snapshot name.",
+            "description": "The dataset snapshot description.",
+            "xact_id": "The transaction ID of the dataset version at the time of the snapshot.",
+            "created": "The time when the dataset snapshot was created.",
+        },
+    },
+    "experiment_summaries": {
+        "description": "Aggregate scores and metrics for each experiment, compared with its baseline experiment.",
+        "docs_url": "https://www.braintrust.dev/docs/openapi.json",
+        "columns": {
+            "experiment_id": "The identifier of the summarized experiment.",
+            "experiment_name": "The experiment name.",
+            "project_name": "The name of the project that the experiment belongs to.",
+            "experiment_url": "The URL of the experiment's page in the Braintrust app.",
+            "project_url": "The URL of the project's page in the Braintrust app.",
+            "comparison_experiment_name": "The name of the experiment that the scores are compared against.",
+            "scores": "Score summaries keyed by score name, each with the average score, the difference from the comparison experiment, and counts of improvements and regressions.",
+            "metrics": "Metric summaries keyed by metric name, each with the average value, unit, the difference from the comparison experiment, and counts of improvements and regressions.",
+        },
+    },
     "project_logs": {
         "description": "Production log events (spans) of each project, with inputs, outputs, scores, and metrics. One row per event, latest version only.",
         "docs_url": "https://www.braintrust.dev/docs/openapi.json",

@@ -7,6 +7,7 @@ from uuid import UUID
 
 from django.db.models import OuterRef, Prefetch, Q, QuerySet, Subquery
 
+from posthog.constants import UserType
 from posthog.models.user import User
 from posthog.paging import CursorPageRequest, Page, PageRequest
 from posthog.queryset_paging import select_cursor_page, select_page
@@ -92,6 +93,7 @@ def _creator(user: User | None) -> SubscriptionCreator | None:
     if user is None:
         return None
     return SubscriptionCreator(
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,

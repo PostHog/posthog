@@ -86,7 +86,7 @@ describe('ToolExecutor analytics capture', () => {
         async ({ mode, fails, name, capture }) => {
             const client = getPostHogClient()
             const toolCall = vi.spyOn(client, 'captureToolCall').mockImplementation(() => {})
-            const span = vi.spyOn(client, 'capture').mockImplementation(() => {})
+            const span = vi.spyOn(client, 'captureAi').mockImplementation(() => undefined)
             const exception = vi.spyOn(client, 'captureException').mockImplementation(() => {})
             const metric = vi.spyOn(toolCallsTotal, 'inc')
             const output = { reports: [{ title: 'Synthetic report' }], memory: { example: 'Synthetic finding' } }

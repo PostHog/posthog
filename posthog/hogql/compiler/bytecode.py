@@ -227,12 +227,12 @@ class BytecodeCompiler(Visitor):
     def visit_not(self, node: ast.Not):
         return [*self.visit(node.expr), Operation.NOT]
 
-    def visit_compare_operation(self, node: ast.CompareOperation):
+    def visit_compare_operation(self, node: ast.CompareOperation) -> list[Any]:
         operation = COMPARE_OPERATIONS[node.op]
         if operation in [Operation.IN_COHORT, Operation.NOT_IN_COHORT]:
             if self.cohort_membership_supported:
                 if self.allowed_cohort_ids is not None:
-                    if not isinstance(node.right, ast.Constant) or not isinstance(node.right.value, int):
+                    if not isinstance(node.right, ast.Constant) or type(node.right.value) is not int:
                         raise QueryError("Cohort conditions require a constant cohort id.")
                     if node.right.value not in self.allowed_cohort_ids:
                         raise QueryError(

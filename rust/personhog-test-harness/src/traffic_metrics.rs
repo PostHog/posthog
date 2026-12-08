@@ -105,6 +105,38 @@ pub fn record_read_failed(lane: &'static str, reason: &'static str) {
 }
 
 /// Serve liveness + Prometheus metrics; runs for the process lifetime.
+/// The key prefix of a violation where a follower answered without a write that was
+/// acked before the follower was last confirmed current.
+pub const FOLLOWER_MISSED_WRITE: &str = "__follower_missed_acked_write:";
+
+pub const ANSWERED_BY_FOLLOWER: &str = "follower";
+pub const ANSWERED_BY_POSTGRES: &str = "postgres";
+
+pub fn record_followed_read(answered_by: &'static str, shows_write: bool, elapsed: Duration) {
+    let outcome = if shows_write { "shows" } else { "stale" };
+    counter!(
+        "personhog_traffic_followed_reads_total",
+        "answered_by" => answered_by,
+        "outcome" => outcome
+    )
+    .increment(1);
+    histogram!("personhog_traffic_followed_read_duration_ms", "answered_by" => answered_by)
+        .record(millis(elapsed));
+}
+
+pub fn record_followed_read_failed(reason: &'static str) {
+    counter!(
+        "personhog_traffic_followed_reads_total",
+        "answered_by" => "none",
+        "outcome" => reason
+    )
+    .increment(1);
+}
+
+pub fn record_follower_age(age: Duration) {
+    histogram!("personhog_traffic_follower_age_ms").record(millis(age));
+}
+
 pub fn spawn_server(port: u16) -> Result<()> {
     let router = Router::new().route("/_liveness", get(|| async { "ok" }));
     // Client-observed request latencies live in single-digit
@@ -157,6 +189,7 @@ pub fn violation_kind(violation: &ConsistencyViolation) -> &'static str {
         "__row" | "__missing_person" => "missing_row",
         "__strong_read_failed" => "read_failed",
         "__ack_missing_person" => "ack_missing_person",
+        key if key.starts_with(FOLLOWER_MISSED_WRITE) => "follower_missed_write",
         _ => "missing_write",
     }
 }

@@ -1,5 +1,5 @@
-import { COLORS } from '../shared/colors'
-import { formatTickValue } from '../shared/utils'
+import { COLORS } from 'products/experiments/frontend/components/MetricsView/shared/colors'
+import { formatTickValue } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 
 interface TickLabelsProps {
     tickValues: number[]

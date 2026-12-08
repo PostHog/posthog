@@ -18,8 +18,9 @@ import {
     NewExperimentQueryResponse,
     NodeKind,
 } from '~/queries/schema/schema-general'
-import { getExperimentVariants, getVariantColor } from '~/scenes/experiments/utils'
 import { Experiment, StepOrderValue } from '~/types'
+
+import { getExperimentVariants, getVariantColor } from 'products/experiments/frontend/utils'
 
 import { openExperimentPersonsModal } from './experimentPersonsModal'
 import { FunnelTooltip } from './FunnelTooltip'

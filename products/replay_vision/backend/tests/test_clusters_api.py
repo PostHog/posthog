@@ -10,6 +10,7 @@ from posthog.constants import AvailableFeature
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
+from products.replay_vision.backend.highlight_rank.taxonomy import ANCHOR_VERSION
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -26,7 +27,6 @@ from products.replay_vision.backend.tests.helpers import (
     _VisionAPITestCase,
     snapshot_for as _snapshot_for,
 )
-from products.replay_vision.backend.watch_rank import ANCHOR_VERSION
 
 
 class TestClusterViewSets(_VisionAPITestCase):
@@ -191,6 +191,7 @@ class TestClusterViewSets(_VisionAPITestCase):
             ("cross_scanner_30d", "", {"date_from": "-30d"}, 200),
             ("cross_scanner_90d", "", {"date_from": "-90d"}, 400),
             ("past_the_cap", "checkout", {"date_from": "-120d"}, 400),
+            ("overlong_date", "checkout", {"date_from": "1" * 8000}, 400),
         ]
     )
     def test_window_cap(self, _name: str, scanner: str, params: dict[str, str], status: int) -> None:

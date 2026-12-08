@@ -19,6 +19,8 @@ import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePane
 import { SidePanelTab } from '~/types'
 
 import { NotebookAppEditorAgentContext } from './NotebookAppAgentIntegration'
+import { hiddenChoiceSources } from './notebookAppChoices'
+import { NotebookAppChoiceSource } from './NotebookAppChoiceSource'
 import { NotebookAppInspector } from './NotebookAppInspector'
 import { isEmptyAppLayout } from './notebookAppLayout'
 import { notebookAppLogic } from './notebookAppLogic'
@@ -121,6 +123,11 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     onClose={() => setTemplateModalOpen(false)}
                 />
             )}
+            {canEditNotebook &&
+                !isTemplate &&
+                hiddenChoiceSources(cells, layout.blocks, selectedTab).map((cell) => (
+                    <NotebookAppChoiceSource key={cell.id} shortId={shortId} cell={cell} />
+                ))}
             <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <div className="flex flex-wrap items-center gap-2">
                     <h2 className="m-0">App builder</h2>

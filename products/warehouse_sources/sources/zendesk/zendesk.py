@@ -28,6 +28,7 @@ from products.warehouse_sources.sources.sdk import (
     parent_snapshot_covers_through,
     parse_datetime_value,
     rest_api_resource,
+    try_resolve_parent_table,
 )
 from products.warehouse_sources.sources.zendesk.settings import (
     FANOUT_PARENTS,
@@ -49,6 +50,8 @@ class ZendeskResumeConfig:
     next_url: str | None = None
     # `after_cursor` token, for the cursor-based incremental exports (tickets, users).
     cursor: str | None = None
+    # The `ticket_comments` fan-out state that `build_dependent_resource` checkpoints.
+    fanout_state: dict[str, Any] | None = None
 
 
 def to_zendesk_start_time(value: Any) -> int:
@@ -604,20 +607,31 @@ def zendesk_client_config(subdomain: str, api_key: str, email_address: str) -> C
     }
 
 
-def zendesk_fanout_source(
-    client_config: ClientConfig,
+@dataclasses.dataclass(frozen=True)
+class ZendeskFanoutPlan:
+    """Which parent a fan-out run reads its tickets from, and how far that parent is complete."""
+
+    fanout: DependentEndpointConfig
+    snapshot_at: datetime | None = None
+
+    @property
+    def checkpoints(self) -> bool:
+        # Only the ticket listing gives a resume a page to start from. The warehouse scan is
+        # bounded to the tickets changed since the last run, so it needs no checkpoint.
+        return self.fanout.parent_source == "api"
+
+
+def plan_zendesk_fanout(
     config: ZendeskEndpointConfig,
     team_id: int,
-    job_id: str,
     db_incremental_field_last_value: Optional[Any],
-    should_use_incremental_field: bool = False,
-    incremental_field_name: str | None = None,
     source_id: str | None = None,
     use_warehouse_parent: bool = False,
-) -> Resource:
-    """Fan out over a parent list endpoint, then page the child endpoint per parent row."""
+) -> ZendeskFanoutPlan:
     assert config.fanout is not None
     fanout = _bounded_fanout(config.fanout, db_incremental_field_last_value)
+    if fanout.parent_source != "warehouse":
+        return ZendeskFanoutPlan(fanout=fanout)
 
     # How far the tickets snapshot is guaranteed complete. The comments fanned out below are
     # fetched live, so emitting one past this point would carry this schema's watermark over
@@ -626,14 +640,50 @@ def zendesk_fanout_source(
     # `build_dependent_resource` pins the table, never after — see the helper's docstring. Without
     # a completed parent sync there is no cap, so the run takes the API path, whose listing is
     # live and needs none.
-    snapshot_at: datetime | None = None
-    if fanout.parent_source == "warehouse" and use_warehouse_parent:
-        snapshot_at = parent_snapshot_covers_through(team_id, source_id or "", fanout.parent_name)
-        if snapshot_at is None:
-            fanout = dataclasses.replace(fanout, parent_source="api")
+    snapshot_at = (
+        parent_snapshot_covers_through(team_id, source_id or "", fanout.parent_name) if use_warehouse_parent else None
+    )
+    # `build_dependent_resource` also falls back to the API listing when it cannot read the table.
+    if snapshot_at is None or not _warehouse_parent_readable(config, fanout, team_id, source_id):
+        return ZendeskFanoutPlan(fanout=dataclasses.replace(fanout, parent_source="api"))
+    return ZendeskFanoutPlan(fanout=fanout, snapshot_at=snapshot_at)
+
+
+def _warehouse_parent_readable(
+    config: ZendeskEndpointConfig, fanout: DependentEndpointConfig, team_id: int, source_id: str | None
+) -> bool:
+    return (
+        try_resolve_parent_table(
+            team_id=team_id,
+            source_id=source_id or "",
+            parent_name=fanout.parent_name,
+            required_columns=list(dict.fromkeys([fanout.resolve_field, *fanout.include_from_parent])),
+            schema_name=config.name,
+            row_filter=fanout.parent_row_filter,
+        )
+        is not None
+    )
+
+
+def zendesk_fanout_source(
+    client_config: ClientConfig,
+    config: ZendeskEndpointConfig,
+    plan: ZendeskFanoutPlan,
+    team_id: int,
+    job_id: str,
+    db_incremental_field_last_value: Optional[Any],
+    should_use_incremental_field: bool = False,
+    incremental_field_name: str | None = None,
+    source_id: str | None = None,
+    resumable_source_manager: ResumableSourceManager[ZendeskResumeConfig] | None = None,
+) -> Resource:
+    """Fan out over a parent list endpoint, then page the child endpoint per parent row."""
+    fanout = plan.fanout
+    manager = resumable_source_manager if plan.checkpoints else None
+    initial_state = _initial_fanout_state(manager)
 
     parent = FANOUT_PARENTS[fanout.parent_name]
-    return cast(
+    resource = cast(
         Resource,
         build_dependent_resource(
             endpoint_configs={config.name: config, parent.name: parent},
@@ -657,10 +707,40 @@ def zendesk_fanout_source(
                 "data_selector": config.data_selector,
             },
             source_id=source_id,
-            use_warehouse_parent=use_warehouse_parent,
-            parent_snapshot_at=snapshot_at,
+            use_warehouse_parent=not plan.checkpoints,
+            parent_snapshot_at=plan.snapshot_at,
+            resume_hook=_fanout_resume_hook(manager) if manager is not None else None,
+            initial_paginator_state=initial_state,
+            resume_parent_pagination=True,
         ),
     )
+    if manager is not None and initial_state is not None:
+        resource.add_error_handler(_clear_rejected_resume_cursor(manager, _replayed_urls(initial_state)))
+    return resource
+
+
+def _replayed_urls(fanout_state: dict[str, Any]) -> list[str]:
+    """The URLs a resumed fan-out requests from its checkpoint: the ticket page and the comment page."""
+    states = (fanout_state.get("parent"), fanout_state.get("child_state"))
+    return [state["next_url"] for state in states if state and state.get("next_url")]
+
+
+def _fanout_resume_hook(
+    resumable_source_manager: ResumableSourceManager[ZendeskResumeConfig],
+) -> Callable[[dict[str, Any] | None], None]:
+    def save_fanout_state(state: dict[str, Any] | None) -> None:
+        resumable_source_manager.save_state(ZendeskResumeConfig(fanout_state=state))
+
+    return save_fanout_state
+
+
+def _initial_fanout_state(
+    resumable_source_manager: ResumableSourceManager[ZendeskResumeConfig] | None,
+) -> dict[str, Any] | None:
+    if resumable_source_manager is None or not resumable_source_manager.can_resume():
+        return None
+    resume = resumable_source_manager.load_state()
+    return resume.fanout_state if resume is not None and resume.fanout_state else None
 
 
 def _initial_paginator_state(
@@ -691,6 +771,35 @@ def _is_invalid_resume_cursor(exc: HTTPError) -> bool:
     return names_pagination and any(marker in text for marker in ("invalid", "expired", "not found"))
 
 
+def _url_key(url: str) -> str:
+    parts = urlsplit(url)
+    query = urlencode(sorted(parse_qsl(parts.query, keep_blank_values=True)))
+    return urlunsplit(("", parts.netloc.lower(), parts.path, query, ""))
+
+
+def _clear_rejected_resume_cursor(
+    resumable_source_manager: ResumableSourceManager[ZendeskResumeConfig],
+    replayed_urls: list[str] | None = None,
+) -> Callable[[Exception], None]:
+    """Drop a checkpoint whose cursor Zendesk rejected, and raise a retryable error instead.
+
+    Otherwise every attempt replays the rejected URL, and the 404 of an expired URL matches the
+    non-retryable authentication error. `replayed_urls` limits this to the requests that replay the
+    checkpoint, so a 404 for a ticket deleted during the walk is not taken for an expired cursor.
+    """
+    replayed = None if replayed_urls is None else [_url_key(url) for url in replayed_urls]
+
+    def on_error(exc: Exception) -> None:
+        if not isinstance(exc, HTTPError) or not _is_invalid_resume_cursor(exc):
+            return
+        if replayed is not None and (exc.response is None or _url_key(exc.response.url) not in replayed):
+            return
+        resumable_source_manager.clear_state()
+        raise RuntimeError("Zendesk rejected the saved pagination cursor; retrying from the watermark") from exc
+
+    return on_error
+
+
 def _resume_hook(
     resumable_source_manager: ResumableSourceManager[ZendeskResumeConfig],
 ) -> Callable[[dict[str, Any] | None], None]:
@@ -719,24 +828,26 @@ def zendesk_source(
     source_id: str | None = None,
     use_warehouse_parent: bool = False,
     resumable_source_manager: ResumableSourceManager[ZendeskResumeConfig] | None = None,
-):
+    fanout_plan: ZendeskFanoutPlan | None = None,
+) -> Resource:
     client_config = zendesk_client_config(subdomain, api_key, email_address)
 
     endpoint_config = ZENDESK_ENDPOINTS.get(endpoint)
     if endpoint_config is not None and endpoint_config.fanout is not None:
-        # The shared fan-out checkpoint lists every completed parent path and is re-serialized on
-        # each page. A fan-out over every ticket makes that cost grow with the square of the ticket
-        # count, so this path does not checkpoint. `ZendeskSource` marks the run as not resumable.
+        plan = fanout_plan or plan_zendesk_fanout(
+            endpoint_config, team_id, db_incremental_field_last_value, source_id, use_warehouse_parent
+        )
         return zendesk_fanout_source(
             client_config,
             endpoint_config,
+            plan,
             team_id,
             job_id,
             db_incremental_field_last_value,
             should_use_incremental_field,
             incremental_field_name,
             source_id=source_id,
-            use_warehouse_parent=use_warehouse_parent,
+            resumable_source_manager=resumable_source_manager,
         )
 
     config: RESTAPIConfig = {
@@ -761,21 +872,9 @@ def zendesk_source(
         resume_hook=_resume_hook(resumable_source_manager) if resumable_source_manager is not None else None,
         initial_paginator_state=initial_paginator_state,
     )
-    if initial_paginator_state is None or resumable_source_manager is None:
-        return resource
-
-    def iter_resource():
-        try:
-            yield from resource
-        except HTTPError as exc:
-            if _is_invalid_resume_cursor(exc):
-                # Do not replay a vendor-rejected checkpoint on every activity attempt. Raise a
-                # retryable error even when the expired URL returned the otherwise non-retryable 404.
-                resumable_source_manager.clear_state()
-                raise RuntimeError("Zendesk rejected the saved pagination cursor; retrying from the watermark") from exc
-            raise
-
-    return Resource(iter_resource, name=resource.name, hints=resource._hints)
+    if initial_paginator_state is not None and resumable_source_manager is not None:
+        resource.add_error_handler(_clear_rejected_resume_cursor(resumable_source_manager))
+    return resource
 
 
 def validate_credentials(subdomain: str, api_key: str, email_address: str) -> bool:

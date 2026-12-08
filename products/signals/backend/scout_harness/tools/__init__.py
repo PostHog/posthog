@@ -85,6 +85,7 @@ from products.signals.backend.scout_harness.tools.runs import (
 from products.signals.backend.scout_harness.tools.scratchpad import (
     InvalidScratchpadError,
     ScratchpadEntry,
+    ScratchpadForgetRefusedError,
     forget,
     remember,
     search_scratchpad,
@@ -139,6 +140,7 @@ __all__ = [
     "ReportEvidence",
     "ScoutNote",
     "ScratchpadEntry",
+    "ScratchpadForgetRefusedError",
     "StructuredOutputDeliveryError",
     "StructuredOutputRecord",
     "StructuredOutputSchemaError",

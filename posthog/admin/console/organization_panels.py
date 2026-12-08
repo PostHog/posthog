@@ -163,7 +163,7 @@ class BillingPanel(Panel):
                 label="Limit a product",
                 handler=limit_product,
                 danger=True,
-                description="Drops the product's new data for every team in the organization until the billing period ends.",
+                description="Drops the product's new data for every project in the organization until the billing period ends.",
                 form_class=LimitProductForm,
                 undo_hint="To undo, use Remove a limit in the Billing panel.",
             ),
@@ -171,7 +171,7 @@ class BillingPanel(Panel):
                 key="unlimit",
                 label="Remove a limit",
                 handler=unlimit_product,
-                description="Lets the product's data in again for every team in the organization.",
+                description="Lets the product's data in again for every project in the organization.",
                 form_class=UnlimitProductForm,
             ),
             Operation(

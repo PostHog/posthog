@@ -27,7 +27,7 @@ def _with_relations(queryset: QuerySet[WebExperiment]) -> QuerySet[WebExperiment
 
 
 def list_page(*, project_id: int, page: PageRequest) -> Page[WebExperiment]:
-    queryset = WebExperiment.objects.in_project(project_id).deleted_is_false().order_by("-created_at", "-id")
+    queryset = WebExperiment.objects.in_project(project_id).not_deleted().order_by("-created_at", "-id")
     return select_page(strict_fetch(_with_relations(queryset)), page)
 
 

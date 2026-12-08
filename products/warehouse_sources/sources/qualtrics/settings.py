@@ -14,16 +14,48 @@ QUALTRICS_DEFAULT_DOMAIN_SUFFIX = ".qualtrics.com"
 #   "survey_path"   — one un-paginated `result.elements` payload per survey, keyed in the path
 #   "survey_export" — the async response-export pipeline (create job -> poll -> download zip)
 #   "directory_path" — a paginated `result.elements` collection per XM Directory, keyed in the path
+#   "group_path"    — a paginated `result.elements` collection per user group, keyed in the path
 #   "distribution_path" — a paginated collection per distribution, reached through each survey's
 #                         distribution list (surveys -> distributions -> rows)
-FetchMode = Literal["list", "survey_query", "survey_path", "survey_export", "directory_path", "distribution_path"]
+#   "mailing_list_path" — a paginated collection per mailing list, reached through each directory's
+#                         mailing list list (directories -> mailing lists -> rows)
+FetchMode = Literal[
+    "list",
+    "survey_query",
+    "survey_path",
+    "survey_export",
+    "directory_path",
+    "group_path",
+    "distribution_path",
+    "mailing_list_path",
+]
+
+
+@dataclass(frozen=True)
+class QualtricsParent:
+    """The top-level collection a fan-out endpoint walks first."""
+
+    path: str
+    # Field holding the parent id in the parent collection's rows.
+    id_field: str
+    # Column the parent id is stamped into on each child row.
+    column: str
+    # Placeholder for the parent id in the child path.
+    placeholder: str
+
+
+SURVEY_PARENT = QualtricsParent(path="/surveys", id_field="id", column="surveyId", placeholder="survey_id")
+DIRECTORY_PARENT = QualtricsParent(
+    path="/directories", id_field="directoryId", column="directoryId", placeholder="directory_id"
+)
+GROUP_PARENT = QualtricsParent(path="/groups", id_field="id", column="groupId", placeholder="group_id")
 
 
 @dataclass(frozen=True)
 class QualtricsEndpointConfig:
     name: str
-    # Path under `/API/{version}`. `{survey_id}`, `{directory_id}` or `{distribution_id}` is
-    # substituted per parent.
+    # Path under `/API/{version}`. `{survey_id}`, `{directory_id}`, `{group_id}`,
+    # `{distribution_id}` or `{mailing_list_id}` is substituted per parent.
     path: str
     primary_key: list[str]
     fetch_mode: FetchMode = "list"
@@ -38,8 +70,12 @@ class QualtricsEndpointConfig:
         return self.fetch_mode != "list"
 
     @property
-    def parent_path(self) -> str:
-        return "/directories" if self.fetch_mode == "directory_path" else "/surveys"
+    def parent(self) -> QualtricsParent:
+        if self.fetch_mode in ("directory_path", "mailing_list_path"):
+            return DIRECTORY_PARENT
+        if self.fetch_mode == "group_path":
+            return GROUP_PARENT
+        return SURVEY_PARENT
 
 
 RECORDED_DATE_INCREMENTAL = incremental_field("recordedDate")
@@ -116,6 +152,26 @@ QUALTRICS_ENDPOINTS: dict[str, QualtricsEndpointConfig] = {
         primary_key=["distributionId", "contactId"],
         fetch_mode="distribution_path",
     ),
+    "mailing_list_contacts": QualtricsEndpointConfig(
+        name="mailing_list_contacts",
+        path="/directories/{directory_id}/mailinglists/{mailing_list_id}/contacts",
+        # A contact can be on many mailing lists, so the list is part of the row identity.
+        primary_key=["directoryId", "mailingListId", "contactId"],
+        fetch_mode="mailing_list_path",
+    ),
+    "group_members": QualtricsEndpointConfig(
+        name="group_members",
+        path="/groups/{group_id}/members",
+        primary_key=["groupId", "id"],
+        fetch_mode="group_path",
+    ),
+    "survey_versions": QualtricsEndpointConfig(
+        name="survey_versions",
+        path="/survey-definitions/{survey_id}/versions",
+        primary_key=["surveyId", "versionID"],
+        fetch_mode="survey_path",
+        partition_key="creationDate",
+    ),
 }
 
 ENDPOINTS = tuple(QUALTRICS_ENDPOINTS)
@@ -127,5 +183,5 @@ INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
 # Endpoint probed during per-schema credential validation. Fan-out endpoints have no reachable
 # URL without a parent id, so they validate through their parent list instead.
 VALIDATION_PATHS: dict[str, str] = {
-    name: config.parent_path if config.fans_out else config.path for name, config in QUALTRICS_ENDPOINTS.items()
+    name: config.parent.path if config.fans_out else config.path for name, config in QUALTRICS_ENDPOINTS.items()
 }

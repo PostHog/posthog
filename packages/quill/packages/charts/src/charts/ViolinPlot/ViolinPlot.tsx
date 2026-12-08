@@ -1,0 +1,299 @@
+import React, { useCallback, useMemo } from 'react'
+
+import { ChartLegend } from '../../components/Legend/ChartLegend'
+import { useChartLegend } from '../../components/Legend/useChartLegend'
+import { computeBandSlot, seriesKeysAtCursor } from '../../core/band-slot'
+import { drawAxes, drawGrid, resolveAxisLineColor, type DrawContext } from '../../core/canvas-renderer'
+import { Chart } from '../../core/Chart'
+import { applyChartDefaults } from '../../core/chart-config'
+import { ChartErrorBoundary } from '../../core/ChartErrorBoundary'
+import { dimColor } from '../../core/color-utils'
+import { createBarScales, type BarScaleSet, yTickCountForHeight } from '../../core/scales'
+import { useResolvedChartTheme } from '../../core/theme'
+import { resolveAxisLines } from '../../core/types'
+import type {
+    ChartConfig,
+    ChartDimensions,
+    ChartDrawArgs,
+    ChartLegendConfig,
+    ChartScales,
+    ChartTheme,
+    CreateScalesFn,
+    ResolvedSeries,
+    Series,
+    TooltipContext,
+} from '../../core/types'
+import { computeViolinShapes, summarizeViolin } from './computeViolinLayout'
+import { drawViolinHighlight, drawViolins, type PlacedViolin } from './draw-violins'
+import type { ViolinPlotDatum, ViolinPlotSeries } from './types'
+import { ViolinPlotTooltip } from './ViolinPlotTooltip'
+
+/** `ChartScales` has no typed slot for the d3 scales until #123088 item 19 replaces `_private`. */
+interface ViolinPlotPrivate {
+    __violinPlot: { scales: BarScaleSet }
+}
+
+/** `datums` holds the original observations by x index, and `user` the consumer's own meta. */
+export interface ViolinPlotAdaptedMeta<Meta = unknown> {
+    datums: (ViolinPlotDatum | null)[]
+    user?: Meta
+}
+
+export type ViolinPlotTooltipContext<Meta = unknown> = TooltipContext<ViolinPlotAdaptedMeta<Meta>>
+
+/** The value axis is always vertical, so `axisOrientation` is not accepted. */
+export interface ViolinPlotConfig extends Omit<ChartConfig, 'axisOrientation'> {
+    legend?: Omit<ChartLegendConfig, 'table'>
+    /** One marker per observation. Defaults to true. */
+    showPoints?: boolean
+}
+
+export interface ViolinPlotProps<Meta = unknown> {
+    series: ViolinPlotSeries<Meta>[]
+    labels: string[]
+    /** Defaults to the nearest `ChartThemeProvider`, then the quill CSS vars. */
+    theme?: ChartTheme
+    config?: ViolinPlotConfig
+    /** Read the datum from `entry.series.meta?.datums?.[ctx.dataIndex]`. */
+    tooltip?: (ctx: ViolinPlotTooltipContext<Meta>) => React.ReactNode
+    className?: string
+    dataAttr?: string
+    children?: React.ReactNode
+    onError?: (error: Error, info: React.ErrorInfo) => void
+}
+
+export function ViolinPlot<Meta = unknown>({ onError, ...rest }: ViolinPlotProps<Meta>): React.ReactElement {
+    return (
+        <ChartErrorBoundary onError={onError} resetKey={rest.series}>
+            <ViolinPlotInner {...rest} />
+        </ChartErrorBoundary>
+    )
+}
+
+function ViolinPlotInner<Meta = unknown>({
+    series,
+    labels,
+    theme: themeProp,
+    config: rawConfig,
+    tooltip,
+    className,
+    dataAttr,
+    children,
+}: Omit<ViolinPlotProps<Meta>, 'onError'>): React.ReactElement {
+    const theme = useResolvedChartTheme(themeProp)
+    const config = useMemo(() => applyChartDefaults(rawConfig), [rawConfig])
+    const { yScaleType = 'linear', showGrid, showAxisLines, showPoints = true } = config ?? {}
+    const logScale = yScaleType === 'log'
+    const { x: xAxisLine, y: yAxisLine } = resolveAxisLines(showAxisLines)
+
+    const adaptedSeries = useMemo<Series<ViolinPlotAdaptedMeta<Meta>>[]>(
+        () =>
+            series.map((s) => ({
+                key: s.key,
+                label: s.label,
+                color: s.color,
+                data: Array.from({ length: labels.length }, (_, i) => {
+                    const datum = s.data[i]
+                    return (datum ? summarizeViolin(datum, logScale)?.median : undefined) ?? Number.NaN
+                }),
+                meta: { datums: s.data, user: s.meta },
+                visibility: s.visibility,
+            })),
+        [series, labels.length, logScale]
+    )
+
+    const { visibleSeries, legendProps } = useChartLegend(adaptedSeries, theme, config?.legend)
+    const grouped = visibleSeries.filter((s) => !s.visibility?.excluded).length > 1
+
+    /** The lowest and highest observation per violin, so that the axis spans every value and not only the medians. */
+    const valueRangeSeries = useMemo<Series[]>(() => {
+        const out: Series[] = []
+        for (const s of visibleSeries) {
+            if (s.visibility?.excluded) {
+                continue
+            }
+            const mins: number[] = []
+            const maxs: number[] = []
+            for (const datum of s.meta?.datums ?? []) {
+                const summary = datum ? summarizeViolin(datum, logScale) : null
+                if (summary) {
+                    mins.push(summary.min)
+                    maxs.push(summary.max)
+                }
+            }
+            if (mins.length > 0) {
+                out.push({ key: `${s.key}__min`, label: s.label, data: mins })
+                out.push({ key: `${s.key}__max`, label: s.label, data: maxs })
+            }
+        }
+        return out
+    }, [visibleSeries, logScale])
+
+    const shapesByKey = useMemo(() => computeViolinShapes(series, logScale, showPoints), [series, logScale, showPoints])
+
+    const createScales: CreateScalesFn = useCallback(
+        (coloredSeries: ResolvedSeries[], scaleLabels: string[], dimensions: ChartDimensions): ChartScales => {
+            const d3Scales = createBarScales(coloredSeries, scaleLabels, dimensions, {
+                scaleType: yScaleType,
+                barLayout: grouped ? 'grouped' : 'stacked',
+                axisOrientation: 'vertical',
+                stackedSeries: valueRangeSeries.length > 0 ? valueRangeSeries : undefined,
+            })
+
+            const yTickCount = yTickCountForHeight(dimensions.plotHeight)
+            const priv: ViolinPlotPrivate = { __violinPlot: { scales: d3Scales } }
+
+            return {
+                x: (label: string, seriesKey?: string) => {
+                    const start = d3Scales.band(label)
+                    if (start == null) {
+                        return undefined
+                    }
+                    if (grouped && seriesKey != null) {
+                        const groupOffset = d3Scales.group?.(seriesKey)
+                        const groupBandwidth = d3Scales.group?.bandwidth()
+                        if (groupOffset != null && groupBandwidth != null) {
+                            return start + groupOffset + groupBandwidth / 2
+                        }
+                    }
+                    return start + d3Scales.band.bandwidth() / 2
+                },
+                y: (value: number) => d3Scales.value(value),
+                yTicks: () => d3Scales.value.ticks?.(yTickCount) ?? [],
+                _private: priv,
+            }
+        },
+        [grouped, yScaleType, valueRangeSeries]
+    )
+
+    const drawStatic = useCallback(
+        ({ ctx, dimensions, scales, series: coloredSeries, labels: drawLabels, theme }: ChartDrawArgs) => {
+            const priv = (scales._private as ViolinPlotPrivate | undefined)?.__violinPlot
+            if (!priv) {
+                return
+            }
+
+            const baseDrawCtx: DrawContext = {
+                ctx,
+                dimensions,
+                xScale: (label: string) => {
+                    const start = priv.scales.band(label)
+                    return start == null ? undefined : start + priv.scales.band.bandwidth() / 2
+                },
+                yScale: priv.scales.value,
+                labels: drawLabels,
+            }
+
+            const axisLineStyle = xAxisLine || yAxisLine
+            if (showGrid) {
+                drawGrid(baseDrawCtx, {
+                    gridColor: theme.gridColor,
+                    gridDash: theme.gridDashPattern,
+                    frame: !axisLineStyle,
+                })
+            }
+
+            for (const s of coloredSeries) {
+                const shapes = shapesByKey.get(s.key)
+                if (s.visibility?.excluded || !shapes) {
+                    continue
+                }
+                const violins: PlacedViolin[] = []
+                drawLabels.forEach((label, i) => {
+                    const shape = shapes[i]
+                    const slot = shape ? computeBandSlot(s.key, label, priv.scales, grouped) : null
+                    if (shape && slot) {
+                        violins.push({ shape, slot })
+                    }
+                })
+                drawViolins(ctx, violins, priv.scales.value, dimensions, {
+                    color: s.color,
+                    fillColor: dimColor(s.color, 0.35),
+                    medianColor: theme.axisColor ?? s.color,
+                    pointFillColor: s.color,
+                    pointStrokeColor: theme.backgroundColor ?? dimColor(s.color, 0.5),
+                    meanFillColor: theme.backgroundColor ?? dimColor(s.color, 0.5),
+                })
+            }
+
+            if (axisLineStyle) {
+                drawAxes(baseDrawCtx, {
+                    axisColor: resolveAxisLineColor(theme),
+                    xLine: xAxisLine,
+                    yLine: yAxisLine,
+                })
+            }
+        },
+        [showGrid, xAxisLine, yAxisLine, shapesByKey, grouped]
+    )
+
+    const drawHover = useCallback(
+        ({
+            ctx,
+            dimensions,
+            scales,
+            series: coloredSeries,
+            labels: drawLabels,
+            hoverIndex,
+            hoverPosition,
+        }: ChartDrawArgs): boolean => {
+            const priv = (scales._private as ViolinPlotPrivate | undefined)?.__violinPlot
+            if (!priv || hoverIndex < 0 || !hoverPosition) {
+                return false
+            }
+            const hoveredLabel = drawLabels[hoverIndex]
+            const hits = seriesKeysAtCursor({
+                series,
+                label: hoveredLabel,
+                dataIndex: hoverIndex,
+                cursor: hoverPosition,
+                scales: priv.scales,
+                grouped,
+            })
+            let drewAny = false
+            for (const s of coloredSeries) {
+                if (s.visibility?.excluded || !hits.has(s.key)) {
+                    continue
+                }
+                const shape = shapesByKey.get(s.key)?.[hoverIndex]
+                const slot = shape ? computeBandSlot(s.key, hoveredLabel, priv.scales, grouped) : null
+                if (shape && slot) {
+                    drawViolinHighlight(ctx, shape, slot, priv.scales.value, dimensions, dimColor(s.color, 0.25))
+                    drewAny = true
+                }
+            }
+            return drewAny
+        },
+        [series, shapesByKey, grouped]
+    )
+
+    const renderTooltip = (ctx: TooltipContext<ViolinPlotAdaptedMeta<Meta>>): React.ReactNode => (
+        <ViolinPlotTooltip<Meta>
+            ctx={ctx}
+            userTooltip={tooltip}
+            logScale={logScale}
+            grouped={grouped}
+            valueFormatter={config?.tooltip?.valueFormatter}
+        />
+    )
+
+    return (
+        <ChartLegend {...legendProps} legendDataAttr="hog-chart-violin-plot-legend">
+            <Chart<ViolinPlotAdaptedMeta<Meta>>
+                series={visibleSeries}
+                labels={labels}
+                config={{ ...config, axisOrientation: 'vertical' }}
+                theme={theme}
+                createScales={createScales}
+                drawStatic={drawStatic}
+                drawHover={drawHover}
+                tooltip={renderTooltip}
+                valueRangeSeries={valueRangeSeries.length > 0 ? valueRangeSeries : undefined}
+                className={className}
+                dataAttr={dataAttr}
+            >
+                {children}
+            </Chart>
+        </ChartLegend>
+    )
+}

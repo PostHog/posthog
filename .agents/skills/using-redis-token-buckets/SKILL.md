@@ -18,15 +18,16 @@ description: 'Use when adding a bucket-like rate limit backed by Redis: a per-ca
 ## When NOT to use it
 
 - **Per-IP or per-user request throttling on ordinary DRF endpoints**: subclass the existing throttles in `posthog/rate_limit.py` (`IPThrottle`, `UserRateThrottle`, `PersonalApiKeyRateThrottle`). They integrate with DRF's lifecycle and the `RATE_LIMIT_ENABLED` instance setting.
-- **Outbound third-party API calls**: use `posthog/egress/` and its `limits`-library sliding-window limiter (`posthog/egress/limiter/`), which carries priorities and degraded fallbacks. `/routing-outbound-api-calls` covers the route.
+- **Outbound third-party API calls**: use `posthog/egress/` and its limiter (`posthog/egress/limiter/`), which carries priorities and the decision metric. `/routing-outbound-api-calls` covers the route.
+- **A budget PostHog's own pipeline shares across pods** (N per window, nothing refunded), such as a Kafka produce rate or sends to capture: use `posthog/rate_budgets/`, the sliding-window engine under the egress limiter, with its in-memory fallback. Its `README.md` has the table for choosing between the limiters.
 - **Hard quotas that must survive a Redis flush**: a bucket is best-effort (eviction or failover hands the caller a fresh budget). Pair it with a durable Postgres count for the few operations where that matters, and treat the bucket as the fast path.
 - **Concurrency caps** (how many at once, not how often): see the sorted-set gate in `posthog/clickhouse/client/limit.py`.
 
 ## `limits` (vendored library) vs this module
 
-The repo also vendors the [`limits`](https://limits.readthedocs.io/) library (used by `posthog/egress/limiter/backends.py`). Pick by the semantics you need, not by familiarity:
+The repo also vendors the [`limits`](https://limits.readthedocs.io/) library (used by `posthog/rate_budgets/backends.py`). Pick by the semantics you need, not by familiarity:
 
-- **Use `limits`** when a plain window answers the question "no more than N per window" and nothing ever needs to be un-counted. Its `MovingWindowRateLimiter`/`SlidingWindowCounterRateLimiter` strategies avoid fixed-window boundary bursts, its `RedisStorage` runs its own Lua so hits are atomic, and `test()`/`get_window_stats()` cover peeking and remaining/reset. For outbound third-party calls specifically, don't use it directly; go through `posthog/egress/`, which wraps it with priorities and a degraded in-memory fallback.
+- **Use `limits`** when a plain window answers the question "no more than N per window" and nothing ever needs to be un-counted. Its `MovingWindowRateLimiter`/`SlidingWindowCounterRateLimiter` strategies avoid fixed-window boundary bursts, its `RedisStorage` runs its own Lua so hits are atomic, and `test()`/`get_window_stats()` cover peeking and remaining/reset. Don't use it directly: go through `posthog/rate_budgets/` for a budget PostHog's own pipeline shares, or `posthog/egress/` for a third-party API. Both wrap it with a registry, pacing and a degraded in-memory fallback.
 - **Use this module** when you need what `limits` cannot express: a token bucket (independent burst capacity and refill rate), a **refund** path (its API is `hit`/`test`/`get_window_stats`/`clear`; there is no way to give a hit back), a `Retry-After` that is the wait for the next token rather than the window edge, or variable per-request cost.
 
 A custom script is the de-facto token-bucket implementation on stock Redis (no native rate-limit command; the redis-cell module is not deployed), and `limits` runs its own Lua anyway, so neither choice avoids Lua.

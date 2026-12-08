@@ -20,6 +20,9 @@ curl -fsSL "https://releases.posthog.com/hog/v$version/manifest.json" -o "$state
 # `hog api` reads its tool catalog from PostHog. The mock serves this copy, so runs don't reach PostHog.
 curl -fsSL https://us.posthog.com/api/cli/catalog.json -o "$state/catalog.json"
 
+# `hog setup` matches the app against PostHog's tool catalog to find data warehouse sources.
+curl -fsSL https://us.posthog.com/api/wizard/tool_catalog/ -o "$state/tool-catalog.json"
+
 # The proxy listens on loopback only, so other machines on the network can't relay through it. Docker
 # Desktop forwards host.docker.internal to it. On Linux Docker Engine, set HOG_MOCK_BIND to the docker0
 # address, such as 172.17.0.1, and HOG_MOCK_HOST to the same address.
@@ -28,16 +31,17 @@ mock_host=${HOG_MOCK_HOST:-host.docker.internal}
 
 docker rm -f hog-mock >/dev/null 2>&1 || true
 docker run -d --name hog-mock \
-    -p "$bind:18080-18083:18080-18083" \
+    -p "$bind:18080-18084:18080-18084" \
     -v "$state/ca:/home/mitmproxy/.mitmproxy" \
     -v "$state/logs:/logs" \
     -v "$here:/mock/src:ro" \
     -v "$state/manifest.json:/mock/manifest.json:ro" \
     -v "$state/catalog.json:/mock/catalog.json:ro" \
+    -v "$state/tool-catalog.json:/mock/tool-catalog.json:ro" \
     mitmproxy/mitmproxy:12 \
     mitmdump --quiet \
         --set connection_strategy=lazy \
-        --mode regular@18080 --mode regular@18081 --mode regular@18082 --mode regular@18083 \
+        --mode regular@18080 --mode regular@18081 --mode regular@18082 --mode regular@18083 --mode regular@18084 \
         --allow-hosts '^(us|eu)(\.i)?\.posthog\.com(:443)?$' \
         --allow-hosts '^releases\.posthog\.com(:443)?$' \
         -s /mock/src/addon.py >/dev/null
@@ -54,7 +58,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 cp "$state/ca/mitmproxy-ca-cert.pem" "$state/env/mock-ca.crt"
 
-for pair in approve:18080 never:18081 denied:18082 quiet:18083; do
+for pair in approve:18080 never:18081 denied:18082 quiet:18083 existing:18084; do
     name=${pair%%:*}
     port=${pair##*:}
     cat >"$state/env/Dockerfile.$name" <<EOF

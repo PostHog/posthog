@@ -15,6 +15,7 @@ import type {
     CheckIncrementalApi,
     CheckSchemaNameResponseApi,
     ConsoleSettingsApi,
+    CreateFullAccessLoginRequestApi,
     CreateLoginRequestApi,
     CreateTableFromFileApi,
     CreateTableFromUploadApi,
@@ -30,6 +31,7 @@ import type {
     DataWarehouseManagedViewSetApi,
     DataWarehouseManagedViewSetResponseApi,
     DataWarehouseManagedViewSetUpdateResponseApi,
+    DataWarehouseManagedWarehouseLandingHistoryRetrieveParams,
     DataWarehouseManagedWarehouseMonitoringTimeseriesRetrieveParams,
     DataWarehouseManagedWarehouseSourceSchemasRetrieveParams,
     DataWarehouseManagedWarehouseTrinoMonitoringTimeseriesRetrieveParams,
@@ -53,6 +55,7 @@ import type {
     ManagedWarehouseConsoleQueriesRetrieveParams,
     ManagedWarehouseConsoleUsageRetrieveParams,
     ManagedWarehouseDataStatusResponseApi,
+    ManagedWarehouseLandingHistoryResponseApi,
     ManagedWarehouseMonitoringSeriesResponseApi,
     ManagedWarehouseMonitoringSnapshotResponseApi,
     ManagedWarehouseSourceSchemasResponseApi,
@@ -89,6 +92,8 @@ import type {
     PipelineRowsStatsResponseApi,
     ProvisionWarehouseRequestApi,
     ProvisionWarehouseResponseApi,
+    QueryEstimateRequestApi,
+    QueryEstimateResponseApi,
     QueryHistoryResponseApi,
     QueryTabStateApi,
     QueryTabStateListParams,
@@ -571,6 +576,43 @@ export const dataWarehouseManagedWarehouseDataStatusRetrieve = async (
 ): Promise<ManagedWarehouseDataStatusResponseApi> => {
     return apiMutator<ManagedWarehouseDataStatusResponseApi>(
         getDataWarehouseManagedWarehouseDataStatusRetrieveUrl(projectId),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
+}
+
+export const getDataWarehouseManagedWarehouseLandingHistoryRetrieveUrl = (
+    projectId: string,
+    params?: DataWarehouseManagedWarehouseLandingHistoryRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/data_warehouse/managed-warehouse-landing-history/?${stringifiedParams}`
+        : `/api/projects/${projectId}/data_warehouse/managed-warehouse-landing-history/`
+}
+
+/**
+ * Per-day counts of completed and failed source workflow attempts and backfill partitions over the last 7 or 30 days, oldest first.
+ * @summary Get daily landing history for the managed warehouse
+ */
+export const dataWarehouseManagedWarehouseLandingHistoryRetrieve = async (
+    projectId: string,
+    params?: DataWarehouseManagedWarehouseLandingHistoryRetrieveParams,
+    options?: RequestInit
+): Promise<ManagedWarehouseLandingHistoryResponseApi> => {
+    return apiMutator<ManagedWarehouseLandingHistoryResponseApi>(
+        getDataWarehouseManagedWarehouseLandingHistoryRetrieveUrl(projectId, params),
         {
             ...options,
             method: 'GET',
@@ -1189,6 +1231,27 @@ export const managedViewsetsUpdate = async (
     })
 }
 
+export const getManagedWarehouseConsoleEstimateCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/managed_warehouse_console/estimate/`
+}
+
+/**
+ * Plan the query without running it and report the tables it reads, their stored size and the compute cost of that size, before the monthly free tier. The size counts each table once, so a query that reads a table more than once can scan more. Callers without access to every project of the organization get the tables with unknown sizes.
+ * @summary Estimate a managed warehouse query
+ */
+export const managedWarehouseConsoleEstimateCreate = async (
+    projectId: string,
+    queryEstimateRequestApi: QueryEstimateRequestApi,
+    options?: RequestInit
+): Promise<QueryEstimateResponseApi> => {
+    return apiMutator<QueryEstimateResponseApi>(getManagedWarehouseConsoleEstimateCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(queryEstimateRequestApi),
+    })
+}
+
 export const getManagedWarehouseConsoleLoginsRetrieveUrl = (projectId: string) => {
     return `/api/projects/${projectId}/managed_warehouse_console/logins/`
 }
@@ -1291,6 +1354,27 @@ export const managedWarehouseConsoleLoginsRotateCreate = async (
     )
 }
 
+export const getManagedWarehouseConsoleLoginsFullAccessCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/managed_warehouse_console/logins/full_access/`
+}
+
+/**
+ * Create a named Trino login that can read and write every project in the warehouse. The password is in this response only.
+ * @summary Create a managed warehouse full-access login
+ */
+export const managedWarehouseConsoleLoginsFullAccessCreate = async (
+    projectId: string,
+    createFullAccessLoginRequestApi: CreateFullAccessLoginRequestApi,
+    options?: RequestInit
+): Promise<WarehouseLoginCredentialApi> => {
+    return apiMutator<WarehouseLoginCredentialApi>(getManagedWarehouseConsoleLoginsFullAccessCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(createFullAccessLoginRequestApi),
+    })
+}
+
 export const getManagedWarehouseConsoleQueriesRetrieveUrl = (
     projectId: string,
     params?: ManagedWarehouseConsoleQueriesRetrieveParams
@@ -1311,7 +1395,7 @@ export const getManagedWarehouseConsoleQueriesRetrieveUrl = (
 }
 
 /**
- * Finished queries of the organization's warehouse, newest first, each with an estimated cost.
+ * Finished queries of the organization's warehouse, newest first, each with an estimated cost. Queries PostHog runs itself to list tables are left out unless include_internal is true, so a page can hold fewer queries than limit.
  * @summary List managed warehouse query history
  */
 export const managedWarehouseConsoleQueriesRetrieve = async (

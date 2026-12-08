@@ -451,8 +451,26 @@ class TestFrameConverters(SimpleTestCase):
             (
                 "trends_pie_by_breakdown",
                 [
-                    ("Safari", {"series_index": "0", "breakdown_value": "Safari", "breakdown": "$browser"}, [[3]]),
-                    ("Chrome", {"series_index": "0", "breakdown_value": "Chrome", "breakdown": "$browser"}, [[2]]),
+                    (
+                        "Safari",
+                        {
+                            "series_index": "0",
+                            "breakdown_value": "Safari",
+                            "breakdown": "$browser",
+                            "breakdown_type": "event",
+                        },
+                        [[3]],
+                    ),
+                    (
+                        "Chrome",
+                        {
+                            "series_index": "0",
+                            "breakdown_value": "Chrome",
+                            "breakdown": "$browser",
+                            "breakdown_type": "event",
+                        },
+                        [[2]],
+                    ),
                 ],
             ),
             (
@@ -554,7 +572,7 @@ class TestFrameConverters(SimpleTestCase):
             ("time to convert (previous)", {}, [[60, 120], [2, 0]]),
         ]
 
-    @parameterized.expand([("CalendarHeatmap",), ("BoxPlot",), ("SlopeGraph",)])
+    @parameterized.expand([("BoxPlot",), ("SlopeGraph",)])
     def test_trends_displays_without_an_aggregate_keep_the_raw_result(self, display: str) -> None:
         query = {
             "kind": "TrendsQuery",
@@ -564,6 +582,19 @@ class TestFrameConverters(SimpleTestCase):
         result = {"results": [{"label": "$pageview", "data": [1, 2], "days": ["2026-09-18", "2026-09-19"]}]}
 
         assert frames_for(QueryBatchLanguage.QUERY, query, result) is None
+
+    def test_calendar_heatmap_is_one_row_per_day_and_hour(self) -> None:
+        query = {
+            "kind": "TrendsQuery",
+            "series": [{"kind": "EventsNode", "event": "$pageview"}],
+            "trendsFilter": {"display": "CalendarHeatmap"},
+        }
+        heatmap = {"data": [{"row": 1, "column": 9, "value": 4}, {"row": 7, "column": 23, "value": 2}]}
+        result = {"results": [{"label": "$pageview", "data": [], "calendar_heatmap_data": heatmap}]}
+
+        assert _shape(frames_for(QueryBatchLanguage.QUERY, query, result)) == [
+            ("$pageview", {}, [[1, 7], [9, 23], [4, 2]]),
+        ]
 
     def test_retention_keeps_the_aggregated_property_and_raw_breakdowns_apart(self) -> None:
         def cohort(breakdown: str, value: float) -> dict[str, Any]:
@@ -578,6 +609,51 @@ class TestFrameConverters(SimpleTestCase):
         frames = frames_for(QueryBatchLanguage.QUERY, {"kind": "RetentionQuery"}, {"results": rows})
 
         assert [frame["fields"][1]["values"] for frame in (frames or [])] == [[7.5], [2.0]]
+
+    @parameterized.expand(
+        [
+            (
+                "days",
+                "Day",
+                "2026-09-20T12:00:00Z",
+                ["2026-09-18T00:00:00Z", "2026-09-19T00:00:00Z", "2026-09-20T00:00:00Z"],
+                [[4, 4, 4], [3, 3, None], [2, None, None]],
+            ),
+            (
+                "calendar_months",
+                "Month",
+                "2026-03-01T00:00:00Z",
+                ["2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"],
+                [[4, 4, 4], [3, 3, None], [2, None, None]],
+            ),
+            (
+                "hours",
+                "Hour",
+                "2026-09-20T01:30:00Z",
+                ["2026-09-20T00:00:00Z", "2026-09-20T01:00:00Z", "2026-09-20T02:00:00Z"],
+                [[4, 4, None], [3, None, None], [None, None, None]],
+            ),
+        ]
+    )
+    def test_retention_periods_that_have_not_started_are_null(
+        self, _name: str, period: str, now: str, cohort_dates: list[str], expected_rows: list[list[int | None]]
+    ) -> None:
+        rows = [
+            {
+                "date": date,
+                "breakdown_value": None,
+                "values": [{"count": size, "label": f"{period} {index}"} for index in range(3)],
+            }
+            for date, size in zip(cohort_dates, (4, 3, 2))
+        ]
+        query = {"kind": "RetentionQuery", "retentionFilter": {"period": period}}
+
+        with time_machine.travel(dt.datetime.fromisoformat(now), tick=False):
+            [frame] = frames_for(QueryBatchLanguage.QUERY, query, {"results": rows}, timezone="UTC") or []
+
+        periods = [field["values"] for field in frame["fields"][1:]]
+        assert [list(row) for row in zip(*periods)] == expected_rows
+        assert frame["meta"]["interval"] == period.lower()
 
     @parameterized.expand(
         [

@@ -1,28 +1,34 @@
 import { useMemo } from 'react'
 
-import { TimeSeriesComboChart } from '@posthog/quill-charts'
+import { TimeSeriesComboChart, type TimeSeriesComboChartConfig } from '@posthog/quill-charts'
 
 import type { DataFrame } from '../../../../query/queryTypes'
-import { useTimeSeriesChart, useZoomToTimeRange } from '../../data/useTimeSeriesChart'
-import type { NoOptions } from '../../vizTypes'
+import { useTimeSeriesChart } from '../../data/useTimeSeriesChart'
+import { styledSeries } from '../../options/timeSeriesConfig'
+import type { ComboOptions } from './comboSpec'
 
-export function ComboViz({ frames }: { frames: DataFrame[]; options: NoOptions }): JSX.Element {
-    const { labels, series, baseConfig } = useTimeSeriesChart(frames)
+export function ComboViz({ frames, options }: { frames: DataFrame[]; options: ComboOptions }): JSX.Element {
+    const { labels, series, baseConfig, onDateRangeZoom, zoomClassName } = useTimeSeriesChart(frames, options)
     // The first series reads as the total, so it draws as bars under the others.
     const mixed = useMemo(
-        () => series.map((one, index) => ({ ...one, type: index === 0 ? 'bar' : 'line' }) as const),
-        [series]
+        () =>
+            styledSeries(
+                series.map((one, index) => ({ ...one, type: index === 0 ? 'bar' : 'line' }) as const),
+                options
+            ),
+        [series, options]
     )
-    const onDateRangeZoom = useZoomToTimeRange(labels, frames[0]?.meta?.interval)
-    // A drag on the plot zooms, so it must not also move a headerless tile.
+    const config = useMemo(
+        (): TimeSeriesComboChartConfig => ({
+            ...baseConfig,
+            curve: options.curve,
+            barCornerRadius: options.barCornerRadius,
+        }),
+        [baseConfig, options.curve, options.barCornerRadius]
+    )
     return (
-        <div className={onDateRangeZoom ? 'TileGrid__zoomable contents' : 'contents'}>
-            <TimeSeriesComboChart
-                series={mixed}
-                labels={labels}
-                config={baseConfig}
-                onDateRangeZoom={onDateRangeZoom}
-            />
+        <div className={zoomClassName}>
+            <TimeSeriesComboChart series={mixed} labels={labels} config={config} onDateRangeZoom={onDateRangeZoom} />
         </div>
     )
 }

@@ -173,6 +173,8 @@ def _cap_override(raw: str, key: str, setting_name: str) -> str | None:
 
 def posthog_code_plan(team: "Team") -> PosthogCodePlan:
     """`paid` when the org is active and billing grants Desktop usage; the rule `quota_limits` reports."""
+    if settings.DEBUG:
+        return "paid"
     organization = team.organization
     if organization.is_active is not False and organization.is_feature_available(AvailableFeature.POSTHOG_CODE_USAGE):
         return "paid"

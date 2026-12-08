@@ -252,4 +252,40 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "visibility": "Whether the team is visible or hidden.",
         },
     },
+    "team_members": {
+        "description": "A user account that belongs to a team within the Cloudsmith organization, with its role in the team.",
+        "docs_url": "https://help.cloudsmith.io/reference/orgs_teams_members_list",
+        "columns": {
+            "team_slug": "Slug of the team the member belongs to. Added by PostHog.",
+            "team_slug_perm": "Permanent identifier of the team the member belongs to. Added by PostHog.",
+            "user": "The member's user slug.",
+            "role": "The member's role in the team: Manager or Member.",
+            "user_kind": "Kind of account: User or Service.",
+        },
+    },
+    "license_policy_violations": {
+        "description": "A current license policy violation in the organization: a package whose license breaks a license policy.",
+        "docs_url": "https://help.cloudsmith.io/reference/orgs_license-policy-violation_list",
+        "columns": {
+            "package_identifier": "Identifier of the package that breaks the policy. Copied from package by PostHog.",
+            "policy_slug_perm": "Permanent identifier of the policy that the package breaks. Copied from policy by PostHog.",
+            "event_at": "The time the violation was recorded.",
+            "package": "The package that breaks the policy: its identifier, name, version and API URL.",
+            "policy": "The license policy that the package breaks, with the SPDX license identifiers it denies, its package query and whether it quarantines violating packages.",
+            "reasons": "The reasons the package breaks the policy.",
+        },
+    },
+    "vulnerability_policy_violations": {
+        "description": "A current vulnerability policy violation in the organization: a package whose security scan results break a vulnerability policy.",
+        "docs_url": "https://help.cloudsmith.io/reference/orgs_vulnerability-policy-violation_list",
+        "columns": {
+            "package_identifier": "Identifier of the package that breaks the policy. Copied from package by PostHog.",
+            "policy_slug_perm": "Permanent identifier of the policy that the package breaks. Copied from policy by PostHog.",
+            "event_at": "The time the violation was recorded.",
+            "package": "The package that breaks the policy: its identifier, name, version and API URL.",
+            "policy": "The vulnerability policy that the package breaks, with its minimum severity, its package query and whether it quarantines violating packages.",
+            "reasons": "The reasons the package breaks the policy.",
+            "vulnerability_scan_results": "The security scan result that breaks the policy: the number of vulnerabilities found and the highest severity.",
+        },
+    },
 }

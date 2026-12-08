@@ -42,9 +42,9 @@ class PulumiCloudEndpointConfig:
 #   newest-first ("pageSize=1 with page=1 returns only the most recent update"), so the paginator
 #   stops client-side once an entire page predates the watermark — each incremental run only pays
 #   for the new pages instead of re-walking every stack's full history.
-# - `stacks`, `deployments`, `resources`, `policy_issues`, `members`, and `stack_tags` are
-#   current-state listings/indexes with no reliable server-side timestamp filter, so they ship as
-#   full refresh. `resource_summary` re-reads a fixed one-year window of daily rows each run, and
+# - `stacks`, `deployments`, `resources`, `policy_issues`, `members`, `stack_tags`, `teams`, and
+#   `policies` are current-state listings/indexes with no reliable server-side timestamp filter,
+#   so they ship as full refresh. `resource_summary` re-reads a fixed one-year window of daily rows each run, and
 #   the current day's row keeps changing until the day ends, so it is full refresh too.
 PULUMI_CLOUD_ENDPOINTS: dict[str, PulumiCloudEndpointConfig] = {
     "stacks": PulumiCloudEndpointConfig(
@@ -148,6 +148,24 @@ PULUMI_CLOUD_ENDPOINTS: dict[str, PulumiCloudEndpointConfig] = {
         pagination="single_page",
         fan_out_over_stacks=True,
         description="One row per tag on every stack (for example environment, owner, or cost center), for grouping stack and update data",
+    ),
+    "teams": PulumiCloudEndpointConfig(
+        name="teams",
+        path="/api/orgs/{org}/teams",
+        # `name` is documented as "the unique identifier name of the team within the organization".
+        primary_keys=["name"],
+        pagination="single_page",
+        # Teams are an Enterprise / Business Critical feature, like audit logs.
+        should_sync_default=False,
+        description="Teams in the organization, with their members and the stack, environment, and account permissions they grant. Requires a Pulumi Cloud plan with teams",
+    ),
+    "policies": PulumiCloudEndpointConfig(
+        name="policies",
+        # POST-only grid query; it supersedes the deprecated POST /policyresults/policies.
+        path="/api/orgs/{org}/policy/findings/policies",
+        primary_keys=["policyPack", "policyGroupName", "policyName"],
+        pagination="offset",
+        description="One row per policy in the organization's policy packs, with its severity and how many governed resources currently fail it",
     ),
 }
 

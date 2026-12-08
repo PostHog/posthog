@@ -18,6 +18,7 @@ from products.warehouse_sources.sources.clockodo.settings import (
     CLOCKODO_API_VERSION_V2,
     CLOCKODO_API_VERSION_V3,
     CLOCKODO_ENDPOINTS_V2,
+    NONBUSINESS_DAYS_FIRST_YEAR,
     USER_REPORTS_FIRST_YEAR,
     endpoints_for_version,
 )
@@ -113,6 +114,12 @@ class TestVersionDispatch:
             (CLOCKODO_API_VERSION_V3, "teams", "data", "/api/v3/teams"),
             # surcharges is not decommissioned, so it stays on the v2 path under either pin.
             (CLOCKODO_API_VERSION_V3, "surcharges", "surcharges", "/api/v2/surcharges"),
+            (
+                CLOCKODO_API_VERSION_V3,
+                "work_time_change_requests",
+                "change_requests",
+                "/api/v2/workTimes/changeRequests",
+            ),
         ]
     )
     def test_pin_routes_to_versioned_path_and_envelope(
@@ -161,6 +168,101 @@ class TestWorkTimesSweep:
         assert [row["users_id"] for row in result.rows] == [7]
 
 
+class TestUserAccessFanOut:
+    @parameterized.expand(
+        [
+            (
+                "customers_projects",
+                "user_customer_project_access",
+                "customers-projects",
+                [
+                    {"add": True, "report": {"12": True, "34": {"projects": {"56": True, "55": True}}}, "edit": False},
+                    # PHP encodes an empty selection map as a list.
+                    {"add": [], "report": False, "edit": {"78": True}},
+                ],
+                [
+                    {
+                        "users_id": 7,
+                        "access_type": "add",
+                        "general_access": True,
+                        "customers_ids": [],
+                        "projects_ids": [],
+                    },
+                    {
+                        "users_id": 7,
+                        "access_type": "report",
+                        "general_access": False,
+                        "customers_ids": [12],
+                        "projects_ids": [55, 56],
+                    },
+                    {
+                        "users_id": 7,
+                        "access_type": "edit",
+                        "general_access": False,
+                        "customers_ids": [],
+                        "projects_ids": [],
+                    },
+                    {
+                        "users_id": 9,
+                        "access_type": "add",
+                        "general_access": False,
+                        "customers_ids": [],
+                        "projects_ids": [],
+                    },
+                    {
+                        "users_id": 9,
+                        "access_type": "report",
+                        "general_access": False,
+                        "customers_ids": [],
+                        "projects_ids": [],
+                    },
+                    {
+                        "users_id": 9,
+                        "access_type": "edit",
+                        "general_access": False,
+                        "customers_ids": [78],
+                        "projects_ids": [],
+                    },
+                ],
+            ),
+            (
+                "services",
+                "user_service_access",
+                "services",
+                [{"add": {"5": True, "3": True}}, {"add": True}],
+                [
+                    {"users_id": 7, "access_type": "add", "general_access": False, "services_ids": [3, 5]},
+                    {"users_id": 9, "access_type": "add", "general_access": True, "services_ids": []},
+                ],
+            ),
+        ]
+    )
+    def test_reads_each_co_worker_and_shapes_one_row_per_access_type(
+        self,
+        _name: str,
+        endpoint: str,
+        path_suffix: str,
+        bodies: list[dict[str, Any]],
+        expected_rows: list[dict[str, Any]],
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            [
+                _response([{"id": 7}, {"name": "no id"}, {"id": 9}], data_key="data", count_pages=1),
+                *[ScriptedResponse(json=body) for body in bodies],
+            ],
+        )
+
+        # The id-keyed maps would otherwise become one column per customer, project or service id.
+        assert result.raised is None
+        assert result.paths == [
+            "/api/v3/users",
+            f"/api/v2/users/7/access/{path_suffix}",
+            f"/api/v2/users/9/access/{path_suffix}",
+        ]
+        assert result.rows == expected_rows
+
+
 class TestUserReportsSweep:
     @time_machine.travel("2026-06-29T12:00:00Z", tick=False)
     def test_walks_every_year_and_stamps_it_on_each_row(self) -> None:
@@ -180,11 +282,43 @@ class TestUserReportsSweep:
         assert set(result.params("type")) == {"0"}
 
 
+class TestNonbusinessDaysSweep:
+    @time_machine.travel("2026-06-29T12:00:00Z", tick=False)
+    def test_walks_every_year_to_next_year_and_drops_repeated_days(self) -> None:
+        years = list(range(NONBUSINESS_DAYS_FIRST_YEAR, 2028))
+        responses = [
+            _response(
+                [
+                    {"id": 1, "type": "DISTINCT_RECURRING", "evaluated_date": f"{year}-12-25"},
+                    # A one-off day evaluates to its own date whichever year is requested.
+                    {"id": 2, "type": "DISTINCT_ONCE", "evaluated_date": "2020-05-08"},
+                ],
+                data_key="data",
+            )
+            for year in years
+        ]
+        result = _driver().run("nonbusiness_days", responses)
+
+        assert result.raised is None
+        assert result.paths == ["/api/v2/nonbusinessDays"] * len(years)
+        assert result.params("year") == [str(year) for year in years]
+        assert result.response is not None
+        assert result.response.primary_keys == ["id", "evaluated_date"]
+        # A recurring day is one row per year; a repeated one-off day would be a duplicate key.
+        assert sorted((row["id"], row["evaluated_date"]) for row in result.rows) == sorted(
+            [(1, f"{year}-12-25") for year in years] + [(2, "2020-05-08")]
+        )
+
+
 class TestSinglePageEndpoints:
     @parameterized.expand(
         [
             ("absences", "data", "/api/v4/absences"),
             ("target_hours", "targethours", "/api/targethours"),
+            ("holidays_quota", "data", "/api/v2/holidaysQuota"),
+            ("holidays_carry", "data", "/api/v3/holidaysCarry"),
+            ("overtime_carry", "data", "/api/v3/overtimeCarry"),
+            ("nonbusiness_groups", "data", "/api/v2/nonbusinessGroups"),
         ]
     )
     def test_reads_the_whole_collection_in_one_request(self, endpoint: str, data_key: str, expected_path: str) -> None:
@@ -192,7 +326,7 @@ class TestSinglePageEndpoints:
 
         assert result.raised is None
         assert result.paths == [expected_path]
-        # Neither endpoint documents a page param, and neither returns a paging block.
+        # None of these endpoints documents a page param or returns a paging block.
         assert result.params("page") == [None]
         assert [row["id"] for row in result.rows] == [1, 2]
 

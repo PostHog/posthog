@@ -32,13 +32,15 @@ describe('router', () => {
     beforeAll(async () => {
         jest.spyOn(process, 'exit').mockImplementation()
 
-        // The ingestion consumer verifies its topics exist and fails startup if they don't, which
-        // silently leaves the express routes unregistered (404). Create them so startup is
-        // deterministic rather than relying on ambient topics left by other tests.
+        // A consumer that fails startup on a missing topic leaves the express routes unregistered (404).
         await ensureKafkaTopics(TEST_KAFKA_TOPICS)
 
         server = new IngestionGeneralServer({
             PLUGIN_SERVER_MODE: PluginServerMode.ingestion_v2,
+            INGESTION_PIPELINE: 'ai',
+            // The gRPC connection is lazy, so startup needs no live router.
+            PERSONHOG_ENABLED: true,
+            PERSONHOG_ADDR: 'localhost:50052',
         })
         await server.start()
 
@@ -58,7 +60,7 @@ describe('router', () => {
             expect(res.body).toMatchInlineSnapshot(`
                 {
                   "checks": {
-                    "ingestion-consumer-events_plugin_ingestion_test": "ok",
+                    "ai": "ok",
                     "server-commands": "ok",
                   },
                   "status": "ok",
@@ -73,7 +75,7 @@ describe('router', () => {
             expect(res.body).toMatchInlineSnapshot(`
                 {
                   "checks": {
-                    "ingestion-consumer-events_plugin_ingestion_test": "ok",
+                    "ai": "ok",
                     "server-commands": "ok",
                   },
                   "status": "ok",

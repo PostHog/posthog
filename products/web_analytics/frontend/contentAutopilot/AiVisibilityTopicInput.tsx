@@ -6,6 +6,8 @@ import {
     AutocompleteInput,
     AutocompleteItem,
     AutocompleteList,
+    AutocompleteTrigger,
+    InputGroupButton,
 } from '@posthog/quill'
 
 import { pluralize } from 'lib/utils/strings'
@@ -13,7 +15,7 @@ import { pluralize } from 'lib/utils/strings'
 import { aiVisibilityTopicsLogic } from './aiVisibilityTopicsLogic'
 import { sameTopic } from './utils'
 
-/** A topic field that offers the project's topics as the user types, so a new spelling of a topic is a choice. */
+/** A topic field that lists the project's topics on click, so picking one is the default and typing adds a new one. */
 export const AiVisibilityTopicInput = ({
     id,
     value,
@@ -34,19 +36,35 @@ export const AiVisibilityTopicInput = ({
     const { namedTopics } = useValues(aiVisibilityTopicsLogic)
     const typed = value.trim()
     const isNew = typed !== '' && !namedTopics.some(({ topic }) => sameTopic(topic, typed))
-    const items = [...namedTopics.map(({ topic }) => topic), ...(isNew ? [typed] : [])]
+    // A field that already holds a topic (when editing, or after a pick) lists every topic, so another one is a click
+    // away. The list narrows only once the text stops naming a topic.
+    const namesTopic = typed !== '' && !isNew
+    const topics = namedTopics.map(({ topic }) => topic)
+    // The highlight keeps its index when the list widens, so the named topic leads and Enter keeps it.
+    const items = namesTopic
+        ? [...topics.filter((topic) => sameTopic(topic, typed)), ...topics.filter((topic) => !sameTopic(topic, typed))]
+        : [...topics, ...(isNew ? [typed] : [])]
     const promptCounts = new Map(namedTopics.map(({ topic, prompts }) => [topic, prompts]))
 
     return (
-        <Autocomplete items={items} value={value} onValueChange={(next: string) => onChange(next)}>
+        <Autocomplete
+            items={items}
+            value={value}
+            onValueChange={(next: string) => onChange(next)}
+            filter={namesTopic ? null : undefined}
+            openOnInputClick
+        >
             <AutocompleteInput
                 id={id}
                 showSearchIcon={false}
+                surface="field"
                 maxLength={maxLength}
                 placeholder={placeholder}
                 autoFocus={autoFocus}
                 data-attr={dataAttr}
-            />
+            >
+                <AutocompleteTrigger aria-label="Show topics" render={<InputGroupButton size="icon-xs" />} />
+            </AutocompleteInput>
             <AutocompleteContent>
                 <AutocompleteList>
                     {(topic: string) => (

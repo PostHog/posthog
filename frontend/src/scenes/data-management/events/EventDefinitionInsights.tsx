@@ -14,7 +14,13 @@ import { urls } from 'scenes/urls'
 import { SceneSection } from '~/layout/scenes/components/SceneSection'
 import { EventDefinition, InsightModel } from '~/types'
 
-export function EventDefinitionInsights({ definition }: { definition: EventDefinition }): JSX.Element {
+export function EventDefinitionInsights({
+    definition,
+    onInsightOpened,
+}: {
+    definition: EventDefinition
+    onInsightOpened?: () => void
+}): JSX.Element {
     const event = definition.name
     const { page, insights, filters, insightsLoading, sorting } = useValues(eventInsightsLogic({ event }))
     const { setPage, setFilters } = useActions(eventInsightsLogic({ event }))
@@ -37,6 +43,7 @@ export function EventDefinitionInsights({ definition }: { definition: EventDefin
                     <>
                         <LemonTableLink
                             to={urls.insightView(insight.short_id)}
+                            onClick={onInsightOpened}
                             title={<>{name || <i>{summarizeInsight(insight.query)}</i>}</>}
                             description={insight.description}
                         />

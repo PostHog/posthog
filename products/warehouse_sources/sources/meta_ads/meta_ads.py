@@ -450,6 +450,16 @@ META_PERMISSION_ERROR_CODES = {10, *range(200, 300)}
 # must keep surfacing as real errors rather than being reclassified as auth failures.
 META_UNSUPPORTED_GET_REQUEST_MESSAGE = "unsupported get request"
 
+# Graph API code 100, type GraphMethodException, with this exact message: Meta refuses to
+# route a GET at all for the node+edge our request names — distinct from
+# `META_UNSUPPORTED_GET_REQUEST_MESSAGE` above, which is Meta's "object not found/no
+# permission" wording. Observed with no identifying detail beyond this fixed text, so the
+# node and edge that triggered it aren't recoverable from the error body. Re-issuing the same
+# request reaches the same node+edge again and gets the same refusal, so retrying this job
+# cannot succeed; only the account's own state (e.g. the edge isn't available for its account
+# type) can change the outcome.
+META_UNSUPPORTED_METHOD_MESSAGE = "Unsupported request - method type: get"
+
 # Meta throttling codes. The request was rejected for its volume, not for being malformed, so the
 # call is fine and the only fix is waiting — never a bug on our side.
 #   4 — application request limit reached (our app, across all users).

@@ -7,6 +7,7 @@ import {
     parseRetryAfterSeconds,
     PostHogApiError,
     PostHogRateLimitError,
+    PostHogRefusalError,
     wrapError,
 } from '@/lib/errors'
 import { getLLMCostsHandler } from '@/tools/aiObservability/getLLMCosts'
@@ -85,8 +86,11 @@ describe('outbound 429 handling', () => {
     })
 
     describe('ApiClient on 429', () => {
-        const build429 = (headers?: Record<string, string>): Response =>
-            new Response(JSON.stringify({ detail: 'Request was throttled.' }), { status: 429, headers })
+        const build429 = (headers?: Record<string, string>, code = 'throttled'): Response =>
+            new Response(JSON.stringify({ type: 'throttled_error', code, detail: 'Request was throttled.' }), {
+                status: 429,
+                headers,
+            })
 
         const stubFetch = (...responses: Response[]): ReturnType<typeof vi.fn> => {
             const mockFetch = vi.fn()
@@ -129,17 +133,20 @@ describe('outbound 429 handling', () => {
             expect(mockFetch).toHaveBeenCalledTimes(2)
         })
 
-        it('falls back to jittered backoff when Retry-After is missing', async () => {
-            const mockFetch = stubFetch(build429(), new Response('{}', { status: 200 }))
+        it.each(['throttled', 'agent_run_rate_limited'])(
+            'falls back to jittered backoff when Retry-After is missing (code %s)',
+            async (code) => {
+                const mockFetch = stubFetch(build429(undefined, code), new Response('{}', { status: 200 }))
 
-            const resultPromise = buildClient().users().me()
-            // Jittered first-retry delay falls in [1000, 2000]ms.
-            await vi.advanceTimersByTimeAsync(2000)
-            const result = await resultPromise
+                const resultPromise = buildClient().users().me()
+                // Jittered first-retry delay falls in [1000, 2000]ms.
+                await vi.advanceTimersByTimeAsync(2000)
+                const result = await resultPromise
 
-            expect(result.success).toBe(true)
-            expect(mockFetch).toHaveBeenCalledTimes(2)
-        })
+                expect(result.success).toBe(true)
+                expect(mockFetch).toHaveBeenCalledTimes(2)
+            }
+        )
 
         it('returns PostHogRateLimitError after exhausting retries', async () => {
             const mockFetch = stubFetch()
@@ -200,6 +207,38 @@ describe('outbound 429 handling', () => {
                 PostHogRateLimitError
             )
         })
+    })
+
+    describe('ApiClient on a 429 refusal', () => {
+        const refusalBody = JSON.stringify({
+            type: 'throttled_error',
+            code: 'daily_run_budget',
+            detail: 'This project used its daily scout run budget.',
+        })
+
+        it.each(['json', 'sse'] as const)(
+            'returns the refusal without retrying or calling it a rate limit (%s)',
+            async (transport) => {
+                const mockFetch = vi.fn().mockResolvedValue(new Response(refusalBody, { status: 429 }))
+                vi.stubGlobal('fetch', mockFetch)
+                const client = new ApiClient({ apiToken: 'phx_test', baseUrl: 'https://us.posthog.com' })
+                const options = { method: 'POST' as const, path: '/api/projects/2/signals/scout/configs/1/run/' }
+                const request =
+                    transport === 'sse' ? client.requestSSE({ ...options, onEvent: vi.fn() }) : client.request(options)
+                const error = await request.catch((error: unknown) => error)
+
+                expect(error).toBeInstanceOf(PostHogRefusalError)
+                expect(error).not.toBeInstanceOf(PostHogRateLimitError)
+                expect(mockFetch).toHaveBeenCalledTimes(1)
+                const text = (handleToolError(error, 'scout-run-now').content[0] as { text: string }).text
+                expect(text).toMatch(
+                    /^Error: \[scout-run-now\]: PostHog refused POST .* \(429, code: daily_run_budget\)/
+                )
+                expect(text).toContain('This project used its daily scout run budget.')
+                expect(text).not.toContain('rate limit exceeded')
+                expect(captureException).not.toHaveBeenCalled()
+            }
+        )
     })
 
     describe('handleToolError on PostHogRateLimitError', () => {

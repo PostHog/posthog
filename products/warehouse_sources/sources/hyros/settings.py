@@ -5,6 +5,8 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 
 # Hyros caps `pageSize` at 250 on every cursor-paginated list endpoint.
 PAGE_SIZE = 250
+# `/leads/clicks` and `/leads/journey` take at most 50 lead ids per request.
+LEAD_ID_BATCH_SIZE = 50
 
 
 def _incremental_field(field_name: str) -> list[IncrementalField]:
@@ -35,6 +37,9 @@ class HyrosEndpointConfig:
     # conservative default the framework and every other cursor-paginated source here assume;
     # flag it explicitly since it's unverified rather than confirmed against the live API.
     sort_mode: Optional[SortMode] = "asc"
+    # Query parameter that takes a batch of lead ids. Set on endpoints that only answer for given
+    # leads, so the sync walks `Leads` and requests them one batch of ids at a time.
+    lead_ids_param: Optional[str] = None
 
     @property
     def incremental_field_name(self) -> Optional[str]:
@@ -161,6 +166,26 @@ HYROS_ENDPOINTS: dict[str, HyrosEndpointConfig] = {
         # list and keeps growing after it joins.
         partition_key="creationDate",
         params={"conversionType": "LEAD"},
+    ),
+    "LeadClicks": HyrosEndpointConfig(
+        name="LeadClicks",
+        path="/api/v1.0/leads/clicks",
+        primary_keys=["leadId", "id"],
+        params={"pageSize": PAGE_SIZE},
+        lead_ids_param="leadIds",
+        # Full refresh only: `fromDate` filters on the click date, but each sync still has to walk
+        # every lead to ask for their clicks. Rows are ordered per batch of leads, not overall.
+        sort_mode=None,
+    ),
+    "LeadJourneys": HyrosEndpointConfig(
+        name="LeadJourneys",
+        path="/api/v1.0/leads/journey",
+        primary_keys=["leadId"],
+        # Sales, calls, carts and subscriptions have their own tables, so only the event timeline
+        # is requested. The endpoint isn't paginated and has no date filter.
+        params={"fields": "lead,journey"},
+        lead_ids_param="ids",
+        sort_mode=None,
     ),
 }
 

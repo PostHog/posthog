@@ -10,7 +10,7 @@ def get_experiment_unfurl(*, team_id: int, experiment_id: int) -> ExperimentUnfu
     """What a link preview shows for an experiment of the team. None when the team has none with this id, or it is deleted."""
     experiment = (
         Experiment.objects.for_team(team_id)
-        .deleted_is_false()
+        .not_deleted()
         .filter(pk=experiment_id)
         .select_related("feature_flag")
         .first()

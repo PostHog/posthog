@@ -1285,6 +1285,19 @@ def _is_missing_table_or_dataset(error: Exception) -> bool:
     return "was not found in location" in message or "Not found: Table" in message or "Not found: Dataset" in message
 
 
+def _is_permission_denied(error: Exception) -> bool:
+    """True for a 403 the query job's own credentials can't clear.
+
+    BigQuery raises a `Forbidden` for every IAM/permission/quota condition on the credentials
+    running the job — denied table or dataset access, a missing Storage/Drive permission, a VPC
+    Service Controls perimeter, a custom quota — the same conditions `BigQuerySource.
+    get_non_retryable_errors` already enumerates at length for the main read path. The best-effort
+    row-count probe runs with those same credentials, so it hits the same wall and shouldn't
+    capture it as error-tracking noise too.
+    """
+    return isinstance(error, Forbidden)
+
+
 def _get_rows_to_sync(
     table: bigquery.Table,
     client: bigquery.Client,
@@ -1337,7 +1350,11 @@ def _get_rows_to_sync(
         return 0
     except Exception as e:
         logger.debug(f"_get_rows_to_sync: Error: {e}. Using 0 as rows to sync", exc_info=e)
-        if not _is_missing_table_or_dataset(e) and not isinstance(e, BigQueryJobTimeoutError):
+        if (
+            not _is_missing_table_or_dataset(e)
+            and not _is_permission_denied(e)
+            and not isinstance(e, BigQueryJobTimeoutError)
+        ):
             capture_exception(e)
 
         return 0

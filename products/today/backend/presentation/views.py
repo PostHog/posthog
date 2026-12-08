@@ -6,9 +6,10 @@ from typing import cast
 
 import structlog
 from drf_spectacular.utils import OpenApiResponse
+from pydantic import TypeAdapter
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.throttling import BaseThrottle, UserRateThrottle
@@ -25,7 +26,10 @@ from products.signals.backend.facade import api as signals
 from products.signals.backend.facade.scout_access import has_canonical_team_access
 
 from ..facade import api, contracts
+from ..facade.enums import PlaceIcon, PlaceItemKind, RailDisplay
 from .serializers import (
+    AddPlaceItemsSerializer,
+    CreatePlaceSerializer,
     ExcerptChoiceRequestSerializer,
     ExcerptChoiceSerializer,
     FigureMarksSerializer,
@@ -33,11 +37,21 @@ from .serializers import (
     HighlightsQuerySerializer,
     HighlightsSerializer,
     KeyClausesQuerySerializer,
+    MovePlaceItemSerializer,
+    PlaceIconsSerializer,
+    PlaceSerializer,
+    PlacesSerializer,
     PulsePinsSerializer,
+    RailDisplaySerializer,
+    ReplacePlacesSerializer,
     ReportKeyClausesSerializer,
     ReportPageSerializer,
     SeasonalChecklistSerializer,
+    SeasonalProgressSerializer,
     SetHiddenPulseNumbersSerializer,
+    SetPlaceIconSerializer,
+    UpdatePlaceItemSerializer,
+    UpdatePlaceSerializer,
 )
 
 logger = structlog.get_logger(__name__)
@@ -76,6 +90,49 @@ class PulsePinsSustainedThrottle(UserRateThrottle):
 PULSE_PIN_THROTTLES = [BurstRateThrottle, SustainedRateThrottle, PulsePinsBurstThrottle, PulsePinsSustainedThrottle]
 
 
+class PlacesBurstThrottle(UserRateThrottle):
+    scope = "today_places_burst"
+    rate = "120/minute"
+
+
+class PlacesSustainedThrottle(UserRateThrottle):
+    scope = "today_places_sustained"
+    rate = "3000/day"
+
+
+PLACES_WRITE_ACTIONS = (
+    "replace_places",
+    "create_place",
+    "place",
+    "add_place_items",
+    "place_item",
+    "move_place_item",
+    "set_place_icon",
+    "set_places_display",
+    "reset_places",
+)
+PLACE_ID = r"(?P<place_id>(?!(?:display|reset|create|icons)(?:/|$))[A-Za-z0-9_-]{1,64})"
+ITEM_ID = r"(?P<item_id>[A-Za-z0-9_-]{1,64})"
+_PLACES_LIST = TypeAdapter(list[contracts.Place])
+_LINK_TARGET = TypeAdapter(contracts.PlaceLinkTarget)
+PLACES_NOT_FOUND = OpenApiResponse(description="No such place or item, or the person does not have the new navigation.")
+PLACES_NOT_STARTED = (
+    "This person has no saved places yet. They appear once the person opens PostHog with the new navigation."
+)
+
+
+@contextmanager
+def _place_errors() -> Iterator[None]:
+    try:
+        yield
+    except contracts.PlacesNotStarted as error:
+        raise ValidationError(PLACES_NOT_STARTED) from error
+    except contracts.PlacesInvalid as error:
+        raise ValidationError(str(error)) from error
+    except contracts.PlaceNotFound as error:
+        raise NotFound(str(error)) from error
+
+
 @contextmanager
 def _jev_errors_as_responses(team_id: int) -> Iterator[None]:
     try:
@@ -90,19 +147,56 @@ def _jev_errors_as_responses(team_id: int) -> Iterator[None]:
 
 class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "today"
-    scope_object_read_actions = ["excerpt_choice", "highlights", "pulse_pins", "seasonal_checklist"]
-    scope_object_write_actions = ["set_pulse_pins", "set_hidden_pulse_numbers"]
+    scope_object_read_actions = [
+        "excerpt_choice",
+        "highlights",
+        "pulse_pins",
+        "seasonal_checklist",
+        "places",
+        "place_icons",
+    ]
+    scope_object_write_actions = [
+        "set_pulse_pins",
+        "set_hidden_pulse_numbers",
+        "set_seasonal_progress",
+        "reset_seasonal_progress",
+        *PLACES_WRITE_ACTIONS,
+    ]
 
     def get_throttles(self) -> list[BaseThrottle]:
-        if self.action in ("set_pulse_pins", "set_hidden_pulse_numbers"):
+        if self.action in (
+            "set_pulse_pins",
+            "set_hidden_pulse_numbers",
+            "set_seasonal_progress",
+            "reset_seasonal_progress",
+        ):
             return [throttle() for throttle in PULSE_PIN_THROTTLES]
+        if self.action in PLACES_WRITE_ACTIONS:
+            return [
+                throttle()
+                for throttle in (BurstRateThrottle, SustainedRateThrottle, PlacesBurstThrottle, PlacesSustainedThrottle)
+            ]
         return super().get_throttles()
+
+    def _places_user(self) -> User:
+        user = cast(User, self.request.user)
+        if not api.is_places_enabled_for(user, self.team):
+            raise NotFound()
+        if not self._project_owner_access(self.request):
+            raise PermissionDenied()
+        return user
 
     def _jev_user(self) -> User:
         user = cast(User, self.request.user)
         if not api.may_ask_jev(user, self.team):
             raise NotFound()
         return user
+
+    def _project_owner_access(self, request: Request) -> bool:
+        credential = get_authenticator_user_credential(request.successful_authenticator)
+        return has_canonical_team_access(
+            self.team, self.user_permissions, credential.scoped_teams if credential is not None else None
+        )
 
     def _check_report_access(self, user: User) -> None:
         if not signals.may_read_reports(user=user, team=self.team):
@@ -139,18 +233,56 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     @action(detail=False, methods=["get"], url_path="seasonal_checklist")
     def seasonal_checklist(self, request: Request, **kwargs) -> Response:
         scopes = get_authenticator_scopes(request.successful_authenticator)
-        credential = get_authenticator_user_credential(request.successful_authenticator)
         found = api.get_seasonal_checklist(
             team=self.team,
             user=cast(User, request.user),
             scopes=None if scopes is None else frozenset(scopes),
-            project_owner_access=has_canonical_team_access(
-                self.team, self.user_permissions, credential.scoped_teams if credential is not None else None
-            ),
+            project_owner_access=self._project_owner_access(request),
         )
         if found is None:
             raise NotFound()
         return Response(SeasonalChecklistSerializer(found).data)
+
+    @validated_request(
+        request_serializer=SeasonalProgressSerializer,
+        responses={
+            200: OpenApiResponse(response=SeasonalProgressSerializer),
+            404: OpenApiResponse(description="No checklist for this person, or the campaign is not the active one."),
+        },
+        summary="Save the person's seasonal checklist progress",
+        description="Replaces the items the person ticked in the active campaign and whether they hid the checklist. Saved per person and project, so it follows them to every device. Item keys the campaign does not have are dropped. 403 when the caller cannot reach the project that owns this environment. 404 when the person does not have the new navigation or the seasonal checklist flag, or when the campaign is not the active one.",
+    )
+    @action(detail=False, methods=["put"], url_path="seasonal_checklist/progress")
+    def set_seasonal_progress(self, request: Request, **kwargs) -> Response:
+        if not self._project_owner_access(request):
+            raise PermissionDenied()
+        data = request.validated_data
+        saved = api.set_seasonal_progress(
+            team=self.team,
+            user=cast(User, request.user),
+            campaign=data.campaign,
+            completed_keys=data.completed_keys,
+            dismissed=data.dismissed,
+        )
+        if saved is None:
+            raise NotFound()
+        return Response(SeasonalProgressSerializer(saved).data)
+
+    @validated_request(
+        responses={
+            204: OpenApiResponse(description="Progress forgotten."),
+            404: OpenApiResponse(description="No checklist for this person."),
+        },
+        summary="Reset the person's seasonal checklist progress",
+        description="Forgets the items the person ticked and whether they hid the checklist, for the active campaign. Items PostHog sees as done stay done. 403 when the caller cannot reach the project that owns this environment. 404 when the person does not have the new navigation or the seasonal checklist flag, or when no campaign is active.",
+    )
+    @set_seasonal_progress.mapping.delete
+    def reset_seasonal_progress(self, request: Request, **kwargs) -> Response:
+        if not self._project_owner_access(request):
+            raise PermissionDenied()
+        if not api.reset_seasonal_progress(team=self.team, user=cast(User, request.user)):
+            raise NotFound()
+        return Response(status=204)
 
     @validated_request(
         responses={200: OpenApiResponse(response=PulsePinsSerializer)},
@@ -296,3 +428,230 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 excerpts=request.validated_data["excerpts"],
             )
         return Response(ExcerptChoiceSerializer({"index": index}).data)
+
+    @validated_request(
+        responses={200: OpenApiResponse(response=PlacesSerializer), 404: PLACES_NOT_FOUND},
+        summary="List the places on the rail",
+        description="The person's own navigation rail in this project, top to bottom. Each place is a tile that opens a sidebar of links and section headings, or a link tile that opens one page. Use the ids from here to change places and items. places is null until the person opens the new navigation once. 404 when the person does not have the new navigation.",
+    )
+    @action(detail=False, methods=["get"], url_path="places")
+    def places(self, request: Request, **kwargs) -> Response:
+        user = self._places_user()
+        return Response(PlacesSerializer(api.get_places(team=self.team, user_id=user.id)).data)
+
+    @validated_request(
+        request_serializer=ReplacePlacesSerializer,
+        responses={
+            200: OpenApiResponse(response=PlacesSerializer),
+            409: OpenApiResponse(
+                response=PlacesSerializer, description="Another change came first. The body holds the current places."
+            ),
+            404: PLACES_NOT_FOUND,
+        },
+        summary="Replace the whole rail",
+        description="Saves the whole rail at once, as the app does after each edit. base_version must be the version the change starts from.",
+    )
+    @places.mapping.put
+    def replace_places(self, request: Request, **kwargs) -> Response:
+        user = self._places_user()
+        data = request.validated_data
+        try:
+            with _place_errors():
+                saved = api.replace_places(
+                    team=self.team,
+                    user_id=user.id,
+                    places=None if data["places"] is None else _PLACES_LIST.validate_python(data["places"]),
+                    rail_display=RailDisplay(data["rail_display"]),
+                    base_version=data["base_version"],
+                )
+        except contracts.PlacesConflict as conflict:
+            return Response(PlacesSerializer(conflict.current).data, status=status.HTTP_409_CONFLICT)
+        return Response(PlacesSerializer(saved).data)
+
+    @validated_request(
+        request_serializer=CreatePlaceSerializer,
+        responses={
+            201: OpenApiResponse(response=PlaceSerializer),
+            400: OpenApiResponse(description="Invalid input."),
+            404: PLACES_NOT_FOUND,
+        },
+        summary="Create a place on the rail",
+        description="Adds a tile to the rail. Give items to fill its sidebar with links and section headings in one call. Give link instead to make a link tile, which opens one page with no sidebar.",
+    )
+    @action(detail=False, methods=["post"], url_path="places/create")
+    def create_place(self, request: Request, **kwargs) -> Response:
+        user = self._places_user()
+        data = request.validated_data
+        link = data.get("link")
+        with _place_errors():
+            place = api.create_place(
+                team=self.team,
+                user_id=user.id,
+                name=data["name"],
+                icon=data.get("icon") or ("" if link else PlaceIcon.STAR.value),
+                items=[_draft(item) for item in data.get("items", [])],
+                link=_LINK_TARGET.validate_python(link) if link else None,
+                position=data.get("position"),
+                show_pinned=data["show_pinned"],
+                show_recents=data["show_recents"],
+                all_products=data["all_products"],
+            )
+        return Response(PlaceSerializer(place).data, status=status.HTTP_201_CREATED)
+
+    @validated_request(
+        request_serializer=UpdatePlaceSerializer,
+        responses={
+            200: OpenApiResponse(response=PlaceSerializer),
+            204: OpenApiResponse(description="Removed."),
+            404: PLACES_NOT_FOUND,
+        },
+        summary="Change or remove a place",
+        description="PATCH renames a place, changes its icon or automatic sections, or moves it on the rail. DELETE removes it from the rail.",
+    )
+    @action(detail=False, methods=["patch", "delete"], url_path=f"places/{PLACE_ID}")
+    def place(self, request: Request, place_id: str, **kwargs) -> Response:
+        user = self._places_user()
+        with _place_errors():
+            if request.method == "DELETE":
+                api.delete_place(team=self.team, user_id=user.id, place_id=place_id)
+                return Response(status=status.HTTP_204_NO_CONTENT)
+            data = dict(request.validated_data)
+            position = data.pop("position", None)
+            place = api.update_place(
+                team=self.team, user_id=user.id, place_id=place_id, changes=data, position=position
+            )
+        return Response(PlaceSerializer(place).data)
+
+    @validated_request(
+        request_serializer=AddPlaceItemsSerializer,
+        responses={200: OpenApiResponse(response=PlaceSerializer), 404: PLACES_NOT_FOUND},
+        summary="Add links and sections to a place",
+        description="Adds links and section headings to a place's sidebar. A section heading groups the links after it, up to the next heading, so add a heading and then its links in one call.",
+    )
+    @action(detail=False, methods=["post"], url_path=f"places/{PLACE_ID}/items")
+    def add_place_items(self, request: Request, place_id: str, **kwargs) -> Response:
+        user = self._places_user()
+        data = request.validated_data
+        with _place_errors():
+            place = api.add_place_items(
+                team=self.team,
+                user_id=user.id,
+                place_id=place_id,
+                items=[_draft(item) for item in data["items"]],
+                position=data.get("position"),
+            )
+        return Response(PlaceSerializer(place).data)
+
+    @validated_request(
+        request_serializer=UpdatePlaceItemSerializer,
+        responses={200: OpenApiResponse(response=PlaceSerializer), 404: PLACES_NOT_FOUND},
+        summary="Change or remove a link or section",
+        description="PATCH renames a link or a section heading, or changes a link's icon. DELETE removes it from the place. Removing a heading keeps its links.",
+    )
+    @action(detail=False, methods=["patch", "delete"], url_path=f"places/{PLACE_ID}/items/{ITEM_ID}")
+    def place_item(self, request: Request, place_id: str, item_id: str, **kwargs) -> Response:
+        user = self._places_user()
+        with _place_errors():
+            if request.method == "DELETE":
+                place = api.remove_place_item(team=self.team, user_id=user.id, place_id=place_id, item_id=item_id)
+            else:
+                place = api.update_place_item(
+                    team=self.team,
+                    user_id=user.id,
+                    place_id=place_id,
+                    item_id=item_id,
+                    changes=dict(request.validated_data),
+                )
+        return Response(PlaceSerializer(place).data)
+
+    @validated_request(
+        request_serializer=MovePlaceItemSerializer,
+        responses={200: OpenApiResponse(response=PlaceSerializer), 404: PLACES_NOT_FOUND},
+        summary="Move or copy a link or section",
+        description="Reorders an item inside its place, or moves or copies it to another place. Returns the place it lands in.",
+    )
+    @action(detail=False, methods=["post"], url_path=f"places/{PLACE_ID}/items/{ITEM_ID}/move")
+    def move_place_item(self, request: Request, place_id: str, item_id: str, **kwargs) -> Response:
+        user = self._places_user()
+        data = request.validated_data
+        with _place_errors():
+            place = api.move_place_item(
+                team=self.team,
+                user_id=user.id,
+                place_id=place_id,
+                item_id=item_id,
+                to_place_id=data.get("to_place_id"),
+                position=data.get("position"),
+                copy=data["copy"],
+            )
+        return Response(PlaceSerializer(place).data)
+
+    @validated_request(
+        responses={200: OpenApiResponse(response=PlaceIconsSerializer), 404: PLACES_NOT_FOUND},
+        summary="List the icons a place or link can show",
+        description="Every icon key with what it shows. Pick a key from here before you set an icon.",
+    )
+    @action(detail=False, methods=["get"], url_path="places/icons")
+    def place_icons(self, request: Request, **kwargs) -> Response:
+        self._places_user()
+        icons = [{"key": icon.value, "label": icon.label} for icon in PlaceIcon]
+        return Response(PlaceIconsSerializer({"icons": icons}).data)
+
+    @validated_request(
+        request_serializer=SetPlaceIconSerializer,
+        responses={
+            200: OpenApiResponse(response=PlaceSerializer),
+            400: OpenApiResponse(description="Invalid input."),
+            404: PLACES_NOT_FOUND,
+        },
+        summary="Change the icon of a place or a link",
+        description="Sets the icon of a place's tile on the rail, or of one link in its sidebar when item_id is given. Leave icon out to go back to the default icon.",
+    )
+    @action(detail=False, methods=["put"], url_path=f"places/{PLACE_ID}/icon")
+    def set_place_icon(self, request: Request, place_id: str, **kwargs) -> Response:
+        user = self._places_user()
+        data = request.validated_data
+        icon = data.get("icon")
+        with _place_errors():
+            place = api.set_place_icon(
+                team=self.team,
+                user_id=user.id,
+                place_id=place_id,
+                item_id=data.get("item_id"),
+                icon=PlaceIcon(icon) if icon else None,
+            )
+        return Response(PlaceSerializer(place).data)
+
+    @validated_request(
+        request_serializer=RailDisplaySerializer,
+        responses={200: OpenApiResponse(response=PlacesSerializer), 404: PLACES_NOT_FOUND},
+        summary="Show the rail with or without labels",
+        description="Sets whether the rail shows icons with labels, or only icons in a narrower rail.",
+    )
+    @action(detail=False, methods=["put"], url_path="places/display")
+    def set_places_display(self, request: Request, **kwargs) -> Response:
+        user = self._places_user()
+        saved = api.set_rail_display(
+            team=self.team, user_id=user.id, rail_display=RailDisplay(request.validated_data["rail_display"])
+        )
+        return Response(PlacesSerializer(saved).data)
+
+    @validated_request(
+        responses={200: OpenApiResponse(response=PlacesSerializer), 404: PLACES_NOT_FOUND},
+        summary="Reset the rail to the default places",
+        description="Removes every custom place and change. The person gets the default places the next time PostHog loads.",
+    )
+    @action(detail=False, methods=["post"], url_path="places/reset")
+    def reset_places(self, request: Request, **kwargs) -> Response:
+        user = self._places_user()
+        return Response(PlacesSerializer(api.reset_places(team=self.team, user_id=user.id)).data)
+
+
+def _draft(item: dict) -> contracts.PlaceItemDraft:
+    return contracts.PlaceItemDraft(
+        kind=PlaceItemKind(item["kind"]),
+        label=item["label"],
+        href=item.get("href"),
+        type=item.get("type"),
+        icon=item.get("icon"),
+    )
