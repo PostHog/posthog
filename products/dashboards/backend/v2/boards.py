@@ -9,7 +9,7 @@ from typing import Any
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
-from django.db.models import F, OuterRef, Q, Subquery, TextField
+from django.db.models import DateTimeField, F, OuterRef, Q, Subquery, TextField, Value
 from django.db.models.functions import Cast
 
 from posthog.models.file_system.file_system_view_log import FileSystemViewLog
@@ -98,9 +98,12 @@ def _ordered(rows, team_id: int, query: BoardListQuery):
     order = query.order
     field = order.value.lstrip("-")
     descending = order.value.startswith("-")
-    if field == "last_viewed_at":
+    viewer_id = query.viewer_id
+    if field == "last_viewed_at" and viewer_id is None:
+        rows = rows.annotate(last_viewed_at=Value(None, output_field=DateTimeField()))
+    elif field == "last_viewed_at" and viewer_id is not None:
         views = FileSystemViewLog.objects.filter(
-            team_id=team_id, user_id=query.viewer_id, type=BOARD_VIEW_TYPE, ref=Cast(OuterRef("id"), TextField())
+            team_id=team_id, user_id=viewer_id, type=BOARD_VIEW_TYPE, ref=Cast(OuterRef("id"), TextField())
         )
         rows = rows.annotate(last_viewed_at=Subquery(views.values("viewed_at")[:1]))
     # Boards never viewed go last either way; id breaks ties so pages never repeat or skip a row.
