@@ -55,7 +55,16 @@ def snowflake_env_vars_are_set():
     return True
 
 
-SKIP_IF_MISSING_REQUIRED_ENV_VARS = pytest.mark.requires_vendor_credentials(check=snowflake_env_vars_are_set)
+SKIP_IF_MISSING_REQUIRED_ENV_VARS = pytest.mark.requires_vendor_credentials(
+    check=snowflake_env_vars_are_set, vendor="snowflake"
+)
+
+
+def snowflake_test_database_name() -> str:
+    # In CI the run id goes in the name, so the workflow's cleanup step drops only its own run's databases.
+    run_id = os.environ.get("GITHUB_RUN_ID")
+    return f"test_batch_exports_{run_id}_{uuid4()}" if run_id else f"test_batch_exports_{uuid4()}"
+
 
 EXPECTED_PERSONS_BATCH_EXPORT_FIELDS = [
     "team_id",

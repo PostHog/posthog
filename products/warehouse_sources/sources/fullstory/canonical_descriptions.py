@@ -58,4 +58,13 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "PageId": "Identifier of the page load within the session. Combine with UserId and SessionId.",
         },
     },
+    "datasets": {
+        "description": "A Fullstory dataset that the API key can read.",
+        "docs_url": "https://developer.fullstory.com/server/beta/datasets/list-datasets/",
+        "columns": {
+            "id": "Unique identifier for the dataset.",
+            "name": "Name of the dataset.",
+            "description": "Optional description of the dataset.",
+        },
+    },
 }

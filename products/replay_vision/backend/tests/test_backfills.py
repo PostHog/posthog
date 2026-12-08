@@ -138,7 +138,7 @@ class TestBackfillQuotaCommitment:
         _make_backfill(cancelled_scanner, status=BackfillStatus.CANCELLED, total_count=100, credits_per_observation=5)
 
         assert spend_projection(org_id).backfills_committed_credits == 60 * 5
-        assert compute_quota_snapshot(org_id).projected_monthly_credits == 60 * 5
+        assert compute_quota_snapshot(org_id).projection.total == 60 * 5
 
     def test_free_only_backfill_commits_only_the_free_credits_left(self) -> None:
         scanner = make_scanner()

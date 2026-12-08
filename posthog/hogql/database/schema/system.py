@@ -45,6 +45,11 @@ from posthog.hogql.database.schema.activity_log_visibility import (
     CANVASES_TABLE,
     activity_visibility_predicates,
 )
+from posthog.hogql.database.schema.definition_usage import (
+    PROPERTY_DEFINITION_TYPES,
+    event_definition_usage,
+    property_definition_usage,
+)
 from posthog.hogql.database.schema.information_schema import information_schema_node
 from posthog.hogql.database.schema.integrations import integrations
 from posthog.hogql.database.schema.tagged_items import TaggedItemsTable
@@ -4880,9 +4885,15 @@ task_runs: _TaskRunsTable = _TaskRunsTable(
     postgres_table_name="posthog_task_run",
     access_scope="task",
     predicates=[parse_expr("task_id IN (SELECT id FROM system.tasks)")],
-    description="Execution runs of the tasks in system.tasks.",
+    description=(
+        "Execution runs of the tasks in system.tasks. Runs of internal tasks are excluded, because "
+        "system.tasks excludes them."
+    ),
     fields={
-        "id": StringDatabaseField(name="id", description="Task run UUID."),
+        "id": StringDatabaseField(
+            name="id",
+            description="Task run UUID; matches the run_id property on task run analytics events.",
+        ),
         "team_id": IntegerDatabaseField(name="team_id", hidden=True),
         "task_id": StringDatabaseField(name="task_id", description="Task this run belongs to; joins to tasks.id."),
         "branch": StringDatabaseField(name="branch", nullable=True, description="Git branch the run worked on."),
@@ -5614,9 +5625,6 @@ event_definitions: PostgresTable = PostgresTable(
 )
 
 
-_PROPERTY_DEFINITION_TYPES: dict[int, str] = {1: "event", 2: "person", 3: "group", 4: "session"}
-
-
 class _PropertyDefinitionsTable(PostgresTable):
     """Hides the properties that property-level access control denies the caller, as the REST list does.
 
@@ -5660,7 +5668,7 @@ property_definitions: _PropertyDefinitionsTable = _PropertyDefinitionsTable(
                 args=[
                     *(
                         arg
-                        for value, label in _PROPERTY_DEFINITION_TYPES.items()
+                        for value, label in PROPERTY_DEFINITION_TYPES.items()
                         for arg in (
                             ast.CompareOperation(
                                 op=ast.CompareOperationOp.Eq,
@@ -5785,6 +5793,7 @@ class SystemTables(TableNode):
         "data_modeling_endpoints": TableNode(name="data_modeling_endpoints", table=endpoints),
         "data_warehouse_sources": TableNode(name="data_warehouse_sources", table=data_warehouse_sources),
         "data_warehouse_tables": TableNode(name="data_warehouse_tables", table=data_warehouse_tables),
+        "event_definition_usage": TableNode(name="event_definition_usage", table=event_definition_usage),
         "event_definitions": TableNode(name="event_definitions", table=event_definitions),
         "_event_definition_tagged_items": TableNode(
             name="_event_definition_tagged_items", table=event_definition_tagged_items, hidden=True
@@ -5869,6 +5878,7 @@ class SystemTables(TableNode):
         "review_queues": TableNode(name="review_queues", table=review_queues),
         "score_definitions": TableNode(name="score_definitions", table=score_definitions),
         "session_recording_playlists": TableNode(name="session_recording_playlists", table=session_recording_playlists),
+        "property_definition_usage": TableNode(name="property_definition_usage", table=property_definition_usage),
         "property_definitions": TableNode(name="property_definitions", table=property_definitions),
         "_property_definition_tagged_items": TableNode(
             name="_property_definition_tagged_items", table=property_definition_tagged_items, hidden=True

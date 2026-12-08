@@ -1140,7 +1140,7 @@ class OAuthValidator(OAuth2Validator):
         refresh, so a long-lived client that keeps re-presenting a stale token turns every
         ``/oauth/token`` request into hundreds of serial row-locking queries.
 
-        Everything here is upstream line for line except the two blocks marked
+        Everything here is upstream line for line except the blocks marked
         "PostHog:" below. ``test_oauth_validator_fork.py`` pins the upstream sources this
         fork was taken from, so a django-oauth-toolkit upgrade that touches any of them
         fails CI until this method is re-reviewed against the new upstream. Known hazards
@@ -1150,9 +1150,17 @@ class OAuthValidator(OAuth2Validator):
         match nothing), and ``request.refresh_token`` must become the raw presented token
         rather than ``rt.token``.
         """
-        # Upstream verbatim from here to the sweep, with RefreshToken resolved to our
-        # swapped OAuthRefreshToken model.
-        rt = OAuthRefreshToken.objects.filter(token=refresh_token).select_related("access_token").first()
+        # PostHog: upstream looks the token up by value alone and compares the client only after
+        # the reuse sweep, so any client holding a rotated token could revoke a family issued to
+        # another client. Binding the lookup to the client first gives a mismatch the ordinary
+        # invalid_grant without touching the family.
+        if client is None:
+            return False
+        rt = (
+            OAuthRefreshToken.objects.filter(token=refresh_token, application_id=client.pk)
+            .select_related("access_token")
+            .first()
+        )
 
         if not rt:
             return False
@@ -1172,10 +1180,7 @@ class OAuthValidator(OAuth2Validator):
         request.refresh_token = rt.token
         request.refresh_token_instance = rt
 
-        # PostHog: upstream returns `rt.application == client`. Django model equality is
-        # pk-based and False against None, so this is equivalent while avoiding a lazy
-        # load of the Application row.
-        return client is not None and rt.application_id == client.pk
+        return True
 
     def revoke_token(self, token, token_type_hint, request, *args, **kwargs):
         """

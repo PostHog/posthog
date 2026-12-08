@@ -266,18 +266,23 @@ function DashboardWidgetItemContent({
     const shouldHideMoreButton = widgetCardShouldHideMoreButton(placement, showEditingControls)
 
     // Refresh icon revealed on tile hover, mirroring insight tiles. Gated on editing controls so it
-    // stays off public/export dashboards, and hidden while the tile is loading (refresh stays reachable
-    // via the always-present "⋯" menu for touch/keyboard). CardMeta's CSS handles the hover reveal.
-    const showHoverRefresh =
-        !!showEditingControls && !isUnknownWidgetType && headerLayout === 'dashboard_tile' && !loading
+    // stays off public/export dashboards, and disabled rather than unmounted while loading so the title
+    // doesn't widen and shrink back. CardMeta's CSS handles the hover reveal.
+    const showHoverRefresh = !!showEditingControls && !isUnknownWidgetType && headerLayout === 'dashboard_tile'
     const refreshControl = !showHoverRefresh ? null : showQuillHeader ? (
         <QuillCardMetaRefreshButton
             onRefresh={onRefresh}
             lastRefresh={lastFetchedAt}
+            disabledReason={refreshDisabledReason}
             dataAttr="dashboard-widget-refresh"
         />
     ) : (
-        <CardMetaRefreshButton onRefresh={onRefresh} lastRefresh={lastFetchedAt} dataAttr="dashboard-widget-refresh" />
+        <CardMetaRefreshButton
+            onRefresh={onRefresh}
+            lastRefresh={lastFetchedAt}
+            disabledReason={refreshDisabledReason}
+            dataAttr="dashboard-widget-refresh"
+        />
     )
 
     return (

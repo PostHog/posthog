@@ -195,6 +195,16 @@ class TestFanOut:
                 ],
             ),
             (
+                "honeytoken_activity_logs_carry_honeytoken_id",
+                "honeytoken_activity_logs",
+                [
+                    f"{BASE_URL}/v1/honeytokens?per_page=100",
+                    f"{BASE_URL}/v1/honeytokens/7/activity-logs?per_page=100&ordering=created_at",
+                ],
+                [{"id": "a1", "honeytoken_id": 7, "content": {"type": "action", "content_key": "REVOKE"}}],
+                [{"id": "a1", "honeytoken_id": 7, "content": {"type": "action", "content_key": "REVOKE"}}],
+            ),
+            (
                 "team_sources_get_team_id",
                 "team_sources",
                 [f"{BASE_URL}/v1/teams?per_page=100", f"{BASE_URL}/v1/teams/7/sources?per_page=100"],

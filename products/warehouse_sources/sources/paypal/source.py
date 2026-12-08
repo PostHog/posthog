@@ -159,7 +159,7 @@ Create a REST app for the account in the [PayPal developer dashboard](https://de
 PayPal serves three years of transaction history.""",
             docsUrl="https://posthog.com/docs/cdp/sources/paypal",
             iconPath="/static/services/paypal.png",
-            releaseStatus=ReleaseStatus.BETA,
+            releaseStatus=ReleaseStatus.GA,
             fields=cast(
                 list[FieldType],
                 [

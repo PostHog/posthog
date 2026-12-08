@@ -32,11 +32,12 @@ import { PropertyFilterType, RecordingUniversalFilters, UniversalFiltersGroup } 
 import { getExperimentVariants } from 'products/experiments/frontend/utils'
 
 import { clampDurationFilter, durationFilterError, MAX_ACTIVE_LABEL } from '../durationBounds'
-import { scannerExperimentScope } from '../experimentTargeting'
+import { watchesAnExperiment } from '../experimentTargeting'
 import { replayScannerLogic } from '../replayScannerLogic'
 import { scannerEstimateLogic } from '../scannerEstimateLogic'
 import { overlayEditorFilters } from '../scannerQueryFilters'
 import { scannerSavedFilterLogic } from '../scannerSavedFilterLogic'
+import type { ReplayScanner } from '../types'
 import { ExperimentScopeFilter } from './ExperimentScopeFilter'
 
 // The wizard holds an unsaved draft, so sending someone to the settings scene to define their test
@@ -123,6 +124,25 @@ function ScannerFilterGroup(): JSX.Element {
     )
 }
 
+/**
+ * Whether the legacy targeting card owns this scanner's experiment.
+ *
+ * `save()` mirrors a scope onto every legacy-targeted row, so a scope alone cannot stand for
+ * "the scope field owns this": with the flag off that field does not render, and hiding here too
+ * would leave no targeting UI at all.
+ */
+export function showsLegacyTargetingCard(scanner: ReplayScanner, scannerScope: boolean): boolean {
+    if (scanner.scanner_type === 'experiment') {
+        return false
+    }
+    // Nothing in the older column to clear, and the API refuses removing a stored scope, so
+    // "Remove targeting" could not do what it offers.
+    if (scanner.scope && !scanner.experiment_targeting) {
+        return false
+    }
+    return !(scannerScope && scanner.scope)
+}
+
 // Legacy experiment targeting on other scanner types. The backend derives the population from
 // exposure data at scan time, so there is no filter in the card below to hand-edit. It is read-only:
 // the API refuses a new target but accepts a clear. The experiment type shows its experiment inside
@@ -132,8 +152,9 @@ function ExperimentTargeting({ scannerId }: { scannerId: string }): JSX.Element 
     const { setExperimentVariant, detachExperimentContext } = useActions(replayScannerLogic({ id: scannerId }))
     // Until experiment scanners ship, legacy targeting keeps its variant picker.
     const experimentScanners = useFeatureFlag('VISION_EXPERIMENT_SCANNER')
+    const scannerScope = useFeatureFlag('VISION_SCANNER_SCOPE')
 
-    if (!experimentContext || !scanner || scanner.scanner_type === 'experiment') {
+    if (!experimentContext || !scanner || !showsLegacyTargetingCard(scanner, scannerScope)) {
         return null
     }
     const { experiment, variantKey } = experimentContext
@@ -203,7 +224,7 @@ function ExperimentTargeting({ scannerId }: { scannerId: string }): JSX.Element 
 }
 
 export function ScannerTriggers({ scannerId }: { scannerId: string }): JSX.Element {
-    const { scanner } = useValues(replayScannerLogic({ id: scannerId }))
+    const { scanner, originalScanner } = useValues(replayScannerLogic({ id: scannerId }))
     const { scannerEstimate, scannerEstimateLoading } = useValues(scannerEstimateLogic({ id: scannerId }))
     const { groupsTaxonomicTypes } = useValues(groupsModel)
     useMountedLogic(scannerSavedFilterLogic({ scannerId }))
@@ -218,8 +239,10 @@ export function ScannerTriggers({ scannerId }: { scannerId: string }): JSX.Eleme
         return <div className="text-muted">Loading…</div>
     }
     // The experiment already limits the scan to exposed people, so a scanner without filters of its own
-    // does not scan every recording.
-    const experimentScoped = scannerExperimentScope(scanner) !== null
+    // does not scan every recording. `watchesAnExperiment` counts the redacted case too: a reader
+    // denied the experiment gets no scope, and warning them of an unfiltered scan would contradict
+    // the banner above that says an experiment narrows it.
+    const experimentScoped = watchesAnExperiment(scanner, originalScanner)
 
     return (
         <div className="space-y-6">
