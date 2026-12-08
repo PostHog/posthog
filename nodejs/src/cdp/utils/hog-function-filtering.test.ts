@@ -652,29 +652,37 @@ describe('hog-function-filtering', () => {
             }
         })
 
-        it('logs where the VMs part on a real mismatch, without the email the filter read', async () => {
+        it.each<[string, unknown[], Record<string, unknown>, string]>([
+            [
+                'Rust fails on jsonParse after the filter read an email',
+                [
+                    ...['_H', 1, 32, 'email', 32, 'properties', 1, 2, 32, 'missing', 32, 'properties', 1, 2],
+                    ...[2, 'jsonParse', 1, 2, 'concat', 2, 38],
+                ],
+                { email: 'someone@example.com' },
+                'jsonParse',
+            ],
+            [
+                'both VMs finish on different branches after toInt',
+                ['_H', 1, 32, 'version', 32, 'properties', 1, 2, 2, 'toInt', 1, 40, 2, 29, 38, 30, 38],
+                { version: '12px', email: 'someone@example.com' },
+                'toInt',
+            ],
+        ])('logs where the VMs part when %s, without the email', async (_case, bytecode, properties, at) => {
             const warnings: unknown[][] = []
             jest.spyOn(logger, 'warn').mockImplementation((...args) => void warnings.push(args))
-            const readsEmailThenParsesNull = [
-                ...['_H', 1, 32, 'email', 32, 'properties', 1, 2, 32, 'missing', 32, 'properties', 1, 2],
-                ...[2, 'jsonParse', 1, 2, 'concat', 2, 38],
-            ]
 
             try {
                 await filterFunctionInstrumented({
                     caller: 'build_hog_function_invocations',
                     fn: {
-                        id: 'reads-email',
+                        id: `real-mismatch-${at}`,
                         team_id: 1,
                         name: 'Test Function',
                         type: 'destination',
                     } as HogFunctionType,
-                    filters: { bytecode: readsEmailThenParsesNull, filter_test_accounts: true },
-                    filterGlobals: {
-                        ...events.pageview,
-                        uuid: 'reads-email',
-                        properties: { email: 'someone@example.com' },
-                    },
+                    filters: { bytecode, filter_test_accounts: true },
+                    filterGlobals: { ...events.pageview, uuid: `real-mismatch-${at}`, properties },
                 })
             } finally {
                 jest.restoreAllMocks()
@@ -683,7 +691,7 @@ describe('hog-function-filtering', () => {
             const logged = warnings.find(
                 ([, message]) => message === 'Rust HogVM filter result differs from the Node VM'
             )
-            expect(logged?.[2]).toMatchObject({ divergence: { at: 'jsonParse' } })
+            expect(logged?.[2]).toMatchObject({ divergence: { at } })
             expect(JSON.stringify(warnings)).not.toContain('someone@example.com')
         })
 

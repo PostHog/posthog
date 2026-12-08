@@ -42,6 +42,7 @@ export function traceOnNode(
     globals: HogFunctionFilterGlobals,
     timeoutMs = TRACE_TIMEOUT_MS
 ): NodeTrace {
+    const startedAt = Date.now()
     const { execResult, error } = execHogImmediate(bytecode, { globals, telemetry: true, timeout: timeoutMs })
     const telemetry: Telemetry[] = execResult?.state?.telemetry ?? []
     // The first entry is a START marker, and later entries name their chunk only when it changes.
@@ -50,8 +51,13 @@ export function traceOnNode(
         chunk = changedChunk || chunk
         return { chunk, ip, op, callee: opNameOf(op) === 'CALL_GLOBAL' ? debug : undefined }
     })
-    if (execResult?.finished === true) {
+    // The VM reads its clock every 32 ops and on calls, so a slow last call can finish past the timeout unchecked.
+    const finishedInTime = Date.now() - startedAt <= timeoutMs
+    if (execResult?.finished === true && finishedInTime) {
         return { steps, stop: 'finished', resultType: describeValue(execResult.result) }
+    }
+    if (execResult?.finished === true) {
+        return { steps, stop: 'timeout' }
     }
     const failure = String(execResult?.error ?? error)
     return { steps, stop: failure.includes('Execution timed out') ? 'timeout' : 'error' }
@@ -67,7 +73,7 @@ export function findDivergence(node: NodeTrace, rust: RustFilterTrace): FilterDi
         common++
     }
     if (rust.steps.length === 0) {
-        return untraced('program_load', common, node.resultType)
+        return untraced(rust.stop === 'timeout' ? 'trace_incomplete' : 'program_load', common, node.resultType)
     }
     if (node.steps.length === 0) {
         return untraced('node_trace_failed', common, node.resultType)

@@ -100,6 +100,15 @@ describe('filter-rust-divergence', () => {
         expect(node.steps.length).toBeGreaterThan(0)
     })
 
+    it('says the Node replay ran out of time when its last call finished past the timeout', () => {
+        jest.spyOn(Date, 'now').mockReturnValue(12).mockReturnValueOnce(0)
+        try {
+            expect(traceOnNode(['_H', 1, 29, 38], globals, 5).stop).toBe('timeout')
+        } finally {
+            jest.restoreAllMocks()
+        }
+    })
+
     const nameEqualsOps = ['32/STRING', '32/STRING', '1/GET_GLOBAL', '11/EQ', '38/RETURN']
     const nodeTrace = (length: number, stop: NodeTrace['stop'] = 'finished'): NodeTrace => ({
         steps: nameEqualsOps.slice(0, length).map((op, i) => ({ chunk: 'root', ip: 2 * i + 2, op })),
@@ -131,6 +140,12 @@ describe('filter-rust-divergence', () => {
             },
         ],
         ['the Node replay failed first', nodeTrace(3, 'error'), rustTrace(5, 'finished'), { at: 'node_trace_failed' }],
+        [
+            'the Rust trace ran out of time before its first step',
+            nodeTrace(5),
+            rustTrace(0, 'timeout'),
+            { at: 'trace_incomplete' },
+        ],
         [
             'the Rust trace hit its step cap first',
             nodeTrace(5),

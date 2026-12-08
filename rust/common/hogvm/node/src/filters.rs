@@ -136,6 +136,7 @@ struct StepValues {
 pub fn trace_filter(
     program: Result<Program, String>,
     globals: Value,
+    start: Instant,
     timeout_ms: f64,
 ) -> FilterTrace {
     let failed = || FilterTrace {
@@ -153,7 +154,7 @@ pub fn trace_filter(
     let outcome = drive(
         &mut vm,
         &context,
-        Instant::now(),
+        start,
         timeout_ms,
         None,
         Some(&mut values),
@@ -266,6 +267,7 @@ fn drive(
     };
 
     let mut ops: u64 = 0;
+    within_deadline(ops)?;
     loop {
         let mut operands = Vec::new();
         let step = match vm.step() {
