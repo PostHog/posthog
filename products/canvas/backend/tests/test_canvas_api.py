@@ -2959,17 +2959,21 @@ class TestCanvasErrorReports(CanvasAPIBaseTest):
 
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
 
-    def test_request_fix_rejects_sandbox_callers(self):
+    @parameterized.expand([("sandbox_token", False), ("forwarded_for_sandbox", True)])
+    def test_request_fix_rejects_sandbox_callers(self, _name: str, forwarded: bool):
         # An agent dispatching fixes to itself is a paid-run loop; the wake is
         # human-initiated only.
         canvas_id, build_id, task = self._authored_canvas()
-        client = self._sandbox_client(task.id)
+        if forwarded:
+            client, headers = self.client, {"HTTP_X_POSTHOG_SANDBOX_ORIGIN": "1"}
+        else:
+            client, headers = self._sandbox_client(task.id), {"HTTP_X_POSTHOG_TASK_ID": str(task.id)}
 
         response = client.post(
             f"/api/projects/{self.team.id}/canvases/{canvas_id}/request_fix/",
             {"build_id": build_id},
             format="json",
-            HTTP_X_POSTHOG_TASK_ID=str(task.id),
+            **headers,
         )
         assert response.status_code == status.HTTP_403_FORBIDDEN
 

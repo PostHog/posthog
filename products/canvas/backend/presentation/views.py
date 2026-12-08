@@ -1788,7 +1788,7 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
         task's creator may dispatch — the run executes with their credentials.
         """
         canvas = self._canvas()
-        if self._is_sandbox_authenticated(request):
+        if is_sandbox_origin_request(request):
             return Response(
                 {"detail": "Fix requests are human-initiated; agents stage fixes directly as drafts."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -1864,7 +1864,7 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
     def request_agent(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Route a viewer-approved change request to the canvas's authoring task."""
         canvas = self._canvas()
-        if self._is_sandbox_authenticated(request):
+        if is_sandbox_origin_request(request):
             return Response(
                 {"detail": "Agent requests must be approved by a viewer."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -1922,7 +1922,7 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
         """The viewer whose third-party connections a connector call may use.
         A sandbox token acts for an agent, not a viewer, so it gets none. A workload token acts as the
         organization owner without the owner minting it, so it gets none either."""
-        if self._is_sandbox_authenticated(request) or isinstance(
+        if is_sandbox_origin_request(request) or isinstance(
             request.successful_authenticator, WorkloadAccessTokenAuthentication
         ):
             return None
