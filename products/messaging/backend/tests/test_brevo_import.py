@@ -216,6 +216,10 @@ class TestBrevoImport(BaseTest):
 
     def test_contacts_fill_one_cohort_per_list_without_who_left(self) -> None:
         people = PeopleImportRecorder(self)
+        # Brevo blocks WhatsApp to this contact as well as SMS, so neither number carries over.
+        sms_only = next(c for c in self.fake.data["contacts"] if c["email"] == "sms-only@example.com")
+        sms_only["whatsappBlacklisted"] = True
+        sms_only["attributes"]["WHATSAPP"] = "+15555550101"
 
         run = runs.start_run(
             self.team.id, "brevo", ["blocked_contacts", "opt_outs", "contacts", "new_people"], API_KEY, self.user.id

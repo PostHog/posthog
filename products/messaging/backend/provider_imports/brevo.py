@@ -136,6 +136,7 @@ TOO_MANY_LISTS_MESSAGE = (
 CONTACTS_PAGE_SIZE = 1000
 LISTS_PAGE_SIZE = 50
 CONSENT_GROUPS_PAGE_SIZE = 50
+_BLOCKED_CHANNEL_NUMBERS = {"smsBlacklisted": "SMS", "whatsappBlacklisted": "WHATSAPP"}
 # Bounds the reads an opt-out scan spends finding its place again after contacts it read are deleted in Brevo.
 MAX_ANCHOR_PAGES = 10
 MAX_SCAN_RECOVERIES = 3
@@ -802,9 +803,11 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
         read += len(page.items)
         for contact in page.items:
             properties = contact_properties(contact, attributes)
-            if contact.get("smsBlacklisted") is True:
-                # Brevo sends them no SMS, so their number doesn't carry over to where a workflow could text it.
-                properties.pop("SMS", None)
+            for blocklist, attribute in _BLOCKED_CHANNEL_NUMBERS.items():
+                # Brevo sends them nothing on that channel, so the number doesn't carry over to where a workflow could
+                # message it.
+                if contact.get(blocklist) is True:
+                    properties.pop(attribute, None)
             row = contacts.add(contact.get("email"), properties)
             if row is None:
                 continue
