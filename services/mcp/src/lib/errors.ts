@@ -488,6 +488,7 @@ export function parseRetryAfterSeconds(header: string | null): number | null {
 export interface PostHogPermissionErrorOptions {
     detail: string
     missingScope?: string | undefined
+    missingScopes?: string[] | undefined
     challengeScopes?: string[] | undefined
     url: string
     method: string
@@ -502,7 +503,9 @@ export interface PostHogPermissionErrorOptions {
  */
 export class PostHogPermissionError extends Error {
     public readonly detail: string
+    /** The first of `missingScopes`. */
     public readonly missingScope: string | undefined
+    public readonly missingScopes: string[] | undefined
     /** From the API's `insufficient_scope` challenge, which it sends only for a step-up token. */
     public readonly challengeScopes: string[] | undefined
     public readonly url: string
@@ -511,13 +514,14 @@ export class PostHogPermissionError extends Error {
     public readonly reason: string | undefined
 
     constructor(options: PostHogPermissionErrorOptions) {
-        const message = options.missingScope
-            ? `Missing PostHog API scope: '${options.missingScope}'`
-            : 'PostHog API permission denied'
+        const missingScopes = options.missingScopes ?? (options.missingScope ? [options.missingScope] : undefined)
+        const missingScope = missingScopes?.[0]
+        const message = missingScope ? `Missing PostHog API scope: '${missingScope}'` : 'PostHog API permission denied'
         super(message)
         this.name = 'PostHogPermissionError'
         this.detail = options.detail
-        this.missingScope = options.missingScope
+        this.missingScope = missingScope
+        this.missingScopes = missingScopes
         this.challengeScopes = options.challengeScopes
         this.url = options.url
         this.method = options.method
@@ -529,7 +533,7 @@ export class PostHogPermissionError extends Error {
         if (this.challengeScopes?.length) {
             return this.challengeScopes
         }
-        return this.missingScope ? [this.missingScope] : undefined
+        return this.missingScopes
     }
 }
 
@@ -566,13 +570,17 @@ export function formatPermissionErrorMessage(error: PostHogPermissionError): str
     if (error.remediation) {
         return [error.message, '', error.remediation].join('\n')
     }
-    if (error.missingScope) {
+    if (error.missingScopes?.length) {
+        const scopes = error.missingScopes.map((scope) => `'${scope}'`).join(', ')
+        const noun = error.missingScopes.length === 1 ? 'scope' : 'scopes'
         return [
-            `Missing PostHog API scope: '${error.missingScope}'`,
+            `Missing PostHog API ${noun}: ${scopes}`,
             '',
-            `Your Personal API key is missing the '${error.missingScope}' scope, which is required to call ${callTarget}.`,
+            `The API key or OAuth token the MCP uses is missing the ${scopes} ${noun}, which ${error.missingScopes.length === 1 ? 'is' : 'are'} required to call ${callTarget}.`,
             '',
-            `To fix: edit the Personal API key in PostHog (User settings → Personal API keys) and add the '${error.missingScope}' scope. Alternatively, select the "MCP Server" scope preset which includes every scope the MCP needs.`,
+            `To fix: add the ${scopes} ${noun} to that credential. For a Personal API key, edit it in PostHog (User settings → Personal API keys). For an OAuth connection, reconnect the MCP and approve the ${noun}.`,
+            '',
+            'If the user wants every MCP tool to work with a Personal API key, the "MCP Server" scope preset adds every scope the MCP uses. It also gives the key write access to each of them, which is a much bigger change.',
             '',
             `See: ${PERSONAL_API_KEY_DOCS_URL}`,
         ].join('\n')
