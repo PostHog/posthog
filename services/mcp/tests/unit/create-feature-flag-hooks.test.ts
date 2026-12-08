@@ -167,6 +167,35 @@ describe('createFeatureFlagHooks next-step note', () => {
             note: FULL_ROLLOUT_NOTE + ON_CHECK_NOTE + NEXT_STEP_TAIL,
         },
         {
+            name: 'on for part of its audience before a condition that matches everyone',
+            flag: {
+                ...FLAG,
+                active: true,
+                filters: {
+                    groups: [
+                        { properties: [], rollout_percentage: 25 },
+                        { properties: [], rollout_percentage: 100 },
+                    ],
+                },
+            },
+            note: FULL_ROLLOUT_NOTE + ON_CHECK_NOTE + NEXT_STEP_TAIL,
+        },
+        {
+            name: 'on for part of its audience before a condition that matches everyone, with early exit',
+            flag: {
+                ...FLAG,
+                active: true,
+                filters: {
+                    early_exit: true,
+                    groups: [
+                        { properties: [], rollout_percentage: 25 },
+                        { properties: [], rollout_percentage: 100 },
+                    ],
+                },
+            },
+            note: PARTIAL_ROLLOUT_NOTE + SCHEDULE_TIME_ZONE_NOTE + ON_CHECK_NOTE + NEXT_STEP_TAIL,
+        },
+        {
             name: 'on with a condition that has no rollout',
             flag: { ...FLAG, active: true, filters: { groups: [{ properties: [], rollout_percentage: null }] } },
             note: FULL_ROLLOUT_NOTE + ON_CHECK_NOTE + NEXT_STEP_TAIL,
