@@ -30,7 +30,12 @@ from products.signals.backend.facade.api import get_scout_trial_skill_override
 
 from ..models.skills import LLMSkill
 from .skill_serializers import LLMSkillSerializer, LLMSkillVersionSummarySerializer
-from .skill_services import get_active_skill_queryset, get_skill_by_name_from_db
+from .skill_services import (
+    filter_readable_skills,
+    get_active_skill_queryset,
+    get_skill_by_name_from_db,
+    skill_access_row,
+)
 
 if TYPE_CHECKING:
     from rest_framework.viewsets import GenericViewSet
@@ -87,9 +92,13 @@ class SkillAccessMixin(_SkillViewBase):
         # has_permission passes anyone with a grant on any one skill, so the loaded row is checked here.
         skill = get_skill_by_name_from_db(self.team, skill_name, version, version_id, defer_body=defer_body)
         if skill is not None:
-            self.check_object_permissions(request, skill)
+            self._check_skill_object_permissions(request, skill)
             skill = self._apply_trial_skill(request, skill)
         return skill
+
+    def _check_skill_object_permissions(self, request: Request, skill: LLMSkill) -> None:
+        # The rules of a skill sit on its first version, so every version answers to the same rules.
+        self.check_object_permissions(request, skill_access_row(self.team, skill.name) or skill)
 
     @cached_property
     def _trial_skill(self) -> "ScoutTrialSkill | None":
@@ -115,7 +124,7 @@ class SkillAccessMixin(_SkillViewBase):
         pinned = get_skill_by_name_from_db(self.team, skill.name, trial_skill.version)
         if pinned is None:
             raise NotFound()
-        self.check_object_permissions(request, pinned)
+        self._check_skill_object_permissions(request, pinned)
         pinned.body = trial_skill.body
         pinned.stamp_digest()
         return pinned
@@ -139,8 +148,8 @@ class SkillAccessMixin(_SkillViewBase):
     def _visible_skills_queryset(self) -> QuerySet[LLMSkill]:
         """Every active skill row this caller may read. `list` and every by-name read share it, so
         a name the list returned can never be denied by a read as if it did not exist."""
-        return self.user_access_control.filter_queryset_by_access_level(
-            get_active_skill_queryset(self.team), resource="llm_skill"
+        return filter_readable_skills(
+            get_active_skill_queryset(self.team), team=self.team, user_id=self.user_access_control.user.id
         )
 
     def _skill_not_found_response(self, skill_name: str, version: int | None = None) -> Response:

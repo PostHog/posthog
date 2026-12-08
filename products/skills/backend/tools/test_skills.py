@@ -380,38 +380,24 @@ class TestSkillToolsObjectAccess(BaseTest):
         live = LLMSkill.objects.get(team=self.team, name="restricted-skill", deleted=False)
         assert (live.id, live.body) == (self.restricted.id, "restricted body")
 
-    def test_denied_skill_stays_denied_after_a_new_version_is_published(self):
+    @parameterized.expand(
+        [
+            ("get_latest", GetLLMSkillTool, {}),
+            ("get_first_version", GetLLMSkillTool, {"version": 1}),
+            ("get_second_version", GetLLMSkillTool, {"version": 2}),
+            ("get_file_first_version", GetLLMSkillFileTool, {"file_path": "notes.md", "version": 1}),
+            ("get_file_second_version", GetLLMSkillFileTool, {"file_path": "notes.md", "version": 2}),
+        ]
+    )
+    def test_denied_skill_stays_denied_on_every_version_after_a_publish(self, _name, tool_class, kwargs):
         publish_skill_version(self.team, user=self.user, skill_name="restricted-skill", body="v2 body", base_version=1)
 
         listed, _ = _run(ListLLMSkillsTool(team=self.team, user=self.member))
         assert "restricted-skill" not in listed
-        result, _ = _run(GetLLMSkillTool(team=self.team, user=self.member), skill_name="restricted-skill")
+        result, _ = _run(tool_class(team=self.team, user=self.member), skill_name="restricted-skill", **kwargs)
         assert "was not found" in result
-
-    @parameterized.expand(
-        [
-            ("get", GetLLMSkillTool, {}),
-            ("get_file", GetLLMSkillFileTool, {"file_path": "notes.md"}),
-        ]
-    )
-    def test_denied_skill_older_version_is_not_read(self, _name, tool_class, kwargs):
-        LLMSkill.objects.filter(pk=self.restricted.pk).update(version=2)
-        older = LLMSkill.objects.create(
-            team=self.team,
-            name="restricted-skill",
-            description="d",
-            body="older body",
-            version=1,
-            is_latest=False,
-            created_by=self.user,
-        )
-        LLMSkillFile.objects.create(skill=older, path="notes.md", content="older file")
-
-        result, _ = _run(
-            tool_class(team=self.team, user=self.member), skill_name="restricted-skill", version=1, **kwargs
-        )
-        assert "was not found" in result
-        assert "older" not in result
+        assert "restricted" not in result.replace("restricted-skill", "")
+        assert "v2 body" not in result
 
 
 class TestSkillToolDescriptionCap(TestCase):

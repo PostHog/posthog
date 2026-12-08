@@ -98,7 +98,7 @@ class SkillVersionActionsMixin(SkillAccessMixin):
         skill_by_id = get_active_skill_queryset(self.team).filter(id=skill_name).first()
         if skill_by_id is None:
             return None
-        self.check_object_permissions(request, skill_by_id)
+        self._check_skill_object_permissions(request, skill_by_id)
         # Use a relative path (no build_absolute_uri) to avoid embedding the
         # Host header in the Location value — prevents host-header open-redirect.
         redirect_url = request.get_full_path().replace(skill_name, skill_by_id.name, 1)

@@ -738,20 +738,6 @@ def copy_object_access_rules(*, team_id: int, resource: str, from_resource_id: s
     )
 
 
-def move_object_access_rules(*, team_id: int, resource: str, from_resource_id: str, to_resource_id: str) -> None:
-    """Move every rule on one object to another object of the same resource, for an object stored as a new row.
-
-    The number of objects with rules stays the same, so the cap is not checked. Each change goes into the
-    activity log, as with `replace_object_access_rules`. The caller decides whether the change is allowed, and
-    runs this inside its own transaction so the rules never sit on both objects or neither.
-    """
-    rules = _copyable_object_rules(team_id, resource, from_resource_id)
-    if not rules:
-        return
-    replace_object_access_rules(team_id=team_id, resource=resource, resource_id=to_resource_id, rules=rules)
-    replace_object_access_rules(team_id=team_id, resource=resource, resource_id=from_resource_id, rules=[])
-
-
 def role_belongs_to_organization(*, role_id: str | UUID, organization_id: UUID) -> bool:
     """Whether the role is a role of that organization.
 

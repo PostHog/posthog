@@ -10,7 +10,12 @@ from posthog.models import Team
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 from ..models.skills import LLMSkill
-from .skill_services import get_active_skill_queryset, readable_live_skills, skill_names_owned_by
+from .skill_services import (
+    filter_readable_skills,
+    get_active_skill_queryset,
+    readable_live_skills,
+    skill_names_owned_by,
+)
 
 ALLOWED_LIST_ORDERINGS = frozenset(
     {
@@ -33,8 +38,8 @@ ALLOWED_LIST_ORDERINGS = frozenset(
 def list_queryset(
     *, team: Team, user_access_control: UserAccessControl, params: dict[str, Any], query_params: QueryDict
 ) -> QuerySet[LLMSkill]:
-    queryset = user_access_control.filter_queryset_by_access_level(
-        get_active_skill_queryset(team), resource="llm_skill"
+    queryset = filter_readable_skills(
+        get_active_skill_queryset(team), team=team, user_id=user_access_control.user.id
     ).filter(is_latest=True)
 
     search = params.get("search", "").strip()

@@ -3089,6 +3089,38 @@ class TestSkillAccessControlRBAC(APIBaseTest):
         response = self.client.get(self._url(path))
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
+    def _deny_member_the_skill_then_publish(self) -> LLMSkill:
+        self._grant_llm_skill_access("viewer")
+        AccessControl.objects.create(
+            team=self.team,
+            resource="llm_skill",
+            resource_id=str(self.skill.id),
+            access_level="none",
+            organization_member=OrganizationMembership.objects.get(user=self.member, organization=self.organization),
+        )
+        return publish_skill_version(
+            self.team, user=self.user, skill_name=self.skill.name, body="# v2\n", base_version=1
+        )
+
+    @parameterized.expand([("latest", ""), ("first_version", "?version=1"), ("second_version", "?version=2")])
+    def test_a_denied_skill_stays_denied_on_every_version_after_a_publish(self, _name, query):
+        self._deny_member_the_skill_then_publish()
+
+        assert self.client.get(self._url(f"name/{self.skill.name}{query}")).status_code == status.HTTP_403_FORBIDDEN
+        assert self.client.get(self._url()).json()["results"] == []
+
+    def test_access_rules_are_read_from_the_first_version_whichever_version_the_url_names(self):
+        published = self._deny_member_the_skill_then_publish()
+        OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
+            level=OrganizationMembership.Level.ADMIN
+        )
+        self.client.force_login(self.user)
+
+        response = self.client.get(self._url(f"{published.id}/access_controls"))
+
+        assert response.status_code == status.HTTP_200_OK
+        assert [rule["resource_id"] for rule in response.json()["access_controls"]] == [str(self.skill.id)]
+
     @parameterized.expand(
         [
             ("create",),
@@ -3487,8 +3519,7 @@ class TestScoutTrialSkillAPI(APIBaseTest):
         assert response.json()["body"] == "current source"
         storage_read.assert_not_called()
 
-    @parameterized.expand([("current",), ("source",)])
-    def test_private_prompt_keeps_object_access_checks(self, blocked: str) -> None:
+    def test_private_prompt_keeps_object_access_checks(self) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
@@ -3499,7 +3530,7 @@ class TestScoutTrialSkillAPI(APIBaseTest):
         )
         AccessControl.objects.create(team=self.team, resource="llm_skill", resource_id=None, access_level="viewer")
         AccessControl.objects.create(
-            team=self.team, resource="llm_skill", resource_id=str(getattr(self, blocked).id), access_level="none"
+            team=self.team, resource="llm_skill", resource_id=str(self.source.id), access_level="none"
         )
         cache.clear()
         with patch("posthog.storage.object_storage.read", return_value=self.launch.model_dump_json()):

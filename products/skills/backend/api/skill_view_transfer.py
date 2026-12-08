@@ -48,6 +48,7 @@ from .skill_services import (
     LLMSkillFileLimitError,
     LLMSkillFilePathConflictError,
     create_skill,
+    filter_readable_skills,
 )
 from .skill_view_access import SkillAccessMixin
 
@@ -150,8 +151,8 @@ class SkillTransferActionsMixin(SkillAccessMixin):
 
         # Same object-level filter the list endpoint applies, so the bundle never carries a skill the
         # list would hide from this user.
-        readable_skills = self.user_access_control.filter_queryset_by_access_level(
-            LLMSkill.objects.filter(team=self.team), resource="llm_skill"
+        readable_skills = filter_readable_skills(
+            LLMSkill.objects.filter(team=self.team), team=self.team, user_id=self.user_access_control.user.id
         )
         bundle = build_skill_bundle(
             self.team,

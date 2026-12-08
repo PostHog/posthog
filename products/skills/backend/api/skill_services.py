@@ -5,13 +5,12 @@ from typing import Any, TypeVar
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
-from django.db.models import Max, QuerySet
+from django.db.models import Exists, Max, OuterRef, QuerySet
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
 from posthog.models import Team, User
 
-from products.access_control.backend.facade.api import move_object_access_rules
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import ResourceType
 from products.authorization.backend.presentation.querysets import filter_queryset
@@ -590,7 +589,6 @@ def publish_skill_version(
             _copy_files(current_latest, published_skill, edited_content=resolved_file_edits)
 
         assert_skill_publish_allowed(team=team, skill=published_skill, user=user)
-        _move_skill_access_rules(team, current_latest, published_skill)
 
         log_skill_activity(
             team=team,
@@ -602,13 +600,6 @@ def publish_skill_version(
 
         refreshed = get_active_skill_queryset(team).filter(pk=published_skill.pk).first()
         return refreshed if refreshed is not None else published_skill
-
-
-def _move_skill_access_rules(team: Team, previous: LLMSkill, published: LLMSkill) -> None:
-    # Per-skill rules attach to a version row, so they follow the skill to each new latest row.
-    move_object_access_rules(
-        team_id=team.id, resource="llm_skill", from_resource_id=str(previous.id), to_resource_id=str(published.id)
-    )
 
 
 def _resolve_file_edits(current_skill: LLMSkill, file_edits: list[dict[str, Any]]) -> dict[str, str]:
@@ -869,7 +860,6 @@ def _create_next_version_with_files(
             ]
         )
     assert_skill_publish_allowed(team=team, skill=next_skill, user=user)
-    _move_skill_access_rules(team, current_latest, next_skill)
     log_skill_activity(
         team=team,
         user=user,
@@ -1272,12 +1262,32 @@ def _backfill_digests(model: type[_DigestModel], queryset: QuerySet[_DigestModel
         cursor = rows[-1].pk
 
 
+def skill_access_row(team: Team, skill_name: str) -> LLMSkill | None:
+    """The row that carries a skill's access rules, which is its first live version.
+
+    Every version is its own row and a rename rewrites the name on all of them, so the first row is the
+    only id that stays the same for the life of a skill. Every access check on a skill reads this row,
+    whichever version the caller asked for.
+    """
+    return (
+        LLMSkill.objects.filter(team=team, name=skill_name, deleted=False)
+        .order_by("version", "created_at", "id")
+        .first()
+    )
+
+
 def filter_readable_skills(queryset: QuerySet[LLMSkill], *, team: Team, user_id: int) -> QuerySet[LLMSkill]:
-    return filter_queryset(
-        queryset,
+    """Keep the rows of `queryset` whose skill the user may view, every version of it included."""
+    earlier_versions = LLMSkill.objects.filter(
+        team=team, name=OuterRef("name"), deleted=False, version__lt=OuterRef("version")
+    )
+    # The rules of a skill sit on its first version, so the filter runs on those rows only. See `skill_access_row`.
+    readable_first_versions = filter_queryset(
+        LLMSkill.objects.filter(team=team, deleted=False).filter(~Exists(earlier_versions)),
         resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
         subject=Subject(user_id=user_id),
     )
+    return queryset.filter(name__in=readable_first_versions.values("name"))
 
 
 def readable_live_skills(team: Team, user_id: int) -> QuerySet[LLMSkill]:

@@ -29,6 +29,7 @@ from products.skills.backend.api.skill_services import (
     get_latest_skills_queryset,
     get_skill_by_name_from_db,
     publish_skill_version,
+    skill_access_row,
 )
 from products.skills.backend.models.skills import LLMSkill, LLMSkillFile
 
@@ -289,15 +290,16 @@ def _publish_error_message(err: Exception, skill_name: str) -> str:
     return str(err)
 
 
-async def _can_view_skill(tool: MaxTool, skill: LLMSkill, version: int | None) -> bool:
+async def _skill_access_row(tool: MaxTool, skill: LLMSkill) -> LLMSkill:
+    return await database_sync_to_async(skill_access_row)(tool._team, skill.name) or skill
+
+
+async def _can_view_skill(tool: MaxTool, skill: LLMSkill) -> bool:
     # A denied skill reads exactly like a missing one, so the assistant cannot confirm a guessed name.
     try:
-        await tool.check_object_access(skill, "viewer", resource="llm_skill", action="read")
-        # Rules sit on one version's row, so a pinned older version must also pass the live version's rule.
-        if version is not None:
-            latest = await database_sync_to_async(get_skill_by_name_from_db)(tool._team, skill.name)
-            if latest is not None and latest.id != skill.id:
-                await tool.check_object_access(latest, "viewer", resource="llm_skill", action="read")
+        await tool.check_object_access(
+            await _skill_access_row(tool, skill), "viewer", resource="llm_skill", action="read"
+        )
     except MaxToolAccessDeniedError:
         return False
     return True
@@ -305,11 +307,11 @@ async def _can_view_skill(tool: MaxTool, skill: LLMSkill, version: int | None) -
 
 async def _checked_skill_for_edit(tool: MaxTool, skill_name: str) -> LLMSkill:
     skill = await database_sync_to_async(get_skill_by_name_from_db)(tool._team, skill_name)
-    if skill is None or not await _can_view_skill(tool, skill, None):
+    if skill is None or not await _can_view_skill(tool, skill):
         raise MaxToolFatalError(
             f"Skill '{skill_name}' was not found. Use `list_llm_skills` to discover available skills."
         )
-    await tool.check_object_access(skill, "editor", resource="llm_skill", action="edit")
+    await tool.check_object_access(await _skill_access_row(tool, skill), "editor", resource="llm_skill", action="edit")
     return skill
 
 
@@ -360,7 +362,7 @@ class GetLLMSkillTool(MaxTool):
 
     async def _arun_impl(self, skill_name: str, version: int | None = None) -> tuple[str, None]:
         skill = await database_sync_to_async(get_skill_by_name_from_db)(self._team, skill_name, version)
-        if skill is None or not await _can_view_skill(self, skill, version):
+        if skill is None or not await _can_view_skill(self, skill):
             return (
                 f"Skill '{skill_name}' was not found. Use `list_llm_skills` to discover available skills.",
                 None,
@@ -398,7 +400,7 @@ class GetLLMSkillFileTool(MaxTool):
 
         skill = await database_sync_to_async(get_skill_by_name_from_db)(self._team, skill_name, version)
         skill_file = None
-        if skill is not None and await _can_view_skill(self, skill, version):
+        if skill is not None and await _can_view_skill(self, skill):
             skill_file = await database_sync_to_async(self._fetch_file)(skill, normalized)
         if skill_file is None:
             return (

@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from typing import Any, cast
 from urllib.parse import urlencode
 
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.db.models import QuerySet
 from django.http import HttpResponseBase
@@ -56,7 +57,12 @@ from .skill_serializers import (
     LLMSkillSearchResponseSerializer,
     LLMSkillSerializer,
 )
-from .skill_services import get_active_skill_queryset, resolve_skill_owners_for_names, team_skills_version
+from .skill_services import (
+    get_active_skill_queryset,
+    resolve_skill_owners_for_names,
+    skill_access_row,
+    team_skills_version,
+)
 from .skill_throttles import (
     CommunityPublishBurstThrottle,
     CommunityPublishSustainedThrottle,
@@ -107,6 +113,15 @@ class LLMSkillViewSet(
 
     def safely_get_queryset(self, queryset: QuerySet[LLMSkill]) -> QuerySet[LLMSkill]:
         return get_active_skill_queryset(self.team)
+
+    def safely_get_object(self, queryset: QuerySet[LLMSkill]) -> LLMSkill | None:
+        # Only the access rule endpoints read a skill by row id. They read and write the rules on the
+        # skill's first version, whichever version the id names. See `skill_access_row`.
+        try:
+            skill = queryset.filter(pk=self.kwargs["pk"]).first()
+        except ValidationError:
+            return None
+        return skill and (skill_access_row(self.team, skill.name) or skill)
 
     def get_renderers(self) -> list[BaseRenderer]:
         renderers = super().get_renderers()
