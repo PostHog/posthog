@@ -699,7 +699,11 @@ def validate_manifest_urls(manifest: dict[str, Any], team_id: int) -> tuple[bool
         # is caught), then only re-vet resources that resolve to a *different* host than
         # base_url — `_is_host_safe` does a DNS lookup, so don't re-resolve base per resource.
         resolved = _endpoint_request_url(base_url, resource.get("endpoint"), default_params)
-        if resolved is None or _url_hostname(resolved) == base_host:
+        if resolved is None:
+            continue
+        if _url_hostname(resolved) == base_host:
+            if is_cloud() and (parse_url(resolved.lstrip()).scheme or "").lower() != "https":
+                return False, f"Resource {resource['name']!r}: {_HTTPS_REQUIRED_MESSAGE}"
             continue
         ok, err = _check_url(resolved, team_id)
         if not ok:
@@ -725,6 +729,9 @@ def _has_wrapping_quote(url: str) -> bool:
     return bool(stripped) and (stripped[0] in "\"'" or stripped[-1] in "\"'")
 
 
+_HTTPS_REQUIRED_MESSAGE = "Enter a URL that starts with https://. PostHog Cloud does not connect over plain http."
+
+
 def _check_url(url: str, team_id: int) -> tuple[bool, str | None]:
     # `_url_hostname` returns the host the HTTP client connects to, so the validator can't be
     # fooled into vetting a different host than the request reaches.
@@ -747,7 +754,7 @@ def _check_url(url: str, team_id: int) -> tuple[bool, str | None]:
             )
         return False, "Enter a full URL that includes the host, for example https://api.example.com."
     if is_cloud() and urlparse(url).scheme != "https":
-        return False, "Enter a URL that starts with https://. PostHog Cloud does not connect over plain http."
+        return False, _HTTPS_REQUIRED_MESSAGE
     return _is_host_safe(hostname, team_id)
 
 
@@ -861,10 +868,22 @@ def _parsed_manifest(manifest_json: Any) -> dict[str, Any] | None:
     return manifest_json if isinstance(manifest_json, dict) else None
 
 
-def _manifest_token_host(manifest_json: Any) -> str | None:
+def _url_origin(url: str) -> str | None:
+    """``scheme://host[:port]`` as the HTTP client reaches it, with a default port left out."""
+    host = _url_hostname(url)
+    if host is None:
+        return None
+    parsed = parse_url(url.lstrip())
+    scheme = (parsed.scheme or "").lower()
+    netloc = f"[{host}]" if ":" in host else host
+    port = f":{parsed.port}" if parsed.port and parsed.port != {"http": 80, "https": 443}.get(scheme) else ""
+    return f"{scheme}://{netloc}{port}"
+
+
+def _manifest_token_origin(manifest_json: Any) -> str | None:
     manifest = _parsed_manifest(manifest_json)
     token_url = _manifest_oauth2_token_url(manifest.get("client")) if manifest is not None else None
-    return _url_hostname(token_url) if token_url is not None else None
+    return _url_origin(token_url) if token_url is not None else None
 
 
 def _manifest_data_origins(manifest: dict[str, Any]) -> list[str]:
@@ -874,16 +893,7 @@ def _manifest_data_origins(manifest: dict[str, Any]) -> list[str]:
     re-entry check compares, on the scheme and port the manifest declares for it. The OAuth2
     token endpoint is not a data origin.
     """
-    origins: set[str] = set()
-    for url in _manifest_data_urls(manifest):
-        host = _url_hostname(url)
-        if host is None:
-            continue
-        parsed = parse_url(url.lstrip())
-        netloc = f"[{host}]" if ":" in host else host
-        port = f":{parsed.port}" if parsed.port else ""
-        origins.add(f"{(parsed.scheme or '').lower()}://{netloc}{port}")
-    return sorted(origins)
+    return sorted({origin for url in _manifest_data_urls(manifest) if (origin := _url_origin(url))})
 
 
 def _manifest_data_urls(manifest: dict[str, Any]) -> list[str]:
@@ -1054,12 +1064,16 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
             return False
         new_manifest = incoming_job_inputs.get("manifest_json")
         existing_manifest = existing_job_inputs.get("manifest_json")
-        new_hosts = manifest_request_hosts(new_manifest)
-        existing_hosts = manifest_request_hosts(existing_manifest)
-        # The token endpoint receives the client secret, so moving it counts even onto a data host.
-        new_token_host = _manifest_token_host(new_manifest)
-        token_host_moved = new_token_host is not None and new_token_host != _manifest_token_host(existing_manifest)
-        return bool(new_hosts - existing_hosts) or token_host_moved
+        if manifest_request_hosts(new_manifest) - manifest_request_hosts(existing_manifest):
+            return True
+        # A new port or scheme on a known host is a new destination too.
+        parsed_new, parsed_existing = _parsed_manifest(new_manifest), _parsed_manifest(existing_manifest)
+        new_origins = set(_manifest_data_origins(parsed_new)) if parsed_new is not None else set()
+        existing_origins = set(_manifest_data_origins(parsed_existing)) if parsed_existing is not None else set()
+        # The token endpoint receives the client secret, so moving it counts even onto a data origin.
+        new_token_origin = _manifest_token_origin(new_manifest)
+        token_moved = new_token_origin is not None and new_token_origin != _manifest_token_origin(existing_manifest)
+        return bool(new_origins - existing_origins) or token_moved
 
     def has_preserved_row_backed_credentials(self, source_model, incoming_job_inputs):
         # A row-backed OAuth2 custom source carries no secret in job_inputs — the client secret +

@@ -339,6 +339,18 @@ class TestValidateManifestUrls(SimpleTestCase):
         ok, err = validate_manifest_urls(manifest, team_id=999)
         assert not ok, err
 
+    @override_settings(CLOUD_DEPLOYMENT="US")
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source._is_host_safe",
+        return_value=(True, None),
+    )
+    def test_rejects_http_resource_on_base_host(self, _mock):
+        manifest = _minimal_manifest()
+        manifest["resources"][0]["endpoint"]["path"] = "http://api.example.com/users"
+        ok, err = validate_manifest_urls(manifest, team_id=999)
+        assert not ok
+        assert "https://" in (err or "")
+
     def test_rejects_base_url_with_http_method_prefix(self):
         # A user who pastes "POST https://..." from API docs used to get an unhelpful
         # "missing a hostname" — the message must instead tell them to drop the method.
@@ -1721,20 +1733,27 @@ class TestManifestRequestHosts(SimpleTestCase):
         )
         assert manifest_request_hosts(manifest) == frozenset({"api.example.com", "auth.other.net"})
 
-    def test_token_url_moved_onto_a_data_host_counts_as_new(self):
-        def manifest(token_url: str) -> str:
+    @parameterized.expand(
+        [
+            ("token_url_onto_data_host", "https://api.example.com", "https://api.example.com/token"),
+            ("token_url_new_port", "https://api.example.com", "https://auth.example.com:8443/token"),
+            ("base_url_new_port", "https://api.example.com:8443", "https://auth.example.com/token"),
+        ]
+    )
+    def test_moved_destination_on_known_host_counts_as_new(self, _name, base_url, token_url):
+        def manifest(base: str, token: str) -> str:
             return json.dumps(
                 {
                     "client": {
-                        "base_url": "https://api.example.com",
-                        "auth": {"type": "oauth2", "client_id": "cid", "token_url": token_url},
+                        "base_url": base,
+                        "auth": {"type": "oauth2", "client_id": "cid", "token_url": token},
                     },
                     "resources": [{"name": "r", "endpoint": {"path": "/users"}}],
                 }
             )
 
-        existing = {"manifest_json": manifest("https://auth.example.com/token")}
-        incoming = {"manifest_json": manifest("https://api.example.com/token")}
+        existing = {"manifest_json": manifest("https://api.example.com", "https://auth.example.com/token")}
+        incoming = {"manifest_json": manifest(base_url, token_url)}
         assert CustomSource().job_inputs_add_connection_host(incoming, existing)
 
     def test_non_oauth2_auth_token_url_is_ignored(self):
