@@ -449,7 +449,7 @@ export const workloadTrustPoliciesLogic = kea<workloadTrustPoliciesLogicType>([
         serviceAccounts: [
             null as ServiceAccountApi[] | null,
             {
-                loadServiceAccounts: async (_, breakpoint) => {
+                loadServiceAccounts: async (_: void, breakpoint) => {
                     const accounts: ServiceAccountApi[] = []
                     let hasNextPage = true
                     while (hasNextPage) {
