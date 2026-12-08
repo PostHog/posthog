@@ -61,12 +61,11 @@ MAX_FILES = 20
 MAX_DELIVERY_BYTES = 50 * 1024 * 1024
 
 
-def _declared_length_is_accepted(request: HttpRequest) -> bool:
+def _declared_length(request: HttpRequest) -> int | None:
     try:
-        length = int(request.META.get("CONTENT_LENGTH") or "")
+        return int(request.META.get("CONTENT_LENGTH") or "")
     except ValueError:
-        return False
-    return 0 < length <= MAX_DELIVERY_BYTES
+        return None
 
 
 def _files_in_request(request: HttpRequest) -> dict[str, UploadedFile]:
@@ -114,12 +113,14 @@ class MailgunProvider(WebhookProvider):
 
     def verify(self, request: HttpRequest) -> Verification:
         # The signature sits inside the form, so the size is checked before the form is parsed.
-        if not _declared_length_is_accepted(request):
-            logger.warning(
-                "mailgun_delivery_length_refused",
-                app=self.app,
-                content_length=request.META.get("CONTENT_LENGTH"),
-            )
+        length = _declared_length(request)
+        if length is None or length <= 0:
+            return Verification(outcome=VerificationOutcome.INVALID)
+        if length > MAX_DELIVERY_BYTES:
+            # Logged, unlike other refusals, so an oversized real delivery is not mistaken for a
+            # wrong signing key. A caller has to send the whole body before this runs, so the line
+            # costs it more than it costs the logs.
+            logger.warning("mailgun_delivery_length_refused", app=self.app, content_length=length)
             return Verification(outcome=VerificationOutcome.INVALID)
         form = self._form(request)
         if form is None:
