@@ -82,6 +82,10 @@
                     "type": "null"
                 }
             ]
+        },
+        "view_materialization_enabled": {
+            "description": "Whether PostHog may materialize views as tables in this connection's database, in the posthog_models schema, using the connection's credentials. Only a direct Postgres connection accepts true. Defaults to false.",
+            "type": "boolean"
         }
     },
     "required": ["id"],
