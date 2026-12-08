@@ -166,7 +166,7 @@ class _Read:
     config: MetricsPlatformAlertConfig
     at: datetime
     # Only a checkpoint shows every partition has written the steps the query reads. Without one, a
-    # step with no series may still be on its way, so its gap is not counted as a breach.
+    # step with no series may still be on its way, so a returned group's gaps are not counted as breaches.
     gaps_verified: bool = False
 
 
@@ -380,9 +380,12 @@ def _observe(team: Team, read: _Read, timeout_seconds: float) -> _Observed:
     duration_ms = int((time.monotonic() - started_at) * 1000)
     prior = _breaching_keys(read.check, read.config.condition, steps[1:])
     # Only Breaching counts the steps a group was missing from, so other alerts skip the second pass.
-    counts_gaps = read.check.on_missing_data == OnMissingData.BREACHING and read.gaps_verified
+    counts_gaps = read.check.on_missing_data == OnMissingData.BREACHING
     present = _present_keys(read.check, steps[1:]) if counts_gaps else []
-    observations, unknown = _observations(read.check, read.config.condition, steps[0], prior=prior, present=present)
+    # A group gone long enough for `_absent` to trust its absence keeps its gaps without a checkpoint.
+    observations, unknown = _observations(
+        read.check, read.config.condition, steps[0], prior=prior, present=present if read.gaps_verified else []
+    )
     return _Observed(observations=observations, unknown=unknown, prior=prior, present=present, duration_ms=duration_ms)
 
 

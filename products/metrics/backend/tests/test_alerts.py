@@ -675,6 +675,24 @@ class TestMetricsAlertEvaluation(APIBaseTest):
 
         assert [(group.grouping_key, group.kind) for group in self._evaluate().groups] == expected
 
+    def test_a_heartbeat_gone_an_hour_counts_its_earlier_gaps_without_a_checkpoint(self) -> None:
+        self._heartbeat(periods=3, datapoints=2)
+        # A firing then a recovery leave an instance that knows when the series was last seen.
+        for value, kind in (("0", AlertEventKind.FIRING), ("5", AlertEventKind.RESOLVED)):
+            self.freshness.return_value = self.due_at
+            self.snuffle.return_value = _response(200, _matrix(self.due_at, ({}, [value] * 3)))
+            outcome = self._evaluate()
+            assert [(group.grouping_key, group.kind) for group in outcome.groups] == [("", kind)]
+            self._next_check(outcome)
+
+        self.cutoff += ABSENT_RESOLVE_AFTER
+        with team_scope(self.team.id):
+            platform_testing.set_due_at(self.configuration_id, self.due_at)
+        self.freshness.return_value = self.due_at
+        self.snuffle.return_value = _response(200, _matrix(self.due_at))
+
+        assert [(group.grouping_key, group.kind) for group in self._evaluate().groups] == [("", AlertEventKind.FIRING)]
+
     def test_a_response_over_the_size_budget_records_a_failure(self) -> None:
         self.enterContext(patch("products.metrics.backend.alerts.evaluation.MAX_RESPONSE_BYTES", 1_000))
         self.snuffle.return_value = _response(200, _vector(*(({"group": str(index)}, "2000") for index in range(50))))
