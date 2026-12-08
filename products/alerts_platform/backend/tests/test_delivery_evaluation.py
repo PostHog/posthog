@@ -1229,6 +1229,7 @@ class TestDestinationMoveDuringDelivery(NonAtomicBaseTest):
             name="Slack",
             enabled=True,
             filters={
+                "source": "internal-events",
                 "events": [{"id": FIRING_EVENT}],
                 "properties": [{"key": "alert_id", "value": "legacy-1"}],
             },
