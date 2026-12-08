@@ -10,7 +10,6 @@ query params (`query_params_to_view_filters`).
 
 from __future__ import annotations
 
-import re
 import json
 import uuid
 from collections.abc import Mapping
@@ -40,9 +39,6 @@ MAX_ASSIGNEE_FILTER_ENTRIES = 100
 MAX_SEARCH_LENGTH = 200
 # Each search term adds one scan of the team's ticket messages, so the count is bounded.
 MAX_SEARCH_TERMS = 8
-# pg_trgm indexes runs of three letters or digits. A term without such a run cannot use the
-# message content index, and Postgres reads every ticket message of the team instead.
-_INDEXED_SEARCH_TERM = re.compile(r"[^\W_]{3}")
 
 SLA_FILTER_VALUES = ["breached", "at-risk", "on-track"]
 AI_TRIAGE_FILTER_VALUES = [
@@ -476,6 +472,18 @@ def is_ticket_number_search(search: str) -> bool:
     return ticket_number_search.isascii() and ticket_number_search.isdigit()
 
 
+def _has_trigram(term: str) -> bool:
+    # pg_trgm indexes runs of three letters or digits. A term without such a run cannot use the
+    # message content index, and Postgres reads every ticket message of the team instead.
+    # Other numeric characters, such as "½", do not count: Postgres locales disagree on them.
+    run = 0
+    for char in term:
+        run = run + 1 if char.isalpha() or char.isdecimal() else 0
+        if run == 3:
+            return True
+    return False
+
+
 def search_terms(search: str) -> list[str]:
     """Split a free-text search into the terms that each have to match a ticket."""
     # Terms keep the typed text: lowercasing "İ" in Python gives a sequence that Postgres
@@ -484,7 +492,7 @@ def search_terms(search: str) -> list[str]:
     for term in search.split():
         first_by_folded.setdefault(term.casefold(), term)
     terms = list(first_by_folded.values())
-    indexed_terms = [term for term in terms if _INDEXED_SEARCH_TERM.search(term)]
+    indexed_terms = [term for term in terms if _has_trigram(term)]
     if not indexed_terms:
         # No term can use the index, so one scan for the whole text costs less than one per term.
         return [" ".join(terms)] if terms else []

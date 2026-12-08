@@ -154,6 +154,7 @@ class TestSearchTerms(SimpleTestCase):
             ("keeps_the_typed_case", "İpek REFUND", ["İpek", "REFUND"]),
             ("drops_short_words_next_to_long_ones", "how do i export", ["how", "export"]),
             ("drops_punctuation_next_to_words", "refund ... ----", ["refund"]),
+            ("drops_numeric_symbols_next_to_words", "refund ½½½ ²²²", ["refund"]),
             ("keeps_the_whole_text_when_no_word_is_indexed", "a b ...", ["a b ..."]),
             ("blank", "   ", []),
             ("stops_at_the_term_limit", " ".join(f"word{i}" for i in range(12)), [f"word{i}" for i in range(8)]),
