@@ -1092,6 +1092,15 @@ class WorkflowEditState:
 
 
 @frozen
+class SavedSecret:
+    """A stored secret input and the stored step it was saved with, so a save that keeps the secret can check
+    that the step still sends where it did."""
+
+    value: dict[str, Any] = field(repr=False)
+    step: dict[str, Any]
+
+
+@frozen
 class WorkflowActor:
     """Who made a workflow change, for its activity log entry. ``team_id`` is the project the request
     came through. ``user`` carries the core ``User`` row, as ``log_activity`` takes it."""

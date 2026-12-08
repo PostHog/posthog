@@ -1223,6 +1223,14 @@ def exposes_secret_dictionary_keys(schema: dict, schemas: list) -> bool:
     )
 
 
+def is_masked_secret(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and bool(value.get("secret"))
+        and ("value" not in value or value.get("value") == MASKED_SECRET_VALUE)
+    )
+
+
 def masked_dictionary_secret(stored: Any) -> dict:
     """Mask a secret dictionary input entry by entry, so the editor can still list its keys."""
     entries = stored.get("value") if isinstance(stored, dict) else None
@@ -1451,11 +1459,7 @@ class InputsSerializer(serializers.DictField):
                 # "keep the stored secret". The UI sends it either without a "value" key or with the
                 # literal mask as the value, so both shapes must count as masked. A different "value"
                 # is a rotation and must win, so it falls through to normal validation.
-                is_masked = (
-                    isinstance(value, dict)
-                    and bool(value.get("secret"))
-                    and ("value" not in value or value.get("value") == MASKED_SECRET_VALUE)
-                )
+                is_masked = is_masked_secret(value)
                 if not is_masked and schema.get("type") == "dictionary":
                     value, missing = restore_masked_dictionary_entries(value, (existing_secret_inputs or {}).get(key))
                     if missing:

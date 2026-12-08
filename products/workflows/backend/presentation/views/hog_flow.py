@@ -225,6 +225,7 @@ from products.workflows.backend.facade.contracts import (
     BroadcastLocked,
     EmailDesignRenderFailed,
     EmailDesignRenderingNotConfigured,
+    SavedSecret,
     StaffPausedError,
     TeamUtmDefaults,
     UtmDefaultsWriteResult,
@@ -345,13 +346,14 @@ from products.workflows.backend.facade.schedules import (
 )
 from products.workflows.backend.facade.secrets import (
     TemplateCache,
+    mask_secret_action_inputs,
     mask_workflow_fields,
-    merge_secret_maps,
-    plaintext_secret_map,
     recover_or_drop_masked_inputs,
     rehydrate_flow_secrets,
+    saved_secrets,
     secret_keys_for_action,
-    secrets_kept_for_a_new_address,
+    secrets_carried_forward,
+    secrets_sent_elsewhere,
     strip_content_secrets,
 )
 from products.workflows.backend.facade.send_calendar import SEND_CALENDAR_MAX_RANGE_DAYS, list_send_calendar_flows
@@ -667,39 +669,28 @@ def _reject_clock_based_wait(config: dict, team: Team) -> None:
     )
 
 
-def live_secret_map(instance: WorkflowEditState, template_cache: Optional[TemplateCache] = None) -> dict[str, dict]:
-    return merge_secret_maps(plaintext_secret_map(instance.actions, template_cache), instance.encrypted_inputs)
+def refuse_secrets_sent_elsewhere(action: dict, kept: list[str], input_schema: Optional[list[dict[str, Any]]]) -> None:
+    if not kept:
+        return
+    labels = {schema.get("key"): schema.get("label") or schema.get("key") for schema in input_schema or []}
+    raise serializers.ValidationError(
+        {
+            "inputs": {
+                key: f'Enter "{labels.get(key, key)}" in the step "{action.get("name")}" again, or clear it. A '
+                "saved secret is only kept while the step's template and the inputs its URL can read stay the same."
+                for key in kept
+            }
+        }
+    )
 
 
-def existing_secret_map(instance: WorkflowEditState, template_cache: Optional[TemplateCache] = None) -> dict[str, dict]:
-    # Every stored secret a masked re-save may need to recover, later sources winning: legacy
-    # plaintext (live, then draft), then the encrypted live map, then the encrypted draft map.
-    result = plaintext_secret_map(instance.actions, template_cache)
-    result = merge_secret_maps(result, plaintext_secret_map((instance.draft or {}).get("actions"), template_cache))
-    result = merge_secret_maps(result, instance.encrypted_inputs)
-    return merge_secret_maps(result, instance.draft_encrypted_inputs)
-
-
-def saved_secret_steps(
-    instance: WorkflowEditState, *, live_only: bool, template_cache: Optional[TemplateCache] = None
-) -> dict[str, dict[str, dict]]:
-    """The stored step each recoverable secret was saved with, by action id and input key, in the precedence of
-    `live_secret_map` and `existing_secret_map`."""
-    live_actions = instance.actions
-    draft_actions = None if live_only else (instance.draft or {}).get("actions")
-    layers = [
-        (plaintext_secret_map(live_actions, template_cache), live_actions),
-        (plaintext_secret_map(draft_actions, template_cache), draft_actions),
-        (instance.encrypted_inputs, live_actions),
-        (None if live_only else instance.draft_encrypted_inputs, draft_actions),
-    ]
-    result: dict[str, dict[str, dict]] = {}
-    for secrets, actions in layers:
-        steps = {item_id(step): step for step in actions or [] if isinstance(step, dict)}
-        for action_id, values in (secrets or {}).items():
-            for key in values:
-                result.setdefault(action_id, {})[key] = steps.get(action_id) or {}
-    return result
+def refuse_draft_step_secrets_sent_elsewhere(step: Any, saved: dict[str, SavedSecret]) -> None:
+    config = (step.get("config") if isinstance(step, dict) else None) or {}
+    template = get_function_template_schema(config.get("template_id") or "")
+    input_schema = (template.inputs_schema if template else None) or []
+    secret_keys = {schema["key"] for schema in input_schema if schema.get("secret")}
+    carried = secrets_carried_forward(config.get("inputs"), secret_keys, saved)
+    refuse_secrets_sent_elsewhere(step, secrets_sent_elsewhere(step, carried, saved), input_schema)
 
 
 def snapshot_flow_content(flow: WorkflowEditState) -> dict:
@@ -2469,26 +2460,6 @@ class HogFlowActionSerializer(serializers.Serializer):
                 {"inputs": {"category_id": "Transactional messages ignore opt-outs. Choose a marketing category."}}
             )
 
-    def _refuse_secrets_kept_for_a_new_address(self, action: dict, input_schema: list[dict]) -> None:
-        saved_steps = (self.context.get("saved_secret_steps") or {}).get(action.get("id")) or {}
-        if not saved_steps:
-            return
-        kept = secrets_kept_for_a_new_address(
-            action, saved_steps, template_cache=self.context.setdefault("_hogflow_template_cache", {})
-        )
-        if kept:
-            labels = {schema.get("key"): schema.get("label") or schema.get("key") for schema in input_schema or []}
-            # The editor shows only the first message of a refused save, so each one names its step and input.
-            raise serializers.ValidationError(
-                {
-                    "inputs": {
-                        key: f'Enter "{labels.get(key, key)}" in the step "{action.get("name")}" again, or clear '
-                        "it. A saved secret isn't kept when the step's URL or template changes."
-                        for key in kept
-                    }
-                }
-            )
-
     def _validate_run_scout_action(self) -> None:
         """Save-time check for the "Run scout" step: reject it in a child environment, matching
         the runtime refusal in start_workflow_scout_run, so a broken step fails at save instead of
@@ -2919,7 +2890,10 @@ class HogFlowActionSerializer(serializers.Serializer):
                 if template_id == STEP_TYPE_TEMPLATE_IDS["function_push"]:
                     _fill_default_push_title(inputs, input_schema)
 
-                self._refuse_secrets_kept_for_a_new_address(data, input_schema)
+                saved = (self.context.get("saved_secrets") or {}).get(data.get("id")) or {}
+                stored_secrets = {key: secret.value for key, secret in saved.items()}
+                secret_keys = {schema["key"] for schema in (input_schema or []) if schema.get("secret")}
+                carried = secrets_carried_forward(inputs if isinstance(inputs, dict) else None, secret_keys, saved)
 
                 function_inputs_context = {
                     "function_type": template.type,
@@ -2927,7 +2901,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                     "is_dwh_source": self.context.get("is_dwh_source", False),
                     # The existing (decrypted) secret inputs for this action, so a resent
                     # {"secret": true} marker recovers the stored value instead of wiping it.
-                    "encrypted_inputs": (self.context.get("existing_encrypted_inputs") or {}).get(data.get("id")) or {},
+                    "encrypted_inputs": stored_secrets,
                     # Team plus this action's stored sender override, so a literal custom
                     # sender address is checked against the integration's verified domain at
                     # save time, while an unchanged stored value is grandfathered.
@@ -2952,14 +2926,14 @@ class HogFlowActionSerializer(serializers.Serializer):
                     if function_config_serializer.is_valid():
                         data["config"]["inputs"] = function_config_serializer.validated_data["inputs"]
                     else:
-                        recover_or_drop_masked_inputs(
-                            inputs,
-                            {schema["key"] for schema in (input_schema or []) if schema.get("secret")},
-                            (self.context.get("existing_encrypted_inputs") or {}).get(data.get("id")) or {},
-                        )
+                        recover_or_drop_masked_inputs(inputs, secret_keys, stored_secrets)
                 else:
                     function_config_serializer.is_valid(raise_exception=True)
                     data["config"]["inputs"] = function_config_serializer.validated_data["inputs"]
+                template_cache = self.context.setdefault("_hogflow_template_cache", {})
+                refuse_secrets_sent_elsewhere(
+                    data, secrets_sent_elsewhere(data, carried, saved, template_cache), input_schema
+                )
 
                 if not is_draft:
                     _reject_empty_required_lists(input_schema, data["config"].get("inputs") or {})
@@ -4686,13 +4660,16 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             status_only_activation = (
                 status == HogFlowState.ACTIVE and instance.status != HogFlowState.ACTIVE and "actions" not in data
             )
-            use_live_secrets = self.context.get("live_secrets_only") or status_only_activation
-            secret_map = live_secret_map if use_live_secrets else existing_secret_map
-            self.context["existing_encrypted_inputs"] = secret_map(
-                instance, template_cache=self.context.setdefault("_hogflow_template_cache", {})
+            writes_live_actions = (
+                instance.status == HogFlowState.ACTIVE
+                and getattr(self.context.get("view"), "action", None) in ("update", "partial_update", "graph")
+                and not (self._stages_draft() or self.context.get("stages_draft"))
             )
-            self.context["saved_secret_steps"] = saved_secret_steps(
-                instance, live_only=use_live_secrets, template_cache=self.context["_hogflow_template_cache"]
+            use_live_secrets = self.context.get("live_secrets_only") or status_only_activation or writes_live_actions
+            self.context["saved_secrets"] = saved_secrets(
+                instance,
+                include_draft=not use_live_secrets,
+                template_cache=self.context.setdefault("_hogflow_template_cache", {}),
             )
             # Stored sender overrides, keyed by action id, so child action validation only holds
             # newly written custom sender addresses to the verified-domain rule. Draft wins over
@@ -7260,6 +7237,7 @@ class HogFlowViewSet(
         workflow_ref = self._workflow_ref()
 
         def edit(state: WorkflowEditState, base_actions: list[dict], base_edges: list[dict]) -> dict:
+            base_actions = mask_secret_action_inputs(deepcopy(base_actions), {})
             new_actions, new_edges = apply_graph_operations(base_actions, base_edges, operations)
             return self._validate_locked_content(
                 state,
@@ -8226,8 +8204,13 @@ class HogFlowViewSet(
             # The draft's actions are stripped of secrets, and this inline path bypasses the worker's
             # manager (which normally decrypts), so fold the draft's secrets back in before dispatch.
             draft = dict(hog_flow.draft)
-            draft_secrets = merge_secret_maps(hog_flow.encrypted_inputs, hog_flow.draft_encrypted_inputs)
+            saved = saved_secrets(hog_flow, include_draft=True)
             if isinstance(draft.get("actions"), list):
+                for step in draft["actions"]:
+                    refuse_draft_step_secrets_sent_elsewhere(step, saved.get(item_id(step)) or {})
+                draft_secrets = {
+                    action_id: {key: secret.value for key, secret in keys.items()} for action_id, keys in saved.items()
+                }
                 draft["actions"] = rehydrate_flow_secrets(draft["actions"], draft_secrets)
             payload["configuration"] = draft
 

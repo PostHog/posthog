@@ -936,11 +936,8 @@ def _template_url_inputs(content: HogFunctionContent) -> frozenset[str] | None:
     write code that takes one."""
     if content.type != "destination" or content.code_modified_from_template is not False:
         return None
-    if (content.template_id or "").startswith(_NON_HOG_EXECUTOR_PREFIXES):
-        return None
-    try:
-        keys = _url_inputs_of(_parse_code(content.hog))
-    except Exception:
+    keys = template_url_input_keys(content.template_id or "", content.hog)
+    if keys is None:
         return None
     # A templated input can read the inputs rendered before it, and Hog and Liquid can both reach `inputs` without
     # spelling the name, so any template in a URL input could carry the host of any other input.
