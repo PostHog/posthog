@@ -356,11 +356,8 @@ class TranspilerResourceError(TranspilerError):
         self.is_size_limit = is_size_limit
 
 
-def _is_resource_limit_exit(returncode: int, stderr_text: str) -> bool:
-    if returncode in (-signal.SIGABRT, -signal.SIGKILL, 134, 137):
-        return True
-    lowered = stderr_text.lower()
-    return "heap out of memory" in lowered or "allocation failed" in lowered
+def _is_resource_limit_exit(returncode: int) -> bool:
+    return returncode in (-signal.SIGABRT, -signal.SIGKILL, 134, 137)
 
 
 def _terminate_process_group(process: subprocess.Popen[bytes]) -> None:
@@ -572,7 +569,7 @@ def transpile(
     )
     if result.returncode != 0:
         stderr_text = result.stderr.decode("utf-8", errors="replace")
-        if _is_resource_limit_exit(result.returncode, stderr_text):
+        if _is_resource_limit_exit(result.returncode):
             raise TranspilerResourceError(stderr_text)
         raise TranspilerError(stderr_text)
     return result.stdout.decode("utf-8")

@@ -25,7 +25,6 @@ from posthog.models.team.team import Team
 from posthog.models.utils import UUIDTModel, execute_with_timeout
 from posthog.storage.hypercache import HyperCache, HyperCacheStoreMissing
 
-from products.cdp.backend.facade.api import is_transpiler_resource_error
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.models.plugin import PluginConfig
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
@@ -82,19 +81,6 @@ class UnreadableTriggerGroupsError(Exception):
     The Team API rejects these shapes.
     A write that skipped the Team API validation stored this one.
     """
-
-
-def _find_previous_site_function_js(previous_config: Any, site_function_id: Any) -> str | None:
-    if not isinstance(previous_config, dict):
-        return None
-    previous_entries = previous_config.get("siteAppsJS")
-    if not isinstance(previous_entries, list):
-        return None
-    marker = f"id: '{site_function_id}',"
-    for entry in previous_entries:
-        if isinstance(entry, str) and marker in entry:
-            return entry
-    return None
 
 
 class RemoteConfig(UUIDTModel):
@@ -445,10 +431,6 @@ class RemoteConfig(UUIDTModel):
                         )
                     )
                 except Exception as e:
-                    if is_transpiler_resource_error(e):
-                        previous_entry = _find_previous_site_function_js(self.config, site_function.id)
-                        if previous_entry is not None:
-                            site_functions_js.append(previous_entry)
                     # Caught exceptions never reach error tracking on their own, and degrading
                     # silently here hides a broken site function from everyone.
                     logger.exception(f"Failed to build JS for site function {site_function.id}")

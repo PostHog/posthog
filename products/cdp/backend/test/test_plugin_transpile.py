@@ -407,13 +407,20 @@ class TestPluginTranspilerResourceErrorHandling(APIBaseTest):
         assert site_ts.status == PluginSourceFile.Status.TRANSPILED
         assert site_ts.transpiled == "compiled:v1"
 
-    def test_remote_config_preserves_failing_site_function_and_publishes_disable_of_another(self) -> None:
+    def test_remote_config_omits_failing_site_function_without_blocking_other_updates(self) -> None:
         failing_fn = HogFunction.objects.create(
             team=self.team,
             name="Failing app",
             type="site_app",
             enabled=True,
             hog="export function onLoad() { return 'slow'; }",
+        )
+        healthy_fn = HogFunction.objects.create(
+            team=self.team,
+            name="Healthy app",
+            type="site_app",
+            enabled=True,
+            hog="export function onLoad() { return 'fast'; }",
         )
         disabled_fn = HogFunction.objects.create(
             team=self.team,
@@ -424,22 +431,30 @@ class TestPluginTranspilerResourceErrorHandling(APIBaseTest):
         )
         _use_fake_transpiler(self.tmp_path, self.monkeypatch, _echo_transpiler_body())
         remote_config, _ = RemoteConfig.objects.get_or_create(team=self.team, defaults={"config": {}})
-        initial_entries = remote_config._build_site_apps_js()
-        remote_config.config = {"siteAppsJS": initial_entries}
+        remote_config.config = {"siteAppsJS": remote_config._build_site_apps_js()}
         remote_config.save(update_fields=["config"])
 
         disabled_fn.enabled = False
         disabled_fn.save(update_fields=["enabled"])
 
-        ready = self.tmp_path / "ready"
         _use_fake_transpiler(
             self.tmp_path,
             self.monkeypatch,
-            _hanging_transpiler_body(ready, self.tmp_path / "child.pid"),
+            """
+            const chunks = [];
+            process.stdin.on('data', (chunk) => chunks.push(chunk));
+            process.stdin.on('end', () => {
+                const body = Buffer.concat(chunks).toString('utf8');
+                if (body.includes('slow')) {
+                    process.exit(134);
+                }
+                process.stdout.write('compiled:' + body);
+            });
+            """,
         )
-        _jump_clock_past_any_deadline_once(ready, self.monkeypatch)
 
         rebuilt = remote_config._build_site_apps_js()
         joined = "\n".join(rebuilt)
-        assert f"id: '{failing_fn.id}'," in joined
+        assert f"id: '{healthy_fn.id}'," in joined
+        assert f"id: '{failing_fn.id}'," not in joined
         assert f"id: '{disabled_fn.id}'," not in joined

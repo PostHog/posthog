@@ -343,24 +343,22 @@ class PluginSerializer(serializers.ModelSerializer):
             raise PermissionDenied("This organization can't manage global plugins!")
 
         try:
-            with transaction.atomic():
-                plugin = Plugin.objects.install(**validated_data)
-                for source_file in PluginSourceFile.objects.filter(plugin=plugin):
-                    if source_file.filename in ("site.tsx", "frontend.tsx"):
-                        try:
-                            source_file.transpiled = transpile(
-                                source_file.source, type=source_file.filename.split(".")[0]
-                            )
-                            source_file.status = PluginSourceFile.Status.TRANSPILED
-                            source_file.save()
-                        except TranspilerResourceError:
-                            raise
-                        except Exception as e:
-                            source_file.status = PluginSourceFile.Status.ERROR
-                            source_file.error = str(e)
-                            source_file.save()
+            plugin = Plugin.objects.install(**validated_data)
         except TranspilerResourceError as e:
             raise _to_transpiler_api_error(e) from e
+
+        for source_file in PluginSourceFile.objects.filter(plugin=plugin):
+            if source_file.filename in ("site.tsx", "frontend.tsx"):
+                try:
+                    source_file.transpiled = transpile(source_file.source, type=source_file.filename.split(".")[0])
+                    source_file.status = PluginSourceFile.Status.TRANSPILED
+                    source_file.save()
+                except TranspilerResourceError as e:
+                    raise _to_transpiler_api_error(e) from e
+                except Exception as e:
+                    source_file.status = PluginSourceFile.Status.ERROR
+                    source_file.error = str(e)
+                    source_file.save()
 
         return plugin
 
@@ -498,11 +496,11 @@ class PluginViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         performed_changes = False
         for plugin_source_file in PluginSourceFile.objects.filter(plugin=plugin):
             sources[plugin_source_file.filename] = plugin_source_file
-        compiled_entries: list[tuple[str, Any, Optional[str], Optional[str], Optional[str]]] = []
+        compiled_entries: list[tuple[str, Any, Optional[str], Optional[PluginSourceFile.Status], Optional[str]]] = []
         for key, source in request.data.items():
             transpiled = None
             error = None
-            file_status = None
+            file_status: Optional[PluginSourceFile.Status] = None
             try:
                 if key == "site.ts":
                     transpiled = transpile(source, type="site")
