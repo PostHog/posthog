@@ -1347,7 +1347,9 @@ export const getFeatureFlagsBulkDeleteCreateUrl = (projectId: string) => {
  *
  * Config version 1 flags are deleted with batched updates, and cache invalidation
  * runs once at the end. Config version 2 flags are deleted one at a time through
- * ``update_flag``. Each one bumps its ``version`` and commits on its own.
+ * ``update_flag``. Each one bumps its ``version`` and commits on its own. When a flag
+ * approval policy is enabled, enabled config version 1 flags take that path too, so
+ * the policy can gate their deletion.
  */
 export const featureFlagsBulkDeleteCreate = async (
     projectId: string,

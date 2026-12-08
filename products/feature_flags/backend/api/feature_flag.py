@@ -113,6 +113,7 @@ from products.access_control.backend.presentation.access_control import (
     UserAccessControlSerializerMixin,
 )
 from products.approvals.backend.decorators import approval_gate
+from products.approvals.backend.exceptions import ApprovalDetectionFailed, ApprovalRequired, PolicyConflict
 from products.approvals.backend.models import ApprovalPolicy
 from products.approvals.backend.ownership import scope_by_owner_enabled
 from products.approvals.backend.policies import lock_approval_policies
@@ -437,6 +438,22 @@ FLAG_WRITE_APPROVAL_ACTIONS = (
     "experiment.pause",
     "experiment.update",
 )
+
+
+def has_enabled_flag_write_policy(team: Team) -> bool:
+    """Whether an enabled flag-write approval policy covers this team or its organization.
+
+    Existence only, so PolicyEngine's precedence is irrelevant. Before rollout the experiment
+    policies are unenforced copies, so they do not count.
+    """
+    action_keys = FLAG_WRITE_APPROVAL_ACTIONS if scope_by_owner_enabled(team.organization) else V2_APPROVAL_ACTIONS
+    return (
+        ApprovalPolicy.objects.enabled()
+        .filter(organization_id=team.organization_id, action_key__in=action_keys)
+        .filter(Q(team=team) | Q(team__isnull=True))
+        .exists()
+    )
+
 
 _MISSING: Any = object()
 
@@ -2565,15 +2582,8 @@ class FeatureFlagSerializer(
     def _reject_v2_approval_policy(self, team: Team) -> None:
         # Deliberately broader than the gate's own detect(): any enabled flag-write policy on
         # this team or its organization denies the write, because a v2 change that needs
-        # approval has nowhere to go. Existence only, so PolicyEngine's precedence is irrelevant.
-        # Before rollout the experiment policies are unenforced copies, so they deny nothing.
-        action_keys = FLAG_WRITE_APPROVAL_ACTIONS if scope_by_owner_enabled(team.organization) else V2_APPROVAL_ACTIONS
-        if (
-            ApprovalPolicy.objects.enabled()
-            .filter(organization_id=team.organization_id, action_key__in=action_keys)
-            .filter(Q(team=team) | Q(team__isnull=True))
-            .exists()
-        ):
+        # approval has nowhere to go.
+        if has_enabled_flag_write_policy(team):
             raise serializers.ValidationError(
                 "This flag cannot be written while an approval policy is enabled.",
                 code="unsupported_config_version",
@@ -6066,7 +6076,7 @@ class FeatureFlagViewSet(
         },
     )
     @action(methods=["POST"], detail=False, required_scopes=["feature_flag:write"])
-    def bulk_delete(self, request: request.Request, **kwargs):
+    def bulk_delete(self, request: request.Request, **kwargs: Any) -> Response:
         """
         Bulk delete feature flags by filter criteria or explicit IDs.
 
@@ -6078,7 +6088,9 @@ class FeatureFlagViewSet(
 
         Config version 1 flags are deleted with batched updates, and cache invalidation
         runs once at the end. Config version 2 flags are deleted one at a time through
-        ``update_flag``. Each one bumps its ``version`` and commits on its own.
+        ``update_flag``. Each one bumps its ``version`` and commits on its own. When a flag
+        approval policy is enabled, enabled config version 1 flags take that path too, so
+        the policy can gate their deletion.
         """
         from django.utils import timezone
 
@@ -6183,7 +6195,9 @@ class FeatureFlagViewSet(
         # Also track which need key renames (have deleted experiments)
         flags_to_delete_normal: list[FeatureFlag] = []
         flags_to_delete_with_rename: list[FeatureFlag] = []
-        v2_flags: list[tuple[FeatureFlag, dict]] = []
+        gated_flags: list[tuple[FeatureFlag, dict]] = []
+        # The gated path saves each flag on its own, so take it only when a policy could apply.
+        gate_enabled_flags = has_enabled_flag_write_policy(self.team)
         activity_log_entries: list[LogActivityEntry] = []
 
         current_user = request.user if request.user.is_authenticated else None
@@ -6251,8 +6265,9 @@ class FeatureFlagViewSet(
             old_key = flag.key
             entry = {"id": flag_id, "key": old_key, **rollout_info}
 
-            if detect_config_format(flag.filters).kind == "v2":
-                v2_flags.append((flag, entry))
+            # Deleting an enabled flag turns it off, so a policy can gate it like a disable.
+            if (flag.active and gate_enabled_flags) or detect_config_format(flag.filters).kind == "v2":
+                gated_flags.append((flag, entry))
                 continue
 
             # Rename the key if the flag is linked to any experiment, to free it up.
@@ -6325,11 +6340,11 @@ class FeatureFlagViewSet(
                 transaction.on_commit(invalidate_caches)
 
         # Outside the transaction above: the facade requires gated writes like `update_flag` to run
-        # outside any transaction, so each config version 2 flag commits on its own.
-        if v2_flags:
+        # outside any transaction, so each gated flag commits on its own.
+        if gated_flags:
             from products.feature_flags.backend.facade.api import update_flag
 
-            for flag, entry in v2_flags:
+            for flag, entry in gated_flags:
                 try:
                     update_flag(
                         flag,
@@ -6341,6 +6356,9 @@ class FeatureFlagViewSet(
                     )
                 except exceptions.APIException as exc:
                     errors.append({"id": flag.id, "key": flag.key, "reason": first_error_message(exc.detail)})
+                except (ApprovalRequired, PolicyConflict, ApprovalDetectionFailed) as exc:
+                    # An ApprovalRequired has opened a change request that deletes the flag once approved.
+                    errors.append({"id": flag.id, "key": flag.key, "reason": str(exc)})
                 else:
                     deleted.append(entry)
 

@@ -10,6 +10,7 @@ policy guards it.
 Each closed bypass below maps to a fix on this branch:
   - direct PATCH enable/disable/update        -> the baseline control the gate exists for
   - direct PATCH delete of an enabled flag     -> a soft delete turns the flag off, so the disable policy gates it
+  - bulk_delete of an enabled flag             -> routed through the gated serializer like a single delete
   - lifecycle enable/disable/archive actions   -> thin state endpoints routed through the same gate
   - experiment launch / pause / resume        -> flag flips routed through FeatureFlagSerializer
   - experiment ship_variant                   -> variant rollout rewrite gated by feature_flag.update
@@ -151,6 +152,26 @@ class TestDirectAndCreateBypassMatrix(FeatureFlagBypassMatrixBase):
 
         flag.refresh_from_db()
         assert flag.deleted is True
+
+    def test_bulk_delete_of_an_enabled_flag_is_gated(self, _mock_enabled):
+        _enable_policy_for(self, "feature_flag.disable")
+        enabled = self._flag(active=True, key="enabled-flag")
+        disabled = self._flag(active=False, key="disabled-flag")
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/bulk_delete/",
+            {"ids": [enabled.id, disabled.id]},
+            format="json",
+        )
+
+        assert response.status_code == 200
+        assert [item["id"] for item in response.json()["deleted"]] == [disabled.id]
+        assert [item["id"] for item in response.json()["errors"]] == [enabled.id]
+        enabled.refresh_from_db()
+        assert (enabled.deleted, enabled.active) == (False, True)
+        disabled.refresh_from_db()
+        assert disabled.deleted is True
+        self._assert_one_pending_zero_applied()
 
     def test_deleting_a_disabled_flag_under_disable_policy_is_not_gated(self, _mock_enabled):
         _enable_policy_for(self, "feature_flag.disable")
