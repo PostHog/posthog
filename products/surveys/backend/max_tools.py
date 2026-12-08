@@ -869,10 +869,6 @@ class SurveyAnalysisArgs(BaseModel):
     )
 
 
-SURVEY_RESPONSES_TAG = "survey_responses"
-SURVEY_RESPONSES_ORIGIN = "a survey's questions and the answers people gave, which anyone who sees the survey can send"
-
-
 def format_responses_for_analysis(survey_name: str, question_groups: list[SurveyAnalysisQuestionGroup]) -> str:
     """
     Format the grouped responses into the message the agent analyzes.
@@ -880,11 +876,13 @@ def format_responses_for_analysis(survey_name: str, question_groups: list[Survey
     formatted_groups = []
 
     for group in question_groups:
-        response_texts = [f'- "{collapse_to_single_line(response.responseText)}"' for response in group.responses or []]
+        response_texts = [
+            f'- "{collapse_to_single_line(response.responseText or "")}"' for response in group.responses or []
+        ]
         formatted_groups.append(
             "\n".join(
                 [
-                    f'Question: "{collapse_to_single_line(group.questionName)}"',
+                    f'Question: "{collapse_to_single_line(group.questionName or "")}"',
                     "Responses:" if response_texts else "Responses: (none)",
                     *response_texts,
                 ]
@@ -904,7 +902,11 @@ def format_responses_for_analysis(survey_name: str, question_groups: list[Survey
             "3. Actionable insights",
             "4. Specific recommendations based on the feedback",
             "",
-            fence_untrusted_data("\n\n".join(formatted_groups), SURVEY_RESPONSES_TAG, SURVEY_RESPONSES_ORIGIN),
+            fence_untrusted_data(
+                "\n\n".join(formatted_groups),
+                "survey_responses",
+                "a survey's questions and the answers people gave, which anyone who sees the survey can send",
+            ),
         ]
     )
 
@@ -1041,4 +1043,4 @@ class SurveyAnalysisTool(MaxTool):
 
         except Exception as e:
             capture_exception(e, {"team_id": self._team.id, "user_id": self._user.id})
-            return f"Failed to retrieve survey responses: {str(e)}", {"error": "retrieval_failed", "details": str(e)}
+            return "Failed to retrieve survey responses.", {"error": "retrieval_failed", "details": str(e)}
