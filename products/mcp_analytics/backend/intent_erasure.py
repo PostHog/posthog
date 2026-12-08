@@ -57,6 +57,12 @@ Provider = Callable[..., None]
 _PROVIDERS: dict[ProviderKind, Provider] = {}
 
 
+def _erasure_cluster() -> ClickhouseCluster:
+    # Host discovery reads clusterAllReplicas. A profile that skips unavailable shards would drop an
+    # unreachable replica from the cluster, and the survivor check would then pass without reading it.
+    return get_cluster(client_settings={"skip_unavailable_shards": "0"})
+
+
 def register_provider(kind: ProviderKind, provider: Provider) -> None:
     _PROVIDERS[kind] = provider
 
@@ -144,7 +150,7 @@ def prepare(
     # Retries match on the fingerprint, so an empty one would let two different deletions share a token.
     if not scope_fingerprint:
         raise ValueError("scope_fingerprint must identify the source deletion scope")
-    cluster = get_cluster()
+    cluster = _erasure_cluster()
     source = Team.objects.using(_WRITER_DB).select_related("parent_team").filter(pk=source_team_id).first()
     if source is None:
         # An erasure that this token opened on the project may already cover this deleted environment.
@@ -251,7 +257,7 @@ def _purge_and_verify(*, erasure: IntentErasure, cluster: ClickhouseCluster) -> 
 
 
 def complete(*, erasure: IntentErasure) -> None:
-    cluster = get_cluster()
+    cluster = _erasure_cluster()
     project = Team.objects.using(_WRITER_DB).filter(pk=erasure.project_id).first()
     if project is None:
         # No barrier row survives the team, but its ClickHouse copies do. Purge and verify them all the same.
