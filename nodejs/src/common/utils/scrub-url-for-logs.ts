@@ -69,6 +69,8 @@ const NAME_PREFIX = /^%(?:3F|26|23)$/i
 const MAX_SCHEME_LENGTH = 32
 const MAX_NAME_UNITS = 49
 const SCHEME_WORD = /^(?:bearer|basic|token|digest)$/i
+// A scheme word followed by `name:` or `name=` has no credential after it.
+const FIELD_START = /^\s+[\w.-]+[:=]/
 const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
@@ -196,7 +198,7 @@ const openPairStart = (text: string, valueStart: number, end: number): number | 
     const value = text.slice(equals + 1, end)
     const name = decodeOnce(text.slice(nameStart, equals)).toLowerCase()
     const openQuote = /^["'\\]/.test(value) && !value.endsWith('"')
-    if (value && value !== REDACTED && !openQuote && !SCHEME_WORD.test(value) && !SCHEMED_NAME.test(name)) {
+    if (value && value !== REDACTED && !openQuote && !(SCHEME_WORD.test(value) && !FIELD_START.test(text.slice(end, end + 256))) && !SCHEMED_NAME.test(name)) {
         return null
     }
     if (separator < valueStart) {
