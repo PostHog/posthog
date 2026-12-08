@@ -71,6 +71,12 @@ def _filter_property_keys(filters: Mapping[str, Any], event: str) -> set[str]:
     return {leaf["key"] for leaf in leaves if isinstance(leaf, dict) and isinstance(leaf.get("key"), str)}
 
 
+def keys_needing_exception_properties(filters: Mapping[str, Any], inputs: AlertDeliveryWorkflowInputs) -> set[str]:
+    """The filter keys that only the exception's properties can answer for this transition."""
+    decidable_keys = LIFECYCLE_PROPERTY_KEYS | (inputs.extra or {}).keys() | set(EVENT_EXTRA_KEYS.get(inputs.event, ()))
+    return _filter_property_keys(filters, inputs.event) - decidable_keys
+
+
 def evaluate_lifecycle_filters(
     filters: Mapping[str, Any],
     inputs: AlertDeliveryWorkflowInputs,
@@ -122,8 +128,7 @@ def evaluate_lifecycle_filters(
     if exception_properties is None:
         # Conservative on purpose: one OR'd branch that needs the exception makes the
         # whole filter undecidable, even if a sibling branch would match on its own.
-        decidable_keys = LIFECYCLE_PROPERTY_KEYS | (inputs.extra or {}).keys() | set(event_extra_keys)
-        unavailable_keys = _filter_property_keys(filters, inputs.event) - decidable_keys
+        unavailable_keys = keys_needing_exception_properties(filters, inputs)
         if unavailable_keys:
             logger.info(
                 "error_tracking_lifecycle_filter_needs_exception_properties",

@@ -85,6 +85,7 @@ from products.error_tracking.backend.platform_alerts.wording import (
 from products.error_tracking.backend.temporal.alerts.filter_evaluation import (
     evaluate_lifecycle_filters,
     filters_are_configured,
+    keys_needing_exception_properties,
 )
 from products.error_tracking.backend.temporal.alerts.types import AlertDeliveryWorkflowInputs
 from products.error_tracking.backend.temporal.lifecycle.event_properties import (
@@ -471,7 +472,9 @@ def _passes(
 ) -> bool:
     # A manual change has no exception, so a filter that needs one fails closed in the evaluator.
     exception_properties = None
-    if inputs.event_uuid and inputs.event_timestamp:
+    # The read can fall back to a slow query, so it only runs for a filter the change row cannot decide.
+    needs_exception = bool(keys_needing_exception_properties(filters, inputs))
+    if needs_exception and inputs.event_uuid and inputs.event_timestamp:
         exception_properties = _exception_properties(
             team,
             _ExceptionRef(

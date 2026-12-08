@@ -216,6 +216,27 @@ class TestErrorTrackingAlertEvaluation(BaseTest):
             {issue: {"computed_baseline": 2.5, "current_bucket_value": current}} if fires else {}
         )
 
+    def test_a_filter_the_change_row_decides_does_not_read_the_exception(self) -> None:
+        issue = self._change(
+            "spiking",
+            at=DUE_AT - dt.timedelta(seconds=90),
+            data={"computed_baseline": 2.5, "current_bucket_value": 100},
+            event_uuid=uuid.uuid4(),
+        )
+        source_config = {
+            "condition": {"triggers": ["issue_spiking"]},
+            "filters": {
+                "properties": [{"key": "current_bucket_value", "value": 20, "operator": "gt", "type": "event"}]
+            },
+        }
+
+        fetch = "products.error_tracking.backend.platform_alerts.evaluation.fetch_event_properties"
+        with patch(fetch, side_effect=ConnectionError("clickhouse is slow")):
+            [outcome] = self._outcomes(source_config)
+
+        assert outcome.failure is None
+        assert {group.grouping_key for group in outcome.groups} == {issue}
+
     def test_a_new_change_on_an_issue_still_firing_is_announced(self) -> None:
         # Created in the previous check, then assigned in this one: both are news.
         issue = self._change("assignee_changed", at=DUE_AT - dt.timedelta(seconds=90))
