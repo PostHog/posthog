@@ -223,6 +223,15 @@ class TestOAuthToken(StripeProvisioningTestBase):
             "error_description": "Authorization code was not issued for the Stripe Projects app",
         }
 
+    def test_code_not_exchanged_once_the_account_enrolls_2fa(self):
+        TOTPDevice.objects.create(user=self.user, name="default", confirmed=True)
+
+        res = self._request_bearer_token()
+
+        assert res.status_code == 400
+        assert res.json()["error"] == "invalid_grant"
+        assert not OAuthAccessToken.objects.filter(user=self.user).exists()
+
     @parameterized.expand([("deactivated",), ("enrolled_totp_after_linking",)])
     def test_refresh_rejected_when_user_can_no_longer_get_a_token(self, change: str):
         first = self._request_bearer_token().json()

@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 from django.utils import timezone
 
 import requests
+from django_otp.plugins.otp_totp.models import TOTPDevice
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
@@ -67,6 +68,16 @@ class TestResources(StripeProvisioningTestBase):
         assert pat.provisioned_by_id == self.stripe_app.id
 
         assert TeamProvisioningConfig.objects.get(team=self.team).service_id == "analytics"
+
+    def test_create_mints_no_pat_once_the_account_enrolls_2fa(self):
+        token = self._get_bearer_token()
+        TOTPDevice.objects.create(user=self.user, name="default", confirmed=True)
+
+        res = self._post_signed_with_bearer(RESOURCES_URL, data={"service_id": "analytics"}, token=token)
+
+        assert res.status_code == 200
+        assert "personal_api_key" not in res.json()["complete"]["access_configuration"]
+        assert not PersonalAPIKey.objects.filter(user=self.user).exists()
 
     def test_create_mints_granted_scopes_for_an_app_without_ceiling_or_key_flag(self) -> None:
         self.stripe_app.scopes = []

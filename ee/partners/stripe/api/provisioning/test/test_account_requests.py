@@ -6,22 +6,25 @@ from unittest.mock import MagicMock, patch
 from django.core.cache import cache
 from django.db import IntegrityError
 from django.test import override_settings
-from django.utils import timezone
 
-from django_otp.plugins.otp_totp.models import TOTPDevice
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
 from posthog.models.organization import Organization, OrganizationMembership
-from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_provisioning import OrganizationProvisioning
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.project_creation_limits import PLAN_PROJECT_LIMIT_MESSAGE, PROJECT_CREATION_REQUIRES_ADMIN_MESSAGE
+from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement
 
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.core import ACCOUNT_NOT_LINKABLE_MESSAGE, EMAIL_NOT_VERIFIED_MESSAGE
-from ee.partners.stripe.api.provisioning.test.base import BASE_PATH, StripeProvisioningTestBase
+from ee.partners.stripe.api.provisioning.test.base import (
+    BASE_PATH,
+    ORGANIZATION_ENFORCES_2FA,
+    StripeProvisioningTestBase,
+    require_login_policy,
+)
 
 URL = f"{BASE_PATH}/provisioning/account_requests"
 CAPTURE = "ee.partners.stripe.api.provisioning.analytics.posthoganalytics.capture"
@@ -264,27 +267,10 @@ class TestAccountRequests(StripeProvisioningTestBase):
         ] == events
         assert Team.objects.filter(organization=self.organization).count() == team_count
 
-    @parameterized.expand([("enrolled_totp",), ("organization_enforces_2fa",), ("domain_enforces_sso",)])
-    @override_settings(
-        CLOUD_DEPLOYMENT="US",
-        SOCIAL_AUTH_GOOGLE_OAUTH2_KEY="synthetic-client",
-        SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET="synthetic-secret",
-    )
-    def test_existing_user_whose_login_requires_2fa_or_sso_is_not_linked(self, policy: str) -> None:
-        if policy == "enrolled_totp":
-            TOTPDevice.objects.create(user=self.user, name="default", confirmed=True)
-        elif policy == "organization_enforces_2fa":
-            self.organization.enforce_2fa = True
-            self.organization.save()
-        else:
-            self.organization.available_product_features = [{"key": AvailableFeature.SSO_ENFORCEMENT}]
-            self.organization.save()
-            OrganizationDomain.objects.create(
-                organization=self.organization,
-                domain=self.user.email.split("@")[1],
-                verified_at=timezone.now(),
-                sso_enforcement="google-oauth2",
-            )
+    @parameterized.expand([(requirement,) for requirement in [*NormalLoginRequirement, ORGANIZATION_ENFORCES_2FA]])
+    @override_settings(**GOOGLE_SSO_SETTINGS)
+    def test_existing_user_whose_login_requires_2fa_or_sso_is_not_linked(self, requirement: str) -> None:
+        require_login_policy(self.user, self.organization, requirement)
 
         res = self._post_signed(URL, data=_account_request(self.user.email, kyc={"verified_fields": ["email"]}))
 

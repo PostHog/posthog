@@ -72,12 +72,12 @@ from ee.partners.stripe.api.provisioning.core import (
     is_stripe_oauth_app,
     lock_application,
     lock_partner_connections_for_team,
+    login_policy_refusal_reason,
     maybe_create_provisioned_pat,
     region_to_host,
     remove_team_from_token_scopes,
     resolve_or_create_project_team,
     set_provisioning_service_id,
-    token_refusal_reason,
     user_can_access_team,
 )
 from ee.partners.stripe.api.provisioning.exceptions import Envelope, PreRenderedError, SpecError, render_spec_error
@@ -359,6 +359,11 @@ class OAuthTokenView(StripeProvisioningAPIView):
         except User.DoesNotExist:
             capture_provisioning_event("token_exchange", "user_not_found", grant_type="authorization_code")
             raise SpecError("invalid_grant", "User not found")
+        # The account may have enrolled 2FA or come under SSO while the code waited.
+        refusal_reason = login_policy_refusal_reason(user)
+        if refusal_reason is not None:
+            capture_provisioning_event("token_exchange", refusal_reason.value, grant_type="authorization_code")
+            raise SpecError("invalid_grant", "This account must sign in to PostHog; re-authorize.")
 
         try:
             oauth_app = get_oauth_app_for_code(code_data)
@@ -513,7 +518,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
                 capture_provisioning_event("token_exchange", "user_inactive", grant_type="refresh_token")
                 raise SpecError("invalid_grant", "User is not active; re-authorize.")
             # The account may have enrolled 2FA or come under SSO after it was linked.
-            refusal_reason = token_refusal_reason(user)
+            refusal_reason = login_policy_refusal_reason(user)
             if refusal_reason is not None:
                 capture_provisioning_event("token_exchange", refusal_reason.value, grant_type="refresh_token")
                 raise SpecError("invalid_grant", "This account must sign in to PostHog; re-authorize.")

@@ -12,6 +12,9 @@ from django.test import override_settings
 from rest_framework.test import APIClient
 
 from posthog.models.oauth import OAuthApplication
+from posthog.models.organization import Organization
+from posthog.models.user import User
+from posthog.test.normal_login import NormalLoginRequirement, require_normal_login
 
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
 
@@ -153,3 +156,14 @@ class StripeProvisioningTestBase(APIBaseTest):
 
     def _get_bearer_token(self) -> str:
         return self._request_bearer_token().json()["access_token"]
+
+
+ORGANIZATION_ENFORCES_2FA = "organization_enforces_2fa"
+
+
+def require_login_policy(user: User, organization: Organization, requirement: str) -> None:
+    if requirement == ORGANIZATION_ENFORCES_2FA:
+        organization.enforce_2fa = True
+        organization.save(update_fields=["enforce_2fa"])
+    else:
+        require_normal_login(user, organization, NormalLoginRequirement(requirement))

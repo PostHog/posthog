@@ -279,11 +279,12 @@ def resolve_team_for_existing_user(user: User, requested_team_id: int | None = N
     return Team.objects.create_with_data(initiating_user=user, organization=organization)
 
 
-def token_refusal_reason(user: User) -> NormalLoginRequiredReason | None:
-    """Return why `user` must not get a token from this namespace, or None when it may.
+def login_policy_refusal_reason(user: User) -> NormalLoginRequiredReason | None:
+    """Return why `user` must not get a credential or session from this namespace, or None when it may.
 
-    These tokens are issued without a login, so they must not skip the second factor or SSO the account would
-    face there. An organization that enforces 2FA counts even before the user enrolls a device.
+    These are issued without a login, so they must not skip the second factor or SSO the account would face
+    there. An organization that enforces 2FA counts even before the user enrolls a device, because without a
+    password the 2FA setup step would let the holder enroll their own device.
     """
     reason = normal_login_required_reason(user)
     if reason is None and user.organizations.filter(enforce_2fa=True).exists():
@@ -324,7 +325,7 @@ def handle_existing_user(
             "account_request", "user_inactive", region=region, kyc_email_verified=kyc_email_verified
         )
         raise SpecError("forbidden", ACCOUNT_NOT_LINKABLE_MESSAGE, request_id=request_id, status=403)
-    normal_login_reason = token_refusal_reason(user)
+    normal_login_reason = login_policy_refusal_reason(user)
     if normal_login_reason is not None:
         capture_provisioning_event(
             "account_request", normal_login_reason.value, region=region, kyc_email_verified=kyc_email_verified
@@ -928,7 +929,7 @@ def maybe_create_provisioned_pat(
         else:
             bearer_covers_team = access_token is None or _lock_access_token_for_team(access_token, team.id)
 
-        if not bearer_covers_team:
+        if not bearer_covers_team or login_policy_refusal_reason(user) is not None:
             return None
 
         return _mint_provisioned_pat(user, team, app, pat_scopes, label_prefix)

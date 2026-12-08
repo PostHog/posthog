@@ -9,11 +9,16 @@ from django.utils import timezone
 from parameterized import parameterized
 
 from posthog.models.oauth import OAuthRefreshToken, live_oauth_access_tokens, revoke_oauth_session
-from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement, require_normal_login
+from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement
 
 from ee.api.agentic_provisioning.test.base import UnreachableCache
 from ee.partners.stripe.api.provisioning import DEEP_LINK_CACHE_PREFIX
-from ee.partners.stripe.api.provisioning.test.base import BASE_PATH, StripeProvisioningTestBase
+from ee.partners.stripe.api.provisioning.test.base import (
+    BASE_PATH,
+    ORGANIZATION_ENFORCES_2FA,
+    StripeProvisioningTestBase,
+    require_login_policy,
+)
 
 DEEP_LINKS_URL = f"{BASE_PATH}/provisioning/deep_links"
 LOGIN_URL = f"{BASE_PATH}/login"
@@ -194,14 +199,14 @@ class TestDeepLinks(StripeProvisioningTestBase):
         assert res["Location"] == "/login?error_code=access_blocked"
         assert self.client.get("/api/users/@me/").status_code == 401
 
-    @parameterized.expand([(requirement,) for requirement in NormalLoginRequirement])
+    @parameterized.expand([(requirement,) for requirement in [*NormalLoginRequirement, ORGANIZATION_ENFORCES_2FA]])
     @override_settings(**GOOGLE_SSO_SETTINGS)
-    def test_user_who_needs_normal_login_lands_on_login_without_a_session(self, requirement: NormalLoginRequirement):
+    def test_user_who_needs_normal_login_lands_on_login_without_a_session(self, requirement: str):
         self.user.is_email_verified = True
         self.user.save(update_fields=["is_email_verified"])
-        require_normal_login(self.user, self.organization, requirement)
-        self.client.logout()
         self._cache_deep_link_token("stripe_normal_login_token")
+        require_login_policy(self.user, self.organization, requirement)
+        self.client.logout()
 
         res = self.client.get(f"{LOGIN_URL}?token=stripe_normal_login_token")
 
