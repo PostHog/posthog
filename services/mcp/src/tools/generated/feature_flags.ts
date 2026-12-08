@@ -1431,7 +1431,6 @@ const UpdateFeatureFlagSchema = () => {
                     replicate_to: true,
                     replicated_parts: true,
                     take_over_existing_flags: true,
-                    condition_ids: true,
                 }).shape
             )
             .extend({
@@ -1466,6 +1465,9 @@ const updateFeatureFlag = (): ToolBase<
         async (context: Context, params: z.infer<ReturnType<typeof UpdateFeatureFlagSchema>>) => {
             const projectId = await context.stateManager.getProjectId()
             const body: Record<string, unknown> = {}
+            if (params.condition_ids !== undefined) {
+                body['condition_ids'] = params.condition_ids
+            }
             if (params.key !== undefined) {
                 body['key'] = params.key
             }

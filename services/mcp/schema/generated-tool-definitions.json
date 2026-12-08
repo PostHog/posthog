@@ -8737,7 +8737,7 @@
         "feature_flag": "feature-flag-replication"
     },
     "feature-flag-replication-preview": {
-        "description": "Show what replicating a feature flag to a linked project writes there, next to the flag with the same key that is there now. Use it before `feature-flag-set-replication` with `replicate_to` and `take_over_existing_flags`, and show the user what changes in that project: the release conditions, variants and payloads change, while on/off and the rollout of each condition that matches stay.",
+        "description": "Show what replicating a feature flag to a linked project writes there, next to the flag with the same key that is there now. Use it before `feature-flag-set-replication` with `replicate_to` and `take_over_existing_flags`, and show the user what changes in that project: the name and variants change, and so do the release conditions and payloads that the flag replicates now, while on/off and the rollout of each condition that matches stay. The preview uses the flag's current `replicated_parts`, so save a change to them before you preview it.",
         "category": "Feature flags",
         "feature": "flags",
         "summary": "Preview flag replication to a project",
@@ -8830,7 +8830,7 @@
         }
     },
     "feature-flag-set-replication": {
-        "description": "Choose the linked projects a feature flag replicates to. Send the full list in `replicate_to`: a project left out stops receiving changes, and its replica becomes a normal flag. The name, the key and the variants replicate, and so do the release conditions and payloads unless `replicated_parts` leaves them out, for example when each project needs its own payloads. On/off and the rollout of each condition stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. When a project already has a flag with the same key, the call fails until you show the user `feature-flag-replication-preview` and they confirm, then send `take_over_existing_flags: true`. Flags with cohorts, flag dependencies, group targeting, holdouts, experiments or early access can't replicate yet. List the linked projects with `feature-flag-replication-links-list`.",
+        "description": "Choose the linked projects a feature flag replicates to. Send the full list in `replicate_to`: a project left out stops receiving changes, and its replica becomes a normal flag. The name, the key and the variants replicate, and so do the release conditions and payloads unless `replicated_parts` leaves them out, for example when each project needs its own payloads. On/off and the rollout of each condition stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. When a project already has a flag with the same key, the call fails until you show the user `feature-flag-replication-preview` and they confirm, then send `take_over_existing_flags: true`. Flags with cohorts, flag dependencies, group targeting, holdouts, experiments or early access, and flags in the new rules format, can't replicate yet. List the linked projects with `feature-flag-replication-links-list`.",
         "category": "Feature flags",
         "feature": "flags",
         "summary": "Set the projects a feature flag replicates to",

@@ -454,8 +454,10 @@ tools:
         description: >
             Show what replicating a feature flag to a linked project writes there, next to the flag with the same key
             that is there now. Use it before `feature-flag-set-replication` with `replicate_to` and
-            `take_over_existing_flags`, and show the user what changes in that project: the release conditions, variants
-            and payloads change, while on/off and the rollout of each condition that matches stay.
+            `take_over_existing_flags`, and show the user what changes in that project: the name and variants change,
+            and so do the release conditions and payloads that the flag replicates now, while on/off and the rollout of
+            each condition that matches stay. The preview uses the flag's current `replicated_parts`, so save a change
+            to them before you preview it.
         param_overrides:
             id:
                 cast: string-int
@@ -773,7 +775,7 @@ tools:
             a new replica starts off, and a new condition arrives in a replica at 0%. When a project already has a flag
             with the same key, the call fails until you show the user `feature-flag-replication-preview` and they
             confirm, then send `take_over_existing_flags: true`. Flags with cohorts, flag dependencies, group targeting,
-            holdouts, experiments or early access can't replicate yet. List the linked projects with
+            holdouts, experiments or early access, and flags in the new rules format, can't replicate yet. List the linked projects with
             `feature-flag-replication-links-list`.
         include_params:
             - replicate_to
@@ -1246,6 +1248,7 @@ tools:
             - evaluation_runtime
             - bucketing_identifier
             - version
+            - condition_ids
         param_overrides:
             id:
                 cast: string-int
