@@ -239,7 +239,7 @@ export const IntegrationsEmailStatusRetrieveQueryParams = () => zod.object({
         .boolean()
         .default(integrationsEmailStatusRetrieveQueryRefreshDefault)
         .describe(
-            'Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records. When the project has refreshed too often, it works like a request without refresh.'
+            'Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records. When the project has checked too often, it answers with the last recorded status.'
         ),
 })
 
