@@ -5,22 +5,25 @@
 //! serves TLS, and with the worker CA set the router dials workers over TLS;
 //! without them both use plaintext, the phase 1 deployment inside the
 //! cluster. A half-set TLS config is a startup error. The gate does not
-//! depend on the transport: without a gate that checks callers the router
-//! refuses to start, unless `CONNECTOR_GATEWAY_INSECURE_DEV` is set for local
-//! development.
+//! depend on the transport: without token keys the router refuses to start,
+//! unless `CONNECTOR_GATEWAY_INSECURE_DEV` is set for local development.
 
 use std::sync::Arc;
 
 use tokio_rustls::rustls::ServerConfig;
 use tonic::transport::{Certificate, ClientTlsConfig};
 
+use crate::auth::TokenVerifier;
 use crate::config::Config;
-use crate::gate::{CallGate, OpenGate};
+use crate::gate::{CallGate, OpenGate, TokenGate};
 use crate::pool::tls_uri;
 
 /// The caller checks and the transport settings the router serves with.
 pub struct Security {
     pub gate: Arc<dyn CallGate>,
+    /// Whether `gate` verifies the token of every call and enforces the team
+    /// caps. `false` only in insecure development mode without token keys.
+    pub checks_callers: bool,
     /// `None` serves plaintext.
     pub server_tls: Option<Arc<ServerConfig>>,
     /// `None` dials workers in plaintext.
@@ -29,23 +32,34 @@ pub struct Security {
 
 impl Security {
     pub fn from_config(config: &Config) -> Result<Self, String> {
+        let (gate, checks_callers) = call_gate(config, config.connector_gateway_insecure_dev.0)?;
         Ok(Self {
-            gate: call_gate(config.connector_gateway_insecure_dev.0)?,
+            gate,
+            checks_callers,
             server_tls: server_tls(config)?,
             worker_tls: worker_tls(config)?,
         })
     }
 }
 
-/// The gate that checks every call. The router has no gate that verifies
-/// callers yet, so it starts only in insecure development mode.
-fn call_gate(insecure_dev: bool) -> Result<Arc<dyn CallGate>, String> {
-    if insecure_dev {
-        return Ok(Arc::new(OpenGate));
+/// The gate that checks every call: the token check and the per-team cap.
+/// With token keys it is always this gate, whatever the transport. The gate
+/// that admits every call exists only in insecure development mode, and only
+/// without token keys.
+fn call_gate(config: &Config, insecure_dev: bool) -> Result<(Arc<dyn CallGate>, bool), String> {
+    let keys = &config.connector_gateway_jwt_secrets;
+    if !keys.is_empty() {
+        let gate = TokenGate::new(TokenVerifier::new(keys), Arc::new(config.team_limits()));
+        return Ok((Arc::new(gate), true));
     }
-    Err("no call gate that verifies callers is configured; \
+    if insecure_dev {
+        return Ok((Arc::new(OpenGate), false));
+    }
+    Err(
+        "CONNECTOR_GATEWAY_JWT_SECRETS is required to verify callers; \
          set CONNECTOR_GATEWAY_INSECURE_DEV=1 only for local development"
-        .to_string())
+            .to_string(),
+    )
 }
 
 fn read(path: &str, what: &str) -> Result<Vec<u8>, String> {
@@ -170,12 +184,24 @@ mod tests {
                 "{pairs:?}"
             );
 
-            // The gate does not depend on the transport: without a gate that
-            // checks callers the router refuses to start in every case.
-            assert!(startup_error(&pairs).contains("no call gate"), "{pairs:?}");
+            // The gate does not depend on the transport: without token keys
+            // the router refuses to start in every case.
+            assert!(
+                startup_error(&pairs).contains("CONNECTOR_GATEWAY_JWT_SECRETS is required"),
+                "{pairs:?}"
+            );
+
+            // With token keys it starts with the token gate in every case.
+            let mut with_keys = pairs.clone();
+            with_keys.push(("CONNECTOR_GATEWAY_JWT_SECRETS", "key"));
+            let security = Security::from_config(&config(&with_keys)).unwrap();
+            assert!(security.checks_callers, "{pairs:?}");
+            assert_eq!(security.server_tls.is_some(), listener, "{pairs:?}");
+            assert_eq!(security.worker_tls.is_some(), upstream, "{pairs:?}");
 
             pairs.push(("CONNECTOR_GATEWAY_INSECURE_DEV", "1"));
             let security = Security::from_config(&config(&pairs)).unwrap();
+            assert!(!security.checks_callers, "{pairs:?}");
             assert_eq!(security.server_tls.is_some(), listener, "{pairs:?}");
             assert_eq!(security.worker_tls.is_some(), upstream, "{pairs:?}");
         }
@@ -248,11 +274,59 @@ mod tests {
     #[test]
     fn test_insecure_dev_flag_values_open_the_gate() {
         for value in ["1", "true", "yes"] {
-            assert!(
+            let security =
                 Security::from_config(&config(&[("CONNECTOR_GATEWAY_INSECURE_DEV", value)]))
-                    .is_ok(),
+                    .unwrap();
+            assert!(!security.checks_callers, "{value}");
+        }
+        for value in ["0", "false", "no", ""] {
+            let error = startup_error(&[("CONNECTOR_GATEWAY_INSECURE_DEV", value)]);
+            assert!(
+                error.contains("CONNECTOR_GATEWAY_JWT_SECRETS is required"),
                 "{value}"
             );
         }
+    }
+
+    /// The phase 1 deployment: no TLS setting at all.
+    const PLAINTEXT: [(&str, &str); 2] = [
+        ("WORKER_DISCOVERY_MODE", "static"),
+        ("WORKER_URLS", "http://w:8815"),
+    ];
+
+    #[test]
+    fn test_plaintext_without_token_keys_refuses_to_start() {
+        let error = startup_error(&PLAINTEXT);
+        assert!(
+            error.contains("CONNECTOR_GATEWAY_JWT_SECRETS is required"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn test_plaintext_with_token_keys_starts_with_the_token_gate_and_caps() {
+        let mut pairs = PLAINTEXT.to_vec();
+        pairs.extend([
+            ("CONNECTOR_GATEWAY_JWT_SECRETS", "key"),
+            ("TEAM_CONCURRENCY_CAP", "6"),
+            ("ROUTER_REPLICAS", "3"),
+        ]);
+        let config = config(&pairs);
+        assert!(config.validate().is_ok());
+        let security = Security::from_config(&config).unwrap();
+        assert!(security.server_tls.is_none(), "plaintext listener");
+        assert!(security.worker_tls.is_none(), "plaintext upstream");
+        assert!(security.checks_callers, "the token gate checks every call");
+        assert_eq!(config.team_limits().cap(7), 2, "the team cap applies");
+    }
+
+    #[test]
+    fn test_token_keys_select_the_token_gate_also_in_insecure_dev() {
+        let security = Security::from_config(&config(&[
+            ("CONNECTOR_GATEWAY_INSECURE_DEV", "1"),
+            ("CONNECTOR_GATEWAY_JWT_SECRETS", "key"),
+        ]))
+        .unwrap();
+        assert!(security.checks_callers);
     }
 }

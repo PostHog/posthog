@@ -19,6 +19,14 @@ pub const BACKEND_IN_FLIGHT: &str = "connector_router_backend_in_flight";
 pub const TRANSPORT_TLS: &str = "connector_router_transport_tls";
 /// Histogram, label `method`: response bytes relayed to the caller.
 pub const RESPONSE_BYTES: &str = "connector_router_response_bytes";
+/// Counter, label `reason`: attempts after the first, by the outcome label of
+/// the attempt before (`bounced_*` or `possibly_applied`).
+pub const RETRIES_TOTAL: &str = "connector_router_retries_total";
+/// Counter: calls refused because their team was at its concurrency cap. No
+/// team label, to keep the series count fixed; the log line names the team.
+pub const CAP_REJECTIONS_TOTAL: &str = "connector_router_cap_rejections_total";
+/// Counter, label `reason`: calls refused with `UNAUTHENTICATED`.
+pub const AUTH_FAILURES_TOTAL: &str = "connector_router_auth_failures_total";
 
 /// The `action` label values: the actions of the connector contract
 /// (`ConnectorAction` in
