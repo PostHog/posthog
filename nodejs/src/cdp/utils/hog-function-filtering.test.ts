@@ -583,13 +583,37 @@ describe('hog-function-filtering', () => {
             defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS = eventBudgetMs
         })
 
-        it('passes the event budget to the Rust binding', () => {
+        const readSlowly = (ms: number): object => ({
+            ...events.pageview,
+            get slow() {
+                const until = performance.now() + ms
+                while (performance.now() < until) {
+                    continue
+                }
+                return 1
+            },
+        })
+
+        it.each<[string, object, number, RegExp]>([
+            [
+                'a budget too small for any filter',
+                events.pageview,
+                0.000001,
+                /^Event budget of 0\.000001 ms (exceeded|spent)$/,
+            ],
+            [
+                'globals that spend the budget while Rust converts them',
+                readSlowly(5),
+                1,
+                /^Event budget of 1 ms spent$/,
+            ],
+        ])('passes the event budget to the Rust binding with %s', (_case, globals, budgetMs, expected) => {
             const addon = requireHogvmNodeModule()!
             const handle = addon.registerProgram!(['_H', 1, 29, 38])
             try {
-                const [result] = addon.executeFilters!([handle], events.pageview, { budgetMs: 0.000001 })
+                const [result] = addon.executeFilters!([handle], globals, { budgetMs })
 
-                expect(result.error).toMatch(/^Event budget of 0\.000001 ms (exceeded|spent)$/)
+                expect(result.error).toMatch(expected)
             } finally {
                 addon.releaseProgram!(handle)
             }
