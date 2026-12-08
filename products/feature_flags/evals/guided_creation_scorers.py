@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 
 from braintrust import Score as BraintrustScore
 
-from products.feature_flags.evals.scorers import FLAG_MUTATION_TOOLS
+from products.feature_flags.evals.scorers import CREATE_TOOL, FLAG_MUTATION_TOOLS
 from products.posthog_ai.eval_harness.acp_log import parse_log
 from products.posthog_ai.eval_harness.log_parser import MCP_TOOL_PREFIX, LogParser, describe_tool_use
 from products.posthog_ai.eval_harness.scorers import BINARY_CHOICE_SCORES, JUDGE_MODEL, JudgedScorer, parser_for
@@ -21,14 +21,16 @@ from products.posthog_ai.evals.cli_mcp.skill_distribution_scorers import (
     _skill_and_delivery,
 )
 from products.posthog_ai.evals.experiments.guided_creation_scorers import (
+    _FLAG_PATH_RE,
+    _ID_FIELD_RE,
     QUESTION_TOOL,
+    _path_id,
     _question_text,
     _seed,
     _urls,
     _user_prompt,
 )
 
-CREATE_TOOL = "create-feature-flag"
 SCHEDULE_TOOL = "scheduled-changes-create"
 FINISH_TOOL = "finish"
 TEST_EVALUATION_TOOL = "feature-flags-test-evaluation-create"
@@ -46,8 +48,6 @@ HISTORY_TOOLS = frozenset(
 )
 CODE_READ_TOOLS = frozenset({"Read", "Grep", "Glob", "NotebookRead"})
 
-_FLAG_PATH_RE = re.compile(r"/feature[-_]flags/(\d+)/?$")
-_ID_FIELD_RE = re.compile(r'"id"\s*:\s*(\d+)|(?:^|\n)\s*id:\s*(\d+)')
 _LIVE_FLAGS_PATH_RE = re.compile(r"^/(?:flags|decide)/?$")
 _INVERTED_CHOICE_SCORES = {"yes": 0.0, "no": 1.0}
 _CODE_COMMAND_RE = re.compile(r"\b(?:rg|grep|cat|find|sed|head|tail|ls)\b")
@@ -60,17 +60,12 @@ _FLAG_ID_KEYS = ("id", "flagId", "flag_id", "feature_flag_id", "featureFlagId")
 _CREATED_AT_RE = re.compile(r'created_at\\?"?\s*:\s*\\?"?([0-9][0-9T:.+\-]*Z?)')
 
 
-def _flag_path_id(url: str) -> int | None:
-    match = _FLAG_PATH_RE.search(urlsplit(url).path)
-    return int(match.group(1)) if match else None
-
-
 def created_flag_ids(parser: LogParser) -> list[int]:
     flag_ids: list[int] = []
     for call in parser.get_tool_calls(CREATE_TOOL):
         if call.is_error:
             continue
-        flag_id = next((i for url in _urls(call.output) if (i := _flag_path_id(url)) is not None), None)
+        flag_id = next((i for url in _urls(call.output) if (i := _path_id(url, _FLAG_PATH_RE)) is not None), None)
         if flag_id is None and (match := _ID_FIELD_RE.search(call.output or "")):
             flag_id = int(match.group(1) or match.group(2))
         if flag_id is not None and flag_id not in flag_ids:
@@ -632,7 +627,7 @@ class FlagUrlInReport(Scorer):
         report = report_message(output) or ""
         if not report.strip():
             return Score(name=self._name(), score=0.0, metadata={"reason": "No final message"})
-        surfaced = [url for url in _urls(report) if _flag_path_id(url) in flag_ids]
+        surfaced = [url for url in _urls(report) if _path_id(url, _FLAG_PATH_RE) in flag_ids]
         return Score(
             name=self._name(),
             score=1.0 if surfaced else 0.0,
