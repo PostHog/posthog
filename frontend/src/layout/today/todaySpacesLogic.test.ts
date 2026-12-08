@@ -1,4 +1,5 @@
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -69,6 +70,30 @@ describe('todaySpacesLogic', () => {
         await (reloads
             ? expectation.toDispatchActions(['loadRecentTasks'])
             : expectation.toNotHaveDispatchedActions(['loadRecentTasks']))
+    })
+
+    it.each<[string, 'session' | 'chat', 'pinned' | 'recent', boolean]>([
+        ['a pinned session opened in place', 'session', 'pinned', false],
+        ['a recent chat opened in place', 'chat', 'recent', false],
+        ['a recent session opened in a new tab', 'session', 'recent', true],
+    ])('reports an item open from the Spaces pane: %s', async (_, kind, section, newTab) => {
+        const capture = jest.spyOn(posthog, 'capture').mockImplementation()
+        initKeaTests()
+        const logic = todaySpacesLogic()
+        logic.mount()
+
+        await expectLogic(logic, () => {
+            logic.actions.workItemOpened(kind, section, newTab)
+        }).toDispatchActions(['workItemOpened'])
+
+        expect(capture).toHaveBeenCalledWith('today spaces item opened', {
+            kind,
+            section,
+            new_tab: newTab,
+        })
+
+        logic.unmount()
+        capture.mockRestore()
     })
 
     it.each<[string, number | undefined, boolean]>([

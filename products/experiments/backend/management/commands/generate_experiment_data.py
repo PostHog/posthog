@@ -14,12 +14,13 @@ import posthoganalytics
 from pydantic import BaseModel, Field, ValidationError
 
 from posthog.models import Team, User
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.experiments.backend.hogql_queries.exposure_query_logic import (
     DEFAULT_EXPOSURE_EVENT,
     EXPERIMENT_EXPOSURE_EVENT,
 )
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.contracts import ReplaySummarySeed
 
 
 def initialize_self_capture(team_id: int | None = None):
@@ -622,22 +623,23 @@ class Command(BaseCommand):
             if generate_replays and random.random() < replay_probability:
                 replay_count += 1
                 # Generate session replay with some activity
-                produce_replay_summary(
+                session_replay_api.seed_replay_summary(
                     team_id=team.pk,
-                    session_id=session_id,
-                    distinct_id=distinct_id,
-                    first_timestamp=random_timestamp,
-                    last_timestamp=random_timestamp + timedelta(minutes=random.randint(5, 30)),
-                    first_url=f"https://example.com/experiment/{experiment_id}/{variant}",
-                    click_count=random.randint(5, 50),
-                    keypress_count=random.randint(10, 100),
-                    mouse_activity_count=random.randint(20, 200),
-                    active_milliseconds=random.randint(30000, 300000),  # 30s to 5min active time
-                    console_log_count=random.randint(0, 10),
-                    console_warn_count=random.randint(0, 3),
-                    console_error_count=random.randint(0, 2),
-                    ensure_analytics_event_in_session=False,  # We already have events from above
-                    retention_period_days=90,
+                    summary=ReplaySummarySeed(
+                        session_id=session_id,
+                        distinct_id=distinct_id,
+                        first_timestamp=random_timestamp,
+                        last_timestamp=random_timestamp + timedelta(minutes=random.randint(5, 30)),
+                        first_url=f"https://example.com/experiment/{experiment_id}/{variant}",
+                        click_count=random.randint(5, 50),
+                        keypress_count=random.randint(10, 100),
+                        mouse_activity_count=random.randint(20, 200),
+                        active_milliseconds=random.randint(30000, 300000),  # 30s to 5min active time
+                        console_log_count=random.randint(0, 10),
+                        console_warn_count=random.randint(0, 3),
+                        console_error_count=random.randint(0, 2),
+                        retention_period_days=90,
+                    ),
                 )
 
         # TODO: need to figure out how to wait for the data to be flushed. shutdown() doesn't work as expected.

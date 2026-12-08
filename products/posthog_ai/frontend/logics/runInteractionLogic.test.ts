@@ -225,8 +225,15 @@ describe('runInteractionLogic', () => {
         { jsonrpc: '2.0', method: 'set_config_option', params: { configId, value } },
     ]
 
+    const captured = (event: string): unknown[] =>
+        jest
+            .mocked(posthog.capture)
+            .mock.calls.filter(([name]) => name === event)
+            .map(([, properties]) => properties)
+
     beforeEach(() => {
         jest.clearAllMocks()
+        jest.spyOn(posthog, 'capture')
         localStorage.clear()
         ;(tasksRunsCommandCreate as jest.Mock).mockResolvedValue({ jsonrpc: '2.0', result: { queued: true } })
         ;(tasksRunCreate as jest.Mock).mockResolvedValue({ run: { id: 'run-2' }, latest_run: { id: 'run-2' } })
@@ -322,6 +329,18 @@ describe('runInteractionLogic', () => {
             })
             expect(attachments.values.attachments).toEqual([])
             expect(attachments.values.uploading).toBe(false)
+            expect(captured('Prompt sent')).toEqual([
+                {
+                    task_id: TASK_ID,
+                    is_initial: false,
+                    execution_type: 'cloud',
+                    prompt_length_chars: 'What is wrong here?'.length,
+                    send_type: 'new',
+                    attachment_count: 1,
+                    attachment_types: ['csv'],
+                    surface: 'web',
+                },
+            ])
         })
 
         it('uploads a comment chip screenshot with the message and names it in the chip block', async () => {
@@ -818,6 +837,15 @@ describe('runInteractionLogic', () => {
         }).toFinishAllListeners()
 
         expect((tasksRunsCommandCreate as jest.Mock).mock.calls).toEqual([userMessageCommand('again')])
+        expect(captured('Session config changed')).toEqual([
+            {
+                task_id: TASK_ID,
+                category: 'model',
+                from_value: 'claude-sonnet-5-5',
+                to_value: 'claude-opus-4-8',
+                surface: 'web',
+            },
+        ])
     })
 
     it('syncs a changed permission mode to the agent right before the message, and only when it changed', async () => {
@@ -845,6 +873,9 @@ describe('runInteractionLogic', () => {
         }).toFinishAllListeners()
 
         expect((tasksRunsCommandCreate as jest.Mock).mock.calls).toEqual([userMessageCommand('again')])
+        expect(captured('Session config changed')).toEqual([
+            { task_id: TASK_ID, category: 'mode', from_value: 'auto', to_value: 'bypassPermissions', surface: 'web' },
+        ])
     })
 
     it('adopts the agent-confirmed mode over a stale manual pick and stays in sync at send time', async () => {
@@ -864,6 +895,8 @@ describe('runInteractionLogic', () => {
 
         // Already in sync with the agent — only the message goes out, no stale mode re-sync.
         expect((tasksRunsCommandCreate as jest.Mock).mock.calls).toEqual([userMessageCommand('go on')])
+        // The agent left Plan mode on its own, so no user config change is reported.
+        expect(captured('Session config changed')).toEqual([])
     })
 
     it('seeds the picker from the stored launch mode and coerces the other runtime\u2019s modes', () => {
@@ -932,6 +965,7 @@ describe('runInteractionLogic', () => {
         expect(tasksRunsCommandCreate).toHaveBeenCalledTimes(1)
         expect(tasksRunsCommandCreate).toHaveBeenCalledWith(...userMessageCommand('first\n\nsecond'))
         expect(logic.values.queuedMessages).toEqual([])
+        expect(captured('Prompt sent')).toEqual([expect.objectContaining({ send_type: 'queued' })])
     })
 
     it('keeps a staged follow-up queued when history replays an older turn completion', async () => {
@@ -1001,6 +1035,7 @@ describe('runInteractionLogic', () => {
                 method: 'user_message',
                 params: { content: 'first\n\nsecond', steer: true },
             })
+            expect(captured('Prompt sent')).toEqual([expect.objectContaining({ send_type: 'steer', is_steer: true })])
             expect(logic.values.composerForm.draft).toBe('still drafting')
             expect(logic.values.queuedMessages).toEqual([])
         }
@@ -1416,9 +1451,29 @@ describe('runInteractionLogic', () => {
         logic.actions.setComposerFormValues({ draft: 'also check the result' })
 
         await expectLogic(logic, () => {
-            resolveRun({ latest_run: { id: 'run-2' } })
+            resolveRun({
+                latest_run: {
+                    id: 'run-2',
+                    model: 'claude-sonnet-5-5',
+                    runtime_adapter: 'claude',
+                    state: { initial_permission_mode: 'auto' },
+                },
+            })
         }).toFinishAllListeners()
 
+        expect(captured('Task run started')).toEqual([
+            {
+                task_id: TASK_ID,
+                execution_type: 'cloud',
+                model: 'claude-sonnet-5-5',
+                initial_mode: 'auto',
+                adapter: 'claude',
+                surface: 'web',
+            },
+        ])
+        expect(captured('Prompt sent')).toEqual([
+            expect.objectContaining({ is_initial: false, send_type: 'new', attachment_count: 0 }),
+        ])
         // No live-run signal for a finished run — it resumes into a new run instead.
         expect(tasksRunsCommandCreate).not.toHaveBeenCalled()
         expect(tasksRunCreate).toHaveBeenCalledWith(

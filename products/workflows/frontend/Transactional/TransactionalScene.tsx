@@ -20,6 +20,7 @@ import { EngagementEventsBanner } from '../EngagementEventsBanner'
 import { MessagingTabActions } from '../MessagingTabActions'
 import { ImportFromAnotherToolButton } from '../OptOuts/ImportFromAnotherToolButton'
 import { ProviderImportModal } from '../OptOuts/ProviderImportModal'
+import { ProviderImportRunBanner } from '../OptOuts/ProviderImportRunBanner'
 import { useMessagingSurfaceArrival } from '../useMessagingSurfaceArrival'
 import { TransactionalRoute, transactionalRouteFor } from './transactionalRoute'
 import { TransactionalTabs } from './TransactionalTabs'
@@ -52,6 +53,7 @@ export function TransactionalScene(): JSX.Element {
                 resourceType={{ type: 'transactional' }}
                 actions={<TransactionalSceneActions tab={currentTab} />}
             />
+            <ProviderImportRunBanner entryPoint="transactional" />
             <EmailSuspensionBanner />
             <EngagementEventsBanner />
             <TransactionalTabs currentTab={currentTab} showWebhooks={showWebhooks} />

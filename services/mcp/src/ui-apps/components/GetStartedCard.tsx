@@ -1,17 +1,15 @@
 import type { App } from '@modelcontextprotocol/ext-apps'
-import { Check, Copy, ExternalLink, MessageSquare, RefreshCw } from 'lucide-react'
-import { Component, type ReactNode, useCallback, useEffect, useId, useState } from 'react'
+import { Check, Copy, ExternalLink, MessageSquare, RefreshCw, Terminal } from 'lucide-react'
+import { Component, Fragment, type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 
 import {
     Button,
-    Card,
-    CardContent,
-    CardDescription,
-    CardHeader,
-    CardTitle,
+    cn,
+    Collapsible,
+    CollapsibleContent,
+    CollapsibleTrigger,
     Field,
     FieldLabel,
-    Spinner,
     Text,
     Textarea,
 } from '@posthog/quill'
@@ -20,20 +18,65 @@ import { capture } from '../analytics/posthog'
 import {
     type CardAction,
     cardActions,
+    type CheckAnswer,
     checksFirstEvent,
-    checkStep,
     type CheckStopReason,
-    FIRST_EVENT_CHECK_INTERVAL_MS,
-    FIRST_EVENT_CHECK_LIMIT_MS,
     firstEventCheckCall,
+    FirstEventWatch,
     type GetStartedCardData,
+    sendToChat,
 } from '../apps/get-started-card'
 import { parseToolResultContent } from '../hooks/useToolResult'
+import magnifyingGlassHedgehog from '../images/hedgehogs/magnifying-glass.png?inline'
+import mailboxHedgehog from '../images/hedgehogs/mailbox.png?inline'
+import sleepyHedgehog from '../images/hedgehogs/sleepy.png?inline'
+import successHedgehog from '../images/hedgehogs/success.png?inline'
 import { AppErrorState } from './AppErrorState'
 
 const CHECK_TIMEOUT_MS = 15_000
+const ASK_AGAIN_AFTER_MS = 5_000
 
 type CheckState = { state: 'checking' } | { state: 'received' } | { state: 'stopped'; reason: CheckStopReason }
+
+type Scene = 'waiting' | 'arrived' | 'received' | 'stopped' | 'check_failed' | 'other_project' | 'cant_check'
+
+type ChatAction = 'run_hog_setup' | 'continue_in_chat' | 'ask_to_check'
+
+type SendState = 'ready' | 'sending' | 'sent'
+
+type Emphasis = 'lead' | 'beside' | 'other'
+
+const STOPPED_SCENES: Record<CheckStopReason, Scene> = {
+    time_limit: 'stopped',
+    errors: 'check_failed',
+    other_project: 'other_project',
+    unsupported: 'cant_check',
+}
+
+const HEDGEHOGS: Record<Scene, string> = {
+    waiting: mailboxHedgehog,
+    arrived: successHedgehog,
+    received: successHedgehog,
+    stopped: sleepyHedgehog,
+    check_failed: sleepyHedgehog,
+    other_project: magnifyingGlassHedgehog,
+    cant_check: magnifyingGlassHedgehog,
+}
+
+const HEDGEHOG_MOTION: Partial<Record<Scene, string>> = {
+    waiting: 'motion-safe:animate-get-started-bob',
+    arrived: 'motion-safe:animate-get-started-pop',
+}
+
+const TITLES: Record<Scene, string> = {
+    waiting: 'Waiting for your first event',
+    arrived: 'First event received',
+    received: 'First event received',
+    stopped: 'No event yet',
+    check_failed: "Couldn't check for your first event",
+    other_project: 'Waiting for your first event',
+    cant_check: 'Waiting for your first event',
+}
 
 export type Track = (event: string, properties?: Record<string, unknown>) => void
 
@@ -71,6 +114,16 @@ function initialCheckState(card: GetStartedCardData, app: App | null): CheckStat
     return checksFirstEvent(card, Date.now()) ? { state: 'checking' } : { state: 'stopped', reason: 'time_limit' }
 }
 
+function sceneFor(check: CheckState, detected: boolean): Scene {
+    if (check.state === 'checking') {
+        return 'waiting'
+    }
+    if (check.state === 'received') {
+        return detected ? 'arrived' : 'received'
+    }
+    return STOPPED_SCENES[check.reason]
+}
+
 export function GetStartedCard({
     initial,
     app,
@@ -82,24 +135,37 @@ export function GetStartedCard({
 }): JSX.Element {
     const [track] = useState(() => trackerFor(initial))
     const [initialCheck] = useState(() => initialCheckState(initial, app))
+    const [canSendMessages] = useState(() => !!app?.getHostCapabilities()?.message)
+    const [actions] = useState(() => cardActions(initial, { canSendMessages }))
     const [check, setCheck] = useState(initialCheck)
-    const [checkWindow, setCheckWindow] = useState(() => ({
-        deadline: Date.parse(initial.issued_at) + FIRST_EVENT_CHECK_LIMIT_MS,
-        firstDelayMs: FIRST_EVENT_CHECK_INTERVAL_MS,
-    }))
     const [detected, setDetected] = useState(false)
-    const [continueState, setContinueState] = useState<'ready' | 'sending' | 'sent'>('ready')
+    const [projectMoved, setProjectMoved] = useState(false)
+    const [chatSends, setChatSends] = useState<Partial<Record<ChatAction, SendState>>>({})
+    const [failedSend, setFailedSend] = useState<ChatAction | null>(null)
     const [copied, setCopied] = useState<CardAction | null>(null)
     const [manualCopy, setManualCopy] = useState<string | null>(null)
     const manualCopyId = useId()
+    const otherWaysTracked = useRef(false)
+
+    useEffect(() => {
+        if (chatSends.ask_to_check !== 'sent') {
+            return
+        }
+        const timer = window.setTimeout(
+            () => setChatSends((sends) => ({ ...sends, ask_to_check: 'ready' })),
+            ASK_AGAIN_AFTER_MS
+        )
+        return () => window.clearTimeout(timer)
+    }, [chatSends.ask_to_check])
 
     useEffect(() => {
         track('mcp_ui_app_get_started_viewed', {
             shell_access: initial.shell_access,
             has_events: initial.has_events,
             checking: initialCheck.state === 'checking',
+            actions: initialCheck.state === 'received' ? [] : actions,
         })
-    }, [track, initial.shell_access, initial.has_events, initialCheck])
+    }, [track, initial.shell_access, initial.has_events, initialCheck, actions])
 
     const onFirstEvent = useCallback(
         (afterWaiting: boolean) => {
@@ -123,25 +189,32 @@ export function GetStartedCard({
     const onStop = useCallback(
         (reason: CheckStopReason) => {
             setCheck({ state: 'stopped', reason })
+            if (reason === 'other_project') {
+                setProjectMoved(true)
+                setFailedSend(null)
+                setManualCopy(null)
+            }
             track('mcp_ui_app_get_started_check_stopped', { reason })
         },
         [track]
     )
 
-    useFirstEventCheck({
+    const onBackOnProject = useCallback(() => setProjectMoved(false), [])
+
+    const restartChecks = useFirstEventWatch({
         app,
         projectId: initial.project_id,
         conversationId: initial.conversation_id,
-        active: check.state === 'checking',
-        deadline: checkWindow.deadline,
-        firstDelayMs: checkWindow.firstDelayMs,
+        issuedAt: Date.parse(initial.issued_at),
+        initialCheck,
         onFirstEvent,
+        onBackOnProject,
         onStop,
     })
 
     const checkAgain = (): void => {
-        setCheckWindow({ deadline: Date.now() + FIRST_EVENT_CHECK_LIMIT_MS, firstDelayMs: 0 })
         setCheck({ state: 'checking' })
+        restartChecks()
         track('mcp_ui_app_get_started_action_clicked', { action: 'check_again' })
     }
 
@@ -157,39 +230,53 @@ export function GetStartedCard({
         track('mcp_ui_app_get_started_action_clicked', { action, copied: ok })
     }
 
-    const continueInChat = async (): Promise<void> => {
-        setContinueState('sending')
-        const result = await app
-            ?.sendMessage({
-                role: 'user',
-                content: [
-                    {
-                        type: 'text',
-                        text: `PostHog project ${initial.project_id} received its first event. Show me what it captured.`,
-                    },
-                ],
-            })
-            .catch(() => undefined)
-        const sent = result !== undefined && !result.isError
-        setContinueState(sent ? 'sent' : 'ready')
-        track('mcp_ui_app_get_started_action_clicked', { action: 'continue_in_chat', sent })
+    const sendInChat = async (action: ChatAction, text: string): Promise<void> => {
+        setFailedSend(null)
+        setChatSends((sends) => ({ ...sends, [action]: 'sending' }))
+        const sent = await sendToChat(app, text)
+        setChatSends((sends) => ({ ...sends, [action]: sent ? 'sent' : 'ready' }))
+        setFailedSend(sent ? null : action)
+        track('mcp_ui_app_get_started_action_clicked', { action, sent })
     }
 
-    const details: Record<CardAction, string> = {
-        copy_hog_prompt:
-            "Paste it into a coding agent, such as Claude Code, in your app's folder. The agent runs hog setup.",
-        connect_github: 'The setup agent then opens a pull request that adds PostHog to your repository.',
-        copy_snippet: 'Paste it into the <head> of your site. It includes your project token.',
+    const scene = sceneFor(check, detected)
+    const [lead, ...others] = actions
+    const showInstall = check.state !== 'received' && !projectMoved
+
+    const details: Partial<Record<Scene, string>> = {
+        other_project: `This chat now uses another project. Switch back to ${initial.project_name}.`,
+        cant_check: canSendMessages ? undefined : 'Ask Claude to check whether the first event arrived.',
     }
 
-    const actionButton = (action: CardAction): ReactNode => {
+    const captions: Partial<Record<CardAction, string>> = {
+        copy_hog_prompt: "Paste the setup prompt into a coding agent, like Claude Code, in your app's folder.",
+        copy_snippet: "Paste the snippet into your website's <head>.",
+    }
+
+    const actionButton = (action: CardAction, emphasis: Emphasis): ReactNode => {
+        const variant = emphasis === 'lead' ? 'primary' : 'outline'
+        const size = emphasis === 'other' ? 'xs' : 'sm'
+        const hogSetupMessage = initial.hog_setup_message
+        if (action === 'run_hog_setup' && hogSetupMessage) {
+            return (
+                <ChatButton
+                    state={chatSends.run_hog_setup}
+                    variant={variant}
+                    size={size}
+                    icon={<Terminal />}
+                    onClick={() => void sendInChat('run_hog_setup', hogSetupMessage)}
+                >
+                    Ask Claude to run hog setup
+                </ChatButton>
+            )
+        }
         const url = initial.github_connect_url
         if (action === 'connect_github' && url) {
             return (
                 <Button
-                    variant="outline"
-                    size="sm"
-                    className="self-start"
+                    variant={variant}
+                    size={size}
+                    className="no-underline"
                     render={<a href={url} target="_blank" rel="noreferrer" />}
                     onClick={(event) => {
                         event.preventDefault()
@@ -197,7 +284,7 @@ export function GetStartedCard({
                         track('mcp_ui_app_get_started_action_clicked', { action })
                     }}
                 >
-                    <ExternalLink className="h-3.5 w-3.5" />
+                    <ExternalLink />
                     Connect GitHub
                 </Button>
             )
@@ -205,182 +292,253 @@ export function GetStartedCard({
         const isPrompt = action === 'copy_hog_prompt'
         return (
             <Button
-                variant="outline"
-                size="sm"
-                className="self-start"
+                variant={variant}
+                size={size}
                 onClick={() => void copy(action, isPrompt ? initial.hog_prompt : initial.snippet)}
             >
-                {copied === action ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {copied === action ? <Check /> : <Copy />}
                 {copied === action ? 'Copied' : isPrompt ? 'Copy setup prompt' : 'Copy snippet'}
             </Button>
         )
     }
 
-    return (
-        <div className="p-4">
-            <Card>
-                <CardHeader>
-                    <CardTitle>Set up PostHog</CardTitle>
-                    <CardDescription>Project {initial.project_name}</CardDescription>
-                </CardHeader>
-                <CardContent className="flex flex-col gap-3">
-                    <FirstEventStatus check={check} onCheckAgain={checkAgain} />
-                    {detected && app?.getHostCapabilities()?.message ? (
-                        <Button
-                            variant="primary"
-                            size="sm"
-                            className="self-start"
-                            loading={continueState === 'sending'}
-                            disabled={continueState === 'sent'}
-                            onClick={() => void continueInChat()}
-                        >
-                            <MessageSquare className="h-3.5 w-3.5" />
-                            {continueState === 'sent' ? 'Sent to the chat' : 'Continue in chat'}
-                        </Button>
-                    ) : null}
-                    {check.state === 'received'
-                        ? null
-                        : cardActions(initial).map((action) => (
-                              <div key={action} className="flex flex-col gap-1">
-                                  {actionButton(action)}
-                                  <Text size="xs" variant="muted">
-                                      {details[action]}
-                                  </Text>
-                              </div>
-                          ))}
-                    {manualCopy ? (
-                        <Field>
-                            <FieldLabel htmlFor={manualCopyId}>
-                                The browser blocked copying. Select the text below and copy it.
-                            </FieldLabel>
-                            <Textarea
-                                id={manualCopyId}
-                                readOnly
-                                value={manualCopy}
-                                rows={6}
-                                onFocus={(event) => event.currentTarget.select()}
-                                className="font-mono text-xs"
-                            />
-                        </Field>
-                    ) : null}
-                </CardContent>
-            </Card>
-        </div>
-    )
-}
-
-function FirstEventStatus({ check, onCheckAgain }: { check: CheckState; onCheckAgain: () => void }): JSX.Element {
-    if (check.state === 'received') {
-        return (
-            <div role="status" className="flex items-center gap-2 text-sm text-success-foreground">
-                <Check className="h-4 w-4" />
-                <span>PostHog received the first event.</span>
-            </div>
-        )
-    }
-    if (check.state === 'checking') {
-        return (
-            <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
-                <Spinner />
-                <span>Waiting for the first event</span>
-            </div>
-        )
-    }
-    if (check.reason === 'unsupported' || check.reason === 'other_project') {
-        return (
-            <Text size="sm" variant="muted" role="status">
-                Ask Claude to check whether the first event arrived.
-            </Text>
-        )
-    }
-    return (
-        <div className="flex flex-col gap-2">
-            <Text size="sm" variant="muted" role="status">
-                Stopped checking for the first event.
-            </Text>
-            <Button variant="outline" size="sm" className="self-start" onClick={onCheckAgain}>
-                <RefreshCw className="h-3.5 w-3.5" />
+    const recovery =
+        scene === 'stopped' || scene === 'check_failed' || scene === 'other_project' ? (
+            <Button variant="outline" size="sm" onClick={checkAgain}>
+                <RefreshCw />
                 Check again
             </Button>
+        ) : scene === 'cant_check' && canSendMessages ? (
+            <ChatButton
+                state={chatSends.ask_to_check}
+                variant="outline"
+                size="sm"
+                icon={<MessageSquare />}
+                onClick={() =>
+                    void sendInChat(
+                        'ask_to_check',
+                        `Check whether PostHog project ${initial.project_id} received its first event.`
+                    )
+                }
+            >
+                Ask Claude to check
+            </ChatButton>
+        ) : null
+
+    return (
+        <div className="flex flex-col items-center gap-3 px-6 pt-5 pb-4 text-center">
+            <Hedgehog scene={scene} />
+            <div role="status" aria-live="polite" className="flex flex-col items-center gap-1">
+                <Text size="base" weight="semibold">
+                    {TITLES[scene]}
+                </Text>
+                {details[scene] ? (
+                    <Text size="sm" variant="muted">
+                        {details[scene]}
+                    </Text>
+                ) : null}
+            </div>
+            {scene === 'arrived' && canSendMessages ? (
+                <ChatButton
+                    state={chatSends.continue_in_chat}
+                    variant="primary"
+                    size="sm"
+                    icon={<MessageSquare />}
+                    onClick={() =>
+                        void sendInChat(
+                            'continue_in_chat',
+                            `PostHog project ${initial.project_id} received its first event. Show me what it captured.`
+                        )
+                    }
+                >
+                    See what was captured
+                </ChatButton>
+            ) : null}
+            {(showInstall && lead) || recovery ? (
+                <div className="flex flex-col items-center gap-1.5">
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                        {showInstall && lead ? actionButton(lead, 'lead') : null}
+                        {showInstall && failedSend === 'run_hog_setup'
+                            ? actionButton('copy_hog_prompt', 'beside')
+                            : null}
+                        {recovery}
+                    </div>
+                    {showInstall && lead && captions[lead] ? (
+                        <Text size="xs" variant="muted">
+                            {captions[lead]}
+                        </Text>
+                    ) : null}
+                </div>
+            ) : null}
+            {failedSend ? (
+                <Text size="xs" role="alert" className="text-destructive-foreground">
+                    {failedSend === 'run_hog_setup'
+                        ? "Couldn't send it to the chat. Copy the setup prompt and paste it into the chat instead."
+                        : "Couldn't send it to the chat. Try again."}
+                </Text>
+            ) : null}
+            {showInstall && others.length > 0 ? (
+                <Collapsible
+                    className="flex flex-col items-center bg-transparent"
+                    onOpenChange={(open) => {
+                        if (open && !otherWaysTracked.current) {
+                            otherWaysTracked.current = true
+                            track('mcp_ui_app_get_started_other_ways_opened')
+                        }
+                    }}
+                >
+                    <CollapsibleTrigger className="w-auto bg-transparent text-muted-foreground hover:bg-transparent">
+                        Other ways to install
+                    </CollapsibleTrigger>
+                    <CollapsibleContent>
+                        <div className="flex flex-col items-center gap-1.5 pt-2">
+                            <div className="flex flex-wrap items-center justify-center gap-2">
+                                {others.map((action) => (
+                                    <Fragment key={action}>{actionButton(action, 'other')}</Fragment>
+                                ))}
+                            </div>
+                            {others.map((action) =>
+                                captions[action] ? (
+                                    <Text key={action} size="xs" variant="muted" render={<span />}>
+                                        {captions[action]}
+                                    </Text>
+                                ) : null
+                            )}
+                        </div>
+                    </CollapsibleContent>
+                </Collapsible>
+            ) : null}
+            {manualCopy ? (
+                <Field className="w-full text-left">
+                    <FieldLabel htmlFor={manualCopyId}>
+                        The browser blocked copying. Select the text below and copy it.
+                    </FieldLabel>
+                    <Textarea
+                        id={manualCopyId}
+                        readOnly
+                        value={manualCopy}
+                        rows={6}
+                        onFocus={(event) => event.currentTarget.select()}
+                        className="font-mono text-xs"
+                    />
+                </Field>
+            ) : null}
         </div>
     )
 }
 
-// Checks one call at a time, so a slow answer never overlaps the next check.
-function useFirstEventCheck({
+function Hedgehog({ scene }: { scene: Scene }): JSX.Element {
+    return (
+        <div aria-hidden className="relative flex h-24 w-24 shrink-0 items-center justify-center">
+            {scene === 'waiting' ? (
+                <>
+                    <span className="absolute inset-2.5 rounded-full border border-info-foreground/50 motion-safe:animate-radar" />
+                    <span className="absolute inset-2.5 rounded-full border border-info-foreground/40 motion-safe:animate-radar motion-safe:[animation-delay:-1s] motion-reduce:hidden" />
+                </>
+            ) : (
+                <span
+                    className={cn(
+                        'absolute inset-0 rounded-full',
+                        scene === 'arrived' || scene === 'received' ? 'bg-success/70' : 'bg-fill-expanded'
+                    )}
+                />
+            )}
+            <img
+                src={HEDGEHOGS[scene]}
+                alt=""
+                className={cn('relative h-[84px] w-[84px] object-contain', HEDGEHOG_MOTION[scene])}
+            />
+        </div>
+    )
+}
+
+function ChatButton({
+    state = 'ready',
+    variant,
+    size,
+    icon,
+    onClick,
+    children,
+}: {
+    state?: SendState
+    variant: 'primary' | 'outline'
+    size: 'sm' | 'xs'
+    icon: ReactNode
+    onClick: () => void
+    children: ReactNode
+}): JSX.Element {
+    const sent = state === 'sent'
+    return (
+        <Button
+            variant={sent ? 'outline' : variant}
+            size={size}
+            loading={state === 'sending'}
+            disabled={sent}
+            onClick={onClick}
+        >
+            {sent ? <Check /> : icon}
+            {sent ? 'Added to the chat' : children}
+        </Button>
+    )
+}
+
+function useFirstEventWatch({
     app,
     projectId,
     conversationId,
-    active,
-    deadline,
-    firstDelayMs,
+    issuedAt,
+    initialCheck,
     onFirstEvent,
+    onBackOnProject,
     onStop,
 }: {
     app: App | null
     projectId: number
     conversationId: string | null
-    active: boolean
-    deadline: number
-    firstDelayMs: number
+    issuedAt: number
+    initialCheck: CheckState
     onFirstEvent: (afterWaiting: boolean) => void
+    onBackOnProject: () => void
     onStop: (reason: CheckStopReason) => void
-}): void {
+}): () => void {
+    const watchRef = useRef<FirstEventWatch | null>(null)
+
     useEffect(() => {
-        if (!app || !active) {
+        if (!app) {
             return
         }
-        let timer: ReturnType<typeof setTimeout> | undefined
-        let stopped = false
-        let sawWaiting = false
-        let failures = 0
-
-        const check = async (): Promise<void> => {
-            if (stopped) {
-                return
-            }
-            if (Date.now() >= deadline) {
-                stopped = true
-                onStop('time_limit')
-                return
-            }
-            if (document.visibilityState !== 'hidden') {
-                let answer: Parameters<typeof checkStep>[0]
-                try {
-                    const result = await app.callServerTool(firstEventCheckCall(conversationId), {
-                        timeout: CHECK_TIMEOUT_MS,
-                    })
-                    answer = {
-                        card: parseToolResultContent<GetStartedCardData>(result.structuredContent, result._meta),
-                        isError: result.isError,
-                    }
-                } catch (error) {
-                    answer = { error }
-                }
-                if (stopped) {
-                    return
-                }
-                const step = checkStep(answer, { failures, projectId })
-                if (step.state === 'received') {
-                    stopped = true
-                    onFirstEvent(sawWaiting)
-                    return
-                }
-                if (step.state === 'stopped') {
-                    stopped = true
-                    onStop(step.reason)
-                    return
-                }
-                sawWaiting = sawWaiting || step.failures === 0
-                failures = step.failures
-            }
-            timer = setTimeout(() => void check(), FIRST_EVENT_CHECK_INTERVAL_MS)
+        const watch = new FirstEventWatch(
+            {
+                check: () => checkFirstEvent(app, conversationId),
+                isHidden: () => document.visibilityState === 'hidden',
+                onFirstEvent,
+                onBackOnProject,
+                onStop,
+            },
+            projectId
+        )
+        watchRef.current = watch
+        if (initialCheck.state === 'checking') {
+            watch.start(issuedAt)
+        } else if (initialCheck.state === 'stopped' && initialCheck.reason === 'time_limit') {
+            watch.startAfterWindow()
         }
-
-        timer = setTimeout(() => void check(), firstDelayMs)
+        const onVisibilityChange = (): void => watch.visibilityChanged()
+        document.addEventListener('visibilitychange', onVisibilityChange)
         return () => {
-            stopped = true
-            clearTimeout(timer)
+            document.removeEventListener('visibilitychange', onVisibilityChange)
+            watch.dispose()
+            watchRef.current = null
         }
-    }, [app, active, projectId, conversationId, deadline, firstDelayMs, onFirstEvent, onStop])
+    }, [app, projectId, conversationId, issuedAt, initialCheck, onFirstEvent, onBackOnProject, onStop])
+
+    return useCallback(() => watchRef.current?.checkAgain(), [])
+}
+
+async function checkFirstEvent(app: App, conversationId: string | null): Promise<CheckAnswer> {
+    const result = await app.callServerTool(firstEventCheckCall(conversationId), { timeout: CHECK_TIMEOUT_MS })
+    return {
+        card: parseToolResultContent<GetStartedCardData>(result.structuredContent, result._meta),
+        isError: result.isError,
+    }
 }

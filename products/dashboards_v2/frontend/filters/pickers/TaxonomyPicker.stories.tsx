@@ -31,3 +31,8 @@ export const Loading: Story = {
     args: { kinds: storyKinds({ delayMs: 1e9 }), namespace: 'loading' },
     parameters: { testOptions: { snapshotBrowsers: [] } },
 }
+
+export const Sampling: Story = {
+    args: { kinds: storyKinds({ seenDelayMs: 1e9 }), startKind: 'event', namespace: 'sampling' },
+    parameters: { testOptions: { snapshotBrowsers: [] } },
+}

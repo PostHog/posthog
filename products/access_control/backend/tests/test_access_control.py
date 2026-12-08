@@ -38,8 +38,7 @@ from products.event_definitions.backend.models import PropertyDefinition
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
-from products.session_replay.backend.models.session_recording import SessionRecording
-from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
+from products.session_replay.backend.facade.testing import create_playlist_row, create_recording_row
 from products.warehouse_sources.backend.models import DataWarehouseTable, ExternalDataSource
 
 from ee.api.test.base import APILicensedTest
@@ -414,7 +413,7 @@ class TestAccessControlResourceLevelAPI(BaseAccessControlTest):
         self._org_membership(OrganizationMembership.Level.ADMIN)
         res = self._put_global_access_control({"resource": "session_recording", "access_level": "viewer"})
         assert res.status_code == status.HTTP_200_OK, res.json()
-        playlist = SessionRecordingPlaylist.objects.create(team=self.team, created_by=self.user, short_id="abc123")
+        playlist = create_playlist_row(team_id=self.team.id, created_by_id=self.user.id, short_id="abc123")
 
         res = self.client.get(f"/api/projects/@current/session_recording_playlists/{playlist.short_id}/access_controls")
         assert res.status_code == status.HTTP_200_OK, res.json()
@@ -2559,14 +2558,13 @@ class TestAccessControlSubjectRulesEndpoints(BaseAccessControlTest):
     def test_object_search_finds_objects_whose_deleted_flag_is_null(self):
         # SessionRecording.deleted has no default, so rows carry NULL, which filter(deleted=False)
         # drops: the picker returned nothing at all for the resource
-        recording = SessionRecording.objects.create(team=self.team, session_id="abc-123")
-        assert recording.deleted is None
+        recording_id = create_recording_row(team_id=self.team.id, session_id="abc-123")
 
         res = self.client.get(
             "/api/projects/@current/access_control_object_search?resource=session_recording&search=abc-123"
         )
         assert res.status_code == status.HTTP_200_OK, res.json()
-        assert [(r["id"], r["name"]) for r in res.json()["results"]] == [(str(recording.id), "abc-123")]
+        assert [(r["id"], r["name"]) for r in res.json()["results"]] == [(recording_id, "abc-123")]
 
     def test_object_rules_write_addresses_objects_by_pk(self):
         notebook = Notebook.objects.create(team=self.team, title="Q3 planning", created_by=self.user)
@@ -2635,20 +2633,20 @@ class TestAccessControlSubjectRulesEndpoints(BaseAccessControlTest):
         assert [r["resource_id"] for r in res.json()["results"]] == [str(live.id)]
         assert AccessControl.objects.filter(resource="dashboard", resource_id=str(retired.id)).exists()
 
-    # product_tour guards the resources model_to_resource cannot map by model name (ProductTour
-    # lowercases to "producttour"): the endpoints must pass the resource explicitly or the
+    # llm_provider_key guards the resources model_to_resource cannot map by model name (LLMProviderKey
+    # lowercases to "llmproviderkey"): the endpoints must pass the resource explicitly or the
     # access-level filter silently no-ops
     @parameterized.expand(
         [
             ("dashboard", "dashboard"),
-            ("product_tour", "producttour"),
+            ("llm_provider_key", "llmproviderkey"),
         ]
     )
     def test_object_search_and_rules_hide_objects_the_member_cannot_see(self, resource, model_name):
         # Someone else's object: creators keep access to their own
         owner = User.objects.create_and_join(self.organization, "owner@posthog.com", None)
         model = apps.get_model(
-            app_label="dashboards" if resource == "dashboard" else "product_tours", model_name=model_name
+            app_label="dashboards" if resource == "dashboard" else "ai_observability", model_name=model_name
         )
         hidden = model.objects.create(team=self.team, name="Confidential thing", created_by=owner)
         AccessControl.objects.create(

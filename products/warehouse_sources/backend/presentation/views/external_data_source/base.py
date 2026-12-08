@@ -36,6 +36,7 @@ from products.data_warehouse.backend.facade.api import (
     unpause_cdc_extraction_schedule,
 )
 from products.revenue_analytics.backend.facade.api import ensure_person_join
+from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
 from products.warehouse_sources.backend.facade.source_management import (
     AnySource,
@@ -118,6 +119,7 @@ if TYPE_CHECKING:
             source: AnySource,
             source_type_model: SourceKey,
             payload: dict,
+            executor: ConnectorExecutor,
             access_method: str = ExternalDataSource.AccessMethod.WAREHOUSE,
         ) -> tuple[Response | None, Config | None]: ...
 

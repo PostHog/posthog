@@ -22,7 +22,10 @@ def _settings() -> HogQLGlobalSettings:
 
 
 def run_query(team: Team, sql: str, placeholders: dict[str, ast.Expr], query_type: str) -> list[tuple[Any, ...]]:
-    """Run HogQL against `events` (or any table other than `ai_events`). Nobody waits on the result."""
+    """Run HogQL as written, with no fallback to another table. Nobody waits on the result.
+
+    Use `run_ai_events_query` for an `ai_events` read whose placeholders hold `properties.$ai_*` filters.
+    """
     with tags_context(product=Product.LLM_ANALYTICS, feature=Feature.EVAL_SUGGESTIONS, team_id=team.pk):
         response = execute_hogql_query(
             query=parse_select(sql, placeholders=placeholders),

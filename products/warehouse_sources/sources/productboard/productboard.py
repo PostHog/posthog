@@ -11,6 +11,7 @@ from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
     build_dependent_resource,
+    format_datetime,
     make_tracked_session,
     rest_api_resource,
     validate_via_probe,
@@ -68,7 +69,9 @@ def _build_initial_params(
     if config.supports_incremental and should_use_incremental_field and db_incremental_field_last_value:
         field = incremental_field or config.default_incremental_field
         filter_param = config.incremental_param_map.get(field) if field else None
-        if filter_param:
+        if filter_param and config.incremental_param_format == "date":
+            params[filter_param] = format_datetime(db_incremental_field_last_value, "date")
+        elif filter_param:
             params[filter_param] = _format_incremental_value(db_incremental_field_last_value)
 
     return params
@@ -137,7 +140,9 @@ def productboard_source(
             # than every parent of a large entity or note listing.
             resume_parent_pagination=True,
         )
-        resource = cast(Resource, fanout_resource).add_map(_flatten_relationship_target)
+        resource = cast(Resource, fanout_resource)
+        if config.flatten_target:
+            resource = resource.add_map(_flatten_relationship_target)
     else:
         rest_config: RESTAPIConfig = {
             "client": client_config,

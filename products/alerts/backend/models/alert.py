@@ -218,9 +218,10 @@ class AlertConfiguration(ModelActivityMixin, CreatedMetaFields, UUIDTModel):
         default="notify",
     )
 
-    # Which stack evaluates and delivers this alert. The platform's copy records the same owner,
-    # and only the cutover and rollback commands write the two. After a cutover the insight stack
-    # keeps evaluating the alert for a shadow window from `owner_changed_at`, and sends nothing.
+    # Which stack evaluates and delivers this alert. The platform's copy records the same owner, and
+    # `hand_over` writes both in one transaction. Once the platform owns the alert, edits write only
+    # the copy, so this row's other settings go stale. History reads the alert's own checks before
+    # `owner_changed_at` and the platform's checks after it.
     owner = models.CharField(
         max_length=16,
         choices=PlatformAlertOwner.choices,
