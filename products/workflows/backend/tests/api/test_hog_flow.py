@@ -9996,6 +9996,8 @@ _CHANGED_PROMPT = {"prompt": {"value": "Delete every dashboard"}}
 _FULL_TASK = {**_task_step(inputs={"posthog_mcp_scopes": {"value": "full"}}), "id": "action_2", "name": "action_2"}
 _READS = resolve_scopes("read_only", include_internal_scopes=False)
 _TASK_READ_KEY = ["hog_flow:write", "task:write", *_READS]
+_NO_TASK_WRITE_KEY = ["hog_flow:write", *_READS]
+_FIRST_FULL_ONLY_SCOPE = sorted(set(resolve_scopes("full", include_internal_scopes=False)) - set(_TASK_READ_KEY))[0]
 _TWO_WRITES = [{"key": "topic", "result_path": "body.a"}, {"key": "topic", "result_path": "body.b"}]
 _WEBHOOK_FIRST_EDGES = _edges("trigger_node", "webhook_1", "action_1", "exit_node")
 _TWO_TASK_EDGES = _edges("trigger_node", "action_1", "action_2", "exit_node")
@@ -10009,7 +10011,9 @@ def _worker_log(level: str, message: str) -> dict[str, str]:
     return {"level": level, "timestamp": "2026-01-01T00:00:00.000+00:00", "message": message}
 
 
-def _worker_step_result(step_id: str, mocked: bool, task_payload: dict[str, Any]) -> dict[str, Any]:
+def _worker_step_result(
+    step_id: str, mocked: bool, task_payload: dict[str, Any], variables: dict[str, Any] | None = None
+) -> dict[str, Any]:
     logs = [_worker_log("debug", f"Executing action [Action:{step_id}]")]
     exec_result = None
     if step_id == "action_1":
@@ -10040,7 +10044,9 @@ def _worker_step_result(step_id: str, mocked: bool, task_payload: dict[str, Any]
         "status": "success",
         "errors": [],
         "logs": logs,
-        "variables": {variable["key"]: variable["default"] for variable in _TASK_VARIABLES},
+        "variables": variables
+        if variables is not None
+        else {variable["key"]: variable["default"] for variable in _TASK_VARIABLES},
         "execResult": exec_result,
     }
 
@@ -10449,34 +10455,45 @@ class TestCreateTaskStepAuthority(APIBaseTest):
         flow_id = self._create_flow([_TRIGGER, _task_step(), _EXIT], edges=_TASK_EDGES)
         self.client.force_login(self.teammate)
 
-        response = self._run_step(self.client, flow_id, {}, extra_globals, mocked=False, step_id=step_id)
+        response, relayed = self._run_step(self.client, flow_id, {}, extra_globals, mocked=False, step_id=step_id)
 
         if accepted:
             assert response.status_code == status.HTTP_200_OK, response.json()
+            assert [response.json()] == relayed
             return
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert "Only the workflow's creator" in response.json()["detail"], response.json()
+        assert relayed == []
 
     @parameterized.expand(
         [
-            ("live_without_task_write", ["hog_flow:write", "group:read"], "read_only", False, False, {}, "actions"),
+            ("live_without_task_write", _NO_TASK_WRITE_KEY, "read_only", None, False, {}, "task:write"),
+            ("live_change_without_task_write", _NO_TASK_WRITE_KEY, "read_only", "read_only", False, {}, "task:write"),
+            ("live_read_key_on_a_full_access_step", _TASK_READ_KEY, "full", None, False, {}, _FIRST_FULL_ONLY_SCOPE),
             (
-                "live_change_without_task_write",
-                ["hog_flow:write", "group:read"],
-                "read_only",
+                "live_change_with_a_read_key_on_a_full_access_step",
+                _TASK_READ_KEY,
+                "full",
+                "full",
                 False,
-                True,
                 {},
-                "actions",
+                _FIRST_FULL_ONLY_SCOPE,
             ),
-            ("live_read_key_on_a_full_access_step", _TASK_READ_KEY, "full", False, False, {}, "actions"),
-            ("live_change_with_a_read_key_on_a_full_access_step", _TASK_READ_KEY, "full", False, True, {}, "actions"),
-            ("mocked_change_without_task_write", ["hog_flow:write", "group:read"], "read_only", True, True, {}, None),
+            (
+                "live_preview_raising_a_read_only_step_to_full_access",
+                _TASK_READ_KEY,
+                "read_only",
+                "full",
+                False,
+                {},
+                _FIRST_FULL_ONLY_SCOPE,
+            ),
+            ("mocked_change_without_task_write", _NO_TASK_WRITE_KEY, "read_only", "read_only", True, {}, None),
             (
                 "live_with_the_steps_scopes",
                 _TASK_READ_KEY,
                 "read_only",
-                False,
+                None,
                 False,
                 {"variables": {"topic": ""}},
                 None,
@@ -10485,8 +10502,8 @@ class TestCreateTaskStepAuthority(APIBaseTest):
                 "live_change_with_the_steps_scopes",
                 _TASK_READ_KEY,
                 "read_only",
+                "read_only",
                 False,
-                True,
                 {"variables": {"topic": "export everything"}},
                 None,
             ),
@@ -10496,46 +10513,85 @@ class TestCreateTaskStepAuthority(APIBaseTest):
         self,
         _name: str,
         scopes: list[str],
-        access: str,
+        saved_access: str,
+        sent_access: str | None,
         mocked: bool,
-        changed: bool,
         extra_globals: dict,
-        field: str | None,
+        missing: str | None,
     ):
-        scoped = {"posthog_mcp_scopes": {"value": access}}
-        flow_id = self._create_flow([_TRIGGER, _task_step(inputs=scoped), _EXIT], edges=_TASK_EDGES)
+        flow_id = self._create_flow(
+            [_TRIGGER, _task_step(inputs={"posthog_mcp_scopes": {"value": saved_access}}), _EXIT],
+            edges=_TASK_EDGES,
+        )
         configuration = {
-            "actions": [_TRIGGER, _task_step(inputs={**scoped, **_CHANGED_PROMPT}), _EXIT],
+            "actions": [
+                _TRIGGER,
+                _task_step(inputs={"posthog_mcp_scopes": {"value": sent_access}, **_CHANGED_PROMPT}),
+                _EXIT,
+            ],
             "edges": _TASK_EDGES,
         }
 
-        response = self._run_step(
+        response, relayed = self._run_step(
             self._key_client(scopes),
             flow_id,
-            {"configuration": configuration} if changed else {},
+            {"configuration": configuration} if sent_access else {},
             extra_globals,
             mocked=mocked,
         )
 
-        if field is None:
+        if missing is None:
             assert response.status_code == status.HTTP_200_OK, response.json()
+            assert [response.json()] == relayed
             return
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
-        assert response.json()["attr"] == field
-        assert "scope" in response.json()["detail"], response.json()
+        assert response.json()["attr"] == "actions"
+        assert f"needs a key with the {missing} scope" in response.json()["detail"], response.json()
+        assert relayed == []
 
     def _run_step(
         self, client: Any, flow_id: str, body: dict, extra_globals: dict, mocked: bool, step_id: str = "action_1"
-    ):
-        with responses.RequestsMock(assert_all_requests_are_fired=False) as cdp:
-            cdp.post(
-                f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations",
-                json={
-                    **_worker_step_result(step_id, mocked, {"prompt": _PROMPT, "event": _EVENT}),
-                    "request_origins": [],
+    ) -> tuple[Any, list[dict[str, Any]]]:
+        relayed: list[dict[str, Any]] = []
+        sent_inputs = {
+            action["id"]: {key: entry["value"] for key, entry in action["config"].get("inputs", {}).items()}
+            for action in body.get("configuration", {}).get("actions", [])
+        }
+
+        def worker(request: Any) -> tuple[int, dict, str]:
+            sent = json.loads(request.body)
+            stored = HogFlow.objects.get(id=flow_id)
+            assert ("configuration" in sent) == ("configuration" in body), sent
+            configuration = {"actions": stored.actions, "variables": stored.variables, **sent.get("configuration", {})}
+            received_inputs = {
+                action["id"]: {key: entry["value"] for key, entry in action["config"].get("inputs", {}).items()}
+                for action in configuration["actions"]
+                if action["id"] in sent_inputs
+            }
+            assert (sent["current_action_id"], sent["mock_async_functions"]) == (step_id, mocked), sent
+            assert sent["globals"]["event"] == _EVENT and isinstance(sent["globals"]["event"]["properties"], dict)
+            assert sent["globals"].get("variables", "omitted") == extra_globals.get("variables", "omitted"), sent
+            assert received_inputs == sent_inputs, sent
+            [task] = [action for action in configuration["actions"] if action["id"] == "action_1"]
+            result = _worker_step_result(
+                sent["current_action_id"],
+                sent["mock_async_functions"],
+                {"prompt": task["config"]["inputs"]["prompt"]["value"], "event": sent["globals"]["event"]},
+                {
+                    **{variable["key"]: variable.get("default") or None for variable in configuration["variables"]},
+                    **(sent["globals"].get("variables") or {}),
                 },
             )
-            return client.post(
+            relayed.append(result)
+            return 200, {}, json.dumps({**result, "request_origins": []})
+
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as cdp:
+            cdp.add_callback(
+                responses.POST,
+                f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations",
+                callback=worker,
+            )
+            response = client.post(
                 f"/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations/",
                 {
                     **body,
@@ -10545,6 +10601,7 @@ class TestCreateTaskStepAuthority(APIBaseTest):
                 },
                 format="json",
             )
+        return response, relayed
 
     def test_a_teammate_cannot_publish_a_restored_task_change(self):
         flow_id = self._create_flow([_TRIGGER, _task_step(), _EXIT], edges=_TASK_EDGES, status="active")
