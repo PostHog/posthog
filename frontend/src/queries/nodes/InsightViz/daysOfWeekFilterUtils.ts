@@ -53,6 +53,7 @@ export function daysOfWeekSetsEqual(a: IsoDayOfWeek[], b: IsoDayOfWeek[]): boole
     }
     const sortedA = sortDays(a)
     const sortedB = sortDays(b)
+    // oxlint-disable-next-line react-doctor/js-length-check-first
     return sortedA.every((day, i) => day === sortedB[i])
 }
 

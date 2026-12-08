@@ -1,7 +1,5 @@
 from datetime import datetime, timedelta
 
-from django.db import models
-
 from posthog.hogql import ast
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
@@ -9,35 +7,16 @@ from posthog.hogql.query import execute_hogql_query
 from posthog.clickhouse.log_entries import LOG_ENTRIES_TTL_DAYS
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.clickhouse.workload import Workload
-from posthog.dataclasses import frozen
 from posthog.models import Team, User
+
+from products.session_replay.backend.facade.contracts import (
+    MAX_CONSOLE_MESSAGE_LENGTH,
+    ConsoleLogEntry,
+    ConsoleLogsPage,
+)
 
 # Console log timestamps come from the client clock, so allow some slack around the recording's own bounds.
 CONSOLE_LOG_WINDOW_SLACK = timedelta(seconds=100)
-# Ingestion caps each console argument at 2999 characters, but a call with many arguments joins them all.
-MAX_CONSOLE_MESSAGE_LENGTH = 3000
-MAX_CONSOLE_LOGS_PAGE_SIZE = 500
-
-
-class ConsoleLogLevel(models.TextChoices):
-    INFO = "info", "Info"
-    WARN = "warn", "Warn"
-    ERROR = "error", "Error"
-
-
-@frozen
-class ConsoleLogEntry:
-    timestamp: datetime
-    level: str
-    message: str
-    truncated: bool
-
-
-@frozen
-class ConsoleLogsPage:
-    results: list[ConsoleLogEntry]
-    has_more: bool
-    logs_expired: bool
 
 
 def console_logs_expired(recording_start: datetime, now: datetime) -> bool:

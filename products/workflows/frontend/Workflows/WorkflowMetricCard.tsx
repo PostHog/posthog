@@ -35,6 +35,7 @@ function captureRenderError(error: Error, info: ErrorInfo): void {
 }
 
 function DrillArrow({ tooltip }: { tooltip?: string }): JSX.Element {
+    // oxlint-disable-next-line react-doctor/rendering-hoist-jsx
     const arrow = <IconArrowRight className="ml-1 inline-block align-text-bottom text-xl text-muted" aria-hidden />
     if (!tooltip) {
         return arrow

@@ -16,10 +16,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from django.contrib.auth import login as auth_login
-from django.core.cache import cache
 from django.http import HttpResponseBase, HttpResponseRedirect
 from django.utils.http import urlencode
+from django.views.decorators.http import require_GET
 
 import structlog
 
@@ -27,12 +26,13 @@ from posthog.api.email_verification import email_verification_code_verifier
 from posthog.auth import ACCOUNT_BLOCKED_LOGIN_URL, account_refused
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.normal_login import normal_login_required_reason, normal_login_url
+from posthog.models.oauth import has_live_oauth_connection, login_with_live_oauth_connection
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
 from ee.partners.stripe.api.provisioning import DEEP_LINK_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
-from ee.partners.stripe.api.provisioning.constants import VERIFY_EMAIL_REASON
+from ee.partners.stripe.api.provisioning.constants import VERIFY_EMAIL_REASON, is_well_formed_token, provisioning_cache
 from ee.partners.stripe.api.provisioning.core import is_safe_deep_link_path
 
 logger = structlog.get_logger(__name__)
@@ -108,19 +108,24 @@ def _redirect_path(team_id: int | None, path: str | None) -> str:
     return "/"
 
 
+@require_GET
 def stripe_provisioning_login(request: Any) -> HttpResponseBase:
     token = request.GET.get("token", "")
     if not token:
         _capture("missing_token")
         logger.warning("stripe_provisioning.login.missing_token")
         return HttpResponseRedirect("/?error=missing_token")
+    if not is_well_formed_token(token):
+        _capture("expired_or_invalid_token")
+        logger.warning("stripe_provisioning.login.malformed_token")
+        return HttpResponseRedirect("/?error=expired_or_invalid_token")
 
     cache_key = f"{DEEP_LINK_CACHE_PREFIX}{token}"
 
     try:
-        link_data = cache.get(cache_key)
+        link_data = provisioning_cache.get(cache_key)
     except Exception:
-        capture_exception(additional_properties={"cache_key": cache_key})
+        capture_exception(additional_properties={"step": "stripe_deep_link_lookup"})
         return HttpResponseRedirect("/?error=service_unavailable")
 
     if link_data is None:
@@ -129,7 +134,7 @@ def stripe_provisioning_login(request: Any) -> HttpResponseBase:
         return HttpResponseRedirect("/?error=expired_or_invalid_token")
 
     # Atomic delete: if another request already consumed this token, reject.
-    if not cache.delete(cache_key):
+    if not provisioning_cache.delete(cache_key):
         _capture("expired_or_invalid_token")
         logger.warning("stripe_provisioning.login.token_already_consumed")
         return HttpResponseRedirect("/?error=expired_or_invalid_token")
@@ -161,6 +166,11 @@ def stripe_provisioning_login(request: Any) -> HttpResponseBase:
         logger.warning("stripe_provisioning.login.user_inactive", user_id=user_id)
         return HttpResponseRedirect("/?error=user_inactive")
 
+    if not has_live_oauth_connection(user, link_data.get("application_id"), link_data.get("token_family")):
+        _capture("application_disconnected", user_id=user_id)
+        logger.warning("stripe_provisioning.login.application_disconnected", user_id=user_id)
+        return HttpResponseRedirect("/?error=expired_or_invalid_token")
+
     if account_refused(request, user, call_site="stripe_deep_link", impersonated=False):
         _capture("access_blocked", user_id=user_id)
         return HttpResponseRedirect(ACCOUNT_BLOCKED_LOGIN_URL)
@@ -171,7 +181,12 @@ def stripe_provisioning_login(request: Any) -> HttpResponseBase:
     if refusal is not None:
         return refusal
 
-    auth_login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+    if not login_with_live_oauth_connection(
+        request, user, link_data.get("application_id"), link_data.get("token_family")
+    ):
+        _capture("application_disconnected", user_id=user_id)
+        logger.warning("stripe_provisioning.login.application_disconnected", user_id=user_id)
+        return HttpResponseRedirect("/?error=expired_or_invalid_token")
 
     _capture("success", user_id=user_id, team_id=team_id, purpose=purpose)
     logger.info("stripe_provisioning.login.success", user_id=user_id, team_id=team_id, purpose=purpose)

@@ -32,6 +32,7 @@ from products.signals.backend.models import (
     SignalReportCheck,
     SignalSourceConfig,
 )
+from products.signals.backend.report_brief import MAX_REPORT_BRIEF_LENGTH
 from products.signals.backend.report_generation.resolve_reviewers import ReviewerIdentitySet
 from products.signals.backend.report_prompts import MAX_SUGGESTED_PROMPT_LENGTH
 from products.signals.backend.scout_harness.serializers import EditReportRequestSerializer, EmitReportRequestSerializer
@@ -564,17 +565,20 @@ class TestScoutReportAPI(APIBaseTest):
                 data=self._payload(
                     title="fix(checkout): p99 regressed",
                     summary="## Problem\\n\\nThe \\`/checkout\\` p99 doubled.",
+                    brief="x" * (MAX_REPORT_BRIEF_LENGTH + 1),
                     suggested_prompts=["Which teams are affected?", "x" * (MAX_SUGGESTED_PROMPT_LENGTH + 1)],
                 ),
                 format="json",
             ).json()
             report = SignalReport.objects.get(id=emitted["report_id"])
             assert report.summary == "## Problem\n\nThe `/checkout` p99 doubled."
+            assert report.brief is None
             assert report.suggested_prompts == ["Which teams are affected?"]
             assert [(h["check_id"], h["severity"]) for h in emitted["quality_hints"]] == [
                 ("literal_newline_escapes", "repair"),
                 ("escaped_backticks", "repair"),
                 ("pr_style_title", "hint"),
+                ("brief_too_long", "repair"),
                 ("suggested_prompt_too_long", "repair"),
             ]
             edited = self.client.post(
@@ -594,9 +598,65 @@ class TestScoutReportAPI(APIBaseTest):
             ("emit_report", "literal_newline_escapes", run.skill_name),
             ("emit_report", "escaped_backticks", run.skill_name),
             ("emit_report", "pr_style_title", run.skill_name),
+            ("emit_report", "brief_too_long", run.skill_name),
             ("emit_report", "suggested_prompt_too_long", run.skill_name),
             ("edit_report", "literal_newline_escapes", run.skill_name),
         ]
+
+    def test_brief_lifecycle_through_emit_and_edit(self) -> None:
+        run = _make_run(self.team)
+        brief = "Checkout p99 doubled after the 4.2 deploy. Needs an owner for the checkout handler."
+        with _safe_judge() as judge, patch(EMBED_PATH), patch(CAPTURE_PATH) as capture:
+            without = self.client.post(self._emit_url(str(run.id)), data=self._payload(), format="json").json()
+            emitted = self.client.post(
+                self._emit_url(str(run.id)), data=self._payload(title="Second report", brief=brief), format="json"
+            ).json()
+            emit_judge_input = "\n".join(signal.content for signal in judge.await_args.kwargs["signals"])
+            summary_only = self.client.post(
+                self._edit_url(str(run.id)),
+                data={"report_id": emitted["report_id"], "summary": "The /checkout p99 tripled."},
+                format="json",
+            ).json()
+            brief_only = self.client.post(
+                self._edit_url(str(run.id)),
+                data={"report_id": emitted["report_id"], "brief": "Checkout p99 tripled. Needs an owner."},
+                format="json",
+            ).json()
+            edit_judge_input = "\n".join(signal.content for signal in judge.await_args.kwargs["signals"])
+            cleared = self.client.post(
+                self._edit_url(str(run.id)), data={"report_id": emitted["report_id"], "brief": ""}, format="json"
+            ).json()
+
+        assert SignalReport.objects.get(id=without["report_id"]).brief is None
+        assert [h["check_id"] for h in without["quality_hints"]] == ["missing_brief"]
+        assert emitted["quality_hints"] == []
+        assert brief in emit_judge_input
+        # A summary rewrite with no brief keeps the stored brief and warns that it may no longer match.
+        assert [h["check_id"] for h in summary_only["quality_hints"]] == ["brief_may_be_stale"]
+        assert brief_only["updated_fields"] == ["brief"]
+        assert brief_only["is_content_revision"] is False
+        assert "Checkout p99 tripled. Needs an owner." in edit_judge_input
+        assert cleared["updated_fields"] == ["brief"]
+        assert SignalReport.objects.get(id=emitted["report_id"]).brief is None
+
+        events = [c.kwargs for c in capture.call_args_list if c.kwargs["event"].startswith("signals_scout_report_e")]
+        assert [(e["event"], e["properties"]["has_brief"]) for e in events] == [
+            ("signals_scout_report_emitted", False),
+            ("signals_scout_report_emitted", True),
+            ("signals_scout_report_edited", True),
+            ("signals_scout_report_edited", True),
+            ("signals_scout_report_edited", False),
+        ]
+
+    def test_report_api_returns_the_brief(self) -> None:
+        run = _make_run(self.team)
+        with _safe_judge(), patch(EMBED_PATH):
+            emitted = self.client.post(
+                self._emit_url(str(run.id)), data=self._payload(brief="Checkout p99 doubled."), format="json"
+            ).json()
+        response = self.client.get(f"/api/projects/{self.team.id}/signals/reports/{emitted['report_id']}/")
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["brief"] == "Checkout p99 doubled."
 
     def test_edit_report_writes_typed_links_and_rejects_a_cycle(self) -> None:
         # A scout that splits one finding into a stack has to be able to record the order, and the
@@ -3705,6 +3765,8 @@ class TestUserReportCreateAPI(APIBaseTest):
             outcome = async_to_sync(maybe_autostart_from_report_artefacts)(team_id=self.team.id, report_id=report_id)
 
         assert response.json()["report_status"] == SignalReport.Status.READY
+        # A member cannot send a brief, so the missing-brief hint is for scouts only.
+        assert response.json()["quality_hints"] == []
         assert outcome.status == "blocked"
         start_task.assert_not_awaited()
         dispatch.assert_not_called()

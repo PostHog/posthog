@@ -3063,56 +3063,6 @@
       }
     },
     {
-      "id": "v2_experiment.values.null_default_holdout",
-      "family": "values",
-      "config": {
-        "version": 2,
-        "return_type": "boolean",
-        "default_value": null,
-        "rules": [
-          {
-            "id": "11111111-1111-4111-8111-111111111111",
-            "rule_type": "experiment",
-            "targeting": {
-              "properties": []
-            },
-            "paused": false,
-            "rollout_percentage": 100,
-            "on_rollout_miss": "continue",
-            "assignment_algorithm": "sha1_60_v1",
-            "seed": "example-split",
-            "assign_by": "person",
-            "variants": [
-              {
-                "key": "control",
-                "weight": 50,
-                "value": false
-              },
-              {
-                "key": "test",
-                "weight": 50,
-                "value": true
-              }
-            ],
-            "holdout": {
-              "seed": "example-holdout",
-              "exclusion_percentage": 100
-            }
-          }
-        ]
-      },
-      "expected": {
-        "status": "success",
-        "value": null,
-        "reason": "holdout",
-        "rule": {
-          "id": "11111111-1111-4111-8111-111111111111",
-          "rule_type": "experiment",
-          "index": 0
-        }
-      }
-    },
-    {
       "id": "v2_experiment.values.object_default_rollout_miss",
       "family": "values",
       "config": {

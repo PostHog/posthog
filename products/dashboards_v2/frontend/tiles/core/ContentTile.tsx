@@ -27,6 +27,8 @@ import { PanelView } from '../../panels/core/PanelView'
 import { TileBackgroundContext } from '../../panels/core/tileBackground'
 import { type TileWarning, TileWarningContext } from '../../panels/core/tileWarning'
 import { DescriptionIcon } from './DescriptionIcon'
+import { DescriptionMarkdown, descriptionText } from './DescriptionMarkdown'
+import type { TileEditControl } from './EditTileButton'
 import { TileActions } from './TileActions'
 import { showsBorder, tileBackgroundColor, tileBackgroundStyle } from './tileAppearance'
 import { DESCRIPTION_IMAGE_ONLY_CLASS, INTERACTIVE_ONLY_CLASS, hasPart, isPartShown, showsPart } from './tileParts'
@@ -88,6 +90,7 @@ export function ContentTile({
     actions = NO_ACTIONS,
     placementActions = NO_ACTIONS,
     editable = false,
+    editControl,
     setConfig,
 }: {
     panel: SavedPanel
@@ -98,6 +101,8 @@ export function ContentTile({
     /** What a person can do to where the tile sits, such as move or remove it. Left out on a tile outside a dashboard. */
     placementActions?: MenuAction[]
     editable?: boolean
+    /** Adds an Edit button beside the menu button. Left out on a tile whose panel type has no editor. */
+    editControl?: TileEditControl
     /** Lets a panel that edits in place, such as text, save its config. Left out, the panel is read-only. */
     setConfig?: (config: unknown) => void
 }): JSX.Element {
@@ -129,6 +134,7 @@ export function ContentTile({
     // Placement goes first so the slideshow stays above the image download in the shared view group.
     const menu = useMemo(() => [...placementActions, ...actions], [actions, placementActions])
     const hasMenu = hasMenuActions(menu)
+    const hasActions = hasMenu || !!editControl
 
     return (
         <ActionContextMenu actions={menu}>
@@ -175,13 +181,13 @@ export function ContentTile({
                                         'dash-ContentTile__description TileGrid__text',
                                         descriptionMode === 'icon' && DESCRIPTION_IMAGE_ONLY_CLASS
                                     )}
-                                    title={description}
+                                    title={descriptionText(description)}
                                 >
-                                    {description}
+                                    <DescriptionMarkdown text={description} />
                                 </CardDescription>
                             )}
-                            {(HeaderExtra || hasMenu) && (
-                                <TileActions menu={hasMenu}>
+                            {(HeaderExtra || hasActions) && (
+                                <TileActions menu={hasMenu} editControl={editControl}>
                                     {HeaderExtra && (
                                         <ErrorBoundary resetKey={panel} tag={PANEL_ERROR_TAG} fallback={null}>
                                             <HeaderExtra panel={panel} />
@@ -191,7 +197,13 @@ export function ContentTile({
                             )}
                         </CardHeader>
                     )}
-                    {!showHeader && hasMenu && <TileActions menu className="dash-ContentTile__float-toolbar" />}
+                    {!showHeader && hasActions && (
+                        <TileActions
+                            menu={hasMenu}
+                            editControl={editControl}
+                            className="dash-ContentTile__float-toolbar"
+                        />
+                    )}
                     <CardContent className="dash-ContentTile__body">
                         <TileBackgroundContext.Provider value={setBackgroundFromPanel}>
                             {/* A tile without a title bar has nowhere to put the icon, so its panel shows the warning. */}

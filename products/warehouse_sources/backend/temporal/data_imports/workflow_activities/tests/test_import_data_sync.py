@@ -837,12 +837,12 @@ async def test_permanent_oauth2_token_error_is_not_treated_as_transient(
         (
             "tunnel_429",
             "HTTPSConnectionPool(host='api.example.com', port=443): Max retries exceeded with url: /v1/things "
-            "(Caused by ProxyError('Cannot connect to proxy.', OSError('Tunnel connection failed: 429 Too Many Requests')))",
+            "(Caused by ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 429 Too Many Requests')))",
         ),
         (
             "connect_refused",
             "HTTPSConnectionPool(host='login.example.com', port=443): Max retries exceeded with url: /oauth2/token "
-            "(Caused by ProxyError('Cannot connect to proxy.', NewConnectionError('<urllib3.connection.HTTPSConnection "
+            "(Caused by ProxyError('Unable to connect to proxy', NewConnectionError('<urllib3.connection.HTTPSConnection "
             "object at 0x7f>: Failed to establish a new connection: [Errno 111] Connection refused')))",
         ),
     ]
@@ -873,7 +873,7 @@ async def test_transient_egress_proxy_error_reraised_as_non_reportable_without_s
 async def test_proxy_auth_failure_is_still_reported():
     error = ProxyError(
         "HTTPSConnectionPool(host='api.example.com', port=443): Max retries exceeded with url: /v1/things "
-        "(Caused by ProxyError('Cannot connect to proxy.', OSError('Tunnel connection failed: 407 Proxy Authentication Required')))"
+        "(Caused by ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 407 Proxy Authentication Required')))"
     )
     source = mock.MagicMock(spec=SimpleSource)
     source.get_non_retryable_errors.return_value = {}
@@ -890,6 +890,7 @@ async def test_proxy_auth_failure_is_still_reported():
 
     assert exc_info.value is error
     logger.aexception.assert_awaited_once()
+    assert _transient_error_message(str(error)) is None
 
 
 @pytest.mark.asyncio

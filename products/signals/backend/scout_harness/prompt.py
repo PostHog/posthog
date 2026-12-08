@@ -25,6 +25,7 @@ from products.signals.backend.report_metrics import (
     MAX_REPORT_METRICS,
 )
 from products.signals.backend.report_prompts import suggested_prompts_guidance
+from products.signals.backend.scout_experiments import SCOUT_EXPERIMENTS, ScoutPromptSection, experiment_prompt_text
 from products.signals.backend.scout_harness.limits import (
     MAX_PRECHECK_ROWS_BYTES,
     QUEUED_TRIGGER_NO_NOTE_LINE,
@@ -54,6 +55,7 @@ SUGGESTED_SOURCE_PRODUCTS = ", ".join(f"`{product.value}`" for product in Sugges
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from products.signals.backend.scout_experiments import ScoutExperimentResolution
     from products.signals.backend.scout_harness.tools.scratchpad import ScratchpadCounts
 
 
@@ -97,6 +99,11 @@ _RENDERED_IMPORTS: dict[str, object] = {
     "MAX_LIVE_METRIC_QUERY_SERIES": MAX_LIVE_METRIC_QUERY_SERIES,
     "MAX_LIVE_METRIC_WINDOW_DAYS": MAX_LIVE_METRIC_WINDOW_DAYS,
     "MAX_METRIC_SERIES_POINTS": MAX_METRIC_SERIES_POINTS,
+    "REPORT_WRITING_STYLE_VARIANTS": [
+        (experiment.flag_key, sorted(experiment.prompt_sections[ScoutPromptSection.REPORT_WRITING_STYLE].items()))
+        for experiment in SCOUT_EXPERIMENTS
+        if ScoutPromptSection.REPORT_WRITING_STYLE in experiment.prompt_sections
+    ],
     "SANDBOX_REPOSITORIES_ROOT": SANDBOX_REPOSITORIES_ROOT,
     "MAX_REPORT_CHARTS": MAX_REPORT_CHARTS,
     "MAX_REPORT_METRICS": MAX_REPORT_METRICS,
@@ -674,7 +681,7 @@ This run updates reports that already exist; it can't author new ones. Find the 
 
 - **Find it.** {_INBOX_SEARCH_RECIPE} Status matters twice over here: appending to a dismissed or closed report buries your evidence under an item nobody is watching. Reuse the `report:<domain>:<entity>` scratchpad entry from a prior run when you have one. {_DISMISSAL_CONTEXT}
 - **Append, or rewrite.** Prefer appending. {_EDIT_EVIDENCE_VS_NOTE} Rewrite `title`/`summary` only on a report you own, and only when the framing is genuinely stale; lead the summary with the verdict (see *Writing the summary*).
-- **Route an unrouted report.** If a report surfaced assigned to no one, set `suggested_reviewers` to route it to an owner: each reviewer an object, `{{user_uuid}}` (preferred — it names a PostHog member directly, with or without a GitHub account) or `{{github_login}}` (a bare lowercase login, no `@`), never a bare string. If the owner isn't named in the report, call `scout-members-list` for this project's members (the org-scoped `org-member-get-github-login` / `org-members-list` tools aren't available in a scout run). This replaces the report's reviewer list and re-runs autostart, so a report that already has a repo and priority but lacked a qualifying reviewer can now open a draft PR. Check human corrections first: read the project profile's `recent_reviewer_corrections`, and do not route work back to a person a `wrong_area` removal moved it away from on the same older evidence. When no exact owner is known for a code report, route to one best match: the eligible member who authored a substantive change to the affected file, else the member of the owning team with the strongest relevant activity, using maintainer status only as a tie-breaker. Start that `reason` with `Best match:` and name the signal. Broad directory activity, raw commit counts, job titles, and mechanical edits do not qualify. If human corrections exclude every candidate, leave the reviewers unset. An empty list is a no-op.
+- **Route an unrouted report.** If a report surfaced assigned to no one, set `suggested_reviewers` to route it to an owner: each reviewer an object, `{{user_uuid}}` (preferred — it names a PostHog member directly, with or without a GitHub account) or `{{github_login}}` (a bare lowercase login, no `@`), never a bare string. If the owner isn't named in the report, call `scout-members-list` for this project's members (the org-scoped `org-member-get-github-login` / `org-members-list` tools aren't available in a scout run). This replaces the report's reviewer list and re-runs autostart, so a report that already has a repo and priority but lacked a qualifying reviewer can now open a draft PR. Check human corrections first: read the project profile's `recent_reviewer_corrections`, and do not route work back to a person a `wrong_area` removal moved it away from on the same older evidence. When no exact owner is known for a code report, route to the best match: the eligible member who authored a substantive change to the affected file, else the member of the owning team with the strongest relevant activity, using maintainer status only as a tie-breaker. When two or three members have comparable evidence, name each of them, strongest first. Start each `reason` with `Best match:` and name the signal. Broad directory activity, raw commit counts, job titles, and mechanical edits do not qualify. If human corrections exclude every candidate, leave the reviewers unset. An empty list is a no-op.
 {_MERGE_DUPLICATES_BULLET}
 {_EDIT_REPOSITORY_BULLET}
 - **Don't retry blindly.** `edit_report` is NOT idempotent. A retried `append_note` adds a second note. A retried `append_evidence` adds duplicate signals and increases the report counters again. If unsure whether an edit landed, re-read the report rather than re-sending."""
@@ -714,14 +721,15 @@ _PRIORITY_AND_REPOSITORY = """- **Set `priority` + `priority_explanation`** when
 _SUGGESTED_REVIEWERS_REPORT = (
     """# Suggested reviewers route the report
 
-`suggested_reviewers` routes a report to project members who can act on it. Each entry is an object with `{github_login}` and/or `{user_uuid}` plus a `reason`, never a bare string. Together with `priority` and `repository`, this list can enable an automatic draft PR. A report about code should reach one best-match reviewer when useful code or team evidence exists, even when no exact owner is known.
+`suggested_reviewers` routes a report to project members who can act on it. Each entry is an object with `{github_login}` and/or `{user_uuid}` plus a `reason`, never a bare string. Together with `priority` and `repository`, this list can enable an automatic draft PR. A report about code should reach a best-match reviewer when useful code or team evidence exists, even when no exact owner is known. When two or three valid people would want to know about a report, route it to all of them: a report that reaches more than one person is more likely to be seen and acted on.
 
 - **Check the affected behavior.** Identify the specific entity or component, then investigate who is responsible for it or has relevant implementation or review experience. Use ownership rules, substantive changes, entity ownership, and scoped human corrections. For code, check who introduced the affected symbol or line with blame or pickaxe history before you conclude that nobody is tied to it. Do not select a person based only on broad directory activity, commit counts, job titles, or mechanical edits. Directory depth alone is not evidence.
 - **Identify a reviewer two ways, and prefer the uuid.** `user_uuid` (`{user_uuid: "..."}`) names a PostHog member directly, so it is the safer identity: it cannot be mis-typed into someone else, and it works for a member who never connected GitHub. `github_login` is a bare lowercase login (`{github_login: "octocat"}`, no `@`, no display name), matched exactly, so a guessed, mis-cased, or display-name handle reaches no one. Use the login when your evidence is commit authorship; use the uuid whenever your evidence names a PostHog user (an account owner, an entity's `created_by`).
 - **Resolve the owner's identity.** `scout-members-list` returns this project's members with `email`, name, and resolved `github_login` (pass `search` to narrow a big project). Match the owner by email/name, then route to their `user_uuid`. Every member is routable, including one whose `github_login` is null — a null login only means no draft PR can be opened as that person, not that the report can't reach them. The org-scoped `org-member-get-github-login` / `org-members-list` tools are not available in a scout run, so this is the in-run lookup path.
 - **Resolve team ownership to supported people.** `scout-members-list` with `team=<bare slug>` returns team members. If a candidate's member row names a team that matches the affected product or path, call the tool with that team slug and compare its members against the report. Check each candidate against the affected behavior; roster order and maintainer status do not establish individual responsibility. Select by that evidence and use `user_uuid`. An unavailable roster is not proof that the team does not exist. Use other verified identity evidence if available.
-- **Explain and rank each selection.** In `reason`, name the affected behavior and cite the ownership rule, change, entity, or human correction that connects this person to it. Distinguish responsibility for the work from relevant review expertise. Order recipients by the strength of that connection. Keep at most three; each additional person needs supporting evidence. Do not fill places to reach the limit.
-- **Use one best match when exact ownership is unknown.** For a code report, if nobody is tied to the specific behavior but an eligible project member authored a substantive change to the affected file, select the strongest such author. If no file author qualifies, select the member of the team that owns the affected path or product with the strongest relevant activity; use maintainer status only as a tie-breaker. Limit this fallback to one reviewer. Start the `reason` with `Best match:` and name the signal, for example `Best match: authored 2 of the last 5 substantive changes to this file and is on the owning team.` Return an empty list only when no relevant signal exists at all or human corrections exclude every candidate. Broad directory activity, raw commit counts, job titles, and mechanical edits are not fallback signals.
+- **Explain and rank each selection.** In `reason`, name the affected behavior and cite the ownership rule, change, entity, or human correction that connects this person to it. Distinguish responsibility for the work from relevant review expertise. Order recipients by the strength of that connection, strongest first. Keep at most three.
+- **Name two or three when they exist.** The first reviewer is the person most responsible for the affected work, and the evidence rules in this section apply to them in full. An additional reviewer needs a concrete, current reason to want to know, which is a lower bar than ownership: a recent substantive change to, or review of, the affected file or component; membership of the team that owns the affected path or product, with recent activity in that area; ownership of a directly affected entity (the insight, dashboard, alert, flag, or experiment); or a human correction that routed similar work to them. An old change with no current activity does not qualify. Do not add a person only to reach a number: one reviewer is right when only one valid person exists.
+- **Use a best match when exact ownership is unknown.** For a code report, if nobody is tied to the specific behavior but an eligible project member authored a substantive change to the affected file, select the strongest such author. If no file author qualifies, select the member of the team that owns the affected path or product with the strongest relevant activity; use maintainer status only as a tie-breaker. When two or three members have comparable best-match evidence, name each of them, strongest first, instead of only the strongest. Start each `reason` with `Best match:` and name the signal, for example `Best match: authored 2 of the last 5 substantive changes to this file and is on the owning team.` Return an empty list only when no relevant signal exists at all or human corrections exclude every candidate. Broad directory activity, raw commit counts, job titles, and mechanical edits are not fallback signals.
 - **No code evidence? Route to the most plausible owner.** When the report has no repository, or you set `NO_REPO`, there is no CODEOWNERS file or commit history to check. That is not a reason to leave the report unrouted. Call `scout-members-list` and route to the member most plausibly responsible: the owner your skill body names, the creator or owner of the affected entity (its `created_by`), a person a human correction points to, or the skill owner in *Your run identity* when it is shown. Say in `reason` that the pick is a best match without code evidence.
 - **Check for human corrections first.** Read the project profile's `recent_reviewer_corrections`. A removal can carry `removal_reason`, which applies only to the identities in `removal_reason_reviewers`. `wrong_area` moves that work and similar work away from the person, and their older history in that area no longer counts as evidence, but unrelated areas still route to them. `already_covered` and `unavailable` are not ownership evidence. `other` comes with a note that says why. Search `scout-notes-list` by the affected entity or area with `text` and without `skill_name`, so relevant feedback from other scouts and research is included. Read the source report when the scope or reason is unclear. Use supported feedback in your selection and cite the source in `reason`; if it is unrelated or conflicts with current evidence, explain why it does not apply. When a scoped correction transfers responsibility away from someone, do not add them as an extra reviewer based on the same older work. Selecting them again for that behavior requires new supporting evidence. Do not treat missing feedback as proof that earlier assignments were correct. For history beyond the profile window, `advanced-activity-logs-list` accepts `scopes=["SignalReport"]`, `activities=["suggested_reviewers_changed"]`; skip it if the plan does not allow it. Store only supported ownership evidence in `reviewer:` memory, never your own unexplained choices.
 - **Check previous selections against current evidence.** Read a comparable report's reviewer entries through `inbox-report-artefacts-list` or relevant `reviewer:` memory. Check whether the cited work or human correction applies to this report. An earlier selection without supporting evidence is not a reason to select that person again.
@@ -769,7 +777,7 @@ _GITHUB_EVIDENCE_HEAD = """# Code-derived reviewer evidence (`gh`, read-only)
 
 _GITHUB_EVIDENCE_INTRO = """This sandbox has the GitHub CLI (`gh`) authenticated with a **read-only** token for this project's connected repositories. Use it to check who owns or understands the affected behavior before setting `suggested_reviewers`. Specify the repository in API paths and pass `--repo` to PR and issue commands.
 
-- **Inspect relevant work.** Start with the affected file or component: `gh api 'repos/<owner>/<repo>/commits?path=<dir-or-file>&per_page=30' --jq '.[] | {sha, author: .author.login, message: .commit.message}'`. Inspect promising changes with `gh api repos/<owner>/<repo>/commits/<sha>` or read the associated PR. If the relevant change is older, inspect one more bounded page before you decide nobody is tied to the behavior. Check what the person changed or reviewed, not just how often their name appears. Exclude formatting, generated files, and bulk edits as sole evidence. A substantive change to the affected file can support one best-match fallback even when it changed a different behavior; broad paths can find candidates but cannot justify that fallback. Stop when the evidence supports a choice or remains insufficient after the bounded search.
+- **Inspect relevant work.** Start with the affected file or component: `gh api 'repos/<owner>/<repo>/commits?path=<dir-or-file>&per_page=30' --jq '.[] | {sha, author: .author.login, message: .commit.message}'`. Inspect promising changes with `gh api repos/<owner>/<repo>/commits/<sha>` or read the associated PR. If the relevant change is older, inspect one more bounded page before you decide nobody is tied to the behavior. Check what the person changed or reviewed, not just how often their name appears. Exclude formatting, generated files, and bulk edits as sole evidence. A substantive change to the affected file can support a best-match pick even when it changed a different behavior; broad paths can find candidates but cannot justify that fallback. Stop when the evidence supports a choice or remains insufficient after the bounded search.
 - **Check ownership for the affected paths.** Look for `CODEOWNERS` in `.github/`, then the repository root, then `docs/`; use the first file found and the last matching rule. Also check `owners.yaml` when present. If sources disagree, compare their scope, current work, and relevant human corrections. Do not add both owners merely because both appear. A team rule identifies candidates, not a specific person. Missing files or unclear paths are not evidence of ownership.
 """
 
@@ -839,19 +847,24 @@ def _github_evidence_section(*, can_emit: bool, strict_reviewer_selection: bool 
     return f"{_GITHUB_EVIDENCE_HEAD}{intro}{_GITHUB_IN_FLIGHT}{clause}{roster}{_GITHUB_EVIDENCE_TAIL}"
 
 
+_REPORT_WRITING_STYLE = (
+    "- **Style:** write the title and summary in Simplified Technical English, following the "
+    "`writing-simplified-technical-english` skill: one meaning per word, active voice, simple tenses, one idea per sentence.\n"
+)
+
 _WRITING_REPORT = f"""# Writing the report
 
 A report you author renders in the inbox like any pipeline report: `title` is the headline, `summary` is the body, and each `evidence` item becomes a bound signal backing the report.
 
 - **Title:** one tight headline naming the issue and the entity it affects.
+- **Brief:** one or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. Do not write it in the first person. Leave out your own name, the run date and openers such as "Summary for", because the post already shows who wrote it and when. "Nothing new" is a valid brief when it is true: say so and give the one reason.
 - **Summary:** front-load the verdict and structure the body per *Writing the summary* below.
-- **Style:** write the title and summary in Simplified Technical English, following the `writing-simplified-technical-english` skill: one meaning per word, active voice, simple tenses, one idea per sentence.
-- **Evidence:** concrete observations (`description` + a stable `source_id`). These are the report's backbone and what the safety judge, and any later research, reasons over. At least one is required.
+{_REPORT_WRITING_STYLE}- **Evidence:** concrete observations (`description` + a stable `source_id`). These are the report's backbone and what the safety judge, and any later research, reasons over. At least one is required.
 - **Charts:** when the finding rests on data moving, attach the chart that shows it and place it from the summary, per *Attaching charts* below.
 - **Actionability:** set `actionability` honestly, against the criteria below. `immediately_actionable` surfaces as READY, `requires_human_input` as PENDING_INPUT, `not_actionable` is suppressed. The safety judge can suppress regardless, so don't inflate it.
 - **Already addressed:** set `already_addressed` when the fix has landed *or* is already in flight: an open pull request, a recently active branch, or an assigned / in-progress issue or agent task covering the same problem. An immediately-actionable report can open a draft PR on its own, so leaving this `false` on work someone already has going produces a competing PR the team has to throw away. Say what you found in `actionability_explanation` and keep filing the report: a team wants to know the issue is real and being handled, it just must not be worked twice.
 
-If your skill body defines its own report structure (required sections, a fixed template), follow that instead: the skill body owns the prose contract.
+If your skill body defines its own report structure (required sections, a fixed template), follow that instead: the skill body owns the prose contract. The brief sits outside that structure, so write it either way.
 
 ## Actionability criteria
 
@@ -1408,6 +1421,7 @@ def _report_tail_sections(
     can_emit: bool,
     can_edit: bool,
     followup_section: str,
+    writing_report: str,
     github_read_access: bool = False,
     business_knowledge_maintained: bool = False,
     strict_reviewer_selection: bool = False,
@@ -1441,7 +1455,7 @@ def _report_tail_sections(
             _REPORT_SCRATCHPAD_POINTER,
             reviewers_section,
             *github_sections,
-            _WRITING_REPORT,
+            writing_report,
             _REPORT_METRICS,
             _REPORT_CHARTS,
             _REPORT_SUGGESTED_PROMPTS,
@@ -1455,7 +1469,7 @@ def _report_tail_sections(
             _REPORT_SCRATCHPAD_POINTER,
             reviewers_section,
             *github_sections,
-            _WRITING_REPORT,
+            writing_report,
             _REPORT_METRICS,
             _REPORT_CHARTS,
             _REPORT_SUGGESTED_PROMPTS,
@@ -1913,6 +1927,7 @@ def build_run_prompt(
     report_tags_in_use: Sequence[str] | None = None,
     strict_reviewer_selection: bool = False,
     inbox_reports_search_available: bool = False,
+    scout_experiments: ScoutExperimentResolution | None = None,
 ) -> str:
     """Render the opening prompt for one scout run.
 
@@ -2050,12 +2065,22 @@ def build_run_prompt(
     structured_output_section = _structured_output_section(structured_output_schema)
     write_access_section = _write_access_section(write_scopes or [])
     checkout_section = _checkout_section(repositories or [])
+    writing_style = (
+        experiment_prompt_text(
+            scout_experiments, ScoutPromptSection.REPORT_WRITING_STYLE, default=_REPORT_WRITING_STYLE.rstrip("\n")
+        )
+        if can_emit_report and not is_private_trial
+        else None
+    )
     if report_channel:
         intro = _report_intro(can_emit=can_emit_report, can_edit=can_edit_report)
         sections = _report_tail_sections(
             can_emit=can_emit_report,
             can_edit=can_edit_report,
             followup_section=followup_section,
+            writing_report=_WRITING_REPORT
+            if writing_style is None
+            else _WRITING_REPORT.replace(_REPORT_WRITING_STYLE, ""),
             github_read_access=github_read_access,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
@@ -2124,6 +2149,7 @@ def build_run_prompt(
             run_identity,
             _own_scratchpad_section(own_scratchpad, is_private_trial=is_private_trial),
             _precheck_result_section(precheck_rows),
+            writing_style,
             # Last, because it is the most per-run value in the prompt.
             run_note_section,
         )
