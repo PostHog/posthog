@@ -1488,18 +1488,25 @@ def _existing_email_from_by_action(instance: WorkflowEditState, *, include_draft
     return result
 
 
-def _existing_inputs_by_action(instance: WorkflowEditState) -> dict[str, list[dict]]:
-    """Stored step inputs keyed by action id, live and draft variants both kept, so validation
-    grandfathers a value matching either, as `_existing_email_from_by_action` does."""
-    result: dict[str, list[dict]] = {}
-    draft = instance.draft if isinstance(instance.draft, dict) else {}
-    for actions in (instance.actions, draft.get("actions")):
-        for stored_action in actions or []:
-            if not isinstance(stored_action, dict) or not stored_action.get("id"):
-                continue
-            inputs = (stored_action.get("config") or {}).get("inputs")
-            if isinstance(inputs, dict):
-                result.setdefault(stored_action["id"], []).append(inputs)
+def _accepted_inputs_by_action(
+    instance: WorkflowEditState, template_cache: Optional[TemplateCache] = None
+) -> dict[str, tuple[str, dict]]:
+    """Each live step's template id and inputs, secrets included, keyed by action id. Only an active
+    flow's live steps count: they passed strict validation at activation or publish, whereas a draft
+    or a draft-status flow can hold values that only a lenient web save checked."""
+    if instance.status != HogFlowState.ACTIVE:
+        return {}
+    secrets = live_secret_map(instance, template_cache)
+    result: dict[str, tuple[str, dict]] = {}
+    for stored_action in instance.actions or []:
+        if not isinstance(stored_action, dict) or not stored_action.get("id"):
+            continue
+        config = stored_action.get("config") or {}
+        inputs = config.get("inputs") if isinstance(config.get("inputs"), dict) else {}
+        result[stored_action["id"]] = (
+            config.get("template_id") or "",
+            {**inputs, **(secrets.get(stored_action["id"]) or {})},
+        )
     return result
 
 
@@ -2931,13 +2938,13 @@ class HogFlowActionSerializer(serializers.Serializer):
                 else:
                     function_config_serializer.is_valid(raise_exception=True)
                     data["config"]["inputs"] = function_config_serializer.validated_data["inputs"]
+                    accepted_template_id, accepted_inputs = (self.context.get("accepted_action_inputs") or {}).get(
+                        data.get("id"), ("", {})
+                    )
                     webhook_error = webhook_url_error(
                         template_id,
                         data["config"]["inputs"],
-                        stored_inputs=[
-                            *(self.context.get("existing_action_inputs") or {}).get(data.get("id"), []),
-                            function_inputs_context["encrypted_inputs"],
-                        ],
+                        stored_inputs=[accepted_inputs] if accepted_template_id == template_id else [],
                     )
                     if webhook_error:
                         raise serializers.ValidationError({"inputs": {"webhookUrl": webhook_error}})
@@ -4676,7 +4683,9 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             # newly written custom sender addresses to the verified-domain rule. Draft wins over
             # live for the same reason as secrets: it is the value the client last saw.
             self.context["existing_action_email_from"] = _existing_email_from_by_action(instance)
-            self.context["existing_action_inputs"] = _existing_inputs_by_action(instance)
+            self.context["accepted_action_inputs"] = _accepted_inputs_by_action(
+                instance, template_cache=self.context.setdefault("_hogflow_template_cache", {})
+            )
             self.context["live_action_email_from"] = _existing_email_from_by_action(instance, include_draft=False)
             # Live "Run scout" notes, so only a new or changed note needs skill editor access.
             self.context["live_run_scout_notes"] = _live_run_scout_notes_by_action(instance)

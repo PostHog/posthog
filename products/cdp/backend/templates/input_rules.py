@@ -26,9 +26,9 @@ _WEBHOOK_URL_RULES: dict[str, WebhookUrlRule] = {
 }
 
 
-def _webhook_url(inputs: dict[str, Any]) -> Any:
+def _webhook_url_input(inputs: dict[str, Any]) -> dict[str, Any]:
     item = inputs.get("webhookUrl")
-    return item.get("value") if isinstance(item, dict) else None
+    return item if isinstance(item, dict) else {}
 
 
 def webhook_url_error(
@@ -37,14 +37,18 @@ def webhook_url_error(
     """The error for a `webhookUrl` input that breaks its template's rule, or None.
 
     A value equal to a stored one passes, so a function or workflow saved before the rule existed
-    can still be disabled or edited.
+    can still be disabled or edited. Callers pass only stored values that were accepted for the same
+    template.
     """
     rule = _WEBHOOK_URL_RULES.get(template_id or "")
-    url = _webhook_url(inputs)
-    # A value with a template, such as `{event.properties.webhook}`, is only known when each event
-    # renders it, so a save cannot check it.
-    if rule is None or not isinstance(url, str) or not url or "{" in url:
+    item = _webhook_url_input(inputs)
+    url = item.get("value")
+    if rule is None or not isinstance(url, str) or not url:
         return None
-    if any(url == _webhook_url(stored) for stored in stored_inputs):
+    # A templated value, such as `{event.properties.webhook}`, is only known when each event renders
+    # it, so a save cannot check it. An input with templating off is a literal, braces included.
+    if item.get("templating", True) is not False and "{" in url:
+        return None
+    if any(url == _webhook_url_input(stored).get("value") for stored in stored_inputs):
         return None
     return None if rule.accepts(url) else rule.error

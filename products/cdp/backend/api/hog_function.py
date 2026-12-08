@@ -827,15 +827,29 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                 {"inputs": f"Destinations on {', '.join(guarded)} can't log debug output. Turn off the debug input."}
             )
 
-        webhook_error = webhook_url_error(
-            attrs.get("template_id", instance.template_id if instance else None),
-            inputs,
-            stored_inputs=[instance.inputs or {}, instance.encrypted_inputs or {}]
-            if isinstance(instance, HogFunction)
-            else [],
+        template_id = attrs.get("template_id", instance.template_id if instance else None)
+        same_template = isinstance(instance, HogFunction) and instance.template_id == template_id
+        # A staged draft passed this check when it was staged, so its values count as accepted too.
+        stored_inputs = (
+            [
+                instance.inputs or {},
+                instance.encrypted_inputs or {},
+                (instance.draft.get("inputs") if isinstance(instance.draft, dict) else None) or {},
+                instance.draft_encrypted_inputs or {},
+            ]
+            if same_template
+            else []
         )
+        webhook_error = webhook_url_error(template_id, inputs, stored_inputs=stored_inputs)
         if webhook_error:
             raise serializers.ValidationError({"inputs": {"webhookUrl": webhook_error}})
+        for index, mapping in enumerate(attrs.get("mappings") or []):
+            stored_mapping = _stored_mapping_for(mapping, index, stored_mappings) if same_template else None
+            mapping_error = webhook_url_error(
+                template_id, mapping.get("inputs") or {}, stored_inputs=[(stored_mapping or {}).get("inputs") or {}]
+            )
+            if mapping_error:
+                raise serializers.ValidationError({"mappings": {str(index): {"inputs": {"webhookUrl": mapping_error}}}})
 
         self._validate_hidden_template_not_enabled(attrs, bool(is_create))
 

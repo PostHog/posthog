@@ -10818,29 +10818,30 @@ class TestOptOutOfMessagesActionValidation(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
 
 
+OTHER_WEBHOOK_URL = "https://webhook.site/def"
+
+
 class TestWebhookUrlStepValidation(APIBaseTest):
     def setUp(self):
         super().setUp()
         sync_template_to_db(template_discord.template)
 
-    def _actions(self, url: str) -> list[dict]:
+    def _actions(self, url: str, template_id: str = template_discord.template.id) -> list[dict]:
         step = {
             "id": "action_1",
             "name": "action_1",
             "type": "function",
             "config": {
-                "template_id": template_discord.template.id,
+                "template_id": template_id,
                 "inputs": {"webhookUrl": {"value": url}, "content": {"value": "Hello"}},
             },
         }
         return [_TRIGGER, step]
 
-    def test_checks_a_changed_webhook_url_and_keeps_a_stored_one(self) -> None:
-        other_url = "https://webhook.site/def"
-
+    def test_refuses_a_new_webhook_url(self) -> None:
         response = self.client.post(
             f"/api/projects/{self.team.id}/hog_flows",
-            {"name": "Discord", "status": "active", "actions": self._actions(other_url), "edges": []},
+            {"name": "Discord", "status": "active", "actions": self._actions(OTHER_WEBHOOK_URL), "edges": []},
         )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
@@ -10851,18 +10852,29 @@ class TestWebhookUrlStepValidation(APIBaseTest):
             "type": "validation_error",
         }
 
-        saved_before_the_rule = HogFlow.objects.create(
+    @parameterized.expand(
+        [
+            ("live_step_of_an_active_flow", "active", template_discord.template.id, status.HTTP_200_OK),
+            # A web save of a draft-status flow is lenient, so its stored URL was never checked.
+            ("step_of_a_draft_status_flow", "draft", template_discord.template.id, status.HTTP_400_BAD_REQUEST),
+            ("step_stored_with_another_template", "active", "template-webhook", status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_keeps_only_a_url_stored_on_an_accepted_step(
+        self, _name: str, stored_status: str, stored_template_id: str, expected: int
+    ) -> None:
+        flow = HogFlow.objects.create(
             team=self.team,
             name="Discord",
-            status="active",
+            status=stored_status,
             trigger=_TRIGGER["config"],
-            actions=self._actions(other_url),
+            actions=self._actions(OTHER_WEBHOOK_URL, stored_template_id),
             edges=[],
         )
 
         response = self.client.patch(
-            f"/api/projects/{self.team.id}/hog_flows/{saved_before_the_rule.id}",
-            {"name": "Renamed", "actions": self._actions(other_url)},
+            f"/api/projects/{self.team.id}/hog_flows/{flow.id}",
+            {"status": "active", "actions": self._actions(OTHER_WEBHOOK_URL)},
         )
 
-        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.status_code == expected, response.json()

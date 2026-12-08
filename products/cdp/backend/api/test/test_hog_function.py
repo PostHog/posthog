@@ -5497,6 +5497,29 @@ class TestHogFunctionTemplateInputRules(APIBaseTest):
             "attr": "inputs__webhookUrl",
         }
 
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_functions/",
+            data={
+                "type": "destination",
+                "template_id": template_discord.id,
+                "inputs_schema": inputs_schema,
+                "inputs": {
+                    "webhookUrl": {"value": "https://discord.com/api/webhooks/1/abc"},
+                    "content": {"value": "Hi"},
+                },
+                "mappings": [
+                    {
+                        "name": "Override",
+                        "inputs_schema": [{"key": "webhookUrl", "type": "string", "label": "Webhook URL"}],
+                        "inputs": {"webhookUrl": invalid_url},
+                    }
+                ],
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "mappings__0__inputs__webhookUrl"
+
         saved_before_the_rule = HogFunction.objects.create(
             team=self.team,
             name="Discord",

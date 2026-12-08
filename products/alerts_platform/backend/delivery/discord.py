@@ -8,7 +8,7 @@ import re
 from typing import Any, Final
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from posthog.security.url_validation import has_authority_bypass_chars
+from posthog.security.url_validation import is_discord_webhook_url
 from posthog.slack.channels import clip_text
 
 from products.alerts_platform.backend.delivery.message import AlertMessage
@@ -77,23 +77,8 @@ class DiscordTransport(WebhookUrlTransport):
     owner_refusals = {401: None, 404: None}
 
     def check_url(self, url: str) -> None:
-        # The URL shape the HogFunction template accepts, so no destination that works today is refused.
-        refused = DeliveryError("This Discord destination's URL is not a Discord webhook URL.")
-        if has_authority_bypass_chars(url):
-            raise refused
-        try:
-            parts = urlsplit(url)
-            port = parts.port
-        except ValueError:
-            raise refused from None
-        if (
-            parts.scheme != "https"
-            or parts.hostname != "discord.com"
-            or port not in (None, 443)
-            or parts.username is not None
-            or not parts.path.startswith("/api/webhooks/")
-        ):
-            raise refused
+        if not is_discord_webhook_url(url):
+            raise DeliveryError("This Discord destination's URL is not a Discord webhook URL.")
 
     def send_url(self, url: str) -> str:
         # Without `wait=true` Discord answers before it saves the message, and a message it then
