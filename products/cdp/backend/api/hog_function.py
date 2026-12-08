@@ -924,6 +924,8 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                 raise serializers.ValidationError({"hog": "Required."})
             if (
                 hog_type == HogFunctionType.INTERNAL_DESTINATION
+                # A native row starts enabled, so a disabled function has no equivalent to move to.
+                and self.context.get("function_will_be_enabled")
                 and not self.context.get("allow_managed_alert_destination")
                 and self._runs_template_code(attrs)
             ):
