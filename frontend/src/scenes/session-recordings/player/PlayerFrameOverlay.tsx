@@ -4,6 +4,7 @@ import { useActions, useValues } from 'kea'
 import { MouseEvent } from 'react'
 
 import { IconEmoji, IconPlay, IconRewindPlay, IconWarning } from '@posthog/icons'
+import { Button } from '@posthog/quill'
 
 import { openInAppSupport } from 'lib/components/Support/openInAppSupport'
 import { IconSkipBackward } from 'lib/lemon-ui/icons'
@@ -11,6 +12,7 @@ import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { cn } from 'lib/utils/css-classes'
 import { humanizeBytes } from 'lib/utils/numbers'
 import { sessionRecordingPlayerLogic } from 'scenes/session-recordings/player/sessionRecordingPlayerLogic'
+import { playerUsesWatchLayout } from 'scenes/session-recordings/playlist/replayLayout'
 import { urls } from 'scenes/urls'
 
 import { getCurrentExporterData } from '~/exporter/exporterViewLogic'
@@ -19,7 +21,9 @@ import { SessionPlayerState } from '~/types'
 import { CommentOnRecordingButton } from './commenting/CommentOnRecordingButton'
 import { ClipRecording } from './controller/ClipRecording'
 import { Screenshot } from './controller/PlayerController'
+import { playerSettingsLogic } from './playerSettingsLogic'
 import { SessionRecordingPlayerMode } from './sessionRecordingPlayerLogic'
+import { PlayerOverlayErrorAction, QuillPlayerOverlayError } from './watch/QuillPlayerOverlayError'
 
 const SeekIndicator = (): JSX.Element | null => {
     const { seekIndicator } = useValues(sessionRecordingPlayerLogic)
@@ -107,6 +111,8 @@ const PlayerFrameOverlayContent = (): JSX.Element | null => {
         matchingEventSkipTarget,
     } = useValues(sessionRecordingPlayerLogic)
     const { setPlay, retryLoadingSnapshots, restartPlayerFrameLoad } = useActions(sessionRecordingPlayerLogic)
+    const { replayLayout } = useValues(playerSettingsLogic)
+    const quill = playerUsesWatchLayout(replayLayout, logicProps)
 
     const handlePlay = (e: MouseEvent): void => {
         e.stopPropagation()
@@ -120,116 +126,106 @@ const PlayerFrameOverlayContent = (): JSX.Element | null => {
     const playerMode = logicProps.mode ?? SessionRecordingPlayerMode.Standard
     const showActionsOnOverlay = playerMode === SessionRecordingPlayerMode.Standard && pausedState
 
-    if (
-        currentPlayerState === SessionPlayerState.ERROR &&
-        playerError === 'recordingTooLarge' &&
-        !playerFrameDocumentFailed
-    ) {
-        const totalSize = sessionPlayerMetaData?.total_size
-        content = (
-            <div className="flex flex-col justify-center items-center p-6 bg-surface-primary rounded m-6 gap-2 max-w-120 shadow-sm">
-                <IconWarning className="text-danger text-5xl" />
-                <div className="font-bold text-text-3000 text-lg">We're unable to play this recording</div>
-                <div className="text-secondary text-sm text-center">
-                    It contains {totalSize ? `${humanizeBytes(totalSize)} of` : 'too much'} snapshot data in very large
-                    chunks, more than the player can render. This usually comes from pages with rapidly changing
-                    content. You can exclude those elements from capture to keep future recordings playable.
-                </div>
-                <LemonButton
-                    targetBlank
-                    to="https://posthog.com/docs/session-replay/privacy"
-                    type="primary"
-                    fullWidth
-                    center
-                >
-                    Learn how to exclude elements
-                </LemonButton>
-            </div>
-        )
-    } else if (currentPlayerState === SessionPlayerState.ERROR) {
+    if (currentPlayerState === SessionPlayerState.ERROR) {
         // A player frame that never loaded leaves nothing to draw into, so its message outranks any snapshot error.
+        const isTooLarge = !playerFrameDocumentFailed && playerError === 'recordingTooLarge'
         const isMissingFullSnapshot = !playerFrameDocumentFailed && playerError === 'noPlayableFullSnapshot'
         const isUnauthorized = !playerFrameDocumentFailed && playerError === 'snapshotUnauthorized'
         const isRecoverable =
             !playerFrameDocumentFailed && !!playerError && RECOVERABLE_SNAPSHOT_ERRORS.includes(playerError)
-        content = (
+        const totalSize = sessionPlayerMetaData?.total_size
+
+        const title = playerFrameDocumentFailed
+            ? "We couldn't load the replay player"
+            : isRecoverable
+              ? "We couldn't load this recording"
+              : "We're unable to play this recording"
+        const message = playerFrameDocumentFailed
+            ? playerFrameFailureMessage(playerFrameLoadRestarts)
+            : isTooLarge
+              ? `It contains ${totalSize ? `${humanizeBytes(totalSize)} of` : 'too much'} snapshot data in very large chunks, more than the player can render. This usually comes from pages with rapidly changing content. You can exclude those elements from capture to keep future recordings playable.`
+              : isMissingFullSnapshot
+                ? 'This part of the recording is missing the snapshot data needed to render it. The data never reached PostHog, usually because the browser was closed or went offline before the recording finished uploading.'
+                : isUnauthorized
+                  ? 'Your session has expired. Sign in again to keep watching this recording.'
+                  : playerError === 'snapshotRateLimited'
+                    ? "You've loaded a lot of recording data in a short time. Wait a few minutes, then retry."
+                    : isRecoverable
+                      ? "We couldn't fetch the recording data. This is usually a temporary network problem. Retry, and if it keeps failing contact support."
+                      : 'An error occurred that is preventing this recording from being played. You can refresh the page to reload the recording.'
+
+        const actions: PlayerOverlayErrorAction[] = []
+        if (isTooLarge) {
+            actions.push({
+                label: 'Learn how to exclude elements',
+                primary: true,
+                to: 'https://posthog.com/docs/session-replay/privacy',
+                targetBlank: true,
+            })
+        } else {
+            if (isUnauthorized) {
+                actions.push({
+                    label: 'Sign in',
+                    primary: true,
+                    to: urls.login(),
+                    'data-attr': 'replay-overlay-sign-in',
+                })
+            }
+            if (isRecoverable) {
+                actions.push({
+                    label: 'Retry',
+                    primary: true,
+                    onClick: (e) => {
+                        e.stopPropagation()
+                        retryLoadingSnapshots()
+                    },
+                    'data-attr': 'replay-overlay-retry',
+                })
+            }
+            if (playerFrameDocumentFailed) {
+                actions.push({
+                    label: 'Retry',
+                    primary: true,
+                    onClick: (e) => {
+                        e.stopPropagation()
+                        restartPlayerFrameLoad()
+                    },
+                    'data-attr': 'replay-overlay-retry-player-frame',
+                })
+            }
+            if (!playerFrameDocumentFailed && !isMissingFullSnapshot && !isUnauthorized && !isRecoverable) {
+                actions.push({
+                    label: 'Reload',
+                    primary: true,
+                    onClick: () => window.location.reload(),
+                    'data-attr': 'replay-overlay-reload',
+                })
+            }
+            actions.push({
+                label: 'Contact support',
+                onClick: () => openInAppSupport('recording-not-found'),
+                'data-attr': 'replay-overlay-contact-support',
+            })
+        }
+
+        content = quill ? (
+            <QuillPlayerOverlayError title={title} message={message} actions={actions} />
+        ) : (
             <div className="flex flex-col justify-center items-center p-6 bg-surface-primary rounded m-6 gap-2 max-w-120 shadow-sm">
                 <IconWarning className="text-danger text-5xl" />
-                <div className="font-bold text-text-3000 text-lg">
-                    {playerFrameDocumentFailed
-                        ? "We couldn't load the replay player"
-                        : isRecoverable
-                          ? "We couldn't load this recording"
-                          : "We're unable to play this recording"}
-                </div>
-                <div className="text-secondary text-sm text-center">
-                    {playerFrameDocumentFailed
-                        ? playerFrameFailureMessage(playerFrameLoadRestarts)
-                        : isMissingFullSnapshot
-                          ? 'This part of the recording is missing the snapshot data needed to render it. The data never reached PostHog, usually because the browser was closed or went offline before the recording finished uploading.'
-                          : isUnauthorized
-                            ? 'Your session has expired. Sign in again to keep watching this recording.'
-                            : playerError === 'snapshotRateLimited'
-                              ? "You've loaded a lot of recording data in a short time. Wait a few minutes, then retry."
-                              : isRecoverable
-                                ? "We couldn't fetch the recording data. This is usually a temporary network problem. Retry, and if it keeps failing contact support."
-                                : 'An error occurred that is preventing this recording from being played. You can refresh the page to reload the recording.'}
-                </div>
-                {isUnauthorized && (
-                    <LemonButton data-attr="replay-overlay-sign-in" to={urls.login()} type="primary" fullWidth center>
-                        Sign in
-                    </LemonButton>
-                )}
-                {isRecoverable && (
+                <div className="font-bold text-text-3000 text-lg">{title}</div>
+                <div className="text-secondary text-sm text-center">{message}</div>
+                {actions.map(({ label, primary, ...action }) => (
                     <LemonButton
-                        data-attr="replay-overlay-retry"
-                        onClick={(e) => {
-                            e.stopPropagation()
-                            retryLoadingSnapshots()
-                        }}
-                        type="primary"
+                        key={action['data-attr'] ?? label}
+                        {...action}
+                        type={primary ? 'primary' : 'secondary'}
                         fullWidth
                         center
                     >
-                        Retry
+                        {label}
                     </LemonButton>
-                )}
-                {playerFrameDocumentFailed && (
-                    <LemonButton
-                        data-attr="replay-overlay-retry-player-frame"
-                        onClick={(e) => {
-                            e.stopPropagation()
-                            restartPlayerFrameLoad()
-                        }}
-                        type="primary"
-                        fullWidth
-                        center
-                    >
-                        Retry
-                    </LemonButton>
-                )}
-                {!playerFrameDocumentFailed && !isMissingFullSnapshot && !isUnauthorized && !isRecoverable && (
-                    <LemonButton
-                        data-attr="replay-overlay-reload"
-                        onClick={() => {
-                            window.location.reload()
-                        }}
-                        type="primary"
-                        fullWidth
-                        center
-                    >
-                        Reload
-                    </LemonButton>
-                )}
-                <LemonButton
-                    data-attr="replay-overlay-contact-support"
-                    onClick={() => openInAppSupport('recording-not-found')}
-                    type="secondary"
-                    fullWidth
-                    center
-                >
-                    Contact support
-                </LemonButton>
+                ))}
             </div>
         )
     }
@@ -246,21 +242,48 @@ const PlayerFrameOverlayContent = (): JSX.Element | null => {
         )
     }
     if (pausedState) {
-        content = endReached ? (
-            <LemonButton
-                icon={<IconRewindPlay className="text-6xl text-white" />}
-                aria-label="Rewind recording"
-                data-attr="replay-overlay-rewind"
-                onClick={handlePlay}
-            />
-        ) : (
-            <div className="flex flex-col items-center justify-center">
+        const playButton = endReached ? (
+            quill ? (
+                <Button
+                    size="icon-lg"
+                    className="size-20 text-white hover:text-white"
+                    aria-label="Rewind recording"
+                    data-attr="replay-overlay-rewind"
+                    onClick={handlePlay}
+                >
+                    <IconRewindPlay className="size-16" />
+                </Button>
+            ) : (
                 <LemonButton
-                    icon={<IconPlay className="text-6xl text-white" />}
-                    aria-label="Resume recording"
-                    data-attr="replay-overlay-resume"
+                    icon={<IconRewindPlay className="text-6xl text-white" />}
+                    aria-label="Rewind recording"
+                    data-attr="replay-overlay-rewind"
                     onClick={handlePlay}
                 />
+            )
+        ) : quill ? (
+            <Button
+                size="icon-lg"
+                className="size-20 text-white hover:text-white"
+                aria-label="Resume recording"
+                data-attr="replay-overlay-resume"
+                onClick={handlePlay}
+            >
+                <IconPlay className="size-16" />
+            </Button>
+        ) : (
+            <LemonButton
+                icon={<IconPlay className="text-6xl text-white" />}
+                aria-label="Resume recording"
+                data-attr="replay-overlay-resume"
+                onClick={handlePlay}
+            />
+        )
+        content = endReached ? (
+            playButton
+        ) : (
+            <div className="flex flex-col items-center justify-center">
+                {playButton}
                 {showActionsOnOverlay && <PlayerFrameOverlayActions />}
             </div>
         )

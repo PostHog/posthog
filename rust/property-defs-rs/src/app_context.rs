@@ -4,9 +4,7 @@ use common_database::{install_writer_guard, WriterGuard, WriterGuardConfig};
 use rand::Rng;
 use sqlx::{postgres::PgPoolOptions, PgPool};
 
-use crate::{
-    api::v1::query::Manager, config::Config, group_type_resolver::GroupTypeResolver, types::Update,
-};
+use crate::{config::Config, group_type_resolver::GroupTypeResolver, types::Update};
 
 pub struct AppContext {
     // this points to the original (shared) CLOUD DB instance in prod deployments
@@ -16,14 +14,13 @@ pub struct AppContext {
     // No writer guard: these connections only ever read.
     pub read_pool: Option<PgPool>,
 
-    pub query_manager: Manager,
     pub skip_reads: bool,
 
     group_type_resolver: GroupTypeResolver,
 }
 
 impl AppContext {
-    pub async fn new(config: &Config, qmgr: Manager) -> Result<Self, sqlx::Error> {
+    pub async fn new(config: &Config) -> Result<Self, sqlx::Error> {
         let pool = build_write_pool(config).await?;
 
         let read_pool = if config.read_before_write_enabled {
@@ -47,7 +44,6 @@ impl AppContext {
         Ok(Self {
             pool,
             read_pool,
-            query_manager: qmgr,
             skip_reads: config.skip_reads,
             group_type_resolver,
         })

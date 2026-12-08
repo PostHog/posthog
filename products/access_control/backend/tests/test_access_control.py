@@ -17,9 +17,10 @@ from posthog.constants import AvailableFeature
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.project import Project
 from posthog.models.tagged_item_registry import content_type_for
 from posthog.models.team.team import Team
-from posthog.models.user import User
+from posthog.models.user import User, UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.utils import render_template
 
@@ -91,6 +92,49 @@ class TestAccessControlProjectLevelAPI(BaseAccessControlTest):
         self._org_membership(OrganizationMembership.Level.MEMBER)
         res = self._put_project_access_control()
         assert res.status_code == status.HTTP_403_FORBIDDEN, res.json()
+
+    @parameterized.expand(
+        [
+            ("retrieve", "get", ""),
+            ("update", "patch", ""),
+            ("destroy", "delete", ""),
+            ("access_controls", "put", "access_controls"),
+        ]
+    )
+    def test_org_nested_current_project_resolves_only_within_the_url_organization(
+        self, name: str, method: str, action_path: str
+    ) -> None:
+        self._org_membership(OrganizationMembership.Level.MEMBER)
+        other_org, _, _ = Organization.objects.bootstrap(self.user)
+        self.user.current_organization = self.organization
+        self.user.current_team = self.team
+        self.user.save(update_fields=["current_organization", "current_team"])
+        payloads = {
+            "update": {"name": "Renamed"},
+            "access_controls": {"access_level": "admin", "organization_member": str(self.organization_membership.id)},
+        }
+
+        res = getattr(self.client, method)(
+            f"/api/organizations/{other_org.id}/projects/@current/{action_path}", payloads.get(name), format="json"
+        )
+        assert res.status_code == status.HTTP_404_NOT_FOUND, res.content
+
+        self.team.refresh_from_db()
+        assert self.team.name != "Renamed"
+        assert not AccessControl.objects.filter(team=self.team).exists()
+
+        res = self.client.get(f"/api/organizations/{self.organization.id}/projects/@current/{action_path}")
+        assert res.status_code == status.HTTP_200_OK, res.content
+
+    def test_org_nested_current_project_404s_when_its_team_is_in_another_organization(self) -> None:
+        other_org, _, _ = Organization.objects.bootstrap(self.user)
+        self.user.current_organization = self.organization
+        self.user.current_team = self.team
+        self.user.save(update_fields=["current_organization", "current_team"])
+        Project.objects.filter(id=self.project.id).update(organization=other_org)
+
+        res = self.client.get(f"/api/organizations/{other_org.id}/projects/@current/")
+        assert res.status_code == status.HTTP_404_NOT_FOUND, res.content
 
     def test_project_change_accepted_if_org_admin(self):
         self._org_membership(OrganizationMembership.Level.ADMIN)
@@ -2209,13 +2253,103 @@ class TestAccessControlMembersEndpoint(BaseAccessControlTest):
         assert expected_access_entry_keys <= set(member_data["project"].keys())
         assert expected_access_entry_keys <= set(member_data["resources"]["dashboard"].keys())
 
-    def test_returns_all_active_members(self):
-        """All org members are included in the response."""
-        res = self.client.get("/api/projects/@current/access_control_members")
-        data = res.json()
-        member_ids = [str(m["organization_membership_id"]) for m in data["results"]]
-        assert str(self.organization_membership.id) in member_ids
-        assert str(self.user2_membership.id) in member_ids
+    @parameterized.expand(
+        [
+            ("access_control_members?user_type=human", UserType.HUMAN),
+            ("access_control_members?user_type=service_account", UserType.SERVICE_ACCOUNT),
+        ]
+    )
+    def test_returns_only_accounts_of_the_requested_type(self, endpoint: str, user_type: UserType) -> None:
+        self.user2.type = UserType.SERVICE_ACCOUNT
+        self.user2.save(update_fields=["type"])
+        res = self.client.get(f"/api/projects/@current/{endpoint}")
+        assert res.status_code == status.HTTP_200_OK
+        results = res.json()["results"]
+        expected = self.user2_membership if user_type == UserType.SERVICE_ACCOUNT else self.organization_membership
+        assert [row["organization_membership_id"] for row in results] == [str(expected.id)]
+        assert results[0]["user"]["type"] == user_type
+
+    def test_unfiltered_members_include_both_account_types(self) -> None:
+        self.user2.type = UserType.SERVICE_ACCOUNT
+        self.user2.save(update_fields=["type"])
+        response = self.client.get("/api/projects/@current/access_control_members")
+        assert response.status_code == status.HTTP_200_OK
+        assert {row["user"]["type"] for row in response.json()["results"]} == {UserType.HUMAN, UserType.SERVICE_ACCOUNT}
+        detail = self.client.get(f"/api/projects/@current/access_control_members?member_id={self.user2_membership.id}")
+        assert detail.status_code == status.HTTP_200_OK
+        assert detail.json()["results"][0]["organization_membership_id"] == str(self.user2_membership.id)
+        self.user2.is_active = False
+        self.user2.save(update_fields=["is_active"])
+        assert len(self.client.get("/api/projects/@current/access_control_members").json()["results"]) == 1
+
+    @parameterized.expand([("invalid",), ("",)])
+    def test_invalid_user_type(self, user_type: str) -> None:
+        response = self.client.get("/api/projects/@current/access_control_members", {"user_type": user_type})
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    def test_service_account_details_include_saved_and_inherited_access(self) -> None:
+        self.user2.type = UserType.SERVICE_ACCOUNT
+        self.user2.save(update_fields=["type"])
+        self._put_project_access_control({"role": str(self.role.id), "access_level": "member"})
+        RoleMembership.objects.create(user=self.user2, role=self.role, organization_member=self.user2_membership)
+        self._put_global_access_control(
+            {"resource": "dashboard", "access_level": "editor", "organization_member": str(self.user2_membership.id)}
+        )
+        res = self.client.get(
+            f"/api/projects/@current/access_control_members?user_type=service_account&member_id={self.user2_membership.id}"
+        )
+        assert res.status_code == status.HTTP_200_OK
+        [entry] = res.json()["results"]
+        assert entry["organization_membership_id"] == str(self.user2_membership.id)
+        assert entry["project"]["effective_access_level"] == "member"
+        assert entry["project"]["inherited_access"]["source_subject"] == "role"
+        assert entry["resources"]["dashboard"]["access_level"] == "editor"
+        assert entry["role_ids"] == [str(self.role.id)]
+        assert (
+            self.client.get(
+                f"/api/projects/@current/access_control_members?user_type=human&member_id={self.user2_membership.id}"
+            ).status_code
+            == status.HTTP_404_NOT_FOUND
+        )
+        assert (
+            self.client.get(
+                f"/api/projects/@current/access_control_members?user_type=service_account&member_id={self.organization_membership.id}"
+            ).status_code
+            == status.HTTP_404_NOT_FOUND
+        )
+
+    def test_service_accounts_follow_project_visibility(self) -> None:
+        self.user2.type = UserType.SERVICE_ACCOUNT
+        self.user2.save(update_fields=["type"])
+        self._put_project_access_control({"access_level": "none"})
+        self._put_project_access_control(
+            {"organization_member": str(self.organization_membership.id), "access_level": "member"}
+        )
+        self.organization.members_can_see_org_members = False
+        self.organization.save()
+        self._org_membership(OrganizationMembership.Level.MEMBER)
+        url = "/api/projects/@current/access_control_members?user_type=service_account"
+        assert self.client.get(url).json()["results"] == []
+        self._org_membership(OrganizationMembership.Level.ADMIN)
+        self._put_project_access_control(
+            {"organization_member": str(self.user2_membership.id), "access_level": "member"}
+        )
+        self._org_membership(OrganizationMembership.Level.MEMBER)
+        [entry] = self.client.get(url).json()["results"]
+        assert entry["organization_membership_id"] == str(self.user2_membership.id)
+
+    @parameterized.expand([("project:read", status.HTTP_403_FORBIDDEN), ("access_control:read", status.HTTP_200_OK)])
+    def test_service_account_access_requires_access_control_read(self, scope: str, expected_status: int) -> None:
+        key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user, label="access test", secure_value=hash_key_value(key_value), scopes=[scope]
+        )
+        self.client.logout()
+        res = self.client.get(
+            "/api/projects/@current/access_control_members?user_type=service_account",
+            headers={"authorization": f"Bearer {key_value}"},
+        )
+        assert res.status_code == expected_status, res.json()
 
     def test_saved_overrides_returned(self):
         """Member-specific overrides appear in access_level field."""
@@ -2390,6 +2524,25 @@ class TestAccessControlMembersEndpoint(BaseAccessControlTest):
         assert data["can_edit"] is True
         assert self._find_member(data["results"], user3_membership.id) is None
 
+    @parameterized.expand([(UserType.HUMAN,), (UserType.SERVICE_ACCOUNT,)])
+    def test_hidden_member_detail_returns_404(self, user_type: UserType) -> None:
+        self.user2.type = user_type
+        self.user2.save(update_fields=["type"])
+        self._put_project_access_control({"access_level": "none"})
+        self._put_project_access_control(
+            {"organization_member": str(self.organization_membership.id), "access_level": "admin"}
+        )
+        self.organization.members_can_see_org_members = False
+        self.organization.save()
+        self._org_membership(OrganizationMembership.Level.MEMBER)
+
+        for filters in ({}, {"user_type": user_type}):
+            response = self.client.get(
+                "/api/projects/@current/access_control_members",
+                {"member_id": str(self.user2_membership.id), **filters},
+            )
+            assert response.status_code == status.HTTP_404_NOT_FOUND
+
     def test_only_returns_current_team_member_overrides(self):
         """Member overrides from other teams are not included."""
         from products.access_control.backend.models.access_control import AccessControl
@@ -2442,17 +2595,18 @@ class TestAccessControlSubjectRulesEndpoints(BaseAccessControlTest):
             ("role_objects", "access_control_role_objects", "role_id"),
             ("role_properties", "access_control_role_properties", "role_id"),
             ("members_list", "access_control_members", "member_id"),
+            ("service_accounts_list", "access_control_members?user_type=service_account", "member_id"),
             ("roles_list", "access_control_roles", "role_id"),
         ]
     )
-    def test_subject_from_another_organization_is_404(self, _name, endpoint, param):
+    def test_subject_from_another_organization_is_404(self, _name: str, endpoint: str, param: str) -> None:
         other_org = Organization.objects.create(name="Other org")
         other_user = User.objects.create_and_join(other_org, "other-org-user@posthog.com", None)
         other_membership = OrganizationMembership.objects.get(user=other_user, organization=other_org)
         other_role = Role.objects.create(name="Other org role", organization=other_org)
 
         subject_id = other_membership.id if param == "member_id" else other_role.id
-        res = self.client.get(f"/api/projects/@current/{endpoint}?{param}={subject_id}")
+        res = self.client.get(f"/api/projects/@current/{endpoint}{'&' if '?' in endpoint else '?'}{param}={subject_id}")
         assert res.status_code == status.HTTP_404_NOT_FOUND, res.json()
 
     @parameterized.expand(
@@ -3329,9 +3483,10 @@ class TestAccessControlManagedByTerraform(BaseAccessControlTest):
             ("access_control_defaults",),
             ("access_control_roles",),
             ("access_control_members",),
+            ("access_control_members?user_type=service_account",),
         ]
     )
-    def test_payloads_turn_off_editing_for_everyone_but_the_terraform_account(self, action):
+    def test_payloads_turn_off_editing_for_everyone_but_the_terraform_account(self, action: str) -> None:
         response = self.client.get(f"/api/projects/@current/{action}")
         assert response.status_code == status.HTTP_200_OK, response.json()
         body = response.json()
