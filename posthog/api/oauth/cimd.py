@@ -385,18 +385,24 @@ def jwks_domain_mismatch_message(client_id: str) -> str:
 
 
 def redirect_uri_shares_client_domain(client_id: str, redirect_uri: str) -> bool:
-    """A web redirect must land on the domain that the client_id names, so editing the document
-    alone cannot send authorization codes to another site. Loopback, private-use scheme and
-    Chrome extension (<extension id>.chromiumapp.org, which Chrome hands to that extension
-    without loading it) redirects return to an app on the user's own device, so they carry no
-    other site to send to."""
-    if redirect_uri.split(":", 1)[0].lower() not in ("http", "https"):
-        return True
+    """A redirect to an internet host must land on the domain that the client_id names, so editing
+    the document alone cannot send authorization codes to another site. That covers any scheme
+    whose host is a real domain, because browser launch schemes such as googlechromes:// forward
+    to it. Loopback, Chrome extension (<extension id>.chromiumapp.org, which Chrome hands to that
+    extension without loading it) and private-use scheme redirects with no internet host return to
+    an app on the user's own device."""
+    scheme, _, rest = redirect_uri.partition(":")
+    is_web = scheme.lower() in ("http", "https")
+    # A launch scheme can also carry the web URL it opens after the colon (microsoft-edge:https://...).
+    if not is_web and re.search(r"https?:", rest, re.IGNORECASE):
+        return False
     host = _url_host(redirect_uri)
     if is_loopback_host(host) or host.endswith(".chromiumapp.org"):
         return True
-    domain = registrable_domain(client_id)
-    return bool(domain) and domain == registrable_domain(redirect_uri)
+    redirect_domain = registrable_domain(redirect_uri)
+    if not redirect_domain:
+        return not is_web
+    return redirect_domain == registrable_domain(client_id)
 
 
 def is_throwaway_host(url: str) -> bool:
@@ -563,9 +569,14 @@ def _resolve_grant_type(metadata: CIMDMetadataDocument) -> str:
     return AbstractApplication.GRANT_AUTHORIZATION_CODE
 
 
-def fetch_cimd_metadata(url: str) -> tuple[CIMDMetadataDocument, int]:
+def fetch_cimd_metadata(
+    url: str, stored_redirect_uris: frozenset[str] = frozenset()
+) -> tuple[CIMDMetadataDocument, int]:
     """
     Fetch and validate a CIMD metadata document.
+
+    ``stored_redirect_uris`` are the ones the application already holds. They skip the domain
+    check, so a client registered before it keeps refreshing its scopes and organization link.
 
     Returns (metadata, cache_ttl_seconds).
     Raises CIMDFetchError on network/HTTP errors, CIMDValidationError on invalid content.
@@ -600,7 +611,7 @@ def fetch_cimd_metadata(url: str) -> tuple[CIMDMetadataDocument, int]:
         if re.search(r"[\x00-\x1f\x7f]", uri) or has_ambiguous_authority(uri):
             raise CIMDValidationError("redirect_uri must not contain control characters or an ambiguous host")
 
-        if not redirect_uri_shares_client_domain(url, uri):
+        if uri not in stored_redirect_uris and not redirect_uri_shares_client_domain(url, uri):
             raise CIMDValidationError(
                 f"Each redirect_uri must be on the same domain as your client_id ({registrable_domain(url)} "
                 "or one of its subdomains), or be a loopback, private-use scheme or Chrome extension redirect."
@@ -1101,14 +1112,14 @@ def _update_cimd_application(
         # issued under the old one stay alive.
         with transaction.atomic():
             app.save(update_fields=update_fields)
-            # The grant type decides how refresh tokens rotate and how a revoke sweeps them, and
-            # sessions issued under the old rule don't follow the new one. A new redirect URI was
-            # never part of what users consented to, and a live session lets /authorize skip the
-            # consent screen. Either way, the sessions end here.
-            if app.authorization_grant_type != previous_grant_type or not set(app.redirect_uris.split()) <= (
-                previous_redirect_uris
-            ):
+            if app.authorization_grant_type != previous_grant_type:
+                # The grant type decides how refresh tokens rotate and how a revoke sweeps them, and
+                # sessions issued under the old rule don't follow the new one. They end here.
                 revoke_application_sessions(app)
+            elif not set(app.redirect_uris.split()) <= previous_redirect_uris:
+                # Users never consented to a new redirect URI, and a live session lets /authorize skip
+                # the consent screen. Provisioned keys never pass through a redirect, so they stay.
+                revoke_application_sessions(app, include_provisioned_keys=False)
     except ValidationError as e:
         logger.warning("cimd_update_validation_failed", url=app.client_id, error=str(e))
         capture_exception(e)
@@ -1213,10 +1224,10 @@ def fetch_and_upsert_cimd_application(
         return None
 
     try:
-        metadata, cache_ttl = fetch_cimd_metadata(url)
+        app = OAuthApplication.objects.filter(client_id=url).first()
+        metadata, cache_ttl = fetch_cimd_metadata(url, frozenset(app.redirect_uris.split()) if app else frozenset())
         cache.set(_cache_key(url), True, timeout=cache_ttl)
 
-        app = OAuthApplication.objects.filter(client_id=url).first()
         if app:
             updated = _update_cimd_application(
                 app,

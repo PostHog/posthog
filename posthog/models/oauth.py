@@ -1243,7 +1243,7 @@ def revoke_oauth_token_session(
             ).delete()
 
 
-def revoke_application_sessions(application: "OAuthApplication") -> None:
+def revoke_application_sessions(application: "OAuthApplication", *, include_provisioned_keys: bool = True) -> None:
     """Force-invalidate every outstanding token, grant, and provisioned personal API key for an
     application, across all users.
 
@@ -1273,6 +1273,8 @@ def revoke_application_sessions(application: "OAuthApplication") -> None:
         OAuthRefreshToken.objects.filter(application=application, revoked__isnull=True).update(revoked=now)
         OAuthAccessToken.objects.filter(application=application).delete()
 
+        if not include_provisioned_keys:
+            return
         # Key by key, so the activity log records each deletion.
         for key in PersonalAPIKey.objects.using(router.db_for_write(PersonalAPIKey)).filter(provisioned_by=application):
             key.delete()

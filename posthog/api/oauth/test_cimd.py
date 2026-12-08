@@ -21,6 +21,7 @@ from oauth2_provider.settings import oauth2_settings
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.accessible_teams import AccessibleTeams
 from posthog.api.oauth.cimd import (
     CIMD_CACHE_MIN_TTL,
     THROWAWAY_JWKS_HOST_MESSAGE,
@@ -45,7 +46,7 @@ from posthog.api.oauth.cimd import (
 )
 from posthog.api.oauth.client_name import sanitize_client_name
 from posthog.api.oauth.device import DEVICE_CODE_GRANT_TYPE
-from posthog.models import Organization
+from posthog.models import Organization, PersonalAPIKey
 from posthog.models.oauth import (
     OAuthAccessToken,
     OAuthApplication,
@@ -57,6 +58,7 @@ from posthog.models.oauth import (
 )
 from posthog.models.oauth_provisioning import PartnerTier
 from posthog.models.oauth_provisioning_review import CIMDProvisioningReview
+from posthog.personal_api_key_minting import mint_personal_api_key
 from posthog.scopes.exposure import OAUTH_SCOPES_HIDDEN, PRIVILEGED_SCOPES
 from posthog.test.anti_ssrf import mock_anti_ssrf_dns_lookup
 
@@ -392,6 +394,9 @@ class TestFetchCimdMetadata(SimpleTestCase):
             ("lookalike_suffix", "https://example.com.other.example.net/callback", False),
             ("http_other_domain", "http://other.example.net/callback", False),
             ("control_character_prefix", "\x01https://other.example.net/callback", False),
+            ("native_app_scheme", "vscode://anthropic.claude-code/callback", True),
+            ("browser_launch_scheme", "googlechromes://other.example.net/callback", False),
+            ("browser_launch_scheme_with_url", "microsoft-edge:https://other.example.net/callback", False),
             ("backslash_authority", "https://other.example.net\\@app.example.com/callback", False),
         ]
     )
@@ -888,19 +893,21 @@ class TestGetOrCreateCimdApplication(APIBaseTest):
                 "grant_type_change",
                 {"grant_types": [DEVICE_CODE_GRANT_TYPE, "refresh_token"], "redirect_uris": []},
                 False,
+                False,
             ),
             (
                 "redirect_uri_added",
                 {"redirect_uris": ["http://127.0.0.1:3000/callback", "https://app.example.com/new-callback"]},
                 False,
+                True,
             ),
-            ("redirect_uri_removed", {"redirect_uris": ["http://127.0.0.1:3000/callback"]}, True),
+            ("redirect_uri_removed", {"redirect_uris": ["http://127.0.0.1:3000/callback"]}, True, True),
         ]
     )
     @time_machine.travel("2026-03-02 10:00:00", tick=False)
     @patch("posthog.api.oauth.cimd.requests.Session.get")
     def test_a_refresh_ends_the_clients_sessions_only_on_a_new_grant_type_or_redirect_uri(
-        self, _name, refreshed, session_survives, mock_get, _url_mock
+        self, _name, refreshed, session_survives, key_survives, mock_get, _url_mock
     ):
         mock_get.return_value = _mock_response(
             _make_metadata(redirect_uris=["http://127.0.0.1:3000/callback", "https://app.example.com/callback"]),
@@ -911,6 +918,13 @@ class TestGetOrCreateCimdApplication(APIBaseTest):
         OAuthAccessToken.objects.create(
             user=self.user, application=app, token="pha_before", expires=timezone.now() + timedelta(days=1)
         )
+        provisioned_key = mint_personal_api_key(
+            self.user,
+            label="Partner key",
+            scopes=["query:read"],
+            teams=AccessibleTeams.all_for(self.user),
+            provisioned_by=app,
+        ).key
         mock_get.return_value = _mock_response(_make_metadata(**refreshed), headers={})
 
         refresh_cimd_metadata_task(VALID_CIMD_URL)
@@ -918,6 +932,21 @@ class TestGetOrCreateCimdApplication(APIBaseTest):
         app.refresh_from_db()
         self.assertEqual(app.redirect_uris, " ".join(refreshed["redirect_uris"]))
         self.assertEqual(OAuthAccessToken.objects.filter(token="pha_before").exists(), session_survives)
+        self.assertEqual(PersonalAPIKey.objects.filter(pk=provisioned_key.pk).exists(), key_survives)
+
+    @patch("posthog.api.oauth.cimd.requests.Session.get")
+    def test_a_stored_off_domain_redirect_uri_does_not_block_refreshes(self, mock_get, _url_mock):
+        mock_get.return_value = _mock_response(_make_metadata(), headers={})
+        app = fetch_and_upsert_cimd_application(VALID_CIMD_URL)
+        assert app is not None
+        OAuthApplication.objects.filter(pk=app.pk).update(redirect_uris="https://other.example.net/callback")
+        refreshed = _make_metadata(client_name="Renamed", redirect_uris=["https://other.example.net/callback"])
+        mock_get.return_value = _mock_response(refreshed, headers={})
+
+        refresh_cimd_metadata_task(VALID_CIMD_URL)
+
+        app.refresh_from_db()
+        self.assertEqual(app.name, "Renamed")
 
     @patch("posthog.api.oauth.cimd.requests.Session.get")
     def test_refresh_task_updates_metadata(self, mock_get, _url_mock):
