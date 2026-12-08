@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
+import './weekly-report-test-env.mjs'
+
 import {
     buildBlocks,
     buildEditorCell,

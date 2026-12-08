@@ -60,15 +60,44 @@ jobs:
                   node-version-file: products/desktop/.node-version
                   package-manager-cache: false
 
-            - name: Fetch the desktop baseline
+            - name: Prepare the scan inputs
               shell: bash
+              working-directory: products/desktop
               env:
+                  GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
                   FETCH_TOKEN: ${{ github.token }}
+                  GITHUB_REPOSITORY: ${{ github.repository }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+                  TOTAL_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
               run: |
                   set -euo pipefail
+                  CHANGED="${RUNNER_TEMP}/react-doctor-changed-files.txt"
+                  DESKTOP_FILES="${RUNNER_TEMP}/react-doctor-desktop-files.json"
+                  # The pull-request files API returns at most 3000 files; scan the full tree at that limit.
+                  if [ "$TOTAL_CHANGED_FILES" -ge 3000 ]; then
+                    git ls-files -z -- . | jq -Rsc 'split("\u0000")[:-1] | map("products/desktop/" + .)' > "$DESKTOP_FILES"
+                  else
+                    gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" | jq '[.[][] |
+                      select(.status == "added" or .status == "modified" or .status == "copied" or .status == "renamed") |
+                      .filename | select(startswith("products/desktop/"))
+                    ]' > "$DESKTOP_FILES"
+                  fi
+                  # react-doctor expects one path per line, relative to products/desktop.
+                  if ! jq -ej '
+                    if type == "array" and all(.[];
+                      type == "string" and startswith("products/desktop/") and (test("[\\r\\n]") | not)
+                    ) then
+                      map(ltrimstr("products/desktop/")) | join("\n")
+                    else
+                      error("Invalid changed-file list")
+                    end
+                  ' "$DESKTOP_FILES" > "$CHANGED"; then
+                    echo "Could not prepare changed desktop files; failing rather than skipping the scan." >&2
+                    exit 1
+                  fi
                   BASELINE_BLOBS="${RUNNER_TEMP}/react-doctor-baseline-blobs.txt"
                   git rev-list --objects --missing=print "HEAD^:products/desktop" | sed -n 's/^?//p' | sort -u > "$BASELINE_BLOBS"
-                  if [ -s "$BASELINE_BLOBS" ]; then
+                  if [ -s "$CHANGED" ] && [ -s "$BASELINE_BLOBS" ]; then
                     auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)
                     echo "::add-mask::${auth}"
                     GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
@@ -81,44 +110,14 @@ jobs:
               working-directory: products/desktop
               env:
                   NO_COLOR: '1'
-                  GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
-                  GITHUB_REPOSITORY: ${{ github.repository }}
-                  PR_NUMBER: ${{ github.event.pull_request.number }}
-                  TOTAL_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
               run: |
                   # -e omitted: exit codes are captured and inspected explicitly.
                   set -uo pipefail
                   REACT_DOCTOR_BASE_SHA=$(git rev-parse HEAD^) || exit 1
                   export REACT_DOCTOR_BASE_SHA
                   CHANGED="${RUNNER_TEMP}/react-doctor-changed-files.txt"
-                  DESKTOP_FILES="${RUNNER_TEMP}/react-doctor-desktop-files.json"
-                  # The pull-request files API returns at most 3000 files; scan the full tree at that limit.
-                  if [ "$TOTAL_CHANGED_FILES" -ge 3000 ]; then
-                    git ls-files -z -- . | jq -Rsc 'split("\u0000")[:-1] | map("products/desktop/" + .)' > "$DESKTOP_FILES" || exit 1
-                  else
-                    gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" | jq '[.[][] |
-                      select(.status == "added" or .status == "modified" or .status == "copied" or .status == "renamed") |
-                      .filename | select(startswith("products/desktop/"))
-                    ]' > "$DESKTOP_FILES" || exit 1
-                  fi
-                  unset GH_TOKEN
-                  # react-doctor expects one path per line, relative to products/desktop.
-                  if ! jq -ej '
-                    if type == "array" and all(.[];
-                      type == "string" and startswith("products/desktop/") and (test("[\\r\\n]") | not)
-                    ) then
-                      map(ltrimstr("products/desktop/")) | join("\n")
-                    else
-                      error("Invalid changed-file list")
-                    end
-                  ' "$DESKTOP_FILES" > "$CHANGED"; then
-                    echo "Could not prepare changed desktop files; failing rather than skipping the scan." >&2
-                    echo "exit-code=1" >> "$GITHUB_OUTPUT"
-                    exit 1
-                  fi
                   if [ ! -s "$CHANGED" ]; then
                     echo "No changed files; nothing for react-doctor to scan."
-                    echo "exit-code=0" >> "$GITHUB_OUTPUT"
                     exit 0
                   fi
                   REPORT="${RUNNER_TEMP}/react-doctor-report.json"

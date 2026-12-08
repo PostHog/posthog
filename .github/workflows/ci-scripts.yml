@@ -173,7 +173,7 @@ jobs:
             # schema-impact.test.js shells out to schema_usage_scan.py via the same
             # preinstalled python3.
             - name: Node script tests
-              run: GITHUB_REPOSITORY=PostHog/posthog node --test .github/scripts/*.test.js .github/scripts/*.test.mjs .github/scripts/desktop/*.test.mjs
+              run: node --test .github/scripts/*.test.js .github/scripts/*.test.mjs .github/scripts/desktop/*.test.mjs
 
             # find-affected-stories decides how much of the Storybook matrix a PR
             # runs, and its test has run nowhere since it was added. The job has no

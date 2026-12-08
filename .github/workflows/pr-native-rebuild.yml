@@ -38,7 +38,6 @@ jobs:
                   FETCH_TOKEN: ${{ github.token }}
               run: |
                   auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)
-                  unset FETCH_TOKEN
                   echo "::add-mask::${auth}"
                   git() { GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" command git "$@"; }
                   git checkout --quiet --detach HEAD^1
@@ -55,20 +54,27 @@ jobs:
                   echo "ref=$ref" >> "$GITHUB_OUTPUT"
                   git diff --no-renames --name-only HEAD "$GITHUB_SHA" -- .github/scripts/mobile-rebuild{,.test}.mjs > "$RUNNER_TEMP/policy-paths"
                   if [[ -s "$RUNNER_TEMP/policy-paths" ]]; then echo "test=true" >> "$GITHUB_OUTPUT"; fi
-            - name: Detect native build inputs
-              id: scope
+            - name: Read native build inputs
+              id: inputs
               continue-on-error: true
               env:
                   FETCH_TOKEN: ${{ github.token }}
               run: |
                   auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)
-                  unset FETCH_TOKEN
                   echo "::add-mask::${auth}"
                   git() { GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" command git "$@"; }
                   git diff --no-renames --name-only -z HEAD "$GITHUB_SHA" -- products/mobile/ > "$RUNNER_TEMP/mobile-paths"
                   if [[ ! -s "$RUNNER_TEMP/mobile-paths" ]]; then exit 0; fi
                   git show HEAD:products/mobile/eas.json > "$RUNNER_TEMP/base-eas.json"
                   git show "$GITHUB_SHA:products/mobile/eas.json" > "$RUNNER_TEMP/merge-eas.json"
+            - name: Detect native build inputs
+              id: scope
+              continue-on-error: true
+              env:
+                  INPUTS_OUTCOME: ${{ steps.inputs.outcome }}
+              run: |
+                  if [[ "$INPUTS_OUTCOME" != "success" ]]; then exit 1; fi
+                  if [[ ! -s "$RUNNER_TEMP/mobile-paths" ]]; then exit 0; fi
                   node "$RUNNER_TEMP/mobile-rebuild.mjs" scope "$RUNNER_TEMP/mobile-paths" \
                       "$RUNNER_TEMP/base-eas.json" "$RUNNER_TEMP/merge-eas.json" >> "$GITHUB_OUTPUT"
             - name: Check out base fingerprint tooling
@@ -77,11 +83,10 @@ jobs:
                   FETCH_TOKEN: ${{ github.token }}
               run: |
                   auth=$(printf 'x-access-token:%s' "$FETCH_TOKEN" | base64 -w0)
-                  unset FETCH_TOKEN
                   echo "::add-mask::${auth}"
                   git() { GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" command git "$@"; }
                   printf '/products/mobile/\n' | git sparse-checkout add --stdin
-                  git ls-tree -r --format='%(objectname)' "$GITHUB_SHA" -- products/mobile/assets > "$RUNNER_TEMP/merge-asset-blobs"
+                  git ls-tree -r --format='%(objecttype) %(objectname)' "$GITHUB_SHA" -- products/mobile/assets | sed -n 's/^blob //p' > "$RUNNER_TEMP/merge-asset-blobs"
                   if [[ -s "$RUNNER_TEMP/merge-asset-blobs" ]]; then
                       git fetch --no-tags --no-write-fetch-head --stdin origin < "$RUNNER_TEMP/merge-asset-blobs"
                   fi
