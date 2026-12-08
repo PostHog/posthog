@@ -3,6 +3,9 @@ import type { WorkloadProviderApi } from '~/generated/core/api.schemas'
 // Stands for what a person types into a preset's field, as the backend registry writes it.
 const PRESET_VALUE = '{value}'
 
+const CUSTOM_ISSUER_CONDITION_MESSAGE =
+    "Add at least one condition. Prefer an ID claim that can't be reused after a rename, like a project or repository ID."
+
 /** A preset key from the provider, or this for one claim set by hand. */
 export const CUSTOM_CONDITION = 'custom'
 
@@ -38,6 +41,11 @@ export function conditionsFromRows(
     provider: WorkloadProviderApi | null
 ): WorkloadConditionsResult {
     const conditions: Record<string, string> = {}
+    // A half-filled custom row would otherwise drop out of the save, and the policy would trust more than it shows.
+    const halfFilled = rows.some((row) => row.preset === CUSTOM_CONDITION && !row.claim?.trim() !== !row.value.trim())
+    if (halfFilled) {
+        return { conditions, conflict: 'Fill in both the claim and its value, or remove the condition.' }
+    }
     for (const [claim, value] of rows.flatMap((row) => rowConditions(row, provider))) {
         // Assigning this key to a plain object sets its prototype, so the condition would vanish from the save.
         if (claim === '__proto__') {
@@ -127,7 +135,10 @@ export function conditionsError(
     const accountClaims = new Set([...required, ...(provider?.account_condition_claims ?? [])])
     const runClaims = (provider?.condition_claims ?? []).filter((claim) => !accountClaims.has(claim.name))
     const noRuns = runClaims.length > 0 && !runClaims.some((claim) => conditions[claim.name])
+    // A custom issuer's subject can name things that get renamed and claimed again, so another claim pins it.
+    const unpinned = provider?.free_condition_claims && Object.keys(conditions).length === 0
     return (
+        (unpinned ? CUSTOM_ISSUER_CONDITION_MESSAGE : undefined) ??
         (missing.length ? `Set these conditions: ${missing.join(', ')}` : undefined) ??
         companionError(conditions, provider) ??
         (noRuns ? 'Choose which runs can get a token' : undefined)

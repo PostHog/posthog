@@ -589,8 +589,8 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
     # so the exchange can't be used to find out which ids exist.
     policy = find_matching_policy(team.id, provider, workload) if team is not None else None
     if team is not None and provider.key == WorkloadProviderKey.CUSTOM_OIDC:
-        # Anyone can get a signed token from a shared issuer, so a token whose subject no policy names answers
-        # like an untrusted issuer, and so does every token while the rollout is off. Only the project's own
+        # Anyone can get a signed token from a shared issuer, so a token whose subject no policy names gets the
+        # same response body as an untrusted issuer, and so does every token while the rollout is off. Only the project's own
         # workloads see why no policy matched.
         known = (
             custom_issuer_rollout_reaches(team, policy)

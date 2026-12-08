@@ -4,11 +4,13 @@ can get short-lived project tokens without the curated providers.
 PostHog reads the issuer's OpenID Connect discovery document for its JWKS URL and caches the URL and the key
 set as one entry. A policy save reads them, and so does a periodic refresh of every issuer an enabled policy
 trusts. The token exchange only reads the cache: it never fetches, so an anonymous caller can't make PostHog
-fetch a URL, and a trusted issuer takes the same database and cache reads as an untrusted one. Every fetch goes
-through `fetch_json_document`.
+fetch a URL. Its refusals read the same whether or not a project trusts the issuer, but a trusted issuer's token
+takes a signature check and policy lookups that an untrusted one doesn't, so response time can still differ.
+Every fetch goes through `fetch_json_document`.
 """
 
 import ipaddress
+from http import HTTPStatus
 from urllib.parse import urlparse
 
 from django.core.cache import cache
@@ -17,7 +19,7 @@ from django.db.models import QuerySet
 import structlog
 
 from posthog.constants import AvailableFeature
-from posthog.models import Team
+from posthog.models import Team, User
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy
 from posthog.permissions import posthog_feature_flag_enabled
 from posthog.security.json_documents import (
@@ -25,6 +27,7 @@ from posthog.security.json_documents import (
     JSONDocumentFetchError,
     fetch_json_document,
     https_document_url_error,
+    url_without_query,
 )
 from posthog.security.pinned_requests import SSRFBlockedError
 from posthog.security.url_validation import UNRESOLVED_HOST_REASON
@@ -122,16 +125,11 @@ def _issuer_cache_key(issuer: str) -> str:
     return f"{_ISSUER_CACHE_PREFIX}{issuer}"
 
 
-def _without_query(url: str) -> str:
-    """The URL without its query string, which may hold a signature, for messages and logs."""
-    return urlparse(url)._replace(query="", fragment="").geturl()
-
-
 def _no_answer(error: BaseException) -> bool:
     """Whether a document fetch failed before the issuer answered, so a retry can succeed. A DNS lookup that
-    timed out or failed counts, unlike one that found no such host."""
+    timed out or failed counts, unlike one that found no such host. HTTP 410 says the document is gone for good."""
     if isinstance(error, JSONDocumentFetchError):
-        return True
+        return error.status_code != HTTPStatus.GONE
     cause = error.__cause__
     return isinstance(cause, SSRFBlockedError) and str(cause) == UNRESOLVED_HOST_REASON and not cause.host_not_found
 
@@ -189,7 +187,7 @@ def _read_issuer(issuer: str) -> dict | None:
             except ClientAssertionError as e:
                 # A key set fetch wraps every document error, so the cause tells a refused answer from no answer.
                 raise CustomIssuerError(
-                    f"PostHog couldn't use the issuer's signing keys at {_without_query(jwks_uri)}: {e}.",
+                    f"PostHog couldn't use the issuer's signing keys at {url_without_query(jwks_uri)}: {e}.",
                     transient=isinstance(e, JWKSUnavailableError)
                     and e.__cause__ is not None
                     and _no_answer(e.__cause__),
@@ -222,6 +220,20 @@ def _trusted_policies() -> QuerySet[WorkloadTrustPolicy]:
     return WorkloadTrustPolicy.objects.unscoped().filter(provider=CUSTOM_OIDC.key, enabled=True)
 
 
+def custom_issuer_policy_live(team: Team, author: User | None) -> bool:
+    """Whether the exchange would accept tokens for a policy by `author` in `team`: the organization has the plan
+    feature and the rollout reaches the author."""
+    return team.organization.is_feature_available(
+        AvailableFeature.CUSTOM_OIDC_ISSUERS
+    ) and custom_issuer_rollout_reaches_author(team, author)
+
+
+def _issuer_is_trusted(issuer: str) -> bool:
+    """Whether a live, enabled policy still trusts the issuer, checked before a queued refresh fetches it."""
+    policies = _trusted_policies().filter(issuer=issuer).select_related("team__organization", "created_by")
+    return any(custom_issuer_policy_live(policy.team, policy.created_by) for policy in policies.iterator())
+
+
 def trusted_custom_issuers() -> list[str]:
     """Every issuer an enabled policy trusts whose organization still has the plan feature and the rollout,
     which the refresh reads. An organization that lost either makes PostHog fetch nothing more."""
@@ -230,12 +242,7 @@ def trusted_custom_issuers() -> list[str]:
     for policy in (
         _trusted_policies().select_related("team__organization", "created_by").order_by().iterator(chunk_size=500)
     ):
-        if policy.issuer in issuers:
-            continue
-        team = policy.team
-        if team.organization.is_feature_available(
-            AvailableFeature.CUSTOM_OIDC_ISSUERS
-        ) and custom_issuer_rollout_reaches(team, policy):
+        if policy.issuer not in issuers and custom_issuer_policy_live(policy.team, policy.created_by):
             issuers.add(policy.issuer)
     return sorted(issuers)
 
@@ -272,13 +279,16 @@ def check_custom_issuer(issuer: str, *, organization_id: str, policy_id: str | N
         )
     if not entry["jwks"]["keys"]:
         raise CustomIssuerError(
-            f"The issuer publishes no signing keys at {_without_query(entry['jwks_uri'])}. Publish a key, then save "
+            f"The issuer publishes no signing keys at {url_without_query(entry['jwks_uri'])}. Publish a key, then save "
             "again."
         )
 
 
 def refresh_custom_issuer(issuer: str) -> None:
-    """Read one trusted issuer again, so exchanges, which only read the cache, see the keys it publishes now."""
+    """Read one trusted issuer again, so exchanges, which only read the cache, see the keys it publishes now.
+    Skipped when no live policy trusts the issuer anymore, which can change while the job waits in the queue."""
+    if not _issuer_is_trusted(issuer):
+        return
     try:
         _read_issuer(issuer)
     except CustomIssuerError as e:
@@ -292,8 +302,13 @@ def _cached_issuer(issuer: str) -> dict | None:
 
 def custom_issuer_rollout_reaches(team: Team, policy: WorkloadTrustPolicy) -> bool:
     """Whether the rollout flag is on for the author of the policy a token matched, so turning it off stops
-    exchanges for policies that already exist. Evaluated locally, so an exchange makes no network call."""
-    author = policy.created_by
+    exchanges for policies that already exist."""
+    return custom_issuer_rollout_reaches_author(team, policy.created_by)
+
+
+def custom_issuer_rollout_reaches_author(team: Team, author: User | None) -> bool:
+    """Whether the rollout flag is on for a policy author. Evaluated locally, so an exchange makes no network
+    call."""
     return posthog_feature_flag_enabled(
         CUSTOM_OIDC_ISSUERS_FLAG,
         str(author.distinct_id) if author else str(team.organization_id),

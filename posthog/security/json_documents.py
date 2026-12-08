@@ -36,7 +36,17 @@ class JSONDocumentRejectedError(JSONDocumentError):
 
 
 class JSONDocumentFetchError(JSONDocumentError):
-    """The server couldn't be reached or answered with an error, which can change on a retry."""
+    """The server couldn't be reached or answered with an error, which can change on a retry. `status_code` is
+    the HTTP status when the server answered."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def url_without_query(url: str) -> str:
+    """The URL without its query string or fragment, which can hold a signature, for messages and logs."""
+    return urlparse(url)._replace(query="", fragment="").geturl()
 
 
 def public_block_reason(what: str, reason: str | None) -> str:
@@ -235,7 +245,7 @@ def _check_headers(response: requests.Response, *, what: str, max_size: int) -> 
     is refused, because decoding reads until it has output, which a slow server can stretch past the deadline.
     """
     if response.status_code != 200:
-        raise JSONDocumentFetchError(f"{what} endpoint did not return HTTP 200")
+        raise JSONDocumentFetchError(f"{what} endpoint did not return HTTP 200", status_code=response.status_code)
     try:
         content_length = int(response.headers.get("Content-Length") or 0)
     except ValueError:

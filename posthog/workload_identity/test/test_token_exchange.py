@@ -863,6 +863,7 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
             ("key_set_unreachable", "keys", JSONDocumentFetchError("timed out"), True),
             ("discovery_dns_lookup_failed", "discovery", _blocked_host(host_not_found=False), True),
             ("discovery_host_does_not_exist", "discovery", _blocked_host(host_not_found=True), False),
+            ("key_set_gone", "keys", JSONDocumentFetchError("gone", status_code=410), False),
         ]
     )
     def test_old_keys_outlive_a_failed_refresh_only_when_the_issuer_didnt_answer(

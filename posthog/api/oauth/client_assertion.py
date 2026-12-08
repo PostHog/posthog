@@ -34,7 +34,7 @@ from posthog.api.oauth.cimd import (
 from posthog.dataclasses import frozen
 from posthog.jwt import ASYMMETRIC_SIGNING_ALGORITHMS
 from posthog.models.oauth import OAuthApplication
-from posthog.security.json_documents import JSONDocumentError, fetch_json_document
+from posthog.security.json_documents import JSONDocumentError, fetch_json_document, url_without_query
 
 logger = structlog.get_logger(__name__)
 
@@ -266,7 +266,7 @@ def _refuse_throwaway_host(jwks_uri: str) -> None:
     # so the host is refused here too, before the cache and before PostHog sends it a request.
     # This is not a JWKSUnavailableError, because a retry cannot succeed.
     if is_throwaway_host(jwks_uri):
-        logger.warning("client_assertion_jwks_throwaway_host_refused", jwks_uri=jwks_uri)
+        logger.warning("client_assertion_jwks_throwaway_host_refused", jwks_uri=url_without_query(jwks_uri))
         raise ClientAssertionError(f"{THROWAWAY_JWKS_HOST_MESSAGE} Then call client_registration to apply the change.")
 
 
@@ -282,7 +282,7 @@ def _fetch_jwks_document(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS, allow_
             user_agent="PostHog-OAuth-JWKS/1.0",
         )
     except JSONDocumentError as e:
-        logger.warning("client_assertion_jwks_fetch_failed", jwks_uri=jwks_uri, error=str(e))
+        logger.warning("client_assertion_jwks_fetch_failed", jwks_uri=url_without_query(jwks_uri), error=str(e))
         raise JWKSUnavailableError("Client keys could not be retrieved") from e
 
     # Capping the key count keeps a hostile JWKS from making each verification walk a huge

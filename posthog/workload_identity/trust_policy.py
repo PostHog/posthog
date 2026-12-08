@@ -60,6 +60,7 @@ from posthog.workload_identity.custom_issuer import (
     CustomIssuerError,
     check_custom_issuer,
     check_issuer_quota,
+    custom_issuer_policy_live,
     custom_issuer_url_error,
     custom_issuers_unavailable_reason,
 )
@@ -93,6 +94,12 @@ CHANGED_WHILE_SAVING_MESSAGE = "Someone else changed this policy while you were 
 # immutable ID claim a policy must pin beside it: GitLab, and GitHub Enterprise Server or a customized GitHub
 # Enterprise Cloud issuer.
 PATH_SUBJECT_ID_CLAIMS = (("project_path:", "project_id"), ("repo:", "repository_id"))
+# Many issuers build `sub` from names that can be freed and claimed again, and PostHog can't tell which, so a
+# custom issuer policy pins another claim too.
+CUSTOM_ISSUER_CONDITION_MESSAGE = (
+    "Add at least one condition. Prefer an ID claim that can't be reused after a rename, like a project or "
+    "repository ID."
+)
 FALLBACK_SUBJECT_LABEL = "Subject"
 FALLBACK_SUBJECT_NAME_LABEL = "Name"
 
@@ -424,10 +431,11 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
             )
             or (attrs.get("enabled") is True and not self.instance.enabled)
         )
-        # Without the plan or the rollout the exchange refuses the issuer's tokens, so a save that's still allowed,
-        # like enabling, makes no outbound request. The refresh reads the issuer once access returns.
-        user = cast(User, self.context["request"].user)
-        if is_custom and reads_issuer and custom_issuers_unavailable_reason(team, str(user.distinct_id)) is None:
+        # The read follows the exchange, which checks the plan and the rollout for the policy's author, not for
+        # whoever saves it. When the exchange would refuse the issuer's tokens anyway, the save makes no outbound
+        # request, and the refresh reads the issuer once access returns.
+        author = self.instance.created_by if self.instance is not None else cast(User, self.context["request"].user)
+        if is_custom and reads_issuer and custom_issuer_policy_live(team, author):
             try:
                 check_custom_issuer(
                     cast(str, identity["issuer"]),
@@ -456,8 +464,11 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
             raise serializers.ValidationError({"provider": reason})
         subject = str(attrs.get("subject", getattr(self.instance, "subject", "")) or "")
         conditions = attrs.get("conditions", getattr(self.instance, "conditions", None)) or {}
+        if not conditions:
+            raise serializers.ValidationError({"conditions": CUSTOM_ISSUER_CONDITION_MESSAGE})
         for prefix, id_claim in PATH_SUBJECT_ID_CLAIMS:
-            if subject.startswith(prefix) and id_claim not in conditions:
+            # A subject template can put other claims first, so the path counts wherever a segment starts it.
+            if f":{prefix}" in f":{subject}" and id_claim not in conditions:
                 raise serializers.ValidationError(
                     {
                         "conditions": "This subject names a project or repository by its path, which someone else "

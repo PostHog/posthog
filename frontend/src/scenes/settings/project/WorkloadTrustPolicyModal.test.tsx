@@ -9,6 +9,7 @@ import type { WorkloadProviderApi, WorkloadProvidersResponseApi } from '~/genera
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
+import { CUSTOM_CONDITION } from './workloadConditionPresets'
 import { workloadTrustPoliciesLogic } from './workloadTrustPoliciesLogic'
 import { WorkloadTrustPolicyModal } from './WorkloadTrustPolicyModal'
 
@@ -103,6 +104,9 @@ describe('<WorkloadTrustPolicyModal />', () => {
             subject: 'app:billing-sync',
             scopes: ['annotation:write'],
         })
+        logic.actions.setConditionRows([
+            { preset: CUSTOM_CONDITION, claim: 'https://auth.example.com/env', value: 'production' },
+        ])
         await expectLogic(logic, () => {
             logic.actions.submitEditingPolicy()
         }).toFinishAllListeners()
@@ -112,7 +116,7 @@ describe('<WorkloadTrustPolicyModal />', () => {
             provider: 'custom_oidc',
             issuer: 'https://auth.example.com',
             subject: 'app:billing-sync',
-            conditions: {},
+            conditions: { 'https://auth.example.com/env': 'production' },
             scopes: ['annotation:write'],
         })
     })

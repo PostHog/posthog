@@ -167,6 +167,22 @@ describe('conditionsFromRows with free claims', () => {
         expect(conditionsFromRows(rows, null)).toEqual({ conditions: { [claim]: 'production' } })
     })
 
+    it.each<[string, WorkloadConditionRow]>([
+        ['a claim without a value', { preset: CUSTOM_CONDITION, claim: 'environment', value: ' ' }],
+        ['a value without a claim', { preset: CUSTOM_CONDITION, claim: '', value: 'production' }],
+    ])('refuses %s rather than dropping the row', (_name, row) => {
+        expect(conditionsFromRows([row], null).conflict).toBe(
+            'Fill in both the claim and its value, or remove the condition.'
+        )
+    })
+
+    it('asks a custom issuer policy for at least one condition', () => {
+        const provider = { ...PROVIDER, free_condition_claims: true, condition_claims: [] } as WorkloadProviderApi
+
+        expect(conditionsError({}, provider)).toMatch(/^Add at least one condition\./)
+        expect(conditionsError({ 'https://acme.example.com/env': 'production' }, provider)).toBeUndefined()
+    })
+
     it('refuses a claim named __proto__ rather than dropping it', () => {
         const rows: WorkloadConditionRow[] = [{ preset: CUSTOM_CONDITION, claim: '__proto__', value: 'production' }]
 

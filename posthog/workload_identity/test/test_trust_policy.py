@@ -23,6 +23,7 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
 from posthog.security.json_documents import JSONDocumentFetchError
 from posthog.tasks.email import send_workload_trust_policy_changed
+from posthog.tasks.tasks import refresh_workload_custom_issuer
 from posthog.tasks.test.utils_email_tests import mock_email_messages
 from posthog.workload_identity.custom_issuer import _READ_LOCK_PREFIX, _cached_issuer, trusted_custom_issuers
 from posthog.workload_identity.providers import ConditionCompanions, WorkloadClaim
@@ -827,6 +828,13 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
                 "conditions",
             ),
             (
+                "github_path_after_another_claim_without_a_repository_id",
+                {"subject": "repository_owner_id:42:repo:acme/deploy:ref:refs/heads/main"},
+                {},
+                "conditions",
+            ),
+            ("no_conditions", {"conditions": {}}, {}, "conditions"),
+            (
                 "gitlab_path_subject_without_a_project_id",
                 {"subject": "project_path:acme/deploy:ref_type:branch:ref:main"},
                 {},
@@ -960,6 +968,38 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
             response = self.client.patch(f"{self.url}{created['id']}/", {"enabled": True}, format="json")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
+        discovery.assert_not_called()
+
+    def test_enabling_reads_the_issuer_when_the_rollout_reaches_the_author_but_not_the_editor(self) -> None:
+        created = self.client.post(self.url, _custom_payload(), format="json").json()
+        self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
+        author = str(self.user.distinct_id)
+        editor = User.objects.create_and_join(self.organization, "editor@example.com", None)
+        OrganizationMembership.objects.filter(user=editor).update(level=OrganizationMembership.Level.ADMIN)
+        self.client.force_login(editor)
+
+        with (
+            patch(
+                "posthog.workload_identity.custom_issuer.posthog_feature_flag_enabled",
+                side_effect=lambda _flag, distinct_id, **kwargs: distinct_id == author,
+            ),
+            patch(
+                "posthog.workload_identity.custom_issuer.fetch_json_document",
+                side_effect=lambda *args, **kwargs: (self.discovery_document, None),
+            ) as discovery,
+        ):
+            response = self.client.patch(f"{self.url}{created['id']}/", {"enabled": True}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        discovery.assert_called_once()
+
+    def test_a_queued_refresh_skips_an_issuer_no_enabled_policy_trusts_anymore(self) -> None:
+        created = self.client.post(self.url, _custom_payload(), format="json").json()
+        self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
+
+        with patch("posthog.workload_identity.custom_issuer.fetch_json_document") as discovery:
+            refresh_workload_custom_issuer(_CUSTOM_ISSUER)
+
         discovery.assert_not_called()
 
     def test_a_refusal_names_the_key_url_without_its_query_string(self) -> None:
