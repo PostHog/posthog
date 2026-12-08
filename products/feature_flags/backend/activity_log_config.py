@@ -20,5 +20,7 @@ FIELD_EXCLUSIONS = {
         "replica_state",
         # Internal IDs that match release conditions across projects. They carry no meaning for a reader.
         "condition_ids",
+        # FlagObservationWindow is team-scoped too, and the flag windows workflow writes it, not an edit of the flag.
+        "observation_windows",
     ],
 }

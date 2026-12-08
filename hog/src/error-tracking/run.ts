@@ -209,6 +209,14 @@ async function uploadFrom(
             EXIT_USAGE
         )
     }
+    if (options.mapping !== undefined && sourceRoots.length === 0) {
+        throw new HogError(
+            'mapping_needs_jvm_sources',
+            '--mapping goes into the bundle of JVM source folders, and hog found none to bundle.',
+            'Pass the source folders with --kind jvm, or run `hog error-tracking bundle` with --mapping.',
+            EXIT_USAGE
+        )
+    }
     if (options.metaOut !== undefined && jvmCount > 1) {
         throw new HogError(
             'meta_out_needs_one_jvm_bundle',
@@ -242,11 +250,12 @@ async function uploadFrom(
     const jvmPlanned: Planned[] = []
     let gitStart: string | undefined
     if (sourceRoots.length > 0) {
-        const bundled = await bundleSources(ctx, sourceRoots, selection.cwd, folder)
+        const bundled = await bundleSources(ctx, sourceRoots, selection.cwd, folder, options.mapping ?? null)
         skipped.push(...bundled.skipped)
         warnings.push(...bundled.warnings)
         gitStart = resolve(selection.cwd, sourceRoots[0]!.path)
-        const display = sourceRoots.map((root) => root.path).join(', ')
+        const mapping = options.mapping === undefined ? [] : [relative(ctx.runtime.cwd(), options.mapping)]
+        const display = [...sourceRoots.map((root) => root.path), ...mapping].join(', ')
         jvmPlanned.push(jvmPlan({ kind: 'jvm', path: gitStart, display, root: sourceRoots[0]! }, bundled))
     }
     for (const artifact of jvmBundles) {

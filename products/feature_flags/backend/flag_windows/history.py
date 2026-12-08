@@ -10,6 +10,10 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
+from django.db.models import F, Func, IntegerField, Q, QuerySet, Sum, Window
+
+import structlog
+
 from posthog.dataclasses import frozen
 from posthog.models.activity_logging.activity_log import ActivityLog
 
@@ -18,11 +22,18 @@ from products.feature_flags.backend.exposure_change import ExposureDirection, Fl
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.rollback_reason import RollbackReason
 
+logger = structlog.get_logger(__name__)
+
 # The activity log fields of a flag save that `FlagExposureConfig` holds. Each has the name of its field there.
 _CONFIG_FIELDS = frozenset(
     {"active", "filters", "key", "deleted", "bucketing_identifier", "ensure_experience_continuity"}
 )
 _BOOLEAN_FIELDS = frozenset({"active", "deleted"})
+# The entries that can change the config: the ones that change one of its fields, and the ones whose activity `_undo`
+# reads without a change. Any other entry, such as a description edit, leaves the config as it is.
+_CONFIG_ENTRIES = Q(activity__in=["created", "deleted", "restored"]) | Q.create(
+    [("detail__contains", {"changes": [{"field": name}]}) for name in sorted(_CONFIG_FIELDS)], connector=Q.OR
+)
 # Edits of a flag less than this apart are one edit. A script that saves a flag thousands of times in a row, or a
 # person who fixes an edit right after saving it, then opens one window instead of one window per save.
 EDIT_QUIET_PERIOD = timedelta(minutes=5)
@@ -56,18 +67,43 @@ class FlagHistory:
         return config
 
 
-def flag_histories(team_id: int, since: datetime) -> list[FlagHistory]:
+def flag_histories(team_id: int, since: datetime, *, max_detail_bytes: int | None = None) -> list[FlagHistory]:
     """The history from `since` of each flag of the team that has an activity log entry since then, deleted flags
-    included."""
+    included. With `max_detail_bytes`, the read keeps only the newest entries whose details fit in that many stored
+    bytes, so a history can start after `since`."""
+    in_range = ActivityLog.objects.filter(_CONFIG_ENTRIES, team_id=team_id, scope="FeatureFlag", created_at__gte=since)
     entries: dict[int, list[ActivityLog]] = {}
-    # Bulk writes log several entries with the same time, so the id orders them as the flag's history page does.
-    for entry in ActivityLog.objects.filter(team_id=team_id, scope="FeatureFlag", created_at__gte=since).order_by(
-        "-created_at", "-id"
-    ):
+    for entry in _newest_first(team_id, in_range, max_detail_bytes):
         if entry.item_id and entry.item_id.isdigit():
             entries.setdefault(int(entry.item_id), []).append(entry)
     flags = FeatureFlag.objects_including_soft_deleted.filter(team_id=team_id, id__in=entries)
-    return [rebuild_history(flag.id, _config(flag), entries[flag.id]) for flag in flags]
+    return [rebuild_history(flag.id, exposure_config(flag), entries[flag.id]) for flag in flags]
+
+
+def _newest_first(team_id: int, entries: QuerySet[ActivityLog], max_bytes: int | None) -> Iterable[ActivityLog]:
+    # Bulk writes log several entries with the same time, so the id orders them as the flag's history page does.
+    order = (F("created_at").desc(), F("id").desc())
+    if max_bytes is None:
+        return entries.order_by(*order)
+    # A flag's filters can be large, and a script can save a flag many times in a row. The rebuild starts from the
+    # flag row and undoes entries from the newest, so leaving out the oldest entries keeps each history right. It
+    # only starts later. `pg_column_size` reads the stored size without loading the detail, and the total of the
+    # range comes from the same scan.
+    size = Func(F("detail"), function="pg_column_size", output_field=IntegerField())
+    kept = list(
+        entries.annotate(read_bytes=Window(Sum(size), order_by=order), range_bytes=Window(Sum(size)))
+        .filter(read_bytes__lte=max_bytes)
+        .order_by(*order)
+    )
+    if kept and kept[0].range_bytes > max_bytes:
+        logger.warning("flag_windows.history_over_budget", team_id=team_id, max_bytes=max_bytes)
+    return kept
+
+
+def config_before(previous: FlagExposureConfig | None, after: FlagExposureConfig) -> FlagExposureConfig:
+    """The config before the version `after`, from the version `previous` before it."""
+    # A flag created in the range served nobody before.
+    return previous if previous is not None else dataclasses.replace(after, active=False)
 
 
 def settle(history: FlagHistory, quiet: timedelta = EDIT_QUIET_PERIOD) -> FlagHistory:
@@ -162,7 +198,7 @@ def _rollback_reason(detail: Mapping[str, Any]) -> RollbackReason | None:
     return RollbackReason(reason) if reason in RollbackReason.values else None
 
 
-def _config(flag: FeatureFlag) -> FlagExposureConfig:
+def exposure_config(flag: FeatureFlag) -> FlagExposureConfig:
     return FlagExposureConfig(
         active=flag.active,
         deleted=flag.deleted,

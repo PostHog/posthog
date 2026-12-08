@@ -34,7 +34,10 @@ The worker checks each call in this order:
 8. A call slot is free, and the worker did not start draining. The slot is held until the response is encoded.
 9. The deadline has not passed when the handler would start.
 
-A failure before the handler runs returns a `TransportError` with `retry_safe: true`.
+A busy or draining worker (checks 2 and 8) does not return a response.
+It fails the call with gRPC `UNAVAILABLE` (`FlightUnavailableError`) and the status details `connector-gateway-refused:busy` or `connector-gateway-refused:draining`.
+The router retries a call on another worker only when it reads one of these markers, for every action.
+Any other failure before the handler runs returns a `TransportError` with `retry_safe: true`.
 A handler returns the action's result model. Its failures map like this:
 
 - `ClassifiedSourceError(SourceError)`: the `SourceError` it holds.
@@ -46,7 +49,8 @@ A handler returns the action's result model. Its failures map like this:
 ### Deadline
 
 pyarrow cannot read the gRPC deadline, so the router sends the remaining budget in the `x-connector-deadline-ms` header.
-The worker uses the smallest of that budget, the request's `deadline_seconds` and the action's `timeout_seconds`.
+The worker uses the smallest of that budget, the request's `deadline_seconds` and the action's hard cap (`max_timeout_seconds`).
+The action's `timeout_seconds` is only the default deadline that Django sends.
 Without the header, it uses the smaller of the last two.
 
 ### Authentication
@@ -169,9 +173,9 @@ python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://12
 | `CONNECTOR_GATEWAY_HTTP_HOST`          | `0.0.0.0` | The probe server's bind address                                               |
 | `CONNECTOR_GATEWAY_HTTP_PORT`          | `8001`    | The probe server's port                                                       |
 | `CONNECTOR_GATEWAY_CAPACITY`           | `4`       | Calls that run at the same time. A call over the limit gets `busy`.           |
-| `CONNECTOR_GATEWAY_DRAIN_SECONDS`      | `30`      | How long the worker waits for calls in flight after SIGTERM. A finite number. |
-| `CONNECTOR_GATEWAY_TLS_CERT_FILE`      | none      | The listener's PEM certificate chain. Required unless the dev flag is set.    |
-| `CONNECTOR_GATEWAY_TLS_KEY_FILE`       | none      | The listener's PEM private key. Required with the certificate.                |
+| `CONNECTOR_GATEWAY_DRAIN_SECONDS`      | `115`     | How long the worker waits for calls in flight after SIGTERM. A finite number. |
+| `CONNECTOR_GATEWAY_TLS_CERT_FILE`      | none      | The listener's PEM certificate chain. Optional: unset serves plaintext gRPC.  |
+| `CONNECTOR_GATEWAY_TLS_KEY_FILE`       | none      | The listener's PEM private key. Set together with the certificate.            |
 | `CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE` | none      | When set, require a client certificate signed by this CA.                     |
 | `CONNECTOR_GATEWAY_INSECURE_DEV`       | off       | A local-run flag. Off in every deployment. Refused unless `DEBUG` is on.      |
 
