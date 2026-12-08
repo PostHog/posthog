@@ -34,6 +34,7 @@ from social_django.models import UserSocialAuth
 from posthog.api.email_verification import email_verification_code_verifier
 from posthog.api.notification_settings import MAX_MESSAGING_FAILURE_PROJECTS, MAX_PIPELINE_NOTIFICATIONS
 from posthog.api.oauth.toolbar_service import ToolbarOAuthState, build_toolbar_oauth_state, new_state_nonce
+from posthog.api.shared import UserBasicSerializer
 from posthog.api.test.test_code_based_verification import workflows_refuses_the_recipient
 from posthog.api.user import MAX_PRODUCT_INTROS_SEEN, UserSerializer
 from posthog.auth import SessionAuthentication
@@ -292,6 +293,33 @@ class TestUserAPI(APIBaseTest):
         response = self.client.get(f"/api/users/@me/hedgehog_config/")
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"a bag": "of data"}
+
+    @parameterized.expand(
+        [
+            ("plain ids", ["beret", "glasses"], ["beret", "glasses"]),
+            ("coloured accessory", [{"id": "beret", "color": "red"}], [{"id": "beret", "color": "red"}]),
+            (
+                "extra fields are dropped",
+                [{"id": "beret", "color": "red", "payload": {"a": "x" * 10_000}}],
+                [{"id": "beret", "color": "red"}],
+            ),
+            ("bad colour becomes none", [{"id": "beret", "color": 7}], [{"id": "beret", "color": None}]),
+            ("malformed items are dropped", ["beret", 7, {"color": "red"}, {"id": "x" * 65}, "y" * 65], ["beret"]),
+            ("list is capped", ["beret"] * 100, ["beret"] * 32),
+            ("not a list", {"id": "beret"}, None),
+        ]
+    )
+    def test_shared_hedgehog_config_only_exposes_known_accessory_shape(self, _name, accessories, expected):
+        self.user.hedgehog_config = {
+            "version": 2,
+            "use_as_profile": True,
+            "actor_options": {"color": "x" * 1000, "skin": "default", "accessories": accessories},
+        }
+        self.user.save()
+
+        shared = UserBasicSerializer(self.user).data["hedgehog_config"]
+
+        assert shared == {"use_as_profile": True, "color": None, "skin": "default", "accessories": expected}
 
     def test_can_update_ui_configuration(self):
         configuration = {"version": 1, "sql_editor": {"vim_mode_enabled": True, "vimrc": "imap jj <Esc>"}}
