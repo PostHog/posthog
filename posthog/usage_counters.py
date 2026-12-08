@@ -350,7 +350,7 @@ class UsageCounterService:
         # them as marketing too. It keeps running as a shadow until it can.
         emails = UsageCounter.WORKFLOW_EMAILS
         if modes[emails] == UsageCounterMode.REALTIME and self._transactional_email_billing_started(
-            period.start.date()
+            period.start.astimezone(UTC).date()
         ):
             modes[emails] = UsageCounterMode.BOTH
         return UsageCounterPlan(
