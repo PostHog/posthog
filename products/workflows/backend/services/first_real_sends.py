@@ -37,7 +37,7 @@ SELECT team_id, app_source_id, min(timestamp)
 FROM app_metrics2
 WHERE app_source = 'hog_flow'
   AND metric_name = 'billable_invocation'
-  AND metric_kind = 'email'
+  AND metric_kind IN ('email', 'transactional_email')
   AND timestamp >= %(since)s
 GROUP BY team_id, app_source_id
 """

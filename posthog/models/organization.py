@@ -72,6 +72,7 @@ class OrganizationUsageInfo(TypedDict):
     sandbox_compute_cpu_millicore_seconds: OrganizationUsageResource | None
     sandbox_compute_memory_mib_seconds: OrganizationUsageResource | None
     workflow_emails: OrganizationUsageResource | None
+    workflow_transactional_emails: NotRequired[OrganizationUsageResource | None]
     workflow_push: OrganizationUsageResource | None
     workflow_destinations_dispatched: OrganizationUsageResource | None
     logs_mb_ingested: OrganizationUsageResource | None
