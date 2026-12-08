@@ -567,15 +567,29 @@ class TestProcessMessageOwnershipGate:
         mock_analytics.capture.assert_not_called()
 
 
+_RUN_REFUSED = f"run {_message()['run_uuid']}"
+
+
 class TestProcessMessageProjections:
     @parameterized.expand(
         [
-            ("unknown_projection", {"projections": [IDENTITY_PROJECTION, "every_version_twice"]}),
+            ("unknown_projection", {"projections": [IDENTITY_PROJECTION, "every_version_twice"]}, _RUN_REFUSED),
             # A change stream keeps its history through its own write mode until it moves to the projection.
-            ("change_stream_history", {"projections": [IDENTITY_PROJECTION, SCD2_PROJECTION], "sync_type": "cdc"}),
-            ("append_history", {"projections": [IDENTITY_PROJECTION, SCD2_PROJECTION], "sync_type": "append"}),
+            (
+                "change_stream_history",
+                {"projections": [IDENTITY_PROJECTION, SCD2_PROJECTION], "sync_type": "cdc"},
+                _RUN_REFUSED,
+            ),
+            (
+                "append_history",
+                {"projections": [IDENTITY_PROJECTION, SCD2_PROJECTION], "sync_type": "append"},
+                _RUN_REFUSED,
+            ),
             # A history-only run would need its own completion path, and no extractor sends one yet.
-            ("history_without_table", {"projections": [SCD2_PROJECTION]}),
+            ("history_without_table", {"projections": [SCD2_PROJECTION]}, _RUN_REFUSED),
+            # Only a row queued before projections existed means the table alone.
+            ("empty", {"projections": []}, _RUN_REFUSED),
+            ("not_a_list", {"projections": {IDENTITY_PROJECTION: False}}, "must be a list"),
         ]
     )
     @patch(f"{_PROCESSOR}.posthoganalytics")
@@ -587,6 +601,7 @@ class TestProcessMessageProjections:
         self,
         _name: str,
         overrides: dict[str, Any],
+        refusal: str,
         _close: MagicMock,
         _job_model: MagicMock,
         _helper_cls: MagicMock,
@@ -594,7 +609,7 @@ class TestProcessMessageProjections:
         _analytics: MagicMock,
     ) -> None:
         # Writing the table alone would mark the batch done and lose its history rows for good.
-        with pytest.raises(ValueError, match=f"run {_message()['run_uuid']}"):
+        with pytest.raises(ValueError, match=refusal):
             process_message(_message(**overrides))
 
         mock_writer_cls.return_value.write.assert_not_called()

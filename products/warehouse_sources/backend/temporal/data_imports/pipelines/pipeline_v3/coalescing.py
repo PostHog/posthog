@@ -7,7 +7,7 @@ set once more before it writes. Both read the rules from here so they cannot dri
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
 
@@ -103,7 +103,7 @@ class CoalesceMember:
                 cdc_write_mode=metadata.get("cdc_write_mode"),
                 external_destination_ids=_external_ids(metadata.get("external_destination_ids"), batch.destination_ids),
                 replace_scope_manifest=_manifest_path(metadata.get("replace_scope")),
-                projections=tuple(metadata.get("projections") or (IDENTITY_PROJECTION,)),
+                projections=_projections(metadata.get("projections")),
             ),
         )
 
@@ -175,6 +175,13 @@ def _arrow_bytes(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return None
     return value
+
+
+def _projections(raw: Any) -> tuple[Projection, ...]:
+    # A malformed value never matches the table-only shape, so its batch loads alone and fails there.
+    if raw is None:
+        return (IDENTITY_PROJECTION,)
+    return tuple(raw) if isinstance(raw, list) else ()
 
 
 def _manifest_path(raw: object) -> str | None:
