@@ -4,6 +4,8 @@ import { z } from 'zod'
 import { buildToolResultPayload } from '@/lib/build-tool-result'
 import { MCP_TOOL_OUTPUT_CHAR_BUDGET } from '@/lib/constants'
 import { PostHogValidationError } from '@/lib/errors'
+import { withCasingAliases } from '@/tools/casing-aliases'
+import { reshapesInputBeyondAliases } from '@/tools/cast-helpers'
 import { GENERATED_TOOLS as QUERY_WRAPPER_TOOLS } from '@/tools/generated/query-wrappers'
 import { GENERATED_TOOLS as SESSION_REPLAY_TOOLS } from '@/tools/generated/session_replay'
 import { GENERATED_TOOLS as WEB_ANALYTICS_TOOLS } from '@/tools/generated/web_analytics'
@@ -46,7 +48,8 @@ describe('createQueryWrapper _meta', () => {
 })
 
 describe('createQueryWrapper recordings sort normalization', () => {
-    const schema = SESSION_REPLAY_TOOLS['query-session-recordings-list']!().schema
+    // The server serves the casing-alias wrapper, so the cases run through it.
+    const schema = withCasingAliases(SESSION_REPLAY_TOOLS['query-session-recordings-list']!()).schema
 
     it.each([
         [
@@ -54,6 +57,7 @@ describe('createQueryWrapper recordings sort normalization', () => {
             { order: 'start_time', order_direction: 'DESC' },
         ],
         [{ order: 'Duration' }, { order: 'duration' }],
+        [{ orderDirection: 'asc' }, { order_direction: 'ASC' }],
         [{ order: '-start_time' }, { order: 'start_time', order_direction: 'DESC' }],
         [{ order: 'activity_score asc' }, { order: 'activity_score', order_direction: 'ASC' }],
         [
@@ -68,6 +72,10 @@ describe('createQueryWrapper recordings sort normalization', () => {
 
     it('still rejects an unknown sort column', () => {
         expect(schema.safeParse({ order: 'relevance' }).success).toBe(false)
+    })
+
+    it('still reports ignored input keys', () => {
+        expect(reshapesInputBeyondAliases(schema)).toBe(false)
     })
 })
 
