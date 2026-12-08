@@ -39,7 +39,7 @@ from products.data_modeling.backend.graph import Graph
 from products.data_modeling.backend.logic.freshness import SCHEDULABLE_BUCKETS, humanize_cadence
 from products.data_modeling.backend.logic.incremental import TRINO_INCREMENTAL_SCOPE, clear_incremental_state
 from products.data_modeling.backend.logic.node_suspension import suspended_nodes, unsuspend_nodes
-from products.data_modeling.backend.logic.read_access import assert_user_can_read_saved_query
+from products.data_modeling.backend.logic.read_access import assert_user_can_read_saved_query, build_worker_database
 from products.data_modeling.backend.models import (
     DataModelingJob,
     DataModelingJobEngine,
@@ -228,6 +228,7 @@ def _assert_user_can_run_nodes(node: Node, node_ids: set[str], user: User) -> di
     # A run materializes every node it touches, so it needs the same edit and data access checks as
     # enabling materialization for each view.
     database = Database.create_for(team_id=node.team_id, user=user, trigger="node_run_access_check")
+    worker_database = build_worker_database(node.team)
     access_control = UserAccessControl(user=user, team=node.team)
     nodes = Node.objects.filter(team_id=node.team_id, id__in=node_ids, saved_query__isnull=False).select_related(
         "saved_query"
@@ -239,7 +240,7 @@ def _assert_user_can_run_nodes(node: Node, node_ids: set[str], user: User) -> di
         if not access_control.check_access_level_for_object(saved_query, "editor"):
             raise MaterializationForbiddenError(RELATED_RUN_EDIT_ACCESS_REFUSAL)
         try:
-            assert_user_can_read_saved_query(saved_query, user, database=database)
+            assert_user_can_read_saved_query(saved_query, user, database=database, worker_database=worker_database)
         except exceptions.ValidationError as error:
             # Resolution stops at the first error, so the sources after it stay unchecked. A denial can
             # also look like a compile error, because a saved expression the user is denied is left out

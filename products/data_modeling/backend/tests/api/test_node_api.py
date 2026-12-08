@@ -10,6 +10,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from parameterized import parameterized
+from prometheus_client import REGISTRY
 from rest_framework import status
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 
@@ -56,6 +57,10 @@ from products.warehouse_sources.backend.facade.types import DataWarehouseManaged
 
 def _managed_viewset(team: Team) -> DataWarehouseManagedViewSet:
     return DataWarehouseManagedViewSet.objects.create(team=team, kind=DataWarehouseManagedViewSetKind.REVENUE_ANALYTICS)
+
+
+def _hogql_database_builds(trigger: str) -> float:
+    return REGISTRY.get_sample_value("hogql_database_build_total", {"trigger": trigger}) or 0.0
 
 
 class TestNodeViewSet(APIBaseTest):
@@ -403,9 +408,12 @@ class TestNodeViewSet(APIBaseTest):
         mock_client.start_workflow.assert_called_once()
 
     @patch("products.data_modeling.backend.logic.node_materialization.sync_connect")
-    def test_run_downstream_starts_workflow(self, mock_sync_connect):
+    def test_run_downstream_starts_workflow_with_one_worker_catalog_for_every_view(self, mock_sync_connect):
         mock_client = AsyncMock()
         mock_sync_connect.return_value = mock_client
+        for name in ("first_reader", "second_reader"):
+            Edge.objects.create(team=self.team, dag=self.dag, source=self.view_node, target=self._view_node(name))
+        worker_builds_before = _hogql_database_builds("materialization_read_check")
 
         response = self.client.post(
             f"/api/environments/{self.team.id}/data_modeling_nodes/{self.view_node.id}/run/",
@@ -413,6 +421,8 @@ class TestNodeViewSet(APIBaseTest):
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.json()["node_ids"]), 3)
+        self.assertEqual(_hogql_database_builds("materialization_read_check") - worker_builds_before, 1)
         mock_client.start_workflow.assert_called_once()
 
     def test_materialize_rejects_table_nodes(self):

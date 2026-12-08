@@ -76,7 +76,7 @@ def assert_user_can_read_saved_query(
         assert_user_can_read_sql(sql, team_id, user, database=database)
     team = saved_query.team
     user_query = _assert_reads_nothing_hidden_from(user, sql, team, database, _properties_denied_only_to(user, team_id))
-    _assert_worker_compiles_the_same(sql, team, worker_database or _worker_database(team), user_query)
+    _assert_worker_compiles_the_same(sql, team, worker_database or build_worker_database(team), user_query)
 
 
 def assert_user_can_read_locked_saved_query(team_id: int, saved_query_id: UUID, user: User) -> None:
@@ -164,7 +164,7 @@ def _assert_environment_reads_pending_expression(
     user_query = _assert_reads_nothing_hidden_from(
         user, probe_sql, team, database, _properties_denied_only_to(user, team.pk)
     )
-    worker_database = _worker_database(team)
+    worker_database = build_worker_database(team)
     worker_database.get_table(table_name).fields[field_name] = _pending_expression_field(field_name, expression)
     _assert_worker_compiles_the_same(probe_sql, team, worker_database, user_query)
 
@@ -179,7 +179,7 @@ def checked_expression_write(team_id: int, user: User) -> Iterator[None]:
     project_id = Team.objects.values_list("project_id", flat=True).get(pk=team_id)
     with transaction.atomic():
         previous_worker_databases = [
-            (environment, _worker_database(environment))
+            (environment, build_worker_database(environment))
             for environment in Team.objects.filter(project_id=project_id)
             if _materialized_views(environment.pk)
         ]
@@ -207,7 +207,7 @@ def checked_join_write(
         raise exceptions.ValidationError(f'Field name "{field_name}" already exists on table "{source_table_name}"')
     team = Team.objects.get(pk=team_id)
     with transaction.atomic():
-        previous_worker_database = _worker_database(team)
+        previous_worker_database = build_worker_database(team)
         yield
         user_database = Database.create_for(team=team, user=user)
         assert_user_can_read_query_properties(
@@ -247,7 +247,7 @@ def _assert_changed_views_read_nothing_hidden(
     user_database: Database | None,
     denied_message: str,
 ) -> None:
-    worker_database = _worker_database(team)
+    worker_database = build_worker_database(team)
     for saved_query in _materialized_views(team.pk):
         sql = bind_window_start_sql(_stored_query_text(saved_query))
         compiled_now = _worker_compiled_query(sql, team, worker_database)
@@ -260,7 +260,8 @@ def _assert_changed_views_read_nothing_hidden(
             raise exceptions.PermissionDenied(denied_message)
 
 
-def _worker_database(team: Team) -> Database:
+def build_worker_database(team: Team) -> Database:
+    """Build the catalog the materialization worker compiles a team's views against."""
     return Database.create_for(
         team=team,
         modifiers=create_default_modifiers_for_team(team),
