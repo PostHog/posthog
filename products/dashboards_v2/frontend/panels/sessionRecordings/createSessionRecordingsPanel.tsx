@@ -16,6 +16,7 @@ import {
     RECORDINGS_ORDERS,
     type RecordingsOrder,
     type SessionRecordingsConfig,
+    recordingsLimit,
     sessionRecordingsSpec,
 } from './sessionRecordingsSpec'
 
@@ -76,7 +77,7 @@ export function createSessionRecordingsPanel({
         )
     }
     function Loading({ panel }: { panel: ContentPanel<SessionRecordingsConfig> }): JSX.Element {
-        return <SessionRecordingsLoading rows={panel.config.query.limit ?? DEFAULT_LIMIT} />
+        return <SessionRecordingsLoading rows={recordingsLimit(panel.config.query.limit)} />
     }
     return definePanel<SessionRecordingsConfig, 'session_recordings'>({
         ...sessionRecordingsSpec,

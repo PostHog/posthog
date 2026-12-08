@@ -29,15 +29,14 @@ import { type SavedItemOption, SavedItemSelect } from '../core/SavedItemSelect'
 import { SessionRecordingsLoading } from './SessionRecordingsLoading'
 import {
     DEFAULT_DATE_FROM,
-    DEFAULT_LIMIT,
     DEFAULT_ORDER,
-    MAX_LIMIT,
     type RecordingRow,
     type RecordingsOrder,
     type SessionRecordingsConfig,
     iconPropertiesQuery,
     recordingIcons,
     recordingRows,
+    recordingsLimit,
 } from './sessionRecordingsSpec'
 
 // A recordings list has no earlier period or breakdown, so those filters would only change the cache key.
@@ -278,7 +277,7 @@ function LoadedRecordings({
     const [state] = useQueryFrames(
         [
             {
-                query: { language: 'query', query: config.query },
+                query: { language: 'query', query: { ...config.query, limit: recordingsLimit(config.query.limit) } },
                 ...(time ? { time } : {}),
                 ...(filters.length > 0 ? { filters } : {}),
             },
@@ -298,7 +297,7 @@ function LoadedRecordings({
         return iconState?.status === 'error' ? null : undefined
     }, [iconState])
     if (state.status === 'loading') {
-        return <SessionRecordingsLoading rows={config.query.limit ?? DEFAULT_LIMIT} />
+        return <SessionRecordingsLoading rows={recordingsLimit(config.query.limit)} />
     }
     if (state.status === 'error') {
         return <PanelMessage problem="failedQuery" title="Recordings didn't load" description={state.message} />
@@ -376,7 +375,7 @@ export function SessionRecordingsPanel({
             </Tooltip>
             <div className="SessionRecordings__faded" aria-hidden="true">
                 <RecordingList
-                    rows={sampleRows(Math.min(config.query.limit ?? DEFAULT_LIMIT, MAX_LIMIT))}
+                    rows={sampleRows(recordingsLimit(config.query.limit))}
                     order={config.query.order ?? DEFAULT_ORDER}
                     icons={() => SAMPLE_ICONS}
                 />
