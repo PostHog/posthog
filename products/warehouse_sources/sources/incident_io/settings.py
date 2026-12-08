@@ -1,7 +1,7 @@
 import dataclasses
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Optional
+from typing import Literal, Optional
 
 from products.warehouse_sources.sources.sdk import (
     UNVERSIONED_API_VERSION,
@@ -63,6 +63,10 @@ class IncidentIoEndpointConfig:
     excluded_fields: tuple[str, ...] = ()
     # Top-level column -> nested object whose `id` it copies, for rows keyed only by an embedded object.
     nested_id_columns: dict[str, str] = field(default_factory=dict)
+    # None for lists that return newest first, so an interrupted run restarts from the stored watermark.
+    sort_mode: Optional[Literal["asc", "desc"]] = "asc"
+    # Webhook URLs in workflow run steps are interpolated and can carry workflow secrets, so only their origin is kept.
+    redact_webhook_endpoints: bool = False
 
     @property
     def default_incremental_field(self) -> Optional[str]:
@@ -137,6 +141,14 @@ _INCIDENT_TIMELINE_ITEMS_FANOUT = DependentEndpointConfig(
     include_from_parent=["id"],
     parent_field_renames={"id": "parent_incident_id"},
     parent_params={"page_size": 250, "sort_by": "created_at_oldest_first"},
+)
+
+_STATUS_PAGE_MAINTENANCES_FANOUT = DependentEndpointConfig(
+    parent_name="status_pages",
+    resolve_param="status_page_id",
+    resolve_field="id",
+    include_from_parent=[],
+    parent_params={"page_size": 250},
 )
 
 _SCHEDULE_OVERRIDES_FANOUT = DependentEndpointConfig(
@@ -406,6 +418,41 @@ INCIDENT_IO_ENDPOINTS: dict[str, IncidentIoEndpointConfig] = {
         page_size=250,
         partition_key="created_at",
         sort_by="created_at_oldest_first",
+    ),
+    # Newest first with no sort param, so incremental runs filter on `created_at[gte]` but promise no order.
+    "workflow_runs": IncidentIoEndpointConfig(
+        name="workflow_runs",
+        path="/v2/workflow_runs",
+        data_key="workflow_runs",
+        paginated=True,
+        page_size=50,
+        partition_key="created_at",
+        incremental_fields=[_DATETIME_INCREMENTAL_FIELD_CREATED_AT],
+        sort_mode=None,
+        redact_webhook_endpoints=True,
+    ),
+    "alert_routes": IncidentIoEndpointConfig(
+        name="alert_routes",
+        path="/v3/alert_routes",
+        data_key="alert_routes",
+        paginated=True,
+        page_size=50,
+    ),
+    "status_page_components": IncidentIoEndpointConfig(
+        name="status_page_components",
+        path="/v2/status_page_components",
+        data_key="status_page_components",
+    ),
+    "status_page_maintenances": IncidentIoEndpointConfig(
+        name="status_page_maintenances",
+        # `{status_page_id}` is bound per parent status page row by the fan-out.
+        path="/v2/status_page_maintenances?status_page_id={status_page_id}",
+        data_key="status_page_maintenances",
+        paginated=True,
+        page_size=250,
+        primary_keys=["status_page_id", "id"],
+        partition_key="published_at",
+        fanout=_STATUS_PAGE_MAINTENANCES_FANOUT,
     ),
 }
 

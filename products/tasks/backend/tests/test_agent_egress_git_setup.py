@@ -10,6 +10,7 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
+from products.tasks.backend.logic.services.agent_egress_git import git_read_repositories
 from products.tasks.backend.logic.services.agent_egress_git_setup import git_credential_helper
 from products.tasks.backend.logic.services.modal_egress_probe import ModalEgressProbe
 from products.tasks.backend.logic.services.sandbox import ExecutionResult
@@ -32,7 +33,7 @@ class TestAgentEgressGitSetup(SimpleTestCase):
         }
         self.helper.write_text(
             git_credential_helper(
-                relay_name=self.relay, capability_path=str(self.capability), repository="example/repo"
+                relay_name=self.relay, capability_path=str(self.capability), repositories=("example/repo",)
             )
         )
 
@@ -41,7 +42,10 @@ class TestAgentEgressGitSetup(SimpleTestCase):
             ["git", *args], input=input, capture_output=True, text=True, env=self.environment, timeout=10
         )
 
-    def test_installed_route_uses_the_current_capability_and_never_stores_it(self) -> None:
+    @parameterized.expand([("single", ("Example/Repo",)), ("multiple", ("Example/Repo", "example/second"))])
+    def test_installed_route_uses_the_current_capability_and_never_stores_it(
+        self, _name: str, repositories: tuple[str, ...]
+    ) -> None:
         class Guest:
             def __init__(self, parent: TestAgentEgressGitSetup) -> None:
                 self.parent = parent
@@ -69,18 +73,20 @@ class TestAgentEgressGitSetup(SimpleTestCase):
         probe = ModalEgressProbe(sandbox, MagicMock(), "https://run-a.example.com", 600, self.relay)
         probe.capability_path = str(self.capability)
         with patch("products.tasks.backend.logic.services.modal_egress_probe.GIT_HELPER_PATH", str(self.helper)):
-            probe.configure_git_read("Example/Repo")
-            probe.configure_git_read("Example/Repo")
-        for repository in ("Example/Repo", "example/repo"):
+            probe.configure_git_reads(repositories)
+            probe.configure_git_reads(repositories)
+        for repository in (*repositories, "example/repo"):
             rewritten = self.git("ls-remote", "--get-url", f"https://github.com/{repository}.git")
             self.assertEqual(rewritten.returncode, 0, rewritten.stderr)
-            self.assertEqual(rewritten.stdout.strip(), self.endpoint)
+            self.assertEqual(rewritten.stdout.strip(), self.endpoint.replace("example/repo", repository.lower()))
         for token in ("synthetic-first-capability", "synthetic-renewed-capability"):
             self.capability.write_text(token)
-            credentials = self.git("credential", "fill", input=f"url={self.endpoint}\n\n")
-            self.assertEqual(credentials.returncode, 0, credentials.stderr)
-            self.assertIn(f"password={token}\n", credentials.stdout)
-            self.assertIn("username=egress\n", credentials.stdout)
+            for repository in repositories:
+                endpoint = self.endpoint.replace("example/repo", repository.lower())
+                credentials = self.git("credential", "fill", input=f"url={endpoint}\n\n")
+                self.assertEqual(credentials.returncode, 0, credentials.stderr)
+                self.assertIn(f"password={token}\n", credentials.stdout)
+                self.assertIn("username=egress\n", credentials.stdout)
             self.assertNotIn(token, self.helper.read_text() + (self.directory / "gitconfig").read_text())
         for args, stdin in (
             (["ls-remote", "--get-url", "https://github.com/example/repo.git"], ""),
@@ -97,6 +103,30 @@ class TestAgentEgressGitSetup(SimpleTestCase):
         )
         self.assertNotEqual(other.returncode, 0)
         self.assertNotIn("password=", other.stdout)
+        if len(repositories) > 1:
+            with patch("products.tasks.backend.logic.services.modal_egress_probe.GIT_HELPER_PATH", str(self.helper)):
+                probe.configure_git_reads(repositories[:1])
+            withdrawn = self.git(
+                "credential", "fill", input=f"url={self.endpoint.replace('example/repo', 'example/second')}\n\n"
+            )
+            self.assertNotEqual(withdrawn.returncode, 0)
+            self.assertNotIn("password=", withdrawn.stdout)
+
+    @parameterized.expand(
+        [
+            ("empty", []),
+            ("duplicates", ["example/repo", "Example/Repo"]),
+            ("too_many", [f"example/repo-{index}" for index in range(11)]),
+            ("not_a_list", "example/repo"),
+            ("not_a_repository", ["example/repo", 1]),
+            ("invalid_path", ["example/repo", "example/../other"]),
+        ]
+    )
+    def test_invalid_access_grant_cannot_fall_back_to_checkout(self, _name: str, repositories: object) -> None:
+        with self.assertRaises(ValueError):
+            git_read_repositories(
+                {"github_access_repositories": repositories, "repositories": ["example/repo"]}, "example/repo"
+            )
 
     @parameterized.expand(
         [

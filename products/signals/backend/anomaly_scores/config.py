@@ -67,7 +67,18 @@ class ScoringLimits:
 def _zscore(window: int) -> dict[str, Any]:
     # diffs_n is set explicitly: when preprocessing is given without it, the detector scores raw values,
     # and on sparse series raw values score almost every non-zero bucket near 1.0.
-    return {"type": "zscore", "threshold": 0.95, "window": window, "preprocessing": {"diffs_n": 1, "smooth_n": 3}}
+    # The quantile score is the share of training buckets that are less unusual than the bucket. With `window`
+    # training buckets, the highest threshold that the normalizer accepts is (window - 1) / window, and it flags
+    # only a bucket above every training bucket, about 1 in window + 1 buckets of a stable series. A tie with the
+    # largest training bucket does not flag. The same expression gives the score of that tie, so float error
+    # cannot put the tie above the threshold.
+    return {
+        "type": "zscore",
+        "threshold": (window - 1) / window,
+        "window": window,
+        "preprocessing": {"diffs_n": 1, "smooth_n": 3},
+        "normalizer": "quantile",
+    }
 
 
 def _zscore_and_judge(window: int) -> dict[str, Any]:
@@ -98,9 +109,19 @@ AI_JUDGE_PROFILE = ScoringProfile(
     },
 )
 
+SCORING_PROFILES = (DEFAULT_PROFILE, AI_JUDGE_PROFILE)
+
 DEFAULT_LIMITS = ScoringLimits()
 # The largest value a flag payload can set for each limit.
 MAX_LIMITS = ScoringLimits(max_breakdown_values=25, max_series=50, max_backfill_buckets=90)
+
+
+@frozen
+class ProjectDailyChecks:
+    """A project's own daily cap on AI checks, in place of the shared `max_checks_per_project_per_day`."""
+
+    team_id: int
+    max_checks: int
 
 
 @frozen
@@ -118,11 +139,20 @@ class AIJudgeConfig:
     # A train step that backfills many buckets asks about its newest flagged buckets first.
     max_checks_per_insight_per_run: int = 3
     max_checks_per_project_per_day: int = 50
+    # A tuple and not a dict keyed by team id, because the config crosses Temporal as JSON, and JSON object keys
+    # are strings.
+    max_checks_per_project_per_day_by_team: tuple[ProjectDailyChecks, ...] = ()
+
+    def max_checks_per_day(self, team_id: int) -> int:
+        return next(
+            (cap.max_checks for cap in self.max_checks_per_project_per_day_by_team if cap.team_id == team_id),
+            self.max_checks_per_project_per_day,
+        )
 
 
 NO_AI_JUDGE = AIJudgeConfig()
 MAX_AI_CHECKS_PER_INSIGHT_PER_RUN = 10
-MAX_AI_CHECKS_PER_PROJECT_PER_DAY = 1000
+MAX_AI_CHECKS_PER_PROJECT_PER_DAY = 5000
 
 
 def resolve_profile(team: "Team", insight: "Insight", ai_judge: AIJudgeConfig = NO_AI_JUDGE) -> ScoringProfile:
@@ -345,6 +375,24 @@ def parse_limits(payload: Any) -> ScoringLimits:
     )
 
 
+# More digits than any team id. `int()` raises past 4300 digits, so a longer key must not reach it.
+_MAX_TEAM_ID_DIGITS = 19
+
+
+def _checks_by_team(value: Any) -> tuple[ProjectDailyChecks, ...]:
+    """An object of team id to daily cap. An invalid entry is left out, so its project keeps the shared cap."""
+    if not isinstance(value, dict):
+        return ()
+    return tuple(
+        ProjectDailyChecks(team_id=int(team_id), max_checks=min(cap, MAX_AI_CHECKS_PER_PROJECT_PER_DAY))
+        for team_id, cap in value.items()
+        if isinstance(team_id, str)
+        and team_id.isdecimal()
+        and len(team_id) <= _MAX_TEAM_ID_DIGITS
+        and _positive_int(cap, 0) > 0
+    )
+
+
 def parse_ai_judge(payload: Any) -> AIJudgeConfig:
     """The `ai_judge` object of the payload. An invalid cap gets its default, a large one its maximum."""
     if not isinstance(payload, dict):
@@ -363,6 +411,7 @@ def parse_ai_judge(payload: Any) -> AIJudgeConfig:
             _positive_int(payload.get("max_checks_per_project_per_day"), NO_AI_JUDGE.max_checks_per_project_per_day),
             MAX_AI_CHECKS_PER_PROJECT_PER_DAY,
         ),
+        max_checks_per_project_per_day_by_team=_checks_by_team(payload.get("max_checks_per_project_per_day_by_team")),
     )
 
 

@@ -1,8 +1,19 @@
 import { z } from 'zod'
 
-import { Duration, durationMs } from '../duration'
+import { Duration, MAX_TIMER_MS, TerminationGrace, durationMs } from '../duration'
+import { FeedbackShares } from '../provider-edge/feedback'
 
-const MAX_TIMER_MS = 2 ** 31 - 1
+const MAX_SEED = 2 ** 32 - 1
+
+export const SeedOverride = z.number().int().min(0).max(MAX_SEED)
+
+export function parseSeed(value: string): number {
+    const parsed = SeedOverride.safeParse(Number(value))
+    if (!/^(0|[1-9][0-9]{0,9})$/.test(value) || !parsed.success) {
+        throw new Error(`--seed must be a decimal integer between 0 and ${MAX_SEED}.`)
+    }
+    return parsed.data
+}
 
 export const CdpRole = z.enum([
     'cdp-processed-events',
@@ -26,7 +37,10 @@ export const RunningOnQueue = z
     .strict()
 
 export const EdgeAccepted = z
-    .object({ name: z.literal('edge_accepted'), params: z.object({ channel: z.literal('ses') }).strict() })
+    .object({
+        name: z.literal('edge_accepted'),
+        params: z.object({ channel: z.literal('ses'), share: z.number().gt(0).max(1).optional() }).strict(),
+    })
     .strict()
 
 const When = z.discriminatedUnion('name', [RunningOnQueue, EdgeAccepted], {
@@ -50,6 +64,27 @@ export const ValveEntry = z
     })
 export type ValveEntry = z.infer<typeof ValveEntry>
 
+// The kubelet's liveness probe: it polls /_health every period, and kills a role whose answers failed that many
+// times in a row. A role answers once its initial delay after each start has passed.
+const ProbeTimer = Duration.refine(
+    (duration) => durationMs(duration) <= MAX_TIMER_MS,
+    `at most ${MAX_TIMER_MS}ms, the longest a timer waits`
+)
+const ProbeInterval = ProbeTimer.refine(
+    (duration) => durationMs(duration) >= 1000,
+    'at least 1s, as the kubelet requires'
+)
+
+export const Liveness = z
+    .object({
+        period: ProbeInterval,
+        timeout: ProbeInterval,
+        failures: z.number().int().min(1),
+        initialDelay: ProbeTimer.default('0s'),
+    })
+    .strict()
+export type Liveness = z.infer<typeof Liveness>
+
 export const RampStep = z.object({ scale: z.number().positive(), for: Duration }).strict()
 export type RampStep = z.infer<typeof RampStep>
 
@@ -60,7 +95,19 @@ export const Card = z
         clock: z.literal('real'),
         profile: z.string(),
         seed: z.number().int(),
-        setup: z.object({ teams: z.number().int().min(1) }).strict(),
+        seedable: z.boolean().optional(),
+        setup: z
+            .object({
+                teams: z.number().int().min(1),
+                hogflows: z
+                    .object({
+                        count: z.number().int().min(1).max(1000),
+                        actionsBytes: z.number().int().min(1000).max(1_000_000),
+                    })
+                    .strict()
+                    .optional(),
+            })
+            .strict(),
         drive: z
             .object({
                 for: Duration,
@@ -101,6 +148,7 @@ export const Card = z
                 path: ['stopOnBreak'],
             }),
         valves: z.array(ValveEntry).default([]),
+        liveness: Liveness.optional(),
         convergeWithin: Duration,
         invariants: z.array(Named).min(1),
         measure: z.array(Named).default([]),
@@ -124,6 +172,14 @@ export const Card = z
             context.addIssue({
                 code: 'custom',
                 message: `declare each bar once on a stopOnBreak card; ${twice.name} is declared twice`,
+                path: ['bars'],
+            })
+        }
+        const judgedAfter = bars.find(({ name }) => name === 'pg_read_bytes_per_minute_under')
+        if (drive.stopOnBreak && judgedAfter) {
+            context.addIssue({
+                code: 'custom',
+                message: `${judgedAfter.name} is judged after the run, so a stopOnBreak card cannot stop on it`,
                 path: ['bars'],
             })
         }
@@ -187,15 +243,52 @@ export type Load = z.infer<typeof Load>
 export const Host = z.object({ cpuCeiling: z.number().min(0).max(1) }).strict()
 export type Host = z.infer<typeof Host>
 
+const ProfileScale = z
+    .number()
+    .positive()
+    .max(1)
+    .refine((scale) => scale === 2 ** Math.round(Math.log2(scale)), 'use a power of two')
+
+const PositiveParks = z.object({ parks: z.number().int().positive() })
+
+export const AlertsProfile = z
+    .object({ rules: z.string(), labels: z.string(), exclude: z.array(z.string()).default([]) })
+    .strict()
+export type AlertsProfile = z.infer<typeof AlertsProfile>
+
 export const Profile = z
     .object({
         name: z.string(),
+        scale: ProfileScale.optional(),
+        scaleBasis: z.literal('measured_peak').optional(),
+        synthetic: z.array(z.enum(['transactional_email_parks', 'backlog_padding'])).optional(),
         traffic: z.record(z.string(), z.unknown()).default({}),
         settings: z.record(z.string(), z.string()).default({}),
         replicas: z.partialRecord(CdpRole, z.number().int().min(1)).default({}),
         backlog: Backlog.optional(),
         load: Load.optional(),
         host: Host.optional(),
+        alerts: AlertsProfile.optional(),
+        feedback: FeedbackShares.optional(),
+        terminationGrace: TerminationGrace.optional(),
     })
     .strict()
+    .refine(({ synthetic, backlog }) => !synthetic?.includes('backlog_padding') || backlog !== undefined, {
+        path: ['synthetic'],
+        message: 'backlog_padding requires a backlog',
+    })
+    .refine(({ feedback, replicas }) => feedback === undefined || (replicas['cdp-api'] ?? 1) === 1, {
+        path: ['feedback'],
+        message:
+            'the edge posts feedback to the first cdp-api replica only, so feedback shares need one cdp-api replica',
+    })
+    .refine(
+        ({ synthetic, traffic }) =>
+            !synthetic?.includes('transactional_email_parks') ||
+            PositiveParks.safeParse(traffic.transactional_email).success,
+        {
+            path: ['synthetic'],
+            message: 'transactional_email_parks requires positive transactional email parks',
+        }
+    )
 export type Profile = z.infer<typeof Profile>

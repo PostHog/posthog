@@ -277,7 +277,7 @@ class TestGoogleAdsSourceValidation:
 
         assert is_valid is False
         assert error is not None
-        assert "not associated with any Google Ads accounts" in error
+        assert "has no Google Ads accounts" in error
 
     @mock.patch("products.warehouse_sources.sources.google_ads.google_ads.google_ads_client")
     def test_validate_credentials_generic_error(self, mock_client):

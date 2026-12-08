@@ -15,6 +15,7 @@ import { loaders } from 'kea-loaders'
 import { subscriptions } from 'kea-subscriptions'
 
 import { dayjs } from 'lib/dayjs'
+import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import posthog from 'lib/posthog-typed'
 import { SessionRecordingPlaylistLogicProps } from 'scenes/session-recordings/playlist/sessionRecordingsPlaylistLogic'
 import { teamLogic } from 'scenes/teamLogic'
@@ -611,17 +612,27 @@ export const highlightPicksStaleLogic: LogicWrapper<highlightPicksStaleLogicType
                 }
                 act('backfill', scannerId)
                 const window = backfillWindow()
+                // The quiet state shows this estimate beside the button, so its price is the one the click agreed to.
+                const shown = values.backfillEstimate?.scannerId === scannerId ? values.backfillEstimate : null
                 try {
-                    const estimate = await visionScannersBackfillsEstimateCreate(String(teamId), scannerId, window)
-                    if (estimate.total_sessions > 0) {
+                    const estimate =
+                        shown ?? (await visionScannersBackfillsEstimateCreate(String(teamId), scannerId, window))
+                    const sessions = 'sessions' in estimate ? estimate.sessions : estimate.total_sessions
+                    const credits = 'credits' in estimate ? estimate.credits : estimate.total_credits
+                    if (sessions > 0) {
                         await visionScannersBackfillsCreate(String(teamId), scannerId, {
                             ...window,
-                            max_total_credits: estimate.total_credits,
+                            max_total_credits: credits,
                         })
                     }
-                    actions.backfillStarted(scannerId, estimate.total_sessions)
+                    actions.backfillStarted(scannerId, sessions)
                 } catch {
-                    actions.backfillStarted(scannerId, 0)
+                    // Not reported as started with zero recordings, which reads as "nothing matched".
+                    lemonToast.error("Couldn't start the scan. Try again.")
+                    if (shown) {
+                        // The server refuses a cap below the current cost, so a retry needs the current price.
+                        actions.loadBackfillEstimate()
+                    }
                 } finally {
                     actions.scannerActionDone(scannerId)
                 }

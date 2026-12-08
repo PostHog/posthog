@@ -8,10 +8,12 @@ import { LemonBanner, LemonButton, Tooltip } from '@posthog/lemon-ui'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
 import { withInertLinks } from 'scenes/hog-functions/email-templater/emailPreviewHtml'
-import { emailTemplaterLogic } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
+import { emailTemplaterLogic, htmlAsSent } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
 
 import { emailDocumentFromValue } from '../emailDocument'
+import { sentDoc } from '../emailEditorAdapter'
 import { renderEmailHtml } from '../renderEmailHtml'
+import { EmailEditorSwitchBackFeedback } from './EmailEditorSwitchBackFeedback'
 
 function captureSwitch(to: 'old' | 'new', emailType: string, source: string): void {
     // pinned: analytics event name and properties, renaming breaks dashboards
@@ -59,14 +61,17 @@ function UseOldButton(): JSX.Element {
 
 /** Shown on an old-editor email in the new editor, where it's converted but not yet saved. */
 function ConvertedNotice(): JSX.Element | null {
-    const { logicProps, emailConversion, convertedEmailDocument } = useValues(emailTemplaterLogic)
+    const { logicProps, emailConversion, convertedEmailDocument, emailVariableSyntax } = useValues(emailTemplaterLogic)
     const [comparing, setComparing] = useState(false)
-    const html = logicProps.value?.html ?? ''
+    const html = htmlAsSent(logicProps.type, logicProps.value?.html ?? '')
     // Both previews parse a whole email, so they're only built while the comparison is open.
     const currentPreview = useMemo(() => (comparing ? withInertLinks(html) : ''), [comparing, html])
     const convertedPreview = useMemo(
-        () => (comparing && convertedEmailDocument ? withInertLinks(renderEmailHtml(convertedEmailDocument.doc)) : ''),
-        [comparing, convertedEmailDocument]
+        () =>
+            comparing && convertedEmailDocument
+                ? withInertLinks(renderEmailHtml(sentDoc(convertedEmailDocument.doc, emailVariableSyntax)))
+                : '',
+        [comparing, convertedEmailDocument, emailVariableSyntax]
     )
     useEffect(() => {
         if (comparing) {
@@ -107,7 +112,7 @@ function ConvertedNotice(): JSX.Element | null {
                 title="The email now and in the new editor"
                 width={1100}
             >
-                <div className="grid grid-cols-2 gap-2">
+                <div className="ph-no-capture grid grid-cols-2 gap-2">
                     <div className="flex flex-col gap-1 min-w-0">
                         <span className="text-xs font-semibold">Now</span>
                         <iframe
@@ -143,7 +148,10 @@ function OldEditorBar(): JSX.Element | null {
                 className="flex items-center justify-between gap-2 px-2 py-1 border-b shrink-0 flex-wrap"
                 data-attr="email-editor-old-bar"
             >
-                <span className="text-xs text-secondary">You're using the old editor.</span>
+                <span className="flex items-center gap-1">
+                    <span className="text-xs text-secondary">You're using the old editor.</span>
+                    <EmailEditorSwitchBackFeedback />
+                </span>
                 <LemonButton
                     size="xsmall"
                     type="secondary"

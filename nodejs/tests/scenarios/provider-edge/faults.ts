@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'crypto'
 import { z } from 'zod'
 
-import { Duration, durationMs } from '../duration'
+import { Duration, MAX_TIMER_MS, durationMs } from '../duration'
+import type { HeldRead } from './postgres'
 
 const RecipientMatch = z.object({ recipient: z.string().optional() }).strict()
 const HostMatch = z.object({ host: z.string().optional() }).strict()
@@ -11,6 +12,27 @@ export const SesThrottleParams = z.object({ rate: z.number().int().min(1) }).str
 export const SesRejectParams = z.object({ type: z.enum(['rejected', 'bounce']) }).strict()
 
 export const AmbiguousParams = z.object({ accepted: z.boolean() }).strict()
+
+export const ReadThrottleParams = z
+    .object({
+        bytesPerSecond: z.number().int().min(1),
+        latency: Duration.optional(),
+        poolers: z.number().int().min(1).optional(),
+        throttled: z.number().int().min(1).optional(),
+    })
+    .strict()
+    .refine(({ poolers = 1, throttled = 1 }) => throttled <= poolers, {
+        message: 'throttled names more poolers than poolers holds',
+    })
+
+export const ReadPoolExhaustedParams = z
+    .object({
+        wait: Duration.refine(
+            (wait) => durationMs(wait) <= MAX_TIMER_MS,
+            `at most ${MAX_TIMER_MS}ms, the longest a timer waits`
+        ),
+    })
+    .strict()
 
 const Dose = z.union([
     z.object({ count: z.number().int().min(1) }).strict(),
@@ -69,6 +91,33 @@ export const CardFault = z.discriminatedUnion('name', [
             for: Duration.optional(),
         })
         .strict(),
+    z
+        .object({
+            name: z.literal('pg.commit_reply_lost'),
+            dose: Dose,
+            for: Duration.optional(),
+        })
+        .strict(),
+    z
+        .object({
+            name: z.literal('pg.writer_down'),
+            for: Duration.optional(),
+        })
+        .strict(),
+    z
+        .object({
+            name: z.literal('pg.read_throttle'),
+            params: ReadThrottleParams,
+            for: Duration.optional(),
+        })
+        .strict(),
+    z
+        .object({
+            name: z.literal('pg.read_pool_exhausted'),
+            params: ReadPoolExhaustedParams,
+            for: Duration.optional(),
+        })
+        .strict(),
 ])
 export type CardFault = z.infer<typeof CardFault>
 
@@ -81,6 +130,7 @@ export type SesAnswer =
     | { kind: 'no-answer' }
     | { kind: 'stalled-body' }
     | { kind: 'ambiguous'; accepted: boolean }
+    | { kind: 'accepted-then-status'; answer: SesStatusAnswer }
     | { kind: 'hold-answer' }
 
 export type WebhookAnswer =
@@ -89,9 +139,21 @@ export type WebhookAnswer =
 
 // Postgres itself refuses the insert, so its error, the transaction it fails and the rest of the client's pipeline
 // are the server's own.
-export type PgAnswer = { kind: 'pg-refuse' }
+export type PgAnswer = { kind: 'pg-refuse' } | { kind: 'pg-commit-reply-lost' } | { kind: 'pg-writer-down' }
 
-type Answer = SesAnswer | WebhookAnswer | PgAnswer
+export type ReadThrottle = {
+    kind: 'pg-read-throttle'
+    bytesPerSecond: number
+    latencyMs: number
+    poolers: number
+    throttled: number
+}
+
+export type ReadPoolExhausted = { kind: 'pg-read-pool-exhausted'; waitMs: number }
+
+type ReadAnswer = ReadThrottle | ReadPoolExhausted
+
+type Answer = SesAnswer | WebhookAnswer | PgAnswer | ReadAnswer
 
 export type FaultRule = {
     name: string
@@ -105,7 +167,7 @@ export type FaultRule = {
 type FaultedRequest =
     | { channel: 'ses'; recipients: string[] }
     | { channel: 'webhook'; host: string }
-    | { channel: 'pg' }
+    | { channel: 'pg'; at: 'enqueue' | 'commit' | 'message' }
 
 export type Hit = { unitId?: string; pickKey: string }
 
@@ -134,13 +196,32 @@ export function ruleOf(fault: CardFault): FaultRule {
             return { ...fault, answer: { kind: 'webhook-ambiguous', accepted: fault.params.accepted } }
         case 'pg.enqueue_refused':
             return { ...fault, answer: { kind: 'pg-refuse' } }
+        case 'pg.commit_reply_lost':
+            return { ...fault, answer: { kind: 'pg-commit-reply-lost' } }
+        case 'pg.writer_down':
+            return { ...fault, dose: { share: 1 }, answer: { kind: 'pg-writer-down' } }
+        case 'pg.read_throttle': {
+            const { bytesPerSecond, latency, poolers = 1, throttled = 1 } = fault.params
+            const latencyMs = latency === undefined ? 0 : durationMs(latency)
+            return {
+                ...fault,
+                dose: { share: 1 },
+                answer: { kind: 'pg-read-throttle', bytesPerSecond, latencyMs, poolers, throttled },
+            }
+        }
+        case 'pg.read_pool_exhausted':
+            return {
+                ...fault,
+                dose: { share: 1 },
+                answer: { kind: 'pg-read-pool-exhausted', waitMs: durationMs(fault.params.wait) },
+            }
     }
 }
 
-export const heldAnswerRule = (): FaultRule => ({
+export const heldAnswerRule = (share?: number): FaultRule => ({
     name: 'edge.accepted',
     answer: { kind: 'hold-answer' },
-    dose: { count: 1 },
+    dose: share === undefined ? { count: 1 } : { share },
 })
 
 type ActiveFault = {
@@ -173,32 +254,49 @@ function picked(pick: string, key: string, attempt: number, share: number): bool
 // answers, and a clear forgets the tokens it handed out.
 const tokenOf = (faultId: string): string => faultId.replaceAll('-', '')
 
-// An enqueue carries no unit the edge can read, so a refusal records no hit.
+// An enqueue carries no unit the edge can read, so a Postgres fault records no hit.
 const PG_HIT: Hit = { pickKey: 'pg' }
 
 const isWebhookAnswer = (answer: Answer): answer is WebhookAnswer =>
     answer.kind === 'webhook-status' || answer.kind === 'webhook-ambiguous'
 
-const isPgAnswer = (answer: Answer): answer is PgAnswer => answer.kind === 'pg-refuse'
+const PG_ANSWER_AT = {
+    enqueue: 'pg-refuse',
+    commit: 'pg-commit-reply-lost',
+    message: 'pg-writer-down',
+} as const satisfies Record<string, PgAnswer['kind']>
 
-const isSesAnswer = (answer: Answer): answer is SesAnswer => !isWebhookAnswer(answer) && !isPgAnswer(answer)
+const isPgAnswer = (answer: Answer): answer is PgAnswer => Object.values<string>(PG_ANSWER_AT).includes(answer.kind)
+
+const isReadThrottle = (answer: Answer): answer is ReadThrottle => answer.kind === 'pg-read-throttle'
+
+const isReadPoolExhausted = (answer: Answer): answer is ReadPoolExhausted => answer.kind === 'pg-read-pool-exhausted'
+
+export const isReadAnswer = (answer: Answer): answer is ReadAnswer =>
+    isReadThrottle(answer) || isReadPoolExhausted(answer)
+
+const isSesAnswer = (answer: Answer): answer is SesAnswer =>
+    !isWebhookAnswer(answer) && !isPgAnswer(answer) && !isReadAnswer(answer)
 
 const reachesSes = (answer: Answer): boolean =>
-    answer.kind === 'bounce' || answer.kind === 'hold-answer' || (answer.kind === 'ambiguous' && answer.accepted)
+    answer.kind === 'bounce' ||
+    answer.kind === 'hold-answer' ||
+    answer.kind === 'accepted-then-status' ||
+    (answer.kind === 'ambiguous' && answer.accepted)
 
 function matches({ answer, match }: FaultRule, request: FaultedRequest): boolean {
     if (request.channel === 'webhook') {
         return isWebhookAnswer(answer) && (match?.host === undefined || match.host === request.host)
     }
     if (request.channel === 'pg') {
-        return isPgAnswer(answer)
+        return answer.kind === PG_ANSWER_AT[request.at]
     }
     return isSesAnswer(answer) && (match?.recipient === undefined || request.recipients.includes(match.recipient))
 }
 
 function doseTakes(fault: ActiveFault, now: number, { unitId, pickKey }: Hit): boolean {
     const {
-        rule: { dose, pick },
+        rule: { answer, dose, pick },
         matched,
         applied,
     } = fault
@@ -208,6 +306,9 @@ function doseTakes(fault: ActiveFault, now: number, { unitId, pickKey }: Hit): b
     }
     if ('count' in dose) {
         return applied < dose.count
+    }
+    if (answer.kind === 'hold-answer' && (applied > 0 || unitId === undefined)) {
+        return false
     }
     if (pick !== undefined) {
         const attempt = fault.attempts.get(unitId ?? pickKey) ?? 0
@@ -238,12 +339,17 @@ export class FaultList {
     }
 
     remove(id: string): boolean {
-        const before = this.faults.length
-        this.faults = this.faults.filter((fault) => fault.id !== id)
-        return this.faults.length < before
+        const removed = this.faults.find((fault) => fault.id === id)
+        if (removed === undefined) {
+            return false
+        }
+        this.end(removed)
+        this.faults = this.faults.filter((fault) => fault !== removed)
+        return true
     }
 
     clear(): void {
+        this.faults.forEach((fault) => this.end(fault))
         this.faults = []
         this.firstApplied.clear()
         this.hits.clear()
@@ -271,7 +377,7 @@ export class FaultList {
     }
 
     refusePg(): string | undefined {
-        const fault = this.take({ channel: 'pg' }, PG_HIT, { appliesNow: false })
+        const fault = this.take({ channel: 'pg', at: 'enqueue' }, PG_HIT, { appliesNow: false })
         if (fault === undefined) {
             return undefined
         }
@@ -285,6 +391,43 @@ export class FaultList {
         if (id !== undefined && !this.firstApplied.has(id)) {
             this.firstApplied.set(id, Date.now())
         }
+    }
+
+    // The proxy cuts the client as soon as this answers, so the fault is observed when it takes its dose.
+    losePgCommitReply(): boolean {
+        return this.take({ channel: 'pg', at: 'commit' }, PG_HIT) !== undefined
+    }
+
+    pgWriterDown(): boolean {
+        return this.take({ channel: 'pg', at: 'message' }, PG_HIT) !== undefined
+    }
+
+    // A throttle shapes the reads that pass while it holds, so it applies once it first holds bytes back.
+    pgReadThrottle(): HeldRead<ReadThrottle> | undefined {
+        return this.heldRead(isReadThrottle)
+    }
+
+    pgReadPoolExhausted(): HeldRead<ReadPoolExhausted> | undefined {
+        return this.heldRead(isReadPoolExhausted)
+    }
+
+    private heldRead<A extends ReadAnswer>(is: (answer: Answer) => answer is A): HeldRead<A> | undefined {
+        const now = Date.now()
+        const fault = this.faults.find(({ rule, until }) => until > now && is(rule.answer))
+        if (fault === undefined || !is(fault.rule.answer)) {
+            return undefined
+        }
+        const applied = (): void => {
+            if (!this.firstApplied.has(fault.id)) {
+                this.firstApplied.set(fault.id, Date.now())
+            }
+        }
+        const endedAt = (): number | undefined => (fault.until <= Date.now() ? fault.until : undefined)
+        return { faultId: fault.id, answer: fault.rule.answer, applied, endedAt }
+    }
+
+    private end(fault: ActiveFault): void {
+        fault.until = Math.min(fault.until, Date.now())
     }
 
     private take(request: FaultedRequest, hit: Hit, { appliesNow = true } = {}): ActiveFault | undefined {

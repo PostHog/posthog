@@ -3,11 +3,12 @@ import { existsSync, mkdirSync, realpathSync } from 'fs'
 import os from 'os'
 import path from 'path'
 import { setTimeout as sleep } from 'timers/promises'
+import { pathToFileURL } from 'url'
 
 import { waitForExpect } from '~/tests/helpers/expectations'
 import { isPortFree } from '~/tests/helpers/service-process'
 
-import { Profile, ROLE_RESTART_BACKOFF_MS } from '../cards'
+import { Liveness, Profile, ROLE_RESTART_BACKOFF_MS } from '../cards'
 import { Aws, awsCli } from '../cloud/aws'
 import type { RunManifest } from '../cloud/lease'
 import type { CpuPoint } from '../judge/bars'
@@ -15,17 +16,20 @@ import type { DriveWindow } from '../judge/measurements'
 import type { WriterSample } from '../probe/writer-probe'
 import { FaultHold, FaultRule } from '../provider-edge'
 import { EdgeProcess, startEdgeProcess } from '../provider-edge/process'
+import type { Routing } from '../valves/valves'
 import { FailoverJournal, FailoverOptions, failOver, sqlIdentityOf } from './failover'
 import { nameOf } from './identity'
 import { ProbeProcess, startProbeProcess } from './probe-process'
 import { StackConflictError, holdRunLock, planCleanup, readProcs, strangerConflict, terminate } from './processes'
 import {
     ConsumerGroup,
+    READS_THROUGH_EDGE,
     Replicas,
     Role,
     RoleId,
     RoleSpec,
     configHashOf,
+    configurationSetsOf,
     consumerGroupsOf,
     intakeTopicsOf,
     portOf,
@@ -45,6 +49,7 @@ import {
     groupMembers,
     missingTemplates,
     postgresServersOf,
+    readUrlOf,
     rolesNotReady,
     seekToEnd,
     serviceImagesOf,
@@ -53,7 +58,7 @@ import {
     terminateRoleConnections,
     untilMigrated,
 } from './stack'
-import { RoleExit, createSupervisor } from './supervisor'
+import { RoleExit, RoleTermination, createSupervisor } from './supervisor'
 import {
     WORKFLOWS_ADAPTER,
     Wiring,
@@ -69,11 +74,7 @@ export type { RoleExit } from './supervisor'
 
 export interface Environment {
     up(signal: AbortSignal): Promise<void>
-    reset(
-        settings: Profile['settings'],
-        replicas?: Replicas,
-        through?: { cyclotronThroughEdge?: boolean }
-    ): Promise<void>
+    reset(settings: Profile['settings'], replicas?: Replicas, options?: ResetOptions): Promise<void>
     edgeUrl(): string
     role(name: Role): RoleHandle
     roles(): RoleHandle[]
@@ -81,11 +82,15 @@ export interface Environment {
     dependencyHealth(): Promise<{ healthy: boolean; down: ProbeFailure[] }>
     runConfig(): Promise<RunConfig>
     exits(): RoleExit[]
+    readBytes?(): Promise<{ at: number; bytes: number } | undefined>
     groupLag(group: string): Promise<number>
     wiring(signal: AbortSignal): Promise<Wiring>
     writerCpu(manifest: RunManifest, window: DriveWindow, signal: AbortSignal): Promise<CpuPoint[]>
     down(): Promise<void>
 }
+
+// How the roles start: which of their databases they reach through the edge, and whether a probe kills them.
+export type ResetOptions = Partial<Routing> & { liveness?: Liveness }
 
 export type RunConfig = { configHash: string | null; services: string[] | null }
 
@@ -93,6 +98,7 @@ export type RoleHandle = { name: Role; replica: number; url: string; metricsUrl:
 
 export type Action =
     | { kind: 'kill'; role: Role }
+    | { kind: 'terminate'; role: Role; graceMs: number }
     | { kind: 'freeze'; role: Role }
     | { kind: 'pg.terminate'; share: number }
     | { kind: 'edge.fault'; rule: FaultRule }
@@ -102,13 +108,15 @@ export type Action =
           holdMs: number
           commits: () => readonly WriterSample[]
           signal: AbortSignal
+          warmReader: boolean
       }
 
-export type Actuation = FaultHold & { journal?(): FailoverJournal; refused?(): boolean }
+export type Actuation = FaultHold & { journal?(): FailoverJournal & { exit?: RoleTermination }; refused?(): boolean }
 
 const NODEJS_DIR = realpathSync(path.resolve(__dirname, '..', '..', '..'))
 const REPO_ROOT = path.dirname(NODEJS_DIR)
-const TSX = path.join(NODEJS_DIR, 'node_modules', '.bin', 'tsx')
+const TSX_LOADER = path.join(NODEJS_DIR, 'node_modules', 'tsx', 'dist', 'loader.mjs')
+export const ROLE_COMMAND = { command: process.execPath, args: ['--import', pathToFileURL(TSX_LOADER).href] }
 const EDGE_PORT = 4566
 const EDGE = { port: EDGE_PORT, owner: 'provider edge' }
 const TEMPLATES_WITHIN_MS = 120_000
@@ -216,14 +224,15 @@ export function createEnvironment({
     let stateDir = defaultStateDir(env)
     const secrets = secretsOf(env)
     const supervisor = createSupervisor({
-        command: TSX,
-        args: ['src/index.ts'],
+        command: ROLE_COMMAND.command,
+        args: [...ROLE_COMMAND.args, 'src/index.ts'],
         cwd: NODEJS_DIR,
         logDir: stateDir,
         graceMs: STOP_GRACE_MS,
         restartBackoffMs: ROLE_RESTART_BACKOFF_MS,
     })
     let edge: EdgeProcess | undefined
+    let readsThroughEdge = false
     let probing: { edgeUrl: string | undefined; probes: ProbeProcess } | undefined
     let postgresServers = [postgresUrl]
     let cyclotronUrl = STACK.cyclotronNodeUrl
@@ -235,8 +244,8 @@ export function createEnvironment({
 
     return {
         async up(signal) {
-            if (!existsSync(TSX)) {
-                throw new Error(`No tsx at ${TSX}; install the nodejs package first.`)
+            if (!existsSync(TSX_LOADER)) {
+                throw new Error(`No tsx at ${TSX_LOADER}; install the nodejs package first.`)
             }
             mkdirSync(stateDir, { recursive: true })
             stateDir = realpathSync(stateDir)
@@ -249,10 +258,10 @@ export function createEnvironment({
             }
         },
 
-        async reset(settings, replicas = {}, through = {}) {
+        async reset(settings, replicas = {}, options = {}) {
             const edge = startedEdge('reset')
             try {
-                await resetRoles(edge, settings, replicas, through.cyclotronThroughEdge === true)
+                await resetRoles(edge, settings, replicas, options)
             } catch (error) {
                 await stop()
                 throw error
@@ -284,6 +293,8 @@ export function createEnvironment({
                     gone.catch(() => undefined)
                     return { observed: () => gone, release: () => Promise.resolve() }
                 }
+                case 'terminate':
+                    return supervisor.terminate({ role: action.role, replica: 0 }, action.graceMs)
                 case 'freeze':
                     return supervisor.freeze({ role: action.role, replica: 0 }, FREEZE_OBSERVED_WITHIN_MS)
                 case 'pg.terminate': {
@@ -307,6 +318,7 @@ export function createEnvironment({
                         holdMs: action.holdMs,
                         commits: action.commits,
                         signal: action.signal,
+                        warmReader: action.warmReader,
                     })
             }
         },
@@ -317,6 +329,8 @@ export function createEnvironment({
         }),
 
         exits: (): RoleExit[] => supervisor.exits(),
+
+        readBytes: async () => (readsThroughEdge && edge ? await edge.pgReadBytes() : undefined),
 
         groupLag: (group) => groupLag(group, docker),
 
@@ -347,20 +361,31 @@ export function createEnvironment({
         edge: EdgeProcess,
         settings: Profile['settings'],
         replicas: Replicas,
-        cyclotronThroughEdge: boolean
+        { cyclotronThroughEdge, readerThroughEdge, liveness }: ResetOptions
     ): Promise<void> {
         const exitsBefore = supervisor.exits().length
         const joined = await kafkaGroups(docker).then(scenarioGroupsOf, () => [])
         await supervisor.stop()
         const direct = roleSpecs(env, edge, secrets, stateDir, settings, sesRateLimiterValkey, replicas)
-        const specs = cyclotronThroughEdge
-            ? roleSpecs(env, edge, secrets, stateDir, settings, sesRateLimiterValkey, replicas, {
-                  urls: await proxiesOf(edge.pgProxyOf, direct),
-                  fallback: STACK.cyclotronNodeUrl,
-              })
-            : direct
+        const reader = direct.find(({ role }) => role === READS_THROUGH_EDGE)
+        const specs =
+            cyclotronThroughEdge || readerThroughEdge
+                ? roleSpecs(env, edge, secrets, stateDir, settings, sesRateLimiterValkey, replicas, {
+                      cyclotron: cyclotronThroughEdge
+                          ? { urls: await proxiesOf(edge.pgProxyOf, direct), fallback: STACK.cyclotronNodeUrl }
+                          : undefined,
+                      reader:
+                          readerThroughEdge && reader
+                              ? {
+                                    proxy: await edge.pgReaderOf(readUrlOf(reader)),
+                                    upstream: readUrlOf(reader),
+                                }
+                              : undefined,
+                  })
+                : direct
         running = specs
         launched = specs
+        readsThroughEdge = readerThroughEdge === true && reader !== undefined
         await createTopics(intakeTopicsOf(specs), docker)
         const groups = unionOf(consumerGroupsOf(specs), joined)
         await waitForExpect(
@@ -376,6 +401,7 @@ export function createEnvironment({
             PROBE_INTERVAL_MS
         )
         await edge.clearFaults()
+        await edge.setConfigurationSets(configurationSetsOf(direct[0].env))
         postgresServers = postgresServersOf(specs[0], postgresUrl)
         cyclotronUrl = cyclotronUrlOf(specs[0])
         await deleteUnfinishedJobs(cyclotronUrl)
@@ -384,7 +410,7 @@ export function createEnvironment({
             await seekToEnd(group, docker)
         }
         await refuseHeldPorts(portsOf(specs))
-        await supervisor.start(specs)
+        await supervisor.start(specs, liveness)
         await untilHealthy(specs, exitsBefore)
     }
 
@@ -472,6 +498,7 @@ export function createEnvironment({
             trackingKeys: secrets.encryptionSaltKeys,
             caDir: path.join(stateDir, 'edge-ca'),
             feedbackUrl: `http://127.0.0.1:${portOf({ role: 'cdp-api', replica: 0 })}/public/m/ses_webhook`,
+            configurationSets: configurationSetsOf(env),
         })
         const specs = roleSpecs(env, edge, secrets, stateDir, {}, sesRateLimiterValkey)
         running = specs

@@ -1,5 +1,5 @@
 id: ses-ambiguous-send
-version: 2
+version: 3
 clock: real
 profile: synthetic
 seed: 6
@@ -43,10 +43,12 @@ convergeWithin: 2m
 invariants:
     - name: at_least_once
     - name: duplicate_sends
+    - name: resent_after_possible_send
     - name: refused_at_intake
     - name: no_loss
 gates:
     duplicate_sends: 0
+    resent_after_possible_send: 0
     refused_at_intake: 0
 measure:
     - name: role_cpu_seconds

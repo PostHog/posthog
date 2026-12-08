@@ -32,6 +32,8 @@ import { teamLogic } from 'scenes/teamLogic'
 
 import { PreflightStatus, PropertyDefinition, PropertyDefinitionType, Realm } from '~/types'
 
+import { messagingTemplatesList } from 'products/messaging/frontend/generated/api'
+import type { MessageTemplateApi } from 'products/messaging/frontend/generated/api.schemas'
 import {
     EMAIL_DOCUMENT_DESIGN_KEY,
     EmailDocument,
@@ -42,6 +44,7 @@ import {
     starterEmailDoc,
     withoutEmailDocument,
 } from 'products/workflows/frontend/EmailDocumentEditor/emailDocument'
+import type { EmailVariableSyntax } from 'products/workflows/frontend/EmailDocumentEditor/emailVariables'
 import type { EmailDocumentConversion } from 'products/workflows/frontend/EmailDocumentEditor/unlayerToEmailDocument'
 import { NEW_TEMPLATE } from 'products/workflows/frontend/TemplateLibrary/constants'
 import { MessageTemplate } from 'products/workflows/frontend/TemplateLibrary/types'
@@ -157,6 +160,7 @@ function exportEditorHtml(editor: Editor): Promise<{ html: string; design: JSONT
             let design = data.design
             try {
                 // A save drops the undefined keys Unlayer exports, so an unnormalized export never equals it.
+                // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                 design = JSON.parse(JSON.stringify(design))
             } catch {}
             resolve({ ...data, design })
@@ -344,15 +348,45 @@ function newEditorKeepsHtml(
     return editor.keepOwnPlainText({ checkOnly: !markOwnText }) === true
 }
 
+/** A destination's email is a Hog template, so a brace in its css has to be escaped. */
+function sentHtmlAndDesign(
+    type: EmailTemplaterType,
+    { html, design }: { html: string; design: JSONTemplate }
+): { html: string; design: JSONTemplate } {
+    if (type !== 'email' || !html) {
+        return { html, design }
+    }
+    const sentHtml = escapeHTMLStringCurlies(html)
+    const document = (design as Record<string, any> | null)?.[EMAIL_DOCUMENT_DESIGN_KEY]
+    // The document keeps the html it was saved with, and an html that differs marks the document as out of date. Only
+    // the new editor's own export carries a document with this html; the old editor can hand back a stale one.
+    return {
+        html: sentHtml,
+        design:
+            document?.html === html
+                ? ({ ...design, [EMAIL_DOCUMENT_DESIGN_KEY]: { ...document, html: sentHtml } } as JSONTemplate)
+                : design,
+    }
+}
+
+export function htmlAsSent(type: EmailTemplaterType, html: string): string {
+    if (type !== 'email') {
+        return html
+    }
+    // Undoes the save's escape over the same parts it escaped, so a brace in the copy keeps its meaning.
+    return html.includes('\\{') ? mapHogCodeText(html, (text) => text.replace(/\\\{/g, '{')) : html
+}
+
 function emailWithEdit(
     { type }: Pick<EmailTemplaterLogicProps, 'type'>,
     template: EmailTemplate,
-    { html, design }: { html: string; design: JSONTemplate },
+    exportedHtml: { html: string; design: JSONTemplate },
     exported: { text: string }
 ): EmailTemplate {
+    const { html, design } = sentHtmlAndDesign(type, exportedHtml)
     return {
         ...template,
-        html: type !== 'email' ? html : escapeHTMLStringCurlies(html),
+        html,
         text: plainTextForEdit(exported, design, template),
         design,
     }
@@ -495,6 +529,7 @@ export interface emailTemplaterLogicValues {
     featureFlags: FeatureFlagsSet // featureFlagLogic
     preflight: PreflightStatus | null // preflightLogic
     currentProjectId: number | string // teamLogic
+    currentTeamIdStrict: number | string // teamLogic
     activeContentTab: 'plaintext' | 'visual'
     appliedTemplate: MessageTemplate | null
     convertedEmailDocument: EmailDocument | null
@@ -513,6 +548,7 @@ export interface emailTemplaterLogicValues {
     emailTemplateTouched: boolean
     emailTemplateTouches: Record<string, boolean>
     emailTemplateValidationErrors: DeepPartialMap<EmailTemplate, ValidationErrorType>
+    emailVariableSyntax: EmailVariableSyntax
     hiddenAdvancedFields: EmailMetaField[]
     isEmailEditorReady: boolean
     isEmailTemplateSubmitting: boolean
@@ -529,7 +565,7 @@ export interface emailTemplaterLogicValues {
     prefersOldEmailEditor: boolean
     revealedAdvancedFields: EmailMetaFieldKey[]
     showEmailTemplateErrors: boolean
-    templates: MessageTemplate[]
+    templates: MessageTemplateApi[]
     templatesLoading: boolean
     templatingEngine: 'hog' | 'liquid'
     unlayerEditorProjectId: 275430 | undefined
@@ -595,10 +631,10 @@ export interface emailTemplaterLogicActions {
         errorObject?: any
     }
     loadTemplatesSuccess: (
-        templates: MessageTemplate[],
+        templates: MessageTemplateApi[],
         payload?: any
     ) => {
-        templates: MessageTemplate[]
+        templates: MessageTemplateApi[]
         payload?: any
     }
     onEmailEditorReady: () => {
@@ -700,7 +736,8 @@ export interface emailTemplaterLogicMeta {
                   id: string
               }
             | undefined
-        documentEditorOffered: (featureFlags: FeatureFlagsSet, arg: EmailTemplaterType) => boolean
+        documentEditorOffered: (featureFlags: FeatureFlagsSet) => boolean
+        emailVariableSyntax: (arg: EmailTemplaterType) => EmailVariableSyntax
         needsEmailConversion: (
             documentEditorOffered: boolean,
             prefersOldEmailEditor: boolean,
@@ -736,7 +773,14 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
     props({} as EmailTemplaterLogicProps),
     path(['scenes', 'hog-functions', 'email-templater', 'emailTemplaterLogic']),
     connect(() => ({
-        values: [preflightLogic, ['preflight'], teamLogic, ['currentProjectId'], featureFlagLogic, ['featureFlags']],
+        values: [
+            preflightLogic,
+            ['preflight'],
+            teamLogic,
+            ['currentProjectId', 'currentTeamIdStrict'],
+            featureFlagLogic,
+            ['featureFlags'],
+        ],
     })),
     actions({
         setEmailEditorRef: (emailEditorRef: EditorRef | null) => ({ emailEditorRef }),
@@ -868,12 +912,16 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
         ],
     }),
 
-    loaders(() => ({
+    loaders(({ values }) => ({
         templates: [
-            [] as MessageTemplate[],
+            [] as MessageTemplateApi[],
             {
                 loadTemplates: async () => {
-                    const response = await api.messaging.getTemplates()
+                    // The editor only asks whether any template exists; the picker loads its own pages.
+                    const response = await messagingTemplatesList(String(values.currentTeamIdStrict), {
+                        basic: true,
+                        limit: 1,
+                    })
                     return response.results
                 },
             },
@@ -928,9 +976,13 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                 emailMediaLibraryEnabled ? { id: `project-${currentProjectId}` } : undefined,
         ],
         documentEditorOffered: [
-            (s) => [s.featureFlags, (_, props: EmailTemplaterLogicProps) => props.type],
-            (featureFlags: Record<string, any>, type: EmailTemplaterType): boolean =>
-                !!featureFlags[FEATURE_FLAGS.WORKFLOWS_EMAIL_DOCUMENT_EDITOR] && type !== 'email',
+            (s) => [s.featureFlags],
+            (featureFlags: Record<string, any>): boolean =>
+                !!featureFlags[FEATURE_FLAGS.WORKFLOWS_EMAIL_DOCUMENT_EDITOR],
+        ],
+        emailVariableSyntax: [
+            () => [(_, props: EmailTemplaterLogicProps) => props.type],
+            (type: EmailTemplaterType): EmailVariableSyntax => (type === 'email' ? 'hog' : 'liquid'),
         ],
         needsEmailConversion: [
             (s) => [
@@ -1050,7 +1102,9 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                 }
 
                 cache.lastEditorDesign = htmlData.design
-                props.onChange(emailWithEdit(props, formValues, htmlData, textData))
+                const edit = emailWithEdit(props, formValues, htmlData, textData)
+                cache.lastSentDesign = edit.design
+                props.onChange(edit)
                 actions.setIsModalOpen(false)
             },
         },
@@ -1074,7 +1128,7 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
             if (props.layout !== 'inline' && !values.isModalOpen) {
                 return
             }
-            const html = value.html ?? ''
+            const html = htmlAsSent(props.type, value.html ?? '')
             if (values.emailConversion && cache.lastConvertedHtml === html) {
                 return
             }
@@ -1084,7 +1138,11 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
             try {
                 const { unlayerToEmailDocument } =
                     await import('products/workflows/frontend/EmailDocumentEditor/unlayerToEmailDocument')
-                conversion = unlayerToEmailDocument(editorDesignForEmail(value), html, plainTextFromOutside(value))
+                conversion = unlayerToEmailDocument(
+                    editorDesignForEmail({ ...value, html }),
+                    html,
+                    plainTextFromOutside(value)
+                )
             } catch (error) {
                 posthog.captureException(error)
                 conversion = { document: null, unsupported: ['a design this editor can’t read'], notKept: [] }
@@ -1233,8 +1291,12 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                 }
                 return
             }
+            if (read < session.lastReadHandedOver) {
+                return
+            }
             cache.pendingDesignEdit = false
             actions.setLatestEditUnsaved(false)
+            session.lastReadHandedOver = read
 
             cache.baselineConfirmedBy = editor
             // Only real changes propagate - an export identical to the last known editor state is a
@@ -1246,7 +1308,10 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
             // The user now owns the canvas: if an external editor later reverts to a design we once
             // pushed in, it must load again rather than be skipped as already applied.
             cache.lastLoadedExternalDesign = null
-            props.onChange(emailWithEdit(props, values.emailTemplate, htmlData, textData))
+            const edit = emailWithEdit(props, values.emailTemplate, htmlData, textData)
+            // A destination email saves its css escaped, so what comes back differs from the editor's own export.
+            cache.lastSentDesign = edit.design
+            props.onChange(edit)
         },
 
         setEmailTemplateValue: ({ name, value }) => {
@@ -1440,6 +1505,11 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                 if (cache.designEdits !== editsBeforeExport) {
                     continue
                 }
+                // A test send, Save and the edit debounce can read at once. A read that started before one already
+                // handed over holds an older canvas, and would put the older email back.
+                if (read < session.lastReadHandedOver) {
+                    return
+                }
                 cache.pendingDesignEdit = false
                 session.lastReadHandedOver = read
                 actions.setLatestEditUnsaved(false)
@@ -1447,9 +1517,11 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                 if (!objectsEqual(htmlData.design, cache.lastEditorDesign)) {
                     cache.lastEditorDesign = htmlData.design
                     cache.lastLoadedExternalDesign = null
+                    const edit = emailWithEdit(props, values.emailTemplate, htmlData, textData)
+                    cache.lastSentDesign = edit.design
                     // The form hands it back only on the next render, which is too late for a copy made right now.
-                    cache.flushedTemplate = emailWithEdit(props, values.emailTemplate, htmlData, textData)
-                    props.onChange(cache.flushedTemplate)
+                    cache.flushedTemplate = edit
+                    props.onChange(edit)
                 }
             }
         },
@@ -1579,6 +1651,7 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
             cache.pendingDesignEdit = false
             cache.flushFailed = false
             cache.lastEditorDesign = undefined
+            cache.lastSentDesign = undefined
             cache.lastConvertedHtml = undefined
             cache.lastLoadedExternalDesign = undefined
             cache.baselineConfirmedBy = null
@@ -1616,6 +1689,7 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                     design &&
                     !(values.usesDocumentEditor && !emailDocumentFromValue(props.value).document) &&
                     !objectsEqual(design, cache.lastEditorDesign) &&
+                    !objectsEqual(design, cache.lastSentDesign) &&
                     !objectsEqual(design, cache.lastLoadedExternalDesign)
                 ) {
                     // lastEditorDesign is set pre-load so the design:updated echo of this load is
@@ -1674,24 +1748,25 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
 ])
 
 function escapeHTMLStringCurlies(htmlString: string): string {
+    return mapHogCodeText(htmlString, (text) => text.replace(/{/g, '\\{'))
+}
+
+/** Rewrites the text of style and script elements and comments, the parts of a Hog template that aren't copy. */
+function mapHogCodeText(htmlString: string, map: (text: string) => string): string {
     const parser = new DOMParser()
     const doc = parser.parseFromString(htmlString, 'text/html')
-
-    function escapeCurlyBraces(text: string): string {
-        return text.replace(/{/g, '\\{')
-    }
 
     function processNode(node: Node): void {
         if (node.nodeType === Node.ELEMENT_NODE) {
             const element = node as HTMLElement
             if (element.tagName === 'STYLE' || element.tagName === 'SCRIPT') {
-                element.textContent = escapeCurlyBraces(element.textContent || '')
+                element.textContent = map(element.textContent || '')
             } else {
                 Array.from(node.childNodes).forEach(processNode)
             }
         } else if (node.nodeType === Node.COMMENT_NODE) {
             const commentContent = (node as Comment).nodeValue || ''
-            ;(node as Comment).nodeValue = escapeCurlyBraces(commentContent)
+            ;(node as Comment).nodeValue = map(commentContent)
         }
     }
 

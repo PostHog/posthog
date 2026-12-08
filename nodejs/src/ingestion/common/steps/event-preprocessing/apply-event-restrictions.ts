@@ -26,9 +26,9 @@ export type RoutingConfig = {
      * spread the load.
      *
      * Required, so that a new pipeline has to answer it rather than inherit
-     * a default. The answer is the repository the pipeline holds: a
-     * `PersonRepository` writes, a `PersonReadRepository` does not, and a
-     * pipeline that takes neither does not touch persons at all.
+     * a default. The answer is what the pipeline holds: a `PersonsStore`
+     * writes, a `PersonReadRepository` does not, and a pipeline that takes
+     * neither does not touch persons at all.
      */
     pipelineWritesPersons: boolean
 }

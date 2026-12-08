@@ -57,7 +57,7 @@ import {
 } from 'products/workflows/frontend/generated/api'
 import type { EmailDraftRequestApi } from 'products/workflows/frontend/generated/api.schemas'
 
-import type { ResourceEditedEvent, UserBasicType, UserType } from '../../../../frontend/src/types'
+import type { ResourceEditedEvent, UserType } from '../../../../frontend/src/types'
 import {
     confirmCreateAsBroadcast,
     loadBroadcastConversionCandidates,
@@ -108,6 +108,14 @@ import {
     needsSandboxSender,
     sandboxSenderAllowed,
 } from './hogflows/steps/email/emailStepVariants'
+import {
+    SlackRecipientMode,
+    TEMPLATE_ID_BY_MODE,
+    droppedSlackSettings,
+    savesOutput,
+    slackRecipientMode,
+    switchSlackStep,
+} from './hogflows/steps/slackRecipientMode'
 import { getTemplatingError } from './hogflows/steps/templatingError'
 import { HogFlowActionSchema, isFunctionAction, isTriggerFunction } from './hogflows/steps/types'
 import {
@@ -144,6 +152,7 @@ export interface WorkflowLogicProps {
     messageTemplateId?: string
     draftSource?: string
     entrySource?: string
+    entryAttemptId?: string
 }
 
 /** Gives the workflow's name to the scene logic, which reports it as a recent and cannot import this logic back. */
@@ -239,12 +248,21 @@ export const NEW_WORKFLOW: HogFlow = {
 
 // Step types that depend on person data and so cannot run for person-less (row-scoped)
 // data-warehouse-table triggers. Module-scoped to avoid reallocating on every selector recompute.
-export const PERSON_DEPENDENT_ACTION_TYPES = new Set(['wait_until_condition', 'random_cohort_branch'])
+export const PERSON_DEPENDENT_ACTION_TYPES = new Set(['wait_until_condition', 'random_cohort_branch', 'ab_test'])
 
 // Trigger types whose runs have no person attached: a synced warehouse row, a materialized view
 // row, and an internal event are all things no PostHog person is attached to. Keep in sync with
 // the backend's ROW_SCOPED_TRIGGER_TYPES, which is the authoritative check.
 export const ROW_SCOPED_TRIGGER_TYPES = new Set(['data-warehouse-table', 'data-warehouse-view', 'internal-event'])
+
+// An A/B test keys each arm on the person, so every run needs one. Saving doesn't check this on the
+// backend; publishing does.
+export function triggerAlwaysHasPerson(config: TriggerAction['config'] | undefined): boolean {
+    if (config?.type === 'batch') {
+        return [undefined, null, 'persons'].includes(config.filters?.audience_type)
+    }
+    return config?.type === 'event' || config?.type === 'cohort'
+}
 
 type EmailTemplateCopy = {
     template: MessageTemplateApi | null
@@ -547,8 +565,12 @@ export interface workflowLogicValues {
     externallyEdited: boolean
     hasStagedDraft: boolean
     hasUnsavedChanges: boolean
+    hogFunctionTemplateIdsLoading: string[]
+    hogFunctionTemplateListLoading: boolean
+    hogFunctionTemplateLoading: (templateId: string) => boolean
     hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>
     hogFunctionTemplatesByIdLoading: boolean
+    hogFunctionTemplatesByIdSource: Record<string, HogFunctionTemplateType>
     isAutoSave: boolean
     isAutoSavePending: boolean
     isRowScopedTrigger: boolean
@@ -652,6 +674,9 @@ export interface workflowLogicActions {
     enableBlocked: () => {
         value: true
     }
+    hogFunctionTemplateLookupFailed: (templateIds: string[]) => {
+        templateIds: string[]
+    }
     keepMyWorkflowVersion: () => {
         value: true
     }
@@ -672,6 +697,9 @@ export interface workflowLogicActions {
     ) => {
         aiEmailDraft: AiEmailDraftResult
         payload?: EmailDraftRequestApi
+    }
+    loadHogFunctionTemplateOnce: (templateId: string) => {
+        templateId: string
     }
     loadHogFunctionTemplatesById: () => any
     loadHogFunctionTemplatesByIdFailure: (
@@ -697,14 +725,10 @@ export interface workflowLogicActions {
         errorObject?: any
     }
     loadMissingHogFunctionTemplatesSuccess: (
-        hogFunctionTemplatesById: {
-            [x: string]: HogFunctionTemplateType
-        },
+        hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>,
         payload?: string[]
     ) => {
-        hogFunctionTemplatesById: {
-            [x: string]: HogFunctionTemplateType
-        }
+        hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>
         payload?: string[]
     }
     loadWorkflow: () => any
@@ -716,1912 +740,10 @@ export interface workflowLogicActions {
         errorObject?: any
     }
     loadWorkflowSuccess: (
-        originalWorkflow:
-            | HogFlow
-            | {
-                  abort_action?: string | undefined
-                  actions: (
-                      | {
-                            config: {
-                                conditions: {
-                                    filters: {
-                                        actions?: any[] | undefined
-                                        events?: any[] | undefined
-                                        properties?:
-                                            | {
-                                                  type: 'AND' | 'OR'
-                                                  values: {
-                                                      type: 'AND' | 'OR'
-                                                      values: any[]
-                                                  }[]
-                                              }
-                                            | any[]
-                                            | undefined
-                                    }
-                                    name?: string | undefined
-                                }[]
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'conditional_branch'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                delay_duration?: string | undefined
-                                delay_until?:
-                                    | {
-                                          bytecode?: any
-                                          bytecode_error?: string | undefined
-                                          expression: string
-                                          fallback_timezone?: string | null | undefined
-                                          offset?: string | undefined
-                                          timezone?: string | null | undefined
-                                          use_person_timezone?: boolean | undefined
-                                      }
-                                    | undefined
-                                max_delay_duration?: string | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'delay'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                inputs: {
-                                    email: {
-                                        templating?: 'hog' | 'liquid' | undefined
-                                        value: {
-                                            design?: any
-                                            html?: string | undefined
-                                            preheader?: string | undefined
-                                            subject?: string | undefined
-                                            text?: string | undefined
-                                            to?:
-                                                | {
-                                                      email: string
-                                                      name?: string | undefined
-                                                  }
-                                                | undefined
-                                        }
-                                    }
-                                }
-                                message_category_id?: string | null | undefined
-                                message_category_type?: 'marketing' | 'transactional' | null | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'email_sandbox'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                reason?: string | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'exit'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                inputs: Record<
-                                    string,
-                                    {
-                                        bytecode?: any
-                                        order?: number | undefined
-                                        secret?: boolean | undefined
-                                        templating?: 'hog' | 'liquid' | undefined
-                                        value: any
-                                    }
-                                >
-                                mappings?:
-                                    | {
-                                          disabled?: boolean | undefined
-                                          filters?: any
-                                          inputs?:
-                                              | Record<
-                                                    string,
-                                                    {
-                                                        bytecode?: any
-                                                        order?: number | undefined
-                                                        secret?: boolean | undefined
-                                                        templating?: 'hog' | 'liquid' | undefined
-                                                        value: any
-                                                    }
-                                                >
-                                              | null
-                                              | undefined
-                                          inputs_schema?:
-                                              | {
-                                                    choices?:
-                                                        | {
-                                                              label: string
-                                                              value: string
-                                                          }[]
-                                                        | undefined
-                                                    default?: any
-                                                    description?: string | undefined
-                                                    hidden?: boolean | undefined
-                                                    integration?: string | undefined
-                                                    integration_field?: string | undefined
-                                                    integration_key?: string | undefined
-                                                    key: string
-                                                    label: string
-                                                    required?: boolean | undefined
-                                                    requiredScopes?: string | undefined
-                                                    requires_field?: string | undefined
-                                                    secret?: boolean | undefined
-                                                    templating?: boolean | undefined
-                                                    type:
-                                                        | 'boolean'
-                                                        | 'choice'
-                                                        | 'customer_analytics_account_properties'
-                                                        | 'customer_analytics_account_relationships'
-                                                        | 'dictionary'
-                                                        | 'email'
-                                                        | 'integration'
-                                                        | 'integration_field'
-                                                        | 'integration_multi'
-                                                        | 'json'
-                                                        | 'native_email'
-                                                        | 'non_failure_status_codes'
-                                                        | 'number'
-                                                        | 'posthog_assignee'
-                                                        | 'posthog_business_hours'
-                                                        | 'posthog_survey'
-                                                        | 'posthog_ticket_tags'
-                                                        | 'replay_vision_scan'
-                                                        | 'signals_scout'
-                                                        | 'string'
-                                                        | 'task_mcp_installations'
-                                                        | 'task_model'
-                                                        | 'task_repository'
-                                                        | 'task_skills'
-                                                }[]
-                                              | undefined
-                                          name: string
-                                      }[]
-                                    | undefined
-                                template_id: string
-                                template_uuid?: string | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'function'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                inputs: Record<
-                                    string,
-                                    {
-                                        bytecode?: any
-                                        order?: number | undefined
-                                        secret?: boolean | undefined
-                                        templating?: 'hog' | 'liquid' | undefined
-                                        value: any
-                                    }
-                                >
-                                message_category_id?: string | null | undefined
-                                message_category_type?: 'marketing' | 'transactional' | undefined
-                                sensitive?: boolean | undefined
-                                skip_frequency_cap?: boolean | undefined
-                                template_id: 'template-email'
-                                template_uuid?: string | undefined
-                                tracking_enabled?: boolean | undefined
-                                utm_params?:
-                                    | {
-                                          utm_campaign?: string | undefined
-                                          utm_content?: string | undefined
-                                          utm_medium?: string | undefined
-                                          utm_source?: string | undefined
-                                      }
-                                    | undefined
-                                utm_params_from_default?:
-                                    | ('utm_campaign' | 'utm_content' | 'utm_medium' | 'utm_source')[]
-                                    | undefined
-                                utm_tags_enabled?: boolean | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'function_email'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                inputs: Record<
-                                    string,
-                                    {
-                                        bytecode?: any
-                                        order?: number | undefined
-                                        secret?: boolean | undefined
-                                        templating?: 'hog' | 'liquid' | undefined
-                                        value: any
-                                    }
-                                >
-                                message_category_id?: string | undefined
-                                message_category_type?: 'marketing' | 'transactional' | undefined
-                                sensitive?: boolean | undefined
-                                template_id: 'template-native-push'
-                                template_uuid?: string | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'function_push'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                inputs: Record<
-                                    string,
-                                    {
-                                        bytecode?: any
-                                        order?: number | undefined
-                                        secret?: boolean | undefined
-                                        templating?: 'hog' | 'liquid' | undefined
-                                        value: any
-                                    }
-                                >
-                                message_category_id?: string | undefined
-                                message_category_type?: 'marketing' | 'transactional' | undefined
-                                template_id: 'template-twilio'
-                                template_uuid?: string | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'function_sms'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                cohorts: {
-                                    name?: string | undefined
-                                    percentage: number
-                                }[]
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'random_cohort_branch'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config:
-                                | {
-                                      type: 'api'
-                                  }
-                                | {
-                                      type: 'schedule'
-                                  }
-                                | {
-                                      filters: {
-                                          all_roles_unassigned?: boolean | undefined
-                                          assigned_to_user_ids?: number[] | undefined
-                                          assignment_status?: 'all' | 'assigned' | 'unassigned' | undefined
-                                          audience_type?: 'accounts' | 'persons' | undefined
-                                          properties: any[]
-                                          tag_names?: string[] | undefined
-                                      }
-                                      type: 'batch'
-                                  }
-                                | {
-                                      filters: {
-                                          actions?: any[] | undefined
-                                          events?: any[] | undefined
-                                          filter_test_accounts?: boolean | undefined
-                                          properties?: any[] | undefined
-                                      }
-                                      type: 'event'
-                                  }
-                                | {
-                                      filters: {
-                                          events: any[]
-                                          properties?: any[] | undefined
-                                          source: 'internal-events'
-                                      }
-                                      type: 'internal-event'
-                                  }
-                                | {
-                                      cohort_id: number | null
-                                      transition: 'entered' | 'left'
-                                      type: 'cohort'
-                                  }
-                                | {
-                                      filters: {
-                                          properties?: any[] | undefined
-                                      }
-                                      key_property?: string | undefined
-                                      table_name: string
-                                      type: 'data-warehouse-table'
-                                  }
-                                | {
-                                      filters: {
-                                          properties?: any[] | undefined
-                                      }
-                                      key_property?: string | undefined
-                                      table_name: string
-                                      type: 'data-warehouse-view'
-                                  }
-                                | {
-                                      inputs: Record<
-                                          string,
-                                          {
-                                              bytecode?: any
-                                              order?: number | undefined
-                                              secret?: boolean | undefined
-                                              templating?: 'hog' | 'liquid' | undefined
-                                              value: any
-                                          }
-                                      >
-                                      template_id: string
-                                      template_uuid?: string | undefined
-                                      type: 'manual'
-                                  }
-                                | {
-                                      inputs: Record<
-                                          string,
-                                          {
-                                              bytecode?: any
-                                              order?: number | undefined
-                                              secret?: boolean | undefined
-                                              templating?: 'hog' | 'liquid' | undefined
-                                              value: any
-                                          }
-                                      >
-                                      template_id: string
-                                      template_uuid?: string | undefined
-                                      type: 'tracking_pixel'
-                                  }
-                                | {
-                                      inputs: Record<
-                                          string,
-                                          {
-                                              bytecode?: any
-                                              order?: number | undefined
-                                              secret?: boolean | undefined
-                                              templating?: 'hog' | 'liquid' | undefined
-                                              value: any
-                                          }
-                                      >
-                                      template_id: string
-                                      template_uuid?: string | undefined
-                                      type: 'webhook'
-                                  }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'trigger'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                condition: {
-                                    filters?:
-                                        | {
-                                              actions?: any[] | undefined
-                                              events?: any[] | undefined
-                                              properties?: any[] | undefined
-                                          }
-                                        | null
-                                        | undefined
-                                    name?: string | undefined
-                                }
-                                events?:
-                                    | {
-                                          filters?:
-                                              | {
-                                                    actions?: any[] | undefined
-                                                    events?: any[] | undefined
-                                                    properties?: any[] | undefined
-                                                }
-                                              | null
-                                              | undefined
-                                          name?: string | undefined
-                                      }[]
-                                    | undefined
-                                max_wait_duration: string
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'wait_until_condition'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                day:
-                                    | (
-                                          | 'friday'
-                                          | 'monday'
-                                          | 'saturday'
-                                          | 'sunday'
-                                          | 'thursday'
-                                          | 'tuesday'
-                                          | 'wednesday'
-                                      )[]
-                                    | 'any'
-                                    | 'weekday'
-                                    | 'weekend'
-                                fallback_timezone?: string | null | undefined
-                                time: [string, string] | 'any'
-                                timezone: string | null
-                                use_person_timezone?: boolean | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'wait_until_time_window'
-                            updated_at?: number | undefined
-                        }
-                  )[]
-                  conversion?:
-                      | {
-                            bytecode?: (number | string)[] | undefined
-                            events?:
-                                | {
-                                      filters?: any
-                                      name?: string | undefined
-                                  }[]
-                                | undefined
-                            filters: any
-                            window?: string | undefined
-                        }
-                      | undefined
-                  created_at: string
-                  created_by?: UserBasicType | null
-                  description?: string | undefined
-                  edges: {
-                      from: string
-                      index?: number | undefined
-                      to: string
-                      type: 'branch' | 'continue'
-                  }[]
-                  email_sending_rate_limit?:
-                      | {
-                            count: number
-                            period: 'hour' | 'minute'
-                        }
-                      | null
-                      | undefined
-                  exit_condition:
-                      | 'exit_on_conversion'
-                      | 'exit_on_trigger_not_matched'
-                      | 'exit_on_trigger_not_matched_or_conversion'
-                      | 'exit_only_at_end'
-                  id: string
-                  image_url?: string | null | undefined
-                  name: string
-                  scope?: 'global' | 'organization' | 'team' | null | undefined
-                  status: 'draft'
-                  tags: string[]
-                  team_id: number
-                  trigger?:
-                      | {
-                            type: 'api'
-                        }
-                      | {
-                            type: 'schedule'
-                        }
-                      | {
-                            filters: {
-                                all_roles_unassigned?: boolean | undefined
-                                assigned_to_user_ids?: number[] | undefined
-                                assignment_status?: 'all' | 'assigned' | 'unassigned' | undefined
-                                audience_type?: 'accounts' | 'persons' | undefined
-                                properties: any[]
-                                tag_names?: string[] | undefined
-                            }
-                            type: 'batch'
-                        }
-                      | {
-                            filters: {
-                                actions?: any[] | undefined
-                                events?: any[] | undefined
-                                filter_test_accounts?: boolean | undefined
-                                properties?: any[] | undefined
-                            }
-                            type: 'event'
-                        }
-                      | {
-                            filters: {
-                                events: any[]
-                                properties?: any[] | undefined
-                                source: 'internal-events'
-                            }
-                            type: 'internal-event'
-                        }
-                      | {
-                            cohort_id: number | null
-                            transition: 'entered' | 'left'
-                            type: 'cohort'
-                        }
-                      | {
-                            filters: {
-                                properties?: any[] | undefined
-                            }
-                            key_property?: string | undefined
-                            table_name: string
-                            type: 'data-warehouse-table'
-                        }
-                      | {
-                            filters: {
-                                properties?: any[] | undefined
-                            }
-                            key_property?: string | undefined
-                            table_name: string
-                            type: 'data-warehouse-view'
-                        }
-                      | {
-                            inputs: Record<
-                                string,
-                                {
-                                    bytecode?: any
-                                    order?: number | undefined
-                                    secret?: boolean | undefined
-                                    templating?: 'hog' | 'liquid' | undefined
-                                    value: any
-                                }
-                            >
-                            template_id: string
-                            template_uuid?: string | undefined
-                            type: 'manual'
-                        }
-                      | {
-                            inputs: Record<
-                                string,
-                                {
-                                    bytecode?: any
-                                    order?: number | undefined
-                                    secret?: boolean | undefined
-                                    templating?: 'hog' | 'liquid' | undefined
-                                    value: any
-                                }
-                            >
-                            template_id: string
-                            template_uuid?: string | undefined
-                            type: 'tracking_pixel'
-                        }
-                      | {
-                            inputs: Record<
-                                string,
-                                {
-                                    bytecode?: any
-                                    order?: number | undefined
-                                    secret?: boolean | undefined
-                                    templating?: 'hog' | 'liquid' | undefined
-                                    value: any
-                                }
-                            >
-                            template_id: string
-                            template_uuid?: string | undefined
-                            type: 'webhook'
-                        }
-                      | undefined
-                  trigger_masking?:
-                      | {
-                            bytecode: (number | string)[]
-                            hash: string
-                            threshold: number | null
-                            ttl: number | null
-                        }
-                      | null
-                      | undefined
-                  updated_at: string
-                  variables?:
-                      | {
-                            choices?:
-                                | {
-                                      label: string
-                                      value: string
-                                  }[]
-                                | undefined
-                            default?: any
-                            description?: string | undefined
-                            hidden?: boolean | undefined
-                            integration?: string | undefined
-                            integration_field?: string | undefined
-                            integration_key?: string | undefined
-                            key: string
-                            label: string
-                            required?: boolean | undefined
-                            requiredScopes?: string | undefined
-                            requires_field?: string | undefined
-                            secret?: boolean | undefined
-                            templating?: boolean | undefined
-                            type:
-                                | 'boolean'
-                                | 'choice'
-                                | 'customer_analytics_account_properties'
-                                | 'customer_analytics_account_relationships'
-                                | 'dictionary'
-                                | 'email'
-                                | 'integration'
-                                | 'integration_field'
-                                | 'integration_multi'
-                                | 'json'
-                                | 'native_email'
-                                | 'non_failure_status_codes'
-                                | 'number'
-                                | 'posthog_assignee'
-                                | 'posthog_business_hours'
-                                | 'posthog_survey'
-                                | 'posthog_ticket_tags'
-                                | 'replay_vision_scan'
-                                | 'signals_scout'
-                                | 'string'
-                                | 'task_mcp_installations'
-                                | 'task_model'
-                                | 'task_repository'
-                                | 'task_skills'
-                        }[]
-                      | null
-                      | undefined
-                  version: number
-              },
+        originalWorkflow: HogFlow,
         payload?: any
     ) => {
-        originalWorkflow:
-            | HogFlow
-            | {
-                  abort_action?: string | undefined
-                  actions: (
-                      | {
-                            config: {
-                                conditions: {
-                                    filters: {
-                                        actions?: any[] | undefined
-                                        events?: any[] | undefined
-                                        properties?:
-                                            | {
-                                                  type: 'AND' | 'OR'
-                                                  values: {
-                                                      type: 'AND' | 'OR'
-                                                      values: any[]
-                                                  }[]
-                                              }
-                                            | any[]
-                                            | undefined
-                                    }
-                                    name?: string | undefined
-                                }[]
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'conditional_branch'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                delay_duration?: string | undefined
-                                delay_until?:
-                                    | {
-                                          bytecode?: any
-                                          bytecode_error?: string | undefined
-                                          expression: string
-                                          fallback_timezone?: string | null | undefined
-                                          offset?: string | undefined
-                                          timezone?: string | null | undefined
-                                          use_person_timezone?: boolean | undefined
-                                      }
-                                    | undefined
-                                max_delay_duration?: string | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'delay'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                inputs: {
-                                    email: {
-                                        templating?: 'hog' | 'liquid' | undefined
-                                        value: {
-                                            design?: any
-                                            html?: string | undefined
-                                            preheader?: string | undefined
-                                            subject?: string | undefined
-                                            text?: string | undefined
-                                            to?:
-                                                | {
-                                                      email: string
-                                                      name?: string | undefined
-                                                  }
-                                                | undefined
-                                        }
-                                    }
-                                }
-                                message_category_id?: string | null | undefined
-                                message_category_type?: 'marketing' | 'transactional' | null | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'email_sandbox'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                reason?: string | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'exit'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                inputs: Record<
-                                    string,
-                                    {
-                                        bytecode?: any
-                                        order?: number | undefined
-                                        secret?: boolean | undefined
-                                        templating?: 'hog' | 'liquid' | undefined
-                                        value: any
-                                    }
-                                >
-                                mappings?:
-                                    | {
-                                          disabled?: boolean | undefined
-                                          filters?: any
-                                          inputs?:
-                                              | Record<
-                                                    string,
-                                                    {
-                                                        bytecode?: any
-                                                        order?: number | undefined
-                                                        secret?: boolean | undefined
-                                                        templating?: 'hog' | 'liquid' | undefined
-                                                        value: any
-                                                    }
-                                                >
-                                              | null
-                                              | undefined
-                                          inputs_schema?:
-                                              | {
-                                                    choices?:
-                                                        | {
-                                                              label: string
-                                                              value: string
-                                                          }[]
-                                                        | undefined
-                                                    default?: any
-                                                    description?: string | undefined
-                                                    hidden?: boolean | undefined
-                                                    integration?: string | undefined
-                                                    integration_field?: string | undefined
-                                                    integration_key?: string | undefined
-                                                    key: string
-                                                    label: string
-                                                    required?: boolean | undefined
-                                                    requiredScopes?: string | undefined
-                                                    requires_field?: string | undefined
-                                                    secret?: boolean | undefined
-                                                    templating?: boolean | undefined
-                                                    type:
-                                                        | 'boolean'
-                                                        | 'choice'
-                                                        | 'customer_analytics_account_properties'
-                                                        | 'customer_analytics_account_relationships'
-                                                        | 'dictionary'
-                                                        | 'email'
-                                                        | 'integration'
-                                                        | 'integration_field'
-                                                        | 'integration_multi'
-                                                        | 'json'
-                                                        | 'native_email'
-                                                        | 'non_failure_status_codes'
-                                                        | 'number'
-                                                        | 'posthog_assignee'
-                                                        | 'posthog_business_hours'
-                                                        | 'posthog_survey'
-                                                        | 'posthog_ticket_tags'
-                                                        | 'replay_vision_scan'
-                                                        | 'signals_scout'
-                                                        | 'string'
-                                                        | 'task_mcp_installations'
-                                                        | 'task_model'
-                                                        | 'task_repository'
-                                                        | 'task_skills'
-                                                }[]
-                                              | undefined
-                                          name: string
-                                      }[]
-                                    | undefined
-                                template_id: string
-                                template_uuid?: string | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'function'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                inputs: Record<
-                                    string,
-                                    {
-                                        bytecode?: any
-                                        order?: number | undefined
-                                        secret?: boolean | undefined
-                                        templating?: 'hog' | 'liquid' | undefined
-                                        value: any
-                                    }
-                                >
-                                message_category_id?: string | null | undefined
-                                message_category_type?: 'marketing' | 'transactional' | undefined
-                                sensitive?: boolean | undefined
-                                skip_frequency_cap?: boolean | undefined
-                                template_id: 'template-email'
-                                template_uuid?: string | undefined
-                                tracking_enabled?: boolean | undefined
-                                utm_params?:
-                                    | {
-                                          utm_campaign?: string | undefined
-                                          utm_content?: string | undefined
-                                          utm_medium?: string | undefined
-                                          utm_source?: string | undefined
-                                      }
-                                    | undefined
-                                utm_params_from_default?:
-                                    | ('utm_campaign' | 'utm_content' | 'utm_medium' | 'utm_source')[]
-                                    | undefined
-                                utm_tags_enabled?: boolean | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'function_email'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                inputs: Record<
-                                    string,
-                                    {
-                                        bytecode?: any
-                                        order?: number | undefined
-                                        secret?: boolean | undefined
-                                        templating?: 'hog' | 'liquid' | undefined
-                                        value: any
-                                    }
-                                >
-                                message_category_id?: string | undefined
-                                message_category_type?: 'marketing' | 'transactional' | undefined
-                                sensitive?: boolean | undefined
-                                template_id: 'template-native-push'
-                                template_uuid?: string | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'function_push'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                inputs: Record<
-                                    string,
-                                    {
-                                        bytecode?: any
-                                        order?: number | undefined
-                                        secret?: boolean | undefined
-                                        templating?: 'hog' | 'liquid' | undefined
-                                        value: any
-                                    }
-                                >
-                                message_category_id?: string | undefined
-                                message_category_type?: 'marketing' | 'transactional' | undefined
-                                template_id: 'template-twilio'
-                                template_uuid?: string | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'function_sms'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                cohorts: {
-                                    name?: string | undefined
-                                    percentage: number
-                                }[]
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'random_cohort_branch'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config:
-                                | {
-                                      type: 'api'
-                                  }
-                                | {
-                                      type: 'schedule'
-                                  }
-                                | {
-                                      filters: {
-                                          all_roles_unassigned?: boolean | undefined
-                                          assigned_to_user_ids?: number[] | undefined
-                                          assignment_status?: 'all' | 'assigned' | 'unassigned' | undefined
-                                          audience_type?: 'accounts' | 'persons' | undefined
-                                          properties: any[]
-                                          tag_names?: string[] | undefined
-                                      }
-                                      type: 'batch'
-                                  }
-                                | {
-                                      filters: {
-                                          actions?: any[] | undefined
-                                          events?: any[] | undefined
-                                          filter_test_accounts?: boolean | undefined
-                                          properties?: any[] | undefined
-                                      }
-                                      type: 'event'
-                                  }
-                                | {
-                                      filters: {
-                                          events: any[]
-                                          properties?: any[] | undefined
-                                          source: 'internal-events'
-                                      }
-                                      type: 'internal-event'
-                                  }
-                                | {
-                                      cohort_id: number | null
-                                      transition: 'entered' | 'left'
-                                      type: 'cohort'
-                                  }
-                                | {
-                                      filters: {
-                                          properties?: any[] | undefined
-                                      }
-                                      key_property?: string | undefined
-                                      table_name: string
-                                      type: 'data-warehouse-table'
-                                  }
-                                | {
-                                      filters: {
-                                          properties?: any[] | undefined
-                                      }
-                                      key_property?: string | undefined
-                                      table_name: string
-                                      type: 'data-warehouse-view'
-                                  }
-                                | {
-                                      inputs: Record<
-                                          string,
-                                          {
-                                              bytecode?: any
-                                              order?: number | undefined
-                                              secret?: boolean | undefined
-                                              templating?: 'hog' | 'liquid' | undefined
-                                              value: any
-                                          }
-                                      >
-                                      template_id: string
-                                      template_uuid?: string | undefined
-                                      type: 'manual'
-                                  }
-                                | {
-                                      inputs: Record<
-                                          string,
-                                          {
-                                              bytecode?: any
-                                              order?: number | undefined
-                                              secret?: boolean | undefined
-                                              templating?: 'hog' | 'liquid' | undefined
-                                              value: any
-                                          }
-                                      >
-                                      template_id: string
-                                      template_uuid?: string | undefined
-                                      type: 'tracking_pixel'
-                                  }
-                                | {
-                                      inputs: Record<
-                                          string,
-                                          {
-                                              bytecode?: any
-                                              order?: number | undefined
-                                              secret?: boolean | undefined
-                                              templating?: 'hog' | 'liquid' | undefined
-                                              value: any
-                                          }
-                                      >
-                                      template_id: string
-                                      template_uuid?: string | undefined
-                                      type: 'webhook'
-                                  }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'trigger'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                condition: {
-                                    filters?:
-                                        | {
-                                              actions?: any[] | undefined
-                                              events?: any[] | undefined
-                                              properties?: any[] | undefined
-                                          }
-                                        | null
-                                        | undefined
-                                    name?: string | undefined
-                                }
-                                events?:
-                                    | {
-                                          filters?:
-                                              | {
-                                                    actions?: any[] | undefined
-                                                    events?: any[] | undefined
-                                                    properties?: any[] | undefined
-                                                }
-                                              | null
-                                              | undefined
-                                          name?: string | undefined
-                                      }[]
-                                    | undefined
-                                max_wait_duration: string
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'wait_until_condition'
-                            updated_at?: number | undefined
-                        }
-                      | {
-                            config: {
-                                day:
-                                    | (
-                                          | 'friday'
-                                          | 'monday'
-                                          | 'saturday'
-                                          | 'sunday'
-                                          | 'thursday'
-                                          | 'tuesday'
-                                          | 'wednesday'
-                                      )[]
-                                    | 'any'
-                                    | 'weekday'
-                                    | 'weekend'
-                                fallback_timezone?: string | null | undefined
-                                time: [string, string] | 'any'
-                                timezone: string | null
-                                use_person_timezone?: boolean | undefined
-                            }
-                            created_at?: number | undefined
-                            description: string
-                            filters?:
-                                | {
-                                      actions?: any[] | undefined
-                                      events?: any[] | undefined
-                                      properties?: any[] | undefined
-                                  }
-                                | null
-                                | undefined
-                            id: string
-                            name: string
-                            on_error?: 'abort' | 'continue' | null | undefined
-                            output_variable?:
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }
-                                | {
-                                      key: string
-                                      label?: string | null | undefined
-                                      result_path?: string | null | undefined
-                                      spread?: boolean | null | undefined
-                                  }[]
-                                | null
-                                | undefined
-                            type: 'wait_until_time_window'
-                            updated_at?: number | undefined
-                        }
-                  )[]
-                  conversion?:
-                      | {
-                            bytecode?: (number | string)[] | undefined
-                            events?:
-                                | {
-                                      filters?: any
-                                      name?: string | undefined
-                                  }[]
-                                | undefined
-                            filters: any
-                            window?: string | undefined
-                        }
-                      | undefined
-                  created_at: string
-                  created_by?: UserBasicType | null
-                  description?: string | undefined
-                  edges: {
-                      from: string
-                      index?: number | undefined
-                      to: string
-                      type: 'branch' | 'continue'
-                  }[]
-                  email_sending_rate_limit?:
-                      | {
-                            count: number
-                            period: 'hour' | 'minute'
-                        }
-                      | null
-                      | undefined
-                  exit_condition:
-                      | 'exit_on_conversion'
-                      | 'exit_on_trigger_not_matched'
-                      | 'exit_on_trigger_not_matched_or_conversion'
-                      | 'exit_only_at_end'
-                  id: string
-                  image_url?: string | null | undefined
-                  name: string
-                  scope?: 'global' | 'organization' | 'team' | null | undefined
-                  status: 'draft'
-                  tags: string[]
-                  team_id: number
-                  trigger?:
-                      | {
-                            type: 'api'
-                        }
-                      | {
-                            type: 'schedule'
-                        }
-                      | {
-                            filters: {
-                                all_roles_unassigned?: boolean | undefined
-                                assigned_to_user_ids?: number[] | undefined
-                                assignment_status?: 'all' | 'assigned' | 'unassigned' | undefined
-                                audience_type?: 'accounts' | 'persons' | undefined
-                                properties: any[]
-                                tag_names?: string[] | undefined
-                            }
-                            type: 'batch'
-                        }
-                      | {
-                            filters: {
-                                actions?: any[] | undefined
-                                events?: any[] | undefined
-                                filter_test_accounts?: boolean | undefined
-                                properties?: any[] | undefined
-                            }
-                            type: 'event'
-                        }
-                      | {
-                            filters: {
-                                events: any[]
-                                properties?: any[] | undefined
-                                source: 'internal-events'
-                            }
-                            type: 'internal-event'
-                        }
-                      | {
-                            cohort_id: number | null
-                            transition: 'entered' | 'left'
-                            type: 'cohort'
-                        }
-                      | {
-                            filters: {
-                                properties?: any[] | undefined
-                            }
-                            key_property?: string | undefined
-                            table_name: string
-                            type: 'data-warehouse-table'
-                        }
-                      | {
-                            filters: {
-                                properties?: any[] | undefined
-                            }
-                            key_property?: string | undefined
-                            table_name: string
-                            type: 'data-warehouse-view'
-                        }
-                      | {
-                            inputs: Record<
-                                string,
-                                {
-                                    bytecode?: any
-                                    order?: number | undefined
-                                    secret?: boolean | undefined
-                                    templating?: 'hog' | 'liquid' | undefined
-                                    value: any
-                                }
-                            >
-                            template_id: string
-                            template_uuid?: string | undefined
-                            type: 'manual'
-                        }
-                      | {
-                            inputs: Record<
-                                string,
-                                {
-                                    bytecode?: any
-                                    order?: number | undefined
-                                    secret?: boolean | undefined
-                                    templating?: 'hog' | 'liquid' | undefined
-                                    value: any
-                                }
-                            >
-                            template_id: string
-                            template_uuid?: string | undefined
-                            type: 'tracking_pixel'
-                        }
-                      | {
-                            inputs: Record<
-                                string,
-                                {
-                                    bytecode?: any
-                                    order?: number | undefined
-                                    secret?: boolean | undefined
-                                    templating?: 'hog' | 'liquid' | undefined
-                                    value: any
-                                }
-                            >
-                            template_id: string
-                            template_uuid?: string | undefined
-                            type: 'webhook'
-                        }
-                      | undefined
-                  trigger_masking?:
-                      | {
-                            bytecode: (number | string)[]
-                            hash: string
-                            threshold: number | null
-                            ttl: number | null
-                        }
-                      | null
-                      | undefined
-                  updated_at: string
-                  variables?:
-                      | {
-                            choices?:
-                                | {
-                                      label: string
-                                      value: string
-                                  }[]
-                                | undefined
-                            default?: any
-                            description?: string | undefined
-                            hidden?: boolean | undefined
-                            integration?: string | undefined
-                            integration_field?: string | undefined
-                            integration_key?: string | undefined
-                            key: string
-                            label: string
-                            required?: boolean | undefined
-                            requiredScopes?: string | undefined
-                            requires_field?: string | undefined
-                            secret?: boolean | undefined
-                            templating?: boolean | undefined
-                            type:
-                                | 'boolean'
-                                | 'choice'
-                                | 'customer_analytics_account_properties'
-                                | 'customer_analytics_account_relationships'
-                                | 'dictionary'
-                                | 'email'
-                                | 'integration'
-                                | 'integration_field'
-                                | 'integration_multi'
-                                | 'json'
-                                | 'native_email'
-                                | 'non_failure_status_codes'
-                                | 'number'
-                                | 'posthog_assignee'
-                                | 'posthog_business_hours'
-                                | 'posthog_survey'
-                                | 'posthog_ticket_tags'
-                                | 'replay_vision_scan'
-                                | 'signals_scout'
-                                | 'string'
-                                | 'task_mcp_installations'
-                                | 'task_model'
-                                | 'task_repository'
-                                | 'task_skills'
-                        }[]
-                      | null
-                      | undefined
-                  version: number
-              }
+        originalWorkflow: HogFlow
         payload?: any
     }
     markAiEmailDraftApplied: () => {
@@ -2702,6 +824,21 @@ export interface workflowLogicActions {
                   type: 'internal-event'
               }
             | {
+                  arms: [
+                      {
+                          key: 'control'
+                          weight: number
+                      },
+                      {
+                          holdout?: boolean | undefined
+                          key: string
+                          weight: number
+                      },
+                  ]
+                  goal?: any
+                  metric: 'clicks' | 'conversion'
+              }
+            | {
                   condition: {
                       filters?:
                           | {
@@ -2742,6 +879,16 @@ export interface workflowLogicActions {
                         }
                       | undefined
                   max_delay_duration?: string | undefined
+              }
+            | {
+                  arms?:
+                      | {
+                            holdout?: boolean | undefined
+                            weight: number
+                        }[]
+                      | undefined
+                  experiment_id: number
+                  holdout?: boolean | undefined
               }
             | {
                   inputs: {
@@ -2843,6 +990,7 @@ export interface workflowLogicActions {
                                           | 'task_mcp_installations'
                                           | 'task_model'
                                           | 'task_repository'
+                                          | 'task_sandbox_environment'
                                           | 'task_skills'
                                   }[]
                                 | undefined
@@ -2958,6 +1106,7 @@ export interface workflowLogicActions {
                   template_uuid?: string | undefined
               }
             | {
+                  click_tracking_enabled?: boolean | undefined
                   inputs: Record<
                       string,
                       {
@@ -2970,6 +1119,7 @@ export interface workflowLogicActions {
                   >
                   message_category_id?: string | null | undefined
                   message_category_type?: 'marketing' | 'transactional' | undefined
+                  run_link_tag_enabled?: boolean | undefined
                   sensitive?: boolean | undefined
                   skip_frequency_cap?: boolean | undefined
                   template_id: 'template-email'
@@ -3156,6 +1306,21 @@ export interface workflowLogicActions {
                   type: 'internal-event'
               }
             | {
+                  arms: [
+                      {
+                          key: 'control'
+                          weight: number
+                      },
+                      {
+                          holdout?: boolean | undefined
+                          key: string
+                          weight: number
+                      },
+                  ]
+                  goal?: any
+                  metric: 'clicks' | 'conversion'
+              }
+            | {
                   condition: {
                       filters?:
                           | {
@@ -3196,6 +1361,16 @@ export interface workflowLogicActions {
                         }
                       | undefined
                   max_delay_duration?: string | undefined
+              }
+            | {
+                  arms?:
+                      | {
+                            holdout?: boolean | undefined
+                            weight: number
+                        }[]
+                      | undefined
+                  experiment_id: number
+                  holdout?: boolean | undefined
               }
             | {
                   inputs: {
@@ -3297,6 +1472,7 @@ export interface workflowLogicActions {
                                           | 'task_mcp_installations'
                                           | 'task_model'
                                           | 'task_repository'
+                                          | 'task_sandbox_environment'
                                           | 'task_skills'
                                   }[]
                                 | undefined
@@ -3412,6 +1588,7 @@ export interface workflowLogicActions {
                   template_uuid?: string | undefined
               }
             | {
+                  click_tracking_enabled?: boolean | undefined
                   inputs: Record<
                       string,
                       {
@@ -3424,6 +1601,7 @@ export interface workflowLogicActions {
                   >
                   message_category_id?: string | null | undefined
                   message_category_type?: 'marketing' | 'transactional' | undefined
+                  run_link_tag_enabled?: boolean | undefined
                   sensitive?: boolean | undefined
                   skip_frequency_cap?: boolean | undefined
                   template_id: 'template-email'
@@ -3485,6 +1663,13 @@ export interface workflowLogicActions {
     submitWorkflowSuccess: (workflow: HogFlow) => {
         workflow: HogFlow
     }
+    switchSlackRecipientMode: (
+        actionId: string,
+        mode: SlackRecipientMode
+    ) => {
+        actionId: string
+        mode: SlackRecipientMode
+    }
     touchWorkflowField: (key: string) => {
         key: string
     }
@@ -3519,6 +1704,10 @@ export interface workflowLogicActions {
 export interface workflowLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
+        hogFunctionTemplateLoading: (
+            hogFunctionTemplateListLoading: boolean,
+            hogFunctionTemplateIdsLoading: string[]
+        ) => (templateId: string) => boolean
         aiEmailDraftStatus: (
             aiEmailDraftLoading: boolean,
             aiEmailDraftApplied: boolean,
@@ -3558,7 +1747,7 @@ export interface workflowLogicMeta {
         actionValidationErrorsById: (
             workflow: HogFlow,
             hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>,
-            hogFunctionTemplatesByIdLoading: boolean,
+            hogFunctionTemplateLoading: (templateId: string) => boolean,
             scheduleStartsAt: string | null,
             saveAttemptedActionIds: string[] | null,
             integrations: IntegrationType[] | null
@@ -3848,6 +2037,9 @@ export const workflowLogic = kea<workflowLogicType>([
         actions: [workflowsLogic, ['archiveWorkflow'], resourceEditedLogic, ['resourceEdited']],
     })),
     actions({
+        loadHogFunctionTemplateOnce: (templateId: string) => ({ templateId }),
+        switchSlackRecipientMode: (actionId: string, mode: SlackRecipientMode) => ({ actionId, mode }),
+        hogFunctionTemplateLookupFailed: (templateIds: string[]) => ({ templateIds }),
         partialSetWorkflowActionConfig: (actionId: string, config: Partial<HogFlowAction['config']>) => ({
             actionId,
             config,
@@ -3946,11 +2138,11 @@ export const workflowLogic = kea<workflowLogicType>([
 
                             const newWorkflow = {
                                 ...templateWorkflow,
+                                id: 'new',
                                 name: templateWorkflow.name,
                                 status: 'draft' as const,
                                 version: 1,
                             }
-                            delete (newWorkflow as any).id
                             delete (newWorkflow as any).team_id
                             delete (newWorkflow as any).created_at
                             delete (newWorkflow as any).updated_at
@@ -3960,7 +2152,7 @@ export const workflowLogic = kea<workflowLogicType>([
                             const templated = templateTriggerConfig
                                 ? withTriggerConfig(newWorkflow as HogFlow, templateTriggerConfig)
                                 : (newWorkflow as HogFlow)
-                            return (await withDefaultEmailSender(templated)) as typeof newWorkflow
+                            return await withDefaultEmailSender(templated)
                         }
                         const triggerConfig = parseWorkflowTriggerPrefill(props.triggerPrefill)
                         // The card links an event trigger only. The copied email reads the event's properties and sends to its person.
@@ -4041,6 +2233,7 @@ export const workflowLogic = kea<workflowLogicType>([
                             const result = (await hogFlowsCreate(teamId, {
                                 ...updates,
                                 ...(createsBroadcast ? { origin_product: 'broadcasts' } : {}),
+                                ...(props.entryAttemptId ? { entry_attempt_id: props.entryAttemptId } : {}),
                             } as unknown as Parameters<typeof hogFlowsCreate>[1])) as unknown as HogFlow
                             actions.workflowCreated(result.id)
 
@@ -4100,6 +2293,7 @@ export const workflowLogic = kea<workflowLogicType>([
                         // save look like a content change.
                         const baseline = latest
                             ? sanitizeWorkflow(
+                                  // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                                   JSON.parse(JSON.stringify(withStagedDraft(latest))),
                                   values.hogFunctionTemplatesById
                               )
@@ -4197,7 +2391,7 @@ export const workflowLogic = kea<workflowLogicType>([
             },
         ],
     })),
-    lazyLoaders(({ values }) => ({
+    lazyLoaders(({ actions }) => ({
         hogFunctionTemplatesById: [
             {} as Record<string, HogFunctionTemplateType>,
             {
@@ -4228,8 +2422,11 @@ export const workflowLogic = kea<workflowLogicType>([
                                 throw error
                             })
                         )
-                    )
-                    const added = { ...values.hogFunctionTemplatesById }
+                    ).catch((error) => {
+                        actions.hogFunctionTemplateLookupFailed(templateIds)
+                        throw error
+                    })
+                    const added: Record<string, HogFunctionTemplateType> = {}
                     for (const template of fetched) {
                         if (template) {
                             added[template.id] = template
@@ -4293,6 +2490,37 @@ export const workflowLogic = kea<workflowLogicType>([
         },
     })),
     reducers({
+        hogFunctionTemplateListLoading: [
+            false,
+            {
+                loadHogFunctionTemplatesById: () => true,
+                loadHogFunctionTemplatesByIdSuccess: () => false,
+                loadHogFunctionTemplatesByIdFailure: () => false,
+            },
+        ],
+        hogFunctionTemplateIdsLoading: [
+            [] as string[],
+            {
+                loadMissingHogFunctionTemplates: (ids, templateIds) => [...new Set([...ids, ...templateIds])],
+                loadMissingHogFunctionTemplatesSuccess: (ids, { payload }) =>
+                    ids.filter((id) => !payload?.includes(id)),
+                hogFunctionTemplateLookupFailed: (ids, { templateIds }) =>
+                    ids.filter((id) => !templateIds.includes(id)),
+            },
+        ],
+        hogFunctionTemplatesByIdSource: [
+            {} as Record<string, HogFunctionTemplateType>,
+            {
+                loadHogFunctionTemplatesByIdSuccess: (state, { hogFunctionTemplatesById }) => ({
+                    ...state,
+                    ...hogFunctionTemplatesById,
+                }),
+                loadMissingHogFunctionTemplatesSuccess: (state, { hogFunctionTemplatesById }) => ({
+                    ...state,
+                    ...hogFunctionTemplatesById,
+                }),
+            },
+        ],
         aiEmailDraftApplied: [
             false,
             {
@@ -4388,10 +2616,9 @@ export const workflowLogic = kea<workflowLogicType>([
             {
                 saveWorkflowSuccess: () => dayjs().toISOString(),
                 // Staged drafts don't bump the live updated_at, so the draft stamp is the real last
-                // save. The cast collapses the loader's union: its template/new branches build
-                // literals without the draft bookkeeping fields.
+                // save.
                 loadWorkflowSuccess: (_, { originalWorkflow }) =>
-                    (originalWorkflow as HogFlow | null)?.draft_updated_at ?? originalWorkflow?.updated_at ?? null,
+                    originalWorkflow?.draft_updated_at ?? originalWorkflow?.updated_at ?? null,
             },
         ],
         isAutoSavePending: [
@@ -4488,6 +2715,12 @@ export const workflowLogic = kea<workflowLogicType>([
         ],
     }),
     selectors({
+        hogFunctionTemplateLoading: [
+            (s) => [s.hogFunctionTemplateListLoading, s.hogFunctionTemplateIdsLoading],
+            (listLoading: boolean, idsLoading: string[]) =>
+                (templateId: string): boolean =>
+                    listLoading || idsLoading.includes(templateId),
+        ],
         aiEmailDraftStatus: [
             (s) => [s.aiEmailDraftLoading, s.aiEmailDraftApplied, s.aiEmailDraft],
             (loading: boolean, applied: boolean, result: AiEmailDraftResult | null): AiEmailDraftStatusProps | null => {
@@ -4602,7 +2835,7 @@ export const workflowLogic = kea<workflowLogicType>([
             (s) => [
                 s.workflow,
                 s.hogFunctionTemplatesById,
-                s.hogFunctionTemplatesByIdLoading,
+                s.hogFunctionTemplateLoading,
                 s.scheduleStartsAt,
                 s.saveAttemptedActionIds,
                 s.integrations,
@@ -4610,7 +2843,7 @@ export const workflowLogic = kea<workflowLogicType>([
             (
                 workflow: HogFlow,
                 hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>,
-                hogFunctionTemplatesByIdLoading: boolean,
+                hogFunctionTemplateLoading: (templateId: string) => boolean,
                 scheduleStartsAt: string | null,
                 saveAttemptedActionIds: string[] | null,
                 integrations: IntegrationType[] | null
@@ -4636,6 +2869,19 @@ export const workflowLogic = kea<workflowLogicType>([
                             result.errors = {
                                 _action:
                                     'This step relies on person data, which is not available for data warehouse table triggers',
+                            }
+                            acc[action.id] = result
+                            return acc
+                        }
+
+                        if (
+                            action.type === 'ab_test' &&
+                            !triggerAlwaysHasPerson((triggerAction as TriggerAction | undefined)?.config)
+                        ) {
+                            result.valid = false
+                            result.errors = {
+                                _action:
+                                    'An A/B test needs a trigger whose runs always have a person: an event, a cohort, or a batch of persons.',
                             }
                             acc[action.id] = result
                             return acc
@@ -4712,11 +2958,14 @@ export const workflowLogic = kea<workflowLogicType>([
                             }
                         }
 
+                        const template =
+                            isFunctionAction(action) || isTriggerFunction(action)
+                                ? hogFunctionTemplatesById[action.config.template_id]
+                                : undefined
                         if (
                             (isFunctionAction(action) || isTriggerFunction(action)) &&
-                            !hogFunctionTemplatesByIdLoading
+                            (template || !hogFunctionTemplateLoading(action.config.template_id))
                         ) {
-                            const template = hogFunctionTemplatesById[action.config.template_id]
                             if (!template) {
                                 result.valid = false
                                 result.errors = {
@@ -5284,16 +3533,28 @@ export const workflowLogic = kea<workflowLogicType>([
             actions.saveWorkflow(merged)
         },
         loadHogFunctionTemplatesByIdSuccess: () => {
-            const missing = missingStepTemplateIds(values.originalWorkflow, values.hogFunctionTemplatesById)
-            if (missing.length) {
-                actions.loadMissingHogFunctionTemplates(missing)
+            const missing = [
+                ...new Set(
+                    [values.originalWorkflow, values.workflow].flatMap((flow) =>
+                        missingStepTemplateIds(flow, values.hogFunctionTemplatesById)
+                    )
+                ),
+            ]
+            for (const templateId of missing) {
+                actions.loadHogFunctionTemplateOnce(templateId)
             }
         },
         loadWorkflowSuccess: async ({ originalWorkflow }, _, __, previousState) => {
             reportWorkflowName(props, originalWorkflow)
-            const missingTemplates = missingStepTemplateIds(originalWorkflow, values.hogFunctionTemplatesById)
-            if (missingTemplates.length) {
-                actions.loadMissingHogFunctionTemplates(missingTemplates)
+            const missingTemplates = [
+                ...new Set(
+                    [originalWorkflow, withStagedDraft(originalWorkflow)].flatMap((flow) =>
+                        missingStepTemplateIds(flow, values.hogFunctionTemplatesById)
+                    )
+                ),
+            ]
+            for (const templateId of missingTemplates) {
+                actions.loadHogFunctionTemplateOnce(templateId)
             }
             const previousSaveBaseline =
                 (cache.lastSavedWorkflow as HogFlow | undefined) ?? selectors.originalWorkflow(previousState)
@@ -5347,7 +3608,13 @@ export const workflowLogic = kea<workflowLogicType>([
             }
             actions.replayDeferredResourceEdited()
         },
-        saveWorkflowFailure: () => {
+        saveWorkflowFailure: ({ errorObject }) => {
+            if (errorObject?.status === 400) {
+                // The detail can repeat step names, so analytics gets the generic message.
+                lemonToast.error(`Save workflow failed: ${errorObject.detail}`, {
+                    capturedMessage: 'Save workflow failed',
+                })
+            }
             // Keep the queue aligned with the saves still in flight.
             ;(cache.saveContexts as SaveContext[] | undefined)?.shift()
             cache.enablingWorkflow = false
@@ -5695,6 +3962,58 @@ export const workflowLogic = kea<workflowLogicType>([
             }
             captureAiEmailDraft('workflow', request, aiEmailDraft, skipped)
         },
+        loadHogFunctionTemplateOnce: ({ templateId }) => {
+            if (
+                !values.hogFunctionTemplatesById[templateId] &&
+                !values.hogFunctionTemplateIdsLoading.includes(templateId)
+            ) {
+                actions.loadMissingHogFunctionTemplates([templateId])
+            }
+        },
+        switchSlackRecipientMode: ({ actionId, mode }) => {
+            const step = values.workflow.actions.find((action) => action.id === actionId)
+            if (!step || !isFunctionAction(step)) {
+                return
+            }
+            const currentMode = slackRecipientMode(step.config.template_id)
+            if (!currentMode || currentMode === mode) {
+                return
+            }
+            if (savesOutput(step.output_variable)) {
+                lemonToast.error(
+                    'This step saves its result to a variable. Remove it under Output variables before you switch.'
+                )
+                return
+            }
+            const sourceSchema = values.hogFunctionTemplatesById[step.config.template_id]?.inputs_schema
+            const target = values.hogFunctionTemplatesById[TEMPLATE_ID_BY_MODE[mode]]
+            if (!sourceSchema || !target) {
+                return
+            }
+            const targetSchema = target.inputs_schema ?? []
+            const dropped = droppedSlackSettings(step, sourceSchema)
+            if (dropped.length === 0) {
+                actions.setWorkflowAction(actionId, switchSlackStep(step, mode, targetSchema))
+                return
+            }
+            LemonDialog.open({
+                title: 'Switch Slack recipient?',
+                description: `Switching removes ${dropped.join(', ')} from this step. The workspace and plain text message stay.`,
+                primaryButton: {
+                    children: 'Switch',
+                    onClick: () => {
+                        // A reload from another editor's save can still replace the step, so ask again after it.
+                        const current = values.workflow.actions.find((action) => action.id === actionId)
+                        if (!values.isSyncingExternalEdit && objectsEqual(current, step)) {
+                            actions.setWorkflowAction(actionId, switchSlackStep(step, mode, targetSchema))
+                        } else {
+                            actions.switchSlackRecipientMode(actionId, mode)
+                        }
+                    },
+                },
+                secondaryButton: { children: 'Cancel' },
+            })
+        },
         setWorkflowAction: async ({ actionId, action }) => {
             if (values.isViewOnly) {
                 return
@@ -5702,6 +4021,10 @@ export const workflowLogic = kea<workflowLogicType>([
             const newActions = values.workflow.actions.map((a) => (a.id === actionId ? action : a))
             actions.setWorkflowValues({ actions: newActions })
             actions.autoSaveWorkflow()
+            const templateId = 'template_id' in action.config ? action.config.template_id : undefined
+            if (templateId) {
+                actions.loadHogFunctionTemplateOnce(templateId)
+            }
         },
         setWorkflowActionEdges: async ({ actionId, edges }) => {
             if (values.isViewOnly) {

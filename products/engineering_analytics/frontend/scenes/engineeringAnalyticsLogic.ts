@@ -144,10 +144,10 @@ export interface WorkflowFailureSeries {
     labels: string[]
 }
 
-export function formatBucket(bucketStart: string, granularity: WorkflowGranularity): string {
-    // The server computes buckets on UTC boundaries, so the label reads them in UTC. The browser's
-    // local timezone can shift a midnight bucket to the wrong day.
-    const at = dayjs.utc(bucketStart)
+export function formatBucket(bucketStart: string, granularity: WorkflowGranularity, timezone: string): string {
+    // bucketStart is the UTC instant of a project-local boundary. Read in UTC or in the browser's
+    // timezone, a midnight bucket can land on the wrong day.
+    const at = dayjs(bucketStart).tz(timezone)
     if (granularity === 'hour') {
         return at.format('MMM D, HH:mm')
     }
@@ -157,14 +157,27 @@ export function formatBucket(bucketStart: string, granularity: WorkflowGranulari
     return at.format('MMM D')
 }
 
+/** Labels a chart can key its bands by: a label that repeats, as on a fall-back night, gains its UTC offset. */
+export function formatBuckets(bucketStarts: string[], granularity: WorkflowGranularity, timezone: string): string[] {
+    const labels = bucketStarts.map((bucketStart) => formatBucket(bucketStart, granularity, timezone))
+    const uses = new Map<string, number>()
+    for (const label of labels) {
+        uses.set(label, (uses.get(label) ?? 0) + 1)
+    }
+    return labels.map((label, index) =>
+        uses.get(label) === 1 ? label : `${label} ${dayjs(bucketStarts[index]).tz(timezone).format('Z')}`
+    )
+}
+
 export function workflowFailureSeries(
     buckets: WorkflowHealthBucket[],
-    granularity: WorkflowGranularity
+    granularity: WorkflowGranularity,
+    timezone: string
 ): WorkflowFailureSeries {
     const completed = buckets.map((b) => b.completed)
     const failures = buckets.map((b) => b.failures)
     const labels = buckets.map((b) => {
-        const when = formatBucket(b.bucketStart, granularity)
+        const when = formatBucket(b.bucketStart, granularity, timezone)
         return b.completed > 0 ? `${when} · ${b.failures} of ${b.completed} failed` : `${when} · no completed runs`
     })
     return { completed, failures, labels }

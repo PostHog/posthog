@@ -18,15 +18,20 @@ class ExplainedRefusal(exceptions.APIException):
         why: str,
         fix: str,
         attr: str | None = None,
+        docs_url: str | None = None,
         status_code: int = status.HTTP_400_BAD_REQUEST,
     ) -> None:
         super().__init__(detail, code)
         self.status_code = status_code
         self.exception_type = "server_error" if status_code >= 500 else "invalid_request"
-        self.why, self.fix, self.attr = why, fix, attr
+        self.why, self.fix, self.attr, self.docs_url = why, fix, attr, docs_url
 
     def explain(self, response: Response) -> None:
-        response.data = {**response.data, "attr": self.attr, "why": self.why, "fix": self.fix}
+        response.data = {**response.data, "attr": self.attr, **explanation_fields(self.why, self.fix, self.docs_url)}
+
+
+def explanation_fields(why: str, fix: str, docs_url: str | None) -> dict[str, str]:
+    return {"why": why, "fix": fix, **({"docs_url": docs_url} if docs_url else {})}
 
 
 def request_cap() -> str:

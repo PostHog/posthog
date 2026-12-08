@@ -147,3 +147,16 @@ class ReportSearchThrottle(PersonalApiKeyOrUserRateThrottle):
         if team_id is not None:
             return self.cache_format % {"scope": self.scope, "ident": f"team_{team_id}"}
         return super().get_cache_key(request, view)
+
+
+class ReportErrorTrackingIssueThrottle(PersonalApiKeyOrUserRateThrottle):
+    # Per project, because each lookup scans the project's signal history in ClickHouse, and every agent
+    # reading an error tracking issue in the inbox line's arm starts one.
+    scope = "signal_report_error_tracking_issue"
+    rate = "60/minute"
+
+    def get_cache_key(self, request: Request, view: Any) -> str | None:
+        team_id = self.safely_get_team_id_from_view(view)
+        if team_id is not None:
+            return self.cache_format % {"scope": self.scope, "ident": f"team_{team_id}"}
+        return super().get_cache_key(request, view)

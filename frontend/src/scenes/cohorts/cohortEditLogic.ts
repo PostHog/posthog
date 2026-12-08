@@ -76,7 +76,7 @@ import {
     PropertyType,
 } from '~/types'
 
-import { cohortsRealtimeCreate, cohortsUsedInRetrieve } from 'products/cohorts/frontend/generated/api'
+import { cohortsCreate, cohortsRealtimeCreate, cohortsUsedInRetrieve } from 'products/cohorts/frontend/generated/api'
 import type {
     CohortApi,
     CohortRealtimeReadinessApi,
@@ -85,6 +85,7 @@ import type {
 import type { CohortRealtimeSwitchAction } from 'products/cohorts/frontend/realtime/CohortRealtimeStatus'
 import {
     READINESS_GRACE_POLLS,
+    READY_NOTIFICATION_PROMISE,
     REALTIME_POLL_INTERVAL_MS,
     canTurnOnRealtime,
     isBuildingHistory,
@@ -146,7 +147,7 @@ export interface cohortEditLogicValues {
     creationPersonQuery: ActorsQuery
     csvMaxBytes: number
     csvUploadModalOpen: boolean
-    duplicatedCohort: CohortType | null
+    duplicatedCohort: CohortApi | CohortType | null
     duplicatedCohortLoading: boolean
     effectiveQuery: DataTableNode
     hasAddUsersMenu: boolean
@@ -211,12 +212,12 @@ export interface cohortEditLogicActions {
         errorObject?: any
     }
     duplicateCohortSuccess: (
-        duplicatedCohort: CohortType | null,
+        duplicatedCohort: CohortApi | CohortType | null,
         payload?: {
             asStatic: boolean
         }
     ) => {
-        duplicatedCohort: CohortType | null
+        duplicatedCohort: CohortApi | CohortType | null
         payload?: {
             asStatic: boolean
         }
@@ -1106,7 +1107,7 @@ export const cohortEditLogic = kea<cohortEditLogicType>([
                                 actions.refreshCurrentTeam()
                                 if (!cohort.realtime_enabled) {
                                     lemonToast.warning(
-                                        "The cohort was saved, but realtime couldn't be turned on for it. Its page says why."
+                                        "The cohort was saved, but real-time couldn't be turned on for it. Its page says why."
                                     )
                                 }
                             }
@@ -1233,10 +1234,10 @@ export const cohortEditLogic = kea<cohortEditLogicType>([
             },
         ],
         duplicatedCohort: [
-            null as CohortType | null,
+            null as CohortType | CohortApi | null,
             {
                 duplicateCohort: async ({ asStatic }: { asStatic: boolean }, breakpoint) => {
-                    let cohort: CohortType
+                    let cohort: CohortType | CohortApi
                     try {
                         await breakpoint(200)
                         if (asStatic) {
@@ -1245,8 +1246,7 @@ export const cohortEditLogic = kea<cohortEditLogicType>([
                                 kind: NodeKind.HogQLQuery,
                                 query: `SELECT person_id FROM ${sourceTable} WHERE cohort_id = ${values.cohort.id}`,
                             }
-                            // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. Use cohortsCreate() from 'products/cohorts/frontend/generated/api' instead.
-                            cohort = await api.create('api/cohort', {
+                            cohort = await cohortsCreate(String(values.currentProjectId), {
                                 is_static: true,
                                 name: `${values.cohort.name} (static copy)`,
                                 query,
@@ -1413,7 +1413,10 @@ export const cohortEditLogic = kea<cohortEditLogicType>([
         },
         submitCohortFailure: () => {
             scrollToFormError({
-                extraErrorSelectors: ['.CohortCriteriaRow__Criteria--error'],
+                extraErrorSelectors: [
+                    '.CohortCriteriaRow__Criteria--error',
+                    '.CohortCriteriaGroups__matching-group__error',
+                ],
                 fallbackErrorMessage:
                     'There was an error submitting this cohort. Make sure the cohort filters are correct.',
             })
@@ -1479,8 +1482,18 @@ export const cohortEditLogic = kea<cohortEditLogicType>([
                 return
             }
             const realtimeEnabled = realtimeSwitch.realtime_enabled ?? false
+            const turnedOn = realtimeEnabled && !values.cohort.realtime_enabled
             // Only the switch merges back, so criteria the user is part-way through editing survive.
             actions.setRealtimeSwitch(realtimeEnabled, realtimeSwitch.realtime)
+            if (
+                turnedOn &&
+                realtimeSwitch.realtime?.state === 'building' &&
+                values.featureFlags[FEATURE_FLAGS.REAL_TIME_NOTIFICATIONS]
+            ) {
+                lemonToast.success(
+                    `Real-time is on, and PostHog is preparing this cohort. ${READY_NOTIFICATION_PROMISE}`
+                )
+            }
             const saved = cohortsModel.values.cohortsById[realtimeSwitch.id]
             if (saved) {
                 cohortsModel.actions.updateCohort({

@@ -213,32 +213,120 @@ def test_broken_pagination_fails_instead_of_looping_or_truncating(
 
 
 @pytest.mark.parametrize("has_more", [False, True])
-def test_links_use_new_api_and_reject_truncation(has_more: bool) -> None:
-    result = driver().run(
-        "links",
-        [
-            ScriptedResponse(
-                json={"data": [{"id": "link_one", "created_at": "2026-01-01T00:00:00Z"}], "has_more": has_more}
-            )
-        ],
-    )
+@pytest.mark.parametrize(
+    "name,label,url,sampled",
+    [
+        ("links", "payment links", "https://api.paymongo.com/v1/payment_links", True),
+        ("customers", "customers", "https://api.paymongo.com/v1/customers", False),
+    ],
+)
+def test_single_page_lists_reject_truncation(name: str, label: str, url: str, sampled: bool, has_more: bool) -> None:
+    body: dict[str, Any] = {"data": [row("row_one", first_name="Ana")]}
+    if has_more:
+        body["has_more"] = True
+    result = driver().run(name, [ScriptedResponse(json=body)])
     if has_more:
         assert isinstance(result.raised, ValueError)
-        assert "more payment links" in str(result.raised)
+        assert f"more {label}" in str(result.raised)
     else:
         assert result.raised is None
-        assert result.rows[0]["id"] == "link_one"
-    assert result.urls == ["https://api.paymongo.com/v1/payment_links"]
+        assert result.rows == [
+            {
+                "id": "row_one",
+                "type": "payment",
+                "first_name": "Ana",
+                "created_at": datetime.fromtimestamp(1700000000, UTC),
+            }
+        ]
+    assert result.urls == [url]
+    assert [options.get("capture", True) for options in result.session_options] == [sampled]
+
+
+def test_subscription_plans_keep_plan_type_beside_resource_type() -> None:
+    result = driver().run(
+        "subscription_plans",
+        [ScriptedResponse(json={"data": [{**row("plan_one", type="scheduled"), "type": "plan"}], "has_more": False})],
+    )
+    assert result.raised is None
+    assert result.rows == [
+        {
+            "id": "plan_one",
+            "type": "plan",
+            "plan_type": "scheduled",
+            "created_at": datetime.fromtimestamp(1700000000, UTC),
+        }
+    ]
+
+
+def ledger_page(*identifiers: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": identifier,
+            "object": "ledger_transaction",
+            "created_at": "2026-01-01T00:00:00Z",
+            "ledger_entries": [
+                {"id": f"{identifier}_debit", "amount": 10000, "direction": "debit", "ledger_account_id": "la_cash"},
+                {"id": f"{identifier}_credit", "amount": 10000, "direction": "credit", "ledger_account_id": "la_sales"},
+            ],
+        }
+        for identifier in identifiers
+    ]
+
+
+def test_ledger_transactions_walk_bare_arrays_until_short_page() -> None:
+    full = ledger_page(*(f"ltx_{index}" for index in range(10)))
+    second = ledger_page(*(f"ltx_{index}" for index in range(10, 20)))
+    last = ledger_page("ltx_last_0", "ltx_last_1", "ltx_last_2")
+    first = driver().run("ledger_transactions", [ScriptedResponse(json=full), ScriptedResponse(json=second)])
+    assert [item["id"] for item in first.rows] == [item["id"] for item in full + second]
+    assert first.raised is not None
+    assert first.queries[1] == {"per_page": ("10",), "after": ("ltx_9",)}
+    saved = first.final_state
+    assert isinstance(saved, PaymongoResumeConfig)
+    assert saved.paginator_state == {"cursor": "ltx_9"}
+    resumed = driver().run(
+        "ledger_transactions", [ScriptedResponse(json=second), ScriptedResponse(json=last)], resume_state=saved
+    )
+    assert resumed.raised is None
+    assert resumed.rows == second + last
+    assert first.urls[0].split("?")[0] == "https://api.paymongo.com/v1/ledger_transactions"
+    assert first.queries[0] == {"per_page": ("10",)}
+    assert resumed.queries == [{"per_page": ("10",), "after": ("ltx_9",)}, {"per_page": ("10",), "after": ("ltx_19",)}]
 
 
 @pytest.mark.parametrize(
-    "status,schema,valid,message",
+    "bodies,message",
     [
-        (403, None, True, None),
-        (403, "payouts", False, "permissions"),
+        ([ledger_page(*["ltx_same"] * 10)] * 2, "repeated"),
+        (
+            [
+                ledger_page(*(f"ltx_a{index}" for index in range(10))),
+                ledger_page(*(f"ltx_b{index}" for index in range(10))),
+            ]
+            * 2,
+            "repeated",
+        ),
+        ([[*ledger_page(*(f"ltx_{index}" for index in range(9))), {"object": "ledger_transaction"}]], "no id"),
     ],
 )
-def test_credential_probe_status_mapping(status: int, schema: str | None, valid: bool, message: str | None) -> None:
+def test_ledger_transactions_fail_on_broken_pagination_or_shape(bodies: list[Any], message: str) -> None:
+    result = driver().run("ledger_transactions", [ScriptedResponse(json=body) for body in bodies])
+    assert isinstance(result.raised, ValueError)
+    assert message in str(result.raised)
+
+
+@pytest.mark.parametrize(
+    "status,schema,valid,message,query",
+    [
+        (403, None, True, None, {"limit": ("1",)}),
+        (403, "payouts", False, "permissions", {"limit": ("1",)}),
+        (200, "ledger_transactions", True, None, {"per_page": ("1",)}),
+        (200, "customers", True, None, {}),
+    ],
+)
+def test_credential_probe_status_mapping(
+    status: int, schema: str | None, valid: bool, message: str | None, query: dict[str, tuple[str, ...]]
+) -> None:
     with scripted_network([ScriptedResponse(status=status, json={"data": []})]) as network:
         result, error = PaymongoClient("fake").validate_credentials(schema)
     assert result is valid
@@ -246,7 +334,7 @@ def test_credential_probe_status_mapping(status: int, schema: str | None, valid:
         assert error is not None and message in error
     else:
         assert error is None
-    assert network.requests_log[0].param("limit") == "1"
+    assert network.requests_log[0].query == query
 
 
 @pytest.mark.parametrize("status", [401, 403, 429, 500])

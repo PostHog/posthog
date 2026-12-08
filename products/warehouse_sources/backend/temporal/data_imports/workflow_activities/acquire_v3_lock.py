@@ -34,6 +34,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     write_v3_pipeline_lock_meta,
 )
 from products.warehouse_sources.backend.temporal.data_imports.retry_limits import min_gap_between_runs
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import is_source_type_paused
 from products.warehouse_sources_queue.backend.sdk import BatchQueue
 
 LOGGER = get_logger(__name__)
@@ -46,6 +47,9 @@ TAKEOVER_MAX_HOLD_SECONDS = 24 * 60 * 60
 # Must outlast the healthy startup tail (SET NX → job-row commit, minutes under
 # backlog); real no-job-row cleanups are hours old, so a generous grace delays nothing.
 NO_JOB_ROW_TAKEOVER_GRACE_SECONDS = 900
+
+CDC_NOTHING_TO_LOAD = "cdc_nothing_to_load"
+SOURCE_TYPE_PAUSED = "source_type_paused"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -71,11 +75,12 @@ class AcquireV3LockActivityInputs:
 class AcquireV3LockActivityOutputs:
     acquired: bool
     token: str
-    # True when the run stood down because the schema's runs keep failing, rather than because
-    # another run holds the lock. The workflow skips either way, so this only separates the two in
-    # the logs and the metrics. Defaults False so a payload that predates the field reads as the
-    # lock miss its history recorded.
+    # True when the run stood down before the lock, rather than because another run holds it. The
+    # workflow skips either way, so this only separates the two in the logs and the metrics. Defaults
+    # False so a payload that predates the field reads as the lock miss its history recorded.
     deferred: bool = False
+    # Why a deferred run stood down. None means the schema's runs keep failing.
+    stood_down_reason: str | None = None
     # True when the run stood down because the team's organization is deactivated. Same skip as a
     # lock miss for the workflow, so old workflow code that ignores the field still records no job.
     organization_deactivated: bool = False
@@ -110,8 +115,20 @@ def acquire_v3_pipeline_lock_activity(inputs: AcquireV3LockActivityInputs) -> Ac
     if _organization_deactivated(inputs, logger):
         return AcquireV3LockActivityOutputs(acquired=False, token=token, organization_deactivated=True)
 
-    if _defer_failing_schema(inputs, logger):
+    schema = _read_schema(inputs, logger)
+    if _source_type_paused(schema, inputs, logger):
+        return AcquireV3LockActivityOutputs(
+            acquired=False, token=token, deferred=True, stood_down_reason=SOURCE_TYPE_PAUSED
+        )
+    if _defer_failing_schema(schema, inputs, logger):
         return AcquireV3LockActivityOutputs(acquired=False, token=token, deferred=True)
+    if schema is not None and schema.is_cdc:
+        from products.warehouse_sources.backend.temporal.data_imports.cdc.dispatch import consumer_tick_stands_down
+
+        if consumer_tick_stands_down(inputs.schema_id, inputs.team_id, logger):
+            return AcquireV3LockActivityOutputs(
+                acquired=False, token=token, deferred=True, stood_down_reason=CDC_NOTHING_TO_LOAD
+            )
 
     acquired = acquire_v3_pipeline_lock(inputs.team_id, str(inputs.schema_id), token)
     if not acquired:
@@ -131,7 +148,7 @@ def acquire_v3_pipeline_lock_activity(inputs: AcquireV3LockActivityInputs) -> Ac
         "v3_pipeline_lock_acquire_result",
         schema_id=str(inputs.schema_id),
         acquired=acquired,
-        token=token,
+        lock_run_id=token,
     )
 
     return AcquireV3LockActivityOutputs(acquired=acquired, token=token)
@@ -161,7 +178,40 @@ def _organization_deactivated(inputs: AcquireV3LockActivityInputs, logger: Any) 
     return True
 
 
-def _defer_failing_schema(inputs: AcquireV3LockActivityInputs, logger: Any) -> bool:
+def _read_schema(inputs: AcquireV3LockActivityInputs, logger: Any) -> ExternalDataSchema | None:
+    try:
+        return (
+            ExternalDataSchema.objects.filter(id=inputs.schema_id, team_id=inputs.team_id)
+            .select_related("source")
+            .only("sync_type", "sync_type_config", "source", "source__source_type")
+            .first()
+        )
+    except Exception as e:
+        logger.warning("data_import_run_defer_check_failed", schema_id=str(inputs.schema_id), error=str(e))
+        return None
+
+
+def _source_type_paused(schema: ExternalDataSchema | None, inputs: AcquireV3LockActivityInputs, logger: Any) -> bool:
+    """Whether this run stands down because `WAREHOUSE_SOURCES_PAUSED_FLAG` pauses its source type.
+
+    Like a deactivated organization, the run stops before it creates a job, so it calls no source and
+    adds nothing to the failure streak. Resets and manual syncs stop too, because the pause exists to
+    keep every connection away from the source type.
+
+    False when the schema could not be read, for the same reason as `_defer_failing_schema`.
+    """
+    if schema is None:
+        return False
+
+    source_type = schema.source.source_type
+    if not is_source_type_paused(inputs.team_id, source_type):
+        return False
+
+    logger.info("data_import_run_skipped_source_type_paused", schema_id=str(inputs.schema_id), source_type=source_type)
+    return True
+
+
+def _defer_failing_schema(schema: ExternalDataSchema | None, inputs: AcquireV3LockActivityInputs, logger: Any) -> bool:
     """Whether this run stands down because the schema's runs keep failing.
 
     The schedule keeps its cadence and its runs are spaced out instead, so a source nothing can
@@ -172,11 +222,6 @@ def _defer_failing_schema(inputs: AcquireV3LockActivityInputs, logger: Any) -> b
     what one failing run costs, so going ahead is the safe answer.
     """
     try:
-        schema = (
-            ExternalDataSchema.objects.filter(id=inputs.schema_id, team_id=inputs.team_id)
-            .only("sync_type_config")
-            .first()
-        )
         if schema is None or schema.reset_pipeline or schema.manual_run_requested:
             return False
 
@@ -242,7 +287,7 @@ def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, toke
         logger.warning(
             "v3_pipeline_lock_takeover_ambiguous",
             schema_id=str(inputs.schema_id),
-            holder_token=holder,
+            holder_run_id=holder,
             reason="temporal_describe_failed",
             holder_age_seconds=holder_age_seconds,
             meta_found=meta_found,
@@ -256,7 +301,7 @@ def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, toke
             logger.info(
                 "v3_pipeline_lock_takeover_skipped",
                 schema_id=str(inputs.schema_id),
-                holder_token=holder,
+                holder_run_id=holder,
                 reason="holder_running_no_job_row",
                 holder_age_seconds=holder_age_seconds,
                 meta_found=meta_found,
@@ -273,7 +318,7 @@ def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, toke
             logger.warning(
                 "v3_pipeline_lock_takeover_ambiguous",
                 schema_id=str(inputs.schema_id),
-                holder_token=holder,
+                holder_run_id=holder,
                 reason="no_job_row_holder_too_young",
                 holder_age_seconds=holder_age_seconds,
                 meta_found=meta_found,
@@ -285,7 +330,7 @@ def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, toke
         logger.warning(
             "v3_pipeline_lock_taking_over",
             schema_id=str(inputs.schema_id),
-            holder_token=holder,
+            holder_run_id=holder,
             reason="no_job_row",
             holder_age_seconds=holder_age_seconds,
             meta_found=meta_found,
@@ -297,7 +342,7 @@ def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, toke
         logger.warning(
             "v3_pipeline_lock_taking_over",
             schema_id=str(inputs.schema_id),
-            holder_token=holder,
+            holder_run_id=holder,
             reason="job_terminal",
             holder_job_status=description.job.status,
             holder_age_seconds=holder_age_seconds,
@@ -385,7 +430,7 @@ def _take_over_stale_running_job(
         logger.warning(
             "v3_pipeline_lock_takeover_ambiguous",
             schema_id=str(inputs.schema_id),
-            holder_token=holder,
+            holder_run_id=holder,
             reason="queue_db_connect_failed",
             error=str(e),
         )
@@ -404,7 +449,7 @@ def _take_over_stale_running_job(
             logger.warning(
                 "v3_pipeline_lock_takeover_ambiguous",
                 schema_id=str(inputs.schema_id),
-                holder_token=holder,
+                holder_run_id=holder,
                 reason="queue_db_query_failed",
                 error=str(e),
             )
@@ -423,7 +468,7 @@ def _take_over_stale_running_job(
             log(
                 "v3_pipeline_lock_takeover_skipped",
                 schema_id=str(inputs.schema_id),
-                holder_token=holder,
+                holder_run_id=holder,
                 reason="max_hold_exceeded_live_holder" if max_hold_exceeded else "active_consumer",
                 holder_job_id=str(holder_job.id),
                 last_status_write_age_seconds=summary.last_status_write_age_seconds,
@@ -445,7 +490,7 @@ def _take_over_stale_running_job(
             logger.warning(
                 "v3_pipeline_lock_takeover_ambiguous",
                 schema_id=str(inputs.schema_id),
-                holder_token=holder,
+                holder_run_id=holder,
                 reason="queue_batch_fail_failed",
                 error=str(e),
             )
@@ -470,7 +515,7 @@ def _take_over_stale_running_job(
         logger.warning(
             "v3_pipeline_lock_takeover_job_fail_error",
             schema_id=str(inputs.schema_id),
-            holder_token=holder,
+            holder_run_id=holder,
             error=str(e),
         )
         if not is_transient_db_error(e):
@@ -480,7 +525,7 @@ def _take_over_stale_running_job(
     logger.warning(
         "v3_pipeline_lock_taking_over",
         schema_id=str(inputs.schema_id),
-        holder_token=holder,
+        holder_run_id=holder,
         reason="stale_running_job",
         holder_job_id=str(holder_job.id),
         has_batches=summary.has_batches,

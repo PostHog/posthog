@@ -2,7 +2,7 @@ import { useActions, useValues } from 'kea'
 import { Fragment, useEffect, useMemo } from 'react'
 
 import { IconArrowRight, IconChevronRight, IconExternal, IconPin, IconPinFilled } from '@posthog/icons'
-import { Badge, Item, ItemContent, ItemSeparator, ItemTitle, Skeleton } from '@posthog/quill'
+import { Badge, ItemSeparator, Skeleton } from '@posthog/quill'
 
 import { newInternalTab } from 'lib/utils/newInternalTab'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
@@ -11,6 +11,7 @@ import { todayNumber } from 'scenes/project-homepage/today/todayNumbers'
 
 import { TodayGlance } from './TodayGlance'
 import { TodayHoverCardFact } from './TodayHoverCardFact'
+import { TodayHoverCardHeader } from './TodayHoverCardHeader'
 import { cardMenuParts } from './todayMenuParts'
 import { todayObjectGlanceLogic } from './todayObjectGlanceLogic'
 import { GLANCE_TYPES } from './todayObjectGlances'
@@ -56,43 +57,43 @@ export function TodayObjectHoverCard({
     const { Item: ActionItem } = useMemo(() => cardMenuParts(onAction), [onAction])
     return (
         <div className="flex flex-col" data-attr="today-object-hover-card">
-            <Item size="xs" className="items-start">
-                <ItemContent className="min-w-0 gap-2">
-                    <ItemTitle className="flex items-center gap-2 wrap-anywhere">
-                        <TodayObjectIcon
-                            type={type}
-                            className="shrink-0 [--icon-stack-size:22px] [--quill-icon-stack-ring:var(--card)]"
-                        />
-                        <span className="min-w-0 flex-1 font-semibold">{preview.name}</span>
-                        {glance?.status && (
-                            <Badge variant={glance.status.tone} className="shrink-0">
-                                {glance.status.label}
-                            </Badge>
-                        )}
-                    </ItemTitle>
-                    <div className="flex flex-col gap-1.5 pl-7.5">
-                        <div className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-                            {preview.typeLabel && (
-                                <span className="shrink-0">{capitalizeFirstLetter(preview.typeLabel)} in</span>
-                            )}
-                            <TodayFolderPath folder={preview.folder} />
-                        </div>
-                        {glance === undefined ? (
-                            <div className="flex flex-col gap-1.5" aria-busy="true">
-                                <Skeleton className="h-4 w-2/3" />
-                                <Skeleton className="h-4 w-1/2" />
-                            </div>
-                        ) : (
-                            glance && <TodayGlance glance={glance} formatNumber={todayNumber} />
-                        )}
-                        {opened && (
-                            <TodayHoverCardFact label="Opened">
-                                <span title={opened.title}>{opened.text}</span>
-                            </TodayHoverCardFact>
-                        )}
+            <TodayHoverCardHeader
+                icon={
+                    <TodayObjectIcon
+                        type={type}
+                        className="[--icon-stack-size:22px] [--quill-icon-stack-ring:var(--card)]"
+                    />
+                }
+                iconSize="lg"
+                title={preview.name}
+                badge={
+                    glance?.status && (
+                        <Badge variant={glance.status.tone} className="shrink-0">
+                            {glance.status.label}
+                        </Badge>
+                    )
+                }
+            >
+                <div className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+                    {preview.typeLabel && (
+                        <span className="shrink-0">{capitalizeFirstLetter(preview.typeLabel)} in</span>
+                    )}
+                    <TodayFolderPath folder={preview.folder} />
+                </div>
+                {glance === undefined ? (
+                    <div className="flex flex-col gap-1.5" aria-busy="true">
+                        <Skeleton className="h-4 w-2/3" />
+                        <Skeleton className="h-4 w-1/2" />
                     </div>
-                </ItemContent>
-            </Item>
+                ) : (
+                    glance && <TodayGlance glance={glance} formatNumber={todayNumber} />
+                )}
+                {opened && (
+                    <TodayHoverCardFact label="Opened">
+                        <span title={opened.title}>{opened.text}</span>
+                    </TodayHoverCardFact>
+                )}
+            </TodayHoverCardHeader>
             {(href || pin) && (
                 <>
                     <ItemSeparator className="my-0" />

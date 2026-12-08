@@ -7,13 +7,14 @@ import { GitHubRepositoryCombobox } from 'lib/integrations/GitHubRepositoryCombo
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { urls } from 'scenes/urls'
 
-import { MAX_GITHUB_REPOS, githubReposLogic } from './githubReposLogic'
+import { MAX_GITHUB_REPOS, REPO_VISIBILITY_LABELS, githubReposLogic, pickedRepoVisibility } from './githubReposLogic'
 import { QuillGithubReposSetting } from './QuillGithubReposSetting'
 
 export function GithubReposSetting(): JSX.Element {
     useMountedLogic(integrationsLogic)
     const { githubIntegrations, integrationsLoading } = useValues(integrationsLogic)
-    const { connection, connectionLoading, draftRepos, saving, connecting, disconnecting } = useValues(githubReposLogic)
+    const { connection, connectionLoading, draftRepos, repoVisibility, saving, connecting, disconnecting } =
+        useValues(githubReposLogic)
     const { addRepo, removeRepo, saveRepos, connectGithub, disconnectGithub, loadConnection } =
         useActions(githubReposLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
@@ -84,6 +85,7 @@ export function GithubReposSetting(): JSX.Element {
         )
     }
 
+    const integrationId = connection.integration_id
     const saved = connection.repos
     const changed = saved.length !== draftRepos.length || saved.some((repo, index) => repo !== draftRepos[index])
     const atCap = draftRepos.length >= MAX_GITHUB_REPOS
@@ -114,21 +116,29 @@ export function GithubReposSetting(): JSX.Element {
             <div className="flex flex-wrap gap-1">
                 {draftRepos.map((repo) => (
                     <LemonSnack key={repo} onClose={saving ? undefined : () => removeRepo(repo)}>
-                        {repo}
+                        <span className="flex items-center gap-1">
+                            {repo}
+                            {repoVisibility[repo] ? (
+                                <LemonTag size="small" type="muted">
+                                    {REPO_VISIBILITY_LABELS[repoVisibility[repo]]}
+                                </LemonTag>
+                            ) : null}
+                        </span>
                     </LemonSnack>
                 ))}
             </div>
             <div className="flex flex-wrap items-center gap-2">
                 <GitHubRepositoryCombobox
-                    integrationId={connection.integration_id}
+                    integrationId={integrationId}
                     value=""
                     onChange={(fullName) => {
                         if (fullName) {
-                            addRepo(fullName)
+                            addRepo(fullName, pickedRepoVisibility(integrationId, fullName))
                         }
                     }}
                     repositoryFilter={(repository) => !draftRepos.includes(repository.full_name.toLowerCase())}
                     loadAll
+                    showVisibility
                     disabled={saving || atCap}
                     disabledReason={atCap ? `You can select up to ${MAX_GITHUB_REPOS} repositories` : undefined}
                     placeholder="Add a repository"

@@ -1,5 +1,7 @@
 ---
 name: suggesting-path-cleaning-rules
+metadata:
+  audience: internal
 description: 'Runs and reasons about the automated AI health check that suggests path-cleaning rules for web-analytics teams. Use when asked to generate path-cleaning suggestions for a team or cohort, to run the suggestion check, to review/apply AI-suggested rules, to inspect path_cleaning_suggestions health issues, or to extend the suggestion pipeline. Covers the suggest_path_cleaning_rules management command, the path_cleaning_suggestions health check, the cohort gating (precompute teams), and how suggestions are validated against real paths before storage. For hand-authoring or applying rules directly, use managing-path-cleaning-rules instead.'
 ---
 
@@ -118,8 +120,7 @@ payload.
 - Adding a surfacing channel (in-app notification, settings banner, onboarding wizard step): read the
   team's active `path_cleaning_suggestions` health issue and render its `payload["rules"]`. Keep
   apply manual.
-- Changing the model: it must be allowlisted for the `web_analytics` product in
-  `services/llm-gateway/src/llm_gateway/products/config.py`.
+- Changing the model: set `WEB_ANALYTICS_PATH_CLEANING_SUGGESTIONS_MODEL` to a model the AI gateway serves.
 - The agentic alternative — a `signals-scout-web-analytics-path-cleaning` scout — is sketched in the
   design notes; prefer the dedicated job for the precompute cohort because it targets that exact
   cohort and surfaces structured, validated rows rather than Signals-inbox findings.

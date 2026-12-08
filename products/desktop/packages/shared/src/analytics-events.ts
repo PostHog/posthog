@@ -144,7 +144,6 @@ export interface TaskRunStartedProperties {
   model?: string;
   initial_mode?: string;
   adapter?: string;
-  gateway_mode?: "legacy" | "go";
 }
 
 export interface TaskRunCompletedProperties {
@@ -897,6 +896,9 @@ export interface InboxViewedProperties {
   reports_tab_count?: number;
   /** Reviewer scope on Desktop. Mobile omits this until it exposes the same control. */
   scope?: InboxReviewerScope;
+  /** The list's sort on Desktop, named as the PostHog Cloud inbox names it. Mobile omits it. */
+  sort_field?: string;
+  sort_direction?: "asc" | "desc";
 }
 
 export interface InboxReportOpenedProperties {

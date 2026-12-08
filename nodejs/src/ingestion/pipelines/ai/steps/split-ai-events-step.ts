@@ -1,9 +1,9 @@
 import { AI_EVENTS_OUTPUT, AiEventOutput, EventOutput } from '~/common/outputs'
+import { AI_HEAVY_PROPERTIES } from '~/ingestion/common/ai-event-limits'
 import { isAiEventName } from '~/ingestion/common/ai-event-types'
 import { EventToEmit } from '~/ingestion/common/steps/event-processing/emit-event-step'
 import { ok } from '~/ingestion/framework/results'
 import { ProcessingStep } from '~/ingestion/framework/steps'
-import { LARGE_AI_PROPERTIES } from '~/ingestion/pipelines/ai/large-ai-properties'
 import { ProcessedEvent } from '~/types'
 
 export interface SplitAiEventsStepInput {
@@ -16,7 +16,7 @@ export type SplitAiEventsStepOutput = Omit<SplitAiEventsStepInput, 'eventsToEmit
 }
 
 function hasLargeAiProperties(properties: Record<string, unknown>): boolean {
-    for (const key of LARGE_AI_PROPERTIES) {
+    for (const key of AI_HEAVY_PROPERTIES) {
         if (key in properties) {
             return true
         }
@@ -47,7 +47,7 @@ function splitAiEvent(
     // from the events copy and send the full event to AI_EVENTS_OUTPUT.
     const stripped: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(properties)) {
-        if (!LARGE_AI_PROPERTIES.has(key)) {
+        if (!AI_HEAVY_PROPERTIES.has(key)) {
             stripped[key] = value
         }
     }

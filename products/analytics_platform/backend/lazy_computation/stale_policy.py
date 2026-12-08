@@ -13,6 +13,7 @@ or an enqueue on `stale=True`), otherwise they serve stale until the grace runs 
 """
 
 from posthog.clickhouse.query_tagging import Feature, get_query_tag_value
+from posthog.hogql_queries.query_runner import ExecutionMode
 
 # Refreshers every product inherits. The generic insight cache warmer's CACHE_WARMUP feature tag does not
 # always survive to the ensure call (lazy modules re-stamp feature=QUERY before ensuring), but its trigger
@@ -38,3 +39,17 @@ def resolve_stale_while_revalidate_seconds(
 ) -> float | None:
     """The serve-stale grace this request may take: None for refreshers, `grace_seconds` for user reads."""
     return None if is_background_warming_request(extra_triggers) else grace_seconds
+
+
+FORCED_REFRESH_EXECUTION_MODES = frozenset(
+    {ExecutionMode.CALCULATE_BLOCKING_ALWAYS.value, ExecutionMode.CALCULATE_ASYNC_ALWAYS.value}
+)
+
+
+def is_forced_refresh_request() -> bool:
+    """True when this is an explicit user-initiated force refresh.
+
+    Read off the `execution_mode` query tag the query runner stamps before `_calculate`. A forced refresh
+    must bypass the serve-stale grace so it recomputes instead of being handed the stale row it is clearing.
+    """
+    return get_query_tag_value("execution_mode") in FORCED_REFRESH_EXECUTION_MODES

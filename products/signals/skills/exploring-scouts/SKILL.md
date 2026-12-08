@@ -13,6 +13,7 @@ description: >
   "how is my <x> scout performing", "show me recent scout runs", "why did this scout find/report
   nothing", "what has the fleet learned", "explore scout run <id>", "is my scout working".
 metadata:
+  audience: customer
   owner_team: signals
 ---
 
@@ -37,22 +38,23 @@ No records is not by itself a broken channel.
 A run on a project with no recent `$mcp_tool_call` events stops early and records nothing, and a dry-run scout (`emit` off) has nowhere to record to.
 Check the run summary, the `not-in-use:mcp_analytics` scratchpad entry, and the config's `emit` before you call the channel broken.
 Find them with `event = '$scout_structured_output'` and `properties.skill_name = 'signals-scout-mcp-tool-calls'`; the scout's own `references/metrics-dashboard.md` carries the chart and alert recipes.
-Each run also carries a `metadata` map. Top-level: the provenance set `harness_prompt_version` / `report_channel` (`none`, `emit`, `edit`, or `both`) / `skill_origin` / `github_guidance`, saying which instructions the run was given; plus routing keys (`model` / `runtime_adapter` / `reasoning_effort` / `service_tier`) only when a gate or pin overrode the default. Nested under `metadata.derived`: booleans the harness computes at the end of the run (`has_emit_report`, `has_edit_report`, `has_self_improvement`, `has_chart`, `has_self_validation`, `has_structured_output`, `has_not_in_use_closeout`).
+Each run also carries a `metadata` map, which `scout-runs-retrieve` returns and the list leaves out. Top-level: the provenance set `harness_prompt_version` / `report_channel` (`none`, `emit`, `edit`, or `both`) / `skill_origin` / `github_guidance`, saying which instructions the run was given; plus routing keys (`model` / `runtime_adapter` / `reasoning_effort` / `service_tier`) only when a gate or pin overrode the default. Nested under `metadata.derived`: booleans the harness computes at the end of the run (`has_emit_report`, `has_edit_report`, `has_self_improvement`, `has_chart`, `has_self_validation`, `has_structured_output`, `has_not_in_use_closeout`).
 When comparing runs (before/after a prompt change, one model against another), segment on all four provenance values first: runs differing on any of `harness_prompt_version`, `report_channel`, `skill_origin`, or `github_guidance` were given different instructions and aren't a like-for-like population. Runs predating this field have none of them, so treat missing provenance as unknown and exclude those runs from a comparison rather than pooling them.
 For "what kind of run was this?" questions — did it author a self-improvement report, did it validate its follow-up queue — read `derived` rather than parsing the prose summary. It's computed server-side from what the run actually did, so it can't disagree with the run's own output — with one exception: `has_structured_output` tracks batches the run had **accepted**, not events delivered, so it alone can be true with fewer or no records behind it (count the events, as above). No `derived` map at all means unknown, not "all false" — the run predates the field, failed before finishing, or its stamp failed. Most runs from before this shipped have no map, so don't read their absence as a finding.
 
 To find **pointless runs**, read `has_not_in_use_closeout`. It is true when the run wrote a `not-in-use:` scratchpad entry (its quick close-out found the product off) and produced no report, edit, finding, or structured-output record. The harness counts the write against the run whose sandbox token made it, so a sibling scout's close-out on the same team is not credited to this run. A quiet run that looked and found nothing reads `false`. The pointless-run rate of a scout is the share of its finalized runs (runs that carry a `derived` map) with this flag true. Use it to rank which scout to gate with a pre-check next, and to confirm that a shipped pre-check moves the rate toward zero. Runs from before this flag shipped have no `has_not_in_use_closeout` key, so exclude them rather than count them as false.
 
-There are six things you can observe about the fleet, each with its own tool:
+There are seven things you can observe about the fleet, each with its own tool:
 
-| What you want to know                        | Tool                            | What it tells you                                                                                                                                                                                                                                                                       |
-| -------------------------------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Which scouts run, how often, in what posture | `scout-config-list`             | One row per scout: schedule (`run_interval_minutes` or `run_cron_schedule`), `enabled`, `status` / `pause_reason`, `emit`, `output_destinations`, `write_scopes`, `mcp_gateway_server_ids`, `last_run_at`, `consecutive_failure_count`, `description`, `scout_origin`, `owners`, `tags` |
-| What the scouts actually did, run by run     | `scout-runs-list` / `-retrieve` | Per-run status, timing, end-of-run summary, `emitted_report_ids` / `edited_report_ids`, `error` / `failure_reason` on a failed run, deep-link; scope with `skill_name`                                                                                                                  |
-| What the fleet has learned across runs       | `scout-scratchpad-search`       | Durable per-team memory (baselines, noise, allowlists)                                                                                                                                                                                                                                  |
-| What the team has told the fleet             | `scout-notes-list`              | Steering notes humans/agents left for scouts (per-scout or fleet-wide, newest first)                                                                                                                                                                                                    |
-| Which reports a run wrote or edited          | the run row itself              | `emitted_report_ids` / `edited_report_ids`; resolve each id via `inbox-reports-retrieve`                                                                                                                                                                                                |
-| What the scouts surfaced to the user         | `inbox-reports-list`            | The scout-written reports, as the user sees them (`scout: "<skill_name>"` for one scout; `source_product: "signals_scout"` for the fleet)                                                                                                                                               |
+| What you want to know                        | Tool                              | What it tells you                                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------------------------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Which scouts run, how often, in what posture | `scout-config-list` / `-retrieve` | One compact row per scout: schedule (`run_interval_minutes` or `run_cron_schedule`), `enabled`, `status` / `pause_reason`, `emit`, `last_run_at`, `description`, `scout_origin`, `tags`; `scout-config-retrieve` adds `output_destinations`, `write_scopes`, `mcp_gateway_server_ids`, `consecutive_failure_count`, `owners`, the scout spend limit and its state, and the pre-check queries and outcomes |
+| What the scouts actually did, run by run     | `scout-runs-list` / `-retrieve`   | Per-run status, timing, `summary_lead`, `emitted_report_ids` / `edited_report_ids`, `failure_reason` on a failed run; `scout-runs-retrieve` adds the full `summary`, `error`, `metadata`, and `task_url`; scope with `skill_name`                                                                                                                                                                         |
+| What the fleet has learned across runs       | `scout-scratchpad-search`         | Durable per-team memory (baselines, noise, allowlists)                                                                                                                                                                                                                                                                                                                                                    |
+| What the team has told the fleet             | `scout-notes-list`                | Steering notes humans/agents left for scouts (per-scout or fleet-wide, newest first)                                                                                                                                                                                                                                                                                                                      |
+| Which reports a run wrote or edited          | the run row itself                | `emitted_report_ids` / `edited_report_ids`; resolve each id via `inbox-reports-retrieve`                                                                                                                                                                                                                                                                                                                  |
+| What the scouts surfaced to the user         | `inbox-reports-list`              | The scout-written reports, as the user sees them (`scout: "<skill_name>"` for one scout; `source_product: "signals_scout"` for the fleet); add `include_unlisted=true` for a scout whose `output_destinations.inbox` is `false`                                                                                                                                                                           |
+| Which people the scouts interrupted          | `scout-messages-list`             | Each message a scout asked to send through a route, newest first: `status` `sent`, `dry_run`, or `dropped` (with a `drop_reason` such as `over_cap` or `duplicate`), and each Slack recipient's delivery outcome                                                                                                                                                                                          |
 
 `scout-config-list` takes a `tags` parameter (comma-separated) to narrow the roster to the scouts carrying any of the given labels — useful on a large fleet when the question is scoped to one area, e.g. `tags=revenue`.
 `scout-runs-list` takes `skill_name` (and optionally `skill_version`) to scope the dump to one scout, which is the normal way to answer any question about a single scout without paging through the fleet.
@@ -62,12 +64,13 @@ When a scout found nothing, this is usually why.
 
 ## Output handling: expect to offload to a file
 
-Two of these tools — `scout-runs-list` and especially `tasks-runs-session-logs-retrieve` — routinely return payloads that **overflow an MCP client's token budget and get spilled to a file**.
+`tasks-runs-session-logs-retrieve` routinely returns payloads that **overflow an MCP client's token budget and get spilled to a file**.
 This is the normal path, not an error.
 Plan for it up front rather than discovering it after a failed call:
 
-- **Keep `limit` small** on `scout-runs-list` (~10–15).
-  Each row carries a long prose `summary`, and runs come back newest-first across the _whole_ fleet, so even a modest page is large.
+- **List rows are compact; read one run or config in full with its retrieve tool.**
+  A `scout-runs-list` row carries `summary_lead`, the first 600 characters of the summary, and a `scout-config-list` row carries the schedule and posture, so a default page of either fits inline.
+  Retrieve the runs and configs you need to read in full rather than raising `limit`.
 - **Session logs are large by nature.** A single run's log is hundreds of KB to a few MB.
   Fetch it with **`call --json`** (so the saved file is real JSON, not the pretty text format — `jq`-able) and read the saved file with `jq` / a script rather than inline.
 - **Don't hand-parse the session log.** The bundled [`scripts/`](#helper-scripts) do the reconstruction for you — see below.
@@ -90,12 +93,12 @@ Read the result against three cases:
 - **Empty (`results: []`)** — no scouts are registered.
   The project isn't enrolled in the scout fleet (or hasn't ticked yet).
   Say so plainly; don't go fishing for runs.
-  Point the user at the Signals scout settings / PostHog Desktop onboarding rather than inventing activity.
+  Point the user at the Signals scout settings rather than inventing activity.
 - **Configs exist but all `enabled: false`** — the fleet is registered but paused.
   Nothing is running.
   Tell the user which scouts exist and that they're all off — and say who switched each one off, which `status` carries: `paused_by_user` means a person (or a launch seed posture) turned it off, `paused_by_system` means an automatic pause with its cause in `pause_reason` (`no_output` / `ignored` / `repeated_failures`).
   Either kind resumes with `enabled: true` via `scout-config-update`.
-  A `repeated_failures` pause is the failure breaker: the streak of scheduled failures (`consecutive_failure_count`; manual and workflow-triggered runs don't count) ran one past what the schedule fits in twelve hours, clamped to 5–25 (daily: 5, rolling hourly interval: 13, hourly cron: 15, since cron slots are counted over a window padded for daylight-saving shifts). It is half-open, so the coordinator probes the scout once a day and resumes it on a clean run (unless the project is at its enabled-scout cap, which leaves the row paused after a clean probe); read the newest run's `failure_reason` to say what kept failing.
+  A `repeated_failures` pause is the failure breaker: the streak of scheduled failures (`consecutive_failure_count` on `scout-config-retrieve`; manual and workflow-triggered runs don't count) ran one past what the schedule fits in twelve hours, clamped to 5–25 (daily: 5, rolling hourly interval: 13, hourly cron: 15, since cron slots are counted over a window padded for daylight-saving shifts). It is half-open, so the coordinator probes the scout once a day and resumes it on a clean run (unless the project is at its enabled-scout cap, which leaves the row paused after a clean probe); read the newest run's `failure_reason` to say what kept failing.
 - **At least one `enabled: true`** — the fleet is registered and that scout is allowed to run.
   For each enabled scout note its cadence (`run_cron_schedule` when set, else `run_interval_minutes`; the cron wins), `emit` (false = **dry-run**, runs but writes nothing to the inbox), and `last_run_at`.
   A `status` of `pending_pause` means the scout still runs but the system has flagged it to pause soon (cause in `pause_reason`); any config edit clears the warning.
@@ -109,7 +112,11 @@ Read the result against three cases:
   Cross-check them: if `last_run_at` is fresh but no run row has appeared for that scout beyond its expected schedule, check the recorded pre-check outcome before diagnosing queued or stranded runs.
   Don't report "it's running" off `last_run_at` alone.
 
-  **A scheduled pre-check can skip without a run row.** First read `last_precheck_at` and `last_precheck_outcome` on the config, following `authoring-scouts` → `references/scheduled-precheck.md` → "Diagnose a tick with no run row".
+  **A scout at its spend limit stays enabled but starts no run.** Read `spend_limit_reached` with `scout-config-retrieve` (the list does not return it) before you call an enabled scout stalled.
+  When it is true, the scout spent its `spend_limit_usd` in its rolling `spend_limit_window`. No run starts from any trigger, `last_run_at` stops moving, and runs start again around `spend_limit_resumes_at`, an estimate. The limit is checked before a run starts, so `spend_in_window_usd` can be above the limit by the cost of one run.
+  This is the scout's own spend limit, not the billing limit on all of Self-driving. Raising or removing it is a `scout-config-update`; the `managing-self-driving-spend` skill says when it is the right control.
+
+  **A scheduled pre-check can skip without a run row.** First read `last_precheck_at` and `last_precheck_outcome` on the config with `scout-config-retrieve`, following `authoring-scouts` → `references/scheduled-precheck.md` → "Diagnose a tick with no run row".
   A recent recorded `skip` for the tick can explain quiet; stale or absent outcome data leaves the cause unknown.
   Keep `scout-config-precheck-test` for query testing: a check made now cannot establish what happened on an earlier tick, and your access can differ from the scheduled check's acting user.
   A skip does not establish overall scout health.
@@ -142,9 +149,11 @@ Present it as a table the user can scan — scout, cadence, posture, last run, l
 4. **Read what it remembered** — `scout-scratchpad-search` (see below).
    The memory entries a scout wrote reveal the baselines and noise it has internalized about this project.
 5. **Read what it was told** — `scout-notes-list {"skill_name": "signals-scout-error-tracking"}` returns the steering notes humans left for this scout plus the general fleet-wide ones — exactly what its runs read as prior context.
-   Each note carries an `origin`: `human` for one left directly, or a derived kind the inbox forwarded automatically: `report_dismissal` (a dismiss/snooze note), `report_discussion` (a question typed into a report's Discuss box), `report_feedback` (a note left with a thumbs rating), `report_reviewer_correction` (someone added or removed a suggested reviewer). Derived notes expire after ~30 days, and the list hides them from a caller without report read access (`inbox:read`), since they quote report content, so a credential with only `signal_scout:read` sees the human notes alone.
+   Each note carries an `origin`: `human` for one left directly, or a derived kind the inbox forwarded automatically: `report_note` (steering someone wrote for the scout from a report), `report_dismissal` (a dismiss/snooze note), `report_discussion` (a question typed into a report's Discuss box), `report_feedback` (a note left with a thumbs rating), `report_reviewer_correction` (someone added or removed a suggested reviewer, or, with a `Claimed:` section, claimed the report: evidence the person works in that area, not proof they own it). Derived notes expire after ~30 days, and the list hides them from a caller without report read access (`inbox:read`), since they quote report content, so a credential with only `signal_scout:read` sees the human notes alone.
    Notes addressed to `pipeline:report-research` steer the report pipeline's research stage, not this scout, so they won't appear here.
    A behavior change that doesn't trace to a skill edit or a scratchpad entry often traces to a note.
+   A page holds 20 notes, so to see what a run read, read the way the run does: `date_from` set to the `completed_at` of the scout's newest completed run for what is new, `only_without_expiry=true` with `date_from` 30 days ago for the standing notes, and a `text` search without `skill_name` for the topic.
+   A discussion note carries only the opening question. The outcome a report-channel scout acts on is the discussion's summary, which its run reads with `scout-report-discussions-list` (a run-only tool) and folds into memory, so look for it in the scratchpad and the run summary.
    When asked to _steer_ a scout with a note (rather than observe), hand off to the `authoring-scouts` skill, which covers the notes channel's write side.
 
 ## Workflow: read recent runs
@@ -154,15 +163,18 @@ Use it to answer "what happened lately?"
 
 - **Scope to one scout** with `skill_name` (and `skill_version` to isolate the runs of one body version): the primary scoping path whenever the question is about a single scout.
 - **Scope to a window** with `date_from` / `date_to` (ISO-8601; inclusive lower, exclusive upper on `created_at`).
-  Walk backwards by passing an earlier `date_to`.
+  Walk backwards past the 100-row cap with both cursors from the oldest row of the previous page: its `created_at` as `date_to` and its `run_id` as `before_id`. `before_id` keeps the runs that share that exact timestamp, which `date_to` alone would skip at a page boundary.
 - **Search summaries** with `text` — a case-insensitive substring match on each run's end-of-run `summary`.
   This is how the headless scout dedupes, and it's how you find "did any run already look at the checkout error spike?"
-- **Filter by output** with `emitted` — `emitted=true` returns only runs that authored at least one report (or, on legacy runs, emitted a finding), `emitted=false` only the runs that authored nothing.
+  Add `exclude_skill_name` to leave one scout's runs out of a fleet-wide search before `limit` applies.
+- **Filter by output** with `emitted` or `touched_report`. `emitted=true` returns the runs that authored a report, edited a report, or (on legacy runs) emitted a finding; `emitted=false` returns the runs that did none of those.
+  `touched_report=true` narrows to report work alone: runs that authored or edited an inbox report. Neither filter separates authoring from editing, so read `emitted_report_ids` and `edited_report_ids` for that.
   This is the direct way to answer "which runs actually wrote something?" without parsing prose.
-  One caveat: a run that only **edited** an existing report doesn't count as `emitted=true` — check `edited_report_ids` before calling such a run quiet.
 
-Each summary row carries `run_id`, `skill_name`, `skill_version`, `status`, `started_at`, `completed_at`, `emitted_report_ids` / `edited_report_ids` (the reports the run wrote or edited, its output), `emitted_count` / `emitted_finding_ids` (the legacy signal-channel tally, `0` / empty on current scouts), `task_url` (a deep-link into the Tasks UI for the full transcript), the `summary` prose, and, on a run that didn't complete cleanly, `error` (the full TaskRun error) plus `failure_reason` (a concise derived one-liner).
-Lead with the `summary` when narrating to the user — it's the scout's own plain-language close-out — and always offer the `task_url` for the full reasoning.
+Each summary row carries `run_id`, `skill_name`, `skill_version`, `status`, `created_at`, `started_at`, `completed_at`, `emitted_report_ids` / `edited_report_ids` (the reports the run wrote or edited, its output), `emitted_count` / `emitted_finding_ids` (the legacy signal-channel tally, `0` / empty on current scouts), `summary_lead` (the first 600 characters of the summary, ending in `…` when cut), and, on a run that didn't complete cleanly, `failure_reason` (a concise derived one-liner).
+`text` searches the whole summary, so a match can sit past the lead.
+For the full `summary`, `error`, `metadata`, and `task_url` (a deep-link into the Tasks UI for the full transcript), call `scout-runs-retrieve` on the run.
+Lead with the summary when narrating to the user — it's the scout's own plain-language close-out — and always offer the `task_url` for the full reasoning.
 
 ## Workflow: drill into a single run
 
@@ -216,7 +228,10 @@ scout-scratchpad-search
 
 Returns entries newest-first: 20 by default, `limit` up to 1000; `text` matches `content` and `key` case-insensitively.
 Omit `text` to browse everything; pass `keys_only=true` for a cheap scan of what memories exist, or `content_max_chars` to preview long bodies, and `date_to` set to the oldest entry's `updated_at` to walk past the cap.
-Expired entries (an `expires_at` in the past) are excluded unless `include_expired=true`; every entry also carries `created_by_skill`, the original creator (a scout's skill name, or `pipeline:report-research` / `pipeline:implementation` for a pipeline stage). It is lineage, not authorship of the current text: an upsert by another writer on the same team-wide key keeps both the original creator and `created_by_run_id`, so neither field names the current writer of a shared key; treat it as unknown rather than attributing the content to that skill.
+Expired entries (an `expires_at` in the past) are excluded unless `include_expired=true`; every entry also carries `created_by_skill`, the original creator (a scout's skill name, or `pipeline:report-research` / `pipeline:implementation` for a pipeline stage). It is lineage, not authorship of the current text: an upsert by another writer on the same team-wide key keeps both the original creator and `created_by_run_id`.
+To learn who last changed one entry, read it by exact `key`: that read adds `last_changed_by_skill` and `last_changed_at` (null when nobody but the creator wrote it). An exact `key` read of an expired entry returns it with `expired=true`, a blank `content`, and its `expires_at`, so a retired entry reads as retired rather than missing; add `include_expired=true` for its content and `include_revisions=true` for the versions earlier writes replaced, kept for two weeks.
+Use `key_prefix` to read one family of keys (`followup:<skill-name>:`, `report:`) rather than a `text` search, which also matches bodies that quote the prefix.
+**A long body can come back in parts.** A search that returns bodies gives each entry `content_total_length` and `content_next_offset`. When `content_next_offset` is set, the body stopped early: read on with the same exact `key` and `content_offset` set to that value, and repeat until `content_next_offset` is null.
 Each entry's `key` carries a category prefix that tells you _what kind_ of learning it is:
 
 | Prefix        | Meaning                                                                                  |
@@ -269,7 +284,7 @@ An empty result means the fleet hasn't authored any reports (yet), **not** that 
 Scouts hold a high bar — most runs close out without writing — so on a quiet or newly enrolled project zero scout reports is the normal, expected state.
 Note the inbox only shows **surfaced** reports: a report the safety judge suppressed (or one filed as `not_actionable`) persists with status `SUPPRESSED` but doesn't appear in the default inbox view.
 
-For the per-run view, work from the runs instead: `scout-runs-list?emitted=true` lists every run that authored a report, and each run's `emitted_report_ids` / `edited_report_ids` name exactly which reports it wrote or updated — resolve them via `inbox-reports-retrieve`.
+For the per-run view, work from the runs instead: `scout-runs-list?touched_report=true` lists every run that authored or edited a report, and each run's `emitted_report_ids` / `edited_report_ids` name exactly which reports it wrote or updated — resolve them via `inbox-reports-retrieve`.
 The flip side matters when explaining a gap: a run can narrate "authored a report" in its `summary` yet have the write **silently dropped** by a preflight gate (dry-run at the time, the org hasn't approved AI processing, or the `signals_scout` source is disabled) — those leave `emitted_report_ids` empty, so a claimed-but-absent report is itself a diagnostic.
 To browse the inbox more broadly, use the `inbox-exploration` skill (statuses, suggested reviewers, drilling into a report's underlying signals).
 The report contract behind each report — the report bar, evidence, actionability, reviewer routing — is documented in the `authoring-scouts` skill (`references/report-contract.md`).
@@ -296,12 +311,12 @@ The full playbook, including how to read each signal and the common failure mode
 
 - **Cadence adherence**: are runs landing roughly every `run_interval_minutes`, or on each `run_cron_schedule` slot?
   Judge a cron scout against its slots, not its interval: a weekday-only scout's weekend gap is the schedule, not a stall, and `assess_health.py` skips interval-based scoring for it (its cadence column reads `cron`).
-  Large gaps mean the coordinator is skipping it (disabled, drained from the flag, or capped out on busy ticks) — _or_ it's dispatching but the runs aren't materializing.
+  Large gaps mean the coordinator is skipping it (disabled, at its spend limit, drained from the flag, or capped out on busy ticks) — _or_ it's dispatching but the runs aren't materializing.
   Tell the two apart with `last_run_at`: if the config's `last_run_at` is also stale, the coordinator stopped planning it; if `last_run_at` is fresh but the newest run row is hours old, it's the dispatch-vs-execution divergence above (workers backed up / down, or runs stranded), which `scout-runs-list` alone hides.
 - **Success rate** — how many runs reach a clean `status` vs. error out?
   A run of errors is a broken scout, not a quiet one; group the failed runs by `failure_reason` to see whether it is one cause repeating.
 - **Report rate** — what fraction of runs wrote or edited a report vs. closed out empty.
-  Read it straight off `emitted_report_ids` / `edited_report_ids` per run (or split the window with `runs-list?emitted=true` / `?emitted=false`, remembering edit-only runs read as not-emitted).
+  Read it straight off `emitted_report_ids` / `edited_report_ids` per run (or split the window with `runs-list?touched_report=true` / `?touched_report=false`, which count edits as report work).
   Near-zero over a long window on a live surface can mean the discriminator is too strict (or the surface really is quiet); near-100% usually means it's too noisy.
   Don't score a **measurement scout** on this at all — a near-zero report rate is its designed behavior, so read its record stream instead.
   Most healthy scouts write rarely.
@@ -379,7 +394,7 @@ The report rate reads the run rows' `emitted_report_ids` / `edited_report_ids` d
 - **Always surface the `emit` posture.** "Running but in dry-run" is the single most common reason a user thinks a scout is broken when it isn't.
 - **An empty close-out is success.** Most runs should find nothing.
   Don't report a wall of clean, empty runs as a problem.
-- **What a run wrote is a first-class run field.** Read `emitted_report_ids` / `edited_report_ids` per run (or filter with `runs-list?emitted=true`) to find what was written, without parsing the prose `summary`.
+- **What a run wrote is a first-class run field.** Read `emitted_report_ids` / `edited_report_ids` per run (or filter with `runs-list?touched_report=true`) to find what was written, without parsing the prose `summary`.
   The `source_product: "signals_scout"` inbox filter lists the _reports_ the fleet surfaced; an empty result there means it hasn't written anything yet (scouts hold a high bar), not that the filter is broken.
 - **`emitted_count: 0` does not mean "did nothing".** `emitted_count` / `emitted_finding_ids` are legacy signal-channel fields — they stay `0` / empty on report-channel scouts, productive or not.
   Judge output by the report columns; a non-zero legacy tally means the run came from a scout still on the legacy channel, and is that run's real output.

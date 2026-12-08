@@ -11,19 +11,20 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final, Generic, Literal, Optional, TypeVar
 
+from pydantic import JsonValue
+
 from posthog.hogql.property_access_types import RestrictedProperty
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
 from posthog.enums import LabeledStrEnum
 
-from products.experiments.backend.facade.enums import RecalculationStartOutcome, SharedMetricType
+from products.experiments.backend.facade.enums import MetricSourceRole, RecalculationStartOutcome, SharedMetricType
 
 if TYPE_CHECKING:
     from uuid import UUID
 
     from posthog.schema import MaxExperimentSummaryContext
-
-    from products.experiments.backend.metric_events import MetricSourceRole
 
 # Metrics per section (primary/secondary) included in the AI results summary
 MAX_METRICS_TO_SUMMARIZE = 50
@@ -261,8 +262,12 @@ class ExperimentHealthFindingCode(LabeledStrEnum):
     NEW_FLAG_NO_TRAFFIC = "new_flag_no_traffic"
     EARLY_SIGNIFICANCE = "early_significance"
     METRICS_NOT_MATURED = "metrics_not_matured"
+    RESULT_READY = "result_ready"
+    SECONDARY_SIGNIFICANCE = "secondary_significance"
     FLAG_SHARED = "flag_shared"
     STALE_EXPERIMENT = "stale_experiment"
+    EXPOSURE_ROWS_LEFT_OUT = "exposure_rows_left_out"
+    PRE_EXPOSURE_DIFFERENCE = "pre_exposure_difference"
 
 
 class ExperimentHealthMetricCompileErrorKind(LabeledStrEnum):
@@ -304,6 +309,7 @@ class ExperimentHealthFindingActionKind(LabeledStrEnum):
     END_EXPERIMENT = "end_experiment"
     FREEZE_EXPOSURE = "freeze_exposure"
     MOVE_START_DATE = "move_start_date"
+    SHOW_SETUP_CODE = "show_setup_code"
 
 
 class ExperimentHealthCheckKey(LabeledStrEnum):
@@ -329,6 +335,8 @@ class ExperimentHealthCheckKey(LabeledStrEnum):
     EXPOSURE_FILTERS = "exposure_filters"
     EARLY_SIGNIFICANCE = "early_significance"
     METRICS_NOT_MATURED = "metrics_not_matured"
+    RESULT_READY = "result_ready"
+    SECONDARY_SIGNIFICANCE = "secondary_significance"
     STALE_EXPERIMENT = "stale_experiment"
     ZERO_EXPOSURES = "zero_exposures"
     TEST_ACCOUNT_FILTER_REMOVES_EXPOSURES = "test_account_filter_removes_exposures"
@@ -338,6 +346,8 @@ class ExperimentHealthCheckKey(LabeledStrEnum):
     MULTIPLE_VARIANTS_SHARE = "multiple_variants_share"
     EVENTS_BILLING_LIMIT = "events_billing_limit"
     FEATURE_FLAGS_BILLING_LIMIT = "feature_flags_billing_limit"
+    EXPOSURE_ROWS_LEFT_OUT = "exposure_rows_left_out"
+    PRE_EXPOSURE_DIFFERENCE = "pre_exposure_difference"
 
 
 @frozen
@@ -369,9 +379,9 @@ class ExperimentHealthCheckStatus(LabeledStrEnum):
 
 class ExperimentHealthValueKey(LabeledStrEnum):
     # API callers read these keys in a check's `values` and its `rule`. The suffix gives the unit: `_count` is a
-    # count, `_percentage` is on the 0-100 scale, `_hours` is hours and `_at` is an ISO 8601 time in UTC. A key without a
-    # unit suffix is a setting or a state, as a string or a boolean, and in a row also an object. A key means the same
-    # thing in every check, so two values that differ in meaning get two keys.
+    # count, `_percentage` is on the 0-100 scale, `_hours` is hours, `_days` is days and `_at` is an ISO 8601 time in
+    # UTC. A key without a unit suffix is a setting or a state, as a string or a boolean, and in a row also an object. A
+    # key means the same thing in every check, so two values that differ in meaning get two keys.
     EXPOSED_COUNT = (
         "exposed_count",
         "Users or groups exposed since launch, as the exposure criteria count them, including those exposed to "
@@ -413,6 +423,12 @@ class ExperimentHealthValueKey(LabeledStrEnum):
     )
     PRIMARY_METRIC_COUNT = "primary_metric_count", "Primary metrics of the experiment"
     SECONDARY_METRIC_COUNT = "secondary_metric_count", "Secondary metrics of the experiment"
+    SIGNIFICANT_SECONDARY_METRIC_COUNT = (
+        "significant_secondary_metric_count",
+        "Of the secondary metrics, those that show a variant as significant",
+    )
+    STATS_METHOD = "stats_method", "The statistics method of the results: bayesian or frequentist"
+    CONFIDENCE_LEVEL_PERCENTAGE = "confidence_level_percentage", "The confidence level of the results"
     WAITING_METRIC_COUNT = (
         "waiting_metric_count",
         "Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet",
@@ -482,6 +498,11 @@ class ExperimentHealthValueKey(LabeledStrEnum):
         "control",
     )
     SIGNIFICANT = "significant", "Whether a variant's difference from the control is significant"
+    SIGNIFICANT_SINCE_AT = (
+        "significant_since_at",
+        "Since when every result of the primary metric, up to the current one, shows a variant as significant. With "
+        "more than one significant variant, the earliest date",
+    )
     FORCED_CONDITION_COUNT = (
         "forced_condition_count",
         "Release conditions of the feature flag that serve a fixed variant through a variant override",
@@ -578,6 +599,37 @@ class ExperimentHealthValueKey(LabeledStrEnum):
         "filters_test_accounts",
         "Whether the counts leave out internal and test users, because the experiment applies the test account filters",
     )
+    LEFT_OUT_ROW_COUNT = (
+        "left_out_row_count",
+        "Rows of the warehouse-native exposure query that the exposures leave out, for any reason",
+    )
+    UNKNOWN_VARIANT_ROW_COUNT = (
+        "unknown_variant_row_count",
+        "Rows of the warehouse-native exposure query whose variant is none of the experiment's variants",
+    )
+    EMPTY_ID_ROW_COUNT = (
+        "empty_id_row_count",
+        "Rows of the warehouse-native exposure query whose entity_id is empty",
+    )
+    PRE_EXPOSURE_DAYS = (
+        "pre_exposure_days",
+        "Days before each user's first exposure that the CUPED adjustment reads the primary metric in",
+    )
+    PRE_EXPOSURE_DIFFERENCE_PERCENTAGE = (
+        "pre_exposure_difference_percentage",
+        "A variant's difference from the control on the primary metric in the pre_exposure_days before each user's "
+        "first exposure, relative to the control, with its sign",
+    )
+    PRE_EXPOSURE_P_VALUE = (
+        "pre_exposure_p_value",
+        "P-value of Welch's test that a variant and the control had the same mean of the primary metric before "
+        "exposure. In the check's values, the smallest across the variants",
+    )
+    CUPED_SHIFT_PERCENTAGE = (
+        "cuped_shift_percentage",
+        "Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary "
+        "metric, with its sign",
+    )
 
 
 ExperimentHealthValue = str | int | float | bool | None
@@ -591,6 +643,7 @@ class ExperimentHealthRuleSide(LabeledStrEnum):
 
 class ExperimentHealthRuleTest(LabeledStrEnum):
     CHI_SQUARED = "chi_squared", "Chi-squared goodness-of-fit test"
+    WELCH = "welch", "Welch's test of two means"
 
 
 @frozen
@@ -627,6 +680,10 @@ class ExperimentHealthCheckResult:
     rule: ExperimentHealthCheckRule | None
     # What the check read per variant, metric or flag change, with the same keys as `values`.
     rows: tuple[Mapping[ExperimentHealthValueKey, ExperimentHealthRowValue], ...]
+    # pinned: API callers read it. The end of the data that the check read: the end of the counted exposures, the window
+    # end of the stored metric results, or the time of the scan of the flag calls. The time of the check for a check
+    # that reads only settings.
+    as_of: datetime
 
 
 @frozen
@@ -713,6 +770,10 @@ class ExperimentHealth:
     checks: tuple[ExperimentHealthCheckResult, ...]
     # None when not loaded or when the experiment has no flag. Only the health endpoint loads it.
     setup: ExperimentHealthSetup | None = None
+    # pinned: API callers read it. A time rather than a flag per check, because the exposure checks come from an answer
+    # that is cached for a day, and a flag stored there would say "current" exactly when the run is old. Only the health
+    # endpoint sets it.
+    stale_before: datetime | None = None
 
 
 @frozen
@@ -821,7 +882,7 @@ MAX_SESSION_CONTEXT_BATCH = 20
 class SessionMetricSourceHit:
     """One source of a metric with at least one matching event in a session."""
 
-    role: "MetricSourceRole"
+    role: MetricSourceRole
     name: str
     # Position among *all* the metric's sources, data-warehouse ones included, so a funnel step
     # keeps its real step number even when an earlier step has no session events.
@@ -1478,6 +1539,7 @@ class ExperimentCreator:
     """The user who created an experiment, with the fields that core's `UserBasicSerializer` renders. A caller
     serializes it through that serializer, so the response keeps the `UserBasic` shape."""
 
+    type: UserType
     id: int
     uuid: "UUID"
     distinct_id: str | None
@@ -1498,6 +1560,17 @@ class ExperimentActionReference:
     name: str
     created_at: datetime
     created_by: ExperimentCreator | None
+
+
+@frozen
+class ExperimentCohortReference:
+    """An experiment that is not archived or deleted and whose exposure criteria or metrics filter on a cohort."""
+
+    id: int
+    name: str
+    team_id: int
+    # Read by the access rules, which give the creator access.
+    created_by_id: int | None
 
 
 @frozen
@@ -1540,12 +1613,111 @@ class Experiment:
 
 
 @frozen
+class ExperimentDefinition:
+    """The split and primary metric of one experiment, which a copy of the test it came from starts from."""
+
+    variant_rollouts: dict[str, int]
+    primary_metric: dict[str, Any] | None
+    created_by_id: int | None
+
+
+@frozen
 class ExperimentRef:
     """The fields that an object access check reads from one experiment."""
 
     id: int
     team_id: int
     created_by_id: int | None
+
+
+@frozen
+class ExperimentHandle:
+    """The fields of one experiment that the detail actions of the experiment API read before they call the
+    facade: what their access checks need, and the ids that their reads take."""
+
+    id: int
+    team_id: int
+    created_by_id: int | None
+    feature_flag_id: int
+    feature_flag_created_by_id: int | None
+    holdout_id: int | None
+    flag_cleanup_task_id: "UUID | None"
+    # The connection that a warehouse-native experiment reads, or None for an experiment that reads events.
+    warehouse_native_connection_id: str | None
+
+
+class ExperimentNotFound(Exception):
+    """Raised when the project has no live experiment with the id, so a caller at an HTTP boundary can return a 404."""
+
+
+@frozen
+class ExperimentTagChange:
+    """The tags of one experiment after a bulk tag change, sorted by name."""
+
+    id: int
+    tags: tuple[str, ...]
+
+
+@frozen
+class ExperimentVelocityStats:
+    """How many experiments of the team launched, run and ended, which the experiments page shows. The 30-day windows
+    end today in the team's timezone. Archived and deleted experiments do not count."""
+
+    launched_last_30d: int
+    launched_previous_30d: int
+    # The change from `launched_previous_30d` to `launched_last_30d` in percent, rounded to one decimal.
+    percent_change: float
+    active_experiments: int
+    completed_last_30d: int
+
+
+@frozen
+class FlagCleanupTarget:
+    """The repository that a flag-cleanup pull request for an experiment would be opened in, and how it was chosen."""
+
+    repository: str | None
+    source: Literal["explicit", "team_default", "single_repo", "ambiguous", "no_integration"]
+    candidates: tuple[str, ...]
+
+
+@frozen
+class ExposureCohortCreated:
+    """The exposure cohort created for an experiment, as the cohort API shows it."""
+
+    cohort: dict[str, Any]
+
+
+@frozen
+class ExperimentTimeseriesResults:
+    """The day-by-day results of one metric of an experiment under its current settings. The days are YYYY-MM-DD in
+    the project's timezone, and the times are ISO 8601 strings."""
+
+    experiment_id: int
+    metric_uuid: str
+    status: str
+    timeseries: dict[str, Any]
+    configuration_by_day: dict[str, str]
+    errors: dict[str, str] | None
+    computed_at: str | None
+    created_at: str
+    updated_at: str
+    recalculation_status: str | None
+    recalculation_created_at: str | None
+    formatted_results: str
+
+
+@frozen
+class TimeseriesRecalculationRequest:
+    """A backfill of the daily results of one metric. `is_existing` is True when the active backfill of the metric
+    already has the current calculation key, so no new backfill was created."""
+
+    id: "UUID"
+    experiment_id: int
+    metric_uuid: str | None
+    fingerprint: str
+    status: str
+    created_at: str
+    is_existing: bool
 
 
 @frozen
@@ -1622,7 +1794,7 @@ class ExperimentBasic:
     running_time_calculation: dict[str, Any] | None
     excluded_variants: tuple[str, ...] | None
     archived: bool
-    deleted: bool | None
+    deleted: bool
     created_by_id: int | None
     created_by: ExperimentCreator | None
     created_at: datetime
@@ -1661,6 +1833,74 @@ class ExperimentDetail(ExperimentBasic):
     can_freeze_exposure: bool
     # The event that exposures are counted on when the experiment configures no custom exposure event.
     resolved_exposure_event: str
+
+
+@frozen
+class ExperimentUpdateTarget:
+    """The fields of one experiment that an update of the experiment API reads before it writes: what its access
+    check needs, and the state that it checks the input against.
+
+    `parameters` holds what `ExperimentDetail.parameters` holds, so an update that sends back the flag config keys
+    that it read compares equal and does not write the flag.
+    """
+
+    id: int
+    team_id: int
+    created_by_id: int | None
+    is_draft: bool
+    feature_flag_active: bool
+    parameters: dict[str, Any]
+
+
+@frozen
+class ExperimentUpdate:
+    """The fields that one update of an experiment sets, as the experiment API validated them.
+
+    Only the fields named in `fields_set` are written. The others keep their stored values. The fields are
+    declared in the order of the fields of the experiment API, which is the order in which the update hands
+    them on.
+    """
+
+    fields_set: frozenset[str]
+    name: str = ""
+    description: str | None = None
+    start_date: datetime | None = None
+    end_date: datetime | None = None
+    feature_flag_key: str = ""
+    feature_flag_rule_id: "UUID | None" = None
+    holdout_id: int | None = None
+    # Without the flag config keys, which the update sends as `feature_flag_config`.
+    parameters: JsonValue = None
+    running_time_calculation: JsonValue = None
+    excluded_variants: list[str] | None = None
+    secondary_metrics: JsonValue = None
+    saved_metrics_ids: list[JsonValue] | None = None
+    filters: JsonValue = None
+    archived: bool = False
+    deleted: bool = False
+    type: str | None = None
+    exposure_criteria: dict[str, JsonValue] | None = None
+    metrics: list[JsonValue] | None = None
+    metrics_secondary: list[JsonValue] | None = None
+    stats_config: JsonValue = None
+    scheduling_config: JsonValue = None
+    allow_unknown_events: bool = False
+    create_in_folder: str = ""
+    conclusion: str | None = None
+    conclusion_comment: str | None = None
+    repository: str | None = None
+    primary_metrics_ordered_uuids: list[str] | None = None
+    secondary_metrics_ordered_uuids: list[str] | None = None
+    only_count_matured_users: bool = False
+    update_feature_flag_params: bool = False
+    version: int | None = None
+    original_experiment: dict[str, JsonValue] | None = None
+    # Replace the experiment's tags. None keeps them.
+    tags: list[str] | None = None
+    # In the flag's own write shape (`{filters, ensure_experience_continuity}`). None leaves the flag config as it is.
+    feature_flag_config: dict[str, JsonValue] | None = None
+    # True when `feature_flag_config` came from the deprecated flag config keys of `parameters` and changes the flag.
+    deprecated_flag_config_changed: bool = False
 
 
 @frozen
@@ -1743,6 +1983,19 @@ class DailyMetricCalculation:
     metric_uuid: str
     # The key that files the metric's daily result.
     calculation_key: str
+
+
+@frozen
+class BaselineStats:
+    """Sufficient statistics for the control group, mirroring the frontend ``baseline`` object."""
+
+    number_of_samples: int
+    sum: float
+    sum_squares: float = 0.0
+    denominator_sum: float | None = None
+    denominator_sum_squares: float | None = None
+    numerator_denominator_sum_product: float | None = None
+    step_counts: tuple[float, ...] = ()
 
 
 class RunningTimeMode(LabeledStrEnum):
@@ -1915,6 +2168,8 @@ class LinkedExperiment:
     id: int
     name: str
     is_running: bool
+    # The rule this experiment runs on, when its flag has rules
+    feature_flag_rule_id: str | None = None
 
 
 @frozen

@@ -9,7 +9,7 @@ import zipfile
 import textwrap
 from pathlib import Path
 
-from . import discovery, frontmatter, linting, rendering, reserved_names, skill_manifest, source_files
+from . import discovery, frontmatter, linting, rendering, reserved_names, skill_audience, skill_manifest, source_files
 
 _ZIP_FIXED_TIME = (2025, 1, 1, 0, 0, 0)
 
@@ -76,10 +76,12 @@ class SkillBuilder:
             skill_files = [skill_manifest.SkillFile(path="SKILL.md", content=rendered_entry_content.strip())]
             source = str(skill.source_file.relative_to(self.repo_root))
 
+        aliases: list[str] = []
         if metadata:
             validated_metadata = frontmatter.validate_frontmatter(rendered_entry_content, source)
             display_name = validated_metadata.name
             description = validated_metadata.description
+            aliases = validated_metadata.aliases
         else:
             display_name = skill.name
             description = f"Skill: {skill.name}"
@@ -95,6 +97,7 @@ class SkillBuilder:
             description=description,
             files=skill_files,
             source=source,
+            aliases=aliases,
         )
 
     def build_manifest(
@@ -143,6 +146,10 @@ class SkillBuilder:
         """Validate skill sources without rendering (no Django needed)."""
         return linting.SkillLinter(self.repo_root, self.discoverer.discover()).run()
 
+    def write_served_skills(self) -> Path:
+        """Rewrite the served-skills file that the MCP server reads, from the skill headers."""
+        return skill_audience.write_served_skills(self.repo_root, self.discoverer.discover())
+
     def init_skill(self, product_name: str, skill_name: str, *, template: bool = False) -> Path:
         """Scaffold a new skill directory with SKILL.md boilerplate.
 
@@ -168,6 +175,8 @@ class SkillBuilder:
             ---
             name: {skill_name}
             description: TODO
+            metadata:
+              audience: TODO
             ---
 
             # {display_name}

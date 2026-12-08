@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from products.replay_vision.backend.session_limits import MAX_SESSION_ID_LENGTH
+from products.replay_vision.backend.facade.contracts import MAX_SESSION_ID_LENGTH
 
 
 class SweepScannerInputs(BaseModel, frozen=True):
@@ -20,16 +20,6 @@ class FindScannerCandidatesInputs(BaseModel, frozen=True):
     candidate_limit: int | None = None
 
 
-class CountInFlightAppliesInputs(BaseModel, frozen=True):
-    scanner_id: UUID
-    team_id: int
-
-
-class InFlightApplyCounts(BaseModel, frozen=True):
-    scanner: int
-    team: int
-
-
 class CandidateSessionPayload(BaseModel, frozen=True):
     session_id: str = Field(min_length=1, max_length=MAX_SESSION_ID_LENGTH)
     session_end: dt.datetime
@@ -37,7 +27,6 @@ class CandidateSessionPayload(BaseModel, frozen=True):
 
 class FindScannerCandidatesOutput(BaseModel, frozen=True):
     candidates: list[CandidateSessionPayload]
-    saturated: bool
     # Settle horizon the query covered; None on short-circuit paths, which skips the empty-sweep advance.
     swept_through: dt.datetime | None = None
     # Stragglers from the periodic full-events-lookback catch-up pass; dispatch-only, never drive
@@ -58,6 +47,9 @@ class FindScannerCandidatesOutput(BaseModel, frozen=True):
     # with balancing on; None otherwise). Recorded onto each
     # observation's snapshot, so even per-variant counts don't read as even traffic.
     variant_sampling_rates: dict[str, float] | None = None
+    # The fast watermark the candidate query started from; None on paths that loaded no watermark.
+    started_from_last_swept_at: dt.datetime | None = None
+    started_from_last_seen_session_id: str = ""
 
 
 class CheckScannerBudgetInputs(BaseModel, frozen=True):
@@ -78,6 +70,9 @@ class AdvanceScannerWatermarkInputs(BaseModel, frozen=True):
     new_last_deep_swept_at: dt.datetime | None = None
     # Only read when the deep watermark moves; empty clears the deep keyset tiebreaker.
     new_last_deep_seen_session_id: str = ""
+    # When set, the advance applies only while the watermark is still here, so a re-enable reset that lands mid-tick survives.
+    expected_last_swept_at: dt.datetime | None = None
+    expected_last_seen_session_id: str = ""
 
 
 class SweepScannerTickOutput(BaseModel, frozen=True):
@@ -105,4 +100,6 @@ def watermark_advance(scanner_id: UUID, found: FindScannerCandidatesOutput) -> A
         new_last_seen_session_id=last_seen_session_id,
         new_last_deep_swept_at=found.deep_swept_through,
         new_last_deep_seen_session_id=found.deep_keyset_session_id,
+        expected_last_swept_at=found.started_from_last_swept_at,
+        expected_last_seen_session_id=found.started_from_last_seen_session_id,
     )

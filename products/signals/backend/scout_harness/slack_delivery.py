@@ -9,6 +9,8 @@ from typing import Literal, TypeVar
 from urllib.parse import quote
 
 from django.conf import settings
+from django.db.models import QuerySet
+from django.utils import timezone
 
 import structlog
 from slack_sdk.errors import SlackApiError
@@ -19,12 +21,25 @@ from posthog.integrations import IntegrationManager, IntegrationNotFound, Integr
 from posthog.models.integration import SlackIntegration
 from posthog.models.team.team import Team
 from posthog.redis import get_client
+from posthog.slack.channels import is_shared_channel
 from posthog.slack.formatting import channel_id_from_target, escape_slack_mrkdwn
 from posthog.slack.markdown import SLACK_MARKDOWN_TEXT_MAX_LEN, slack_markdown_block
 
 from products.signals.backend.assignment_flags import assignment_side_effects_allowed
-from products.signals.backend.models import SignalReport, SignalReportSlackThread, SignalScoutEmission, SignalScoutRun
+from products.signals.backend.models import (
+    SignalReport,
+    SignalReportSlackThread,
+    SignalScoutEmission,
+    SignalScoutMessage,
+    SignalScoutMessageDelivery,
+    SignalScoutRun,
+)
 from products.signals.backend.report_urls import ReportLinkSource, build_report_url
+from products.signals.backend.scout_harness.message_routes import (
+    UNSENDABLE_REPORT_STATUSES,
+    find_message_route,
+    scout_send_message_enabled,
+)
 from products.signals.backend.scout_harness.scout_naming import scout_display_name
 from products.signals.backend.scout_harness.slack_charts import (
     ChartRenderBudget,
@@ -34,6 +49,7 @@ from products.signals.backend.scout_harness.slack_charts import (
     strip_chart_blocks,
 )
 from products.signals.backend.slack_formatting import (
+    bare_misleading_link_labels,
     chunk_slack_text,
     defuse_slack_tokens,
     group_segments_to_limit,
@@ -90,7 +106,7 @@ _SCOUT_SLACK_REPLY_PACE_SECONDS = 1
 
 _SlackResult = TypeVar("_SlackResult")
 
-ScoutSlackOutputType = Literal["finding", "report"]
+ScoutSlackOutputType = Literal["finding", "report", "message"]
 ScoutSlackReplyRetryScheduler = Callable[[int, list[list[dict]], int, str, str], None]
 
 # Each member gets an individual DM (a group DM would need the `mpim:write` scope the Slack app
@@ -364,6 +380,12 @@ def _send_shortening_markdown(
         return send(shortened)
 
 
+def _scout_post_context_block(kind: str, scout_name: str, *details: str) -> dict:
+    """The first line of a scout post: what kind of post it is, in bold, then the scout that sent it."""
+    parts = [f"*{kind}*", f"Scout · {escape_slack_mrkdwn(scout_name)}", *(escape_slack_mrkdwn(d) for d in details)]
+    return {"type": "context", "elements": [{"type": "mrkdwn", "text": " · ".join(parts)}]}
+
+
 def _report_header(report: SignalReport) -> str:
     title = " ".join((report.title or "").split()) or "New scout report"
     return title if len(title) <= 150 else title[:147].rstrip() + "..."
@@ -393,10 +415,7 @@ def build_scout_report_slack_message(
     scout_name = _scout_name(run)
     header = _report_header(report)
     blocks: list[dict] = [
-        {
-            "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"*Scout · {escape_slack_mrkdwn(scout_name)}*"}],
-        },
+        _scout_post_context_block("New report", scout_name),
         {"type": "header", "text": {"type": "plain_text", "text": header}},
     ]
 
@@ -525,10 +544,7 @@ def build_scout_report_thread_slack_messages(
     scout_name = _scout_name(run)
     header = _report_header(report)
     lead_blocks: list[dict] = [
-        {
-            "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"*Scout · {escape_slack_mrkdwn(scout_name)}*"}],
-        },
+        _scout_post_context_block("New report", scout_name),
         {"type": "header", "text": {"type": "plain_text", "text": header}},
     ]
 
@@ -556,15 +572,7 @@ def build_scout_report_note_slack_message(
     scout_name = _scout_name(run)
     header = _report_header(report)
     blocks: list[dict] = [
-        {
-            "type": "context",
-            "elements": [
-                {
-                    "type": "mrkdwn",
-                    "text": f"*Scout · {escape_slack_mrkdwn(scout_name)}* posted an update on an existing report",
-                }
-            ],
-        },
+        _scout_post_context_block("Update to a report", scout_name),
         {"type": "header", "text": {"type": "plain_text", "text": header}},
     ]
 
@@ -953,3 +961,244 @@ def post_scout_report_to_slack(
         # The report was threaded before and is not now, so its lead carries the whole summary.
         _delete_scout_report_replies(client, conversation=conversation, reply_ts=reply_ts)
         _record_reply_ts([])
+
+
+def _scout_url(team_id: int, skill_name: str) -> str:
+    return f"{settings.SITE_URL.rstrip('/')}/project/{team_id}/inbox/scouts/{quote(skill_name, safe='')}"
+
+
+def build_scout_message_slack_message(message: SignalScoutMessage) -> tuple[list[dict], str]:
+    """Render one scout message: the scout, the title, the body, then links to its report and scout."""
+    scout_name = _scout_name(message.run)
+    title = " ".join(message.title.split())[:150] or "Scout message"
+    blocks: list[dict] = [
+        _scout_post_context_block("Message", scout_name, message.route_key),
+        {"type": "header", "text": {"type": "plain_text", "text": title}},
+    ]
+    rendered_body = prepare_slack_markdown(bare_misleading_link_labels(message.body.strip()))
+    if rendered_body:
+        blocks.append(slack_markdown_block(rendered_body))
+    buttons: list[dict] = []
+    if message.report_id is not None:
+        buttons.append(
+            {
+                "type": "button",
+                "text": {"type": "plain_text", "text": "View report in PostHog"},
+                "url": build_report_url(message.team_id, message.report_id, ReportLinkSource.SLACK_SCOUT),
+            }
+        )
+    buttons.append(
+        {
+            "type": "button",
+            "text": {"type": "plain_text", "text": "View scout"},
+            "url": _scout_url(message.team_id, message.skill_name),
+        }
+    )
+    blocks.append({"type": "actions", "elements": buttons})
+    fallback = f"Scout · {escape_slack_mrkdwn(scout_name)}: {escape_slack_mrkdwn(title[:200])}"
+    return blocks, fallback
+
+
+def _view_report_button(message: SignalScoutMessage, report_id: uuid.UUID) -> dict:
+    return {
+        "type": "button",
+        "text": {"type": "plain_text", "text": "View report in PostHog"},
+        "url": build_report_url(message.team_id, report_id, ReportLinkSource.SLACK_SCOUT),
+    }
+
+
+def build_combined_scout_message_slack_message(messages: list[SignalScoutMessage]) -> tuple[list[dict], str]:
+    """Render several messages of one run as one post: the scout and the count once, then each message's
+    title and body in queue order, then the links.
+
+    Each message keeps its own report link when they point at different reports. When they share one,
+    the post ends with a single report link instead."""
+    first = messages[0]
+    scout_name = escape_slack_mrkdwn(_scout_name(first.run))
+    report_ids = {message.report_id for message in messages}
+    shared_report_id = next(iter(report_ids)) if len(report_ids) == 1 else None
+    blocks: list[dict] = [_scout_post_context_block(f"{len(messages)} messages", _scout_name(first.run))]
+    for index, message in enumerate(messages):
+        if index:
+            blocks.append({"type": "divider"})
+        title = " ".join(message.title.split())[:150] or "Scout message"
+        # A rich text element is plain text with a style, so a title is never read as markup.
+        blocks.append(
+            {
+                "type": "rich_text",
+                "elements": [
+                    {
+                        "type": "rich_text_section",
+                        "elements": [{"type": "text", "text": title, "style": {"bold": True}}],
+                    }
+                ],
+            }
+        )
+        rendered_body = prepare_slack_markdown(bare_misleading_link_labels(message.body.strip()))
+        if rendered_body:
+            blocks.append(slack_markdown_block(rendered_body))
+        if shared_report_id is None and message.report_id is not None:
+            blocks.append({"type": "actions", "elements": [_view_report_button(message, message.report_id)]})
+    buttons: list[dict] = []
+    if shared_report_id is not None:
+        buttons.append(_view_report_button(first, shared_report_id))
+    buttons.append(
+        {
+            "type": "button",
+            "text": {"type": "plain_text", "text": "View scout"},
+            "url": _scout_url(first.team_id, first.skill_name),
+        }
+    )
+    blocks.append({"type": "actions", "elements": buttons})
+    fallback = f"Scout · {scout_name}: {len(messages)} messages"
+    return blocks, fallback
+
+
+def _ensure_channel_not_shared(client: WebClient, channel_id: str) -> None:
+    """Refuse a channel shared with another workspace. Checked at send time, because a channel can
+    be connected to another workspace after the route was saved."""
+    channel = client.conversations_info(channel=channel_id)["channel"]
+    if is_shared_channel(channel):
+        raise ScoutSlackPermanentDeliveryError(
+            "Scout messages are never posted to a channel shared with another workspace",
+            error_code="shared_channel",
+        )
+
+
+def _ensure_message_delivery_authorized(delivery: SignalScoutMessageDelivery, *, integration_id: int) -> None:
+    """Refuse a delivery its route no longer allows. Checked before every post and retry, because an owner
+    can remove a recipient, a route or the integration, or turn `emit` or the flag off, while it waits in the queue."""
+    message = delivery.message
+    config = message.run.scout_config
+    destinations = config.output_destinations if config is not None else None
+    refusal: str | None = None
+    if not scout_send_message_enabled(message.run.team):
+        refusal = "flag_off"
+    elif config is not None and not config.emit:
+        refusal = "emit_off"
+    elif (route := find_message_route(destinations, message.route_key)) is None:
+        refusal = "route_removed"
+    elif not any(
+        target.target_id == delivery.target_id and target.type == delivery.target_type for target in route.targets
+    ):
+        refusal = "recipient_removed"
+    elif (
+        not isinstance(destinations, dict)
+        or not isinstance(destinations.get("slack"), dict)
+        or destinations["slack"].get("integration_id") != integration_id
+    ):
+        refusal = "integration_changed"
+    elif message.report is None or message.report.status in UNSENDABLE_REPORT_STATUSES:
+        refusal = "report_hidden"
+    if refusal is not None:
+        raise ScoutSlackPermanentDeliveryError(
+            f"The scout message route no longer allows this delivery ({refusal})", error_code=refusal
+        )
+
+
+def post_scout_message_to_slack(
+    delivery: SignalScoutMessageDelivery,
+    *,
+    delivery_id: str,
+    integration_id: int,
+    channel: str,
+) -> None:
+    """Post one delivery, or every delivery of its combined post when it has a `post_group`."""
+    deliveries = _post_group_deliveries(delivery) if delivery.post_group is not None else [delivery]
+    # The task acks late, so a worker lost after the post retries a delivery that already landed.
+    deliveries = [entry for entry in deliveries if entry.status != SignalScoutMessageDelivery.Status.SENT]
+    if not deliveries:
+        return
+    deliveries = _authorized_deliveries(deliveries, integration_id=integration_id)
+    message = deliveries[0].message
+    integration = _slack_integration_for_project(integration_id=integration_id, project_id=message.run.team.project_id)
+    channel_id = _slack_channel_id(channel)
+    if len(deliveries) > 1:
+        blocks, fallback = build_combined_scout_message_slack_message([entry.message for entry in deliveries])
+    else:
+        blocks, fallback = build_scout_message_slack_message(message)
+    slack = SlackIntegration(integration, source="signals_scout")
+    client = slack.client
+    try:
+        if delivery.target_type == SignalScoutMessageDelivery.TargetType.SLACK_DM:
+            _ensure_dm_recipient_eligible(slack, channel_id)
+        else:
+            _ensure_channel_not_shared(client, channel_id)
+        response = _send_shortening_markdown(
+            lambda message_blocks: client.chat_postMessage(
+                channel=channel_id,
+                blocks=message_blocks,
+                text=fallback,
+                client_msg_id=delivery_id,
+                unfurl_links=False,
+                unfurl_media=False,
+            ),
+            blocks,
+            delivery_id=delivery_id,
+        )
+    except SlackApiError as exc:
+        error_code = slack_api_error_code(exc)
+        if error_code in _PERMANENT_SLACK_ERROR_CODES:
+            raise ScoutSlackPermanentDeliveryError(
+                f"Slack rejected the scout message with {error_code}",
+                error_code=error_code,
+            ) from exc
+        raise
+    SignalScoutMessageDelivery.all_teams.filter(
+        team_id=message.team_id, pk__in=[entry.pk for entry in deliveries]
+    ).update(
+        status=SignalScoutMessageDelivery.Status.SENT,
+        slack_ts=str(response.get("ts") or "") or None,
+        error_code=None,
+        updated_at=timezone.now(),
+    )
+
+
+def _post_group_deliveries(delivery: SignalScoutMessageDelivery) -> list[SignalScoutMessageDelivery]:
+    return list(
+        SignalScoutMessageDelivery.all_teams.select_related(
+            "message__run__team", "message__run__scout_config", "message__report"
+        )
+        .filter(team_id=delivery.team_id, message__run_id=delivery.message.run_id, post_group=delivery.post_group)
+        .order_by("message__created_at", "message_id")
+    )
+
+
+def _authorized_deliveries(
+    deliveries: list[SignalScoutMessageDelivery], *, integration_id: int
+) -> list[SignalScoutMessageDelivery]:
+    """The deliveries their routes still allow. In a combined post, a refused delivery fails on its own
+    and the rest still go out; the post is refused only when none is left."""
+    if len(deliveries) == 1:
+        _ensure_message_delivery_authorized(deliveries[0], integration_id=integration_id)
+        return deliveries
+    authorized: list[SignalScoutMessageDelivery] = []
+    refusal: ScoutSlackPermanentDeliveryError | None = None
+    for entry in deliveries:
+        try:
+            _ensure_message_delivery_authorized(entry, integration_id=integration_id)
+        except ScoutSlackPermanentDeliveryError as exc:
+            refusal = exc
+            _mark_failed(SignalScoutMessageDelivery.all_teams.filter(pk=entry.pk), error_code=exc.error_code)
+            continue
+        authorized.append(entry)
+    if not authorized and refusal is not None:
+        raise refusal
+    return authorized
+
+
+def _mark_failed(deliveries: QuerySet[SignalScoutMessageDelivery], *, error_code: str | None) -> None:
+    deliveries.exclude(status=SignalScoutMessageDelivery.Status.SENT).update(
+        status=SignalScoutMessageDelivery.Status.FAILED,
+        error_code=(error_code or "unknown")[:64],
+        updated_at=timezone.now(),
+    )
+
+
+def mark_scout_message_delivery_failed(*, team_id: int, delivery_id: str, error_code: str | None) -> None:
+    """Fail a delivery, and every other delivery of its combined post, since they share the one post."""
+    deliveries = SignalScoutMessageDelivery.all_teams.filter(team_id=team_id, id=delivery_id)
+    post_group = deliveries.values_list("post_group", flat=True).first()
+    if post_group is not None:
+        deliveries = SignalScoutMessageDelivery.all_teams.filter(team_id=team_id, post_group=post_group)
+    _mark_failed(deliveries, error_code=error_code)

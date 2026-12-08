@@ -130,8 +130,10 @@ def persist_slack_user_info(integration: IntegrationRecord, slack_user_id: str, 
         logger.warning("slack_app_slack_user_cache_db_unavailable", integration_id=integration.id)
 
 
-def get_slack_user_info(slack: SlackIntegration, integration: IntegrationRecord, slack_user_id: str) -> dict[str, Any]:
-    cached_db = _get_slack_user_info_from_db(integration, slack_user_id)
+def get_slack_user_info(
+    slack: SlackIntegration, integration: IntegrationRecord, slack_user_id: str, *, refresh: bool = False
+) -> dict[str, Any]:
+    cached_db = None if refresh else _get_slack_user_info_from_db(integration, slack_user_id)
     if isinstance(cached_db, dict):
         return cached_db
 
@@ -142,11 +144,13 @@ def get_slack_user_info(slack: SlackIntegration, integration: IntegrationRecord,
     return {}
 
 
-def is_slack_workspace_admin(slack: SlackIntegration, integration: IntegrationRecord, slack_user_id: str) -> bool:
-    """Whether the Slack user is a workspace admin or owner."""
-    user_info = get_slack_user_info(slack, integration, slack_user_id)
+def is_slack_workspace_admin(
+    slack: SlackIntegration, integration: IntegrationRecord, slack_user_id: str, *, refresh: bool = False
+) -> bool:
+    """Whether the Slack user is a workspace admin or owner. `refresh` skips the cache, for checks that grant access."""
+    user_info = get_slack_user_info(slack, integration, slack_user_id, refresh=refresh)
     slack_user = user_info.get("user", {}) if isinstance(user_info, dict) else {}
-    return bool(slack_user.get("is_admin") or slack_user.get("is_owner"))
+    return bool(slack_user.get("is_admin") or slack_user.get("is_owner")) and not slack_user.get("deleted")
 
 
 def _get_slack_user_id_by_email_from_db(integration: IntegrationRecord, normalized_email: str) -> str | None:

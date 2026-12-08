@@ -202,10 +202,13 @@ function ViewsBody(): ReactElement {
     const { hideToast: hidePinToast } = flows
     const { show: showToast } = navToasts
     const navPins = useNavPinStore((state) => state.pins)
-    const { errors, replay } = useMobileProductFlags()
+    const { errors, replay, experiments } = useMobileProductFlags()
     const browseEntries = useMemo(
-        () => BROWSE_ENTRIES.filter((entry) => (entry === 'errors' ? errors : entry === 'replay' ? replay : true)),
-        [errors, replay]
+        () =>
+            BROWSE_ENTRIES.filter((entry) =>
+                entry === 'errors' ? errors : entry === 'replay' ? replay : entry === 'experiments' ? experiments : true
+            ),
+        [errors, replay, experiments]
     )
     const [text, setText] = useState('')
     const [menu, setMenu] = useState<MenuState | null>(null)
@@ -350,8 +353,8 @@ function ViewsBody(): ReactElement {
         }
     }, [])
     const openBrowse = useCallback((entry: BrowseEntry) => {
-        // Web analytics sends its own open event with `from`, so the other rows count a Browse open here.
-        if (entry !== 'web') {
+        // Web analytics and Experiments send their own open events.
+        if (entry !== 'web' && entry !== 'experiments') {
             trackBrowseListOpened({ section: entry, from: latest.current.searching ? 'search' : 'browse' })
         }
         openBrowseEntry(latest.current.router, entry, isNavPinned)

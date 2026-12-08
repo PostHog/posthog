@@ -8,7 +8,7 @@ from django.utils import timezone
 from posthog.models import UploadedMedia
 from posthog.models.uploaded_media import ABANDONED_UPLOAD_AGE
 from posthog.storage.object_storage import ObjectStorageError
-from posthog.tasks.uploaded_media import _sweep_abandoned_media_upload, sweep_abandoned_media_uploads
+from posthog.tasks.uploaded_media import sweep_abandoned_media_upload, sweep_abandoned_media_uploads
 
 
 class TestSweepAbandonedMediaUploads(APIBaseTest):
@@ -44,7 +44,7 @@ class TestSweepAbandonedMediaUploads(APIBaseTest):
         cutoff = timezone.now() - ABANDONED_UPLOAD_AGE
         UploadedMedia.objects.filter(pk=completed.pk).update(pending=False)
 
-        assert _sweep_abandoned_media_upload(completed.pk, cutoff) is False
+        assert sweep_abandoned_media_upload(completed.pk, cutoff) is False
         assert UploadedMedia.objects.filter(pk=completed.pk).exists()
         mock_delete.assert_not_called()
 

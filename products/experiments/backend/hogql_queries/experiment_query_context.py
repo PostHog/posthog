@@ -36,6 +36,9 @@ class ExperimentQueryContext:
     # build stores the distinct_id of each row, and a read resolves each row to its current person.
     # The caller evaluates it once per query, so that every build and read of the query agree.
     resolve_precomputed_persons: bool
+    # Whether a precomputed metric-events read dedups replayed rows with aggregation in order.
+    # The caller evaluates the flag once per query, like resolve_precomputed_persons.
+    in_order_metric_events_dedup: bool = False
     # When set, an entity only counts as exposed once it emits this event at/after its first
     # default exposure event, and that activation event's timestamp becomes the exposure time.
     activation_config: ExperimentEventExposureConfig | ActionsNode | None = None
@@ -61,6 +64,16 @@ class ExperimentQueryContext:
         if self.entity_key != "person_id":
             return "t.entity_id"
         return "t.person_id" if self.resolve_precomputed_persons else "toUUID(t.entity_id)"
+
+    def precomputed_metric_events_aggregate_in_order(self) -> bool:
+        """
+        Whether a precomputed metric-events read groups by the sort columns of the table and
+        aggregates in order. A read that resolves persons groups by the resolved person, which is
+        not a sort column, so it keeps the hash GROUP BY whatever the flag says.
+        """
+        if self.entity_key == "person_id" and self.resolve_precomputed_persons:
+            return False
+        return self.in_order_metric_events_dedup
 
     def precompute_distinct_id_column_sql(self, distinct_id_sql: str) -> str:
         """

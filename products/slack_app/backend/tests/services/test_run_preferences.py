@@ -1,14 +1,18 @@
 from dataclasses import dataclass
+from typing import TypedDict
 
 import pytest
 from unittest.mock import patch
+
+from posthog.models.organization import Organization
+from posthog.models.user import User
 
 from products.slack_app.backend.services import run_preferences
 from products.slack_app.backend.services.model_catalogue import (
     ModelChoice,
     available_model_choices,
     describe_run_model,
-    display_name_for_model,
+    offered_model_choices,
 )
 from products.slack_app.backend.services.run_preferences import (
     SLACK_DEFAULT_MODEL,
@@ -18,6 +22,8 @@ from products.slack_app.backend.services.run_preferences import (
 )
 from products.slack_app.backend.services.slack_app_home import get_picker_choices
 from products.slack_app.backend.services.slack_settings import AIPreferences
+from products.tasks.backend.facade.model_catalogue import GatewayModel, display_name_for_model, runtime_adapter_for
+from products.tasks.backend.facade.model_listing_testing import serve_gateway_listing
 
 # Real model ids: the resolver validates efforts against the tasks catalogue (the
 # authority on what a model accepts), not against these tuples, so inventing ids here
@@ -26,6 +32,7 @@ CATALOGUE = (
     ModelChoice("claude", "claude-sonnet-4-6", "Claude Sonnet 4.6", ("low", "medium", "high")),
     ModelChoice("claude", "claude-fable-5", "Claude Fable 5", ("low", "medium", "high", "xhigh", "max")),
     ModelChoice("claude", "moonshotai/kimi-k3", "Moonshotai Kimi K3", ()),
+    ModelChoice("claude", "claude-haiku-4-5", "Claude Haiku 4.5", ()),
     ModelChoice("codex", "gpt-5.6-sol", "gpt-5.6-sol", ("low", "medium", "high", "xhigh", "max")),
 )
 
@@ -58,6 +65,7 @@ def _resolve(override_model=None, override_effort=None, central_default=None):
 
 
 CENTRAL = AIPreferences(runtime_adapter="claude", model="claude-fable-5", reasoning_effort=None)
+SONNET_CENTRAL = AIPreferences(runtime_adapter="claude", model="claude-sonnet-4-6", reasoning_effort="medium")
 
 
 class TestResolveRunPreferences:
@@ -74,8 +82,18 @@ class TestResolveRunPreferences:
             (None, None, AIPreferences(None, None, None)),
             # `xhigh` is real for Fable but not for Sonnet 4.6, so it is dropped.
             ("claude-sonnet-4-6", "xhigh", AIPreferences("claude", "claude-sonnet-4-6", None)),
-            # A model that exposes no effort setting at all takes none.
-            ("moonshotai/kimi-k3", "high", AIPreferences("claude", "moonshotai/kimi-k3", None)),
+            pytest.param(
+                "claude-haiku-4-5",
+                "high",
+                AIPreferences("claude", "claude-haiku-4-5", None),
+                id="a_model_listing_no_efforts_takes_none",
+            ),
+            pytest.param(
+                "moonshotai/kimi-k3",
+                "high",
+                AIPreferences("claude", "moonshotai/kimi-k3", "high"),
+                id="a_model_the_gateway_does_not_describe_keeps_its_effort",
+            ),
         ],
     )
     def test_mention_override_precedence_over_a_central_default(
@@ -91,6 +109,79 @@ class TestResolveRunPreferences:
     def test_override_applies_on_top_of_the_floor(self, catalogue):
         resolved = _resolve(override_model="claude-fable-5")
         assert resolved == AIPreferences("claude", "claude-fable-5", None)
+
+    @pytest.mark.parametrize(
+        "override_model,override_effort,central_default,access_error,expected",
+        [
+            pytest.param(
+                "claude-fable-5",
+                "high",
+                SONNET_CENTRAL,
+                None,
+                AIPreferences("claude", "claude-fable-5", "high"),
+                id="mention_by_a_user_in_the_rollout",
+            ),
+            pytest.param(
+                "claude-fable-5",
+                "high",
+                SONNET_CENTRAL,
+                "not available for your account",
+                AIPreferences(None, None, None),
+                id="mention_by_a_user_outside_the_rollout",
+            ),
+            pytest.param(
+                None,
+                None,
+                None,
+                None,
+                AIPreferences("claude", SLACK_DEFAULT_MODEL, None),
+                id="floor_for_a_user_in_the_rollout",
+            ),
+            pytest.param(
+                None,
+                None,
+                None,
+                "not available for your account",
+                AIPreferences(None, None, None),
+                id="floor_for_a_user_outside_the_rollout",
+            ),
+            pytest.param(
+                None,
+                "high",
+                None,
+                "not available for your account",
+                AIPreferences(None, None, None),
+                id="effort_on_the_floor_for_a_user_outside_the_rollout",
+            ),
+        ],
+    )
+    def test_a_gated_model_needs_its_rollout_flag(
+        self, catalogue, override_model, override_effort, central_default, access_error, expected
+    ):
+        with (
+            patch("products.tasks.backend.facade.run_config.get_required_model_flag", return_value="tasks-preview"),
+            patch("products.tasks.backend.facade.run_config.get_model_access_error", return_value=access_error),
+            patch.object(run_preferences, "_distinct_id", return_value="viewer"),
+        ):
+            assert _resolve(override_model, override_effort, central_default=central_default) == expected
+
+    def test_the_rollout_flag_is_checked_for_the_person_who_wrote_the_mention(self, catalogue, db):
+        organization = Organization.objects.create(name="Org")
+        author = User.objects.create_and_join(organization, "mention@example.com", None)
+        with (
+            patch(
+                "products.tasks.backend.facade.run_config.get_required_model_flag",
+                side_effect=lambda model: "tasks-preview" if model == "claude-fable-5" else None,
+            ),
+            patch(
+                "products.tasks.backend.facade.run_config.get_model_access_error",
+                side_effect=lambda model, distinct_id: None if distinct_id == author.distinct_id else "not available",
+            ),
+        ):
+            by_author = resolve_run_preferences(override=_Override(model="claude-fable-5"), user_id=author.id)
+            by_nobody = resolve_run_preferences(override=_Override(model="claude-fable-5"), user_id=None)
+
+        assert (by_author.model, by_nobody.model) == ("claude-fable-5", SLACK_DEFAULT_MODEL)
 
     # The floor pinning a model unconditionally is what put the project and user
     # defaults out of reach from Slack, and it fails silently — the run still works,
@@ -118,10 +209,16 @@ class TestResolveRunPreferences:
         assert resolved == expected
 
 
+class _LiveRun(TypedDict):
+    runtime_adapter: str
+    model: str
+    reasoning_effort: str
+
+
 class TestResolveLiveRunOverride:
     """A run already in flight can only move within the runtime its sandbox started on."""
 
-    RUNNING = {"runtime_adapter": "claude", "model": "claude-sonnet-4-6", "reasoning_effort": "medium"}
+    RUNNING: _LiveRun = {"runtime_adapter": "claude", "model": "claude-sonnet-4-6", "reasoning_effort": "medium"}
 
     @pytest.mark.parametrize(
         "override_model,override_effort,expected",
@@ -146,6 +243,27 @@ class TestResolveLiveRunOverride:
             resolve_live_run_override(_Override(model=override_model, reasoning_effort=override_effort), **self.RUNNING)
             == expected
         )
+
+    @pytest.mark.parametrize(
+        "override_model,access_error,expected",
+        [
+            ("gpt-5.6-sol", None, LiveRunModelChange(refused_model="gpt-5.6-sol")),
+            ("gpt-5.6-sol", "not available for your account", LiveRunModelChange()),
+            ("claude-fable-5", "not available for your account", LiveRunModelChange()),
+        ],
+        ids=["other_runtime_in_the_rollout", "other_runtime_outside_the_rollout", "same_runtime_outside_the_rollout"],
+    )
+    def test_a_gated_model_moves_a_live_run_only_for_an_author_in_its_rollout(
+        self, catalogue, override_model, access_error, expected
+    ):
+        with (
+            patch("products.tasks.backend.facade.run_config.get_required_model_flag", return_value="tasks-preview"),
+            patch("products.tasks.backend.facade.run_config.get_model_access_error", return_value=access_error),
+            patch.object(run_preferences, "_distinct_id", return_value="author"),
+        ):
+            change = resolve_live_run_override(_Override(model=override_model), **self.RUNNING, user_id=7)
+
+        assert change == expected
 
     def test_derives_the_runtime_from_the_model_when_the_run_never_recorded_one(self, catalogue):
         """Runs started before models were pinned carry no adapter; the model still places them."""
@@ -206,12 +324,12 @@ class TestFormatModelId:
 
 
 class TestAvailableModelChoices:
-    def test_reads_the_catalog_rather_than_the_gateway(self):
-        """Slack asks only what the catalog answers, so a gateway outage must not leave a
-        mention with nothing to match its model against."""
+    def test_reads_the_cached_listing_without_calling_the_gateway(self):
+        # Fails the call rather than emptying it: returning `()` would pass whether or not
+        # Slack still reaches the gateway, which is the whole claim under test.
         with patch(
-            "posthog.llm.gateway_client.get_llm_client",
-            side_effect=AssertionError("Slack must not reach the gateway for its model list"),
+            "posthog.llm.gateway_client.build_openai_client",
+            side_effect=AssertionError("Slack must not reach the gateway while a listing is cached"),
         ):
             choices = available_model_choices()
 
@@ -219,6 +337,31 @@ class TestAvailableModelChoices:
         assert {"claude-sonnet-5", "gpt-5.6-sol", "gpt-6.1-sol", "moonshotai/kimi-k3"} <= models
         assert not {"deepseek-ai/deepseek-v4.1-flash-1017-fast", "zai-org/glm-5.3"} & models
         assert all(c.label and c.runtime_adapter for c in choices)
+
+    def test_takes_versions_of_an_allowed_family_from_the_listing(self):
+        listing = tuple(
+            GatewayModel(
+                id=model,
+                owned_by="openai",
+                context_window=1050000,
+                family="gpt-sol",
+                release_date=release_date,
+                api_shapes=("openai-chat-completions", "openai-responses"),
+            )
+            for model, release_date in (
+                ("gpt-6.3-sol", "2027-01-10"),
+                ("gpt-6.4-sol", "2027-03-01"),
+                ("gpt-6.5-sol", "2027-05-01"),
+            )
+        )
+        with serve_gateway_listing(listing):
+            available = {choice.model for choice in available_model_choices()}
+            offered = {choice.model for choice in offered_model_choices()}
+            runtimes = {model: runtime_adapter_for(model) for model in ("gpt-6.3-sol", "openai/gpt-6.5-sol")}
+
+        assert available == {"gpt-6.3-sol", "gpt-6.4-sol", "gpt-6.5-sol"}
+        assert offered == {"gpt-6.4-sol", "gpt-6.5-sol"}
+        assert runtimes == {"gpt-6.3-sol": "codex", "openai/gpt-6.5-sol": "codex"}
 
     def test_the_picker_offers_only_models_the_slack_pin_admits(self):
         picker_models = {model.value for adapter in get_picker_choices() for model in adapter.models}

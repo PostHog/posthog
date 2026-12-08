@@ -360,7 +360,7 @@ export function buildStoreSkillsInstructions(
   const sections: string[] = [];
   if (listing.installedCount > 0) {
     sections.push(
-      `${listing.installedCount} of the user's skills from the PostHog skills store are installed as local skills. Each one's SKILL.md is a pointer, not the skill: when you invoke one, follow the pointer and fetch the skill body with the PostHog MCP \`skill-get\` tool before you act. Never improvise the skill from the pointer text.`,
+      `${listing.installedCount} of the user's skills from the PostHog skills store are installed as local skills. Each one's SKILL.md is a pointer, not the skill: when you invoke one, follow the pointer and fetch the skill body before you act, by running \`call skill-get {"skill_name": "<name>"}\` with the PostHog MCP \`exec\` tool. Never improvise the skill from the pointer text.`,
     );
   }
   if (listing.bridge) {

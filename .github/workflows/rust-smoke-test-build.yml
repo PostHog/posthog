@@ -87,7 +87,6 @@ jobs:
                 type=sha
                 type=raw,value=${{ github.head_ref || github.ref_name }}
             checkout-ref: ${{ github.event.pull_request.head.sha || github.sha }}
-            timeout-minutes: 30
             event-name: posthog-rust-smoke-test-image-build
             extra-failure-props: '"pr": "${{ github.event.pull_request.number }}"'
             # PR builds go to the <image>-prs repositories, which expire pr-* tags after 2 days.

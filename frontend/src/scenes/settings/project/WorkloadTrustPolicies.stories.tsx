@@ -30,7 +30,7 @@ const providers = {
             key: 'github_actions',
             name: 'GitHub Actions',
             issuer: ISSUER,
-            docs_url: 'https://posthog.com/docs/api/workload-identity/github-actions',
+            docs_url: 'https://posthog.com/docs/api/oidc/github-actions',
             subject_claim: {
                 name: 'repository_id',
                 label: 'Repository ID',
@@ -79,7 +79,7 @@ const providers = {
             key: 'gitlab',
             name: 'GitLab',
             issuer: 'https://gitlab.com',
-            docs_url: 'https://posthog.com/docs/api/workload-identity/gitlab',
+            docs_url: 'https://posthog.com/docs/api/oidc/gitlab',
             subject_claim: {
                 name: 'project_id',
                 label: 'Project ID',
@@ -117,7 +117,7 @@ const providers = {
             key: 'depot_ci',
             name: 'Depot CI',
             issuer: 'https://identity.depot.dev',
-            docs_url: 'https://posthog.com/docs/api/workload-identity/depot',
+            docs_url: 'https://posthog.com/docs/api/oidc/depot',
             subject_claim: {
                 name: 'repository_id',
                 label: 'Repository ID',

@@ -6,6 +6,7 @@ from typing import Any, Literal, get_args
 import posthoganalytics
 
 from products.tasks.backend import model_catalog
+from products.tasks.backend.logic.services.gateway_model_pin import access_flag_for_model
 
 # Canonical PR/CI snapshot vocabulary, as produced by the GitHub integration's
 # pull-request snapshot (`_map_pr_state` / `_map_ci_status`) and persisted on
@@ -54,7 +55,6 @@ DEV_STACK_IMAGE_BAKE_FEATURE_FLAG = "tasks-dev-stack-image-bake"
 # Routes a plain default-template run onto the hogland (Firecracker) sandbox backend.
 HOGLAND_SANDBOX_FEATURE_FLAG = "tasks-hogland-sandbox"
 HOGLAND_HOTPLUG_GOLDEN_FEATURE_FLAG = "tasks-hogland-hotplug-golden"
-PI_CLOUD_RUNTIME_FEATURE_FLAG = "pi-harness"
 GITLAB_TASKS_FEATURE_FLAG = "tasks-gitlab"
 # Per-user gate for reading a model or effort request out of a PostHog AI message.
 PROMPT_MODEL_SWITCH_FEATURE_FLAG = "phai-prompt-model-switch"
@@ -118,16 +118,10 @@ DEV_STACK_PREVIEW_PORT = 8020
 
 
 def get_required_model_flag(model: str | None) -> str | None:
-    """The feature flag a caller needs to select `model`, or None when it's generally available.
-
-    Read from the catalog, which is also what the pickers project into TypeScript, so a
-    model cannot be offered on one surface and gated on another. The lookup folds a
-    provider-qualified id onto the model it names, so a gate matching raw strings cannot
-    read `anthropic/zai-org/glm-5.3` as an unknown model and skip the check.
-    """
+    """The feature flag a caller needs to select `model`, or None when it's generally available."""
     if not model:
         return None
-    return model_catalog.access_flag_for_model(model)
+    return access_flag_for_model(model)
 
 
 def _decode_vm_sandbox_payload(payload: object) -> object:
@@ -233,7 +227,6 @@ TASK_SESSION_MAX_SIZE_BYTES = 10 * 1024 * 1024
 
 OVERLAP_CLONE_BOOT_FEATURE_FLAG = "tasks-overlap-clone-boot"
 DESKTOP_WORKSPACE_WARM_FEATURE_FLAG = "task-cloud-desktop-workspace-warm"
-BAKED_REPO_CLONE_FEATURE_FLAG = "tasks-baked-repo-clone"
 # Kill switch: rtk command-output compression is on by default in cloud sandboxes;
 # enabling this flag disables it fleet-wide — over any per-run override — without
 # an image rebuild.
@@ -250,6 +243,8 @@ SUBSCRIPTION_PLAN_NAMES: dict[str, str] = {"claude": "Claude plan", "codex": "Ch
 CODEX_SUBSCRIPTION_EGRESS_DOMAINS: tuple[str, ...] = ("chatgpt.com",)
 
 RESUME_SNAPSHOT_KIND = "directory"
+DEFAULT_RESUME_SNAPSHOT_TTL_DAYS = 30
+SNAPSHOT_PENDING_DELETE_STATE_KEY = "snapshot_pending_delete_external_id"
 DEFAULT_SANDBOX_WORKING_DIR = "/tmp/workspace"
 # Directory a sandbox clones repositories under, as `<root>/<organization>/<repository>`. Anything
 # that tells an agent where its checkout is must read it from here (see `sandbox_repo_path`), or a
@@ -551,3 +546,6 @@ def filter_user_sandbox_env_vars(env_vars: dict[str, str]) -> tuple[dict[str, st
             continue
         safe[key] = value
     return safe, skipped
+
+
+TASK_RUN_ARTIFACT_UPLOAD_EXPIRATION_SECONDS = 60 * 60

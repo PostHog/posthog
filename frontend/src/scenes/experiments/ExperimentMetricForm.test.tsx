@@ -17,8 +17,9 @@ import {
 import { initKeaTests } from '~/test/init'
 import { ExperimentMetricMathType, FunnelConversionWindowTimeUnit } from '~/types'
 
+import { getDefaultExperimentMetric } from 'products/experiments/frontend/utils'
+
 import { ExperimentMetricForm } from './ExperimentMetricForm'
-import { getDefaultExperimentMetric } from './utils'
 
 jest.mock('~/queries/query', () => ({
     performQuery: jest.fn().mockResolvedValue({ results: [] }),

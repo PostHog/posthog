@@ -13,58 +13,34 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
-from django.db import IntegrityError, transaction
-
 from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.replay_vision.backend.billing import observation_credits_for_model
-from products.replay_vision.backend.enqueue_claims import (
-    pending_enqueue_claims_for_scanner,
-    pending_enqueue_claims_for_team,
-    release_enqueue_claim,
-)
+from products.replay_vision.backend.capacity import count_in_flight, count_in_flight_rows, in_flight_headroom
+from products.replay_vision.backend.core.constants import build_apply_scanner_workflow_id
 from products.replay_vision.backend.inline_scan import create_inline_scanner, find_inline_scanner, inline_scan_key
-from products.replay_vision.backend.models.replay_observation import TERMINAL_STATUSES, ReplayObservation
+from products.replay_vision.backend.models.replay_observation import (
+    TERMINAL_STATUSES,
+    ObservationStatus,
+    ObservationTrigger,
+    ReplayObservation,
+)
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
 from products.replay_vision.backend.quota import BillingSyncPending, compute_scanner_budget, quota_state
-from products.replay_vision.backend.scanner_config import scanner_config_error
-from products.replay_vision.backend.temporal.constants import (
-    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
-    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
-    build_apply_scanner_workflow_id,
+from products.replay_vision.backend.scan_outcomes import ScanOutcome, SessionScan
+from products.replay_vision.backend.scan_trigger import (
+    WorkflowStartOutcome,
+    check_observation_quota,
+    check_scanner_quota,
+    check_team_in_flight_capacity,
+    claim_apply_scanner_slot,
+    start_apply_scanner_workflow,
 )
+from products.replay_vision.backend.scanner_config import scanner_config_error
 
 # One page of recordings. Above this the in-flight caps bind long before the batch does.
 MAX_SESSIONS_PER_SCAN = 200
-
-# Every outcome `start_observations` can report, mirroring the API's `scan_outcome` choices. Listed so a
-# batch reports all of them and a zero is a measured zero rather than a key nobody wrote.
-SCAN_OUTCOMES: tuple[str, ...] = (
-    "started",
-    "already_running",
-    "already_scanned",
-    "skipped_limit",
-    "skipped_quota",
-    "skipped_scanner_limit",
-    "failed",
-)
-
-
-def scan_outcome_counts(results: list[dict[str, str]]) -> dict[str, int]:
-    """Per-outcome counts for one batch, shaped as analytics properties.
-
-    A batch reports how many sessions it asked for and how many started, which says how many produced
-    nothing but never why. A reused answer costs nothing and is a cache hit; a quota skip is a customer
-    hitting a wall. Those need opposite responses and are indistinguishable today. The counts sum to the
-    number of sessions requested.
-    """
-    counts: dict[str, int] = dict.fromkeys(SCAN_OUTCOMES, 0)
-    for result in results:
-        outcome = str(result["scan_outcome"])
-        # An outcome outside the known set still counts, so the sum keeps holding if one is added.
-        counts[outcome] = counts.get(outcome, 0) + 1
-    return {f"outcome_{outcome}": count for outcome, count in counts.items()}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -76,7 +52,7 @@ class ScanHeadroom:
     """
 
     max_starts: int
-    skip_reason: str
+    skip_reason: ScanOutcome
     team_rows: int
     scanner_rows: int
 
@@ -87,7 +63,7 @@ class InlineScanResult:
 
     scanner: ReplayScanner | None
     started: int
-    results: list[dict[str, str]]
+    results: list[SessionScan]
 
 
 def scan_headroom(*, team: Team, model: str, scanner: ReplayScanner | None) -> ScanHeadroom:
@@ -98,20 +74,9 @@ def scan_headroom(*, team: Team, model: str, scanner: ReplayScanner | None) -> S
     decide whether minting one is worth it. The per-scanner terms are zero by definition there, which is
     also why the caller can pass the answer straight into `start_observations`.
     """
-    team_in_flight = ReplayObservation.in_flight_for_team(team.id).count()
-    scanner_in_flight = 0
-    scanner_claims = 0
-    if scanner is not None:
-        scanner_in_flight = ReplayObservation.in_flight_for_team(team.id).filter(scanner_id=scanner.id).count()
-        scanner_claims = pending_enqueue_claims_for_scanner(scanner.id)
-    # Enqueued-but-not-yet-persisted scans hold claims instead of rows.
-    in_flight_limit = max(
-        0,
-        min(
-            MAX_IN_FLIGHT_APPLIES_PER_SCANNER - scanner_in_flight - scanner_claims,
-            MAX_IN_FLIGHT_APPLIES_PER_TEAM - team_in_flight - pending_enqueue_claims_for_team(team.id),
-        ),
-    )
+    scanner_id = scanner.id if scanner is not None else None
+    rows = count_in_flight_rows(team.id, scanner_id)
+    in_flight_limit = max(0, in_flight_headroom(count_in_flight(team.id, scanner_id, rows=rows), scheduled=False))
     snapshot = quota_state(team.organization_id)
     if snapshot.awaiting_billing_sync:
         raise BillingSyncPending()
@@ -127,22 +92,22 @@ def scan_headroom(*, team: Team, model: str, scanner: ReplayScanner | None) -> S
     if scanner_limit < in_flight_limit and scanner_limit <= quota_limit:
         return ScanHeadroom(
             max_starts=scanner_limit,
-            skip_reason="skipped_scanner_limit",
-            team_rows=team_in_flight,
-            scanner_rows=scanner_in_flight,
+            skip_reason=ScanOutcome.SKIPPED_SCANNER_LIMIT,
+            team_rows=rows.team,
+            scanner_rows=rows.scanner,
         )
     if quota_limit < in_flight_limit:
         return ScanHeadroom(
             max_starts=quota_limit,
-            skip_reason="skipped_quota",
-            team_rows=team_in_flight,
-            scanner_rows=scanner_in_flight,
+            skip_reason=ScanOutcome.SKIPPED_QUOTA,
+            team_rows=rows.team,
+            scanner_rows=rows.scanner,
         )
     return ScanHeadroom(
         max_starts=in_flight_limit,
-        skip_reason="skipped_limit",
-        team_rows=team_in_flight,
-        scanner_rows=scanner_in_flight,
+        skip_reason=ScanOutcome.SKIPPED_LIMIT,
+        team_rows=rows.team,
+        scanner_rows=rows.scanner,
     )
 
 
@@ -168,7 +133,7 @@ def start_observations(
     user: User | None,
     headroom: ScanHeadroom,
     finished: frozenset[str],
-) -> tuple[int, list[dict[str, str]]]:
+) -> tuple[int, list[SessionScan]]:
     """Start a scan per session, as many as fit. Returns (started, per-session outcomes).
 
     "Scan what fits": the caller works out how many NEW scans can start once, up front, and passes it in
@@ -177,25 +142,18 @@ def start_observations(
     Decrementing a local counter as we start models each new in-flight row without re-querying (a
     started scan consumes exactly one slot).
     """
-    # Imported here to break the cycle: trigger reaches the temporal package, whose activities import this module.
-    from products.replay_vision.backend.api.trigger import (  # noqa: PLC0415
-        WorkflowStartOutcome,
-        start_apply_scanner_workflow,
-    )
-    from products.replay_vision.backend.models.replay_observation import ObservationTrigger  # noqa: PLC0415
-
     max_starts, skip_reason = headroom.max_starts, headroom.skip_reason
-    results: list[dict[str, str]] = []
+    results: list[SessionScan] = []
     started = 0
     for session_id in session_ids:
         # Checked before the cap so a settled session reports what it is rather than being reported as
         # skipped, and consumes no headroom. `start_apply_scanner_workflow` enforces the same rule for
         # callers that don't prefetch.
         if session_id in finished:
-            results.append({"session_id": session_id, "scan_outcome": "already_scanned"})
+            results.append(SessionScan(session_id=session_id, scan_outcome=ScanOutcome.ALREADY_SCANNED))
             continue
         if started >= max_starts:
-            results.append({"session_id": session_id, "scan_outcome": skip_reason})
+            results.append(SessionScan(session_id=session_id, scan_outcome=skip_reason))
             continue
         _, outcome = start_apply_scanner_workflow(
             scanner,
@@ -210,26 +168,26 @@ def start_observations(
         )
         if outcome is WorkflowStartOutcome.STARTED:
             started += 1
-            results.append({"session_id": session_id, "scan_outcome": "started"})
+            results.append(SessionScan(session_id=session_id, scan_outcome=ScanOutcome.STARTED))
         elif outcome is WorkflowStartOutcome.ALREADY_SCANNED:
             # The prefetched set was taken before the loop, so a session can settle mid-batch.
-            results.append({"session_id": session_id, "scan_outcome": "already_scanned"})
+            results.append(SessionScan(session_id=session_id, scan_outcome=ScanOutcome.ALREADY_SCANNED))
         elif outcome is WorkflowStartOutcome.ALREADY_RUNNING:
             # Already in flight — counted in the caps already, so it consumes no new headroom.
-            results.append({"session_id": session_id, "scan_outcome": "already_running"})
+            results.append(SessionScan(session_id=session_id, scan_outcome=ScanOutcome.ALREADY_RUNNING))
         elif outcome is WorkflowStartOutcome.CAPPED:
             # A racing request consumed the remaining slots, so the in-flight cap binds the rest.
-            results.append({"session_id": session_id, "scan_outcome": "skipped_limit"})
+            results.append(SessionScan(session_id=session_id, scan_outcome=ScanOutcome.SKIPPED_LIMIT))
             max_starts = started
-            skip_reason = "skipped_limit"
+            skip_reason = ScanOutcome.SKIPPED_LIMIT
         else:
-            results.append({"session_id": session_id, "scan_outcome": "failed"})
+            results.append(SessionScan(session_id=session_id, scan_outcome=ScanOutcome.FAILED))
     return started, results
 
 
 def scan_existing_scanner(
     *, scanner: ReplayScanner, session_ids: list[str], user: User | None
-) -> tuple[int, list[dict[str, str]]]:
+) -> tuple[int, list[SessionScan]]:
     """Point a saved scanner at named sessions."""
     return start_observations(
         scanner=scanner,
@@ -270,7 +228,7 @@ def run_inline_scan(
             return InlineScanResult(
                 scanner=None,
                 started=0,
-                results=[{"session_id": s, "scan_outcome": headroom.skip_reason} for s in session_ids],
+                results=[SessionScan(session_id=s, scan_outcome=headroom.skip_reason) for s in session_ids],
             )
         scanner = create_inline_scanner(
             team=team,
@@ -301,71 +259,27 @@ class RetryOutcome(Enum):
 
 
 def retry_observation(*, observation: ReplayObservation, user: User) -> tuple[RetryOutcome, str]:
-    """Delete a failed or ineligible observation and scan the same recording again.
+    """Scan a failed or ineligible observation's recording again, in place.
 
-    The row has to go because UNIQUE(scanner, session_id) would otherwise lock the session out of that
-    scanner forever, and the delete cascades the team's rating with it. So the rating is captured first
-    and put back, timestamps and all, whenever the replacement run doesn't start: a retry that changes
-    nothing must leave the recording exactly as it found it.
+    The row stays: the run's create step retakes it under admission, clearing the failed attempt's rating and
+    media, so a retry that never starts leaves the recording exactly as it found it.
     """
-    from products.replay_vision.backend.api.trigger import (  # noqa: PLC0415
-        WorkflowStartOutcome,
-        check_observation_quota,
-        check_scanner_quota,
-        check_team_in_flight_capacity,
-        claim_apply_scanner_slot,
-        start_apply_scanner_workflow,
-    )
-    from products.replay_vision.backend.models.replay_observation import (  # noqa: PLC0415
-        ObservationStatus,
-        ObservationTrigger,
-    )
-    from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel  # noqa: PLC0415
-
     scanner = observation.scanner
     session_id = observation.session_id
-    original_pk = observation.pk
-    original_created_at = observation.created_at
     # Ineligible is retryable because some gates are timing artifacts: the recording or its snapshots can
     # finish ingesting after the scan ran (see IneligibleSessionKind.NO_SNAPSHOTS).
     workflow_id = build_apply_scanner_workflow_id(scanner.id, session_id)
     if observation.status not in (ObservationStatus.FAILED, ObservationStatus.INELIGIBLE):
         return RetryOutcome.NOT_RETRYABLE, workflow_id
-    # Advisory, and deliberately outside the lock below: the atomic claim is the authoritative gate, and
-    # these two read enough to be worth keeping off a held row lock.
     # Raises QuotaLimitExceeded / Throttled, which callers already know how to render. Kept as
     # exceptions rather than outcomes so the API's existing 402 and 429 messages are unchanged.
     org_state = check_observation_quota(scanner.team.organization_id, observation_credits_for_model(scanner.model))
     check_scanner_quota(scanner, org_state)
     check_team_in_flight_capacity(scanner.team_id)
 
-    # Locked so two concurrent retries can't both pass the status check and both delete the row.
-    with transaction.atomic():
-        locked = ReplayObservation.objects.select_for_update().get(pk=original_pk, team_id=scanner.team_id)
-        if locked.status not in (ObservationStatus.FAILED, ObservationStatus.INELIGIBLE):
-            return RetryOutcome.NOT_RETRYABLE, workflow_id
-        # Captured before the delete cascades it away: a run that never starts has to put the team's
-        # rating back with the row, not just the row.
-        original_label = ReplayObservationLabel.objects.filter(
-            observation_id=original_pk, team_id=locked.team_id
-        ).first()
-        label_created_at = original_label.created_at if original_label else None
-        label_updated_at = original_label.updated_at if original_label else None
-        # Claimed before the delete so a capped retry never touches the row, and so never cascades away
-        # the observation's shared label for a request that changes nothing.
-        _, claimed = claim_apply_scanner_slot(scanner, session_id)
-        if not claimed:
-            return RetryOutcome.CAPPED, workflow_id
-        try:
-            # Free the UNIQUE(scanner, session_id) slot; the ledger is immutable, so the failed attempt
-            # stays counted.
-            locked.delete()
-        except Exception:
-            release_enqueue_claim(
-                team_id=scanner.team_id, scanner_id=scanner.id, workflow_id=workflow_id, immediately=True
-            )
-            raise
-
+    _, claimed = claim_apply_scanner_slot(scanner, session_id)
+    if not claimed:
+        return RetryOutcome.CAPPED, workflow_id
     _, outcome = start_apply_scanner_workflow(
         scanner,
         session_id,
@@ -373,26 +287,6 @@ def retry_observation(*, observation: ReplayObservation, user: User) -> tuple[Re
         trigger=ObservationTrigger.RETRY,
         slot_already_claimed=True,
     )
-    if outcome is not WorkflowStartOutcome.STARTED:
-        # The replacement run never started, so restore the original row and its rating instead of
-        # leaving the recording looking unscanned and the team's feedback gone.
-        try:
-            with transaction.atomic():
-                observation.pk = original_pk
-                observation.save(force_insert=True)
-                ReplayObservation.objects.filter(pk=original_pk, team_id=observation.team_id).update(
-                    created_at=original_created_at
-                )
-                if original_label is not None:
-                    original_label.save(force_insert=True)
-                    # auto_now_add/auto_now stamp the insert with now; the rating happened earlier.
-                    ReplayObservationLabel.objects.filter(pk=original_label.pk, team_id=observation.team_id).update(
-                        created_at=label_created_at, updated_at=label_updated_at
-                    )
-        except IntegrityError:
-            # A run we couldn't start is already persisting its own row for this (scanner, session); the
-            # recording isn't stranded, so report it as still finishing rather than failing hard.
-            outcome = WorkflowStartOutcome.ALREADY_RUNNING
 
     if outcome is WorkflowStartOutcome.ALREADY_RUNNING:
         return RetryOutcome.ALREADY_RUNNING, workflow_id

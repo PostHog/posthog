@@ -34,7 +34,7 @@ async def env() -> AsyncIterator[WorkflowEnvironment]:
 
 
 @pytest.mark.asyncio
-async def test_each_workspace_is_indexed_once_before_its_people_run(env: WorkflowEnvironment) -> None:
+async def test_a_sweep_starts_each_due_person_once_and_indexes_no_channels(env: WorkflowEnvironment) -> None:
     due = [_due("T1", "U1"), _due("T1", "U2"), _due("T2", "U3")]
     calls: list[str] = []
 
@@ -73,15 +73,12 @@ async def test_each_workspace_is_indexed_once_before_its_people_run(env: Workflo
             await handle.result()
 
     assert started == 3
-    # One index per workspace, naming the people whose runs follow it, and no person runs before their index.
-    assert sorted(call for call in calls if call.startswith("index:")) == ["index:T1:U1,U2", "index:T2:U3"]
-    for team in ("T1", "T2"):
-        index_at = calls.index(next(call for call in calls if call.startswith(f"index:{team}:")))
-        assert all(calls.index(call) > index_at for call in calls if call.startswith(f"find:{team}:"))
+    # The agent reads Slack itself, so a new sweep reads no channels before its people run.
+    assert sorted(calls) == ["find:T1:U1", "find:T1:U2", "find:T2:U3"]
 
 
 @pytest.mark.asyncio
-async def test_a_first_run_indexes_the_workspace_before_it_searches(env: WorkflowEnvironment) -> None:
+async def test_a_first_run_indexes_no_channels(env: WorkflowEnvironment) -> None:
     calls: list[str] = []
 
     @activity.defn(name="index_slack_app_daily_summary_activity")
@@ -109,4 +106,4 @@ async def test_a_first_run_indexes_the_workspace_before_it_searches(env: Workflo
             task_queue=task_queue,
         )
 
-    assert calls == ["index:U1", "find:U1"]
+    assert calls == ["find:U1"]

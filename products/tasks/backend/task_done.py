@@ -6,16 +6,11 @@ from django.db.models import Q
 
 import structlog
 
+from products.tasks.backend.facade.profiles import find_task_profile
 from products.tasks.backend.metrics import observe_task_wake_refused
 from products.tasks.backend.models import Task
 from products.tasks.backend.pr_urls import canonical_github_pull_request_url
-from products.tasks.backend.task_run_sync import (
-    DoneMode,
-    done_mode,
-    keeps_done,
-    latest_change_is_shadow_done,
-    mark_done,
-)
+from products.tasks.backend.task_run_sync import mark_done
 from products.tasks.backend.visibility import task_control_q
 
 logger = structlog.get_logger(__name__)
@@ -30,23 +25,13 @@ class TaskDoneError(ValueError):
         super().__init__("This task is done. Start a new task to keep working on it.")
 
 
-def warm_done_mode(task: Task) -> None:
-    if task.status == Task.Status.DONE:
-        done_mode(task.profile, task.team_id)
-
-
 def wake_refusal(task: Task, *, source: str) -> TaskDoneError | None:
+    if task.status != Task.Status.DONE:
+        return None
     profile = task.profile or "none"
-    if task.status == Task.Status.DONE:
-        if not keeps_done(done_mode(task.profile, task.team_id)):
-            return None
-        observe_task_wake_refused(profile=profile, source=source, mode=DoneMode.ENFORCE)
-        logger.info("task_wake_refused", task_id=str(task.id), profile=profile, source=source)
-        return TaskDoneError()
-    if task.profile and latest_change_is_shadow_done(task.team_id, task.id):
-        observe_task_wake_refused(profile=profile, source=source, mode=DoneMode.SHADOW)
-        logger.info("task_wake_would_refuse", task_id=str(task.id), profile=profile, source=source)
-    return None
+    observe_task_wake_refused(profile=profile, source=source)
+    logger.info("task_wake_refused", task_id=str(task.id), profile=profile, source=source)
+    return TaskDoneError()
 
 
 def check_wake(task: Task, *, source: str) -> None:
@@ -65,7 +50,7 @@ def close_task(task_id: UUID | str, team_id: int, user_id: int) -> CloseTaskOutc
     task = Task.objects.filter(controlled, id=task_id).only("id", "team_id", "profile", "status").first()
     if task is None:
         return "not_found"
-    if done_mode(task.profile, task.team_id) != DoneMode.ENFORCE:
+    if not task.profile:
         return "not_enabled"
     if task.status == Task.Status.DONE:
         return "closed"
@@ -84,6 +69,11 @@ def _canonical(url: str) -> str:
     return canonical_github_pull_request_url(url) or url
 
 
+def _done_when_pull_requests_close(profile_key: str | None) -> bool:
+    profile = find_task_profile(profile_key)
+    return profile is None or profile.done_when_pull_requests_close
+
+
 def record_pull_request_outcome(
     task_id: UUID | str, pr_url: str, *, state: Literal["merged", "closed", "open"]
 ) -> None:
@@ -92,18 +82,21 @@ def record_pull_request_outcome(
         row = (
             Task.objects.select_for_update(no_key=True)
             .filter(pk=task_id)
-            .values_list("pr_urls", "merged_pr_urls", "closed_pr_urls")
+            .values_list("pr_urls", "merged_pr_urls", "closed_pr_urls", "profile")
             .first()
         )
         if row is None:
             return
-        pr_urls, merged_urls, closed_urls = ({_canonical(value) for value in urls} for urls in row)
+        *url_lists, profile_key = row
+        pr_urls, merged_urls, closed_urls = ({_canonical(value) for value in urls} for urls in url_lists)
         if url not in pr_urls:
             return
         merged = (merged_urls | {url}) if state == "merged" else merged_urls - {url}
         closed = (closed_urls | {url}) if state == "closed" else closed_urls - {url}
         if (merged, closed) != (merged_urls, closed_urls):
             Task.objects.filter(pk=task_id).update(merged_pr_urls=sorted(merged), closed_pr_urls=sorted(closed))
+    if not _done_when_pull_requests_close(profile_key):
+        return
     if pr_urls <= merged | closed:
         reason = Task.StatusReason.FINISHED if merged else Task.StatusReason.CLOSED
         mark_done(task_id, reason=reason, actor=GITHUB_ACTOR)

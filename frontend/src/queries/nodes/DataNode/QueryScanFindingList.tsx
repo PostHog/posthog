@@ -1,17 +1,6 @@
 import { QueryScanWarning } from '~/queries/schema/schema-general'
 
-/** A finding marks SQL with backticks, the way the assistant reads it. */
-function withInlineCode(message: string): JSX.Element {
-    return (
-        <>
-            {message
-                .split('`')
-                .map((part, index) =>
-                    index % 2 === 1 ? <code key={index}>{part}</code> : <span key={index}>{part}</span>
-                )}
-        </>
-    )
-}
+import { MessageWithInlineCode } from './MessageWithInlineCode'
 
 export interface QueryScanFindingListProps {
     findings: QueryScanWarning[]
@@ -21,13 +10,19 @@ export interface QueryScanFindingListProps {
 
 export function QueryScanFindingList({ findings, dropBulletIfSingle }: QueryScanFindingListProps): JSX.Element {
     if (dropBulletIfSingle && findings.length === 1) {
-        return <div>{withInlineCode(findings[0].message)}</div>
+        return (
+            <div>
+                <MessageWithInlineCode message={findings[0].message} />
+            </div>
+        )
     }
 
     return (
         <ul className="list-disc pl-5">
             {findings.map((finding, index) => (
-                <li key={`${finding.kind}-${index}`}>{withInlineCode(finding.message)}</li>
+                <li key={`${finding.kind}-${index}`}>
+                    <MessageWithInlineCode message={finding.message} />
+                </li>
             ))}
         </ul>
     )

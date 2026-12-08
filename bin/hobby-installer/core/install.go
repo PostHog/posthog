@@ -101,6 +101,22 @@ func GetInstallSteps() []InstallStep {
 			},
 		},
 		{
+			Name: "Copy instance settings to .env",
+			Skip: func(cfg InstallConfig) (bool, string) {
+				if !cfg.IsUpgrade {
+					return true, "new install"
+				}
+				return !FileExists("docker-compose.yml"), "no existing stack"
+			},
+			Run: func(cfg InstallConfig) InstallResult {
+				copied, err := CopyInstanceSettingsToEnv()
+				if err != nil {
+					return InstallResult{Err: fmt.Errorf("%w. If the database could not be read, start the old stack and run the upgrade again", err)}
+				}
+				return InstallResult{Detail: fmt.Sprintf("copied %d", len(copied))}
+			},
+		},
+		{
 			Name: "Download GeoIP database",
 			Run: func(cfg InstallConfig) InstallResult {
 				if GeoIPExists() {
@@ -169,23 +185,15 @@ func GetInstallSteps() []InstallStep {
 			},
 		},
 		{
-			Name: "Check async migrations",
+			Name: "Merge object storage",
 			Run: func(cfg InstallConfig) InstallResult {
-				hasPostgres, hasClickhouse := CheckDockerVolumes()
-				if hasPostgres || hasClickhouse {
-					if err := RunAsyncMigrationsCheck(); err != nil {
-						return InstallResult{Err: err}
-					}
-					return InstallResult{Detail: "checked"}
+				// The old objects stay on disk when this fails, and the next upgrade retries,
+				// so a failure here must not stop the upgrade from starting the stack.
+				if err := mergeObjectStorage(); err != nil {
+					GetLogger().WriteString(fmt.Sprintf("Warning: could not merge object storage: %v\n", err))
+					return InstallResult{Detail: "merge failed, see the install log, then retry with ./posthog/bin/merge-objectstorage-hobby"}
 				}
-				return InstallResult{Detail: "skipped (new install)"}
-			},
-			Skip: func(cfg InstallConfig) (bool, string) {
-				hasPostgres, hasClickhouse := CheckDockerVolumes()
-				if !hasPostgres && !hasClickhouse {
-					return true, "new install"
-				}
-				return false, ""
+				return InstallResult{Detail: "done"}
 			},
 		},
 		{

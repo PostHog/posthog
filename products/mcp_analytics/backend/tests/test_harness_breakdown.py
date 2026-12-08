@@ -432,6 +432,24 @@ class TestMCPHarnessBreakdownQueryRunner(_MCPAnalyticsTeamScopedTestMixin, Click
 
         assert self._breakdown()["OpenAI Codex"].sessions == 1
 
+    @parameterized.expand(
+        [
+            ("client_metadata_follows_the_posthog_session", {"$mcp_session_source": "client_metadata"}, 1),
+            ("transport_session_still_splits_other_calls", {}, 2),
+        ]
+    )
+    def test_sessions_follow_the_client_conversation_over_the_transport_session(
+        self, _name: str, source: dict[str, Any], expected_sessions: int
+    ) -> None:
+        for transport_session in ("t1", "t2"):
+            self._emit(
+                session_id="conversation-a",
+                properties={"$mcp_client_name": "codex-mcp-client", "$mcp_session_id": transport_session, **source},
+            )
+        flush_persons_and_events()
+
+        assert self._breakdown()["OpenAI Codex"].sessions == expected_sessions
+
     def test_harness_sessions_is_none_when_tool_name_unset(self) -> None:
         self._emit(properties={"$mcp_client_name": "codex-mcp-client"})
         flush_persons_and_events()

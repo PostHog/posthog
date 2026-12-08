@@ -172,9 +172,6 @@ def post_slack_update(input: PostSlackUpdateInput) -> None:
         else:
             if pr_url:
                 _post_pr_opened_notification_once(task_run, handler, pr_url, task_url)
-                # Task is still running (PR opened mid-run) — keep the :eyes: reaction
-                # so the thread reads as in-progress until it genuinely completes.
-                handler.update_reaction("eyes")
                 return
             stage = _get_stage_from_status(task_run.status, task_run.stage, str(task_run.id))
             handler.post_or_update_progress(stage, task_url)
@@ -251,7 +248,7 @@ def _repositoryless_pr_is_accessible(task_run: "TaskRun", pr_url: str) -> bool:
     )
     response = github_request(
         "GET",
-        f"https://api.github.com/repos/{parsed.repository}/pulls/{parsed.number}",
+        f"/repos/{parsed.repository}/pulls/{parsed.number}",
         headers={"Authorization": f"Bearer {token}"},
         installation_id=integration.integration_id if integration is not None else None,
         source="tasks_slack_pr",

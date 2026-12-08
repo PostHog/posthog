@@ -82,6 +82,7 @@ export function TodayTourCard({ step, stepIndex, stepCount, anchor, refocusNextR
                 }
             }}
         >
+            {/* nosemgrep: quill-popup-keeps-its-frame -- the card inside draws the surface, and nothing clips it */}
             <PopoverContent
                 anchor={virtualAnchor}
                 side="right"

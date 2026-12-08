@@ -1,6 +1,6 @@
 import { NodeKind, type RecordingsQuery } from '~/queries/schema/schema-general'
 
-import type { GoalDraftSpend } from './replayScannerLogic'
+import type { GoalDraftSpend } from './scannerWizardLogic'
 import type { ScannerFormValues } from './types'
 
 const SCANNER_HANDOFF_INTENT_KEY = 'replay-vision.scanner-handoff-intent'

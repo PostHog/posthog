@@ -134,6 +134,19 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "updatedAt": "Time at which the segment was last updated.",
         },
     },
+    "brand": {
+        "description": "The Omnisend brand (store account) the API key belongs to, as a single row.",
+        "docs_url": "https://api-docs.omnisend.com/reference/get_brands-current",
+        "columns": {
+            "brandID": "Unique identifier for the brand.",
+            "name": "The brand's name.",
+            "website": "Website of the store connected to the brand.",
+            "platform": "E-commerce platform the store runs on.",
+            "connected": "Whether a store is connected to the brand.",
+            "currency": "Currency of the store, in which revenue figures are reported.",
+            "timezone": "Time zone of the brand.",
+        },
+    },
     "analytics_reports": {
         "description": "Daily message performance per campaign or automation workflow, grouped by the date the messages were sent.",
         "docs_url": "https://api-docs.omnisend.com/reference/reports",

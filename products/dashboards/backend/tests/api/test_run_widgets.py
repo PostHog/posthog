@@ -21,12 +21,7 @@ from posthog.models import Team
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.scopes.catalog import APIScopeObject
-from posthog.session_recordings.models.session_recording import SessionRecording
-from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
-from posthog.session_recordings.models.session_recording_playlist_item import SessionRecordingPlaylistItem
-from posthog.session_recordings.session_recording_api import RecordingsListingResult
 from posthog.slo.types import SloOperation, SloOutcome
-from posthog.test.persons import create_person
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
 from products.dashboards.backend.constants import (
@@ -40,6 +35,7 @@ from products.dashboards.backend.constants import (
     MAX_WIDGET_RESULT_LIMIT,
     MAX_WIDGETS_BATCH_SIZE,
 )
+from products.dashboards.backend.models.dashboard_widget import DashboardWidget
 from products.dashboards.backend.presentation import widget_openapi_serializers as widget_openapi_serializers_module
 from products.dashboards.backend.presentation.pydantic_openapi import pydantic_model_to_openapi_components
 from products.dashboards.backend.widget_catalog import WIDGET_CATALOG
@@ -62,10 +58,17 @@ from products.dashboards.backend.widgets.session_replay_list import run_session_
 from products.error_tracking.backend.facade.query_utils import ERROR_TRACKING_LISTING_VOLUME_RESOLUTION
 from products.logs.backend.facade.queries import LogsQueryRunner
 from products.logs.backend.models import LogsView
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.contracts import Playlist, PlaylistType
+from products.session_replay.backend.facade.testing import (
+    add_legacy_playlist_item,
+    create_playlist_row,
+    create_recording_row,
+)
 
 
-def _empty_listing_result() -> RecordingsListingResult:
-    return RecordingsListingResult(recordings=[], more_recordings_available=False, timings_header="", next_cursor=None)
+def _empty_listing_result() -> dict[str, object]:
+    return {"results": [], "has_next": False}
 
 
 class TestWidgetRegistry(SimpleTestCase):
@@ -395,7 +398,7 @@ class TestDashboardRunWidgets(APIBaseTest):
         self.assertEqual(body["results"][0]["result"]["limit"], 10)
         mock_calculate.assert_called_once()
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_runs_session_replay_widget_for_requested_tile(self, mock_list_recordings: MagicMock) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
         dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "dash"})
@@ -743,13 +746,18 @@ class TestDashboardRunWidgets(APIBaseTest):
         self.assertEqual(count_query.limit, ACTIVITY_EVENTS_MAX_LIMIT)
 
     @patch(
-        "posthog.session_recordings.session_recording_api.ListingSustainedRateThrottle.allow_request", return_value=True
+        "products.session_replay.backend.presentation.rate_limits.ListingSustainedRateThrottle.allow_request",
+        return_value=True,
     )
     @patch(
-        "posthog.session_recordings.session_recording_api.ListingBurstRateThrottle.allow_request", return_value=False
+        "products.session_replay.backend.presentation.rate_limits.ListingBurstRateThrottle.allow_request",
+        return_value=False,
     )
-    @patch("posthog.session_recordings.session_recording_api.ListingBurstRateThrottle.wait", return_value=30)
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch(
+        "products.session_replay.backend.presentation.rate_limits.ListingBurstRateThrottle.wait",
+        return_value=30,
+    )
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_run_widgets_applies_replay_listing_throttles(
         self,
         mock_list_recordings: MagicMock,
@@ -769,11 +777,11 @@ class TestDashboardRunWidgets(APIBaseTest):
         self.assertEqual(body["results"][0]["error"], "Rate limit exceeded. Expected available in 30 seconds.")
         mock_list_recordings.assert_not_called()
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_tags_queries_in_debug_mode(self, mock_list_recordings: MagicMock) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
 
-        def assert_tagged(*_args: object, **_kwargs: object) -> RecordingsListingResult:
+        def assert_tagged(*_args: object, **_kwargs: object) -> dict[str, object]:
             tags = get_query_tags()
             if tags.product != Product.REPLAY or tags.feature != Feature.QUERY:
                 raise UntaggedQueryError("session replay widget must tag ClickHouse queries")
@@ -791,7 +799,7 @@ class TestDashboardRunWidgets(APIBaseTest):
         self.assertEqual(result["limit"], 10)
         mock_list_recordings.assert_called_once()
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_applies_widget_filter_properties(self, mock_list_recordings: MagicMock) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
         filter_id = "filter-1"
@@ -822,11 +830,11 @@ class TestDashboardRunWidgets(APIBaseTest):
         assert query.properties[0].value == ["Chrome"]
 
     @staticmethod
-    def _saved_filter_for_browser(team: Team, browser: str) -> SessionRecordingPlaylist:
-        return SessionRecordingPlaylist.objects.create(
-            team=team,
+    def _saved_filter_for_browser(team: Team, browser: str) -> Playlist:
+        return create_playlist_row(
+            team_id=team.id,
             name="My saved filter",
-            type="filters",
+            type=PlaylistType.FILTERS,
             filters={
                 "date_from": "-14d",
                 "filter_group": {
@@ -854,7 +862,7 @@ class TestDashboardRunWidgets(APIBaseTest):
             }
         }
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_uses_saved_filter_as_source_of_truth(self, mock_list_recordings: MagicMock) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
         saved_filter = self._saved_filter_for_browser(self.team, "Firefox")
@@ -885,7 +893,7 @@ class TestDashboardRunWidgets(APIBaseTest):
         assert query.order == RecordingOrder.CLICK_COUNT
         assert query.order_direction == RecordingOrderDirection.ASC
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_falls_back_when_saved_filter_missing(self, mock_list_recordings: MagicMock) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
 
@@ -904,7 +912,7 @@ class TestDashboardRunWidgets(APIBaseTest):
         assert query.properties is not None
         assert query.properties[0].value == ["Chrome"]
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_ignores_saved_filter_from_other_team(self, mock_list_recordings: MagicMock) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
         other_team = Team.objects.create(organization=self.organization, name="other team")
@@ -927,14 +935,14 @@ class TestDashboardRunWidgets(APIBaseTest):
         assert query.properties[0].value == ["Chrome"]
 
     @staticmethod
-    def _collection_with_recordings(team: Team, session_ids: list[str]) -> SessionRecordingPlaylist:
-        collection = SessionRecordingPlaylist.objects.create(team=team, name="My collection", type="collection")
+    def _collection_with_recordings(team: Team, session_ids: list[str]) -> Playlist:
+        collection = create_playlist_row(team_id=team.id, name="My collection", type=PlaylistType.COLLECTION)
         for session_id in session_ids:
-            recording = SessionRecording.objects.create(team=team, session_id=session_id)
-            SessionRecordingPlaylistItem.objects.create(playlist=collection, recording=recording)
+            create_recording_row(team_id=team.id, session_id=session_id)
+        session_replay_api.add_recordings_to_playlist(team_id=team.id, playlist=collection, session_ids=session_ids)
         return collection
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_scopes_to_collection(self, mock_list_recordings: MagicMock) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
         collection = self._collection_with_recordings(self.team, ["session-a", "session-b"])
@@ -962,14 +970,14 @@ class TestDashboardRunWidgets(APIBaseTest):
         assert query.order == RecordingOrder.CLICK_COUNT
         assert query.order_direction == RecordingOrderDirection.ASC
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_collection_skips_legacy_null_recording_items(
         self, mock_list_recordings: MagicMock
     ) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
         collection = self._collection_with_recordings(self.team, ["session-a"])
         # Legacy items used the deprecated session_id field and have a null recording FK.
-        SessionRecordingPlaylistItem.objects.create(playlist=collection, recording=None, session_id="legacy")
+        add_legacy_playlist_item(playlist_id=collection.id, session_id="legacy")
 
         run_session_replay_list_widget(
             self.team,
@@ -981,14 +989,13 @@ class TestDashboardRunWidgets(APIBaseTest):
         # No None leaks into session_ids — the legacy null-recording item is skipped.
         assert query.session_ids == ["session-a"]
 
-    @patch("products.dashboards.backend.widgets.session_replay_list.UserAccessControl")
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.session_replay.backend.facade.api.collection_session_ids", return_value=None)
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_skips_collection_without_object_access(
-        self, mock_list_recordings: MagicMock, mock_user_access_control: MagicMock
+        self, mock_list_recordings: MagicMock, _mock_collection_session_ids: MagicMock
     ) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
         # The user lacks object-level viewer access to the collection.
-        mock_user_access_control.return_value.check_access_level_for_object.return_value = False
         collection = self._collection_with_recordings(self.team, ["session-a"])
 
         run_session_replay_list_widget(
@@ -1007,7 +1014,7 @@ class TestDashboardRunWidgets(APIBaseTest):
         assert query.properties is not None
         assert query.properties[0].value == ["Chrome"]
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_filters_within_collection(self, mock_list_recordings: MagicMock) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
         collection = self._collection_with_recordings(self.team, ["session-a", "session-b"])
@@ -1028,7 +1035,7 @@ class TestDashboardRunWidgets(APIBaseTest):
         assert query.properties is not None
         assert query.properties[0].value == ["Chrome"]
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_combines_collection_and_saved_filter(self, mock_list_recordings: MagicMock) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
         collection = self._collection_with_recordings(self.team, ["session-a", "session-b"])
@@ -1051,7 +1058,7 @@ class TestDashboardRunWidgets(APIBaseTest):
         assert query.properties is not None
         assert query.properties[0].value == ["Firefox"]
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_ignores_collection_from_other_team(self, mock_list_recordings: MagicMock) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
         other_team = Team.objects.create(organization=self.organization, name="other team")
@@ -1074,7 +1081,7 @@ class TestDashboardRunWidgets(APIBaseTest):
         assert query.properties is not None
         assert query.properties[0].value == ["Chrome"]
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_falls_back_when_collection_missing(self, mock_list_recordings: MagicMock) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
 
@@ -1094,7 +1101,7 @@ class TestDashboardRunWidgets(APIBaseTest):
         assert query.properties is not None
         assert query.properties[0].value == ["Chrome"]
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_attaches_matching_events_query_for_widget_filters(
         self, mock_list_recordings: MagicMock
     ) -> None:
@@ -1114,15 +1121,15 @@ class TestDashboardRunWidgets(APIBaseTest):
         assert matching_events_query["properties"][0]["key"] == "$browser"
         assert matching_events_query["properties"][0]["value"] == ["Chrome"]
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_attaches_matching_events_query_for_saved_filter_with_events(
         self, mock_list_recordings: MagicMock
     ) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
-        saved_filter = SessionRecordingPlaylist.objects.create(
-            team=self.team,
+        saved_filter = create_playlist_row(
+            team_id=self.team.id,
             name="Pageview filter",
-            type="filters",
+            type=PlaylistType.FILTERS,
             filters={"events": [{"id": "$pageview", "type": "events", "order": 0, "name": "$pageview"}]},
         )
 
@@ -1137,7 +1144,7 @@ class TestDashboardRunWidgets(APIBaseTest):
         # Same invariant as the widget-filter path: session_ids are supplied per recording by the client.
         assert "session_ids" not in matching_events_query
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_omits_matching_events_query_without_event_filters(
         self, mock_list_recordings: MagicMock
     ) -> None:
@@ -1152,15 +1159,15 @@ class TestDashboardRunWidgets(APIBaseTest):
         # Nothing to highlight without an event/action/event-property filter, so the query is omitted.
         assert "matchingEventsQuery" not in result
 
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
+    @patch("products.dashboards.backend.widgets.session_replay_list.session_replay_api.list_recordings_payload")
     def test_session_replay_widget_does_not_persist_legacy_filter_conversion(
         self, mock_list_recordings: MagicMock
     ) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
         # A legacy-format playlist (no filter_group) — rendering must not write the converted filters back.
         legacy_filters = {"events": [{"id": "$pageview", "type": "events", "order": 0, "name": "$pageview"}]}
-        saved_filter = SessionRecordingPlaylist.objects.create(
-            team=self.team, name="Legacy filter", type="filters", filters=legacy_filters
+        saved_filter = create_playlist_row(
+            team_id=self.team.id, name="Legacy filter", type=PlaylistType.FILTERS, filters=legacy_filters
         )
 
         run_session_replay_list_widget(
@@ -1169,34 +1176,8 @@ class TestDashboardRunWidgets(APIBaseTest):
             user=self.user,
         )
 
-        saved_filter.refresh_from_db()
-        assert saved_filter.filters == legacy_filters
-        assert "filter_group" not in saved_filter.filters
-
-    @patch("posthog.session_recordings.session_recording_api.list_recordings_from_query")
-    def test_session_replay_widget_serializes_recordings_with_person(self, mock_list_recordings: MagicMock) -> None:
-        person = create_person(team=self.team, properties={"email": "widget-test@example.com"})
-        recording = SessionRecording(
-            session_id="019e6a07-04fe-792c-b828-49375b8d42e8",
-            team=self.team,
-            distinct_id="widget-test-distinct",
-            duration=120,
-        )
-        recording.person = person
-        mock_list_recordings.return_value = RecordingsListingResult(
-            recordings=[recording], more_recordings_available=False, timings_header="", next_cursor=None
-        )
-
-        dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "dash"})
-        _, dashboard_json = self.dashboard_api.create_widget_tile(
-            dashboard_id, widget_type="session_replay_list", config={"limit": 10}
-        )
-        tile_id = dashboard_json["tiles"][0]["id"]
-
-        body = self._run(dashboard_id, [tile_id])
-
-        self.assertIsNone(body["results"][0]["error"])
-        self.assertEqual(body["results"][0]["result"]["results"][0]["person"]["name"], "widget-test@example.com")
+        stored = session_replay_api.get_playlist(team_id=self.team.id, short_id=saved_filter.short_id)
+        assert stored.filters == legacy_filters
 
     @patch("products.dashboards.backend.widgets.session_replay_list._run_recordings_query")
     def test_session_replay_widget_returns_total_count_when_page_has_more(self, mock_run_query: MagicMock) -> None:
@@ -1412,6 +1393,26 @@ class TestDashboardRunWidgets(APIBaseTest):
         body = self._run(other_id, [tile_id])
 
         self.assertEqual(body["results"][0]["error"], "Tile not found or is not a widget tile.")
+
+    def test_reports_a_widget_type_that_is_no_longer_registered(self) -> None:
+        dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "dash"})
+        _, dashboard_json = self.dashboard_api.create_widget_tile(dashboard_id)
+        tile = dashboard_json["tiles"][0]
+        DashboardWidget.objects.for_team(self.team.id).filter(id=tile["widget"]["id"]).update(widget_type="metrics")
+
+        body = self._run(dashboard_id, [tile["id"]])
+
+        self.assertEqual(
+            body["results"],
+            [
+                {
+                    "tile_id": tile["id"],
+                    "widget_type": "metrics",
+                    "result": None,
+                    "error": "Unknown widget type: metrics",
+                }
+            ],
+        )
 
     def test_run_widgets_denies_without_product_access(self) -> None:
         dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "dash"})

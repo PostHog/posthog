@@ -6,7 +6,7 @@ import json
 import random
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -38,6 +38,7 @@ from temporalio.testing import ActivityEnvironment
 
 from posthog.clickhouse.query_tagging import get_query_tags
 from posthog.models import Organization, OrganizationMembership, Team, User
+from posthog.models.integration import Integration
 from posthog.models.scoping import team_scope, unscoped
 from posthog.models.utils import uuid7
 from posthog.ph_client import filter_scout_experiment_capture
@@ -45,12 +46,14 @@ from posthog.sync import database_sync_to_async
 from posthog.test.cascade_delete import delete_skipping_empty_tables
 
 from products.signals.backend.agent_runtime import AgentRuntime
+from products.signals.backend.constants import BEST_MATCH_REASON_PREFIX
 from products.signals.backend.daily_limit import DailyReportLimitGate
 from products.signals.backend.first_report_experiment import DISPATCHED_VARIANT_KEY
 from products.signals.backend.models import (
     SignalReport,
     SignalReportCheck,
     SignalScoutConfig,
+    SignalScoutMessage,
     SignalScoutPendingTrigger,
     SignalScoutRun,
     SignalSpend,
@@ -64,6 +67,12 @@ from products.signals.backend.report_metrics import (
     MAX_LIVE_METRIC_QUERY_SERIES,
     MAX_REPORT_METRICS,
 )
+from products.signals.backend.scout_experiments import (
+    ExperimentUnit,
+    ExperimentVaries,
+    ScoutExperiment,
+    ScoutPromptSection,
+)
 from products.signals.backend.scout_harness import prompt as scout_prompt
 from products.signals.backend.scout_harness.derived_metadata import DERIVED_METADATA_KEY
 from products.signals.backend.scout_harness.lazy_seed import HARNESS_SEEDED_BY, _compute_row_hash
@@ -76,6 +85,7 @@ from products.signals.backend.scout_harness.limits import (
     TRIGGERED_BY_WORKFLOW,
     failure_streak_pause_threshold,
 )
+from products.signals.backend.scout_harness.message_routes import MAX_MESSAGE_TITLE_LENGTH, MessageRoute, MessageTarget
 from products.signals.backend.scout_harness.model_selection import ScoutModel
 from products.signals.backend.scout_harness.prompt import (
     _EXTERNAL_MCP_LISTING_CAP,
@@ -461,6 +471,15 @@ class TestReportChartsSection(SimpleTestCase):
         assert breakdown_column != sql_chart["chartSettings"]["xAxis"]["column"]
 
 
+_MESSAGE_ROUTES = (
+    MessageRoute(
+        key="outside-team-change",
+        when="Someone outside the team merges a significant change to our code",
+        targets=(MessageTarget(type="slack_dm", target_id="U0123ABC456"),),
+    ),
+)
+
+
 class TestPromptCacheablePrefix(SimpleTestCase):
     @parameterized.expand(
         [
@@ -508,6 +527,7 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             memory_upkeep_is_live=True,
             write_scopes=["dashboard:write"],
             structured_output_schema={"type": "object", "properties": {"verdict": {"type": "string"}}},
+            message_routes=_MESSAGE_ROUTES,
             mcp_server_names=["Datadog (EU)"],
             repositories=["acme-co/service"],
             own_scratchpad=ScratchpadCounts(live=41, without_expiry=29, not_updated_since_cutoff=17),
@@ -522,6 +542,7 @@ class TestPromptCacheablePrefix(SimpleTestCase):
                 "# Write access",
                 "# Your checkout",
                 "# Structured output",
+                "# Messages",
                 "# Your run identity",
                 "# Your scratchpad",
             )
@@ -540,8 +561,73 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             "Datadog",
             "acme-co/service",
             '"verdict"',
+            "outside-team-change",
         ):
             assert value not in head, f"{value} interpolated above the per-run block"
+
+    @parameterized.expand([("live", False), ("dry_run", True)])
+    def test_messages_section_renders_only_route_config_so_runs_of_one_config_share_it(
+        self, _name: str, dry_run: bool
+    ) -> None:
+        def messages_section(run_id: str, started_at: datetime) -> str:
+            prompt = build_run_prompt(
+                LoadedSkill(
+                    name="signals-scout-routes",
+                    version=3,
+                    body="watch",
+                    description="d",
+                    allowed_tools=["emit_report"],
+                    files=[],
+                    skill_id="skill-1",
+                    origin="custom",
+                    authors=[],
+                ),
+                run_id=run_id,
+                team_id=1,
+                started_at=started_at,
+                message_routes=_MESSAGE_ROUTES,
+                messages_dry_run=dry_run,
+                message_cap=12,
+            )
+            start = prompt.index("# Messages")
+            return prompt[start : prompt.index("# Your run identity", start)]
+
+        first = messages_section("00000000-0000-0000-0000-000000000001", datetime(2026, 5, 1, tzinfo=UTC))
+        second = messages_section("00000000-0000-0000-0000-000000000002", datetime(2026, 5, 2, tzinfo=UTC))
+
+        assert first == second
+        assert "- `outside-team-change`: Someone outside the team merges a significant change" in first
+        assert ("leave `report_id` out" in first) is dry_run
+        assert "Silence is the normal outcome" in first
+        assert "The cap is a safety limit, never a target" in first
+        assert "12 messages" not in first
+        assert f"at most {MAX_MESSAGE_TITLE_LENGTH} characters" in first
+
+    @parameterized.expand([("no_routes", (), 5), ("cap_of_zero", _MESSAGE_ROUTES, 0)])
+    def test_messages_section_is_absent_when_the_scout_cannot_send(
+        self, _name: str, routes: tuple, message_cap: int
+    ) -> None:
+        prompt = build_run_prompt(
+            LoadedSkill(
+                name="signals-scout-routes",
+                version=3,
+                body="watch",
+                description="d",
+                allowed_tools=["emit_report"],
+                files=[],
+                skill_id="skill-1",
+                origin="custom",
+                authors=[],
+            ),
+            run_id="00000000-0000-0000-0000-000000000001",
+            team_id=1,
+            started_at=datetime(2026, 5, 1, tzinfo=UTC),
+            message_routes=routes,
+            message_cap=message_cap,
+        )
+
+        assert "# Messages" not in prompt
+        assert "scout-send-message" not in prompt
 
     @parameterized.expand(
         [
@@ -613,6 +699,44 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             assert f"- not updated in the last {OWN_SCRATCHPAD_STALE_DAYS} days: 17" in prompt
 
 
+class TestMemoryUpkeepSkillGate(BaseTest):
+    @parameterized.expand(
+        [
+            ("team_authored_row", None, False, False),
+            ("seeded_then_edited", HARNESS_SEEDED_BY, False, False),
+            ("seeded_unedited", HARNESS_SEEDED_BY, True, True),
+        ]
+    )
+    def test_upkeep_entries_count_only_from_the_unedited_seeded_skill(
+        self, _name: str, seeded_by: str | None, hash_matches: bool, expected: bool
+    ) -> None:
+        from products.signals.backend.scout_harness.tools.scratchpad import remember
+
+        skill = LLMSkill.objects.create(
+            team=self.team,
+            name=MEMORY_UPKEEP_SCOUT,
+            description="Upkeep scout",
+            body="tidy",
+            metadata={"seeded_by": seeded_by} if seeded_by else {},
+        )
+        if seeded_by:
+            skill.metadata["canonical_hash"] = _compute_row_hash(skill, []) if hash_matches else "0" * 64
+            skill.save()
+        SignalScoutConfig.objects.unscoped().create(
+            team_id=self.team.id, skill_name=MEMORY_UPKEEP_SCOUT, status=SignalScoutConfig.Status.ACTIVE, enabled=True
+        )
+        run = SignalScoutRun.objects.create(
+            team=self.team, task_run=_make_task_run(self.team), skill_name=MEMORY_UPKEEP_SCOUT, skill_version=1
+        )
+        remember(team_id=self.team.id, key="learned:person:octocat", content="pattern", run_id=str(run.id))
+
+        with patch(
+            "products.signals.backend.scout_harness.lazy_seed.canonical_skill_names",
+            return_value=frozenset({MEMORY_UPKEEP_SCOUT}),
+        ):
+            assert _memory_upkeep_is_live(self.team) is expected
+
+
 class TestMemoryUpkeepCheck(SimpleTestCase):
     @parameterized.expand(
         [
@@ -658,16 +782,18 @@ class TestOwnScratchpadCountsQuery(BaseTest):
 class TestMemoryUpkeepGate(BaseTest):
     @parameterized.expand(
         [
-            ("enabled_with_entry", SignalScoutConfig.Status.ACTIVE, True, True),
-            ("warned_with_entry", SignalScoutConfig.Status.PENDING_PAUSE, True, True),
-            ("paused_by_user_with_entry", SignalScoutConfig.Status.PAUSED_BY_USER, True, False),
-            ("paused_by_system_with_entry", SignalScoutConfig.Status.PAUSED_BY_SYSTEM, True, False),
-            ("no_config_with_entry", None, True, False),
-            ("enabled_without_entry", SignalScoutConfig.Status.ACTIVE, False, False),
+            ("enabled_with_entry", SignalScoutConfig.Status.ACTIVE, True, False, True),
+            ("warned_with_entry", SignalScoutConfig.Status.PENDING_PAUSE, True, False, True),
+            ("paused_by_user_with_entry", SignalScoutConfig.Status.PAUSED_BY_USER, True, False, False),
+            ("paused_by_system_with_entry", SignalScoutConfig.Status.PAUSED_BY_SYSTEM, True, False, False),
+            ("no_config_with_entry", None, True, False, False),
+            ("enabled_without_entry", SignalScoutConfig.Status.ACTIVE, False, False, False),
+            # Withholding a released scout stops its dispatch but leaves its config enabled.
+            ("withheld_again_with_entry", SignalScoutConfig.Status.ACTIVE, True, True, False),
         ]
     )
     def test_section_is_live_only_while_the_upkeep_scout_is_enabled_and_has_written(
-        self, _name: str, status: str | None, has_entry: bool, expected: bool
+        self, _name: str, status: str | None, has_entry: bool, withheld: bool, expected: bool
     ) -> None:
         from products.signals.backend.scout_harness.tools.scratchpad import remember
 
@@ -689,8 +815,29 @@ class TestMemoryUpkeepGate(BaseTest):
                 task_run=_make_task_run(self.team), team=self.team, skill_name=MEMORY_UPKEEP_SCOUT, skill_version=1
             )
             remember(team_id=self.team.id, key="learned:area:checkout", content="pattern", run_id=str(run.id))
+        skill = LLMSkill.objects.create(
+            team=self.team,
+            name=MEMORY_UPKEEP_SCOUT,
+            description="Upkeep scout",
+            body="tidy",
+            metadata={"seeded_by": HARNESS_SEEDED_BY},
+        )
+        skill.metadata["canonical_hash"] = _compute_row_hash(skill, [])
+        skill.save()
 
-        assert _memory_upkeep_is_live(self.team) is expected
+        # The runner calls the check from a Temporal activity, which sets no team scope.
+        with (
+            unscoped(),
+            patch(
+                "products.signals.backend.scout_harness.runner.withheld_skills_for_team",
+                return_value={MEMORY_UPKEEP_SCOUT} if withheld else set(),
+            ),
+            patch(
+                "products.signals.backend.scout_harness.lazy_seed.canonical_skill_names",
+                return_value=frozenset({MEMORY_UPKEEP_SCOUT}),
+            ),
+        ):
+            assert _memory_upkeep_is_live(self.team) is expected
 
 
 class TestActivitySummarySearchAvailability(SimpleTestCase):
@@ -1391,6 +1538,8 @@ class TestWriteAccessPromptSection(SimpleTestCase):
         assert "notes on Customer analytics accounts" in note_granted
         assert "Account notes carry your name" in note_granted
         assert "context-core" in note_granted
+        assert "Feature requests are a shared backlog" not in granted
+        assert "Feature requests are a shared backlog" in _prompt(write_scopes=["feature_request:write"])
         assert "Ticket messages: private notes only" not in granted
         assert "Ticket messages: private notes only" in _prompt(write_scopes=["ticket:write"])
         # A scout run cannot create a canvas, so the canvas grant has to steer it at an existing one.
@@ -1575,11 +1724,18 @@ class TestPromptBuilder(BaseTest):
             "team_id": self.team.id,
             "started_at": datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
             "github_read_access": True,
+            "repositories": ["PostHog/posthog"],
+            "activity_summary_search_available": True,
         }
         strict = build_run_prompt(loaded, **kwargs, strict_reviewer_selection=True)
         legacy = build_run_prompt(loaded, **kwargs)
 
         assert "No code evidence? Route to the most plausible owner." in strict
+        assert "Use a best match when exact ownership is unknown." in strict
+        assert f"`{BEST_MATCH_REASON_PREFIX}" in strict
+        assert "Return an empty list only when no relevant signal exists at all" in strict
+        assert "git log -S'<symbol-or-literal>'" in strict
+        assert 'use `mode: "building"` or the matching `product` filter' in strict
         assert "it is a route, not only evidence" in strict
         assert "Inspect relevant work." in strict
         assert "Always try to set it." not in strict
@@ -1670,6 +1826,27 @@ class TestPromptBuilder(BaseTest):
         )
 
         assert "# Memory upkeep" not in prompt
+
+    @parameterized.expand([("signal_channel", [], False), ("report_channel", ["emit_report"], True)])
+    def test_memory_upkeep_person_read_renders_only_for_a_report_scout(
+        self, name: str, allowed_tools: list[str], person_read: bool
+    ) -> None:
+        skill_name = f"signals-scout-upkeep-{name.replace('_', '-')}"
+        LLMSkill.objects.create(
+            team=self.team, name=skill_name, description="d", body="watch", allowed_tools=allowed_tools
+        )
+
+        prompt = build_run_prompt(
+            load_skill_for_run(self.team, skill_name),
+            run_id="00000000-0000-0000-0000-000000000abc",
+            team_id=self.team.id,
+            started_at=datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
+            memory_upkeep_is_live=True,
+        )
+
+        assert "# Memory upkeep" in prompt
+        assert ("learned:person:<github-login>" in prompt) is person_read
+        assert "never outranks a human correction" in prompt
 
     @parameterized.expand(
         [
@@ -1862,6 +2039,12 @@ class TestPromptBuilder(BaseTest):
         # not at "whoever owns this scout" guesswork — dropping the reference re-opens the
         # last-editor-becomes-the-assignee failure mode.
         assert ("the skill authors named in *Your run identity*" in prompt) is expect_escalation
+        # A self-improvement report has no repository, so its apply-the-change prompt is the owner's
+        # only one-click path. Without the field in this list, scouts follow the shared guidance and skip it.
+        assert ("`suggested_prompts` = one action prompt" in prompt) is expect_escalation
+        assert ("send the apply-the-change prompt described below as `suggested_prompts`" in prompt) is (
+            _name == "custom_report_scout"
+        )
         if _name == "custom_report_scout_emit_only":
             # The emit-only variant must never name the edit tool it lacks (fails closed).
             assert "scout-edit-report" not in prompt
@@ -1983,6 +2166,9 @@ class TestPromptBuilder(BaseTest):
         # rather than a skip — otherwise relapses on resolved/suppressed/failed reports are dropped.
         assert "relapse of a closed report" in prompt
         assert "Measuring report impact" in prompt
+        # The brief guidance rides in the author-time report-writing section, so an emit scout is told
+        # to write one; the edit-only variant below drops that whole section.
+        assert "one or two plain sentences that say what you found" in prompt
 
     def test_edit_only_report_scout_never_references_emit_tool(self) -> None:
         # The mirror case: an edit_report-only scout must never be told to author via
@@ -2000,6 +2186,7 @@ class TestPromptBuilder(BaseTest):
         # An edit-only scout can still rescue an unrouted report's reviewers, so the editing guidance
         # carries the in-run member lookup too — even though the standalone author-time deep-dive drops.
         assert "scout-members-list" in prompt
+        assert "recent_reviewer_corrections" in prompt
         # An edit-only scout searches the inbox to find the report to update, so it needs the same
         # dedup nuance — else the default ordering hides the most recently updated match.
         assert "ordering=-updated_at" in prompt
@@ -3644,6 +3831,87 @@ async def test_successful_run_captures_run_started_event(ateam, aerrors_skill):
 
 
 @pytest.mark.parametrize(
+    "flag_response,stamped",
+    [
+        ("plain", {"$feature/scout-writing-style": "plain", "experiments": {"scout-writing-style": "plain"}}),
+        (None, {}),
+    ],
+)
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_run_stamps_and_exposes_only_the_experiments_that_exposed_it(
+    ateam: Team, aerrors_skill: LLMSkill, flag_response: str | None, stamped: dict[str, object]
+) -> None:
+    await LLMSkill.objects.filter(pk=aerrors_skill.pk).aupdate(allowed_tools=["emit_report"])
+    session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(ateam)
+    start = _fake_start_invoking_hook(session, result)
+    sent_prompts: list[str] = []
+
+    async def record_prompt(*, prompt: str, **kwargs: object) -> tuple[MagicMock, object]:
+        sent_prompts.append(prompt)
+        return await start(prompt=prompt, **kwargs)
+
+    writing_style = "Use concrete examples in the report."
+    experiment = ScoutExperiment(
+        flag_key="scout-writing-style",
+        variants=("control", "plain"),
+        unit=ExperimentUnit.PROJECT,
+        varies=ExperimentVaries.PROMPT_SECTION,
+        description="Report writing style",
+        prompt_sections={ScoutPromptSection.REPORT_WRITING_STYLE: {"plain": writing_style}},
+    )
+
+    with (
+        patch("products.signals.backend.scout_experiments.SCOUT_EXPERIMENTS", (experiment,)),
+        patch(
+            "products.signals.backend.scout_experiments.posthoganalytics.get_feature_flag",
+            return_value=flag_response,
+        ),
+        patch(
+            "products.signals.backend.scout_harness.runner.MultiTurnSession.start",
+            new=record_prompt,
+        ),
+        patch(
+            "products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env",
+            return_value="env-id",
+        ),
+        patch(
+            "products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team",
+            return_value=42,
+        ),
+        patch("products.signals.backend.scout_harness.runner.posthoganalytics.capture") as capture,
+    ):
+        run_result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
+
+    (prompt,) = sent_prompts
+    if stamped:
+        assert "- **Style:** write the title and summary in Simplified Technical English" not in prompt
+        assert prompt.index(writing_style) > prompt.index("# Your run identity")
+    else:
+        assert "- **Style:** write the title and summary in Simplified Technical English" in prompt
+        assert writing_style not in prompt
+
+    run = await database_sync_to_async(SignalScoutRun.objects.get)(id=run_result.run_id)
+    assert {key: (run.metadata or {}).get(key) for key in stamped} == stamped
+    assert ("experiments" in (run.metadata or {})) == bool(stamped)
+    events = {call.kwargs["event"]: call.kwargs for call in capture.call_args_list}
+    for lifecycle_event in ("signals_scout_run_started", "signals_scout_run_finished"):
+        properties = events[lifecycle_event]["properties"]
+        assert {key: properties.get(key) for key in stamped} == stamped
+        assert ("experiments" in properties) == bool(stamped)
+    exposures = [call.kwargs for call in capture.call_args_list if call.kwargs["event"] == "$experiment_exposure"]
+    if stamped:
+        assert len(exposures) == 1
+        assert exposures[0]["distinct_id"] == str(ateam.uuid)
+        assert exposures[0]["groups"]["project"] == str(ateam.uuid)
+        assert exposures[0]["properties"]["$feature_flag"] == "scout-writing-style"
+        assert exposures[0]["properties"]["$feature_flag_response"] == "plain"
+        assert exposures[0]["properties"]["run_id"] == run_result.run_id
+    else:
+        assert exposures == []
+
+
+@pytest.mark.parametrize(
     "failure,expected_error_type,expected_error_message,expected_error_category",
     [
         (
@@ -3979,6 +4247,61 @@ async def test_cancelled_run_captures_run_finished_event(ateam, aerrors_skill):
     assert props["status"] == TaskRun.Status.CANCELLED.value
     # Cancellation skips the DB read, so emit volume is left unknown rather than guessed.
     assert props["emitted_count"] is None
+
+
+@pytest.mark.parametrize("ending", ["completed", "failed", "cancelled"])
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_every_runner_ending_sends_the_runs_queued_messages(ateam, aerrors_skill, ending):
+    # The report a queued message points at already exists, so a failed or cancelled run sends too.
+    def seed_queued_message(config: SignalScoutConfig, run_id: Any) -> SignalScoutMessage:
+        integration = Integration.objects.create(team=ateam, kind=Integration.IntegrationKind.SLACK)
+        config.output_destinations = {
+            "slack": {"integration_id": integration.id},
+            "messages": [{"key": "big-change", "when": "w", "to": [{"type": "slack_dm", "user": "U0123ABC456"}]}],
+        }
+        config.save(update_fields=["output_destinations"])
+        run = SignalScoutRun.objects.create(
+            id=run_id,
+            team=ateam,
+            task_run=_make_task_run(ateam),
+            scout_config=config,
+            skill_name=config.skill_name,
+            skill_version=1,
+        )
+        report = SignalReport.objects.create(team=ateam, title="A finding", status=SignalReport.Status.READY)
+        return SignalScoutMessage.all_teams.create(
+            team_id=ateam.id,
+            run=run,
+            skill_name=run.skill_name,
+            report=report,
+            route_key="big-change",
+            dedupe_key="pr-1",
+            title="A message",
+            body="Body",
+        )
+
+    seeded: list[SignalScoutMessage] = []
+
+    async def fake_spawn(**kwargs):
+        seeded.append(await database_sync_to_async(seed_queued_message)(kwargs["config"], kwargs["run_id"]))
+        if ending == "failed":
+            raise RuntimeError("sandbox lost")
+        if ending == "cancelled":
+            raise asyncio.CancelledError("worker is shutting down")
+        return "ok"
+
+    with (
+        patch("products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team", return_value=42),
+        patch("products.signals.backend.scout_harness.runner._spawn_and_run", side_effect=fake_spawn),
+        patch("products.signals.backend.scout_harness.message_send.scout_send_message_enabled", return_value=True),
+        patch("products.signals.backend.scout_harness.message_send.enqueue_scout_slack_delivery"),
+        suppress(RuntimeError, asyncio.CancelledError),
+    ):
+        await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
+
+    message = await database_sync_to_async(SignalScoutMessage.all_teams.get)(pk=seeded[0].pk)
+    assert message.status == SignalScoutMessage.Status.SENT
 
 
 @pytest.mark.asyncio

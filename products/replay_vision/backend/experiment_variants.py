@@ -21,7 +21,8 @@ from products.replay_vision.backend.models.replay_observation import (
     hydrate_for_serialization,
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
-from products.replay_vision.backend.scanner_access import accessible_observations, is_uuid
+from products.replay_vision.backend.scanner_access import accessible_observations, is_uuid, snapshot_experiment_scope_q
+from products.replay_vision.backend.scope.load import stored_scope
 from products.replay_vision.backend.variant_analysis import (
     VariantAnalysisDifference,
     VariantAnalysisLine,
@@ -102,18 +103,28 @@ def experiment_variants_readout(
     # back into this package's importers.
     from products.experiments.backend.facade.replay import experiment_prompt_context, experiment_status  # noqa: PLC0415
 
-    experiment_scope = scanner.experiment_scope() or {}
+    # Read through `stored_scope`, not `experiment_scope()`: a scanner carrying its experiment in
+    # the `scope` column is not the legacy type, and the older accessor answers None for it, so the
+    # readout would name no experiment and list no variant that has yet to be observed.
+    experiment_scope = stored_scope(scanner) or {}
     experiment_id = experiment_scope.get("experiment_id")
     context = experiment_prompt_context(scanner.team, experiment_id=experiment_id) if experiment_id else None
     status = experiment_status(scanner.team, experiment_id=experiment_id) if experiment_id else None
 
     # `->>` reads both a missing key and a JSON null as SQL NULL, so rows scanned before attribution
     # shipped and rows written with an explicit null both land in `variant__isnull=True`.
-    observations = accessible_observations(
-        access,
-        scanner.team_id,
-        ReplayObservation.objects.filter(team_id=scanner.team_id, scanner=scanner, status=ObservationStatus.SUCCEEDED),
-    ).annotate(variant=KT("scanner_result__experiment_variant"))
+    rows = ReplayObservation.objects.filter(
+        team_id=scanner.team_id, scanner=scanner, status=ObservationStatus.SUCCEEDED
+    )
+    if experiment_id is not None:
+        # Only the rows this scanner scanned for the experiment it watches now. A scanner can be
+        # moved between experiments, and its earlier observations stay attached to it, so counting
+        # all of them would report one experiment's variants under another's name. The snapshot is
+        # frozen at scan time, which is what makes it the honest record of what a row was scanned for.
+        rows = rows.filter(snapshot_experiment_scope_q(experiment_ids=[experiment_id]))
+    observations = accessible_observations(access, scanner.team_id, rows).annotate(
+        variant=KT("scanner_result__experiment_variant")
+    )
     window = observations.aggregate(
         total=Count("id"),
         unattributed=Count("id", filter=Q(variant__isnull=True)),

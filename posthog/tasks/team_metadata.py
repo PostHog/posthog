@@ -7,13 +7,14 @@ Provides async tasks for updating and syncing team metadata caches.
 import time
 
 from django.conf import settings
-from django.db import DEFAULT_DB_ALIAS
+from django.db import DEFAULT_DB_ALIAS, InterfaceError, OperationalError
 
 import structlog
 from celery import shared_task
 
 from posthog.models.team import Team
 from posthog.scoping_audit import skip_team_scope_audit
+from posthog.storage.cache_expiry_manager import delete_entry_keeping_failed_delete_tracked
 from posthog.storage.hypercache_manager import HYPERCACHE_SIGNAL_UPDATE_COUNTER
 from posthog.storage.team_metadata_cache import (
     cleanup_stale_expiry_tracking,
@@ -56,7 +57,18 @@ def update_team_metadata_cache_task(team_id: int) -> None:
     ).inc()
 
 
-@shared_task(ignore_result=True, queue=CeleryQueue.DEFAULT.value)
+# The task retries because a fan-out lost to a dropped Postgres connection leaves the old organization
+# or project name in every team's cache until the hourly verification job rewrites the entry.
+# The backoff starts at 5 seconds because Celery jitters each delay down to a random fraction.
+# With a 1-second start, all ten retries can finish inside a five-minute pgbouncer restart.
+@shared_task(
+    ignore_result=True,
+    queue=CeleryQueue.DEFAULT.value,
+    autoretry_for=(OperationalError, InterfaceError),
+    retry_backoff=5,
+    retry_backoff_max=900,
+    max_retries=10,
+)
 @skip_team_scope_audit
 def update_related_teams_metadata_cache_task(organization_id: int | None = None, project_id: int | None = None) -> None:
     """
@@ -107,8 +119,7 @@ def clear_team_metadata_cache_for_token_task(api_token: str) -> None:
     # The task would then skip the delete and never retry it.
     if Team.objects.using(DEFAULT_DB_ALIAS).filter(api_token=api_token).exists():
         return
-    # strict_mirror raises on a failed delete of the shared Redis copy too, so the task retries it.
-    team_metadata_hypercache.delete_cache_entry(api_token, strict_mirror=True)
+    delete_entry_keeping_failed_delete_tracked(team_metadata_hypercache, api_token)
 
 
 @shared_task(ignore_result=True, queue=CeleryQueue.DEFAULT.value)

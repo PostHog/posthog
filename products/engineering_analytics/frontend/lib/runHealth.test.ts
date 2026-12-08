@@ -86,6 +86,7 @@ describe('runHealth', () => {
     it.each([
         ['seconds-long success (gate job, rest skipped) → no-op', 'success', 4, true],
         ['seconds-long skipped run → no-op', 'skipped', 2, true],
+        ['queued skipped run past the threshold → no-op', 'skipped', 30, true],
         ['seconds-long cancelled run (superseded) → no-op', 'cancelled', 3, true],
         ['seconds-long failure is signal, not noise → kept', 'failure', 4, false],
         ['seconds-long action_required needs attention → kept', 'action_required', 3, false],

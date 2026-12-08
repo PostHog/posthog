@@ -580,7 +580,7 @@ class GoogleAdsSource(
             return (
                 False,
                 "Your connected Google login can't access this customer ID. Check the ID, or reconnect "
-                "with a Google login that can access this account or its manager (MCC) account.",
+                "and choose a Google login that can access this account or its manager (MCC) account.",
             )
         except IntegrationNotFound:
             return (
@@ -594,7 +594,8 @@ class GoogleAdsSource(
             if "NOT_ADS_USER" in error_message:
                 return (
                     False,
-                    "The Google account is not associated with any Google Ads accounts. Please use an account with Google Ads access.",
+                    "Your connected Google account has no Google Ads accounts. Reconnect and choose the Google "
+                    "account you use to sign in to Google Ads.",
                 )
             if "matching query does not exist" in error_message:
                 return (

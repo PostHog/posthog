@@ -1,6 +1,6 @@
 import { BindLogic, useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 
 import { IconBolt, IconLock, IconTrash } from '@posthog/icons'
 import {
@@ -83,6 +83,7 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
         discardDraft,
         saveTags,
         setSensitive,
+        setClickTrackingEnabled,
     } = useActions(logic)
     const {
         template,
@@ -102,21 +103,23 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
         hasUnsavedChanges,
         isSavingDraft,
         isDiscardingDraft,
+        isReconcilingPublish,
         isSavingSensitive,
+        isSavingClickTracking,
         isTransactional,
         section,
         failedTagSaves,
     } = useValues(logic)
-    const transactionalEmailsEnabled = useFeatureFlag('WORKFLOWS_TRANSACTIONAL_EMAIL_API')
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const sceneMenuBarEnabled = useFeatureFlag('SCENE_MENU_BAR')
-    const sendLinks = useFeatureFlag('WORKFLOWS_EMAIL_SEND_LINKS')
     const impact = useFeatureFlag('WORKFLOWS_EMAIL_IMPACT')
-    const showTransactional = transactionalEmailsEnabled && props.id !== 'new'
+    const showTransactional = props.id !== 'new'
 
     const { setIsSaveTemplateModalOpen } = useActions(emailTemplaterLogic)
     // The editor remounts when the template loads again, and stays the same email until the person leaves the page.
     const [visitId] = useState(() => uuid())
+    const sensitiveSwitchId = useId()
+    const clickTrackingSwitchId = useId()
 
     const testSendLogic = messageTemplateTestSendLogic(props)
     const { isModalOpen: isSendTestEmailModalOpen } = useValues(testSendLogic)
@@ -148,26 +151,41 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
 
     const isLoaded = props.id === 'new' || originalTemplate.id === props.id
     // Only the saved template tells its type, and the two types have different headers.
-    if (!isLoaded && templateLoading && transactionalEmailsEnabled && section !== 'transactional') {
+    if (!isLoaded && templateLoading && section !== 'transactional') {
         return <SpinnerOverlay sceneLevel />
     }
 
     const editDisabledReason =
         getAccessControlDisabledReason(AccessControlResourceType.Workflow, AccessControlLevel.Editor) ?? undefined
+    const settingDisabledReason =
+        editDisabledReason ??
+        (isSavingSensitive ||
+        isSavingClickTracking ||
+        isTemplateSubmitting ||
+        savedTemplateLoading ||
+        isReconcilingPublish ||
+        templateLoading ||
+        isDiscardingDraft
+            ? 'Wait for the current save to finish'
+            : undefined)
     // Only the saved template tells its type, so until it loads the page takes the one its section mostly holds.
     const isLibraryTemplate = isLoaded ? !isTransactional : section !== 'transactional'
     const showMenuBar = sceneMenuBarEnabled && isLibraryTemplate
     const saveDisabledReason =
         editDisabledReason ??
-        (draftsEnabled && isSavingDraft
-            ? 'Saving your draft'
-            : draftsEnabled && !hasDraft && !hasUnsavedChanges
-              ? 'No changes to publish'
-              : !draftsEnabled && !templateChanged && props.id !== 'new'
-                ? 'No changes to save'
-                : !template.name
-                  ? 'Name is required'
-                  : undefined)
+        (isReconcilingPublish
+            ? 'Wait for the current save to finish'
+            : isDiscardingDraft
+              ? 'Discarding your draft'
+              : draftsEnabled && isSavingDraft
+                ? 'Saving your draft'
+                : draftsEnabled && !hasDraft && !hasUnsavedChanges
+                  ? 'No changes to publish'
+                  : !draftsEnabled && !templateChanged && props.id !== 'new'
+                    ? 'No changes to save'
+                    : !template.name
+                      ? 'Name is required'
+                      : undefined)
     const sendOnEventDisabledReason =
         editDisabledReason ??
         templateWorkflowDisabledReason({
@@ -217,11 +235,7 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
     )
 
     const activeTab =
-        !sendLinks && transactionalTab === 'sends'
-            ? 'runs'
-            : (!impact || !transactionalHogFlowId) && transactionalTab === 'impact'
-              ? 'design'
-              : transactionalTab
+        (!impact || !transactionalHogFlowId) && transactionalTab === 'impact' ? 'design' : transactionalTab
     const tabs = (
         <LemonTabs
             activeKey={activeTab}
@@ -235,7 +249,11 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
             tabs={[
                 // Unmounting the editor would drop a canvas edit it hasn't exported yet.
                 { key: 'design', label: 'Design', content: editor, keepMounted: true },
-                impact && !!transactionalHogFlowId && impactTab(transactionalHogFlowId),
+                impact &&
+                    !!transactionalHogFlowId &&
+                    impactTab(transactionalHogFlowId, {
+                        sensitive: originalTemplate.sensitive ? 'every-send' : 'none',
+                    }),
                 ...(transactionalHogFlowId
                     ? [
                           {
@@ -244,22 +262,19 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                               content: (
                                   <WorkflowMetrics
                                       id={transactionalHogFlowId}
-                                      onEmailMetricClick={sendLinks ? openEmailMetricSends : undefined}
+                                      transactional
+                                      onEmailMetricClick={openEmailMetricSends}
                                   />
                               ),
                           },
-                          ...(sendLinks
-                              ? [
-                                    {
-                                        key: 'sends' as const,
-                                        label: 'Sends',
-                                        content: <TransactionalEmailLog workflowId={transactionalHogFlowId} />,
-                                    },
-                                ]
-                              : []),
+                          {
+                              key: 'sends' as const,
+                              label: 'Sends',
+                              content: <TransactionalEmailLog workflowId={transactionalHogFlowId} />,
+                          },
                           {
                               key: 'runs' as const,
-                              label: sendLinks ? 'Run logs' : 'Sends',
+                              label: 'Run logs',
                               content: <WorkflowInvocations id={transactionalHogFlowId} />,
                           },
                           {
@@ -279,25 +294,63 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                                     <div className="flex items-start gap-3 min-w-0">
                                         <IconLock className="text-xl text-secondary shrink-0 mt-0.5" />
                                         <div className="min-w-0">
-                                            <div className="font-semibold">Protect sensitive data</div>
+                                            <label
+                                                htmlFor={sensitiveSwitchId}
+                                                className={
+                                                    settingDisabledReason
+                                                        ? 'block font-semibold'
+                                                        : 'block font-semibold cursor-pointer'
+                                                }
+                                            >
+                                                Protect sensitive data
+                                            </label>
                                             <p className="text-secondary text-sm m-0 mt-1">
                                                 For emails with login codes or reset links. PostHog keeps no copy of
-                                                what each email contained, and records only the site address of a
-                                                clicked link.
+                                                what each email contained, turns link click tracking off by default, and
+                                                records only the site address when click tracking is on. With the
+                                                project's link tracking also on, links to your sending domain without a
+                                                query can still get the run tag, so Impact can count their sessions.
                                             </p>
                                         </div>
                                     </div>
                                     <LemonSwitch
+                                        id={sensitiveSwitchId}
                                         checked={!!originalTemplate.sensitive}
                                         onChange={setSensitive}
                                         loading={isSavingSensitive}
-                                        disabledReason={
-                                            editDisabledReason ?? (isSavingSensitive ? 'Saving the setting' : undefined)
-                                        }
-                                        aria-label="Protect sensitive data"
+                                        disabledReason={settingDisabledReason}
                                         data-attr="message-template-sensitive-toggle"
                                     />
                                 </div>
+                                {originalTemplate.sensitive && (
+                                    <div className="border-t border-primary pt-3 mt-3 pl-8 flex items-start justify-between gap-4">
+                                        <div className="min-w-0">
+                                            <label
+                                                htmlFor={clickTrackingSwitchId}
+                                                className={
+                                                    settingDisabledReason
+                                                        ? 'block font-semibold text-sm'
+                                                        : 'block font-semibold text-sm cursor-pointer'
+                                                }
+                                            >
+                                                Track link clicks
+                                            </label>
+                                            <p className="text-secondary text-sm m-0 mt-1">
+                                                Rewrite links to count clicks. Keep this off for links carrying login or
+                                                reset tokens, or mark individual links with{' '}
+                                                <code>data-ph-no-track</code>.
+                                            </p>
+                                        </div>
+                                        <LemonSwitch
+                                            id={clickTrackingSwitchId}
+                                            checked={originalTemplate.click_tracking_enabled === true}
+                                            onChange={setClickTrackingEnabled}
+                                            loading={isSavingClickTracking}
+                                            disabledReason={settingDisabledReason}
+                                            data-attr="message-template-click-tracking-toggle"
+                                        />
+                                    </div>
+                                )}
                             </LemonCard>
                             <LemonCard hoverEffect={false} className="max-w-200 p-4">
                                 <div className="flex flex-wrap items-start justify-between gap-4">
@@ -366,7 +419,13 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                                     Transactional
                                 </LemonTag>
                                 {originalTemplate.sensitive && (
-                                    <Tooltip title="PostHog keeps no copy of what each email contained, and records only the site address of a clicked link.">
+                                    <Tooltip
+                                        title={
+                                            originalTemplate.click_tracking_enabled === true
+                                                ? 'PostHog keeps no copy of what each email contained. Link click tracking is on and records only the site address of a clicked link.'
+                                                : 'PostHog keeps no copy of what each email contained, and link click tracking is off.'
+                                        }
+                                    >
                                         <LemonTag
                                             type="highlight"
                                             icon={<IconLock />}
@@ -438,7 +497,12 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                                     htmlType="submit"
                                     form="template"
                                     onClick={() => void saveWithLatestEmailEdit(submitTemplate)}
-                                    loading={isTemplateSubmitting || templateLoading || savedTemplateLoading}
+                                    loading={
+                                        isTemplateSubmitting ||
+                                        templateLoading ||
+                                        savedTemplateLoading ||
+                                        isReconcilingPublish
+                                    }
                                     disabledReason={saveDisabledReason}
                                     size="small"
                                     sideAction={
@@ -462,9 +526,13 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                                                                               ? 'There is no draft to discard'
                                                                               : isSavingDraft ||
                                                                                   isDiscardingDraft ||
-                                                                                  savedTemplateLoading
+                                                                                  savedTemplateLoading ||
+                                                                                  isReconcilingPublish
                                                                                 ? 'Wait for the draft to finish saving'
-                                                                                : undefined),
+                                                                                : isSavingSensitive ||
+                                                                                    isSavingClickTracking
+                                                                                  ? 'Saving the setting'
+                                                                                  : undefined),
                                                                       'data-attr': 'message-template-discard-draft',
                                                                   },
                                                               ]}

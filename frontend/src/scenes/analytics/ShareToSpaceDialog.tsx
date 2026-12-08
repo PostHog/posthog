@@ -48,8 +48,9 @@ export function ShareToSpaceDialog(): JSX.Element {
 
     return (
         <Dialog open={!!target} onOpenChange={(open: boolean) => !open && closeShareToSpace()}>
-            {/* Wider than the default 24rem so the new-folder button fits across from Cancel and Move. */}
-            <DialogContent className="sm:max-w-120" data-attr="analytics-share-dialog">
+            {/* Wider than the default 24rem so the new-folder button fits across from Cancel and Move. The
+                minmax(0, 1fr) column stops a long name from growing the content past the dialog's edge. */}
+            <DialogContent className="grid-cols-1 sm:max-w-120" data-attr="analytics-share-dialog">
                 <DialogHeader className="gap-3">
                     <DialogTitle>{currentFolder !== null ? 'Move to a collection' : 'Add to a collection'}</DialogTitle>
                     <DialogDescription className="sr-only">

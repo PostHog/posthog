@@ -12,24 +12,26 @@ from posthog.schema import RecordingsQuery
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
-from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.visitor import TraversingVisitor
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+from posthog.clickhouse.workload import Workload
 from posthog.models import Team, User
-from posthog.session_recordings.queries.session_recording_list_from_query import SessionRecordingListFromQuery
-from posthog.session_recordings.queries.sub_queries.group_key_resolver import (
-    GROUP_KEY_RESOLUTION_MAX_SECONDS,
-    GROUP_KEY_RESOLUTION_QUERY_TYPE,
-)
 
+from products.replay_vision.backend.facade.contracts import MAX_SESSION_ID_LENGTH
 from products.replay_vision.backend.models.replay_scanner import SETTLE_INTERVAL
+from products.replay_vision.backend.queries.execution import run_query
 from products.replay_vision.backend.session_limits import (
     MAX_ACTIVE_SECONDS_FOR_VIDEO_SCANNER_S,
-    MAX_SESSION_ID_LENGTH,
     MIN_ACTIVE_SECONDS_FOR_VIDEO_SCANNER_S,
     MIN_SESSION_DURATION_FOR_VIDEO_SCANNER_S,
+)
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.contracts import (
+    GROUP_KEY_RESOLUTION_MAX_SECONDS,
+    GROUP_KEY_RESOLUTION_QUERY_TYPE,
+    RecordingsListing,
 )
 
 logger = structlog.get_logger(__name__)
@@ -74,7 +76,7 @@ DEFAULT_MAX_EXECUTION_SECONDS = 180
 # A timed-out key lookup falls back to the groups join, which reads about ten times more than the lookup.
 SWEEP_GROUP_KEY_RESOLUTION_SECONDS = 30
 
-# Emitted by `emit_observation_event_activity` once an observation succeeds.
+# Emitted by `emit_observation_event` once an observation succeeds.
 OBSERVATION_EVENT_NAME = "$recording_observed"
 
 
@@ -111,15 +113,17 @@ def execute_candidate_query(
 
     The dedicated user keeps sweep and backfill admission out of the contended shared `default` pool.
     """
-    with tags_context(product=Product.REPLAY_VISION, feature=Feature.ENRICHMENT, scanner_id=scanner_id):
-        response = execute_hogql_query(
-            query=query,
-            team=team,
-            query_type=query_type,
-            settings=HogQLGlobalSettings(max_execution_time=max_execution_time_seconds),
-            ch_user=ClickHouseUser.REPLAY_VISION,
-        )
-    return response.results or []
+    return run_query(
+        query,
+        team=team,
+        query_type=query_type,
+        # Follows the caller: the sweep and backfill ticks run in a worker, a backfill quote in a request.
+        workload=Workload.DEFAULT,
+        ch_user=ClickHouseUser.REPLAY_VISION,
+        feature=Feature.ENRICHMENT,
+        settings=HogQLGlobalSettings(max_execution_time=max_execution_time_seconds),
+        scanner_id=scanner_id,
+    )
 
 
 @dataclass(frozen=True)
@@ -195,34 +199,22 @@ class ScannerCandidateQuery:
         if until is not None:
             self.settle_cutoff = min(self.settle_cutoff, until)
 
-        # The schedule owns the time window, not the user.
-        inner_query = query.model_copy(deep=True)
-        inner_query.date_from = (last_swept_at - _PARTITION_LOOKBACK).isoformat()
-        inner_query.date_to = None
-        inner_query.limit = None
-        inner_query.offset = None
-        inner_query.after = None
-
-        # Drop recordings the scan would reject anyway (too short / too idle / too long) before they become candidates,
-        # then sample the rest — all in the inner HAVING, before outer aggregation.
-        extra_having: list[ast.Expr] = eligibility_predicates()
-        if (sampling := self._sampling_predicate()) is not None:
-            extra_having.append(sampling)
-
         # Bounding positive events subqueries to a few hours keeps the every-few-minutes sweep from
         # re-scanning the full events lookback each tick. Exclusion blocklists ignore the floor (see
         # ReplayFiltersEventsSubQuery), so negative filters stay exact; a session whose only matching
         # event is older than the floor is missed here and caught by the deep sweep.
         events_timestamp_floor = (last_swept_at - events_lookback) if events_lookback is not None else None
 
-        self._inner = SessionRecordingListFromQuery(
+        # The schedule owns the time window, not the user.
+        self._inner = _candidate_recordings(
             team=team,
-            query=inner_query,
+            query=query,
             user=user,
-            extra_having_predicates=extra_having,
+            date_from=last_swept_at - _PARTITION_LOOKBACK,
+            date_to=None,
+            sampling=self._sampling_predicate(),
             events_timestamp_floor=events_timestamp_floor,
             skip_negative_blocklists=skip_negative_blocklists,
-            resolve_group_properties=ClickHouseUser.REPLAY_VISION,
             group_key_resolution_seconds=SWEEP_GROUP_KEY_RESOLUTION_SECONDS,
             project_exposure_variant=variant_sampling_rates is not None,
         )
@@ -300,9 +292,7 @@ class ScannerCandidateQuery:
         return keyset_predicate(self._last_swept_at, self._last_seen_session_id, ascending=True)
 
     def _sampling_predicate(self) -> ast.Expr | None:
-        if self._variant_sampling_rates is not None:
-            return variant_sampling_predicate(self._variant_sampling_rates, self._sampling_salt)
-        return sampling_predicate(self._sampling_rate, self._sampling_salt)
+        return candidate_sampling_predicate(self._sampling_rate, self._sampling_salt, self._variant_sampling_rates)
 
 
 def run_correlated_batch(
@@ -522,6 +512,57 @@ def variant_sampling_predicate(rates: dict[str, float], sampling_salt: str) -> a
     return ast.Call(name="multiIf", args=multi_if_args)
 
 
+def candidate_sampling_predicate(
+    sampling_rate: float, sampling_salt: str, variant_sampling_rates: dict[str, float] | None
+) -> ast.Expr | None:
+    """The sampling a candidate query applies: per-variant rates when given, else the single rate."""
+    if variant_sampling_rates is not None:
+        return variant_sampling_predicate(variant_sampling_rates, sampling_salt)
+    return sampling_predicate(sampling_rate, sampling_salt)
+
+
+def _candidate_recordings(
+    *,
+    team: Team,
+    query: RecordingsQuery,
+    user: User | None,
+    date_from: dt.datetime,
+    date_to: dt.datetime | None,
+    sampling: ast.Expr | None,
+    skip_negative_blocklists: bool,
+    group_key_resolution_seconds: int,
+    project_exposure_variant: bool,
+    events_timestamp_floor: dt.datetime | None = None,
+    session_ids_to_exclude: list[str] | None = None,
+) -> RecordingsListing:
+    """The recordings query a candidate walk reads from: the scanner's filters inside the caller's window."""
+    inner_query = query.model_copy(deep=True)
+    inner_query.date_from = date_from.isoformat()
+    inner_query.date_to = date_to.isoformat() if date_to is not None else None
+    inner_query.limit = None
+    inner_query.offset = None
+    inner_query.after = None
+
+    # Drop recordings the scan would reject anyway (too short / too idle / too long) before they become candidates,
+    # then sample the rest — all in the inner HAVING, before outer aggregation.
+    extra_having: list[ast.Expr] = eligibility_predicates()
+    if sampling is not None:
+        extra_having.append(sampling)
+
+    return session_replay_api.recordings_listing(
+        team=team,
+        query=inner_query,
+        user=user,
+        extra_having_predicates=extra_having,
+        events_timestamp_floor=events_timestamp_floor,
+        session_ids_to_exclude=session_ids_to_exclude,
+        skip_negative_blocklists=skip_negative_blocklists,
+        resolve_group_properties=ClickHouseUser.REPLAY_VISION,
+        group_key_resolution_seconds=group_key_resolution_seconds,
+        project_exposure_variant=project_exposure_variant,
+    )
+
+
 class WindowedCandidateQuery:
     """Enumerate a scanner's candidate sessions inside a closed historical window.
 
@@ -596,31 +637,16 @@ class WindowedCandidateQuery:
         self._scanner_id = scanner_id
 
         # The backfill owns the time window; the frozen scanner query only contributes filters.
-        inner_query = query.model_copy(deep=True)
-        inner_query.date_from = (window_start - _PARTITION_LOOKBACK).isoformat()
-        # Sessions end at or after their start, so no candidate in the window starts past window_end.
-        inner_query.date_to = window_end.isoformat()
-        inner_query.limit = None
-        inner_query.offset = None
-        inner_query.after = None
-
-        extra_having: list[ast.Expr] = eligibility_predicates()
-        sampling = (
-            variant_sampling_predicate(variant_sampling_rates, sampling_salt)
-            if variant_sampling_rates is not None
-            else sampling_predicate(sampling_rate, sampling_salt)
-        )
-        if sampling is not None:
-            extra_having.append(sampling)
-
-        self._inner = SessionRecordingListFromQuery(
+        self._inner = _candidate_recordings(
             team=team,
-            query=inner_query,
+            query=query,
             user=user,
-            extra_having_predicates=extra_having,
+            date_from=window_start - _PARTITION_LOOKBACK,
+            # Sessions end at or after their start, so no candidate in the window starts past window_end.
+            date_to=window_end,
+            sampling=candidate_sampling_predicate(sampling_rate, sampling_salt, variant_sampling_rates),
             session_ids_to_exclude=exclude_session_ids,
             skip_negative_blocklists=skip_negative_blocklists,
-            resolve_group_properties=ClickHouseUser.REPLAY_VISION,
             group_key_resolution_seconds=group_key_resolution_seconds,
             project_exposure_variant=variant_sampling_rates is not None,
         )

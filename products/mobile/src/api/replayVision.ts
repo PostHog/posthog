@@ -4,7 +4,7 @@ import { transport } from './transport'
 
 // Shapes follow `ReplayObservationSerializer`, `InlineScanResponseSerializer` and `WatchFeedResponseSerializer` in
 // `products/replay_vision/backend/api/`, keeping the fields the app reads. The summarizer's `model_output` follows
-// `SummarizerOutput` in `products/replay_vision/backend/temporal/scanners/summarizer.py`.
+// `SummarizerOutput` in `products/replay_vision/backend/core/scanners/summarizer.py`.
 
 export type ObservationStatusApi = 'pending' | 'running' | 'succeeded' | 'failed' | 'ineligible'
 

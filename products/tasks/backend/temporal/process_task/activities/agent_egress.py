@@ -12,6 +12,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from posthog.dataclasses import frozen
+from posthog.temporal.common.errors import NonReportableApplicationError
 from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.utils import asyncify
 
@@ -19,6 +20,8 @@ from products.tasks.backend.logic.services.agent_egress import AGENT_EGRESS_LEAS
 from products.tasks.backend.logic.services.agent_egress_enrollment import AgentEgressRunConfig
 from products.tasks.backend.logic.services.agent_egress_git import GitGrantUnavailable
 from products.tasks.backend.logic.services.agent_egress_git_worker import publish_agent_egress_git_grant
+from products.tasks.backend.logic.services.agent_egress_github import GitHubGrantUnavailable
+from products.tasks.backend.logic.services.agent_egress_github_worker import publish_agent_egress_github_grant
 from products.tasks.backend.logic.services.agent_egress_lifecycle import (
     AgentEgressExecution,
     AgentEgressLifecycle,
@@ -104,9 +107,8 @@ def _prepare(input: AgentEgressExecutionInput) -> AgentEgressPrepared:
         )
 
 
-@activity.defn
 @asyncify
-def initialize_agent_egress_git_grant(input: AgentEgressExecutionInput) -> None:
+def _initialize_git_grant(input: AgentEgressExecutionInput) -> None:
     with lifecycle(input) as session:
         if isinstance(session.config, AgentEgressRunConfig) and session.config.publish_git_read_grant:
             if input.probe.sandbox_id is None:
@@ -119,9 +121,24 @@ def initialize_agent_egress_git_grant(input: AgentEgressExecutionInput) -> None:
                     sandbox_id=input.probe.sandbox_id,
                     initialize=True,
                 )
+                publish_agent_egress_github_grant(
+                    team_id=session.config.team_id,
+                    run_id=str(session.config.run_id),
+                    execution_id=str(session.execution_id),
+                    sandbox_id=input.probe.sandbox_id,
+                    initialize=True,
+                )
                 session.configure_git_read()
             except DatabaseError:
                 raise GitGrantUnavailable("Git grant storage unavailable") from None
+            except GitHubGrantUnavailable:
+                raise GitGrantUnavailable("GitHub API credential publication unavailable") from None
+
+
+@activity.defn
+async def initialize_agent_egress_git_grant(input: AgentEgressExecutionInput) -> None:
+    async with Heartbeater(factor=5):
+        await _initialize_git_grant(input)
 
 
 @activity.defn
@@ -136,16 +153,16 @@ def await_agent_egress_git(input: AgentEgressProbeInput) -> None:
         raise ValueError("Git routing belongs to another sandbox")
     raw = (run.state or {}).get("agent_egress_probe")
     if not raw:
-        raise GitGrantUnavailable("Git egress enrollment is not ready")
+        raise NonReportableApplicationError("Git egress enrollment is not ready", type="GitGrantUnavailable")
     state = AgentEgressExecution.model_validate(raw)
     if state.closed or state.expires_at <= timezone.now().timestamp():
         raise ValueError("Git egress enrollment has ended")
     if state.sandbox_id is None:
-        raise GitGrantUnavailable("Git egress relay is not ready")
+        raise NonReportableApplicationError("Git egress relay is not ready", type="GitGrantUnavailable")
     if state.sandbox_id != input.sandbox_id:
         raise ValueError("Git routing belongs to another sandbox")
     if not state.git_read_configured:
-        raise GitGrantUnavailable("Git egress route is not ready")
+        raise NonReportableApplicationError("Git egress route is not ready", type="GitGrantUnavailable")
     if (
         AgentEgressRegistry(region=settings.AGENT_EGRESS_REGION).lookup(
             team_id=input.team_id, run_id=UUID(input.run_id), execution_id=state.execution_id

@@ -1,5 +1,6 @@
 import api, { isAbortError } from 'lib/api'
 import {
+    ID_MATCH_TYPES,
     SearchItem,
     accountToSearchItem,
     alertToSearchItem,
@@ -7,12 +8,11 @@ import {
     fileSystemEntryToSearchItem,
     groupToSearchItem,
     personToSearchItem,
-    productTourToSearchItem,
     ticketResultToSearchItem,
     ticketToSearchItem,
     unifiedSearchResultToSearchItem,
 } from 'lib/components/Search/searchItems'
-import { isTicketNumberQuery, shouldSearchTickets } from 'lib/components/Search/utils'
+import { idFromNumberQuery, isTicketNumberQuery, shouldSearchTickets } from 'lib/components/Search/utils'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { uuid } from 'lib/utils/dom'
 import { mapGroupQueryResponse } from 'lib/utils/groups'
@@ -28,12 +28,11 @@ import { alertsList } from 'products/alerts/frontend/generated/api'
 import { conversationsTicketsList } from 'products/conversations/frontend/generated/api'
 import { accountsList } from 'products/customer_analytics/frontend/generated/api'
 import { personsList } from 'products/persons/frontend/generated/api'
-import { productToursList } from 'products/product_tours/frontend/generated/api'
 import { hogFlowsList } from 'products/workflows/frontend/generated/api'
 
 import { fileSystemTypesFor } from './commandKFilterOptions'
 import { TypeSearchTerms, parseToken, tokenize, typeSearchTerms } from './commandKQuery'
-import { compareRanks, freeWords } from './commandKRanking'
+import { FILTER_TOKEN, compareRanks, freeWords } from './commandKRanking'
 
 export const RESULTS_LIMIT = 20
 export const REMOTE_DEBOUNCE_MS = 150
@@ -180,6 +179,7 @@ const fetchRankedResults = async (
         { signal }
     )
     const typeCounts = new Map(response.type_counts.map(({ type, count }) => [type, count]))
+    const searchedId = idFromNumberQuery(search.replace(FILTER_TOKEN, ' '))
     return response.results
         .filter(({ entry }) => isFileSystemEntryTypeEnabled(entry, featureFlags))
         .map(({ entry, rank }) => ({
@@ -187,6 +187,9 @@ const fetchRankedResults = async (
                 fileSystemEntryToSearchItem(toFileSystemEntry(entry), { id: entry.id, category: 'results' }),
                 entry
             ),
+            ...(searchedId !== null && ID_MATCH_TYPES.has(entry.type ?? '') && entry.ref === searchedId
+                ? { idMatch: true, leadingLabel: `#${entry.ref}` }
+                : {}),
             rankKey: rank,
             searchMatch: {
                 matchedAllWords: response.matched_all_words,
@@ -232,14 +235,6 @@ const TYPE_SEARCHES: Record<string, TypeSearch> = {
     person: async ({ text }, signal, context) => {
         const { items } = await searchPersons(text, RESULTS_LIMIT, signal, context)
         return items.map((person) => ({ ...person, category: 'results' }))
-    },
-    product_tour: async ({ text }, signal, context) => {
-        const response = await productToursList(
-            String(context.currentTeamId),
-            { search: text || undefined, limit: RESULTS_LIMIT },
-            { signal }
-        )
-        return response.results.map(productTourToSearchItem)
     },
     ticket: async ({ text, name, freeText }, signal, context) => {
         const search = name && isTicketNumberQuery(text) ? freeText : text

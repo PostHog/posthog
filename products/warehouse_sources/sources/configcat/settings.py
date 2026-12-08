@@ -5,8 +5,8 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 # Which parent a fan-out endpoint is queried once per. Everything below a product is addressed by
 # GUID only, so the deeper resources are reached by walking products first. `config_environment`
 # is the config/environment pair the v2 values endpoint takes, and `tag` is reached by walking a
-# product's tags.
-ConfigCatParent = Literal["organization", "product", "config", "config_environment", "tag"]
+# product's tags. `setting` is reached by walking every config's settings.
+ConfigCatParent = Literal["organization", "product", "config", "config_environment", "tag", "setting"]
 
 
 @frozen
@@ -108,6 +108,28 @@ CONFIGCAT_ENDPOINTS: dict[str, ConfigCatEndpointConfig] = {
         path="/v1/tags/{tagId}/settings",
         primary_keys=["tagId", "configId", "settingId"],
         parent="tag",
+    ),
+    # Segments and permission groups are addressed by their own id alone (`/v1/segments/{segmentId}`,
+    # `/v1/permissions/{permissionGroupId}`), so they key on it like configs and tags do.
+    "segments": ConfigCatEndpointConfig(
+        name="segments",
+        path="/v1/products/{productId}/segments",
+        primary_keys=["segmentId"],
+        parent="product",
+    ),
+    "permission_groups": ConfigCatEndpointConfig(
+        name="permission_groups",
+        path="/v1/products/{productId}/permissions",
+        primary_keys=["permissionGroupId"],
+        parent="product",
+    ),
+    # One reference report covers every flag a scan found, so the same `codeReferenceId` comes back
+    # for several flags and the flag is part of the key.
+    "code_references": ConfigCatEndpointConfig(
+        name="code_references",
+        path="/v1/settings/{settingId}/code-references",
+        primary_keys=["configId", "settingId", "codeReferenceId"],
+        parent="setting",
     ),
 }
 

@@ -16,6 +16,9 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.models import User
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.messaging.backend.facade.contracts import (
     EmailDeliveryStatus,
     EmailLogEventKind,
@@ -26,20 +29,19 @@ from products.messaging.backend.facade.contracts import (
 from products.messaging.backend.facade.transactional_email_log import (
     ACTIVITY_WINDOW_DAYS,
     EMAIL_STATUS_RETENTION_DAYS,
+    MAX_CLICKS,
     MAX_CONVERSION_WINDOW_DAYS,
     get_transactional_email,
     get_transactional_email_activity,
     list_transactional_emails,
     transactional_email_impact,
+    transactional_email_impact_sessions,
     transactional_email_results,
     transactional_email_stats,
     transactional_email_stats_over_time,
 )
 from products.messaging.backend.presentation.query_concurrency import query_concurrency_slots
-from products.messaging.backend.presentation.views.message_templates import (
-    require_email_impact,
-    require_transactional_email_api,
-)
+from products.messaging.backend.presentation.views.message_templates import require_email_impact
 from products.workflows.backend.facade.api import get_workflow_view_access
 from products.workflows.backend.facade.contracts import WorkflowViewAccess
 
@@ -270,6 +272,56 @@ class TransactionalEmailImpactSerializer(serializers.Serializer):
     without_click = TransactionalEmailConversionsSerializer(
         allow_null=True, help_text="Delivered sends nobody clicked and how many converted. Null without an event."
     )
+    sessions = serializers.IntegerField(
+        allow_null=True,
+        help_text="Sessions with a pageview from a link in this email: the pageview URL carries the ph_workflow_run "
+        "tag of one of its clicked sends, up to window_days after the period. Reads the newest 10,000 clicked sends "
+        "at most, see sessions_capped_at. Sends that went out while link tagging was off carry no tag. Null when "
+        "link_tagging_enabled is false, when the user has no access to querying events, or when the count could not "
+        "be computed.",
+    )
+    sessions_capped_at = serializers.IntegerField(
+        allow_null=True,
+        help_text="Set when the period has more clicked sends than sessions reads: sessions then counts only the "
+        "newest this many clicked sends. Null when sessions covers every clicked send, or when sessions is null.",
+    )
+    link_tagging_enabled = serializers.BooleanField(
+        help_text="Whether the project setting that tags tracked links on the sender's own domain with "
+        "ph_workflow_run is on now. The tag connects a click to its session. When false, sessions is null. Set it "
+        "with workflows_config.email_workflow_run_link_tag_enabled in the project settings."
+    )
+
+
+class TransactionalEmailImpactSessionsQuerySerializer(DateRangeQuerySerializer):
+    workflow_id = serializers.UUIDField(help_text="The workflow behind the transactional email.")
+    landed_before = serializers.DateTimeField(
+        required=False,
+        help_text="Only sessions whose first pageview from a link in the sends read came before this time. "
+        "Applied before the 200-session limit.",
+    )
+
+
+class TransactionalEmailImpactSessionSerializer(serializers.Serializer):
+    session_id = serializers.CharField(help_text="The session ID, the same one session recordings use.")
+    message_id = serializers.CharField(
+        help_text="The send in the ph_workflow_run tag of the session's earliest pageview from the sends read."
+    )
+    first_pageview_at = serializers.DateTimeField(
+        help_text="The session's earliest pageview from a link in the sends read."
+    )
+
+
+class TransactionalEmailImpactSessionsSerializer(serializers.Serializer):
+    sessions = TransactionalEmailImpactSessionSerializer(
+        many=True,
+        help_text="Sessions with a pageview whose URL carries the ph_workflow_run tag of a clicked send read, up to 7 "
+        "days after the period, newest first pageview first, 200 at most. Empty while link tagging is off, when "
+        "`impact` returns no session count.",
+    )
+    has_more = serializers.BooleanField(
+        help_text="True when sessions may be left out: there are more than 200, or only the newest clicked sends "
+        "were read, because they reach 10,000 or more than one query holds."
+    )
 
 
 def _entry_data(entry: TransactionalEmailLogEntry) -> dict[str, Any]:
@@ -341,28 +393,51 @@ class TransactionalEmailActivitySerializer(serializers.Serializer):
     )
 
 
+class TransactionalEmailClickSerializer(serializers.Serializer):
+    at = serializers.DateTimeField(help_text="When the recipient clicked.")
+    link_url = serializers.CharField(
+        allow_null=True,
+        help_text="The link that was clicked, with no path for an email marked sensitive. Null when no engagement "
+        "event of the click carries a link: the project or the send turned engagement events off, the send named no "
+        "distinct ID, or the link could not be read.",
+    )
+
+
+class TransactionalEmailSendActivitySerializer(TransactionalEmailActivitySerializer):
+    clicks = TransactionalEmailClickSerializer(
+        many=True, help_text=f"The newest {MAX_CLICKS} clicks on the email's links, oldest first."
+    )
+    has_more_clicks = serializers.BooleanField(help_text="True when older clicks were left out.")
+
+
 class _PageSchema(AutoSchema):
     # The list returns one page object with `has_more`, so drf-spectacular must not wrap it in an array.
     def _is_list_view(self, serializer: object = None) -> bool:
         return False
 
 
+@extend_schema(extensions={"x-swagger-tag": "email_logs"})
 class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     schema = _PageSchema()
     permission_classes = [CDPLogPropertyAccessPermission]
     scope_object = "hog_flow"
-    scope_object_read_actions = ["list", "retrieve", "activity", "stats", "stats_over_time", "results", "impact"]
-
-    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
-        super().initial(request, *args, **kwargs)
-        require_transactional_email_api(self.team)
+    scope_object_read_actions = [
+        "list",
+        "retrieve",
+        "activity",
+        "stats",
+        "stats_over_time",
+        "results",
+        "impact",
+        "impact_sessions",
+    ]
 
     def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
         # Sends name their recipients and distinct IDs, the person data the workflow invocation and asset endpoints guard.
         if self.action in ("list", "retrieve"):
             return ["hog_flow:read", "person:read"]
         # Results count any event the caller names, so they read event data the way a query does.
-        if self.action in ("results", "impact"):
+        if self.action in ("results", "impact", "impact_sessions"):
             return ["hog_flow:read", "query:read"]
         # Activity reads the recipient's events, so it needs person and event access.
         if self.action == "activity":
@@ -371,7 +446,7 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
     def _workflow_access(self) -> WorkflowViewAccess:
         # Sends inherit the access of the workflow behind their email.
-        return get_workflow_view_access(team_id=self.team_id, user_access_control=self.user_access_control)
+        return get_workflow_view_access(team_id=self.team_id, subject=Subject(user_id=self.user_access_control.user.pk))
 
     @validated_request(
         query_serializer=TransactionalEmailLogListQuerySerializer,
@@ -449,13 +524,13 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             )
         ],
         responses={
-            200: TransactionalEmailActivitySerializer,
+            200: TransactionalEmailSendActivitySerializer,
             403: OpenApiResponse(description="The user has no access to persons or to querying events."),
             404: OpenApiResponse(description="No send of this project has this ID, or it is older than the log keeps."),
         },
         summary="Get what a transactional email's recipient did around the send",
         description=f"The recipient's events in the {ACTIVITY_WINDOW_DAYS} days before and after one send, with the "
-        "sessions they belong to.",
+        f"sessions they belong to, and the newest {MAX_CLICKS} clicks on the email's links.",
     )
     @action(detail=True, methods=["GET"])
     def activity(self, request: Request, *args: Any, pk: str | None = None, **kwargs: Any) -> Response:
@@ -465,7 +540,9 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             raise NotFound()
         # Session users skip API scopes, and access control checks only the hog_flow scope_object.
         for resource in ("person", "query"):
-            if not self.user_access_control.check_access_level_for_resource(resource, "viewer"):
+            if not authorization.check(
+                resource=Resource(type=ResourceType(resource), project_id=self.team_id), action=Action.VIEW
+            ):
                 raise PermissionDenied(f"You need access to {resource} data to see what the recipient did.")
         with query_concurrency_slots(self.team):
             activity = get_transactional_email_activity(
@@ -473,7 +550,8 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             )
         if activity is None:
             raise NotFound()
-        return Response(TransactionalEmailActivitySerializer(asdict(activity)).data)
+        data = asdict(activity)
+        return Response(TransactionalEmailSendActivitySerializer({**data.pop("recipient"), **data}).data)
 
     @validated_request(
         query_serializer=TransactionalEmailStatsQuerySerializer,
@@ -533,7 +611,9 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         workflow_id = str(query["workflow_id"])
         if workflow_id not in self._workflow_access().viewable_ids:
             raise NotFound()
-        if not self.user_access_control.check_access_level_for_resource("query", "viewer"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.QUERY, project_id=self.team_id), action=Action.VIEW
+        ):
             raise PermissionDenied("You need access to querying events to count conversions.")
         with query_concurrency_slots(self.team):
             outcome = transactional_email_results(
@@ -559,7 +639,8 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             404: OpenApiResponse(description="The project has no such workflow, or the user may not view it."),
         },
         summary="Get how far a transactional email's sends got",
-        description="Count one email's sends that were sent, delivered, opened and clicked. With an event, also count "
+        description="Count one email's sends that were sent, delivered, opened and clicked, and the sessions with a "
+        "pageview from its links. With an event, also count "
         "the clicked sends whose person did it within a week of the click, against delivered sends nobody clicked.",
     )
     @action(detail=False, methods=["GET"])
@@ -570,7 +651,10 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if workflow_id not in self._workflow_access().viewable_ids:
             raise NotFound()
         event = query.get("event") or None
-        if event and not self.user_access_control.check_access_level_for_resource("query", "viewer"):
+        can_query_events = authorization.check(
+            resource=Resource(type=ResourceType.QUERY, project_id=self.team_id), action=Action.VIEW
+        )
+        if event and not can_query_events:
             raise PermissionDenied("You need access to querying events to count conversions.")
         with query_concurrency_slots(self.team):
             impact = transactional_email_impact(
@@ -578,7 +662,43 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 cast(User, request.user),
                 workflow_id,
                 event,
+                can_query_events=can_query_events,
                 date_from=query.get("date_from"),
                 date_to=query.get("date_to"),
             )
         return Response(TransactionalEmailImpactSerializer(asdict(impact)).data)
+
+    @validated_request(
+        query_serializer=TransactionalEmailImpactSessionsQuerySerializer,
+        responses={
+            200: OpenApiResponse(response=TransactionalEmailImpactSessionsSerializer),
+            403: OpenApiResponse(
+                description="The personal API key or OAuth token lacks the `hog_flow:read` or `query:read` scope, or the "
+                "user has no access to workflows in this project or to querying events."
+            ),
+            404: OpenApiResponse(description="The project has no such workflow, or the user may not view it."),
+        },
+        summary="List the sessions with a pageview from a transactional email",
+        description="List the newest sessions with a pageview from a link in one email, the sessions `impact` counts.",
+    )
+    @action(detail=False, methods=["GET"])
+    def impact_sessions(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        require_email_impact(self.team)
+        query = request.validated_query_data
+        workflow_id = str(query["workflow_id"])
+        if workflow_id not in self._workflow_access().viewable_ids:
+            raise NotFound()
+        if not authorization.check(
+            resource=Resource(type=ResourceType.QUERY, project_id=self.team_id), action=Action.VIEW
+        ):
+            raise PermissionDenied("You need access to querying events to list sessions.")
+        with query_concurrency_slots(self.team):
+            sessions = transactional_email_impact_sessions(
+                self.team,
+                cast(User, request.user),
+                workflow_id,
+                date_from=query.get("date_from"),
+                date_to=query.get("date_to"),
+                landed_before=query.get("landed_before"),
+            )
+        return Response(TransactionalEmailImpactSessionsSerializer(asdict(sessions)).data)

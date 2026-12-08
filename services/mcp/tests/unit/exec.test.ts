@@ -16,7 +16,7 @@ import { formatResponse } from '@/lib/response'
 import { maxResponseBytes } from '@/lib/response-budget'
 import { SessionManager } from '@/lib/SessionManager'
 import { StateManager } from '@/lib/StateManager'
-import { CHART_DATA_PREAMBLE } from '@/lib/time-series-chart-data'
+import { CHART_DATA_PREAMBLE, CHART_LINK_LABEL } from '@/lib/time-series-chart-data'
 import { OrganizationSetActiveSchema, ReadDataSchemaSchema } from '@/schema/tool-inputs'
 import { getToolsFromContext } from '@/tools'
 import { normalizeParamAliases } from '@/tools/cast-helpers'
@@ -398,8 +398,10 @@ describe('exec tool', () => {
             ['call mock-tool', undefined, false],
             ['call --json mock-tool', { appendTimeSeriesChartData: true }, false],
         ])('for %s with options %j, appends the time series block: %s', async (command, options, appended) => {
+            const url = 'https://us.posthog.com/project/1/insights/new#q=%7B%7D'
             const handlerResult = {
                 results: [{ data: [5, 7], days: ['2026-11-10', '2026-11-11'], label: 'signups' }],
+                _posthogUrl: url,
                 [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: 'Date|signups\n2026-11-10|5\n2026-11-11|7',
             }
             const exec = createExec([makeMockTool({ handler: async () => handlerResult })], undefined, options)
@@ -417,7 +419,9 @@ describe('exec tool', () => {
                     },
                 ],
             })
-            expect((result as string).endsWith(`\n\n${CHART_DATA_PREAMBLE}\n${block}`)).toBe(appended)
+            expect(
+                (result as string).endsWith(`\n\n${CHART_LINK_LABEL} ${url}\n\n${CHART_DATA_PREAMBLE}\n${block}`)
+            ).toBe(appended)
         })
 
         it('tells the agent how to read the next page of a partial list', async () => {
@@ -473,9 +477,8 @@ describe('exec tool', () => {
 
         it('counts a result it shortens, since the executor then sees one that fits', async () => {
             const shortened = async (): Promise<number> =>
-                (await toolResponsesShortenedTotal.get()).values.find(
-                    ({ labels }) => labels.tool === 'mock-tool' && labels.budget === 'client'
-                )?.value ?? 0
+                (await toolResponsesShortenedTotal.get()).values.find(({ labels }) => labels.tool === 'mock-tool')
+                    ?.value ?? 0
             const exec = createExec(
                 [
                     makeMockTool({
@@ -2343,7 +2346,6 @@ describe('exec tool', () => {
             ['query-run', 'execute-sql'],
             ['self-driving-inbox-get', 'inbox-reports-list'],
             ['experiment-get-all', 'experiment-list'],
-            ['llma-tagger-list', 'llma-evaluation-list'],
             ['vision-scanners-suggest-tags', 'vision-scanners-update'],
             ['warehouse-tables-create', 'data-warehouse-source-setup'],
             ['stamphog-review-runs-create', 'code-review-approvals-runs-create'],
@@ -2353,6 +2355,23 @@ describe('exec tool', () => {
                 new RegExp(`was removed[\\s\\S]*${replacement}`)
             )
         })
+
+        it('runs experiment-list when experiment-get-all is called and experiment-list is available', async () => {
+            const handler = vi.fn(async () => ({ results: [] }))
+            const exec = createExec([makeMockTool({ name: 'experiment-list', handler })])
+            await expect(exec.handler(mockContext, { command: 'call experiment-get-all' })).resolves.toBeDefined()
+            expect(handler).toHaveBeenCalledTimes(1)
+        })
+
+        it.each(['info experiment-get-all', 'schema experiment-get-all'])(
+            'answers %s with the experiment-list tool',
+            async (command) => {
+                const exec = createExec([
+                    makeMockTool({ name: 'experiment-list', schema: z.object({ limit: z.number().optional() }) }),
+                ])
+                await expect(exec.handler(mockContext, { command })).resolves.toMatch(/limit/)
+            }
+        )
 
         it('explains that a workflow test run does not replace a real loop run', async () => {
             const exec = createExec()

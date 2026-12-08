@@ -18,10 +18,9 @@ from posthog.models.organization_integration import OrganizationIntegration
 from posthog.test.authentication_checks import covers_authentication
 
 from ee.api.authentication import BillingServiceAuthentication
-from ee.api.vercel.test.base import VERCEL_TEST_ACCESS_TOKEN, fake_vercel_token_endpoint
+from ee.api.vercel.test.base import VERCEL_OAUTH_TOKEN_URL, VERCEL_TEST_ACCESS_TOKEN, fake_vercel_token_endpoint
 from ee.api.vercel.vercel_proxy import forward_to_vercel
 from ee.models import License
-from ee.vercel.client import VERCEL_OAUTH_TOKEN_URL
 
 
 @patch("ee.api.authentication.get_cached_instance_license")
@@ -42,9 +41,6 @@ class TestVercelProxyAPI(APIBaseTest):
             config={
                 "billing_plan_id": "free",
                 "scopes": ["read", "write"],
-            },
-            sensitive_config={
-                "credentials": {"access_token": "vercel_long_lived_token", "token_type": "Bearer"},
             },
             created_by=self.user,
         )

@@ -4,11 +4,14 @@ use std::time::Duration;
 
 use crate::js::{JsObject, JsValue};
 use crate::pipeline::LogsIngestionConsumerConfig;
+use crate::transformations::{LogsTransformerConfig, LOG_ENTRIES_OUTPUT};
 
+use super::consumer_telemetry::ConsumerTelemetry;
 use super::node_env::{
     determine_node_env, get_bool, get_number, get_string, kafka_topic, override_with_env,
     rdkafka_from_env, Env, NodeEnv,
 };
+use super::redis_deps::connection_info;
 
 pub const WARPSTREAM_LOGS_PRODUCER: &str = "WARPSTREAM_LOGS_PRODUCER";
 pub const WARPSTREAM_INGESTION_PRODUCER: &str = "WARPSTREAM_INGESTION_PRODUCER";
@@ -86,6 +89,27 @@ pub struct RedisTarget {
     pub tls: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuotaCopyReadMode {
+    Shadow,
+    Live,
+}
+
+impl QuotaCopyReadMode {
+    fn name(self) -> &'static str {
+        match self {
+            QuotaCopyReadMode::Shadow => "shadow",
+            QuotaCopyReadMode::Live => "live",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct QuotaLimitingCopyConfig {
+    pub mode: QuotaCopyReadMode,
+    pub client: redis::Client,
+}
+
 #[derive(Debug, Clone)]
 pub struct UsageConfig {
     pub addr: String,
@@ -101,6 +125,13 @@ pub struct ConsumerLoopConfig {
     pub batch_timeout: Duration,
     pub max_background_tasks: usize,
     pub background_task_timeout: Duration,
+    pub telemetry: ConsumerTelemetry,
+}
+
+#[derive(Debug, Clone)]
+pub struct TransformationsConfig {
+    pub encryption_salt_keys: String,
+    pub transformer: LogsTransformerConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -123,10 +154,13 @@ pub struct ServiceConfig {
     pub database_writer_url: Option<String>,
     pub pool_size: u32,
     pub posthog_redis: RedisTarget,
+    /// `None` reads quota limits from the PostHog Redis only.
+    pub quota_limiting_copy: Option<QuotaLimitingCopyConfig>,
     pub logs_redis: RedisTarget,
     pub usage: UsageConfig,
     pub http_port: u16,
     pub shutdown_timeout: Duration,
+    pub transformations: TransformationsConfig,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -135,10 +169,6 @@ pub enum ConfigError {
     ConsumerKind(String),
     #[error("{SHADOW_MODE_KEY} must be true or false, got {0:?}")]
     ShadowMode(String),
-    #[error(
-        "{0} is not empty, but hog transformations are not ported, so primary mode refuses it"
-    )]
-    TransformationsNotPorted(&'static str),
     #[error("{0}")]
     Invalid(String),
 }
@@ -206,6 +236,26 @@ fn node_defaults(env: &Env) -> Vec<(String, JsValue)> {
         ("LOGS_BILLING_PRORATE_ENABLED", b(false)),
         ("LOGS_TRANSFORMATIONS_ENABLED_TEAMS", s("")),
         ("LOGS_TRANSFORMATIONS_KILLSWITCH", b(false)),
+        ("LOGS_TRANSFORMATIONS_HOG_TIMEOUT_MS", n(10.0)),
+        ("LOGS_TRANSFORMATIONS_MESSAGE_BUDGET_MS", n(100.0)),
+        ("LOGS_TRANSFORMATIONS_BATCH_BUDGET_MS", n(2000.0)),
+        ("LOGS_TRANSFORMATIONS_MAX_ERROR_LOGS_PER_FUNCTION", n(3.0)),
+        (
+            "SITE_URL",
+            s(if node_env == NodeEnv::Development {
+                "http://localhost:8000"
+            } else {
+                ""
+            }),
+        ),
+        (
+            "ENCRYPTION_SALT_KEYS",
+            s(if prod {
+                ""
+            } else {
+                "00beef0000beef0000beef0000beef00"
+            }),
+        ),
         ("REDIS_URL", s("redis://127.0.0.1")),
         (
             "TRACES_INGESTION_CONSUMER_GROUP_ID",
@@ -281,6 +331,8 @@ fn node_defaults(env: &Env) -> Vec<(String, JsValue)> {
         ("POSTHOG_REDIS_HOST", s("")),
         ("POSTHOG_REDIS_PORT", n(6379.0)),
         ("POSTHOG_REDIS_PASSWORD", s("")),
+        ("QUOTA_LIMITING_REDIS_URL", s("")),
+        ("QUOTA_LIMITING_REDIS_READ_MODE", s("disabled")),
         (
             "USAGE_INGESTION_ADDR",
             s(if node_env == NodeEnv::Development {
@@ -332,6 +384,50 @@ pub fn run_mode(env: &Env) -> Result<RunMode, ConfigError> {
     }
 }
 
+/// As in Node's `createQuotaLimiting`, a bad value logs an error and reads shared Redis only, so it never stops startup.
+fn quota_limiting_copy(mode: &str, url: &str) -> Option<QuotaLimitingCopyConfig> {
+    let copy = parse_quota_limiting_copy(mode, url);
+    let read_mode = copy.as_ref().map_or("disabled", |copy| copy.mode.name());
+    tracing::info!(mode = read_mode, "[QuotaLimiting] Quota limits read mode");
+    copy
+}
+
+fn parse_quota_limiting_copy(mode: &str, url: &str) -> Option<QuotaLimitingCopyConfig> {
+    let read_mode = match mode {
+        "disabled" => return None,
+        "shadow" => QuotaCopyReadMode::Shadow,
+        "live" => QuotaCopyReadMode::Live,
+        _ => {
+            tracing::error!(
+                mode,
+                "[QuotaLimiting] QUOTA_LIMITING_REDIS_READ_MODE must be disabled, shadow or live; reading quota limits from shared Redis only"
+            );
+            return None;
+        }
+    };
+    if url.is_empty() {
+        tracing::error!("[QuotaLimiting] QUOTA_LIMITING_REDIS_READ_MODE is {mode} but QUOTA_LIMITING_REDIS_URL is empty; reading quota limits from shared Redis only");
+        return None;
+    }
+    let target = RedisTarget {
+        url_or_host: url.to_string(),
+        port: None,
+        password: None,
+        tls: false,
+    };
+    let client = connection_info(&target)
+        .ok()
+        .and_then(|info| redis::Client::open(info).ok());
+    let Some(client) = client else {
+        tracing::error!("[QuotaLimiting] QUOTA_LIMITING_REDIS_READ_MODE is {mode} but QUOTA_LIMITING_REDIS_URL is not a valid Redis URL; reading quota limits from shared Redis only");
+        return None;
+    };
+    Some(QuotaLimitingCopyConfig {
+        mode: read_mode,
+        client,
+    })
+}
+
 fn shadow_route(route: OutputRoute) -> OutputRoute {
     OutputRoute {
         topic: format!("{}{SHADOW_TOPIC_SUFFIX}", route.topic),
@@ -362,14 +458,8 @@ impl ServiceConfig {
             ConsumerKind::Logs => LogsIngestionConsumerConfig::from_logs_config(&node),
             ConsumerKind::Traces => LogsIngestionConsumerConfig::from_traces_config(&node),
         };
-        // The traces consumer extends the logs one in Node and reads this same key.
-        if mode == RunMode::Primary && !consumer.transformations_enabled_teams.trim().is_empty() {
-            return Err(ConfigError::TransformationsNotPorted(
-                "LOGS_TRANSFORMATIONS_ENABLED_TEAMS",
-            ));
-        }
         let input_topic = get_string(&node, &format!("{p}_INGESTION_CONSUMER_CONSUME_TOPIC"));
-        let production_routes = vec![
+        let mut production_routes = vec![
             OutputRoute {
                 output: crate::pipeline::LOGS_OUTPUT,
                 topic: get_string(&node, &format!("{p}_INGESTION_CONSUMER_CLICKHOUSE_TOPIC")),
@@ -386,6 +476,14 @@ impl ServiceConfig {
                 producer: get_string(&node, "LOGS_INGESTION_OUTPUT_APP_METRICS_PRODUCER"),
             },
         ];
+        // Only the logs server builds the transformer. Shadow mode has no `log_entries` topic and drops function logs.
+        if kind == ConsumerKind::Logs && mode == RunMode::Primary {
+            production_routes.push(OutputRoute {
+                output: LOG_ENTRIES_OUTPUT,
+                topic: get_string(&node, "LOGS_INGESTION_OUTPUT_LOG_ENTRIES_TOPIC"),
+                producer: get_string(&node, "LOGS_INGESTION_OUTPUT_LOG_ENTRIES_PRODUCER"),
+            });
+        }
         let node_group = get_string(&node, &format!("{p}_INGESTION_CONSUMER_GROUP_ID"));
         let (group_id, routes) = match mode {
             RunMode::Primary => (node_group, production_routes),
@@ -455,6 +553,10 @@ impl ServiceConfig {
             None,
             Some("POSTHOG_REDIS_PASSWORD"),
         );
+        let quota_limiting_copy = quota_limiting_copy(
+            &get_string(&node, "QUOTA_LIMITING_REDIS_READ_MODE"),
+            &get_string(&node, "QUOTA_LIMITING_REDIS_URL"),
+        );
         let database_url = get_string(&node, "DATABASE_URL").trim().to_string();
         let readonly_url = get_string(&node, "DATABASE_READONLY_URL")
             .trim()
@@ -482,6 +584,22 @@ impl ServiceConfig {
             report_teams: get_string(&node, "USAGE_INGESTION_REPORT_TEAMS"),
         };
         let rack = get_string(&node, "KAFKA_CLIENT_RACK");
+        let transformations = TransformationsConfig {
+            encryption_salt_keys: get_string(&node, "ENCRYPTION_SALT_KEYS"),
+            transformer: LogsTransformerConfig {
+                site_url: get_string(&node, "SITE_URL"),
+                hog_timeout_ms: get_number(&node, "LOGS_TRANSFORMATIONS_HOG_TIMEOUT_MS"),
+                message_budget_ms: get_number(&node, "LOGS_TRANSFORMATIONS_MESSAGE_BUDGET_MS"),
+                batch_budget_ms: get_number(&node, "LOGS_TRANSFORMATIONS_BATCH_BUDGET_MS"),
+                // A task past its timeout replays the batch, so half of that time stays for the rest of the batch.
+                batch_deadline_ms: get_number(&node, "CONSUMER_BACKGROUND_TASK_TIMEOUT_MS") / 2.0,
+                max_error_logs_per_function_per_message: get_number(
+                    &node,
+                    "LOGS_TRANSFORMATIONS_MAX_ERROR_LOGS_PER_FUNCTION",
+                )
+                .max(0.0) as usize,
+            },
+        };
         Ok(Self {
             kind,
             mode,
@@ -500,6 +618,11 @@ impl ServiceConfig {
                     &node,
                     "CONSUMER_BACKGROUND_TASK_TIMEOUT_MS",
                 )? as u64),
+                telemetry: ConsumerTelemetry::new(
+                    &input_topic,
+                    &group_id,
+                    &super::kafka_outputs::hostname(),
+                ),
             },
             database_reader_url,
             database_writer_url,
@@ -508,12 +631,14 @@ impl ServiceConfig {
             http_port: positive(&node, "HTTP_SERVER_PORT")? as u16,
             kafka_client_rack: (!rack.is_empty()).then_some(rack),
             shutdown_timeout: SHUTDOWN_TIMEOUT,
+            transformations,
             group_id,
             input_topic,
             routes,
             producers,
             logs_redis,
             posthog_redis,
+            quota_limiting_copy,
             consumer,
             node,
         })
@@ -636,16 +761,16 @@ mod tests {
         assert_eq!(c.consumer_loop.max_background_tasks, 1);
         assert_eq!(c.database_writer_url.as_deref(), Some("postgres://x"));
 
-        let transformations = ServiceConfig::from_env(&env(&[
+        let logs = ServiceConfig::from_env(&env(&[
             ("PLUGIN_SERVER_MODE", "ingestion-logs"),
             (SHADOW_MODE_KEY, "false"),
             ("DATABASE_URL", "postgres://x"),
             ("LOGS_TRANSFORMATIONS_ENABLED_TEAMS", "2"),
         ]))
-        .unwrap_err();
-        assert!(transformations
-            .to_string()
-            .contains("LOGS_TRANSFORMATIONS_ENABLED_TEAMS"));
+        .unwrap();
+        assert_eq!(logs.route("log_entries").unwrap().topic, "log_entries");
+        assert_eq!(logs.transformations.transformer.hog_timeout_ms, 10.0);
+        assert!(c.route("log_entries").is_none());
         let no_writer = ServiceConfig::from_env(&env(&[
             ("PLUGIN_SERVER_MODE", "ingestion-logs"),
             (SHADOW_MODE_KEY, "false"),
@@ -655,6 +780,101 @@ mod tests {
         assert_eq!(
             no_writer,
             ConfigError::Invalid("DATABASE_URL is required".into())
+        );
+    }
+
+    #[derive(Clone, Default)]
+    struct CapturedLogs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLogs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn config_and_logs(extra: &[(&str, &str)]) -> (ServiceConfig, String) {
+        // With one live dispatcher, tracing caches `never` for a callsite that first fires on another test's thread, which
+        // hides the read mode line below. A second live dispatcher makes tracing ask every live subscriber instead.
+        let _second_dispatcher = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new());
+        let logs = CapturedLogs::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(move || writer.clone())
+            .finish();
+        let config = tracing::subscriber::with_default(subscriber, || {
+            ServiceConfig::from_env(&node_env(extra)).unwrap()
+        });
+        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        (config, text)
+    }
+
+    fn error_lines(logs: &str) -> usize {
+        logs.lines()
+            .filter(|line| line.contains(r#""level":"ERROR""#))
+            .count()
+    }
+
+    fn read_mode_lines(logs: &str) -> Vec<&str> {
+        logs.lines()
+            .filter(|line| line.contains("Quota limits read mode"))
+            .collect()
+    }
+
+    #[test]
+    fn a_bad_quota_copy_setting_logs_an_error_and_reads_shared_redis_only() {
+        const COPY_URL: &str = "rediss://copy.example.com:6379";
+        let cases = [
+            ("disabled", COPY_URL, None, 0),
+            ("shadow", COPY_URL, Some(QuotaCopyReadMode::Shadow), 0),
+            ("live", COPY_URL, Some(QuotaCopyReadMode::Live), 0),
+            ("Live", COPY_URL, None, 1),
+            ("live ", COPY_URL, None, 1),
+            ("enabled", COPY_URL, None, 1),
+            ("", COPY_URL, None, 1),
+            ("shadow", "", None, 1),
+            ("live", "", None, 1),
+            ("shadow", "rediss://[broken", None, 1),
+            ("live", "rediss://copy:notaport", None, 1),
+        ];
+        for (mode, url, read_mode, errors) in cases {
+            let (config, logs) = config_and_logs(&[
+                ("QUOTA_LIMITING_REDIS_READ_MODE", mode),
+                ("QUOTA_LIMITING_REDIS_URL", url),
+            ]);
+            assert_eq!(
+                (
+                    config.quota_limiting_copy.map(|copy| copy.mode),
+                    error_lines(&logs),
+                    !url.is_empty() && logs.contains(url),
+                    read_mode_lines(&logs)
+                        .iter()
+                        .map(|line| line.contains(&format!(
+                            r#""mode":"{}""#,
+                            read_mode.map_or("disabled", QuotaCopyReadMode::name)
+                        )))
+                        .collect::<Vec<_>>(),
+                ),
+                (read_mode, errors, false, vec![true]),
+                "mode {mode:?} with url {url:?}"
+            );
+        }
+        let (unset, logs) = config_and_logs(&[]);
+        assert_eq!(
+            (
+                unset.quota_limiting_copy.is_none(),
+                error_lines(&logs),
+                read_mode_lines(&logs)
+                    .iter()
+                    .map(|line| line.contains(r#""mode":"disabled""#))
+                    .collect::<Vec<_>>(),
+            ),
+            (true, 0, vec![true])
         );
     }
 }

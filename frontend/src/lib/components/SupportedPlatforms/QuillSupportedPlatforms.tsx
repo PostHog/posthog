@@ -1,7 +1,8 @@
-import { IconCheck, IconInfo, IconX } from '@posthog/icons'
 import { Badge, Text, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
-import { PLATFORM_LABELS, platformSupportDetails } from './platformSupportDetails'
+import { PLATFORM_LABELS, platformSupportSummary } from './platformSupportDetails'
+import { PlatformSupportTooltipContent } from './PlatformSupportTooltipContent'
+import { SUPPORT_STATUS_ICONS } from './supportStatusIcons'
 import { PlatformSupport, PlatformSupportConfig } from './types'
 
 function QuillSupportedPlatform({
@@ -11,16 +12,16 @@ function QuillSupportedPlatform({
     label: string
     platform: PlatformSupport | undefined
 }): JSX.Element {
-    const { supportedSinceVersion, note } = platformSupportDetails(platform)
+    const summary = platformSupportSummary(platform)
 
     const badge = (
-        <Badge variant={supportedSinceVersion ? 'success' : 'warning'}>
-            {note ? <IconInfo /> : supportedSinceVersion ? <IconCheck /> : <IconX />}
+        <Badge variant={summary.hasSupportedSdk ? 'success' : 'warning'}>
+            {SUPPORT_STATUS_ICONS[summary.status]}
             {label}
         </Badge>
     )
 
-    if (!supportedSinceVersion && !note) {
+    if (!summary.hasDetails) {
         return badge
     }
 
@@ -28,10 +29,7 @@ function QuillSupportedPlatform({
         <Tooltip>
             <TooltipTrigger render={badge} />
             <TooltipContent>
-                <div className="flex flex-col gap-1">
-                    {supportedSinceVersion && <span>Since version {supportedSinceVersion}</span>}
-                    {note && <span>{note}</span>}
-                </div>
+                <PlatformSupportTooltipContent label={label} summary={summary} />
             </TooltipContent>
         </Tooltip>
     )
@@ -58,11 +56,7 @@ export function QuillSupportedPlatforms({ config }: { config: PlatformSupportCon
                 </TooltipContent>
             </Tooltip>
             {platforms.map((platform) => (
-                <QuillSupportedPlatform
-                    key={platform}
-                    platform={config[platform]}
-                    label={PLATFORM_LABELS[platform] || platform}
-                />
+                <QuillSupportedPlatform key={platform} platform={config[platform]} label={PLATFORM_LABELS[platform]} />
             ))}
         </span>
     )

@@ -1,0 +1,279 @@
+from typing import Any
+
+from posthog.test.base import APIBaseTest
+from unittest.mock import MagicMock, patch
+
+from parameterized import parameterized
+from rest_framework import status
+
+from products.cdp.backend.templates.hog_function_template import sync_template_to_db
+from products.workflows.backend.models import HogFlow
+from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
+from products.workflows.backend.services.broadcast_shape import BROADCAST_SHAPE_REQUIRED
+from products.workflows.backend.tests.api.test_hog_flow import (
+    _email_function_template,
+    _push_function_template,
+    _valid_email_inputs,
+)
+
+TRIGGER = {
+    "id": "trigger_node",
+    "name": "Audience",
+    "type": "trigger",
+    "config": {"type": "batch", "filters": {"properties": []}},
+}
+EMAIL = {
+    "id": "email_node",
+    "name": "Email",
+    "type": "function_email",
+    "config": {"template_id": "template-email", "inputs": _valid_email_inputs()},
+}
+PUSH = {
+    "id": "push_node",
+    "name": "Push",
+    "type": "function_push",
+    "config": {"template_id": "template-native-push", "inputs": {"title": {"value": "Hi"}}},
+}
+SECOND_EMAIL = {**EMAIL, "id": "email_2", "name": "Reminder"}
+EXIT = {"id": "exit_node", "name": "Exit", "type": "exit", "config": {}}
+EDGES = [
+    {"from": "trigger_node", "to": "email_node", "type": "continue"},
+    {"from": "email_node", "to": "exit_node", "type": "continue"},
+]
+TWO_EMAIL_EDGES = [
+    {"from": "trigger_node", "to": "email_node", "type": "continue"},
+    {"from": "email_node", "to": "email_2", "type": "continue"},
+    {"from": "email_2", "to": "exit_node", "type": "continue"},
+]
+
+
+@patch("products.workflows.backend.services.broadcast_shape.feature_enabled_or_false", return_value=True)
+class TestBroadcastShapeAPI(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        sync_template_to_db(_email_function_template())
+        sync_template_to_db(_push_function_template())
+
+    def _url(self, flow_id: Any = None, suffix: str = "") -> str:
+        base = f"/api/projects/{self.team.id}/hog_flows"
+        return f"{base}/{flow_id}{suffix}" if flow_id else base
+
+    def _create(self, actions: list[dict], edges: list[dict], **extra: Any) -> Any:
+        return self.client.post(
+            self._url(),
+            {"name": "Launch", "origin_product": "broadcasts", "actions": actions, "edges": edges, **extra},
+            format="json",
+        )
+
+    def _stored_broadcast(self, actions: list[dict], edges: list[dict], **fields: Any) -> HogFlow:
+        return HogFlow.objects.create(
+            team=self.team,
+            name="Launch",
+            origin_product="broadcasts",
+            exit_condition="exit_only_at_end",
+            trigger=TRIGGER["config"],
+            actions=actions,
+            edges=edges,
+            **fields,
+        )
+
+    def _assert_refused(self, response: Any) -> None:
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["detail"] == BROADCAST_SHAPE_REQUIRED
+
+    @parameterized.expand(
+        [
+            ("email", [TRIGGER, EMAIL, EXIT], EDGES, status.HTTP_201_CREATED),
+            (
+                "push",
+                [TRIGGER, PUSH, EXIT],
+                [
+                    {"from": "trigger_node", "to": "push_node", "type": "continue"},
+                    {"from": "push_node", "to": "exit_node", "type": "continue"},
+                ],
+                status.HTTP_201_CREATED,
+            ),
+            ("two emails", [TRIGGER, EMAIL, SECOND_EMAIL, EXIT], TWO_EMAIL_EDGES, status.HTTP_400_BAD_REQUEST),
+            (
+                "edge that skips the email",
+                [TRIGGER, EMAIL, EXIT],
+                [*EDGES, {"from": "trigger_node", "to": "exit_node", "type": "continue"}],
+                status.HTTP_400_BAD_REQUEST,
+            ),
+            (
+                "event trigger",
+                [{**TRIGGER, "config": {"type": "event", "filters": {}}}, EMAIL, EXIT],
+                EDGES,
+                status.HTTP_400_BAD_REQUEST,
+            ),
+        ]
+    )
+    def test_create_needs_the_broadcast_shape(
+        self, _flag: MagicMock, _name: str, actions: list[dict], edges: list[dict], expected: int
+    ) -> None:
+        response = self._create(actions, edges)
+
+        assert response.status_code == expected, response.json()
+        if expected == status.HTTP_400_BAD_REQUEST:
+            assert response.json()["detail"] == BROADCAST_SHAPE_REQUIRED
+            assert not HogFlow.objects.filter(team=self.team).exists()
+
+    def test_create_with_extra_steps_passes_while_the_flag_is_off(self, flag: MagicMock) -> None:
+        flag.return_value = False
+
+        response = self._create([TRIGGER, EMAIL, SECOND_EMAIL, EXIT], TWO_EMAIL_EDGES)
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+
+    def test_a_regular_workflow_can_take_any_shape(self, _flag: MagicMock) -> None:
+        response = self._create([TRIGGER, EMAIL, SECOND_EMAIL, EXIT], TWO_EMAIL_EDGES, origin_product=None)
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+
+    def test_a_broadcast_keeps_its_shape_through_update_and_graph_edits(self, _flag: MagicMock) -> None:
+        flow = self._stored_broadcast([TRIGGER, EMAIL, EXIT], EDGES)
+
+        self._assert_refused(
+            self.client.patch(
+                self._url(flow.id),
+                {"actions": [TRIGGER, EMAIL, SECOND_EMAIL, EXIT], "edges": TWO_EMAIL_EDGES},
+                format="json",
+            )
+        )
+        self._assert_refused(
+            self.client.patch(
+                self._url(flow.id, "/graph"),
+                {"operations": [{"op": "add_action", "action": SECOND_EMAIL, "after": "email_node"}]},
+                format="json",
+            )
+        )
+        for trigger_config in (
+            {"type": "event", "filters": {"events": [{"id": "$pageview", "type": "events"}]}},
+            {"type": "batch", "filters": {"properties": [], "audience_type": "accounts"}},
+        ):
+            self._assert_refused(
+                self.client.patch(
+                    self._url(flow.id),
+                    {"actions": [{**TRIGGER, "config": trigger_config}, EMAIL, EXIT], "edges": EDGES},
+                    format="json",
+                )
+            )
+        renamed = self.client.patch(
+            self._url(flow.id),
+            {
+                "name": "Spring launch",
+                "actions": [
+                    TRIGGER,
+                    {**EMAIL, "name": "Hello"},
+                    EXIT,
+                ],
+                "edges": EDGES,
+            },
+            format="json",
+        )
+
+        assert renamed.status_code == status.HTTP_200_OK, renamed.json()
+        flow.refresh_from_db()
+        assert flow.name == "Spring launch"
+        assert [action["id"] for action in flow.actions] == ["trigger_node", "email_node", "exit_node"]
+
+    def test_a_broadcast_saved_before_the_rule_takes_edits_that_keep_its_steps(self, _flag: MagicMock) -> None:
+        flow = self._stored_broadcast([TRIGGER, EMAIL, SECOND_EMAIL, EXIT], TWO_EMAIL_EDGES)
+        edited_email = {**SECOND_EMAIL, "name": "Last call"}
+
+        content = self.client.patch(
+            self._url(flow.id),
+            {"name": "Renamed", "actions": [TRIGGER, EMAIL, edited_email, EXIT], "edges": TWO_EMAIL_EDGES},
+            format="json",
+        )
+        archived = self.client.patch(self._url(flow.id), {"status": "archived"}, format="json")
+
+        assert content.status_code == status.HTTP_200_OK, content.json()
+        assert archived.status_code == status.HTTP_200_OK, archived.json()
+        flow.refresh_from_db()
+        assert (flow.name, flow.status, flow.actions[2]["name"]) == ("Renamed", "archived", "Last call")
+
+    @parameterized.expand([("list", [{"key": "email"}]), ("string", "all")])
+    def test_a_broadcast_with_odd_trigger_filters_still_saves(self, _name: str, filters: Any, _flag: MagicMock) -> None:
+        trigger = {**TRIGGER, "config": {"type": "batch", "filters": filters}}
+        flow = self._stored_broadcast([trigger, EMAIL, EXIT], EDGES)
+
+        response = self.client.patch(self._url(flow.id), {"name": "Renamed"}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+
+    def test_a_broadcast_saved_before_the_rule_only_changes_steps_into_the_broadcast_shape(
+        self, _flag: MagicMock
+    ) -> None:
+        flow = self._stored_broadcast([TRIGGER, EMAIL, SECOND_EMAIL, EXIT], TWO_EMAIL_EDGES)
+        third = {**EMAIL, "id": "email_3"}
+
+        self._assert_refused(
+            self.client.patch(
+                self._url(flow.id),
+                {
+                    "actions": [TRIGGER, EMAIL, SECOND_EMAIL, third, EXIT],
+                    "edges": [
+                        *TWO_EMAIL_EDGES[:2],
+                        {"from": "email_2", "to": "email_3"},
+                        {"from": "email_3", "to": "exit_node"},
+                    ],
+                },
+                format="json",
+            )
+        )
+        fixed = self.client.patch(
+            self._url(flow.id), {"actions": [TRIGGER, EMAIL, EXIT], "edges": EDGES}, format="json"
+        )
+
+        assert fixed.status_code == status.HTTP_200_OK, fixed.json()
+
+    def test_a_staged_draft_cannot_add_steps_to_a_live_broadcast(self, _flag: MagicMock) -> None:
+        flow = self._stored_broadcast([TRIGGER, EMAIL, EXIT], EDGES, status="active")
+
+        self._assert_refused(
+            self.client.patch(
+                self._url(flow.id),
+                {"actions": [TRIGGER, EMAIL, SECOND_EMAIL, EXIT], "edges": TWO_EMAIL_EDGES, "stage_draft": True},
+                format="json",
+            )
+        )
+        flow.refresh_from_db()
+        assert flow.draft is None
+
+    def test_publishing_a_draft_that_adds_steps_is_refused(self, _flag: MagicMock) -> None:
+        flow = self._stored_broadcast(
+            [TRIGGER, EMAIL, EXIT],
+            EDGES,
+            status="active",
+            draft={"actions": [TRIGGER, EMAIL, SECOND_EMAIL, EXIT], "edges": TWO_EMAIL_EDGES},
+        )
+        with patch("products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count") as count:
+            count.return_value = MagicMock(
+                status_code=200, json=lambda: {"count": 0, "by_action": {}, "position_unknown": 0}
+            )
+            preview = self.client.post(self._url(flow.id, "/publish"), {}, format="json")
+        assert preview.status_code == status.HTTP_200_OK, preview.json()
+
+        self._assert_refused(
+            self.client.post(
+                self._url(flow.id, "/publish"),
+                {"confirm": True, "confirm_token": preview.json()["confirm_token"]},
+                format="json",
+            )
+        )
+        flow.refresh_from_db()
+        assert len(flow.actions) == 3
+
+    def test_restoring_a_revision_with_extra_steps_into_the_draft_is_refused(self, _flag: MagicMock) -> None:
+        flow = self._stored_broadcast([TRIGGER, EMAIL, EXIT], EDGES)
+        HogFlowRevision.objects.unscoped().create(
+            team=self.team,
+            hog_flow=flow,
+            version=1,
+            content={"actions": [TRIGGER, EMAIL, SECOND_EMAIL, EXIT], "edges": TWO_EMAIL_EDGES},
+        )
+
+        self._assert_refused(self.client.post(self._url(flow.id, "/revisions/1/restore"), {}, format="json"))
+        flow.refresh_from_db()
+        assert flow.draft is None

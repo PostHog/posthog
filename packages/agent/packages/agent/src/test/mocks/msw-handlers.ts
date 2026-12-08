@@ -32,7 +32,7 @@ export function createPostHogHandlers(options: PostHogHandlersOptions = {}) {
           reason: "disabled",
         }),
     ),
-    // GET local LLM gateway models - session initialization fetches these in the
+    // GET local Go gateway models - session initialization fetches these in the
     // background for command/model metadata.
     http.get("http://localhost:8080/v1/models", () => {
       return HttpResponse.json({
@@ -92,6 +92,11 @@ export function createPostHogHandlers(options: PostHogHandlersOptions = {}) {
         const taskRun = getTaskRun?.() ?? { log_url: "" };
         return HttpResponse.json(taskRun);
       },
+    ),
+
+    http.get(
+      `${baseUrl}/api/projects/:projectId/tasks/:taskId/runs/:runId/log_entries/`,
+      () => new HttpResponse(null, { status: 404 }),
     ),
 
     // PATCH /runs/:runId - Update task run

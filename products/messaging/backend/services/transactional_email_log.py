@@ -13,7 +13,10 @@ from typing import Any, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from posthog.schema import HogQLQueryModifiers
+
 from posthog.hogql import ast
+from posthog.hogql.constants import MAX_SELECT_RETURNED_ROWS, HogQLGlobalSettings
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
 
@@ -21,7 +24,9 @@ from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.client.execute import default_settings, sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.dataclasses import frozen
+from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
+from posthog.models.event.new_events_schema import events_route_scope
 from posthog.settings import CLICKHOUSE_PER_TEAM_QUERY_SETTINGS
 
 from products.messaging.backend.facade.contracts import (
@@ -31,6 +36,8 @@ from products.messaging.backend.facade.contracts import (
     EmailStatsInterval,
     TransactionalEmailConversions,
     TransactionalEmailImpact,
+    TransactionalEmailImpactSession,
+    TransactionalEmailImpactSessions,
     TransactionalEmailLogDetail,
     TransactionalEmailLogEntry,
     TransactionalEmailLogEvent,
@@ -52,7 +59,8 @@ from products.messaging.backend.models.email_status_sql import (
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
 from products.messaging.backend.services.code_emails import code_emails_by_workflow
-from products.messaging.backend.services.transactional_email_status import message_created_at
+from products.messaging.backend.services.transactional_email_status import message_created_at, messages_created_at
+from products.workflows.backend.facade.api import is_email_workflow_run_link_tag_enabled
 from products.workflows.backend.facade.contracts import WorkflowViewAccess
 from products.workflows.backend.facade.message_assets import (
     fetch_first_email_sends,
@@ -67,7 +75,12 @@ MAX_CONVERSION_WINDOW_DAYS = 30
 # The results read at most this many recipients, newest sends first.
 MAX_RESULTS_RECIPIENTS = 10_000
 _SINCE_MS_LITERAL_BYTES = len("1700000000000, ")
+_SEND_WINDOW_BYTES = len(
+    "(message_id = '00000000-0000-0000-0000-000000000000' AND created_at >= '2026-01-01 00:00:00.000000'"
+    " AND created_at < '2026-01-01 00:00:00.000000') OR "
+)
 IMPACT_WINDOW_DAYS = 7
+MAX_IMPACT_SESSIONS = 200
 
 # A message's rows sit together in the table's sort key, so grouping can finish each message as it reads on.
 _GROUP_AS_READ: dict[str, int] = {"optimize_aggregation_in_order": 1}
@@ -308,6 +321,8 @@ def list_transactional_emails(
     return _build_entries(team_id, rows[:limit]), has_more
 
 
+# The events cluster has no email status tables, so a project that reads events_json still reads its sends here.
+@events_route_scope(HogQLQueryModifiers(useNewEventsSchema=False))
 def get_transactional_email(
     team_id: int, message_id: UUID, *, access: WorkflowViewAccess | None = None
 ) -> TransactionalEmailLogDetail | None:
@@ -383,6 +398,53 @@ def get_transactional_email(
             clicks=not any(clicks_off for *_, clicks_off in events),
         ),
     )
+
+
+@events_route_scope(HogQLQueryModifiers(useNewEventsSchema=False))
+def transactional_emails_in_log(
+    team_id: int, sends: Sequence[tuple[UUID, str]], *, access: WorkflowViewAccess
+) -> set[UUID]:
+    """The sends, given as message ID and workflow ID, whose page `get_transactional_email` would show the reader."""
+    viewable = [message_id for message_id, workflow_id in sends if access.allows(workflow_id)]
+    kept: set[UUID] = set()
+    for batch in _batches_by_query_size(team_id, viewable, lambda _: _SEND_WINDOW_BYTES):
+        queued = messages_created_at(team_id, batch, Workload.ONLINE, lag_fallback_table=EMAIL_STATUS_EVENTS_TABLE)
+        if queued:
+            kept |= _sends_in_log(team_id, queued, access)
+    return kept
+
+
+def _sends_in_log(team_id: int, queued: dict[UUID, datetime], access: WorkflowViewAccess) -> set[UUID]:
+    params: dict[str, Any] = {}
+    windows = []
+    for index, (message_id, queued_at) in enumerate(queued.items()):
+        params |= {
+            f"message_{index}": str(message_id),
+            f"start_{index}": queued_at - _CLOCK_SKEW,
+            f"end_{index}": queued_at + _CLOCK_SKEW,
+        }
+        windows.append(
+            f"(message_id = %(message_{index})s AND created_at >= %(start_{index})s AND created_at < %(end_{index})s)"
+        )
+    rows = _execute(
+        team_id,
+        f"""
+        SELECT message_id, delivery_status, message_function_id
+        FROM (
+            SELECT {_MESSAGE_COLUMNS}
+            FROM {EMAIL_STATUS_EVENTS_TABLE}
+            WHERE team_id = %(team_id)s AND ({" OR ".join(windows)})
+            GROUP BY message_id
+        )
+        """,
+        params,
+        query_type="transactional_email_log_membership",
+    )
+    return {
+        UUID(str(message_id))
+        for message_id, delivery_status, workflow_id in rows
+        if delivery_status in EmailDeliveryStatus.values and access.allows(workflow_id)
+    }
 
 
 def transactional_email_stats(
@@ -638,11 +700,13 @@ def transactional_email_impact(
     workflow_id: str,
     event: str | None,
     *,
+    can_query_events: bool,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
 ) -> TransactionalEmailImpact:
-    """How far one email's sends got, from sent to clicked, and how often the person behind a send did `event` within
-    a week of clicking, against sends that were delivered and never clicked."""
+    """How far one email's sends got, from sent to clicked, how many distinct sessions had a pageview in the period or
+    the week after it whose URL carries the link tag of a clicked send, and how often the person behind a send did
+    `event` within a week of clicking, against sends that were delivered and never clicked."""
     period = _window(date_from, date_to)
     params: dict[str, Any] = {
         "start": period.start,
@@ -676,21 +740,21 @@ def transactional_email_impact(
         _GROUP_AS_READ,
         query_type="transactional_email_impact_funnel",
     )
-    if not event:
-        return TransactionalEmailImpact(
-            sent=sent,
-            delivered=delivered,
-            opened=opened,
-            clicked=clicked,
-            not_clicked=not_clicked,
-            untracked=untracked,
-            clicks_untracked=clicks_untracked,
-            window_days=IMPACT_WINDOW_DAYS,
-            after_click=None,
-            without_click=None,
+    link_tagging_enabled = is_email_workflow_run_link_tag_enabled(team_id=team.id)
+    sessions = _SessionCount(sessions=None, capped_at=None)
+    if link_tagging_enabled and can_query_events:
+        sessions = (
+            _sessions_with_a_pageview_from_the_email(team, user, workflow_id, period)
+            if clicked
+            else _SessionCount(sessions=0, capped_at=None)
         )
-    sends = _sends_to_follow(team, workflow_id, period)
-    converted = _converted_sends(team, user, event, sends)
+    after_click: TransactionalEmailConversions | None = None
+    without_click: TransactionalEmailConversions | None = None
+    if event:
+        sends = _sends_to_follow(team, workflow_id, period)
+        converted = _converted_sends(team, user, event, sends)
+        after_click = _conversions_of([send for send in sends if send.clicked], converted)
+        without_click = _conversions_of([send for send in sends if not send.clicked], converted)
     return TransactionalEmailImpact(
         sent=sent,
         delivered=delivered,
@@ -700,9 +764,172 @@ def transactional_email_impact(
         untracked=untracked,
         clicks_untracked=clicks_untracked,
         window_days=IMPACT_WINDOW_DAYS,
-        after_click=_conversions_of([send for send in sends if send.clicked], converted),
-        without_click=_conversions_of([send for send in sends if not send.clicked], converted),
+        after_click=after_click,
+        without_click=without_click,
+        sessions=sessions.sessions,
+        sessions_capped_at=sessions.capped_at,
+        link_tagging_enabled=link_tagging_enabled,
     )
+
+
+@frozen
+class _SessionCount:
+    sessions: int | None
+    capped_at: int | None
+
+
+def _sessions_with_a_pageview_from_the_email(
+    team: Team, user: User | None, workflow_id: str, period: _Period
+) -> _SessionCount:
+    # The session count is optional, so a failed count leaves sessions empty and keeps the funnel and the conversions.
+    try:
+        return _count_sessions(team, user, workflow_id, period)
+    except Exception as error:
+        capture_exception(error, {"workflow_id": workflow_id, "team_id": team.id})
+        return _SessionCount(sessions=None, capped_at=None)
+
+
+def _count_sessions(team: Team, user: User | None, workflow_id: str, period: _Period) -> _SessionCount:
+    clicked = _clicked_message_ids(team, workflow_id, period, limit=MAX_RESULTS_RECIPIENTS + 1)
+    capped_at = MAX_RESULTS_RECIPIENTS if len(clicked) > MAX_RESULTS_RECIPIENTS else None
+    sessions: set[str] = set()
+    for batch in _batches_by_query_size(team.id, clicked[:MAX_RESULTS_RECIPIENTS], _escaped_literal_bytes):
+        batch_sessions = _sessions_in_batch(team, user, batch, period)
+        # A batch that fills the row limit can hold more sessions than it returned, so the count is unknown.
+        if len(batch_sessions) >= MAX_SELECT_RETURNED_ROWS:
+            return _SessionCount(sessions=None, capped_at=None)
+        sessions |= batch_sessions
+    return _SessionCount(sessions=len(sessions), capped_at=capped_at)
+
+
+def _clicked_message_ids(team: Team, workflow_id: str, period: _Period, *, limit: int) -> list[str]:
+    rows = _execute(
+        team.id,
+        f"""
+        SELECT toString(message_id)
+        FROM (
+            SELECT {_MESSAGE_COLUMNS}
+            FROM {EMAIL_STATUS_EVENTS_TABLE}
+            WHERE team_id = %(team_id)s AND created_at >= %(start)s AND created_at < %(end)s
+            GROUP BY created_at, message_id
+        )
+        WHERE message_function_id = %(workflow_id)s AND delivery_status != '' AND was_clicked
+        ORDER BY queued_at DESC, message_id DESC
+        LIMIT %(limit)s
+        """,
+        {"start": period.start, "end": period.end, "workflow_id": workflow_id, "limit": limit},
+        _GROUP_AS_READ,
+        query_type="transactional_email_impact_clicked_sends",
+    )
+    return [message_id for (message_id,) in rows]
+
+
+def _sessions_in_batch(team: Team, user: User | None, message_ids: list[str], period: _Period) -> set[str]:
+    # The email worker tags each link on the sender's own domain with ph_workflow_run=<invocation id>, and the
+    # invocation id is the send's message id.
+    response = execute_hogql_query(
+        """
+        SELECT DISTINCT $session_id
+        FROM events
+        WHERE event = '$pageview'
+          AND timestamp >= {start} AND timestamp < {end}
+          AND $session_id != ''
+          AND position(properties.$current_url, 'ph_workflow_run=') > 0
+          AND extractURLParameter(properties.$current_url, 'ph_workflow_run') IN {message_ids}
+        LIMIT {limit}
+        """,
+        team=team,
+        user=user,
+        placeholders={
+            "start": ast.Constant(value=period.start),
+            "end": ast.Constant(value=period.end + timedelta(days=IMPACT_WINDOW_DAYS)),
+            "message_ids": ast.Constant(value=message_ids),
+            "limit": ast.Constant(value=MAX_SELECT_RETURNED_ROWS),
+        },
+        query_type="transactional_email_impact_sessions",
+        workload=Workload.ONLINE,
+        # A timed-out scan must fail rather than return a partial count that reads as complete.
+        settings=HogQLGlobalSettings(timeout_overflow_mode="throw"),
+    )
+    return {session_id for (session_id,) in response.results or []}
+
+
+def transactional_email_impact_sessions(
+    team: Team,
+    user: User | None,
+    workflow_id: str,
+    *,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+    landed_before: datetime | None = None,
+) -> TransactionalEmailImpactSessions:
+    if not is_email_workflow_run_link_tag_enabled(team_id=team.id):
+        return TransactionalEmailImpactSessions(sessions=(), has_more=False)
+    period = _window(date_from, date_to)
+    if landed_before is not None and landed_before <= period.start:
+        return TransactionalEmailImpactSessions(sessions=(), has_more=False)
+    clicked = _clicked_message_ids(team, workflow_id, _sent_before(period, landed_before), limit=MAX_RESULTS_RECIPIENTS)
+    batches = list(_batches_by_query_size(team.id, clicked, _escaped_literal_bytes))
+    if not batches:
+        return TransactionalEmailImpactSessions(sessions=(), has_more=False)
+    newest_sends = batches[0]
+    sends_left_out = len(batches) > 1 or len(clicked) >= MAX_RESULTS_RECIPIENTS
+    landings = _session_landings_in_batch(team, user, newest_sends, period, landed_before)
+    newest = sorted(landings, key=lambda session: (session.first_pageview_at, session.session_id), reverse=True)
+    return TransactionalEmailImpactSessions(
+        sessions=tuple(newest[:MAX_IMPACT_SESSIONS]),
+        has_more=len(newest) > MAX_IMPACT_SESSIONS or sends_left_out,
+    )
+
+
+def _sent_before(period: _Period, landed_before: datetime | None) -> _Period:
+    if landed_before is None or landed_before >= period.end:
+        return period
+    padded = landed_before + _CLOCK_SKEW
+    whole_second = padded.replace(microsecond=0)
+    end = whole_second if whole_second == padded else whole_second + timedelta(seconds=1)
+    return _Period(start=period.start, end=min(period.end, end))
+
+
+def _session_landings_in_batch(
+    team: Team, user: User | None, message_ids: list[str], period: _Period, landed_before: datetime | None
+) -> list[TransactionalEmailImpactSession]:
+    end = period.end + timedelta(days=IMPACT_WINDOW_DAYS)
+    response = execute_hogql_query(
+        """
+        SELECT
+            $session_id,
+            argMin(run_id, tuple(timestamp, run_id)),
+            min(timestamp) AS first_pageview_at
+        FROM (
+            SELECT $session_id, timestamp, extractURLParameter(properties.$current_url, 'ph_workflow_run') AS run_id
+            FROM events
+            WHERE event = '$pageview'
+              AND timestamp >= {start} AND timestamp < {end}
+              AND $session_id != ''
+              AND position(properties.$current_url, 'ph_workflow_run=') > 0
+              AND extractURLParameter(properties.$current_url, 'ph_workflow_run') IN {message_ids}
+        )
+        GROUP BY $session_id
+        ORDER BY first_pageview_at DESC, $session_id DESC
+        LIMIT {limit}
+        """,
+        team=team,
+        user=user,
+        placeholders={
+            "start": ast.Constant(value=period.start),
+            "end": ast.Constant(value=min(end, landed_before) if landed_before else end),
+            "message_ids": ast.Constant(value=message_ids),
+            "limit": ast.Constant(value=MAX_IMPACT_SESSIONS + 1),
+        },
+        query_type="transactional_email_impact_session_list",
+        workload=Workload.ONLINE,
+        settings=HogQLGlobalSettings(timeout_overflow_mode="throw"),
+    )
+    return [
+        TransactionalEmailImpactSession(session_id=session_id, message_id=message_id, first_pageview_at=at)
+        for (session_id, message_id, at) in response.results or []
+    ]
 
 
 @frozen

@@ -42,12 +42,12 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { findLastIndex } from 'lib/utils/arrays'
 import { delay } from 'lib/utils/async'
-import { downloadFile } from 'lib/utils/dom'
+import { downloadFile, uuid } from 'lib/utils/dom'
 import { clamp } from 'lib/utils/numbers'
 import { objectsEqual } from 'lib/utils/objects'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { openBillingPopupModal } from 'scenes/billing/BillingPopup'
 import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
-import { autoRunMaxPrompt } from 'scenes/max/maxPrompt'
 import { playerCommentModel } from 'scenes/session-recordings/player/commenting/playerCommentModel'
 import { sessionPlayerModalLogic } from 'scenes/session-recordings/player/modal/sessionPlayerModalLogic'
 import { debugReplayChatLogic } from 'scenes/session-recordings/player/player-meta/debugReplayChatLogic'
@@ -858,13 +858,17 @@ export interface sessionRecordingPlayerLogicActions {
         items: AttachedContextItem[]
         providerId: string
     } // attachedContextLogic
-    addFiles: (files: File[]) => {
-        files: File[]
-    } // composerAttachmentsLogic
     removeAttachments: (ids: string[]) => {
         ids: string[]
     } // composerAttachmentsLogic
-    debugChatRequested: (sessionRecordingId: string) => {
+    debugChatRequestFailed: (requestId: string) => {
+        requestId: string
+    } // debugReplayChatLogic
+    debugChatRequested: (
+        sessionRecordingId: string,
+        requestId?: string | undefined
+    ) => {
+        requestId: string | undefined
         sessionRecordingId: string
     } // debugReplayChatLogic
     addDeletedRecordings: (ids: string[]) => {
@@ -1464,6 +1468,56 @@ async function loadAllSnapshots(
     }
 }
 
+function discardDebugHandoff(
+    props: SessionRecordingPlayerLogicProps,
+    requestId: string,
+    contextItems: AttachedContextItem[]
+): void {
+    debugReplayChatLogic.findMounted()?.actions.debugChatRequestFailed(requestId)
+    const providerId = debugReplayContextProviderId(props)
+    const context = attachedContextLogic.findMounted()
+    if (context?.values.providers[providerId] === contextItems) {
+        context.actions.deregisterContext(providerId)
+    }
+}
+
+// Safari on iPhone has no Fullscreen API for elements, and an iframe without the fullscreen permission cannot use it.
+function canUseFullscreenApi(element: HTMLElement): boolean {
+    return !!document.fullscreenEnabled && typeof element.requestFullscreen === 'function'
+}
+
+// The popover attribute does not identify a player, because other code can use a popover.
+const PLAYER_FILLS_WINDOW_ATTRIBUTE = 'data-replay-player-fills-window'
+
+// The browser hides an element that has the popover attribute and is not shown, so only a shown element has it.
+function fillWindowWithElement(element: HTMLElement): void {
+    if (typeof element.showPopover !== 'function' || element.hasAttribute('popover')) {
+        return
+    }
+    element.setAttribute('popover', 'manual')
+    try {
+        element.showPopover()
+        element.setAttribute(PLAYER_FILLS_WINDOW_ATTRIBUTE, '')
+    } catch {
+        element.removeAttribute('popover')
+    }
+}
+
+function elementFillsWindow(element: HTMLElement): boolean {
+    return element.hasAttribute('popover')
+}
+
+function stopFillingWindowWithElement(element: HTMLElement): void {
+    element.removeAttribute('popover')
+    element.removeAttribute(PLAYER_FILLS_WINDOW_ATTRIBUTE)
+}
+
+// document.fullscreenElement stays null while a player fills the window as a popover, so a parent that must not
+// remount a full screen player calls this function too.
+export function isPlayerFillingWindow(): boolean {
+    return document.querySelector(`[${PLAYER_FILLS_WINDOW_ATTRIBUTE}]`) !== null
+}
+
 function debugReplayContextProviderId(props: SessionRecordingPlayerLogicProps): string {
     return `replay-debug-${props.playerKey}-${props.sessionRecordingId}`
 }
@@ -1538,11 +1592,11 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
             attachedContextLogic,
             ['registerContext', 'deregisterContext'],
             composerAttachmentsLogic({ attachmentsKey: MAX_SIDE_PANEL_ID }),
-            ['addFiles', 'removeAttachments'],
+            ['removeAttachments'],
             runnerPanelLogic({ panelId: MAX_SIDE_PANEL_ID }),
             ['clearActiveCreation', 'setHistoryExpanded'],
             debugReplayChatLogic,
-            ['debugChatRequested'],
+            ['debugChatRequested', 'debugChatRequestFailed'],
             exportsLogic,
             ['startReplayExport'],
             deletedRecordingsLogic,
@@ -3670,7 +3724,7 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
         },
 
         debugRecordingWithAI: async ({ prompt, promptEdited }) => {
-            if (!values.sessionRecordingId || values.debugRecordingPreparing) {
+            if (!values.sessionRecordingId || values.debugRecordingPreparing || cache.debugHandoffInFlight) {
                 return
             }
             actions.setDebugRecordingPreparing(true)
@@ -3686,9 +3740,8 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
             }
             const exportedRecording = values.createExportJSON()
             // Registered before the panel opens so that the auto-submitted prompt carries the data.
-            actions.registerContext(debugReplayContextProviderId(props), [
-                buildDebugReplayDataContextItem(buildDebugReplayData(exportedRecording)),
-            ])
+            const debugReplayContextItems = [buildDebugReplayDataContextItem(buildDebugReplayData(exportedRecording))]
+            actions.registerContext(debugReplayContextProviderId(props), debugReplayContextItems)
 
             // An open run in the panel would take the prompt as a follow-up. Start a new chat for it.
             actions.clearActiveCreation()
@@ -3702,21 +3755,33 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
                 lemonToast.warning(
                     'This version of PostHog AI chat cannot take file attachments. It gets a summary of the recording instead.'
                 )
-            } else if (recordingFile.size <= ATTACHMENT_MAX_SIZE_BYTES) {
-                actions.addFiles([recordingFile])
-            } else {
+            } else if (recordingFile.size > ATTACHMENT_MAX_SIZE_BYTES) {
                 lemonToast.warning(
                     'This recording is too large to attach as a file. PostHog AI gets a summary of it instead.'
                 )
             }
+            const requestId = uuid()
             if (values.effectivePhaiView === 'new') {
                 // The legacy chat does not create a task, so it leaves no chat to reopen.
-                actions.debugChatRequested(values.sessionRecordingId)
+                actions.debugChatRequested(values.sessionRecordingId, requestId)
             }
             // The side panel renders behind a fullscreen player.
             actions.setIsFullScreen(false)
-            actions.openSidePanel(SidePanelTab.Max, autoRunMaxPrompt(prompt))
+            const disposables = cache.disposables
+            const opened = openAiPrompt(prompt, {
+                isCancelled: () => disposables.isDisposed,
+                requestId,
+                files: recordingFile.size <= ATTACHMENT_MAX_SIZE_BYTES ? [recordingFile] : undefined,
+            })
             actions.reportRecordingDebuggedWithAI(values.currentPlayerTimeSeconds, promptEdited)
+            cache.debugHandoffInFlight = true
+            try {
+                if (!(await opened)) {
+                    discardDebugHandoff(props, requestId, debugReplayContextItems)
+                }
+            } finally {
+                cache.debugHandoffInFlight = false
+            }
         },
 
         exportRecordingToFile: async () => {
@@ -3872,19 +3937,25 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
         },
 
         setIsFullScreen: async ({ isFullScreen }) => {
+            const playerElement = props.playerRef?.current
             if (isFullScreen) {
-                const playerElement = props.playerRef?.current
                 if (playerElement && document.fullscreenElement === playerElement) {
                     // The browser refuses a request without a user gesture even for the element it already shows in
                     // fullscreen, and auto-advance to the next recording has no gesture.
                     return
                 }
+                if (playerElement && !canUseFullscreenApi(playerElement)) {
+                    fillWindowWithElement(playerElement)
+                    return
+                }
                 try {
-                    await props.playerRef?.current?.requestFullscreen()
+                    await playerElement?.requestFullscreen()
                 } catch (e) {
                     console.warn('Failed to enable native full-screen mode:', e)
                 }
-            } else if (document.fullscreenElement === props.playerRef?.current) {
+            } else if (playerElement && elementFillsWindow(playerElement)) {
+                stopFillingWindowWithElement(playerElement)
+            } else if (document.fullscreenElement === playerElement) {
                 await document.exitFullscreen()
             }
         },
@@ -4060,12 +4131,15 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
         // The browser sends no fullscreenchange event for an element that stays in fullscreen, so a new logic for
         // the next recording reads the state once. Comparing with the player's own element keeps a page that is
         // in fullscreen for another reason, such as a fullscreen dashboard, from turning the player fullscreen.
+        const playerElement = props.playerRef?.current
         if (
             props.keepFullScreenAcrossRecordings &&
-            props.playerRef?.current &&
-            document.fullscreenElement === props.playerRef.current
+            playerElement &&
+            (document.fullscreenElement === playerElement || elementFillsWindow(playerElement))
         ) {
             actions.setIsFullScreen(true)
+        } else if (playerElement && elementFillsWindow(playerElement)) {
+            stopFillingWindowWithElement(playerElement)
         }
 
         // Safety net: re-evaluate the buffering verdict at least this often. A recording stuck

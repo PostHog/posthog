@@ -8,7 +8,14 @@ import { PromiseScheduler } from '~/common/utils/promise-scheduler'
 
 import { HealthCheckResult, HealthCheckResultError, HealthCheckResultOk } from '../../../types'
 import { CdpConfig } from '../../config'
-import { CyclotronJobInvocation, CyclotronJobInvocationResult, CyclotronJobQueueKind } from '../../types'
+import {
+    CYCLOTRON_QUEUE_ROLES,
+    CyclotronJobInvocation,
+    CyclotronJobInvocationResult,
+    CyclotronJobQueueKind,
+    isEmailQueue,
+    queueToStore,
+} from '../../types'
 import { EncryptedFields } from '../../utils/encryption-utils'
 import { settleAllThenThrowFirst } from '../../utils/settle-all'
 import {
@@ -60,7 +67,7 @@ function priorityPersistedOnlyAcrossEmailQueueTransitions(
     invocation: CyclotronJobInvocation,
     fromQueue: string
 ): number | undefined {
-    return invocation.queue === 'email' || fromQueue === 'email' ? invocation.queuePriority : undefined
+    return isEmailQueue(invocation.queue) || isEmailQueue(fromQueue) ? invocation.queuePriority : undefined
 }
 
 async function settleBefore(deadline: number, work: Promise<unknown>): Promise<boolean> {
@@ -110,6 +117,7 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
             | 'CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS'
             | 'CDP_CYCLOTRON_BACKGROUND_DEPTH_CHECK'
             | 'CDP_CYCLOTRON_RELEASE_WRITE_RETRY'
+            | 'CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS'
             | 'CDP_SEALED_STATE_KEYS'
         > &
             Pick<CommonConfig, 'ENCRYPTION_SALT_KEYS'>
@@ -130,6 +138,7 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
             pool: { dbUrl: this.config.CYCLOTRON_NODE_DATABASE_URL },
             depthLimit: this.config.CYCLOTRON_SHARD_DEPTH_LIMIT,
             backgroundDepthCheck: this.config.CDP_CYCLOTRON_BACKGROUND_DEPTH_CHECK,
+            ...CYCLOTRON_QUEUE_ROLES,
         })
         await this.manager.connect()
     }
@@ -157,12 +166,14 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
         this.worker = this.createWorker({
             pool: { dbUrl: this.config.CYCLOTRON_NODE_DATABASE_URL },
             queueName: queue,
+            fairDequeueQueues: CYCLOTRON_QUEUE_ROLES.fairDequeueQueues,
             batchMaxSize: this.consumerBatchSize,
             pollDelayMs: this.config.CDP_CYCLOTRON_BATCH_DELAY_MS,
             pollDelayMaxMs: this.config.CDP_CYCLOTRON_BATCH_DELAY_MAX_MS,
             boundedPolls: this.config.CDP_CYCLOTRON_BOUNDED_POLLS,
             boundedFairDequeue: this.config.CDP_CYCLOTRON_BOUNDED_FAIR_DEQUEUE,
             releaseWriteRetry: this.config.CDP_CYCLOTRON_RELEASE_WRITE_RETRY,
+            releaseWriteRetryUntilLimitTeams: this.config.CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS,
             includeEmptyBatches: true,
         })
 
@@ -335,13 +346,6 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
         )
     }
 
-    public async findIdempotencyKey(id: string): Promise<CyclotronV2IdempotencyKey | null> {
-        if (!this.manager) {
-            throw new Error('CyclotronV2Manager not initialized')
-        }
-        return await this.manager.findIdempotencyKey(id)
-    }
-
     public async findIdempotencyKeys(ids: string[]): Promise<(CyclotronV2IdempotencyKey | null)[]> {
         if (!this.manager) {
             throw new Error('CyclotronV2Manager not initialized')
@@ -390,7 +394,7 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
                 ...encodeStateColumns(result.invocation),
                 scheduledAt: result.invocation.queueScheduledAt?.toJSDate(),
                 wakeOnPendingWake: acceptsPendingWake(result.invocation),
-                queueName: result.invocation.queue,
+                queueName: queueToStore(result.invocation),
                 priority: priorityPersistedOnlyAcrossEmailQueueTransitions(result.invocation, job.queueName),
             })
         }
@@ -443,11 +447,6 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
                 }
             })
         )
-    }
-
-    public async stillOwns(invocation: CyclotronJobInvocation): Promise<boolean> {
-        const job = this.pendingJobOf(invocation)
-        return job ? await job.stillOwned() : !invocation.queueLockId
     }
 
     public async heartbeatInvocations(invocations: CyclotronJobInvocation[]): Promise<void> {
