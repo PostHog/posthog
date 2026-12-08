@@ -120,6 +120,7 @@ import {
   classifyAgentError,
   isPromptTooLongError,
   isRetryableUpstreamErrorClassification,
+  providerSafetyRefusalCause,
   sanitizeAgentErrorCause,
 } from "../adapters/error-classification";
 import { isSupportedReasoningEffort } from "../adapters/reasoning-effort";
@@ -225,6 +226,7 @@ const agentErrorClassificationSchema = z.enum([
   "turn_ended_without_response",
   "subscription_usage_limit",
   "task_spend_limit",
+  "gateway_usage_limit",
   "upstream_request_rejected",
   "agent_error",
 ]) satisfies z.ZodType<AgentErrorClassification>;
@@ -3284,7 +3286,7 @@ export class AgentServer {
       classification === "turn_ended_without_response";
     const displayMessage = isUpstreamFailure
       ? UPSTREAM_PROVIDER_FAILURE_MESSAGE
-      : message || "Agent error";
+      : (providerSafetyRefusalCause(message) ?? (message || "Agent error"));
     const isInteractiveFollowup =
       phase === "followup" && this.getEffectiveMode(payload) === "interactive";
     const retryableFollowup = isTurnWithoutResponse && isInteractiveFollowup;

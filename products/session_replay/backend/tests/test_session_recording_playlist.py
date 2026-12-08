@@ -32,22 +32,29 @@ from posthog.settings import (
 from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.session_replay.backend.api.session_recording_playlist_api import (
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.contracts import (
+    PLAYLIST_COUNT_REDIS_PREFIX,
+    PlaylistNotFoundError,
+    PlaylistType,
+    PlaylistWrite,
+    PlaylistWriteRejectedError,
+)
+from products.session_replay.backend.facade.testing import produce_replay_summary
+from products.session_replay.backend.logic.playlist_counts import (
     MAX_SAVED_FILTER_SESSION_IDS_PER_PLAYLIST,
-    PLAYLIST_LIST_MAX_LIMIT,
-    _attach_empty_recordings_counts,
     _empty_saved_filters_counts,
+    attach_empty_recordings_counts,
     count_collection_recordings,
     precompute_recordings_counts,
 )
-from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX
-from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models import SessionRecording, SessionRecordingPlaylistItem
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 from products.session_replay.backend.models.session_recording_playlist import (
     SessionRecordingPlaylist,
     SessionRecordingPlaylistViewed,
 )
+from products.session_replay.backend.presentation.views.playlists import PLAYLIST_LIST_MAX_LIMIT
 from products.session_replay.backend.synthetic_playlists import ExpiringPlaylistSource
 
 TEST_BUCKET = "test_storage_bucket-ee.TestSessionRecordingPlaylist"
@@ -318,25 +325,94 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
                 "saved_filters_with_no_filters",
                 {"type": "filters"},
                 "You must provide a valid filters when creating a saved filter",
+                None,
             ],
             [
                 "collection_with_filters",
                 {"type": "collection", "filters": {"events": [{"id": "test"}]}},
                 "You cannot create a collection with filters",
+                None,
+            ],
+            [
+                "saved_filters_that_are_not_an_object",
+                {"type": "filters", "filters": [{"id": "test"}]},
+                "Filters must be an object.",
+                "filters",
             ],
         ]
     )
-    def test_rejects_invalid_filter_combinations(self, _name: str, playlist_data: dict, expected_error: str) -> None:
+    def test_rejects_invalid_filter_combinations(
+        self, _name: str, playlist_data: dict, expected_error: str, expected_attr: str | None
+    ) -> None:
         self._create_playlist(
             playlist_data,
             status.HTTP_400_BAD_REQUEST,
             expected_response_json={
-                "attr": None,
+                "attr": expected_attr,
                 "code": "invalid_input",
                 "detail": expected_error,
                 "type": "validation_error",
             },
         )
+
+    @parameterized.expand(
+        [
+            (
+                "pin",
+                lambda playlist, team, user: session_replay_api.add_recording_to_playlist(
+                    team_id=team.id, playlist=playlist, session_id="s1"
+                ),
+            ),
+            (
+                "unpin",
+                lambda playlist, team, user: session_replay_api.remove_recordings_from_playlist(
+                    team_id=team.id, playlist=playlist, session_ids=["s1"]
+                ),
+            ),
+            (
+                "counts",
+                lambda playlist, team, user: session_replay_api.playlist_with_counts(
+                    team=team, user=user, playlist=playlist
+                ),
+            ),
+            (
+                "recordings",
+                lambda playlist, team, user: session_replay_api.playlist_recordings(
+                    team=team, user=user, playlist=playlist, params={}, limit=10, offset=0
+                ),
+            ),
+        ]
+    )
+    def test_playlist_access_refuses_a_playlist_of_another_project(self, _name: str, access) -> None:
+        other_team = Team.objects.create(organization=self.organization)
+        short_id = self._create_playlist({"name": "other", "type": "collection"}).json()["short_id"]
+        playlist = session_replay_api.get_playlist(team_id=self.team.id, short_id=short_id)
+
+        with self.assertRaises(PlaylistNotFoundError):
+            access(playlist, other_team, self.user)
+        assert not SessionRecordingPlaylistItem.objects.exists()
+
+    @parameterized.expand([("pin", False), ("bulk_pin", True)])
+    def test_facade_pins_refuse_a_saved_filter_playlist(self, _name: str, bulk: bool) -> None:
+        short_id = self._create_playlist({"name": "f", "type": "filters", "filters": {"date_from": "-3d"}}).json()[
+            "short_id"
+        ]
+        playlist = session_replay_api.get_playlist(team_id=self.team.id, short_id=short_id)
+
+        with self.assertRaises(PlaylistWriteRejectedError):
+            if bulk:
+                session_replay_api.add_recordings_to_playlist(
+                    team_id=self.team.id, playlist=playlist, session_ids=["s1"]
+                )
+            else:
+                session_replay_api.add_recording_to_playlist(team_id=self.team.id, playlist=playlist, session_id="s1")
+        assert not SessionRecording.objects.filter(session_id="s1").exists()
+
+    def test_facade_writes_reject_filters_that_are_not_an_object(self) -> None:
+        write = PlaylistWrite(fields_set=frozenset({"type", "filters"}), type=PlaylistType.FILTERS, filters=["x"])
+
+        with self.assertRaises(PlaylistWriteRejectedError):
+            session_replay_api.create_playlist(team=self.team, user=self.user, was_impersonated=False, write=write)
 
     def test_can_create_many_playlists_without_n_plus_1(self):
         with self.assertNumQueries(11 * 50 + 1):
@@ -1787,26 +1863,6 @@ class TestPrecomputeRecordingsCounts(APIBaseTest):
             type=playlist_type,
         )
 
-    @parameterized.expand(
-        [
-            ("all_synthetic", "synthetic"),
-            ("empty_list", "empty"),
-        ]
-    )
-    def test_noop_paths_do_not_attach_prefetch_attrs(self, _name: str, scenario: str) -> None:
-        if scenario == "synthetic":
-            playlist = SessionRecordingPlaylist(team=self.team, type="collection")
-            playlist._is_synthetic = True  # type: ignore[attr-defined]
-            playlists: list[SessionRecordingPlaylist] = [playlist]
-        else:
-            playlists = []
-
-        precompute_recordings_counts(playlists, self.user, self.team)
-
-        for playlist in playlists:
-            assert not hasattr(playlist, "_prefetched_collection_count")
-            assert not hasattr(playlist, "_prefetched_saved_filters_count")
-
     def test_collection_with_items_attaches_count(self) -> None:
         playlist = self._make_playlist("with items")
         for session_id in ["s1", "s2", "s3"]:
@@ -1920,7 +1976,7 @@ class TestPrecomputeRecordingsCounts(APIBaseTest):
     def test_redis_mget_failure_degrades_without_raising(self) -> None:
         playlist = self._make_playlist("redis down")
 
-        with patch("products.session_replay.backend.api.session_recording_playlist_api.get_client") as mock_get_client:
+        with patch("products.session_replay.backend.logic.playlist_counts.get_client") as mock_get_client:
             mock_redis = MagicMock()
             mock_redis.mget.side_effect = RuntimeError("redis unavailable")
             mock_get_client.return_value = mock_redis
@@ -1949,31 +2005,23 @@ class TestPrecomputeRecordingsCounts(APIBaseTest):
     @parameterized.expand(
         [
             ("sets_defaults", "default", {"count": None, "watched_count": None}, True),
-            ("skips_synthetic", "synthetic", None, False),
             ("preserves_existing_attrs", "preexisting", {"count": 5, "watched_count": 1}, False),
         ]
     )
-    def test_attach_empty_recordings_counts(
+    def testattach_empty_recordings_counts(
         self,
         _name: str,
         scenario: str,
-        expected_collection_count: dict | None,
+        expected_collection_count: dict,
         expect_saved_filters_default: bool,
     ) -> None:
-        if scenario == "synthetic":
-            playlist = SessionRecordingPlaylist(team=self.team, type="collection")
-            playlist._is_synthetic = True  # type: ignore[attr-defined]
-        else:
-            playlist = self._make_playlist(scenario)
-            if scenario == "preexisting":
-                playlist._prefetched_collection_count = {"count": 5, "watched_count": 1}  # type: ignore[attr-defined]
+        playlist = self._make_playlist(scenario)
+        if scenario == "preexisting":
+            playlist._prefetched_collection_count = {"count": 5, "watched_count": 1}  # type: ignore[attr-defined]
 
-        _attach_empty_recordings_counts([playlist])
+        attach_empty_recordings_counts([playlist])
 
-        if expected_collection_count is None:
-            assert not hasattr(playlist, "_prefetched_collection_count")
-        else:
-            assert playlist._prefetched_collection_count == expected_collection_count  # type: ignore[attr-defined]
+        assert playlist._prefetched_collection_count == expected_collection_count  # type: ignore[attr-defined]
 
         if expect_saved_filters_default:
             assert playlist._prefetched_saved_filters_count == _empty_saved_filters_counts()  # type: ignore[attr-defined]

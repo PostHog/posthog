@@ -15,6 +15,7 @@ from rest_framework import status
 
 from posthog.schema import EventsQuery
 
+from posthog.api.personal_api_key import roll_personal_api_key_and_notify
 from posthog.auth import PersonalAPIKeyAuthentication
 from posthog.constants import AvailableFeature
 from posthog.helpers.dev_api_key import get_local_dev_api_key_value
@@ -637,6 +638,24 @@ class TestPersonalAPIKeysAPI(APIBaseTest):
         key.refresh_from_db()
         assert key.expires_at == expected_expires_at
         assert (key.secure_value == original_secure_value) == (expected_status == 400)
+
+    @parameterized.expand([("owner_narrows_the_scopes", False), ("owner_rolls_the_key", True)])
+    def test_roll_and_notify_reads_the_key_again_under_lock(self, _name: str, owner_rolls: bool) -> None:
+        key = PersonalAPIKey.objects.create(
+            user=self.user, label="Leaked", secure_value=hash_key_value(generate_random_token_personal()), scopes=["*"]
+        )
+        stale = PersonalAPIKey.objects.get(pk=key.pk)
+        since = timezone.now()
+        PersonalAPIKey.objects.filter(pk=key.pk).update(
+            scopes=["insight:read"], last_rolled_at=since if owner_rolls else None
+        )
+
+        rolled = roll_personal_api_key_and_notify(stale, "", notify=False, skip_if_rolled_since=since)
+
+        current = PersonalAPIKey.objects.get(pk=key.pk)
+        assert rolled is not owner_rolls
+        assert current.scopes == ["insight:read"]
+        assert (current.secure_value != key.secure_value) is not owner_rolls
 
 
 class TestPersonalAPIKeysAPIValidation(APIBaseTest):

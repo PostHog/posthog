@@ -6931,6 +6931,11 @@
                     "$ref": "#/definitions/BIPaneSettings",
                     "description": "Split the returned groups into charts using these ordered dimension IDs."
                 },
+                "pivotInitialState": {
+                    "description": "Initial state of row and column groups, including on dashboard tiles. Unset means expanded.",
+                    "enum": ["expanded", "collapsed"],
+                    "type": "string"
+                },
                 "querySnapshot": {
                     "$ref": "#/definitions/HogQLQuery",
                     "description": "Executable catalog query snapshot. Dates and grouping belong to the definition, not the shelves."
@@ -20766,6 +20771,10 @@
                 "showAnnotations": {
                     "type": "boolean"
                 },
+                "showLastPointAsIncomplete": {
+                    "description": "Dashes each line and area series into its last point, for a last row whose period is still in progress.",
+                    "type": "boolean"
+                },
                 "showLegend": {
                     "type": "boolean"
                 },
@@ -33832,6 +33841,10 @@
                 "formatCsvAllowDoubleQuotes": {
                     "type": "boolean"
                 },
+                "ignoreUnreadColumnSkipIndexes": {
+                    "description": "On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change.",
+                    "type": "boolean"
+                },
                 "inCohortVia": {
                     "enum": ["auto", "leftjoin", "subquery", "leftjoin_conjoined"],
                     "type": "string"
@@ -33839,6 +33852,10 @@
                 "inlineCohortCalculation": {
                     "enum": ["off", "auto", "always"],
                     "type": "string"
+                },
+                "keepBotClassificationOutOfPrewhere": {
+                    "description": "Print the other filters of an events read as an explicit `PREWHERE` when its WHERE filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), so ClickHouse evaluates the classification after them and does not prepare it again for every part it reads. The rows returned do not change. A read that keeps only bots reads the columns it selects for every row the other filters keep.",
+                    "type": "boolean"
                 },
                 "materializationMode": {
                     "enum": ["auto", "legacy_null_as_string", "legacy_null_as_null", "disabled"],
@@ -41092,7 +41109,8 @@
                 "spend_without_conversions",
                 "striking_distance",
                 "keyword_tracking",
-                "conversion_mismatch"
+                "conversion_mismatch",
+                "search_settings"
             ],
             "type": "string"
         },
@@ -44724,6 +44742,11 @@
                     "default": "last",
                     "description": "How scalar panels and legend calcs collapse a series to one number."
                 },
+                "statGoodDirection": {
+                    "$ref": "#/definitions/MetricsStatGoodDirection",
+                    "default": "up",
+                    "description": "`stat` display only: which direction of change counts as good, which sets the change pill's color."
+                },
                 "statSparkline": {
                     "default": true,
                     "description": "`stat` display only: whether a graph of the series shows under the value.",
@@ -45243,6 +45266,10 @@
         "MetricsReducer": {
             "description": "How a series collapses to one number for the scalar panels and legend calcs.",
             "enum": ["last", "mean", "min", "max", "sum", "delta"],
+            "type": "string"
+        },
+        "MetricsStatGoodDirection": {
+            "enum": ["up", "down"],
             "type": "string"
         },
         "MetricsStatSummary": {
@@ -61492,6 +61519,9 @@
                 },
                 "shuffleQuestions": {
                     "type": "boolean"
+                },
+                "skipButtonText": {
+                    "type": "string"
                 },
                 "surveyPopupDelaySeconds": {
                     "type": "number"

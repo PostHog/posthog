@@ -14,7 +14,9 @@ from temporalio.testing import ActivityEnvironment
 from posthog.models import Organization, Team
 
 from products.exports.backend.models.exported_asset import ExportedAsset
-from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity import (
+    call_scanner_provider_activity,
+)
 from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file_activity
 from products.replay_vision.backend.temporal.activities.upload_video_to_gemini import (
     _write_and_upload,
@@ -232,7 +234,7 @@ class TestGeminiErrorRedaction:
     @pytest.mark.asyncio
     async def test_provider_activity_redacts_the_error_body(self) -> None:
         with patch(
-            "products.replay_vision.backend.temporal.activities.call_scanner_provider._call_scanner_provider",
+            "products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity._call_scanner_provider",
             side_effect=APIError(400, self._BODY),
         ):
             with pytest.raises(ScannerFailureError) as exc_info:
@@ -267,7 +269,7 @@ class TestGeminiErrorRedaction:
         # A dropped connection has no HTTP response, so it would otherwise escape unclassified and land as
         # internal_error with contact-support copy for what is a retryable provider outage.
         with patch(
-            "products.replay_vision.backend.temporal.activities.call_scanner_provider._call_scanner_provider",
+            "products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity._call_scanner_provider",
             side_effect=httpx.ConnectError("connection reset by peer"),
         ):
             with pytest.raises(ScannerFailureError) as exc_info:

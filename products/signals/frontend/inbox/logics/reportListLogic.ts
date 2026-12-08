@@ -816,6 +816,7 @@ export const reportListLogic = kea<reportListLogicType>([
                     const firstPageRequestId = cache.firstPageRequestId
                     const current = values.reportsResponse?.results ?? []
                     // nosemgrep: prefer-codegen-api-namespaced-signals -- the Inbox renders the handwritten SignalReport. The generated report type is wider (string status and priority, read-only arrays), so the list calls move to generated types together with the Inbox.
+                    // oxlint-disable-next-line react-doctor/async-defer-await
                     const response = await api.signalReports.list({
                         ...listRequestParams(params),
                         offset: current.length,

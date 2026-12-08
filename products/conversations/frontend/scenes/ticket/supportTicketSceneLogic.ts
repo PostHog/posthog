@@ -102,6 +102,8 @@ import { DELETE_TICKET_DESCRIPTION, deleteTicketTitle } from './deleteTicketCopy
 import { changedTicketFields } from './ticketFieldChanges'
 
 const MESSAGE_POLL_INTERVAL = 5000 // 5 seconds
+// A request that never settles must not stop the polling for good.
+const MESSAGE_LOAD_STALE_MS = 30000
 const AI_RERUN_POLL_INTERVAL = 10000
 // Thirty minutes of polling, which is how long the server treats a run as live.
 const AI_RERUN_MAX_POLLS = 180
@@ -138,6 +140,11 @@ function classifySendFailure(error: any): UnconfirmedSendReason {
     return null
 }
 
+/** Whether a poll tick starts a request. It waits while an earlier request is still running. */
+export function shouldPollMessages(loadInFlightSince: number | null | undefined, now: number): boolean {
+    return !loadInFlightSince || now - loadInFlightSince > MESSAGE_LOAD_STALE_MS
+}
+
 function startMessagePolling(
     cache: Record<string, any>,
     actions: { loadMessages: () => void; pollDiscussionThread: () => void }
@@ -153,7 +160,9 @@ function startMessagePolling(
         }
         refreshOnSetup = true
         const intervalId = setInterval(() => {
-            actions.loadMessages()
+            if (shouldPollMessages(cache.messageLoadInFlightSince, Date.now())) {
+                actions.loadMessages()
+            }
             // A discussion is a slower conversation than the ticket itself, and a Slack
             // reply landing a few seconds late costs nothing — so it rides the same timer
             // at a fraction of the rate rather than starting a second one.
@@ -1574,24 +1583,35 @@ export const supportTicketSceneLogic = kea<supportTicketSceneLogicType>([
                 actions.setMessages([])
                 return
             }
-            const revision = ++cache.messageRevision
+            const revision = cache.messageRevision
+            const loadSeq = (cache.messageLoadSeq = (cache.messageLoadSeq ?? 0) + 1)
+            cache.messageLoadInFlightSince = Date.now()
             const ticketId = values.ticket.id
             try {
                 const response = await api.comments.list({
                     scope: 'conversations_ticket',
                     item_id: ticketId,
                 })
-                if (cache.messageRevision !== revision || values.ticket?.id !== ticketId) {
-                    // setMessages replaces the list wholesale, so a poll that started before a
-                    // newer load or a local write must not apply its older snapshot.
+                // setMessages replaces the list wholesale, so a response must not apply an older
+                // snapshot over a local write or over the response of a later request. A later
+                // request that is still running does not count: when every response takes longer
+                // than the poll interval, that rule would discard all of them.
+                const isOutdated =
+                    cache.messageRevision !== revision || (cache.lastAppliedMessageLoadSeq ?? 0) > loadSeq
+                if (isOutdated || values.ticket?.id !== ticketId) {
                     actions.setMessagesLoading(false)
                     return
                 }
+                cache.lastAppliedMessageLoadSeq = loadSeq
                 // Reverse to show oldest first (bottom = newest)
                 actions.setMessages((response.results || []).reverse())
             } catch {
                 lemonToast.error('Failed to load messages')
                 actions.setMessagesLoading(false)
+            } finally {
+                if (cache.messageLoadSeq === loadSeq) {
+                    cache.messageLoadInFlightSince = null
+                }
             }
         },
         loadOlderMessages: async () => {
