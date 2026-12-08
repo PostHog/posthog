@@ -530,6 +530,7 @@ export interface NotificationSettings {
     organization_member_join_email_disabled?: Record<string, boolean>
     realtime_notifications_disabled?: Record<string, Record<string, boolean>>
     pipeline_notifications_disabled?: Record<string, boolean>
+    messaging_failures_disabled?: Record<string, boolean>
     task_comments_slack_dm?: boolean
 }
 
@@ -3922,6 +3923,7 @@ export interface Survey extends WithAccessControl {
             introScreenButtonText?: string
             submitButtonText?: string
             backButtonText?: string
+            skipButtonText?: string
         }
     > | null
 }
@@ -4005,6 +4007,7 @@ export interface SurveyAppearance {
     surveyPopupDelaySeconds?: number
     allowGoBack?: boolean
     backButtonText?: string
+    skipButtonText?: string
     // widget only
     widgetType?: SurveyWidgetType
     widgetSelector?: string
@@ -6021,6 +6024,7 @@ export enum ActivityScope {
     RECOMMENDATION_RESOLUTION = 'RecommendationResolution',
     SANDBOX_ENVIRONMENT = 'SandboxEnvironment',
     SANDBOX_CUSTOM_IMAGE = 'SandboxCustomImage',
+    AUTORESEARCH_PROJECT_SETTINGS = 'AutoresearchProjectSettings',
 }
 
 export type CommentType = {

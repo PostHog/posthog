@@ -48,7 +48,6 @@ import { ScannerBudget } from './components/ScannerBudget'
 import { ScannerDraftStatus } from './components/ScannerDraftStatus'
 import { ScannerGoalFlow } from './components/ScannerGoalFlow'
 import { ScannerGoalOverview } from './components/ScannerGoalOverview'
-import { ScannerScopeField } from './components/ScannerScopeField'
 import { ScannerTriggers } from './components/ScannerTriggers'
 import { ScannerTypeConfigEditor } from './components/ScannerTypeConfigEditor'
 import { leaveScannerEditor, replayScannerLogic } from './replayScannerLogic'
@@ -98,7 +97,7 @@ const STEP_HEADERS: Record<
     },
     configure: {
         hedgehog: <HedgehogTrenchcoat className="h-16 sm:h-24 w-auto shrink-0" />,
-        title: 'Configure your scanner',
+        title: 'Tell it what to look for',
         subtitle: 'What it looks for and how it analyzes recordings.',
     },
     triggers: {
@@ -108,18 +107,14 @@ const STEP_HEADERS: Record<
     },
     budget: {
         hedgehog: <HedgehogMoney className="h-16 sm:h-24 w-auto shrink-0" />,
-        title: 'Set your budget',
+        title: 'Set sampling and limits',
         subtitle: 'How much of the matching traffic to scan, and what to spend on it.',
     },
-}
-const RECORDINGS_FIRST_STEP_TITLES: Partial<Record<keyof typeof STEP_HEADERS, string>> = {
-    configure: 'Tell it what to look for',
-    budget: 'Set sampling and limits',
 }
 
 export function ScannerEditorSceneComponent(): JSX.Element {
     // Read before the loading return, so every entry into a new scanner reports the experiment exposure.
-    const { scannerId, step, isNew, recordingsFirst, steps, stepperSteps } = useValues(scannerEditorSceneLogic)
+    const { scannerId, step, isNew, steps, stepperSteps } = useValues(scannerEditorSceneLogic)
     const { searchParams } = useValues(router)
     // Reached a form step by clicking Edit on the goal overview: the overview is home, not a wizard
     // stop, so the linear stepper is hidden and the footer returns there instead of marching on.
@@ -161,7 +156,7 @@ export function ScannerEditorSceneComponent(): JSX.Element {
         const next = nextScannerEditorStep(step, steps)
         if (
             next &&
-            advancesWithoutSubmit(step, recordingsFirst, {
+            advancesWithoutSubmit(step, {
                 ...scannerValidationErrors,
                 duration: durationValidationError,
             })
@@ -176,7 +171,7 @@ export function ScannerEditorSceneComponent(): JSX.Element {
         if (isScannerSubmitting) {
             return
         }
-        const stepOrder = scannerEditorStepOrder(recordingsFirst)
+        const stepOrder = scannerEditorStepOrder()
         if (stepOrder[next] > stepOrder[step]) {
             if (step === 'goal') {
                 router.actions.push(urls.replayVisionScannerDetails(scannerId))
@@ -252,23 +247,16 @@ export function ScannerEditorSceneComponent(): JSX.Element {
                             enableFormOnSubmit
                             className="max-w-4xl w-full mx-auto"
                             // Enter must act like Next, or the recordings step would flag the prompt it comes before.
-                            {...(recordingsFirst
-                                ? {
-                                      onSubmit: (event: FormEvent<HTMLFormElement>) => {
-                                          event.preventDefault()
-                                          advance()
-                                      },
-                                  }
-                                : {})}
+                            onSubmit={(event: FormEvent<HTMLFormElement>) => {
+                                event.preventDefault()
+                                advance()
+                            }}
                         >
                             <div className="bg-bg-light border rounded-lg shadow-sm p-4 sm:p-6 flex flex-col gap-6 [&_.Field--error_.input-like]:!border-danger">
                                 <div className="flex items-center gap-3">
                                     {STEP_HEADERS[step].hedgehog}
                                     <div>
-                                        <div className="text-base font-semibold">
-                                            {(recordingsFirst && RECORDINGS_FIRST_STEP_TITLES[step]) ||
-                                                STEP_HEADERS[step].title}
-                                        </div>
+                                        <div className="text-base font-semibold">{STEP_HEADERS[step].title}</div>
                                         <div className="text-sm text-muted">{STEP_HEADERS[step].subtitle}</div>
                                     </div>
                                 </div>
@@ -371,8 +359,6 @@ function ConfigureStep(): JSX.Element {
 
     return (
         <div className="flex flex-col gap-4">
-            {scannerScope && scanner.scanner_type !== 'experiment' ? <ScannerScopeField scannerId={scannerId} /> : null}
-
             {isNew && goalDraft?.rationale ? (
                 <div
                     className="flex items-start gap-2 rounded border border-[var(--color-ai)] p-3 text-sm"

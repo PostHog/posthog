@@ -109,6 +109,16 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "links": "Identifiers of the related circle and role.",
         },
     },
+    "organizations": {
+        "description": "A GlassFrog organization that the API key can access.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier for the organization.",
+            "name": "Name of the organization.",
+            "preferred_locale": "Preferred locale of the organization.",
+            "links": "Identifiers of the circles in the organization.",
+        },
+    },
     "people": {
         "description": "A person (member) in the organization.",
         "docs_url": _DOCS_URL,
@@ -215,6 +225,15 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "is_resolved": "Whether the tension is resolved.",
             "processed": "Whether the tension has been processed.",
             "links": "Identifiers of the related person, circle, impacted role, and proposal.",
+        },
+    },
+    "triggers": {
+        "description": "A trigger: a when-then rule attached to a role or a person.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique identifier for the trigger.",
+            "type": "Type of the trigger.",
+            "description": "Text describing the trigger.",
         },
     },
 }

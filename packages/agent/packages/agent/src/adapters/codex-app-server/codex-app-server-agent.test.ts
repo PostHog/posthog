@@ -2777,7 +2777,10 @@ describe("CodexAppServerAgent", () => {
       turn: { id: "turn_1", status: "failed" },
     });
 
-    expect((await done).stopReason).toBe("refusal");
+    expect(await done).toMatchObject({
+      stopReason: "refusal",
+      _meta: { errorCategory: "upstream_request_rejected" },
+    });
     expect(sessionUpdates).toContainEqual({
       sessionId: "t",
       update: {
@@ -2959,28 +2962,51 @@ describe("CodexAppServerAgent", () => {
     vi.useRealTimers();
   });
 
-  it("settles a failed completion when Codex omits turn/started", async () => {
-    vi.useFakeTimers();
-    const stub = makeStubRpc({ "thread/start": { thread: { id: "t" } } });
-    const { client } = makeFakeClient();
-    const agent = new CodexAppServerAgent(client, {
-      processOptions: { binaryPath: "/x/codex" },
-      rpcFactory: stub.factory,
-    });
+  it.each([
+    [undefined, "agent_error"],
+    [
+      "Stream error: this example prompt was flagged for potentially high-risk cyber activity.",
+      "upstream_request_rejected",
+    ],
+    [
+      "Stream error: private prompt text saying rate limit exceeded was flagged for potentially high-risk cyber activity.",
+      "upstream_request_rejected",
+    ],
+  ])(
+    "settles a failed completion with cause %j as a %s refusal when Codex omits turn/started",
+    async (cause, errorCategory) => {
+      vi.useFakeTimers();
+      const stub = makeStubRpc({ "thread/start": { thread: { id: "t" } } });
+      const { client, sessionUpdates } = makeFakeClient();
+      const agent = new CodexAppServerAgent(client, {
+        processOptions: { binaryPath: "/x/codex" },
+        rpcFactory: stub.factory,
+      });
 
-    await agent.newSession({ cwd: "/r" } as unknown as NewSessionRequest);
-    const done = agent.prompt({
-      sessionId: "t",
-      prompt: [{ type: "text", text: "go" }],
-    } as unknown as PromptRequest);
-    stub.emit("turn/completed", {
-      turn: { id: "turn_1", status: "failed" },
-    });
+      await agent.newSession({ cwd: "/r" } as unknown as NewSessionRequest);
+      const done = agent.prompt({
+        sessionId: "t",
+        prompt: [{ type: "text", text: "go" }],
+      } as unknown as PromptRequest);
+      stub.emit("turn/completed", {
+        turn: {
+          id: "turn_1",
+          status: "failed",
+          ...(cause ? { error: { message: cause } } : {}),
+        },
+      });
 
-    await vi.advanceTimersByTimeAsync(250);
-    await expect(done).resolves.toMatchObject({ stopReason: "refusal" });
-    vi.useRealTimers();
-  });
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(done).resolves.toMatchObject({
+        stopReason: "refusal",
+        _meta: { errorCategory },
+      });
+      expect(JSON.stringify(sessionUpdates)).not.toContain(
+        "private prompt text",
+      );
+      vi.useRealTimers();
+    },
+  );
 
   it("keeps the retried cause when the retries run out", async () => {
     vi.useFakeTimers();

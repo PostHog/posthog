@@ -24,6 +24,7 @@ export function SceneMenuBarSlotProvider({ children }: PropsWithChildren): JSX.E
     const [slot, setSlot] = useState<HTMLElement | null>(null)
     const [filled, setFilled] = useState(false)
     return (
+        // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
         <SceneMenuBarSlotContext.Provider value={{ slot, setSlot, filled, setFilled }}>
             {children}
         </SceneMenuBarSlotContext.Provider>

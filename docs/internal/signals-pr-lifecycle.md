@@ -296,6 +296,11 @@ With `signals-research-reviewer-selection` enabled, project context, report evid
 
 With `signals-default-owner-fallback` enabled, a report that still has no reviewers when its inbox notification settles goes to a default owner. It runs only where Self-driving cannot read the team's code, meaning no GitHub installation, none that still reaches a repository, or none healthy enough to use. Where a repository is in reach, commit history names a relevant reviewer often enough that a report with no reviewers is left unassigned instead. The candidates are, in order: the configured owners of the scout that authored the report, then whoever enabled or created that scout, the person who activated Self-driving, the people who enabled a signal source, and finally the organization's owner and admins. Each candidate must be an active member with project access when the fallback runs. The entry carries `is_default_owner` and shows as "Default owner". It never selects the autostart task identity. The fallback does not run on a report whose reviewers a person already edited, on a report that already had a default owner, or on a report that its scout keeps out of the inbox. When a person removes a default owner, no scout correction note is sent and the reviewer-corrections profile does not show the removal.
 
+## Writing-style prompt variants
+
+Scout report authoring, report research, and automatic implementation prompts can render writing instructions from a resolved scout experiment. Define the text for each named section in the experiment registry. A section uses its standard instruction when the assignment has no override. An empty override omits that instruction. Every exposed arm renders its selected instruction near the end so control and treatment share the cached prefix.
+Report research and automatic implementation resolve the project's arms themselves, under the `pipeline:report-research` and `pipeline:implementation` audiences in place of a skill name. So a fleet-wide experiment reaches them, and an experiment limited to named scouts does not. They send no exposure: only a scout run counts a project as exposed.
+
 ## Repository selection
 
 For reports built from GitHub issues, the issue repository is a default when it is an eligible candidate.
@@ -385,13 +390,17 @@ It also reads relevant notes, older activity logs when available, and `reviewer:
 Corrections apply only to the affected area. Research does not save its own choices as reviewer memory.
 Research and scouts check each candidate against the affected behavior or entity.
 For code reports, they inspect specific ownership rules and substantive implementation or review work.
-When no exact owner is known, scouts route to one best match: first a project member with a substantive change to the affected file, then one member of the team that owns the path or product.
+When no exact owner is known, scouts route to a best match: first a project member with a substantive change to the affected file, then a member of the team that owns the path or product. When two or three members have comparable best-match evidence, scouts name each of them, strongest first.
 The saved reason identifies this as a best match and names the signal.
 A best-match reviewer receives the report, but autostart never runs as that reviewer.
 For teams in the reviewer-selection trial, autostart never runs as any reviewer a scout picked. It uses the team fallback runner instead.
 Broad directory activity, commit counts, mechanical changes, and team roster order alone do not establish responsibility or qualify for the fallback.
 Each reason names the affected behavior and cites its source. Responsibility and review expertise are distinct reasons to include someone.
-Recipients are ordered by relevance, with at most three. Scouts return none only when no relevant signal exists or human corrections exclude every candidate.
+Recipients are ordered by relevance, with at most three. The first recipient is the person most responsible for the affected work and meets the full evidence bar.
+When two or three valid people would want to know about a report, research and scouts name them all, because a report that reaches more than one person is more likely to be seen.
+An additional recipient needs a concrete, current reason to want to know, which is a lower bar than ownership: a recent substantive change to or review of the affected file or component, membership of the owning team with recent activity in that area, ownership of a directly affected entity, or a human correction that routed similar work to them.
+An old change with no current activity does not qualify, and nobody is added only to reach a number.
+Scouts return none only when no relevant signal exists or human corrections exclude every candidate.
 
 A missing, malformed, or entirely ineligible decision retains valid existing recipients and records a failed selection.
 An explicit empty decision clears automatic recipients while preserving pins and confirmed lists.
@@ -483,7 +492,7 @@ Self-removal alone does not establish an ownership change or a global exclusion.
 Agents must not turn their own repeated selections into ownership evidence.
 
 Compare selection before and after prompt changes with the same saved inputs and model.
-The invented cases in `products/signals/backend/report_generation/fixtures/reviewer_selection_cases.json` cover specific ownership, team members, weak evidence, multiple roles, and scoped corrections.
+The invented cases in `products/signals/backend/report_generation/fixtures/reviewer_selection_cases.json` cover specific ownership, team members, weak evidence, multiple roles, additional recipients on the lower bar, and scoped corrections.
 The cases with and without feedback differ only in the available correction. An unrelated correction must not change the selection.
 Check both the selected people and the sources cited in their reasons. Do not expose expected results to the model.
 A comparison with supplied evidence tests selection judgment, not whether an agent can find that evidence through tools.

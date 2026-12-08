@@ -77,6 +77,7 @@ class TestPagination:
             ("teams", "/v2/teams", {"data": [{"id": "t1"}, {"id": "t2"}]}),
             ("maintenance", "/v1/maintenance", {"data": [{"id": "t1"}, {"id": "t2"}]}),
             ("heartbeats", "/v2/heartbeats", {"data": {"heartbeats": [{"name": "t1"}, {"name": "t2"}]}}),
+            ("alert_policies", "/v2/policies/alert", {"data": [{"id": "t1"}, {"id": "t2"}]}),
         ],
     )
     def test_single_page_endpoint_reads_rows_under_its_selector(
@@ -153,14 +154,23 @@ class TestFanout:
         assert [(row["incident_id"], row["id"]) for row in result.rows] == [("inc-1", "e1"), ("inc-1", "e2")]
         assert result.saved_states == []
 
-    @pytest.mark.parametrize("endpoint,text_field", [("alert_logs", "log"), ("alert_notes", "note")])
-    def test_alert_child_follows_each_alerts_next_link(self, endpoint: str, text_field: str) -> None:
-        child_path = f"/v2/alerts/a1/{endpoint.removeprefix('alert_')}"
+    @pytest.mark.parametrize(
+        "endpoint,parent_path,child_path,parent_key,text_field",
+        [
+            ("alert_logs", "/v2/alerts", "/v2/alerts/p1/logs", "alert_id", "log"),
+            ("alert_notes", "/v2/alerts", "/v2/alerts/p1/notes", "alert_id", "note"),
+            ("incident_logs", "/v1/incidents", "/v1/incidents/p1/logs", "incident_id", "log"),
+            ("incident_notes", "/v1/incidents", "/v1/incidents/p1/notes", "incident_id", "note"),
+        ],
+    )
+    def test_child_follows_each_parents_next_link(
+        self, endpoint: str, parent_path: str, child_path: str, parent_key: str, text_field: str
+    ) -> None:
         next_url = f"https://api.opsgenie.com{child_path}?offset=o1&direction=next&limit=100&order=asc"
         result = _driver().run(
             endpoint,
             [
-                _page([{"id": "a1"}]),
+                _page([{"id": "p1"}]),
                 ScriptedResponse(json={"data": [{"offset": "o1", text_field: "first"}], "paging": {"next": next_url}}),
                 ScriptedResponse(
                     json={"data": [{"offset": "o2", text_field: "second"}], "paging": {"first": next_url}}
@@ -169,28 +179,36 @@ class TestFanout:
         )
 
         assert result.raised is None
-        assert result.paths == ["/v2/alerts", child_path, child_path]
+        assert result.paths == [parent_path, child_path, child_path]
         assert result.requests[0].param("sort") == "createdAt"
         assert result.requests[1].param("order") == "asc"
         assert result.requests[1].param("direction") == "next"
         assert result.params("offset") == ["0", None, "o1"]
-        assert [(row["alert_id"], row["offset"]) for row in result.rows] == [("a1", "o1"), ("a1", "o2")]
+        assert [(row[parent_key], row["offset"]) for row in result.rows] == [("p1", "o1"), ("p1", "o2")]
 
     @pytest.mark.parametrize(
         "endpoint,child_row,key_fields,expected_key",
         [
-            ("alert_logs", {"offset": "o1", "log": "created"}, ("alert_id", "offset"), ("a2", "o1")),
-            ("alert_notes", {"offset": "o1", "note": "rollback started"}, ("alert_id", "offset"), ("a2", "o1")),
+            ("alert_logs", {"offset": "o1", "log": "created"}, ("alert_id", "offset"), ("p2", "o1")),
+            ("alert_notes", {"offset": "o1", "note": "rollback started"}, ("alert_id", "offset"), ("p2", "o1")),
             (
                 "alert_recipients",
                 {"user": {"id": "u1", "username": "a@example.com"}, "state": "action", "method": "Acknowledge"},
                 ("alert_id", "user_id", "username"),
-                ("a2", "u1", "a@example.com"),
+                ("p2", "u1", "a@example.com"),
             ),
-            ("alert_recipients", {"state": "notactive", "method": ""}, ("alert_id", "user_id"), ("a2", None)),
+            ("alert_recipients", {"state": "notactive", "method": ""}, ("alert_id", "user_id"), ("p2", None)),
+            ("incident_logs", {"offset": "o1", "log": "Incident resolved"}, ("incident_id", "offset"), ("p2", "o1")),
+            ("incident_notes", {"offset": "o1", "note": "paged db team"}, ("incident_id", "offset"), ("p2", "o1")),
+            (
+                "user_contacts",
+                {"id": "c1", "method": "sms", "to": "1-5550100", "status": {"enabled": True}},
+                ("user_id", "id", "method"),
+                ("p2", "c1", "sms"),
+            ),
         ],
     )
-    def test_alert_child_skips_alert_deleted_after_listing(
+    def test_child_skips_parent_deleted_after_listing(
         self,
         endpoint: str,
         child_row: dict[str, Any],
@@ -200,8 +218,8 @@ class TestFanout:
         result = _driver().run(
             endpoint,
             [
-                _page([{"id": "gone"}, {"id": "a2"}]),
-                ScriptedResponse(status=404, json={"message": "Alert does not exist"}),
+                _page([{"id": "gone"}, {"id": "p2"}]),
+                ScriptedResponse(status=404, json={"message": "Not found"}),
                 ScriptedResponse(json={"data": [child_row]}),
             ],
         )

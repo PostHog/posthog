@@ -274,6 +274,14 @@ from products.signals.backend.report_read_state import (
     ReportReadStateResponseSerializer,
     report_read_states,
 )
+from products.signals.backend.report_relationships import (
+    RELATIONSHIP_PAGE_DEFAULT_LIMIT,
+    RELATIONSHIP_PAGE_MAX_LIMIT,
+    ReportRelationshipPage,
+    ReportRelationshipSummary,
+    relationship_summaries,
+    report_relationship_page,
+)
 from products.signals.backend.report_repository import update_report_repository
 from products.signals.backend.report_search import (
     DEFAULT_CREATED_AFTER_DAYS as REPORT_SEARCH_DEFAULT_CREATED_AFTER_DAYS,
@@ -1489,6 +1497,25 @@ class SignalReportPlanStepAddRequestSerializer(serializers.Serializer):
     )
     reason = serializers.CharField(
         required=False, allow_blank=True, max_length=MAX_REPORT_LINK_REASON_LENGTH, help_text=_PLAN_STEP_REASON_HELP
+    )
+
+
+class SignalReportRetrieveQuerySerializer(serializers.Serializer):
+    relationships_offset = serializers.IntegerField(
+        required=False,
+        default=0,
+        min_value=0,
+        help_text="Where the page of `relationships` starts. Pass the previous page's `relationships.next_offset`.",
+    )
+    relationships_limit = serializers.IntegerField(
+        required=False,
+        default=RELATIONSHIP_PAGE_DEFAULT_LIMIT,
+        min_value=1,
+        max_value=RELATIONSHIP_PAGE_MAX_LIMIT,
+        help_text=(
+            f"How many links one page of `relationships` holds. Defaults to {RELATIONSHIP_PAGE_DEFAULT_LIMIT}, "
+            f"at most {RELATIONSHIP_PAGE_MAX_LIMIT}."
+        ),
     )
 
 
@@ -3668,7 +3695,13 @@ class SignalReportViewSet(
             "implementation_pr_merged_ids": {rid for rid, pr in implementation_pr_by_report.items() if pr.merged},
         }
 
-    def _enriched_report_context(self, report: SignalReport) -> dict:
+    def _enriched_report_context(
+        self,
+        report: SignalReport,
+        *,
+        relationships_offset: int = 0,
+        relationships_limit: int = RELATIONSHIP_PAGE_DEFAULT_LIMIT,
+    ) -> dict:
         # Detail-view parity with list(): inject the source metadata map the serializer reads.
         # This lookup is best-effort so a ClickHouse failure cannot hide the report.
         report_ids = [str(report.id)]
@@ -3692,6 +3725,18 @@ class SignalReportViewSet(
         except Exception:
             logger.exception("signals.enriched_context.report_plan_failed", report_id=str(report.id))
             plan = None
+        relationships: ReportRelationshipPage | None
+        try:
+            relationships = report_relationship_page(
+                team_id=self.team_id,
+                report_id=str(report.id),
+                monitoring_enabled=self._report_monitoring_enabled,
+                offset=relationships_offset,
+                limit=relationships_limit,
+            )
+        except Exception:
+            logger.exception("signals.enriched_context.relationships_failed", report_id=str(report.id))
+            relationships = None
         claims = get_active_claims(team_id=self.team_id, report_ids=report_ids)
         return {
             **self.get_serializer_context(),
@@ -3703,6 +3748,7 @@ class SignalReportViewSet(
             ),
             "source_suggestions_map": {str(report.id): source_suggestion},
             "report_plans_map": {str(report.id): plan},
+            "report_relationships_map": {str(report.id): relationships} if relationships is not None else {},
             "source_issues_map": source_issues_by_report(team_id=self.team_id, report_ids=report_ids),
         }
 
@@ -3785,15 +3831,21 @@ class SignalReportViewSet(
             emit_report_response_data(result), status=status.HTTP_201_CREATED if filed else status.HTTP_200_OK
         )
 
-    def retrieve(self, request, *args, **kwargs):
+    @validated_request(query_serializer=SignalReportRetrieveQuerySerializer, responses={200: SignalReportSerializer})
+    def retrieve(self, request: ValidatedRequest, *args, **kwargs):
+        paging = {
+            "relationships_offset": request.validated_query_data["relationships_offset"],
+            "relationships_limit": request.validated_query_data["relationships_limit"],
+        }
         with trial_state_errors():
             store = trial_store_for_request(request, self.team_id)
             if store is not None:
-                private = TrialInboxReads(self, store).detail(str(kwargs["pk"]))
+                private = TrialInboxReads(self, store).detail(str(kwargs["pk"]), **paging)
                 if private is not None:
                     return Response(private)
         report = self.get_object()
-        serializer = self.get_serializer(report, context=self._enriched_report_context(report))
+        context = self._enriched_report_context(report, **paging)
+        serializer = self.get_serializer(report, context=context)
         return Response(serializer.data)
 
     @extend_schema(
@@ -4250,6 +4302,17 @@ class SignalReportViewSet(
                     )
                 except Exception:
                     logger.exception("signals.reports.list.link_summaries_failed", report_count=len(report_ids))
+        relationship_summaries_map: dict[str, ReportRelationshipSummary] = {}
+        # A failed read leaves `relationship_summary` null, which a reader tells apart from `total` 0.
+        with tracer.start_as_current_span("signals.reports.list.fetch_relationship_summaries"):
+            try:
+                relationship_summaries_map = relationship_summaries(
+                    team_id=self.team_id,
+                    report_ids=report_ids,
+                    monitoring_enabled=self._report_monitoring_enabled,
+                )
+            except Exception:
+                logger.exception("signals.reports.list.relationship_summaries_failed", report_count=len(report_ids))
         context = {
             **self.get_serializer_context(),
             "source_products_map": {rid: meta.source_products for rid, meta in signal_meta_map.items()},
@@ -4262,6 +4325,7 @@ class SignalReportViewSet(
             "monitoring_summaries_map": monitoring_summaries_map,
             "monitoring_outcomes_map": monitoring_outcomes_map,
             "link_summaries_map": link_summaries_map,
+            "relationship_summaries_map": relationship_summaries_map,
             "ranked_inbox_sort": self._ranked_inbox_sort,
             "personal_order": self._personal_order,
             "source_issues_map": source_issues_by_report(team_id=self.team_id, report_ids=report_ids),
@@ -7227,6 +7291,7 @@ def append_suggested_reviewers(
             if (requested.get(user_uuid=prior.get("user_uuid"), github_login=prior.get("github_login")) is not None)
             == (edit.action == "remove")
         ]
+        removed_positions = [prior_identities.index(label) + 1 for label in chosen_removals]
         default_owner_labels = _default_owner_labels(prior_payloads)
         evidence_removals = [label for label in chosen_removals if label not in default_owner_labels]
         correction: ReviewerCorrection | None = None
@@ -7321,6 +7386,7 @@ def append_suggested_reviewers(
                     entry["user_uuid"] for entry in new_content if entry["user_uuid"] and not entry["github_login"]
                 ],
                 correction=correction,
+                removed_positions=removed_positions,
             )
         )
 
@@ -7529,6 +7595,8 @@ def remove_suggested_reviewer(
         new_content = SuggestedReviewers.model_validate_json(new_artefact.content).model_dump(mode="json")
         default_owner_labels = _default_owner_labels(prior)
         removed_default_owner = any(entry.get("is_default_owner") for entry in prior if entry not in kept)
+        prior_identities = list(dict.fromkeys(_reviewer_identity_label(entry) for entry in prior))
+        removed_identity = _reviewer_identity_label(next(entry for entry in prior if entry not in kept))
 
         log_activity(
             organization_id=None,
@@ -7545,7 +7613,7 @@ def remove_suggested_reviewer(
                         type="SignalReport",
                         action="changed",
                         field="suggested_reviewers",
-                        before=list(dict.fromkeys(_reviewer_identity_label(entry) for entry in prior)),
+                        before=prior_identities,
                         after=list(dict.fromkeys(_reviewer_identity_label(entry) for entry in new_content)),
                     ),
                     *_removal_reason_changes(
@@ -7583,6 +7651,7 @@ def remove_suggested_reviewer(
                 correction=correction,
                 forward_note=forward_note,
                 self_removal=True,
+                removed_positions=[prior_identities.index(removed_identity) + 1],
             )
         )
     return True
@@ -7597,6 +7666,7 @@ def _record_reviewer_edit(
     correction: ReviewerCorrection | None,
     forward_note: bool = True,
     self_removal: bool = False,
+    removed_positions: list[int] | None = None,
 ) -> None:
     """The post-commit tail of a reviewer edit: steer the scouts, then record what the edit did.
 
@@ -7617,6 +7687,7 @@ def _record_reviewer_edit(
         removal_reason=correction.removal_reason if correction else None,
         has_removal_note=bool(correction.removal_note) if correction and correction.removed_reviewers else None,
         self_removal=self_removal,
+        removed_reviewer_positions=removed_positions,
     )
 
 
