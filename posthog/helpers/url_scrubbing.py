@@ -43,8 +43,8 @@ _REPLAY_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-
 _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 # A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
 # any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string, so it ends
-# the value. It may be quoted, or JSON-escaped quoted.
-_COOKIE_QUOTED = r"(?:\"[^\"\s;\\]*+\"|\\\"[^\"\s;\\]*+\\\")"
+# the value. It may be quoted, or JSON-escaped quoted. A quote that does not close counts as part of the value.
+_COOKIE_QUOTED = r"(?:\"[^\"\s;\\]*+\"|\\\"[^\"\s;\\]*+\\\"|\\?\")"
 _COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?![\s,;:)\]}]|\Z))*+"
 _COOKIE_REST = re.compile(
     rf"(?:(?<==){_COOKIE_QUOTED})?+{_COOKIE_UNQUOTED}(?:(?:;[ \t]*+)++[^\s;=,\"'<>\\]++={_COOKIE_QUOTED}?+{_COOKIE_UNQUOTED})*+"

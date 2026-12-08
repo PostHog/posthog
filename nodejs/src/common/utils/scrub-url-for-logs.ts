@@ -62,9 +62,9 @@ const SECOND_WORD = /[ \t]+([^\s&#"'<>\\,;]+)/y
 const SCHEME_RUN = /(?<![A-Za-z0-9+.-])(?=([A-Za-z0-9+.-]+))\1:\\?\/\\?\//g
 const USER_INFO = /(?:\\[^\s/?#]|[^\s/?#"\\])*@/y
 const NAME_RUN = /(?<![\w.-])(?=((?:[\w.-]|%(?!3D)[0-9A-F]{2})+))\1/gi
-const SEPARATOR = /\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/iy
+const SEPARATOR = /\s*(?:[bB]?\\?["']\s*)?(?:[:=]|%3D)\s*(?:[bB]?\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/iy
 const ASSIGNMENT_AT =
-    /(?:%3F|%26|%23|\b)([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/iy
+    /(?:%3F|%26|%23|\b)([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)\s*(?:[bB]?\\?["']\s*)?(?:[:=]|%3D)\s*(?:[bB]?\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/iy
 const NAME_PREFIX = /^%(?:3F|26|23)$/i
 const MAX_SCHEME_LENGTH = 32
 const MAX_NAME_UNITS = 49
@@ -74,11 +74,11 @@ const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
 // A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
 // any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string, so it ends
-// the value. It may be quoted, or JSON-escaped quoted.
+// the value. It may be quoted, or JSON-escaped quoted. A quote that does not close counts as part of the value.
 const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$))*`
-const COOKIE_VALUE = String.raw`(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\")?${COOKIE_UNQUOTED}`
+const COOKIE_VALUE = String.raw`(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\"|\\?")?${COOKIE_UNQUOTED}`
 const COOKIE_REST = new RegExp(
-    String.raw`(?:(?<==)(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\"))?${COOKIE_UNQUOTED}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
+    String.raw`(?:(?<==)(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\"|\\?"))?${COOKIE_UNQUOTED}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
     'y'
 )
 const URL_PARAMETER_START = /(?:[?&#;]|%3F|%26|%23)$/i

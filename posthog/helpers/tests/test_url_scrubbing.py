@@ -22,8 +22,6 @@ CASES_DIR = Path(__file__).parents[3] / "common" / "log-scrubbing"
 SHARED_CASES = json.loads((CASES_DIR / "cases.json").read_text())
 TEXT_CASES = [
     *SHARED_CASES["text"],
-    ["password=b'fake-secret-value' ok", "password=b'[REDACTED]' ok"],
-    ['token: B"fake0token0value0x1" ok', 'token: B"[REDACTED]" ok'],
     [
         "GET https://x.example.com/?access_token=[REDACTED]&page=2",
         "GET https://x.example.com/?access_token=[REDACTED]&page=2",

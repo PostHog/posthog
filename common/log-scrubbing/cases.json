@@ -389,6 +389,9 @@
         ["Cookie: a=fake&1#x; sid=fake-opaque-2 sent", "Cookie: [REDACTED] sent"],
         ["Cookie: a=fake-1;; sid=fake-opaque-3 sent", "Cookie: [REDACTED] sent"],
         ["Cookie: theme=editor's; sid=fake-opaque-4 sent", "Cookie: [REDACTED] sent"],
+        ["Cookie: sid=\"unterminated; csrftoken=fake-opaque-6 sent", "Cookie: [REDACTED] sent"],
+        ["password=b'fake-secret-value' ok", "password=b'[REDACTED]' ok"],
+        ["token: B\"fake0token0value0x1\" ok", "token: B\"[REDACTED]\" ok"],
         ["cookie=fake-1; authorization=Basic ZmFrZTpmYWtlLXB3 sent", "cookie=[REDACTED]; authorization=Basic [REDACTED] sent"],
         ["Cookie: theme=dark; password= \"fake-opaque-5\" sent", "Cookie: [REDACTED]; password= \"[REDACTED]\" sent"],
         [

@@ -101,7 +101,7 @@ const KEY_PREFIXES: &[(&str, usize)] = &[
 const AMBIGUOUS_NAMES: &[&str] = &["code", "key", "sig", "auth", "appid"];
 const AUTH_SCHEMES: &[&str] = &["bearer", "basic", "token", "digest"];
 
-const QUOTE: &str = r#"\s*(?:\\?["']\s*)?"#;
+const QUOTE: &str = r#"\s*(?:[bB]?\\?["']\s*)?"#;
 const VALUE_END: &[char] = &['&', '#', '"', '\'', '<', '>', '\\', ',', ';'];
 const PARAMETER_START: &str = "%3[Ff]|%26|%23";
 // Any escape can be part of a name, as in `integration%2Faccess_token`, except the escaped `#`,
@@ -366,7 +366,7 @@ fn cookie_pairs_end(text: &str, from: usize) -> usize {
     let bytes = text.as_bytes();
     let mut at = from;
     if at > 0 && bytes[at - 1] == b'=' {
-        at = quoted_cookie_end(bytes, at).unwrap_or(at);
+        at = quoted_cookie_end(bytes, at).unwrap_or_else(|| open_quote_end(bytes, at));
     }
     at = cookie_value_end(text, at);
     loop {
@@ -385,7 +385,7 @@ fn cookie_pairs_end(text: &str, from: usize) -> usize {
             return at;
         }
         next += 1;
-        next = quoted_cookie_end(bytes, next).unwrap_or(next);
+        next = quoted_cookie_end(bytes, next).unwrap_or_else(|| open_quote_end(bytes, next));
         at = cookie_value_end(text, next);
     }
 }
@@ -402,6 +402,15 @@ fn cookie_value_end(text: &str, from: usize) -> usize {
         }
     }
     text.len()
+}
+
+// A quote that does not close, as in a cut header, counts as part of the value.
+fn open_quote_end(bytes: &[u8], from: usize) -> usize {
+    match bytes.get(from..from + 2) {
+        Some(b"\\\"") => from + 2,
+        _ if bytes.get(from) == Some(&b'"') => from + 1,
+        _ => from,
+    }
 }
 
 fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
