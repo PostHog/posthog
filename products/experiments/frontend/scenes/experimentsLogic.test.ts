@@ -60,6 +60,7 @@ describe('experimentsLogic', () => {
     let logic: ReturnType<typeof experimentsLogic.build>
 
     beforeEach(() => {
+        localStorage.clear()
         initKeaTests()
         jest.spyOn(api, 'get')
         jest.spyOn(api, 'update')
@@ -379,6 +380,40 @@ describe('experimentsLogic', () => {
                 offset: 100,
                 archived: false,
             })
+        })
+    })
+
+    describe('remembered filters', () => {
+        it('brings back the last filters when the list opens without filters in the URL', async () => {
+            await expectLogic(logic, () => {
+                logic.actions.setExperimentsFilters({ status: ExperimentStatus.Running, tags: ['growth'], page: 2 })
+            }).toFinishAllListeners()
+
+            logic.unmount()
+            router.actions.push(urls.experiment(1))
+            router.actions.push(urls.experiments())
+
+            logic = experimentsLogic()
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(logic.values.filters).toMatchObject({
+                status: ExperimentStatus.Running,
+                tags: ['growth'],
+                page: 1,
+            })
+            expect(router.values.searchParams).toMatchObject({ status: ExperimentStatus.Running, page: 1 })
+        })
+
+        it('uses the filters in the URL over the remembered ones', async () => {
+            await expectLogic(logic, () => {
+                logic.actions.setExperimentsFilters({ status: ExperimentStatus.Running })
+            }).toFinishAllListeners()
+
+            router.actions.push(urls.experiments(), { status: ExperimentStatus.Draft })
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(logic.values.filters.status).toBe(ExperimentStatus.Draft)
         })
     })
 

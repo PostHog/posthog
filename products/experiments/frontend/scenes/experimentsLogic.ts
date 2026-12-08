@@ -6,6 +6,7 @@ import { LemonTagType, PaginationManual } from '@posthog/lemon-ui'
 
 import api, { CountedPaginatedResponse } from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { buildUserScopedPersistenceConfig } from 'lib/logic/persistence'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { parseNumericArrayFilter, parseTagsFilter, toParams } from 'lib/utils/url'
 import { FLAGS_PER_PAGE, type FeatureFlagsResult, featureFlagsLogic } from 'scenes/feature-flags/featureFlagsLogic'
@@ -66,6 +67,8 @@ const DEFAULT_FILTERS: ExperimentsFilters = {
     tags: undefined,
     excluded_tags: undefined,
 }
+
+const FILTER_PARAM_KEYS = Object.keys(DEFAULT_FILTERS) as (keyof ExperimentsFilters)[]
 
 const DEFAULT_MODAL_FILTERS: FeatureFlagModalFilters = {
     active: undefined,
@@ -570,9 +573,11 @@ export const experimentsLogic = kea<experimentsLogicType>([
         }),
         resetFeatureFlagModalFilters: true,
     }),
-    reducers({
+    reducers(() => ({
         filters: [
             DEFAULT_FILTERS,
+            // Per user and project, so a list opened without filters in the URL can bring them back
+            buildUserScopedPersistenceConfig('experiments_list_filters__'),
             {
                 setExperimentsFilters: (state, { filters, replace }) => {
                     if (replace) {
@@ -607,7 +612,7 @@ export const experimentsLogic = kea<experimentsLogicType>([
                 loadExperimentsFailure: () => true,
             },
         ],
-    }),
+    })),
     listeners(({ actions, values }) => ({
         setExperimentsTab: ({ tabKey }) => {
             if (tabKey === ExperimentsTabs.Settings) {
@@ -996,6 +1001,17 @@ export const experimentsLogic = kea<experimentsLogicType>([
                 }
             } else if (tabInURL !== values.tab) {
                 actions.setExperimentsTab(tabInURL)
+            }
+
+            // Links without filters (the breadcrumb, the sidebar) bring back the last filters, from the first page
+            if (!FILTER_PARAM_KEYS.some((key) => key in searchParams)) {
+                actions.setExperimentsFilters({
+                    ...DEFAULT_FILTERS,
+                    ...values.filters,
+                    status: normalizeExperimentFilterStatus(values.filters.status),
+                    page: 1,
+                })
+                return
             }
 
             const { page, search, status, created_by_id, order, archived, tags, excluded_tags } = searchParams
