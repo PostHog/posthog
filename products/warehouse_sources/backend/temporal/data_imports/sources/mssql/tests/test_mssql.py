@@ -1046,6 +1046,11 @@ def _direct_connect_on_cloud(*answers, tunnel_endpoint: tuple[str, int] | None =
                 yield mock_connect
 
 
+_AZURE_HOST = "myserver.database.windows.net"
+_AZURE_WORKER = "ring.eastus1-a.worker.database.windows.net"
+_TUNNEL = {"ssh_tunnel": {"host": "bastion.example.com", "port": 22, "enabled": "true"}}
+
+
 class TestConnectDialsTheValidatedAddress:
     @parameterized.expand(
         [
@@ -1139,23 +1144,39 @@ class TestConnectDialsTheValidatedAddress:
         assert error_message_matches(str(error.value), MSSQLSource().get_non_retryable_errors())
         assert validation == (False, _NAMED_INSTANCE_MESSAGE)
 
+    def test_an_azure_gateway_redirect_is_followed_to_the_checked_address(self):
+        with _direct_connect_on_cloud(["52.1.2.3"], ["52.1.2.9"]) as mock_connect:
+            mock_connect.side_effect = [MSSQLRedirectError(_AZURE_WORKER, 11005), MagicMock()]
+            with MSSQLImplementation().connect(_make_config(host="myserver.database.windows.net"), team_id=999):
+                pass
+
+        assert mock_connect.call_args.args == ("52.1.2.9", 11005)
+        assert mock_connect.call_args.kwargs["server_name"] == _AZURE_WORKER
+        assert mock_connect.call_args.kwargs["password"] == "p"
+
     @parameterized.expand(
         [
-            ("direct", None, "db.example.com"),
-            ("through_an_ssh_tunnel", ("127.0.0.1", 40000), "db.example.com"),
-            ("from_an_azure_gateway", None, "myserver.database.windows.net"),
+            ("not_from_an_azure_host", "db.example.com", {}, [["52.1.2.3"]], ("replica.example.com", 11000), 1),
+            ("through_an_ssh_tunnel", _AZURE_HOST, _TUNNEL, [["52.1.2.3"]], (_AZURE_WORKER, 11000), 1),
+            ("to_another_azure_zone", _AZURE_HOST, {}, [["52.1.2.3"]], ("w.database.chinacloudapi.cn", 11000), 1),
+            ("to_a_host_outside_azure", _AZURE_HOST, {}, [["52.1.2.3"]], ("db.example.com", 11000), 1),
+            ("to_an_address", _AZURE_HOST, {}, [["52.1.2.3"]], ("52.1.2.9", 11000), 1),
+            ("to_a_port_outside_the_range", _AZURE_HOST, {}, [["52.1.2.3"]], (_AZURE_WORKER, 1433), 1),
+            ("to_a_private_address", _AZURE_HOST, {}, [["52.1.2.3"], ["10.0.0.5"]], (_AZURE_WORKER, 11000), 1),
+            ("a_second_time", _AZURE_HOST, {}, [["52.1.2.3"]], (_AZURE_WORKER, 11000), 2),
         ]
     )
-    def test_a_redirect_is_never_followed(self, _name, tunnel_endpoint, host):
+    def test_a_redirect_is_refused(self, _name, host, overrides, answers, redirect, expected_calls):
         # The server names the redirect target, and the next login would carry the password to it.
-        with _direct_connect_on_cloud(["52.1.2.3"], tunnel_endpoint=tunnel_endpoint) as mock_connect:
-            mock_connect.side_effect = [MSSQLRedirectError("worker.database.windows.net", 11000), MagicMock()]
+        tunnel_endpoint = ("127.0.0.1", 40000) if overrides else None
+        with _direct_connect_on_cloud(*answers, tunnel_endpoint=tunnel_endpoint) as mock_connect:
+            mock_connect.side_effect = [MSSQLRedirectError(*redirect), MSSQLRedirectError(*redirect), MagicMock()]
             with pytest.raises(pytds.OperationalError) as error:
-                with MSSQLImplementation().connect(_make_config(host=host), team_id=999):
+                with MSSQLImplementation().connect(_make_config(host=host, **overrides), team_id=999):
                     pass
 
-        assert mock_connect.call_count == 1
-        assert "worker.database.windows.net" not in str(error.value)
+        assert mock_connect.call_count == expected_calls
+        assert redirect[0] not in str(error.value)
         assert error_message_matches(str(error.value), MSSQLSource().get_non_retryable_errors())
 
 

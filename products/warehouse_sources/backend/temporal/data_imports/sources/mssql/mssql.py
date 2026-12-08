@@ -136,6 +136,10 @@ _AZURE_SQL_DNS_ZONES = (
     "sql.azuresynapse.azure.cn",
 )
 
+# The ports of the node that an Azure SQL gateway sends a login to under the Redirect connection
+# policy: https://learn.microsoft.com/azure/azure-sql/database/connectivity-architecture
+_AZURE_SQL_REDIRECT_PORTS = range(11000, 12000)
+
 # The longest a metadata statement waits for a lock before SQL Server ends it with error 1222. The
 # catalog views wait behind a schema modification lock, so an open DDL transaction on the server
 # blocks them without limit.
@@ -278,9 +282,11 @@ _SSH_HANDSHAKE_EOF_ERROR = "SSH gateway closed the connection during the SSH han
 
 # SQL Server answered the login with a routing instruction to another host, as an Azure SQL
 # gateway does under the redirect connection policy, or an Always On secondary for a read/write
-# login. A redirect is never followed: the server names the host, and the next login would carry
-# the customer's password to it. Retrying gets the same answer, so it is classified non-retryable
-# (see `MSSQLSource.get_non_retryable_errors`). The text leaves out the host that the server named.
+# login. The server names the host, and the next login would carry the customer's password to it,
+# so only an Azure SQL gateway's redirect inside its own zone is followed, see
+# `_azure_redirect_addresses`. Every other redirect raises this. Retrying gets the same answer, so it
+# is classified non-retryable (see `MSSQLSource.get_non_retryable_errors`). The text leaves out the
+# host that the server named.
 _REDIRECT_ERROR = "SQL Server redirected the connection to another host"
 
 _NAMED_INSTANCE_ERROR = "SQL Server named instances are not supported"
@@ -1063,9 +1069,13 @@ class MSSQLTableSetup:
     columns_read_as_stored: frozenset[str]
 
 
-def _is_azure_sql_host(host: str) -> bool:
+def _azure_sql_zone(host: str) -> str | None:
     name = host.lower().strip().rstrip(".")
-    return any(name.endswith(f".{zone}") for zone in _AZURE_SQL_DNS_ZONES)
+    return next((zone for zone in _AZURE_SQL_DNS_ZONES if name.endswith(f".{zone}")), None)
+
+
+def _is_azure_sql_host(host: str) -> bool:
+    return _azure_sql_zone(host) is not None
 
 
 def _pinned_addresses(host: str, team_id: int | None) -> list[str]:
@@ -1097,6 +1107,67 @@ def _connect_first_reachable(addresses: list[str], port: int, **connect_kwargs: 
             if MSSQL_SERVER_UNREACHABLE_ERROR not in str(e):
                 raise
     return open_connection(addresses[-1], port, **connect_kwargs)
+
+
+def _azure_redirect_addresses(
+    entered_host: str, redirect: MSSQLRedirectError, team_id: int | None, *, tunnelled: bool
+) -> list[str] | None:
+    """Return the addresses to dial for a redirect, or None when the redirect is refused.
+
+    Only an Azure SQL gateway's redirect is followed: from a host in one of `_AZURE_SQL_DNS_ZONES`
+    to a name in the same zone, on a port in `_AZURE_SQL_REDIRECT_PORTS`. Microsoft runs the zone,
+    so the second login can only go to a host that Microsoft serves. The name still goes through
+    the host check, and only the addresses it approves are dialled.
+
+    A connection through an SSH tunnel is never redirected, because the redirect target would be
+    dialled directly and not through the tunnel.
+    """
+    zone = _azure_sql_zone(entered_host)
+    if tunnelled or zone is None or redirect.port not in _AZURE_SQL_REDIRECT_PORTS:
+        return None
+    if _azure_sql_zone(redirect.host) != zone:
+        return None
+    if host_lookup_is_skipped():
+        return [redirect.host]
+    resolution = resolve_safe_host(redirect.host, team_id)
+    if resolution.connect_host is None:
+        return None
+    return list(resolution.addresses or (resolution.connect_host,))
+
+
+def _connect_following_an_azure_redirect(
+    addresses: list[str],
+    port: int,
+    *,
+    server_name: str,
+    team_id: int | None,
+    tunnelled: bool,
+    **connect_kwargs: Any,
+) -> pytds.Connection:
+    """Connect as `_connect_first_reachable` does, and follow one redirect that `_azure_redirect_addresses` allows.
+
+    The second login names the host that the gateway redirected to, as python-tds does when it
+    follows a redirect itself. A second redirect is refused, so a server cannot chain them.
+    """
+    try:
+        return _connect_first_reachable(addresses, port, server_name=server_name, **connect_kwargs)
+    except MSSQLRedirectError as e:
+        redirect = e
+
+    # Outside the `except`, so that an error from the host check does not carry the redirect, whose
+    # text names the host the server chose.
+    redirect_addresses = _azure_redirect_addresses(server_name, redirect, team_id, tunnelled=tunnelled)
+    log = structlog.get_logger().bind(
+        azure_sql_zone=_azure_sql_zone(server_name), redirect_port=redirect.port, tunnelled=tunnelled
+    )
+    if redirect_addresses is None:
+        log.info("mssql_redirect_refused")
+        raise pytds.OperationalError(_REDIRECT_ERROR)
+    log.info("mssql_redirect_followed")
+    try:
+        return _connect_first_reachable(redirect_addresses, redirect.port, server_name=redirect.host, **connect_kwargs)
+    except MSSQLRedirectError:
+        raise pytds.OperationalError(_REDIRECT_ERROR) from None
 
 
 class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Connection, pytds.Cursor]):
@@ -1139,6 +1210,7 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
         limit for each batch.
 
         A direct connection dials only the addresses the host check approved, see `_pinned_addresses`.
+        An Azure SQL gateway's redirect is followed once, see `_connect_following_an_azure_redirect`.
         """
         # FreeTDS looked a named instance up with the SQL Server Browser service, over UDP. This
         # source dials one TCP port, so the instance name can only be refused. The refusal comes
@@ -1146,25 +1218,24 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
         if "\\" in config.host:
             raise pytds.OperationalError(_NAMED_INSTANCE_ERROR)
         with self._ssh_tunnel_endpoint(config, team_id) as (host, port):
-            try:
-                opened = _connect_first_reachable(
-                    _pinned_addresses(host, team_id),
-                    port,
-                    # The name the customer entered, also through a tunnel, where the address dialled
-                    # is the loopback end of the tunnel. A gateway finds the server by this name.
-                    server_name=unbracket_host(config.host),
-                    database=config.database,
-                    user=config.user,
-                    password=config.password,
-                    login_timeout_seconds=MSSQL_LOGIN_TIMEOUT_SECONDS,
-                    work_timeout_seconds=socket_timeout_seconds,
-                    work_max_bytes=MSSQL_METADATA_MAX_BYTES,
-                    work_max_values=MSSQL_METADATA_MAX_VALUES,
-                    # Without it the driver still encrypts when the server requires encryption.
-                    require_encryption=bool(config.require_encryption),
-                )
-            except MSSQLRedirectError:
-                raise pytds.OperationalError(_REDIRECT_ERROR) from None
+            opened = _connect_following_an_azure_redirect(
+                _pinned_addresses(host, team_id),
+                port,
+                # The name the customer entered, also through a tunnel, where the address dialled
+                # is the loopback end of the tunnel. A gateway finds the server by this name.
+                server_name=unbracket_host(config.host),
+                team_id=team_id,
+                tunnelled=bool(config.ssh_tunnel and config.ssh_tunnel.enabled),
+                database=config.database,
+                user=config.user,
+                password=config.password,
+                login_timeout_seconds=MSSQL_LOGIN_TIMEOUT_SECONDS,
+                work_timeout_seconds=socket_timeout_seconds,
+                work_max_bytes=MSSQL_METADATA_MAX_BYTES,
+                work_max_values=MSSQL_METADATA_MAX_VALUES,
+                # Without it the driver still encrypts when the server requires encryption.
+                require_encryption=bool(config.require_encryption),
+            )
 
             try:
                 with opened.cursor() as cursor:
