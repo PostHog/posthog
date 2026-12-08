@@ -305,7 +305,7 @@ class TestBroadcastShapeAPI(APIBaseTest):
     @patch(
         "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
     )
-    @patch("products.workflows.backend.services.ab_tests.pilot_expected_outcomes")
+    @patch("products.workflows.backend.services.ab_test_pilot_gate.pilot_expected_outcomes")
     @patch("products.workflows.backend.services.ab_tests.feature_enabled_or_false", return_value=True)
     def test_a_pilot_send_needs_enough_expected_outcomes_per_arm(
         self,

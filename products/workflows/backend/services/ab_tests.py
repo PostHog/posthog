@@ -18,7 +18,6 @@ from posthog.ph_client import feature_enabled_or_false
 from products.workflows.backend.facade.contracts import WorkflowStale
 from products.workflows.backend.facade.enums import HogFlowABTestMetric, HogFlowABTestMode
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
-from products.workflows.backend.services.ab_test_pilot_gate import PILOT_MIN_OUTCOMES_PER_ARM, pilot_expected_outcomes
 from products.workflows.backend.services.timing_reschedule import parse_delay_duration_seconds
 from products.workflows.backend.services.workflow_classification import SANDBOX_EMAIL_ACTION_TYPE
 from products.workflows.backend.utils.durations import duration_minutes
@@ -524,6 +523,12 @@ def start_broadcast_ab_test(
     user = User.objects.get(id=user_id)
     series = _workflow_events(_CLICK_EVENT, workflow_id) if clicks else _goal_series(config.get("goal") or {})
     if config.get("mode") == "pilot":
+        # The gate queries HogQL, which Django startup must not import.
+        from products.workflows.backend.services.ab_test_pilot_gate import (  # noqa: PLC0415
+            PILOT_MIN_OUTCOMES_PER_ARM,
+            pilot_expected_outcomes,
+        )
+
         expected = pilot_expected_outcomes(
             team,
             audience_filters=audience_filters,
