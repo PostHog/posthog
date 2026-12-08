@@ -2717,6 +2717,45 @@ class TestFileSystemAPIAdvancedPermissions(APIBaseTest):
         destination.refresh_from_db()
         self.assertEqual(destination.deleted, (change == "delete") == (expected == status.HTTP_200_OK))
 
+    @parameterized.expand(
+        [
+            ("delete_without_object_scope", "delete", [], status.HTTP_403_FORBIDDEN),
+            ("delete_with_object_scope", "delete", ["hog_function:write"], status.HTTP_200_OK),
+            ("restore_without_object_scope", "restore", [], status.HTTP_403_FORBIDDEN),
+            ("restore_with_object_scope", "restore", ["hog_function:write"], status.HTTP_200_OK),
+        ]
+    )
+    def test_a_file_system_token_needs_the_write_scope_of_each_object_it_deletes_or_restores(
+        self, _name: str, change: str, object_scopes: list[str], expected: int
+    ) -> None:
+        destination = HogFunction.objects.create(
+            team=self.team, name="Webhook", hog="return event", type=HogFunctionType.DESTINATION, enabled=False
+        )
+        key = self.create_personal_api_key_with_scopes(["file_system:read", "file_system:write", *object_scopes])
+        self.client.logout()
+        headers = {"Authorization": f"Bearer {key}"}
+        if change == "delete":
+            self._sole_entry_for(file_type="hog_function/destination", ref=str(destination.id), path="Docs/Webhook")
+            response = self.client.delete(
+                f"/api/projects/{self.team.id}/file_system/{self.folder.id}/?recursive=true", headers=headers
+            )
+        else:
+            HogFunction.objects.filter(pk=destination.pk).update(deleted=True)
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/file_system/undo_delete/",
+                {"items": [{"type": "hog_function/destination", "ref": str(destination.id)}]},
+                format="json",
+                headers=headers,
+            )
+
+        self.assertEqual(response.status_code, expected, response.content)
+        destination.refresh_from_db()
+        changed = expected == status.HTTP_200_OK
+        if change == "delete":
+            self.assertEqual(destination.deleted, changed)
+        else:
+            self.assertEqual((destination.deleted, destination.enabled), (not changed, changed))
+
     def test_undo_delete_refuses_an_object_that_is_not_deleted(self):
         flag = FeatureFlag.objects.create(
             team=self.team,
