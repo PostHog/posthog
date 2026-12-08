@@ -276,7 +276,8 @@ class TestTransactionalStepRules(APIBaseTest):
         assert response.status_code == expected_status, response.json()
         if expected_status == 200:
             flow.refresh_from_db()
-            assert flow.actions[1]["config"].get("message_category_type") is None
+            assert flow.actions[1]["config"]["message_category_id"] == self.categories["transactional"]
+            assert "message_category_type" not in flow.actions[1]["config"]
 
     def test_activation_keeps_a_stored_step_with_a_transactional_category_and_no_type(self) -> None:
         flow = self._stored(ON_PAGEVIEW, self._email(message_category_type=None))
@@ -287,6 +288,25 @@ class TestTransactionalStepRules(APIBaseTest):
         flow.refresh_from_db()
         assert flow.status == "active"
         assert flow.actions[1]["config"].get("message_category_type") is None
+
+    def test_publish_keeps_a_staged_edit_of_a_step_with_a_transactional_category_and_no_type(self) -> None:
+        live = self._email()
+        live["config"].pop("message_category_type")
+        edited = {**deepcopy(live), "name": "Receipt v2"}
+        flow = self._stored(ON_PAGEVIEW, live, status="active", draft={"actions": [ON_PAGEVIEW, edited], "edges": []})
+        with patch("products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count") as count:
+            count.return_value = MagicMock(status_code=200, json=lambda: {"count": 0})
+            preview = self.client.post(self._url(flow, "/publish"), {})
+
+        response = self.client.post(
+            self._url(flow, "/publish"), {"confirm": True, "confirm_token": preview.json()["confirm_token"]}
+        )
+
+        assert response.status_code == 200, response.json()
+        flow.refresh_from_db()
+        assert flow.actions[1]["name"] == "Receipt v2"
+        assert flow.actions[1]["config"]["message_category_id"] == self.categories["transactional"]
+        assert "message_category_type" not in flow.actions[1]["config"]
 
     def test_a_staged_draft_cannot_add_a_transactional_step(self) -> None:
         flow = self._stored(ON_PAGEVIEW, self._email("email_1", "marketing"), status="active")

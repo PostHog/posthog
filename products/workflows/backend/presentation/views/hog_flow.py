@@ -2594,6 +2594,8 @@ class HogFlowActionSerializer(serializers.Serializer):
             # becomes a broadcast or gets a batch or schedule trigger.
             return
         if claimed is None and stored_type == "transactional" and self._keeps_category_without_type(flow, step):
+            # The editor's step schema accepts a missing type but not null, so a kept step stores no key.
+            config.pop("message_category_type", None)
             return
         category_type = stored_type or "marketing"
         if claimed in (None, category_type):

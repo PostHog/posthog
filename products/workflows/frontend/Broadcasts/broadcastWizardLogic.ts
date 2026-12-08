@@ -3446,7 +3446,15 @@ async function currentCategory(
     projectId: string,
     categoryId: string | null | undefined
 ): Promise<{ id: string; categoryType: string | null } | null> {
-    const hex = categoryId?.replace(/-/g, '') ?? ''
+    // The stored id is raw step JSON, so it may not be a string. Django reads braced and URN UUIDs too.
+    const hex =
+        typeof categoryId === 'string'
+            ? categoryId
+                  .trim()
+                  .replace(/^urn:uuid:/i, '')
+                  .replace(/^\{(.*)\}$/, '$1')
+                  .replace(/-/g, '')
+            : ''
     if (!/^[0-9a-f]{32}$/i.test(hex)) {
         return null
     }
