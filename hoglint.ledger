@@ -3318,8 +3318,6 @@ facade-signature	products.access_control.backend.facade.subject_access_control	S
 facade-signature	products.access_control.backend.facade.subject_access_control	SubjectAccessControl.seed_narrowed_access_controls	param:rows_by_object	products.access_control.backend.models.access_control.AccessControl	1
 facade-signature	products.access_control.backend.facade.subject_access_control	SubjectAccessControl.team_access_controls	return	builtins.object	1
 facade-signature	products.access_control.backend.facade.subject_access_control	SubjectAccessControl.team_access_controls	return	products.access_control.backend.models.access_control.AccessControl	1
-facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.access_level_for_object	param:explicit	?	1
-facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.access_level_for_object	param:specific_only	?	1
 facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.check_access_level_for_object	param:explicit	?	1
 facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.filter_and_annotate_file_system_queryset	param:queryset	django.db.models.query.QuerySet	1
 facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.filter_and_annotate_file_system_queryset	param:queryset	posthog.models.file_system.file_system.FileSystem	1
@@ -3330,7 +3328,6 @@ facade-signature	products.access_control.backend.facade.user_access_control	User
 facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.get_user_access_level	param:explicit	?	1
 facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.object_ids_matching	param:predicate	builtins.object	1
 facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.object_ids_matching	param:predicate	products.access_control.backend.models.access_control.AccessControl	1
-facade-signature	products.access_control.backend.facade.user_access_control	UserAccessControl.specific_access_level_for_object	param:explicit	?	1
 facade-signature	products.access_control.backend.facade.user_access_control	visible_teams_for_user	return	django.db.models.query.QuerySet	1
 facade-signature	products.actions.backend.facade.api	readable_action_ids	param:required_level	typing.Any	1
 facade-signature	products.actions.backend.facade.api	search_actions	return	typing.Any	1
