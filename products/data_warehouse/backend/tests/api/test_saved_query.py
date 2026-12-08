@@ -34,7 +34,7 @@ from posthog.errors import CHQueryErrorS3Error, wrap_clickhouse_query_error
 from posthog.models import ActivityLog
 from posthog.models.organization import OrganizationMembership
 from posthog.models.scoping import team_scope
-from posthog.rate_limit import ModelRenameBurstRateThrottle, ResumeSchedulesBurstRateThrottle
+from posthog.rate_limit import ModelRenameBurstRateThrottle, ResumeBurstRateThrottle, ResumeSchedulesBurstRateThrottle
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.data_modeling.backend.facade.api import (
@@ -3778,6 +3778,31 @@ class TestSavedQuery(APIBaseTest):
             second = self.client.post(url, body, format="json", HTTP_AUTHORIZATION=f"Bearer {api_key}")
 
         self.assertEqual(first.status_code, 202, first.content)
+        self.assertEqual(second.status_code, 429, second.content)
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_single_resume_actions_share_one_rate_limit_for_a_session(self, _enabled):
+        cache.clear()
+        saved_query = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="resume_rate_limited",
+            query={"kind": "HogQLQuery", "query": "select event as event from events LIMIT 100"},
+            created_by=self.user,
+        )
+        node = Node.objects.create(
+            team=self.team,
+            dag=DAG.objects.create(team=self.team, name="resume_rate_limited_dag"),
+            saved_query=saved_query,
+            type=NodeType.MAT_VIEW,
+        )
+
+        with patch.object(ResumeBurstRateThrottle, "rate", "1/minute"):
+            first = self.client.post(
+                f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved_query.id}/resume/", {}, format="json"
+            )
+            second = self.client.post(f"/api/environments/{self.team.id}/data_modeling_nodes/{node.id}/resume/")
+
+        self.assertEqual(first.status_code, 200, first.content)
         self.assertEqual(second.status_code, 429, second.content)
 
     def test_resume_schedules_rejects_a_malformed_view_id(self):

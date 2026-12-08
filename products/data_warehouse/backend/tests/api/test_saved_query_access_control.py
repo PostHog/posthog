@@ -28,6 +28,7 @@ from products.data_modeling.backend.facade.api import (
 )
 from products.data_modeling.backend.facade.contracts import Bound, SavedQueryFrequencyBounds, TargetBounds
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Edge, Node, NodeType
+from products.data_tools.backend.facade.models import DataWarehouseExpression
 from products.data_tools.backend.models.datawarehouse_saved_query_folder import DataWarehouseSavedQueryFolder
 from products.data_warehouse.backend.presentation.views.saved_query.editing import QUERY_CHANGED_BY_SOMEONE_ELSE_DETAIL
 from products.data_warehouse.backend.presentation.views.saved_query.sync_cadence import _frequency_bounds_payload
@@ -643,6 +644,50 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
         response = self.client.post(f"/api/environments/{self.team.pk}/data_modeling_nodes/{node.id}/materialize/")
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_resuming_a_node_that_is_not_suspended_skips_the_read_check(self):
+        dag = DAG.objects.create(team=self.team, name="dag")
+        node = Node.objects.create(
+            team=self.team, dag=dag, name=self.view.name, saved_query=self.view, type=NodeType.VIEW
+        )
+
+        response = self.client.post(f"/api/environments/{self.team.pk}/data_modeling_nodes/{node.id}/resume/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual(response.json(), {"resumed": False})
+
+    @parameterized.expand(
+        [
+            ("create_reading_the_denied_property", None, "properties.secret_field", status.HTTP_403_FORBIDDEN),
+            ("create_reading_another_property", None, "properties.other_field", status.HTTP_201_CREATED),
+            (
+                "edit_to_read_the_denied_property",
+                "properties.other_field",
+                "properties.secret_field",
+                status.HTTP_403_FORBIDDEN,
+            ),
+        ]
+    )
+    def test_saved_expressions_check_properties_denied_to_the_member(
+        self, _name, stored_expression, expression, expected_status
+    ):
+        self._deny_event_property_to_editor("secret_field")
+        url = f"/api/environments/{self.team.pk}/warehouse_expressions/"
+        if stored_expression is None:
+            response = self.client.post(
+                url, {"table_name": "events", "field_name": "x_leak", "expression": expression}, format="json"
+            )
+        else:
+            stored = DataWarehouseExpression.objects.unscoped().create(
+                team=self.team,
+                table_name="events",
+                field_name="x_leak",
+                expression=stored_expression,
+                created_by=self.user,
+            )
+            response = self.client.patch(f"{url}{stored.id}/", {"expression": expression}, format="json")
+
+        self.assertEqual(response.status_code, expected_status, response.content)
 
     def test_materialize_allowed_without_a_table_denial(self):
         AccessControl.objects.filter(resource="warehouse_table", resource_id=str(self.table.id)).delete()

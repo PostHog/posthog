@@ -18,6 +18,7 @@ from posthog.exceptions import Conflict
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import Detail, log_activity
+from posthog.rate_limit import ResumeBurstRateThrottle, ResumeSustainedRateThrottle
 
 from products.data_modeling.backend.facade.api import (
     SCHEDULABLE_BUCKETS,
@@ -498,6 +499,15 @@ class NodeSerializer(serializers.ModelSerializer):
             return super().update(instance, validated_data)
 
 
+def _lock_saved_query(saved_query: DataWarehouseSavedQuery) -> DataWarehouseSavedQuery:
+    try:
+        return (
+            DataWarehouseSavedQuery.objects.select_for_update(no_key=True).exclude(deleted=True).get(pk=saved_query.pk)
+        )
+    except DataWarehouseSavedQuery.DoesNotExist:
+        raise NotFound()
+
+
 def _write_cadence(
     request: request.Request, node: Node, frequency: str | None, pinned: bool | None, visible_names: dict[str, str]
 ) -> None:
@@ -515,7 +525,7 @@ def _write_cadence(
         raise serializers.ValidationError(PIN_NEEDS_A_CADENCE)
     if target is not None:
         # Scheduling a view is the same grant as materializing it directly.
-        assert_user_can_read_saved_query(saved_query, cast(User, request.user))
+        assert_user_can_read_saved_query(_lock_saved_query(saved_query), cast(User, request.user))
     try:
         apply_saved_query_frequency_target(
             saved_query, target, visible_names=visible_names, pinned=pinned, keep_target=keep_target
@@ -1029,7 +1039,7 @@ class NodeViewSet(
         return response.Response(status=status.HTTP_200_OK)
 
     @extend_schema(request=None, responses={200: NodeResumeSerializer})
-    @action(methods=["POST"], detail=True)
+    @action(methods=["POST"], detail=True, throttle_classes=[ResumeBurstRateThrottle, ResumeSustainedRateThrottle])
     def resume(self, req: request.Request, *args, **kwargs) -> response.Response:
         """Resume a node suspended after repeated failed materializations.
 
@@ -1042,6 +1052,8 @@ class NodeViewSet(
 
         node = self.get_object()
         self._require_view_edit_access(node.saved_query)
+        if not suspension_state(node):
+            return response.Response({"resumed": False}, status=status.HTTP_200_OK)
         if node.saved_query is not None:
             assert_user_can_read_saved_query(node.saved_query, cast(User, req.user))
 

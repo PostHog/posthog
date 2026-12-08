@@ -35,8 +35,10 @@ from posthog.rate_limit import (
     MaterializationRateThrottle,
     ModelRenameBurstRateThrottle,
     ModelRenameSustainedRateThrottle,
+    ResumeBurstRateThrottle,
     ResumeSchedulesBurstRateThrottle,
     ResumeSchedulesSustainedRateThrottle,
+    ResumeSustainedRateThrottle,
     RunSavedQueryRateThrottle,
 )
 from posthog.temporal.common.client import sync_connect
@@ -613,7 +615,12 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         )
 
     @extend_schema(request=SavedQueryResumeRequestSerializer, responses={200: SavedQueryResumeSerializer})
-    @action(methods=["POST"], detail=True, required_scopes=["warehouse_view:write"])
+    @action(
+        methods=["POST"],
+        detail=True,
+        required_scopes=["warehouse_view:write"],
+        throttle_classes=[ResumeBurstRateThrottle, ResumeSustainedRateThrottle],
+    )
     def resume(self, request: request.Request, *args, **kwargs) -> response.Response:
         """Resume materialization suspended after repeated failures.
 

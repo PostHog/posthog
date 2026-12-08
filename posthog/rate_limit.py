@@ -924,6 +924,18 @@ class ResumeSchedulesSustainedRateThrottle(_UserBucketRateThrottle):
     rate = "30/hour"
 
 
+class ResumeBurstRateThrottle(_UserBucketRateThrottle):
+    scope = "resume_burst"
+    bucket_per_api_key = False
+    rate = "20/minute"
+
+
+class ResumeSustainedRateThrottle(_UserBucketRateThrottle):
+    scope = "resume_sustained"
+    bucket_per_api_key = False
+    rate = "120/hour"
+
+
 # The llms.txt fetch pulls a caller-supplied file of up to 1 MB from an arbitrary host, holding a web
 # worker for the whole transfer, so like the heatmap pre-flight its budget is about worker occupancy.
 # It is not covered by the project-global Burst/Sustained pair, which only ever throttles personal

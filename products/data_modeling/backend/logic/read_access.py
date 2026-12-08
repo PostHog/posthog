@@ -15,7 +15,7 @@ from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.visitor import TraversingVisitor
 
-from posthog.models import User
+from posthog.models import Team, User
 from posthog.rbac.query_access import assert_user_can_read_sql
 
 from products.access_control.backend.facade.api import get_restricted_properties_with_group_type_index_for_team
@@ -44,11 +44,23 @@ def assert_user_can_read_saved_query(
     if denied_properties and database is None:
         database = Database.create_for(team_id=team_id, user=user)
     assert_user_can_read_sql(sql, team_id, user, database=database)
-    if not denied_properties:
-        return
-    modifiers = create_default_modifiers_for_team(saved_query.team)
-    masked_sql = _clickhouse_sql(sql, _print_context(team_id, user, database, modifiers, denied_properties))
-    if masked_sql != _clickhouse_sql(sql, _print_context(team_id, user, database, modifiers, set())):
+    if denied_properties:
+        _assert_reads_no_denied_property(sql, saved_query.team, user, database, denied_properties)
+
+
+def assert_user_can_read_query_properties(sql: str, team_id: int, user: User, *, database: Database) -> None:
+    """Raise PermissionDenied when `sql` reads a property denied to `user` but not to the whole team."""
+    denied_properties = _properties_denied_only_to(user, team_id)
+    if denied_properties:
+        _assert_reads_no_denied_property(sql, Team.objects.get(pk=team_id), user, database, denied_properties)
+
+
+def _assert_reads_no_denied_property(
+    sql: str, team: Team, user: User, database: Database | None, denied_properties: set[RestrictedProperty]
+) -> None:
+    modifiers = create_default_modifiers_for_team(team)
+    masked_sql = _clickhouse_sql(sql, _print_context(team.pk, user, database, modifiers, denied_properties))
+    if masked_sql != _clickhouse_sql(sql, _print_context(team.pk, user, database, modifiers, set())):
         raise exceptions.PermissionDenied(PROPERTY_DENIED)
 
 

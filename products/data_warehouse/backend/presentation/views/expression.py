@@ -22,6 +22,7 @@ from posthog.api.shared import UserBasicSerializer
 from posthog.models.user import User
 
 from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
+from products.data_modeling.backend.facade import api as modeling_api
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.data_tools.backend.facade.models import DataWarehouseExpression
 
@@ -215,6 +216,7 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
 
                 transpile_hogql_to_trino_with_database(probe_query, database=database)
             else:
+                probe_sql = probe_query.to_hogql()
                 _, compiled = prepare_and_print_ast(probe_query, context, dialect)
                 if (
                     dialect == "clickhouse"
@@ -228,6 +230,10 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
                                 "moving to posthog.flag_evaluations. Query posthog.flag_evaluations directly instead."
                             ]
                         }
+                    )
+                if dialect == "clickhouse":
+                    modeling_api.assert_user_can_read_query_properties(
+                        probe_sql, team.pk, cast(User, self.context["request"].user), database=database
                     )
         except ExposedHogQLError as e:
             raise serializers.ValidationError({"expression": [str(e)]})

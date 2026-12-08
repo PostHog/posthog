@@ -44,6 +44,7 @@ from products.data_modeling.backend.models.datawarehouse_saved_query_column_anno
     DataWarehouseSavedQueryColumnAnnotation,
 )
 from products.warehouse_sources.backend.facade.models import (
+    DataWarehouseCredential,
     DataWarehouseTable,
     ExternalDataSchema,
     ExternalDataSource,
@@ -1580,6 +1581,42 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertFalse(WarehouseColumnAnnotation.objects.for_team(self.team.id).filter(table=table).exists())
+
+    def test_cadence_write_checks_the_query_stored_when_it_writes(self):
+        table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name="restricted_table",
+            format="Parquet",
+            url_pattern="https://bucket.s3/data/*",
+            credential=DataWarehouseCredential.objects.create(access_key="key", access_secret="secret", team=self.team),
+            columns={"id": "String"},
+        )
+        saved_query = DataWarehouseSavedQuery.objects.create(
+            name="raced_view", team=self.team, query={"query": "SELECT 1", "kind": "HogQLQuery"}
+        )
+        node = Node.objects.create(team=self.team, dag=self.dag, saved_query=saved_query, type=NodeType.VIEW)
+        self._create_access_control(self.editor_user, access_level="editor")
+        self._create_access_control(
+            self.editor_user, resource="warehouse_table", resource_id=str(table.id), access_level="none"
+        )
+        self.client.force_login(self.editor_user)
+
+        def edited_by_someone_else(read_node: Node):
+            DataWarehouseSavedQuery.objects.filter(pk=saved_query.pk).update(
+                query={"query": "SELECT id FROM restricted_table", "kind": "HogQLQuery"}
+            )
+            return get_declared_target(read_node)
+
+        with (
+            patch("posthoganalytics.feature_enabled", return_value=True),
+            patch(
+                "products.data_modeling.backend.presentation.views.node.get_declared_target",
+                side_effect=edited_by_someone_else,
+            ),
+        ):
+            response = self.client.patch(f"{self._list_url()}{node.id}/", {"sync_frequency": "24hour"}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
 
     @parameterized.expand(
         [("update_node",), ("update_edge",), ("delete_node",), ("delete_edge",), ("resume",), ("materialize",)]
