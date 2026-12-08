@@ -672,6 +672,8 @@ It still blocks two things: a crossing that the ledger records as removed comes 
 Core reaching into a product is `core-internals`, and an import that goes around an export of the same object is `facade-bypass`. Both block.
 The other rules block. Their existing violations are debt in `hoglint.ledger`.
 The pre-commit hook runs `hoglint check --index` on the lines a commit changes, and the pre-push hook and CI run `hoglint compare` of the branch against master, so a change cannot add new debt.
+After a checkout, merge, rebase or commit, the hooks start `hoglint compare` of the merge base in the background at low priority, so the first push of a branch finds master's answer stored and does not scan master itself.
+Set `HOGLINT_WARM_DISABLED=1` to turn that off.
 Run `hoglint check` locally.
 
 Hoglint judges its Isolated level for every product, and a product that passes it gets the test skip: `hoglint.ledger` records it as a `level:isolated <product>` line, and `hoglint watched --level isolated` prints its watched files.
