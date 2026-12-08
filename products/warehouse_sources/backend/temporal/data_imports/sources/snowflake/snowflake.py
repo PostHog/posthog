@@ -17,6 +17,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Optional
 
+import pyarrow as pa
 import structlog
 import pyarrow.compute
 import snowflake.connector
@@ -787,7 +788,11 @@ class SnowflakeImplementation(
                     # The pipeline normalizes timestamps to `us` downstream regardless.
                     pending_checkpoint: SnowflakeResumeState | None = None
                     for batch in streaming_cursor.fetch_arrow_batches(force_microsecond_precision=True):
-                        batch.validate(full=True)
+                        try:
+                            batch.validate(full=True)
+                        except pa.ArrowInvalid:
+                            raise pa.ArrowInvalid("Invalid record batch") from None
+
                         if resumable_source_manager is not None and order_column is not None:
                             # Control re-entering the loop means the previously yielded batch was
                             # persisted (the pipeline's batcher guarantees yield => persisted), so

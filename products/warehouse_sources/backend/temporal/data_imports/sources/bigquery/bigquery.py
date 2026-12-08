@@ -2114,7 +2114,12 @@ class BigQueryImplementation(SQLSourceImplementation[BigQuerySourceConfig, bigqu
                     )
                     for page in pages:
                         record_batch = page.to_arrow()
-                        record_batch.validate(full=True)
+
+                        try:
+                            record_batch.validate(full=True)
+                        except pa.ArrowInvalid:
+                            raise pa.ArrowInvalid("Invalid record batch") from None
+
                         # TODO: Perhaps we should support slicing record batches like we do in batch exports.
                         table_size_bytes += record_batch.get_total_buffer_size()
                         record_batches.append(record_batch)
