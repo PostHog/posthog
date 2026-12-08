@@ -90,7 +90,15 @@ def insight_query_access_error(
     exposure = insight_shared_or_subscribed(insight)
     if exposure is None:
         return None
-    denied_resources = denied_query_resources_where_run(user, insight.team, insight, [query])
+    # A shared dashboard's filters run inside this query, and the new query can make a stored filter
+    # read a table it could not reach before, such as by defining the alias the filter names.
+    queries = [query]
+    for tile in insight.dashboard_tiles.select_related("dashboard"):
+        if dashboard_shared_or_subscribed(tile.dashboard):
+            queries += dashboard_tile_queries(
+                insight.team, query, tile.dashboard.filters, tile.filters_overrides, tile.dashboard.variables
+            )
+    denied_resources = denied_query_resources_where_run(user, insight.team, insight, queries)
     if not denied_resources:
         return None
     denied_names = ", ".join(f"`{name}`" for name in denied_resources)

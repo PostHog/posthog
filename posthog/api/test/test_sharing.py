@@ -2867,6 +2867,34 @@ class TestSaveTimeAccessBlock(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert "child_view" in str(response.json())
 
+    def test_query_update_blocked_when_it_makes_a_shared_dashboard_filter_read_the_denied_view(self):
+        self._deny_editor()
+        # Saved while no tile defined `shown`, so the filter could not reach the view on its own.
+        dashboard = Dashboard.objects.create(
+            team=self.team,
+            created_by=self.user,
+            filters={
+                "properties": [
+                    {"type": "hogql", "key": "shown != '' AND distinct_id IN (SELECT id FROM governed_view)"}
+                ]
+            },
+        )
+        DashboardTile.objects.create(dashboard=dashboard, insight=self.insight)
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/insights/{self.insight.id}/",
+            {
+                "query": {
+                    "kind": "DataTableNode",
+                    "source": {"kind": "HogQLQuery", "query": "SELECT event AS shown FROM events WHERE {filters}"},
+                }
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "governed_view" in str(response.json())
+
     def test_notebook_edit_blocked_when_the_child_environment_sharing_it_denies_the_view(self):
         child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
         DataWarehouseSavedQuery.objects.create(
