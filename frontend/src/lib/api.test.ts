@@ -330,34 +330,45 @@ describe('API helper', () => {
         })
 
         it.each([
-            ['kind', () => new ApiRequest().query(2, '../a?b#c'), 'projects/2/query/..%2Fa%3Fb%23c'],
+            ['kind', () => new ApiRequest().query(2, 'a?b#c'), 'projects/2/query/a%3Fb%23c'],
             [
                 'status id',
-                () => new ApiRequest().queryStatus('../a', true, 2),
-                'projects/2/query/..%2Fa?show_progress=true',
+                () => new ApiRequest().queryStatus('a?b', true, 2),
+                'projects/2/query/a%3Fb?show_progress=true',
             ],
             [
                 'status uuid',
                 () => new ApiRequest().queryStatus('0190e3a8-8d2b-7c4e-9f1a-2b3c4d5e6f70', false, 2),
                 'projects/2/query/0190e3a8-8d2b-7c4e-9f1a-2b3c4d5e6f70',
             ],
-            ['log id', () => new ApiRequest().queryLog('../a', 2), 'projects/2/query/..%2Fa/log'],
-            ['scan cache key', () => new ApiRequest().queryScan('../a', 2), 'projects/2/query/scan/..%2Fa'],
+            ['log id', () => new ApiRequest().queryLog('a?b', 2), 'projects/2/query/a%3Fb/log'],
+            ['scan cache key', () => new ApiRequest().queryScan('a?b', 2), 'projects/2/query/scan/a%3Fb'],
             [
                 'scan real cache key',
                 () => new ApiRequest().queryScan(`cache_2_${'f'.repeat(64)}`, 2),
                 `projects/2/query/scan/cache_2_${'f'.repeat(64)}`,
             ],
-            ['cancel id', () => new ApiRequest().queryCancel('../a', 2), 'projects/2/query/..%2Fa'],
+            ['cancel id', () => new ApiRequest().queryCancel('a?b', 2), 'projects/2/query/a%3Fb'],
         ])('keeps the query %s inside one path segment', (_name, buildRequest, expectedPath) => {
             expect(buildRequest().assembleEndpointUrl()).toEqual(expectedPath)
         })
 
-        it.each(['', '.', '..'])('rejects empty or dot segment "%s" as a query id', (segment) => {
+        it.each(['', '.', '..', '../a', 'a/log'])('rejects "%s" as a path segment', async (segment) => {
+            ApiConfig.setCurrentProjectId(2)
             expect(() => new ApiRequest().queryStatus(segment, false, 2)).toThrow('Invalid path component')
             expect(() => new ApiRequest().queryLog(segment, 2)).toThrow('Invalid path component')
             expect(() => new ApiRequest().queryScan(segment, 2)).toThrow('Invalid path component')
             expect(() => new ApiRequest().queryCancel(segment, 2)).toThrow('Invalid path component')
+            expect(() => api.cohorts.determineListUrl(segment as unknown as number, {})).toThrow(
+                'Invalid path component'
+            )
+            await expect(
+                api.query({
+                    kind: NodeKind.ActorsQuery,
+                    source: { kind: NodeKind.AccountUsersQuery, accountId: segment },
+                    select: [],
+                })
+            ).rejects.toThrow('Invalid path component')
         })
 
         it('uses the accounts table endpoint for AccountsTableQuery', async () => {
@@ -1001,10 +1012,8 @@ describe('API helper', () => {
 
         it('builds correct URL for organization feature flags with special characters', () => {
             const apiRequest = new ApiRequest()
-            const request = apiRequest.organizationFeatureFlags('123', 'my-feature-flag/foo/bar?baz=qux')
-            expect(request.assembleEndpointUrl()).toEqual(
-                'organizations/123/feature_flags/my-feature-flag%2Ffoo%2Fbar%3Fbaz%3Dqux'
-            )
+            const request = apiRequest.organizationFeatureFlags('123', 'my-feature-flag?baz=qux')
+            expect(request.assembleEndpointUrl()).toEqual('organizations/123/feature_flags/my-feature-flag%3Fbaz%3Dqux')
         })
     })
 
@@ -1017,14 +1026,11 @@ describe('API helper', () => {
     })
 
     describe('tasks', () => {
-        it.each([
-            ['task/id', 'projects/2/tasks/task%2Fid'],
-            ['../other', 'projects/2/tasks/..%2Fother'],
-        ])('keeps task ID %s inside the task path', (taskId, expectedPath) => {
-            expect(new ApiRequest().task(taskId).assembleEndpointUrl()).toEqual(expectedPath)
+        it('keeps a task ID inside the task path', () => {
+            expect(new ApiRequest().task('task?id').assembleEndpointUrl()).toEqual('projects/2/tasks/task%3Fid')
         })
 
-        it.each(['.', '..'])('rejects task ID dot segment %s', (taskId) => {
+        it.each(['.', '..', 'task/id', '../other'])('rejects task ID %s', (taskId) => {
             expect(() => new ApiRequest().task(taskId)).toThrow('Invalid path component')
         })
     })

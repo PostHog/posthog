@@ -536,6 +536,16 @@ function parseLogEntries(text: string): Record<string, any>[] {
     return entries
 }
 
+function encodePathSegment(component: string | number): string {
+    const value = component.toString()
+    // encodeURIComponent leaves empty and dot segments intact, and they resolve to a different path.
+    // The server decodes %2F before it matches the route, so an encoded slash still starts a new segment.
+    if (value === '' || value === '.' || value === '..' || value.includes('/')) {
+        throw new Error('Invalid path component')
+    }
+    return encodeURIComponent(value)
+}
+
 export class ApiRequest {
     private pathComponents: string[]
     private queryString: string | undefined
@@ -569,12 +579,7 @@ export class ApiRequest {
     }
 
     private addEncodedPathComponent(component: string | number): ApiRequest {
-        const value = component.toString()
-        // encodeURIComponent leaves empty and dot segments intact, and they resolve to a different path.
-        if (value === '' || value === '.' || value === '..') {
-            throw new Error('Invalid path component')
-        }
-        this.pathComponents.push(encodeURIComponent(value))
+        this.pathComponents.push(encodePathSegment(component))
         return this
     }
 
@@ -920,7 +925,7 @@ export class ApiRequest {
     }
 
     public cohortsDetailPersons(cohortId: CohortType['id'], teamId?: TeamType['id']): ApiRequest {
-        return this.cohorts(teamId).addPathComponent(cohortId).addPathComponent('persons')
+        return this.cohorts(teamId).addEncodedPathComponent(cohortId).addPathComponent('persons')
     }
 
     public cohortsAddPersonsToStatic(cohortId: CohortType['id'], teamId?: TeamType['id']): ApiRequest {
@@ -6584,7 +6589,7 @@ const api = {
             return await api.create(
                 getAccountsPersonsQueryCreateUrl(
                     String(queryOptions?.teamId ?? ApiConfig.getCurrentTeamId()),
-                    encodeURIComponent(query.source.accountId)
+                    encodePathSegment(query.source.accountId)
                 ),
                 data,
                 queryOptions?.requestOptions

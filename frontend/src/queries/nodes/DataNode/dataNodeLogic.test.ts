@@ -194,7 +194,8 @@ describe('dataNodeLogic', () => {
 
     it.each([
         ['0190e3a8-8d2b-7c4e-9f1a-2b3c4d5e6f70', ['/api/projects/2/query/0190e3a8-8d2b-7c4e-9f1a-2b3c4d5e6f70/']],
-        ['a/../b?c#d', ['/api/projects/2/query/a%2F..%2Fb%3Fc%23d/']],
+        ['a?c#d', ['/api/projects/2/query/a%3Fc%23d/']],
+        ['a/log', []],
         ['.', []],
         ['..', []],
     ])('keeps the cancel request for query id %s inside one path segment', async (queryId, expectedUrls) => {
