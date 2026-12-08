@@ -3,6 +3,7 @@
     "properties": {
         "created_by": {
             "description": "Only boards created by these users: comma-separated user UUIDs.",
+            "maxLength": 4000,
             "type": "string"
         },
         "limit": {
