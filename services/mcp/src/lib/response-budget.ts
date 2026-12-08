@@ -34,6 +34,8 @@ export interface ResponseReferences {
     rows: string
     referenceField: string
     entries: string
+    /** Groups of row fields that a shortened row fills in this order, before its other fields. */
+    leadingFields?: readonly (readonly string[])[]
 }
 
 /** The key is enumerable so the spreads that later wrap the result carry it along. */
@@ -253,28 +255,47 @@ function linkedRowsOf(value: Record<string, unknown>): LinkedRows | undefined {
     return Array.isArray(rows) && isRecord(entries) ? { references, rows, entries } : undefined
 }
 
-function projectRowKeepingReference(
+function projectLinkedRow(
     row: unknown,
-    field: string,
+    references: ResponseReferences,
     reference: string | undefined,
     budget: number,
     path: string,
     cuts: string[],
     depth: number
 ): unknown {
-    if (reference === undefined || !isRecord(row)) {
+    const field = references.referenceField
+    const groups = references.leadingFields ?? []
+    if (!isRecord(row) || (reference === undefined && groups.length === 0)) {
         return project(row, budget, path, cuts, depth)
     }
-    const { [field]: _reference, ...rest } = row
-    const referenceBytes = byteLength(JSON.stringify(field)) + jsonBytes(reference) + 2
-    const projected = project(rest, budget - referenceBytes, path, cuts, depth)
-    if (!isRecord(projected)) {
-        return projected
+    const parts: Record<string, unknown>[] = [...groups, []].map(() => ({}))
+    for (const [key, value] of Object.entries(row)) {
+        if (key !== field || reference === undefined) {
+            const group = groups.findIndex((fields) => fields.includes(key))
+            assignKey(parts[group === -1 ? groups.length : group]!, key, value)
+        }
+    }
+    const referenceBytes = reference === undefined ? 0 : byteLength(JSON.stringify(field)) + jsonBytes(reference) + 2
+    const kept: Record<string, unknown> = {}
+    for (const [index, part] of parts.entries()) {
+        // Each part joins the kept object, so it saves that object's braces and pays for one comma.
+        const keptBytes = Object.keys(kept).length > 0 ? jsonBytes(kept) - 1 : 0
+        const projected = project(part, budget - referenceBytes - keptBytes, path, cuts, depth)
+        if (!isRecord(projected)) {
+            if (index === 0) {
+                return projected
+            }
+            continue
+        }
+        for (const [key, value] of Object.entries(projected)) {
+            assignKey(kept, key, value)
+        }
     }
     return Object.fromEntries(
         Object.keys(row)
-            .filter((key) => key === field || hasKey(projected, key))
-            .map((key) => [key, key === field ? reference : projected[key]])
+            .filter((key) => (key === field && reference !== undefined) || hasKey(kept, key))
+            .map((key) => [key, key === field && reference !== undefined ? reference : kept[key]])
     )
 }
 
@@ -325,9 +346,9 @@ function projectLinkedRows(
         const rowBudget = budget - spent - linkedCost
         const withEntry = reference !== undefined && rowBudget >= POINTER_ENTRY_BYTES
         const cutsBeforeRow = cuts.length
-        const projected = projectRowKeepingReference(
+        const projected = projectLinkedRow(
             row,
-            references.referenceField,
+            references,
             reference,
             withEntry ? rowBudget : budget - spent,
             `${rowsPath}[0]`,
