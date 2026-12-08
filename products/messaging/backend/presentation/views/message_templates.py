@@ -39,7 +39,7 @@ from rest_framework.response import Response
 from rest_framework.throttling import BaseThrottle
 
 from posthog.api.cdp_permissions import CDPPropertyAccessPermission
-from posthog.api.fields import OmittableBooleanField
+from posthog.api.fields import LengthFirstListField, OmittableBooleanField
 from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.mixins import ResponseDeclaration, ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -613,7 +613,7 @@ class MessageTemplateListQuerySerializer(serializers.Serializer):
 
 
 class DesignPatchSerializer(serializers.Serializer):
-    operations = serializers.ListField(
+    operations = LengthFirstListField(
         child=DesignOperationSerializer(),
         allow_empty=False,
         max_length=100,

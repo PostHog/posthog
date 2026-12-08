@@ -5,6 +5,8 @@ from uuid import UUID
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.test import SimpleTestCase
+
 from parameterized import parameterized
 from rest_framework import status
 
@@ -15,6 +17,7 @@ from products.cdp.backend.presentation.hog_functions import build_html_wrap_desi
 from products.messaging.backend.facade.testing import EMAIL_DOCUMENT_RENDERER, fake_render_email_document
 from products.messaging.backend.models.message_category import MessageCategory
 from products.messaging.backend.models.message_template import MessageTemplate
+from products.messaging.backend.presentation.views.message_templates import DesignPatchSerializer
 from products.messaging.backend.unlayer import UnlayerNotConfiguredError, UnlayerRenderError
 
 MINIMAL_DESIGN: dict[str, Any] = {
@@ -1071,3 +1074,11 @@ class TestMessageTemplatesAPI(APIBaseTest):
         )
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+class TestDesignPatchSerializer(SimpleTestCase):
+    def test_too_many_operations_are_refused_before_each_one_is_validated(self) -> None:
+        serializer = DesignPatchSerializer(data={"operations": [{"op": "unknown"}] * 101})
+
+        assert not serializer.is_valid()
+        assert [error.code for error in serializer.errors["operations"]] == ["max_length"]

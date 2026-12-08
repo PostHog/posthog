@@ -26,6 +26,7 @@ from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.presentation.views.hog_flow import (
     MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE,
+    HogFlowActionEmailUpdateSerializer,
     _existing_email_from_by_action,
     _prerender_email_documents,
     _stored_action_email_value,
@@ -966,3 +967,11 @@ class TestPrerenderEmailDocuments(SimpleTestCase):
         assert staged_value is not None and staged_value["subject"] == "Staged"
         malformed = SimpleNamespace(actions=[{"id": "email_1", "config": {"inputs": "x"}}], draft=None)
         assert _stored_action_email_value(malformed, "email_1", from_draft=False) is None
+
+
+class TestHogFlowActionEmailUpdateSerializer(SimpleTestCase):
+    def test_too_many_operations_are_refused_before_each_one_is_validated(self) -> None:
+        serializer = HogFlowActionEmailUpdateSerializer(data={"operations": [{"op": "unknown"}] * 101})
+
+        assert not serializer.is_valid()
+        assert [error.code for error in serializer.errors["operations"]] == ["max_length"]
