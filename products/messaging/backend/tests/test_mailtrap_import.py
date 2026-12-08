@@ -13,6 +13,7 @@ from django.utils import timezone
 from parameterized import parameterized
 
 from posthog.egress.mailtrap import transport as mailtrap_transport
+from posthog.models import Team
 from posthog.models.integration import Integration
 from posthog.token_bucket import Budget
 
@@ -285,30 +286,72 @@ class TestMailtrapImport(_MailtrapTestCase):
             Cohort.objects.filter(team_id=self.team.id, name="Mailtrap contacts").values_list("description", flat=True)
         ) == {"Imported from Mailtrap contacts of account 3814.", "Imported from Mailtrap contacts of account 5150."}
 
-    @parameterized.expand([("unsubscribed", "unsubscription", True), ("bounced", "hard bounce", False)])
-    def test_a_contact_suppressed_between_the_steps_leaves_the_cohorts_and_opts_out_only_if_it_unsubscribed(
-        self, _name: str, kind: str, opted_out: bool
+    def _suppress_between_steps(
+        self, team_id: int, emails: list[str], kind: str, stream: str = "bulk"
+    ) -> ProviderImportRun:
+        run = runs.start_run(team_id, "mailtrap", CONTACT_RUN, FULL_TOKEN, self.user.id)
+        for step in ("suppressions", "opt_outs"):
+            runs.run_step(team_id, run.id, step, attempt=1)
+        for n, email in enumerate(emails):
+            next(row for row in self.state.account["contacts"] if row["email"] == email)["status"] = "unsubscribed"
+            self.state.account["suppressions"].append(suppression(9100 + n, kind, email, stream))
+        with self.captureOnCommitCallbacks(execute=True):
+            runs.run_step(team_id, run.id, "contacts", attempt=1)
+        run.refresh_from_db()
+        return run
+
+    @parameterized.expand(
+        [
+            ("unsubscribed", "unsubscription", "bulk", True, False),
+            ("unsubscribed_from_transactional", "unsubscription", "transactional", True, True),
+            ("bounced", "hard bounce", "bulk", False, True),
+        ]
+    )
+    def test_a_contact_suppressed_between_the_steps_is_imported_like_any_suppression(
+        self, _name: str, kind: str, stream: str, opted_out: bool, blocks_transactional: bool
     ) -> None:
         people = PeopleImportRecorder(self)
-        run = runs.start_run(self.team.id, "mailtrap", CONTACT_RUN, FULL_TOKEN, self.user.id)
-        for step in ("suppressions", "opt_outs"):
-            runs.run_step(self.team.id, run.id, step, attempt=1)
-        assert "ana@example.com" not in self._preferences()
-        next(row for row in self.state.account["contacts"] if row["email"] == "ana@example.com")["status"] = (
-            "unsubscribed"
-        )
-        self.state.account["suppressions"].append(suppression(9100, kind, "ana@example.com", "bulk"))
 
-        with self.captureOnCommitCallbacks(execute=True):
-            runs.run_step(self.team.id, run.id, "contacts", attempt=1)
+        run = self._suppress_between_steps(self.team.id, ["ana@example.com"], kind, stream)
 
-        run.refresh_from_db()
         everyone = run.progress["contacts"]["people_imports"][0]
         assert {person["distinct_id"]: person.get("member", True) for person in people.people(everyone)}[
             "ana@example.com"
         ] is False
-        # Mailtrap's status says only that the address is suppressed, so the contacts step asks why.
+        # Mailtrap's status says only that the address is suppressed, so the step reads why.
         assert (self._preferences().get("ana@example.com") == {"$all": "OPTED_OUT"}) is opted_out
+        row = MessageSuppression.objects.for_team(self.team.id).filter(identifier="ana@example.com").first()
+        assert (row is not None and row.hard_bounced_at is not None) is blocks_transactional
+
+    def test_a_suppression_between_the_steps_lands_on_the_project_of_a_child_environment(self) -> None:
+        PeopleImportRecorder(self)
+        child = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+
+        self._suppress_between_steps(child.id, ["ana@example.com"], "unsubscription", "transactional")
+
+        row = MessageSuppression.objects.for_team(self.team.id).get(identifier="ana@example.com")
+        assert (row.team_id, row.suppressed) == (self.team.id, True)
+
+    def test_suppressions_between_the_steps_save_in_chunks(self) -> None:
+        PeopleImportRecorder(self)
+
+        with patch.object(imported_data, "LOOKUP_CHUNK_SIZE", 1):
+            self._suppress_between_steps(self.team.id, ["ana@example.com", "emile@example.com"], "unsubscription")
+
+        assert {email: self._preferences().get(email) for email in ("ana@example.com", "emile@example.com")} == {
+            "ana@example.com": {"$all": "OPTED_OUT"},
+            "emile@example.com": {"$all": "OPTED_OUT"},
+        }
+
+    def test_an_unsubscribe_between_the_steps_warns_about_a_kept_opt_in(self) -> None:
+        PeopleImportRecorder(self)
+        MessageRecipientPreference.objects.create(
+            team=self.team, identifier="ana@example.com", preferences={"$all": "OPTED_IN"}
+        )
+
+        run = self._suppress_between_steps(self.team.id, ["ana@example.com"], "unsubscription")
+
+        assert any("opted in" in warning for warning in run.progress["contacts"]["warnings"])
 
     def test_someone_who_unsubscribes_while_the_opt_out_step_reads_is_opted_out(self) -> None:
         snapshot = mailtrap._unsubscribe_addresses
@@ -339,9 +382,10 @@ class TestMailtrapImport(_MailtrapTestCase):
 
         run = self._run(["opt_outs"])
 
-        # Mailtrap lists the contact as unsubscribed because of a hard bounce, which the Suppressions step imports.
+        # Mailtrap lists the contact as unsubscribed because of a hard bounce, which is saved as a bounce instead.
         assert "bounced@example.com" not in self._preferences()
-        assert run.progress["opt_outs"]["counts"]["suppressed"] == 1
+        row = MessageSuppression.objects.for_team(self.team.id).get(identifier="bounced@example.com")
+        assert (row.source, run.status) == (SuppressionSource.BOUNCE, "completed")
 
     def test_contacts_past_the_scan_limit_fail_the_step_even_when_none_is_valid(self) -> None:
         PeopleImportRecorder(self)
@@ -457,6 +501,8 @@ class TestMailtrapImport(_MailtrapTestCase):
             }
         )
 
+        self.state.account["domains"][1]["open_tracking_enabled"] = False
+
         run = self._run(["domains"])
 
         # Anyone who can read the run reads its results, so they name no sender the sender list might hide.
@@ -468,6 +514,7 @@ class TestMailtrapImport(_MailtrapTestCase):
         removable = next(note for note in items["mail.example.com"]["notes"] if "then remove them" in note)
         assert "_dmarc" not in removable and "TXT mail.example.com" not in removable and "MX in" not in removable
         assert "inbound mail" in notes
+        assert "Turn off open tracking" in " ".join(items["news.example.org"]["notes"])
         assert "Keep your DMARC record" in notes and "remove only Mailtrap's include" in notes
         assert "adds an unsubscribe link" in notes
         assert "hasn't verified" in " ".join(items["news.example.org"]["notes"])
