@@ -58,7 +58,6 @@ from posthog.models.user import User
 from posthog.permissions import request_subject
 from posthog.personhog_client.converters import GroupTypeMappingResult
 from posthog.ph_client import feature_enabled_or_false
-from posthog.synthetic_user import SyntheticUser
 from posthog.utils import str_to_bool
 
 from products.access_control.backend.facade import api as access_control_api
@@ -182,7 +181,7 @@ class GroupsTypesViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         user_access_control = self.user_access_control
         if (
             user_access_control.access_controls_supported
-            and not isinstance(user_access_control.user, SyntheticUser)
+            and isinstance(self.request.user, User)
             and not authorization.check(
                 resource=Resource.project(self.team.pk),
                 action=Action.EDIT,

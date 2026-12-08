@@ -4,9 +4,8 @@ from rest_framework import serializers, viewsets
 from rest_framework.exceptions import PermissionDenied
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.models import GroupUsageMetric
+from posthog.models import GroupUsageMetric, User
 from posthog.permissions import request_subject
-from posthog.synthetic_user import SyntheticUser
 
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
 from products.authorization.backend.facade import api as authorization
@@ -155,7 +154,7 @@ class GroupUsageMetricViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         user_access_control = self.user_access_control
         if (
             user_access_control.access_controls_supported
-            and not isinstance(user_access_control.user, SyntheticUser)
+            and isinstance(self.request.user, User)
             and not authorization.check(
                 resource=Resource.project(self.team.pk),
                 action=Action.EDIT,
