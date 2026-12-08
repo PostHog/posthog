@@ -61,6 +61,14 @@ def register_all_admin():
         if admin.site.is_registered(model):
             admin.site.unregister(model)
 
+    # `social_django.admin` registers an editable `UserSocialAuth` admin whose form renders
+    # `extra_data`, which holds the GitHub, GitLab and Google OAuth tokens. The user page's
+    # `UserSocialAuthInline` covers viewing and deleting these rows without the tokens.
+    from social_django.models import UserSocialAuth
+
+    if admin.site.is_registered(UserSocialAuth):
+        admin.site.unregister(UserSocialAuth)
+
 
 # :KRUDGE: OAuth models live in the `posthog` app, so by default they appear
 # under "PostHog" in the admin sidebar alongside dozens of unrelated models.

@@ -9,9 +9,35 @@ from django.test import SimpleTestCase
 from django.urls import reverse
 
 from parameterized import parameterized
+from social_django.models import UserSocialAuth
 
 from posthog.admin.admins.user_admin import UserAdmin, UserChangeForm
 from posthog.models import User
+
+
+class TestUserAdminSocialAuthConnections(BaseTest):
+    token = "gho_not_a_real_token"
+
+    def setUp(self):
+        super().setUp()
+        self.user.is_staff = True
+        self.user.save()
+        self.client.force_login(self.user)
+        self.connection = UserSocialAuth.objects.create(
+            user=self.user, provider="github", uid="1", extra_data={"login": "octo-user", "access_token": self.token}
+        )
+
+    def test_user_page_shows_the_login_but_not_the_oauth_token(self):
+        response = self.client.get(reverse("admin:posthog_user_change", args=[self.user.pk]))
+
+        self.assertContains(response, "octo-user")
+        self.assertNotContains(response, self.token)
+
+    def test_social_auth_rows_have_no_admin_page_of_their_own(self):
+        response = self.client.get(f"/admin/social_django/usersocialauth/{self.connection.pk}/change/")
+
+        self.assertNotContains(response, self.token, status_code=response.status_code)
+        self.assertEqual(response.status_code, 404)
 
 
 class TestUserAdminTicketParam(BaseTest):

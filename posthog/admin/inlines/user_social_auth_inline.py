@@ -11,8 +11,9 @@ class UserSocialAuthInline(admin.TabularInline):
 
     model = UserSocialAuth
     extra = 0
-    fields = ("provider", "uid", "extra_data", "created", "modified")
-    readonly_fields = ("provider", "uid", "extra_data", "created", "modified")
+    # `extra_data` holds the provider's OAuth tokens, so never show it here.
+    fields = ("provider", "uid", "login", "created", "modified")
+    readonly_fields = fields
     can_delete = True
     show_change_link = False
     verbose_name = "Social auth connection"
@@ -26,3 +27,8 @@ class UserSocialAuthInline(admin.TabularInline):
 
     def has_view_permission(self, request, obj=None):
         return True
+
+    @admin.display(description="Login")
+    def login(self, obj: UserSocialAuth) -> str:
+        extra_data = obj.extra_data if isinstance(obj.extra_data, dict) else {}
+        return str(extra_data.get("login") or "")
