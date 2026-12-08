@@ -309,18 +309,20 @@ export const maxGlobalLogic = kea<maxGlobalLogicType>([
         dismissLiabilityNotice: true,
     }),
 
-    loaders(({ values }) => ({
+    loaders(({ values, isMounted }) => ({
         conversationHistory: [
             [] as ConversationDetail[],
             {
                 loadConversationHistory: async (
                     // eslint-disable-next-line @typescript-eslint/no-unused-vars -- Used for conversation restoration
-                    _?: {
+                    _: {
                         /** If true, the current thread will not be updated with the retrieved conversation. */
                         doNotUpdateCurrentThread?: boolean
-                    }
+                    } = {},
+                    breakpoint
                 ) => {
                     const response = await api.conversations.list()
+                    breakpoint()
                     return response.results.map((conversation) =>
                         mergeConversations(
                             conversation,
@@ -329,8 +331,17 @@ export const maxGlobalLogic = kea<maxGlobalLogicType>([
                     )
                 },
 
-                loadConversation: async (conversationId: string) => {
+                loadConversation: async (conversationId: string, breakpoint) => {
                     const response = await api.conversations.get(conversationId)
+                    // A bare breakpoint() also drops this load when another conversation is requested meanwhile;
+                    // only an unmount should discard it
+                    try {
+                        breakpoint()
+                    } catch (error) {
+                        if (!isMounted()) {
+                            throw error
+                        }
+                    }
                     if (!response) {
                         // The endpoint can return an empty body; a null in the history crashes consumers
                         return values.conversationHistory
