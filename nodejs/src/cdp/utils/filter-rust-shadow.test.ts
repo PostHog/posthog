@@ -212,6 +212,16 @@ describe('the Rust filter shadow', () => {
             },
             'too_deep',
         ],
+        [
+            'globals with more values than the binding converts within the budget',
+            { filterGlobals: globals({ many: Array.from({ length: 10_001 }, (_, i) => i) }) },
+            'too_large',
+        ],
+        [
+            'globals with more text than the binding converts within the budget',
+            { filterGlobals: globals({ big: 'x'.repeat(4 * 1024 * 1024 + 1) }) },
+            'too_large',
+        ],
     ])('leaves out %s without running Rust', async (_case, options, reason) => {
         const { outcomes } = await shadow({ matched: true }, options)
 

@@ -346,7 +346,12 @@ pub fn run_registered_filters(
         )));
     }
     let budget = budget_ms.and_then(filters::EventBudget::start);
-    let globals = globals()?;
+    let globals = match (globals(), budget.filter(filters::EventBudget::is_spent)) {
+        (Ok(globals), _) => globals,
+        // A conversion that fails after it spent the budget counts as the budget, so the shadow excludes it.
+        (Err(_), Some(spent)) => return Ok(handles.iter().map(|_| spent.spent()).collect()),
+        (Err(error), None) => return Err(error),
+    };
     catching_panics(|| {
         let programs = handles.into_iter().map(get_registered).collect();
         filters::run_filters(programs, globals, timeout_ms, budget)
@@ -529,10 +534,22 @@ mod tests {
         })
         .expect("no panic");
 
-        assert_eq!(
-            results[0].error.as_deref(),
-            Some("Event budget of 1 ms spent")
-        );
+        let failed_after_the_budget = run_registered_filters(
+            vec![one],
+            Some(ExecuteFiltersOptions {
+                timeout_ms: None,
+                budget_ms: Some(1.0),
+            }),
+            || {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                Err(napi::Error::from_reason("unconvertible"))
+            },
+        )
+        .expect("a spent budget, not the conversion error");
+
+        for result in [&results[0], &failed_after_the_budget[0]] {
+            assert_eq!(result.error.as_deref(), Some("Event budget of 1 ms spent"));
+        }
         release_program(one);
     }
 

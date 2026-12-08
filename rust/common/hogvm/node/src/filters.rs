@@ -45,8 +45,13 @@ impl EventBudget {
         })
     }
 
-    fn is_spent(&self) -> bool {
+    pub fn is_spent(&self) -> bool {
         Instant::now() > self.deadline
+    }
+
+    /// The result of a program the spent budget never started.
+    pub fn spent(&self) -> FilterResult {
+        failed(format!("Event budget of {} ms spent", self.ms), 0.0)
     }
 
     /// The error of a program the budget stopped. A program that never started gets `spent` instead, so the costly one stands out.
@@ -71,7 +76,7 @@ pub fn run_filters(
         .into_iter()
         .map(|program| {
             if let Some(budget) = budget.filter(EventBudget::is_spent) {
-                return failed(format!("Event budget of {} ms spent", budget.ms), 0.0);
+                return budget.spent();
             }
             let program = match program {
                 Ok(program) => program,
@@ -180,7 +185,9 @@ fn drive(
                 ops += 1;
                 within_deadline(ops)?;
                 // No clock runs inside a native call, so the text it can read is bounded first.
-                assert_native_arguments_fit(&vm.heap, &args).map_err(|e| e.to_string())?;
+                let fits = assert_native_arguments_fit(&vm.heap, &args);
+                within_deadline(ops)?;
+                fits.map_err(|e| e.to_string())?;
                 let called = if name == "print" {
                     // The TypeScript filter path discards print output.
                     vm.push_stack(hogvm::HogLiteral::Null)

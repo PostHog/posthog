@@ -52,7 +52,13 @@ export type FilterShadowOutcome =
 export type FilterShadowBudget = 'deadline' | 'memory' | 'event'
 
 /** Why a filter was not compared. Rust does not run it, so it costs nothing. */
-export type FilterShadowExclusion = 'node_error' | 'nondeterministic' | 'batch_cap' | 'too_deep' | 'event_budget'
+export type FilterShadowExclusion =
+    | 'node_error'
+    | 'nondeterministic'
+    | 'batch_cap'
+    | 'too_deep'
+    | 'too_large'
+    | 'event_budget'
 
 export type NodeFilterOutcome = { match: boolean } | { error: unknown }
 
@@ -103,6 +109,9 @@ const MAX_REGISTERED_FILTER_PROGRAMS = 5000
 
 // napi converts the globals recursively, and a few thousand levels overflow the native stack, which aborts the process.
 const MAX_GLOBALS_DEPTH = 128
+// The binding cannot stop converting the globals at the event budget, so their size is capped well below it.
+const MAX_GLOBALS_VALUES = 10_000
+const MAX_GLOBALS_TEXT_LENGTH = 4 * 1024 * 1024
 
 // The two VMs draw their own random numbers and read the clock at different times.
 const NONDETERMINISTIC_FUNCTIONS = ['randomFloat', 'generateUUIDv4', 'now', 'today']
@@ -206,8 +215,9 @@ export class FilterRustShadow {
         this.exclude('batch_cap', entries.length - compared.length)
         let results: RustFilterResult[] | undefined
         try {
-            if (!withinDepth(filterGlobals, MAX_GLOBALS_DEPTH)) {
-                this.exclude('too_deep', compared.length)
+            const unconvertible = unconvertibleGlobals(filterGlobals)
+            if (unconvertible) {
+                this.exclude(unconvertible, compared.length)
                 return
             }
 
@@ -376,21 +386,37 @@ function referencesAny(bytecode: unknown[], functionNames: string[]): boolean {
 }
 
 /** Walks iteratively, so a deep value cannot overflow the JS stack either. */
-function withinDepth(value: unknown, maxDepth: number): boolean {
-    const pending: [unknown, number][] = [[value, 0]]
+function unconvertibleGlobals(globals: unknown): 'too_deep' | 'too_large' | undefined {
+    const pending: [unknown, number][] = [[globals, 0]]
+    let values = 1
+    let textLength = 0
     while (pending.length > 0) {
         const [current, depth] = pending.pop()!
+        if (typeof current === 'string') {
+            textLength += current.length
+        }
+        if (textLength > MAX_GLOBALS_TEXT_LENGTH) {
+            return 'too_large'
+        }
         if (current === null || typeof current !== 'object') {
             continue
         }
-        if (depth >= maxDepth) {
-            return false
+        if (depth >= MAX_GLOBALS_DEPTH) {
+            return 'too_deep'
         }
-        for (const child of Object.values(current)) {
-            pending.push([child, depth + 1])
+        for (const key in current) {
+            if (!Object.hasOwn(current, key)) {
+                continue
+            }
+            values += 1
+            textLength += key.length
+            if (values > MAX_GLOBALS_VALUES) {
+                return 'too_large'
+            }
+            pending.push([(current as Record<string, unknown>)[key], depth + 1])
         }
     }
-    return true
+    return undefined
 }
 
 export function isFilterMatch(result: unknown): boolean {
