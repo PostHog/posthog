@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 import orjson
 from pydantic import BaseModel, BeforeValidator, ConfigDict, InstanceOf, JsonValue
 
-from posthog.schema import HogQLFilters, HogQLQueryModifiers, HogQLVariable
+from posthog.schema import HogQLFilters, HogQLQueryModifiers, HogQLQueryResponse, HogQLVariable
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
@@ -14,6 +14,7 @@ from posthog.hogql.property_access_types import RestrictedProperty
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.workload import Workload
+from posthog.hogql_client import result_columns
 
 if TYPE_CHECKING:
     from posthog.models import User
@@ -133,6 +134,39 @@ class ExecuteRequest(BaseModel):
 
     def executor_arguments(self) -> dict[str, Any]:
         return {name: value for name, value in _passed_fields(self).items() if name not in ("query", "context")}
+
+
+def response_to_json(response: HogQLQueryResponse) -> str:
+    try:
+        return _response_to_json(response, text_may_be_bytes=False)
+    except TypeError:
+        return _response_to_json(response, text_may_be_bytes=True)
+
+
+def _response_to_json(response: HogQLQueryResponse, *, text_may_be_bytes: bool) -> str:
+    return orjson.dumps(
+        {
+            "response": orjson.Fragment(response.model_dump_json(exclude={"results"}, exclude_unset=True)),
+            "text_may_be_bytes": text_may_be_bytes,
+            "column_values": result_columns.to_wire(
+                response.results, response.types or [], text_may_be_bytes=text_may_be_bytes
+            ),
+        },
+        default=_to_wire,
+    ).decode()
+
+
+def response_from_json(data: str) -> HogQLQueryResponse:
+    read = orjson.loads(data)
+    response = read["response"]
+    if response.get("types") is not None:
+        response["types"] = [tuple(column) for column in response["types"]]
+    return HogQLQueryResponse(
+        **response,
+        results=result_columns.from_wire(
+            read["column_values"], response.get("types") or [], text_may_be_bytes=read["text_may_be_bytes"]
+        ),
+    )
 
 
 def _to_wire(value: Any) -> Any:
