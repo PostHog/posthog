@@ -166,7 +166,11 @@ class TestQueriedAccessControlledResources(BaseTest):
         # warehouse-table name lookup can't match — without these scopes a user denied the source
         # (or its backing table) would replay an allowed user's cached upstream rows.
         query = HogQLQuery(query="select * from public.users", connectionId="00000000-0000-0000-0000-000000000001")
-        assert queried_access_controlled_resources(query, self.team) == {"external_data_source", "warehouse_table"}
+        assert queried_access_controlled_resources(query, self.team) == {
+            "external_data_source",
+            "warehouse_table",
+            "warehouse_view",
+        }
 
     @parameterized.expand(
         [

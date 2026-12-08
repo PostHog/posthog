@@ -394,6 +394,7 @@ def queried_access_controlled_resources(
         if getattr(query, "connectionId", None):
             scopes.add("external_data_source")
             scopes.add("warehouse_table")
+            scopes.add("warehouse_view")
 
         # Warehouse tables/views are per-team and dynamic, and the HogQL schema isn't built here (the
         # fingerprint runs before any database), so resolve referenced warehouse objects with a light
