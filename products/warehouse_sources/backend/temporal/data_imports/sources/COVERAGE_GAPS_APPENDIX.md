@@ -6291,7 +6291,7 @@ Note: Parsed the official combined OpenAPI file and checked identity.json, tenan
 
 ## Fulcrum — gaps
 
-Today (17): `audio`, `audit_logs`, `changesets`, `choice_lists`, `classification_sets`, `form_history`, `forms`, `groups`, `memberships`, `photos`, `projects`, `records`, `records_history`, `roles`, `signatures`, `videos`, `webhooks`
+Today (19): `audio`, `audit_logs`, `changesets`, `choice_lists`, `classification_sets`, `form_history`, `forms`, `groups`, `layers`, `memberships`, `photos`, `projects`, `records`, `records_history`, `roles`, `signatures`, `sketches`, `videos`, `webhooks`
 
 Diffed against: <https://docs.fulcrumapp.com/reference/records-intro>
 
@@ -6299,9 +6299,9 @@ Diffed against: <https://docs.fulcrumapp.com/reference/records-intro>
 - [x] `groups (+ group resources)` — lookup that resolves the group ID carried on the memberships and projects already synced (high). Synced with `associations=true`, which returns each group's member, layer, project and form ids on the group row; the per-resource `groups/{id}/{resource}` endpoint only re-lists rows the `memberships`, `projects` and `forms` tables already hold.
 - [x] `audit_logs` — account-wide activity trail: who did what to which form, record or membership (medium)
 - [x] `forms/{id}/history` — form schema versions, needed to interpret older records collected under a prior form definition (medium)
-- [ ] `sketches` — the one media type not synced alongside photos, audio, video and signatures — leaves media coverage inconsistent (low)
-- [ ] `attachments` — arbitrary file attachments linked to records, with metadata for completeness checks (low)
-- [ ] `layers` — reference data layers that records join against for spatial context (low)
+- [x] `sketches` — the one media type not synced alongside photos, audio, video and signatures — leaves media coverage inconsistent (low)
+- [ ] `attachments` — arbitrary file attachments linked to records, with metadata for completeness checks (low). Skipped: record attachments list only with a `record_id`, so a table needs one request per record, and the endpoint documents no paging.
+- [x] `layers` — reference data layers that records join against for spatial context (low)
 
 Note: Fulcrum's REST reference nav lists 182 pages. PostHog covers nearly every top-level collection with a get-all; the misses are mostly history and grouping resources.
 
