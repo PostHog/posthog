@@ -59,7 +59,7 @@ def check_cdc_prerequisites_for_source(
     return get_executor(source.team_id).cdc_check_prerequisites(
         known_source_key(source.source_type),
         target,
-        CdcCheckPrerequisitesArgs(management_mode=management_mode, tables=tables, setup=setup, schema=schema),
+        CdcCheckPrerequisitesArgs(management_mode=management_mode, tables=tables, setup=setup, default_schema=schema),
     )
 
 
@@ -105,7 +105,7 @@ def add_cdc_table(source: ExternalDataSource, schema: str, table: str) -> None:
         known_source_key(source.source_type),
         target,
         CdcAlterTablesArgs(
-            schema=schema,
+            table_schema=schema,
             table=table,
             add=True,
             active_cdc_tables=read_active_cdc_tables(source.team_id, source.id, target.default_schema),
@@ -123,7 +123,7 @@ def remove_cdc_table(source: ExternalDataSource, schema: str, table: str) -> Non
     get_executor(source.team_id).cdc_alter_tables(
         known_source_key(source.source_type),
         target,
-        CdcAlterTablesArgs(schema=schema, table=table, add=False, active_cdc_tables=[]),
+        CdcAlterTablesArgs(table_schema=schema, table=table, add=False, active_cdc_tables=[]),
     )
 
 

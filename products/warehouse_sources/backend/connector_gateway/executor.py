@@ -231,7 +231,7 @@ class LocalExecutor:
             target,
             management_mode=cast(ManagementMode, args.management_mode),
             tables=args.tables,
-            schema=args.schema,
+            schema=args.default_schema,
             setup=args.setup,
         )
 
@@ -254,9 +254,9 @@ class LocalExecutor:
     def cdc_alter_tables(self, source_type: SourceKey, target: CDCTarget, args: CdcAlterTablesArgs) -> None:
         adapter = get_cdc_adapter_for_type(source_type)
         if args.add:
-            adapter.add_table(target, args.schema, args.table, args.active_cdc_tables)
+            adapter.add_table(target, args.table_schema, args.table, args.active_cdc_tables)
         else:
-            adapter.remove_table(target, args.schema, args.table)
+            adapter.remove_table(target, args.table_schema, args.table)
 
 
 def get_executor(team_id: int) -> ConnectorExecutor:

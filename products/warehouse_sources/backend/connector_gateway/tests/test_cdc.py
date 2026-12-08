@@ -1,9 +1,8 @@
-from typing import Any
+from typing import Any, cast
 
 import pytest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-import psycopg
 from parameterized import parameterized
 
 from posthog.models import Organization, Team
@@ -24,37 +23,30 @@ from products.warehouse_sources.backend.connector_gateway.executor import LocalE
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.temporal.data_imports.cdc.adapters import CDCUnsupportedSourceTypeError
+from products.warehouse_sources.backend.temporal.data_imports.cdc.source_mixin import CDCSourceMixin
 from products.warehouse_sources.backend.temporal.data_imports.cdc.target import CDCTarget
-from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter import PostgresCDCAdapter
-from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source import PostgresSource
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.config import Config
 from products.warehouse_sources.backend.types import ExternalDataSourceType
 
-SOURCE_ID = "019ef4e8-3bfd-0000-63c8-31abf0d57db8"
+_EXECUTOR = "products.warehouse_sources.backend.connector_gateway.executor"
+_GATEWAY_CDC = "products.warehouse_sources.backend.connector_gateway.cdc"
+
 TEAM_ID = 7
-CONNECTION_INPUTS = {
-    "host": "db.example.com",
-    "port": 5432,
-    "database": "app",
-    "user": "user",
-    "password": "pass",
-    "schema": "public",
-}
-CONFIG = PostgresSource().parse_config(CONNECTION_INPUTS)
-CDC_SETTINGS = {
-    "cdc_enabled": True,
-    "cdc_management_mode": "posthog",
-    "cdc_slot_name": "posthog_slot",
-    "cdc_publication_name": "posthog_pub",
-}
+CONFIG = cast(Config, object())
 TARGET = CDCTarget(
-    source_id=SOURCE_ID,
+    source_id="019ef4e8-3bfd-0000-63c8-31abf0d57db8",
     source_type=ExternalDataSourceType.SUPABASE,
     team_id=TEAM_ID,
     config=CONFIG,
     require_ssl=False,
-    cdc_settings=CDC_SETTINGS,
+    cdc_settings={"cdc_enabled": True, "cdc_slot_name": "posthog_slot"},
     default_schema="analytics",
 )
+
+
+class FakeAdapterError(Exception):
+    pass
+
 
 # (case name, executor method, args, adapter method, expected adapter args, expected adapter kwargs)
 DELEGATION_CASES: list[tuple[str, str, Any, str, tuple[Any, ...], dict[str, Any]]] = [
@@ -65,7 +57,7 @@ DELEGATION_CASES: list[tuple[str, str, Any, str, tuple[Any, ...], dict[str, Any]
             management_mode="self_managed",
             tables=["public.orders"],
             setup={"cdc_publication_name": "customer_pub"},
-            schema="analytics",
+            default_schema="analytics",
         ),
         "validate_prerequisites",
         (TARGET,),
@@ -97,7 +89,7 @@ DELEGATION_CASES: list[tuple[str, str, Any, str, tuple[Any, ...], dict[str, Any]
     (
         "alter_tables_add",
         "cdc_alter_tables",
-        CdcAlterTablesArgs(schema="public", table="orders", add=True, active_cdc_tables=["public.users"]),
+        CdcAlterTablesArgs(table_schema="public", table="orders", add=True, active_cdc_tables=["public.users"]),
         "add_table",
         (TARGET, "public", "orders", ["public.users"]),
         {},
@@ -105,7 +97,7 @@ DELEGATION_CASES: list[tuple[str, str, Any, str, tuple[Any, ...], dict[str, Any]
     (
         "alter_tables_remove",
         "cdc_alter_tables",
-        CdcAlterTablesArgs(schema="public", table="orders", add=False, active_cdc_tables=[]),
+        CdcAlterTablesArgs(table_schema="public", table="orders", add=False, active_cdc_tables=[]),
         "remove_table",
         (TARGET, "public", "orders"),
         {},
@@ -129,19 +121,22 @@ class TestLocalExecutorCDC:
         expected_args: tuple[Any, ...],
         expected_kwargs: dict[str, Any],
     ) -> None:
-        result = object()
-        with patch.object(PostgresCDCAdapter, adapter_method, return_value=result) as mock_adapter:
+        adapter = MagicMock()
+        with patch(f"{_EXECUTOR}.get_cdc_adapter_for_type", return_value=adapter) as get_adapter:
             returned = _call(method, ExternalDataSourceType.SUPABASE, args)
 
-        mock_adapter.assert_called_once_with(*expected_args, **expected_kwargs)
+        get_adapter.assert_called_once_with(ExternalDataSourceType.SUPABASE)
+        getattr(adapter, adapter_method).assert_called_once_with(*expected_args, **expected_kwargs)
         if method not in ("cdc_cleanup_resources", "cdc_alter_tables"):
-            assert returned is result
+            assert returned is getattr(adapter, adapter_method).return_value
 
     @parameterized.expand([(case[0], case[1], case[2], case[3]) for case in DELEGATION_CASES])
     def test_adapter_error_propagates(self, _name: str, method: str, args: Any, adapter_method: str) -> None:
-        error = psycopg.OperationalError("connection refused")
-        with patch.object(PostgresCDCAdapter, adapter_method, side_effect=error):
-            with pytest.raises(psycopg.OperationalError) as raised:
+        error = FakeAdapterError("connection refused")
+        adapter = MagicMock()
+        getattr(adapter, adapter_method).side_effect = error
+        with patch(f"{_EXECUTOR}.get_cdc_adapter_for_type", return_value=adapter):
+            with pytest.raises(FakeAdapterError) as raised:
                 _call(method, ExternalDataSourceType.POSTGRES, args)
 
         assert raised.value is error
@@ -167,9 +162,12 @@ class TestLocalExecutorCDC:
         args = CdcCheckPrerequisitesArgs(
             management_mode="posthog", tables=["public.orders"], setup={"cdc_slot_name": "slot"}
         )
+        source = MagicMock(spec=CDCSourceMixin)
+        source.check_cdc_prerequisites.return_value = result
+        source.check_cdc_prerequisites.side_effect = error
         with (
-            patch.object(PostgresSource, "check_cdc_prerequisites", return_value=result, side_effect=error) as check,
-            patch.object(PostgresCDCAdapter, "validate_prerequisites") as validate,
+            patch(f"{_EXECUTOR}.SourceRegistry.get_source", return_value=source),
+            patch(f"{_EXECUTOR}.get_cdc_adapter_for_type") as get_adapter,
         ):
             if error is not None:
                 with pytest.raises(ValueError):
@@ -177,7 +175,7 @@ class TestLocalExecutorCDC:
             else:
                 assert LocalExecutor().cdc_check_prerequisites(ExternalDataSourceType.POSTGRES, target, args) == result
 
-        check.assert_called_once_with(
+        source.check_cdc_prerequisites.assert_called_once_with(
             CONFIG,
             management_mode="posthog",
             tables=["public.orders"],
@@ -185,56 +183,69 @@ class TestLocalExecutorCDC:
             require_ssl=True,
             team_id=TEAM_ID,
         )
-        validate.assert_not_called()
+        get_adapter.assert_not_called()
 
 
 @pytest.mark.django_db
 class TestDjangoSideCDCCalls:
-    def _source(self, job_inputs: dict[str, Any]) -> ExternalDataSource:
+    def _source(self) -> ExternalDataSource:
         team = Team.objects.create(organization=Organization.objects.create(name="org"))
-        return ExternalDataSource.objects.create(
-            team=team, source_type=ExternalDataSourceType.POSTGRES, job_inputs=job_inputs
-        )
+        return ExternalDataSource.objects.create(team=team, source_type=ExternalDataSourceType.POSTGRES, job_inputs={})
 
-    def test_setup_reports_an_unreadable_connection_config_as_a_failed_setup(self) -> None:
-        source = self._source({"host": "db.example.com"})
+    def test_setup_reports_an_unreadable_source_as_a_failed_setup(self) -> None:
+        adapter = MagicMock()
+        adapter.resolve_target.side_effect = FakeAdapterError("missing field 'host'")
+        adapter.setup_error_message.return_value = "Failed to create replication slot: missing field 'host'"
+        with (
+            patch(f"{_GATEWAY_CDC}.get_cdc_adapter_for_type", return_value=adapter),
+            patch(f"{_GATEWAY_CDC}.get_executor") as get_executor,
+        ):
+            fields, error = setup_cdc_resources(self._source(), {"cdc_management_mode": "posthog"})
 
-        with patch.object(PostgresCDCAdapter, "setup_resources") as mock_setup:
-            fields, error = setup_cdc_resources(source, {"cdc_management_mode": "posthog"})
-
-        assert fields == {}
-        assert error is not None and error.startswith("Failed to create replication slot:")
-        mock_setup.assert_not_called()
+        assert (fields, error) == ({}, "Failed to create replication slot: missing field 'host'")
+        get_executor.assert_not_called()
 
     @parameterized.expand(
         [
-            ("cleanup", lambda source: cleanup_cdc_resources(source), "cleanup_resources"),
-            ("remove_table", lambda source: remove_cdc_table(source, "public", "orders"), "remove_table"),
+            ("cleanup", lambda source: cleanup_cdc_resources(source)),
+            ("remove_table", lambda source: remove_cdc_table(source, "public", "orders")),
         ]
     )
-    def test_best_effort_calls_survive_an_unreadable_connection_config(
-        self, _name: str, call: Any, adapter_method: str
-    ) -> None:
-        source = self._source({"host": "db.example.com", **CDC_SETTINGS})
+    def test_best_effort_calls_survive_an_unreadable_source(self, _name: str, call: Any) -> None:
+        adapter = MagicMock()
+        adapter.resolve_target.side_effect = FakeAdapterError("missing field 'host'")
+        with (
+            patch(f"{_GATEWAY_CDC}.get_cdc_adapter_for_type", return_value=adapter),
+            patch(f"{_GATEWAY_CDC}.get_executor") as get_executor,
+        ):
+            call(self._source())
 
-        with patch.object(PostgresCDCAdapter, adapter_method) as mock_adapter:
-            call(source)
+        get_executor.assert_not_called()
 
-        mock_adapter.assert_not_called()
-
-    def test_add_table_passes_the_active_cdc_tables_of_the_source(self) -> None:
-        source = self._source({**CONNECTION_INPUTS, **CDC_SETTINGS})
+    def test_add_table_sends_the_active_cdc_tables_of_the_source(self) -> None:
+        source = self._source()
         for name, fields in [
             ("users", {"should_sync": True, "sync_type": "cdc"}),
             ("paused", {"should_sync": False, "sync_type": "cdc"}),
             ("events", {"should_sync": True, "sync_type": "incremental"}),
         ]:
             ExternalDataSchema.objects.create(team=source.team, source=source, name=name, **fields)
-
-        with patch.object(PostgresCDCAdapter, "add_table") as mock_add:
+        adapter = MagicMock()
+        adapter.resolve_target.return_value = CDCTarget(
+            source_id=str(source.id),
+            source_type=ExternalDataSourceType.POSTGRES,
+            team_id=source.team_id,
+            config=CONFIG,
+            require_ssl=True,
+        )
+        with (
+            patch(f"{_GATEWAY_CDC}.get_cdc_adapter_for_type", return_value=adapter),
+            patch(f"{_GATEWAY_CDC}.get_executor") as get_executor,
+        ):
             add_cdc_table(source, "public", "orders")
 
-        target, schema, table, active_cdc_tables = mock_add.call_args.args
-        assert target.source_id == str(source.id)
-        assert (schema, table) == ("public", "orders")
-        assert active_cdc_tables == ["public.users"]
+        get_executor.return_value.cdc_alter_tables.assert_called_once_with(
+            ExternalDataSourceType.POSTGRES,
+            adapter.resolve_target.return_value,
+            CdcAlterTablesArgs(table_schema="public", table="orders", add=True, active_cdc_tables=["public.users"]),
+        )
