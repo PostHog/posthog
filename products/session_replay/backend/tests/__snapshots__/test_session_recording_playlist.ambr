@@ -565,7 +565,8 @@
              OR "posthog_exportedasset"."expires_after" IS NULL)
             AND "posthog_exportedasset"."team_id" = 99999
             AND "posthog_exportedasset"."export_context" ? 'session_recording_id'
-            AND NOT (("posthog_exportedasset"."export_context" -> 'session_recording_id') IS NULL)
+            AND jsonb_typeof(("posthog_exportedasset"."export_context" -> 'session_recording_id')) IN ('string',
+                                                                                                       'number')
             AND NOT (("posthog_exportedasset"."export_context" -> 'session_recording_id') = '""'::jsonb
                      AND "posthog_exportedasset"."export_context" IS NOT NULL))) subquery
   '''
@@ -1513,7 +1514,8 @@
              OR "posthog_exportedasset"."expires_after" IS NULL)
             AND "posthog_exportedasset"."team_id" = 99999
             AND "posthog_exportedasset"."export_context" ? 'session_recording_id'
-            AND NOT (("posthog_exportedasset"."export_context" -> 'session_recording_id') IS NULL)
+            AND jsonb_typeof(("posthog_exportedasset"."export_context" -> 'session_recording_id')) IN ('string',
+                                                                                                       'number')
             AND NOT (("posthog_exportedasset"."export_context" -> 'session_recording_id') = '""'::jsonb
                      AND "posthog_exportedasset"."export_context" IS NOT NULL))) subquery
   '''

@@ -3,6 +3,9 @@ import './ChartPanel.css'
 import clsx from 'clsx'
 import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
+import { AnnotationMarkers } from '../../annotations/AnnotationMarkers'
+import { AnnotationsContext, useAnnotationsContext } from '../../annotations/annotationsContext'
+import { mergeAnnotationSettings } from '../../annotations/annotationSettings'
 import { COMPARE_FILTER_TYPE } from '../../filters/compare/compareFilterSpec'
 import { FilterControlsContext, FiltersContext } from '../../filters/filtersContext'
 import { TIME_FILTER_TYPE } from '../../filters/time/timeFilterSpec'
@@ -24,7 +27,7 @@ import {
     withClickProperty,
 } from './chartClick'
 import { ChartClickMenu, type OpenChartClick } from './ChartClickMenu'
-import { type ChartConfig, chartTargets, hasNoOwnRange } from './chartSpec'
+import { type ChartConfig, chartRequests, chartTargets, hasNoOwnRange } from './chartSpec'
 import { type TargetFailure, combineTargetResults } from './data/targetResults'
 import { showFrames } from './shownFrames'
 import type { ChartStates, VizDefinition } from './vizTypes'
@@ -107,6 +110,22 @@ function ChartData({
     clickActions?: ChartClickAction[]
     defaultClick?: string
 }): JSX.Element {
+    const annotations = useAnnotationsContext()
+    const ownAnnotations = panel.config.annotations
+    const readsOtherProject = [
+        panel.config.project,
+        ...(panel.config.targets ?? []).map((target) => target.project),
+    ].some((project) => project !== undefined && project !== annotations?.projectId)
+    const chartAnnotations = useMemo(
+        () =>
+            annotations && viz.drawsAnnotations && !readsOtherProject
+                ? {
+                      ...annotations,
+                      settings: mergeAnnotationSettings(annotations.settings, ownAnnotations),
+                  }
+                : null,
+        [annotations, ownAnnotations, viz.drawsAnnotations, readsOtherProject]
+    )
     const ignoredTypes = useMemo(
         () => [
             ...(viz.ignoredFilterTypes ?? []),
@@ -116,18 +135,7 @@ function ChartData({
         [viz.ignoredFilterTypes, viz.drawsPrevious]
     )
     const { time, filters, ownsTime, rejectedOverrides: ignoredOverrides } = usePanelFilters(panel.config, ignoredTypes)
-    const targets = chartTargets(panel.config)
-    // Filters are left out when empty, so a chart's cached result from before any filter existed still matches.
-    const results = useQueryFrames(
-        targets.map(({ query, legend, project = panel.config.project }) => ({
-            query,
-            time,
-            ...(project ? { project } : {}),
-            ...(legend ? { legend } : {}),
-            ...(filters.length > 0 ? { filters } : {}),
-        })),
-        runQuery
-    )
+    const results = useQueryFrames(chartRequests(panel.config, viz, time, filters), runQuery)
     // Rebuilt only when a result arrives, so the chart keeps its frames, and skips a redraw, on every other render.
     const result = useMemo(
         () => combineTargetResults(chartTargets(panel.config), results, !!panel.config.targets),
@@ -219,6 +227,17 @@ function ChartData({
                     modified: event.shiftKey || event.metaKey || event.ctrlKey,
                 }
             }}
+            // A key press on a focused item, such as a country on a map, has no pointer, so the menu opens by the item.
+            onKeyDownCapture={(event) => {
+                if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof Element) {
+                    const box = event.target.getBoundingClientRect()
+                    pointer.current = {
+                        x: box.left + box.width / 2,
+                        y: box.top + box.height / 2,
+                        modified: event.shiftKey || event.metaKey || event.ctrlKey,
+                    }
+                }
+            }}
         >
             <TargetFailures failures={result.failures} />
             <IgnoredFiltersNote count={ignoredOverrides} noun="chart" />
@@ -235,11 +254,18 @@ function ChartData({
                                 </>
                             }
                         >
-                            <viz.Component
-                                frames={result.frames}
-                                options={options}
-                                onItemClick={itemsClickable ? onItemClick : undefined}
-                            />
+                            <AnnotationsContext.Provider value={chartAnnotations}>
+                                <viz.Component
+                                    frames={result.frames}
+                                    options={options}
+                                    onItemClick={itemsClickable ? onItemClick : undefined}
+                                    overlay={
+                                        viz.drawsAnnotations ? (
+                                            <AnnotationMarkers interval={result.frames[0]?.meta?.interval} />
+                                        ) : undefined
+                                    }
+                                />
+                            </AnnotationsContext.Provider>
                         </Suspense>
                     </ErrorBoundary>
                 </FilterControlsContext.Provider>

@@ -80,6 +80,17 @@ pub trait LogsTransformer: Send + Sync {
         team_id: i64,
         records: &mut Vec<StagedRecord>,
         batch_budget: Option<Arc<TransformationBatchBudget>>,
+    ) -> anyhow::Result<()> {
+        self.transform_message_records(team_id, records, batch_budget, false)
+            .await
+    }
+    /// `about_internal_logs` is set for a batch with the `posthog-internal` header, so its function logs are not sent back as internal logs.
+    async fn transform_message_records(
+        &self,
+        team_id: i64,
+        records: &mut Vec<StagedRecord>,
+        batch_budget: Option<Arc<TransformationBatchBudget>>,
+        about_internal_logs: bool,
     ) -> anyhow::Result<()>;
     async fn flush(&self) -> anyhow::Result<()>;
 }

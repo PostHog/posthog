@@ -591,21 +591,34 @@ class TestPostgresSourceNonRetryableErrors:
         assert matches[0] is not None, "a dropped relation must surface an actionable message, not raw driver text"
         assert "no longer exists" in matches[0].lower()
 
-    def test_hibernated_branch_wins_over_a_generic_refusal_for_another_address(self, source):
-        # Host and IPs are invented, not real values.
-        error_msg = (
-            'connection failed: connection to server at "203.0.113.7", port 5432 failed: Connection refused '
-            'Multiple connection attempts failed. All failures were: - host: "db.example.com", port: "5432", '
-            'hostaddr: "203.0.113.8": connection failed: connection to server at "203.0.113.8", port 5432 '
-            "failed: FATAL:  branch is hibernated, reactivate it to continue"
-        )
+    @pytest.mark.parametrize(
+        "error_msg,expected_fragment",
+        [
+            # A hibernated branch wins over a generic refusal for another address.
+            (
+                'connection failed: connection to server at "203.0.113.7", port 5432 failed: Connection refused '
+                'Multiple connection attempts failed. All failures were: - host: "db.example.com", port: "5432", '
+                'hostaddr: "203.0.113.8": connection failed: connection to server at "203.0.113.8", port 5432 '
+                "failed: FATAL:  branch is hibernated, reactivate it to continue",
+                "reactivate the branch",
+            ),
+            # A deleted branch must not get the broad "does not exist" dropped-table message.
+            (
+                'connection failed: connection to server at "203.0.113.9", port 5432 failed: FATAL:  '
+                "branch abc123example does not exist",
+                "update the source's connection details to an existing branch",
+            ),
+        ],
+    )
+    def test_branch_refusal_surfaces_branch_message(self, source, error_msg, expected_fragment):
+        # Host, IPs and branch id are invented, not real values.
         matches = [
             friendly
             for pattern, friendly in source.get_non_retryable_errors().items()
             if error_message_matches(error_msg, [pattern])
         ]
         assert matches and matches[0] is not None
-        assert "reactivate the branch" in matches[0].lower()
+        assert expected_fragment in matches[0].lower()
 
     @pytest.mark.parametrize(
         "error_msg",
@@ -10925,6 +10938,28 @@ class TestRlsActiveFromConnErrorHandling:
                 "current transaction is aborted, commands ignored until end of transaction block"
             )
         )
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.capture_exception"
+        ) as capture_mock:
+            result = _rls_active_from_conn(cast(Any, conn), "public", ["t"])
+        assert result == {}
+        capture_mock.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "error,transaction_status",
+        [
+            (
+                psycopg.OperationalError("sending query failed: another command is already in progress"),
+                psycopg.pq.TransactionStatus.INTRANS,
+            ),
+            (psycopg.OperationalError("sending query failed"), psycopg.pq.TransactionStatus.ACTIVE),
+        ],
+    )
+    def test_busy_connection_is_not_captured(self, error, transaction_status):
+        # An earlier probe on the shared connection, interrupted mid-query, can leave libpq busy, so
+        # our first statement can't be sent. That's a downstream symptom, not a bug in this lookup.
+        conn = self._conn_raising(error)
+        conn.pgconn.transaction_status = transaction_status
         with patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.capture_exception"
         ) as capture_mock:

@@ -451,6 +451,11 @@ export interface SandboxQuestionApi {
     question: string
 }
 
+export interface ErrorResponseApi {
+    /** Error message */
+    error: string
+}
+
 export interface RepositoryConnectApi {
     /** Id of a GitHub integration on this environment. */
     integration_id: number

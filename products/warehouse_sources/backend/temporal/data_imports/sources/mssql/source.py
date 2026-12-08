@@ -37,6 +37,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.conn
     MSSQL_CONNECT_TIMED_OUT_ERROR,
     MSSQL_DOMAIN_LOGIN_ERROR,
     MSSQL_LOGIN_TIMED_OUT_ERROR,
+    MSSQL_RESPONSE_TOO_LARGE_ERROR,
     MSSQL_SERVER_CONNECTION_FAILED_ERROR,
     MSSQL_SERVER_UNREACHABLE_ERROR,
     MSSQL_UNSUPPORTED_LOGIN_CHARACTER_ERROR,
@@ -125,6 +126,11 @@ _ENCRYPTION_NOT_SUPPORTED_MESSAGE = (
     'encryption. Enable encryption on the server, or set "Require encryption?" to No.'
 )
 
+_RESPONSE_TOO_LARGE_MESSAGE = (
+    "SQL Server sent more data than PostHog can read while listing your tables. Check that the host and "
+    "port point to your SQL Server. If they do, contact support."
+)
+
 _UNSUPPORTED_LOGIN_CHARACTER_MESSAGE = (
     "PostHog can't log in with a user name, password or database name that contains an emoji or another "
     "character outside the Basic Multilingual Plane. Change that value on your SQL Server, then try again."
@@ -139,9 +145,9 @@ _NAMED_INSTANCE_MESSAGE = (
     "and the TCP port that the instance listens on, then try again."
 )
 _REDIRECT_MESSAGE = (
-    "Your SQL Server redirects connections to another host, and PostHog does not follow redirects. Enter the "
-    "host of the server that holds the database. On Azure SQL, set the connection policy to Proxy. For an "
-    "availability group, enter the listener or the primary replica. Then try again."
+    "Your SQL Server redirects connections to another host, and PostHog can't follow this redirect. Enter the "
+    "host of the server that holds the database. On Azure SQL through an SSH tunnel, set the connection policy "
+    "to Proxy. For an availability group, enter the listener or the primary replica. Then try again."
 )
 
 # SQL Server error 1222 — the same transient, customer-side lock contention `get_retryable_errors`
@@ -169,6 +175,7 @@ MSSQLErrors = {
     # unmapped there since the cause varies). Map it here too so a credential check that hits it
     # names the likely causes instead of falling through to `capture_exception`.
     _ENCRYPTION_NOT_SUPPORTED_ERROR: _ENCRYPTION_NOT_SUPPORTED_MESSAGE,
+    MSSQL_RESPONSE_TOO_LARGE_ERROR: _RESPONSE_TOO_LARGE_MESSAGE,
     MSSQL_SERVER_CONNECTION_FAILED_ERROR: _CONNECTION_DROPPED_ERROR,
     MSSQL_UNSUPPORTED_LOGIN_CHARACTER_ERROR: _UNSUPPORTED_LOGIN_CHARACTER_MESSAGE,
     MSSQL_DOMAIN_LOGIN_ERROR: _DOMAIN_LOGIN_MESSAGE,
@@ -270,6 +277,9 @@ class MSSQLSource(
             # echoes.
             "is not allowed to access the server": _FIREWALL_BLOCKED_ERROR,
             _ENCRYPTION_NOT_SUPPORTED_ERROR: _ENCRYPTION_NOT_SUPPORTED_MESSAGE,
+            # The server sent more than a metadata connection reads. The same catalog answers the
+            # same way on a retry.
+            MSSQL_RESPONSE_TOO_LARGE_ERROR: _RESPONSE_TOO_LARGE_MESSAGE,
             # The peer accepted the TCP connect and then dropped the login. This message can also
             # carry a text that `get_retryable_errors` above matches, such as "Connection reset by
             # peer"; this entry wins because it's checked first (see `import_data_sync.py`).

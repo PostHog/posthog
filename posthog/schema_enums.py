@@ -706,6 +706,11 @@ class MissingDates(StrEnum):
     ZERO = "zero"
 
 
+class PivotInitialState(StrEnum):
+    EXPANDED = "expanded"
+    COLLAPSED = "collapsed"
+
+
 class BIDateBucket(StrEnum):
     MINUTE = "minute"
     HOUR = "hour"
@@ -2517,6 +2522,11 @@ class MetricsReducer(StrEnum):
     MAX = "max"
     SUM = "sum"
     DELTA = "delta"
+
+
+class MetricsStatGoodDirection(StrEnum):
+    UP = "up"
+    DOWN = "down"
 
 
 class MetricsStatSummary(StrEnum):

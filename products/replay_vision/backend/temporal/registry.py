@@ -26,7 +26,9 @@ from products.replay_vision.backend.temporal.activities.bump_stuck_counter impor
     bump_stuck_counter_activity,
     legacy_bump_stuck_counter_activity,
 )
-from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity import (
+    call_scanner_provider_activity,
+)
 from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file_activity
 from products.replay_vision.backend.temporal.activities.complete_observation_requests import (
     complete_observation_requests_activity,

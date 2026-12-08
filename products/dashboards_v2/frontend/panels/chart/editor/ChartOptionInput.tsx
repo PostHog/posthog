@@ -10,6 +10,7 @@ export function ChartOptionInput({
     id,
     optionKey,
     type,
+    placeholder,
     value,
     accepts,
     onChange,
@@ -17,6 +18,7 @@ export function ChartOptionInput({
     id: string
     optionKey: string
     type: 'number' | 'text'
+    placeholder?: string
     value: OptionValue | undefined
     accepts: (value: string | number | undefined) => boolean
     onChange: (value: string | number | undefined) => void
@@ -39,7 +41,7 @@ export function ChartOptionInput({
             type={type}
             className={`ChartOptions__input ChartOptions__input--${type}`}
             data-attr={`dashboard-v2-chart-editor-option-${optionSlug(optionKey)}`}
-            placeholder={type === 'number' ? 'Auto' : undefined}
+            placeholder={placeholder}
             aria-invalid={rejected || undefined}
             value={shown}
             onChange={(event) => setDraft({ text: event.target.value, unreadable: event.target.validity.badInput })}

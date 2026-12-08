@@ -1,7 +1,12 @@
 from dataclasses import dataclass, field
 from typing import Optional
 
-from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
+from products.warehouse_sources.sources.sdk import (
+    DependentEndpointConfig,
+    IncrementalField,
+    IncrementalFieldType,
+    ResponseAction,
+)
 
 ORB_API_BASE_URL = "https://api.withorb.com/v1"
 
@@ -48,9 +53,33 @@ class OrbEndpointConfig:
         return self.incremental_field
 
 
+# The `type` of Orb's RFC 7807 error body for a 400 request validation error. Orb documents the
+# `type` URI as the stable identifier of the error class.
+ORB_REQUEST_VALIDATION_ERROR_TYPE = "https://docs.withorb.com/reference/error-responses#400-request-validation-errors"
+
+
 def _fanout(
-    parent_name: str, resolve_param: str, child_params: Optional[dict[str, str]] = None
+    parent_name: str,
+    resolve_param: str,
+    child_params: Optional[dict[str, str]] = None,
+    skip_refused_parents: bool = False,
 ) -> DependentEndpointConfig:
+    # A parent deleted between the parent listing and its child fetch 404s; skip it rather
+    # than failing the whole fan-out.
+    child_response_actions: list[ResponseAction] = [{"status_code": 404, "action": "ignore"}]
+    if skip_refused_parents:
+        # The costs and usage endpoints compute a billing-period series with no timeframe in the
+        # request. Orb refuses some of these requests with a 400 validation error and answers the
+        # others. Without this skip, one refused parent fails the whole table on every run, so the
+        # table never completes. The ignore log keeps Orb's validation_errors for each skip.
+        child_response_actions.append(
+            {
+                "status_code": 400,
+                "json_field": "type",
+                "json_values": [ORB_REQUEST_VALIDATION_ERROR_TYPE],
+                "action": "ignore",
+            }
+        )
     return DependentEndpointConfig(
         parent_name=parent_name,
         resolve_param=resolve_param,
@@ -60,18 +89,18 @@ def _fanout(
         # Set here as well as through page_size_param, because unpaginated children send no page size.
         parent_params={"limit": DEFAULT_PAGE_SIZE},
         child_params=child_params or {},
-        # A parent deleted between the parent listing and its child fetch 404s; skip it rather
-        # than failing the whole fan-out.
-        child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        child_response_actions=child_response_actions,
     )
 
 
-def _customer_fanout(child_params: Optional[dict[str, str]] = None) -> DependentEndpointConfig:
-    return _fanout("Customers", "customer_id", child_params)
+def _customer_fanout(
+    child_params: Optional[dict[str, str]] = None, skip_refused_parents: bool = False
+) -> DependentEndpointConfig:
+    return _fanout("Customers", "customer_id", child_params, skip_refused_parents)
 
 
-def _subscription_fanout() -> DependentEndpointConfig:
-    return _fanout("Subscriptions", "subscription_id")
+def _subscription_fanout(skip_refused_parents: bool = False) -> DependentEndpointConfig:
+    return _fanout("Subscriptions", "subscription_id", skip_refused_parents=skip_refused_parents)
 
 
 # Orb list endpoints. All return `{"data": [...], "pagination_metadata": {...}}`, are
@@ -186,7 +215,7 @@ ORB_ENDPOINTS: dict[str, OrbEndpointConfig] = {
         partition_key="timeframe_start",
         primary_keys=["customer_id", "timeframe_start", "timeframe_end"],
         paginated=False,
-        fanout=_customer_fanout(),
+        fanout=_customer_fanout(skip_refused_parents=True),
     ),
     "SubscriptionCosts": OrbEndpointConfig(
         name="SubscriptionCosts",
@@ -195,7 +224,7 @@ ORB_ENDPOINTS: dict[str, OrbEndpointConfig] = {
         partition_key="timeframe_start",
         primary_keys=["subscription_id", "timeframe_start", "timeframe_end"],
         paginated=False,
-        fanout=_subscription_fanout(),
+        fanout=_subscription_fanout(skip_refused_parents=True),
     ),
     # Schedule entries carry no id. Full refresh, because a scheduled plan change sets the
     # end_date of the entry before it.
@@ -217,7 +246,7 @@ ORB_ENDPOINTS: dict[str, OrbEndpointConfig] = {
         partition_key="timeframe_start",
         primary_keys=["subscription_id", "billable_metric_id", "timeframe_start", "timeframe_end"],
         paginated=False,
-        fanout=_subscription_fanout(),
+        fanout=_subscription_fanout(skip_refused_parents=True),
     ),
     # Subscription change objects carry no created_at, and their status moves from pending to applied
     # or cancelled, so this is full refresh.
