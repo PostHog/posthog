@@ -45,7 +45,7 @@ from products.cohorts.backend.backfill.runs import (
 )
 from products.cohorts.backend.models.backfill import CohortBackfillKind
 from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
-from products.cohorts.backend.models.cohort import Cohort, CohortOrEmpty, ImportResolution
+from products.cohorts.backend.models.cohort import Cohort, CohortKind, CohortOrEmpty, ImportResolution
 from products.cohorts.backend.models.util import (
     COHORT_STATS_COLLECTION_DELAY_SECONDS,
     CohortErrorCode,
@@ -224,6 +224,14 @@ def _recalculable_dynamic_cohorts() -> QuerySet:
         )
         .exclude(is_static=True)
         .exclude(team__organization__is_active=False)
+        # Every new project gets this cohort, and it stays empty until data arrives. The first calculation still runs.
+        # Demo projects hold data but never set ingested_event.
+        .exclude(
+            kind=CohortKind.INTERNAL_TEST_USERS,
+            last_calculation__isnull=False,
+            team__ingested_event=False,
+            team__is_demo=False,
+        )
     )
 
 
