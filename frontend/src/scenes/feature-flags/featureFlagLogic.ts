@@ -1485,6 +1485,7 @@ export interface featureFlagLogicValues {
             archived: boolean
             bucketing_identifier?: FeatureFlagBucketingIdentifier | null
             can_edit: boolean
+            condition_ids?: (string | null)[] | null
             created_at: string | null
             created_by: UserBasicType | null
             deleted: boolean
@@ -1540,6 +1541,7 @@ export interface featureFlagLogicValues {
             archived: boolean
             bucketing_identifier?: FeatureFlagBucketingIdentifier | null
             can_edit: boolean
+            condition_ids?: (string | null)[] | null
             created_at: string | null
             created_by: UserBasicType | null
             deleted: boolean
@@ -2044,6 +2046,7 @@ export interface featureFlagLogicActions {
         archived: boolean
         bucketing_identifier?: FeatureFlagBucketingIdentifier | null
         can_edit: boolean
+        condition_ids?: (string | null)[] | null
         created_at: string | null
         created_by: UserBasicType | null
         deleted: boolean
@@ -2084,6 +2087,7 @@ export interface featureFlagLogicActions {
             archived: boolean
             bucketing_identifier?: FeatureFlagBucketingIdentifier | null
             can_edit: boolean
+            condition_ids?: (string | null)[] | null
             created_at: string | null
             created_by: UserBasicType | null
             deleted: boolean
@@ -2253,6 +2257,7 @@ export interface featureFlagLogicActions {
             archived: boolean
             bucketing_identifier?: FeatureFlagBucketingIdentifier | null
             can_edit: boolean
+            condition_ids?: (string | null)[] | null
             created_at: string | null
             created_by: UserBasicType | null
             deleted: boolean
@@ -2294,6 +2299,7 @@ export interface featureFlagLogicActions {
             archived: boolean
             bucketing_identifier?: FeatureFlagBucketingIdentifier | null
             can_edit: boolean
+            condition_ids?: (string | null)[] | null
             created_at: string | null
             created_by: UserBasicType | null
             deleted: boolean
@@ -2438,6 +2444,7 @@ export interface featureFlagLogicActions {
         archived: boolean
         bucketing_identifier?: FeatureFlagBucketingIdentifier | null
         can_edit: boolean
+        condition_ids?: (string | null)[] | null
         created_at: string | null
         created_by: UserBasicType | null
         deleted: boolean
@@ -2478,6 +2485,7 @@ export interface featureFlagLogicActions {
             archived: boolean
             bucketing_identifier?: FeatureFlagBucketingIdentifier | null
             can_edit: boolean
+            condition_ids?: (string | null)[] | null
             created_at: string | null
             created_by: UserBasicType | null
             deleted: boolean
@@ -2519,6 +2527,7 @@ export interface featureFlagLogicActions {
         archived: boolean
         bucketing_identifier?: FeatureFlagBucketingIdentifier | null
         can_edit: boolean
+        condition_ids?: (string | null)[] | null
         created_at: string | null
         created_by: UserBasicType | null
         deleted: boolean
@@ -2559,6 +2568,7 @@ export interface featureFlagLogicActions {
             archived: boolean
             bucketing_identifier?: FeatureFlagBucketingIdentifier | null
             can_edit: boolean
+            condition_ids?: (string | null)[] | null
             created_at: string | null
             created_by: UserBasicType | null
             deleted: boolean
