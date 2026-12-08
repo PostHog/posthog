@@ -41,6 +41,15 @@ class PgAnalyzeSource(SimpleSource[PgAnalyzeSourceConfig]):
             "Invalid pganalyze API token": "pganalyze authentication failed. Please check your API token and organization slug.",
         }
 
+    def get_retryable_errors(self) -> set[str]:
+        # A response body cut off mid-stream surfaces as urllib3's "Response ended prematurely" or
+        # "Connection broken: ..." (wrapped in `ChunkedEncodingError`) once `_post_graphql`'s own
+        # retries run out.
+        return {
+            "Response ended prematurely",
+            "Connection broken:",
+        }
+
     def get_schemas(
         self,
         config: PgAnalyzeSourceConfig,
