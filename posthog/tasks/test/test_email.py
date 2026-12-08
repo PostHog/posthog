@@ -2379,18 +2379,32 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
                 "phx_...abcd",
                 {},
                 "Your personal API key Leaked key with value phx_...abcd was publicly exposed. Found in a repo.",
+                "personal_api_key_exposed",
+                True,
             ),
             (
                 "custom_text",
                 "phx_...abcd",
                 {"exposure_text": "was used by someone else."},
                 "Your personal API key Leaked key with value phx_...abcd was used by someone else. Found in a repo.",
+                "personal_api_key_rolled",
+                False,
             ),
             (
                 "no_mask",
                 None,
                 {},
                 "Your personal API key Leaked key was publicly exposed. Found in a repo.",
+                "personal_api_key_exposed",
+                True,
+            ),
+            (
+                "custom_text_no_mask",
+                None,
+                {"exposure_text": "was used by someone else."},
+                "Your personal API key Leaked key was used by someone else. Found in a repo.",
+                "personal_api_key_rolled",
+                False,
             ),
         ]
     )
@@ -2401,6 +2415,8 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
         old_mask_value: str | None,
         kwargs: dict[str, str],
         expected_sentence: str,
+        expected_template_name: str,
+        expected_use_http: bool,
     ) -> None:
         mocked_email_messages = mock_email_messages(MockEmailMessage)
         key = PersonalAPIKey.objects.create(user=self.user, label="Leaked key", secure_value="sha256$abc")
@@ -2414,6 +2430,8 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
         body_text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", message.html_body)).split())
         assert expected_sentence in body_text
         assert message.properties["exposure_text"] == kwargs.get("exposure_text", "was publicly exposed.")
+        # Workflows renders the template it holds and ignores the text, so only the default text may go that way.
+        assert (message.template_name, message.use_http) == (expected_template_name, expected_use_http)
 
     def test_send_project_secret_api_key_exposed(self, MockEmailMessage: MagicMock) -> None:
         mocked_email_messages = mock_email_messages(MockEmailMessage)
