@@ -149,8 +149,9 @@ def _start_register_workflow(
 def _gigahog_shadow_enabled(organization_id: str | None) -> bool:
     """Whether the flag answers that the organization has the Gigahog shadow registration. A missing answer counts as off.
 
-    Starting a run on a missing answer would double the workflow starts of every import whenever a process has no
-    flag answer. A skipped shadow run is not lost, because the next sync registers the current generation.
+    The read uses the local flag definitions only, so the loader never waits on a flags request. A process without
+    definitions starts no shadow runs. A skipped run is not lost, because the next sync registers the current
+    generation, and starting a run on a missing answer would double the workflow starts of every import.
     """
     if organization_id is None:
         return False
