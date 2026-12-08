@@ -775,8 +775,8 @@ tools:
             a new replica starts off, and a new condition arrives in a replica at 0%. When a project already has a flag
             with the same key, the call fails until you show the user `feature-flag-replication-preview` and they
             confirm, then send `take_over_existing_flags: true`. Flags with cohorts, flag dependencies, group targeting,
-            holdouts, experiments or early access, and flags in the new rules format, can't replicate yet. List the linked projects with
-            `feature-flag-replication-links-list`.
+            holdouts, experiments or early access, and flags in the new rules format, can't replicate yet. List the
+            linked projects with `feature-flag-replication-links-list`.
         include_params:
             - replicate_to
             - replicated_parts
