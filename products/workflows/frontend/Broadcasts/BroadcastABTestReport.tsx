@@ -55,10 +55,10 @@ export function BroadcastABTestReport({
                         title: 'Variant',
                         dataIndex: 'variant',
                         render: (_, row) => (
-                            <>
+                            <span>
                                 {row.variant}
-                                {row.decided ? ' (sent to the rest)' : ''}
-                            </>
+                                {row.decided ? <span> (sent to the rest)</span> : null}
+                            </span>
                         ),
                     },
                     { title: 'People', render: (_, row) => humanFriendlyNumber(row.arm.samples) },

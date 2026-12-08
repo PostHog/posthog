@@ -16,20 +16,18 @@ export function BroadcastABTestPanel(): JSX.Element {
     const { estimate } = useValues(broadcastABTestLogic({ id }))
     const { loadEstimate } = useActions(broadcastABTestLogic({ id }))
 
-    // The estimate reads the saved broadcast, so it reloads after each autosave.
+    // The estimate reads the saved broadcast, so it waits for the autosave that saves the test.
     const savedAt = broadcast?.updated_at
+    const savedWithTest = !!broadcast?.actions?.some((action) => action.type === 'ab_test')
     useEffect(() => {
-        if (abTest && id !== 'new') {
+        if (abTest && savedWithTest) {
             loadEstimate()
         }
-    }, [!!abTest, abTest?.metric, savedAt]) // eslint-disable-line react-hooks/exhaustive-deps
+    }, [!!abTest, savedWithTest, savedAt]) // eslint-disable-line react-hooks/exhaustive-deps
 
     if (!abTest) {
         return (
-            <div className="flex items-center justify-between gap-2 rounded border p-2">
-                <span className="text-secondary">
-                    Test two versions of this email and send the one that does better.
-                </span>
+            <div>
                 <LemonButton
                     type="secondary"
                     size="small"
@@ -72,7 +70,7 @@ export function BroadcastABTestPanel(): JSX.Element {
             </div>
             <div className="flex flex-wrap items-end gap-3">
                 <div className="flex flex-col gap-1">
-                    <span className="font-semibold">Winner is the variant with more</span>
+                    <span className="font-semibold">Judge the test on</span>
                     <LemonSelect
                         size="small"
                         value={abTest.metric}
