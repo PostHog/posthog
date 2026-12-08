@@ -100,6 +100,7 @@ def disable_saved_query_materialization(
     if saved_query.managed_viewset_id is not None:
         raise MaterializationRefusedError(MANAGED_VIEWSET_REVERT_REFUSAL)
     _require_edit_access(saved_query, user)
+    assert_user_can_read_saved_query(saved_query, user)
 
     with transaction.atomic():
         saved_query.revert_materialization(delete_joins=False)

@@ -598,6 +598,20 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
         self.view.refresh_from_db()
         self.assertFalse(self.view.is_materialized)
 
+    def test_reverting_materialization_is_denied_when_the_query_reads_a_denied_table(self):
+        self.view.is_materialized = True
+        self.view.save()
+        dag = DAG.objects.create(team=self.team, name="dag")
+        node = Node.objects.create(
+            team=self.team, dag=dag, name=self.view.name, saved_query=self.view, type=NodeType.MAT_VIEW
+        )
+
+        response = self.client.post(f"{self._base()}/revert_materialization/")
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
+        node.refresh_from_db()
+        self.assertEqual(node.type, NodeType.MAT_VIEW)
+
     def test_scheduling_denied_when_the_query_reads_a_denied_table(self):
         # Same grant by another name: a sync frequency is what actually schedules the runs.
         response = self.client.patch(f"{self._base()}/", {"sync_frequency": "24hour"}, format="json")
