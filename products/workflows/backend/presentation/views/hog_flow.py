@@ -384,6 +384,7 @@ from products.workflows.backend.facade.validation import (
     realtime_audience_cohort,
     realtime_cohort_cant_finish_error,
     require_transactional_steps_allowed,
+    same_category_id,
 )
 from products.workflows.backend.facade.workflow_classification import (
     STEP_TYPE_TEMPLATE_IDS,
@@ -2681,7 +2682,7 @@ class HogFlowActionSerializer(serializers.Serializer):
             and stored.get("id") == step.get("id")
             and isinstance(stored.get("config"), dict)
             and stored["config"].get("message_category_type") == "transactional"
-            and stored["config"].get("message_category_id") == config.get("message_category_id")
+            and same_category_id(stored["config"].get("message_category_id"), config.get("message_category_id"))
             for steps in _stored_step_lists(self.context, flow)
             for stored in steps or []
         )

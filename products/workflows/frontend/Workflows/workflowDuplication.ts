@@ -17,8 +17,8 @@ async function withoutTransactionalCategory(action: HogFlowAction, lookup: Categ
     if (!sendsEmail || !config || (!config.message_category_id && config.message_category_type !== 'transactional')) {
         return action
     }
-    const { message_category_id: categoryId, message_category_type: categoryType, ...rest } = config
-    const category = categoryId && categoryType !== 'transactional' ? await lookup(categoryId as string) : null
+    const { message_category_id: categoryId, message_category_type: _categoryType, ...rest } = config
+    const category = categoryId ? await lookup(categoryId as string) : null
     const copied = copiedEmailCategory(category?.id, category?.categoryType)
     return {
         ...action,

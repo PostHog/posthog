@@ -11,6 +11,7 @@ from products.workflows.backend.services.transactional_steps import (
     keeps_category_without_type,
     may_claim_transactional,
     require_transactional_steps_allowed,
+    same_category_id,
 )
 from products.workflows.backend.services.wait_clock_conditions import find_clock_function, find_group_field
 from products.workflows.backend.utils.durations import (
@@ -68,6 +69,7 @@ __all__ = [
     "is_email_step",
     "is_signed_duration",
     "keeps_category_without_type",
+    "same_category_id",
     "may_claim_transactional",
     "realtime_audience_cohort",
     "realtime_cohort_cant_finish_error",

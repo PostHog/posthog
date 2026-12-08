@@ -13,7 +13,7 @@ import { urls } from 'scenes/urls'
 import { deleteFromTree } from '~/layout/panel-layout/ProjectTree/projectTreeLogic'
 
 import { fetchStoredWorkflow, isLiveOnSandboxSender } from '../Channels/sandboxSender'
-import { hogFlowsPartialUpdate } from '../generated/api'
+import { hogFlowsCreate, hogFlowsPartialUpdate } from '../generated/api'
 import type { PatchedHogFlowUpdateApi } from '../generated/api.schemas'
 import { confirmEnableOnSandboxSender } from './confirmEnableOnSandboxSender'
 import type { HogFlow } from './hogflows/types'
@@ -463,8 +463,12 @@ export const workflowsLogic = kea<workflowsLogicType>([
                     }
                 },
                 duplicateWorkflow: async ({ workflow }) => {
-                    await api.hogFlows.createHogFlow(
-                        await prepareWorkflowDuplicate(workflow, String(ApiConfig.getCurrentTeamId()))
+                    const projectId = String(ApiConfig.getCurrentTeamId())
+                    await hogFlowsCreate(
+                        projectId,
+                        (await prepareWorkflowDuplicate(workflow, projectId)) as unknown as Parameters<
+                            typeof hogFlowsCreate
+                        >[1]
                     )
                     // The copy is a draft; reload so it only shows when it matches the current filter
                     // and lands in the right spot under the server-side sort and pagination.

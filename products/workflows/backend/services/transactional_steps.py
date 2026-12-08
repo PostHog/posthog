@@ -5,6 +5,7 @@ email step's send class from the workflow, and a client never gets a step into a
 from collections.abc import Iterable
 from enum import StrEnum
 from typing import Any, Final
+from uuid import UUID
 
 from rest_framework.exceptions import ValidationError
 
@@ -145,9 +146,41 @@ def keeps_category_without_type(
     return any(
         _step_id(stored) == step_id
         and _config(stored).get("message_category_type") is None
-        and str(_config(stored).get("message_category_id")) == str(category_id)
+        and same_category_id(_config(stored).get("message_category_id"), category_id)
         for stored in _dicts(live)
     )
+
+
+def same_category_id(left: str | UUID | None, right: str | UUID | None) -> bool:
+    """Django reads a category id with or without hyphens, braces or a URN prefix, so two spellings can name one
+    category. A save stores the canonical spelling, while an older stored step can keep another one."""
+    return (_canonical_uuid(left) or left) == (_canonical_uuid(right) or right)
+
+
+def with_canonical_category_ids(actions: Any) -> Any:
+    """The actions with each step's category id in its canonical spelling, so comparing two versions of a workflow
+    does not read a respelled id as a changed category."""
+    if not isinstance(actions, list):
+        return actions
+    return [
+        {**action, "config": {**action["config"], "message_category_id": canonical}}
+        if isinstance(action, dict)
+        and isinstance(action.get("config"), dict)
+        and (canonical := _canonical_uuid(action["config"].get("message_category_id"))) is not None
+        else action
+        for action in actions
+    ]
+
+
+def _canonical_uuid(value: Any) -> str | None:
+    if isinstance(value, UUID):
+        return str(value)
+    if not isinstance(value, str):
+        return None
+    try:
+        return str(UUID(value.strip()))
+    except ValueError:
+        return None
 
 
 def grandfathered_step_ids(origin_product: str | None, stored: Iterable[list[dict[str, Any]] | None]) -> set[str]:

@@ -20,6 +20,7 @@ from structlog.testing import capture_logs
 from posthog.integrations import IntegrationManager
 from posthog.models.integration import Integration
 from posthog.models.team import Team
+from posthog.models.user import User
 from posthog.utils import absolute_uri
 
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
@@ -1581,7 +1582,10 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             deleted = self.client.delete(f"/api/projects/{self.team.id}/hog_flows/{workflow_id}")
             assert deleted.status_code == 204
             self._turn_marketing(category_id)
-        step = self._sandbox_step_to_me() if to_me else _sandbox_step()
+        step = self._sandbox_step_to_me()
+        if not to_me:
+            teammate = User.objects.create_and_join(self.organization, "teammate@example.com", None)
+            step["config"]["inputs"]["email"]["value"]["to"] = {"email": teammate.email, "name": ""}
         step["config"].update(
             message_category_id=str(self._category("transactional", key="claimed")),
             message_category_type="transactional",

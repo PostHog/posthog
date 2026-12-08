@@ -15,6 +15,7 @@ from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.messaging.backend.facade.testing import create_message_category_for_test
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.presentation.views.data_suggestion_drafts import checked_draft
 from products.workflows.backend.presentation.views.hog_flow import set_workflow_enabled
@@ -320,10 +321,16 @@ class TestTransactionalStepRules(APIBaseTest):
         assert flow.status == "active"
         assert flow.actions[1]["config"].get("message_category_type") is None
 
-    def test_publish_keeps_a_staged_edit_of_a_step_with_a_transactional_category_and_no_type(self) -> None:
+    @parameterized.expand(
+        [("same_spelling", lambda category_id: category_id), ("live_without_hyphens", lambda c: c.replace("-", ""))]
+    )
+    def test_publish_keeps_a_staged_edit_of_a_step_with_a_transactional_category_and_no_type(
+        self, _name: str, spell_live: Callable[[str], str]
+    ) -> None:
         live = self._email()
         live["config"].pop("message_category_type")
         edited = {**deepcopy(live), "name": "Receipt v2"}
+        live["config"]["message_category_id"] = spell_live(live["config"]["message_category_id"])
         flow = self._stored(ON_PAGEVIEW, live, status="active", draft={"actions": [ON_PAGEVIEW, edited], "edges": []})
         with patch("products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count") as count:
             count.return_value = MagicMock(status_code=200, json=lambda: {"count": 0})
@@ -338,6 +345,30 @@ class TestTransactionalStepRules(APIBaseTest):
         assert flow.actions[1]["name"] == "Receipt v2"
         assert flow.actions[1]["config"]["message_category_id"] == self.categories["transactional"]
         assert "message_category_type" not in flow.actions[1]["config"]
+
+    def test_a_sent_broadcast_stops_with_its_unchanged_actions_when_a_category_id_has_no_hyphens(self) -> None:
+        created = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {"name": "News", "actions": [BATCH, self._email(category_type="marketing")]},
+            format="json",
+        )
+        assert created.status_code == 201, created.json()
+        flow = HogFlow.objects.get(pk=created.json()["id"])
+        flow.actions[1]["config"]["message_category_id"] = self.categories["marketing"].replace("-", "")
+        flow.origin_product = "broadcasts"
+        flow.status = "active"
+        flow.save(update_fields=["actions", "origin_product", "status"])
+        with patch(
+            "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
+        ):
+            HogFlowBatchJob.objects.create(team=self.team, hog_flow=flow, status="completed", filters={}, variables={})
+        loaded = self.client.get(self._url(flow)).json()
+
+        response = self.client.patch(
+            self._url(flow), {"status": "draft", "actions": loaded["actions"], "edges": loaded["edges"]}, format="json"
+        )
+
+        assert response.status_code == 200, response.json()
 
     def test_a_staged_draft_cannot_add_a_transactional_step(self) -> None:
         flow = self._stored(ON_PAGEVIEW, self._email("email_1", "marketing"), status="active")

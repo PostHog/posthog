@@ -118,6 +118,11 @@ describe('prepareWorkflowDuplicate', () => {
             copied: {},
         },
         {
+            case: 'keeps a category that became marketing after a transactional step saved it',
+            config: { message_category_id: MARKETING_ID, message_category_type: 'transactional' },
+            copied: { message_category_id: MARKETING_ID, message_category_type: 'marketing' },
+        },
+        {
             case: 'drops a deleted category',
             config: { message_category_id: '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5e', message_category_type: 'marketing' },
             copied: {},

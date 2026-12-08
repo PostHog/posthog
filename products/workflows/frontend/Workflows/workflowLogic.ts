@@ -4,6 +4,7 @@ import {
     afterMount,
     beforeUnmount,
     connect,
+    isBreakpoint,
     kea,
     key,
     listeners,
@@ -4070,21 +4071,35 @@ export const workflowLogic = kea<workflowLogicType>([
             actions.markAutoSave(true)
             actions.saveWorkflow(values.workflow)
         },
-        duplicate: async () => {
+        duplicate: async (_, breakpoint) => {
             const workflow = values.originalWorkflow
             if (!workflow) {
                 return
             }
+            // breakpoint() throws once the editor unmounts or Duplicate runs again.
+            const editorClosed = (): boolean => {
+                try {
+                    breakpoint()
+                    return false
+                } catch {
+                    return true
+                }
+            }
             let createdWorkflow: HogFlow
             try {
                 const projectId = String(ApiConfig.getCurrentTeamId())
+                // The category lookup can outlast the editor, so check before creating the copy.
+                const duplicate = await prepareWorkflowDuplicate(workflow, projectId)
+                breakpoint()
                 createdWorkflow = (await hogFlowsCreate(
                     projectId,
-                    (await prepareWorkflowDuplicate(workflow, projectId)) as unknown as Parameters<
-                        typeof hogFlowsCreate
-                    >[1]
+                    duplicate as unknown as Parameters<typeof hogFlowsCreate>[1]
                 )) as unknown as HogFlow
-            } catch {
+                breakpoint()
+            } catch (error: any) {
+                if (isBreakpoint(error) || editorClosed()) {
+                    return
+                }
                 lemonToast.error('Could not duplicate the workflow. Please try again.')
                 return
             }
