@@ -3,13 +3,16 @@ import type { ApiToolLibrary, SkillsLibrary } from '@posthog/mcp/src/cli/library
 import { PostHogApi } from '@/posthog/api'
 import { resolveCatalog, type ResolvedCatalog } from '@/posthog/api-catalog'
 import {
+    findCredentials,
     loginQuery,
     posthogPath,
+    renewCredentials,
     resolveCredentials,
     workloadExchangeHost,
     type CredentialOptions,
     type Credentials,
 } from '@/posthog/credentials'
+import { FeatureFlags, type FlagsLogin } from '@/posthog/feature-flags'
 import { cloudRegion, REGIONS, type Host } from '@/posthog/host'
 import { parseProjectId } from '@/posthog/ids'
 import { KeySession } from '@/posthog/key-session'
@@ -47,10 +50,13 @@ function withoutWorkspace(properties: Record<string, unknown>): Record<string, u
 export class Context {
     private api?: PostHogApi
     private credentialsRequest?: Promise<Credentials>
+    private foundRequest?: Promise<Credentials>
+    private renewal?: Promise<Credentials>
     private keySession?: Promise<KeySession>
     private loaded?: Promise<LoadedConfig | undefined>
     private tools?: Promise<ApiToolLibrary>
     private skillsLibrary?: Promise<SkillsLibrary>
+    private readonly featureFlags: FeatureFlags
     private stepUpRunning?: Promise<boolean>
     private readonly closers: (() => Promise<void>)[] = []
 
@@ -63,6 +69,7 @@ export class Context {
         readonly telemetry: Telemetry = new Telemetry(runtime, mode, false)
     ) {
         this.loaded = loaded
+        this.featureFlags = new FeatureFlags(runtime, () => this.flagsLogin())
     }
 
     // Undefined unless a person is at the terminal, so a command asks questions only when someone can
@@ -111,6 +118,8 @@ export class Context {
     reload(): void {
         this.loaded = undefined
         this.credentialsRequest = undefined
+        this.foundRequest = undefined
+        this.renewal = undefined
         this.keySession = undefined
         this.api = undefined
     }
@@ -148,6 +157,7 @@ export class Context {
         const selfHosted = cloudRegion(host) === undefined
         const library = await this.runtime.loadApiTools({
             ...(resolved.catalog ? { catalog: resolved.catalog } : {}),
+            featureFlags: (keys) => this.featureFlags.values(keys),
             onEvent: (event, properties) => {
                 if (event === TOOL_CALL_EVENT) {
                     this.telemetry.capture(event, selfHosted ? withoutWorkspace(properties) : properties)
@@ -220,8 +230,43 @@ export class Context {
             commands: SKILL_COMMANDS,
             // The downloads go to GitHub, not PostHog, so --rate-limit doesn't count them.
             fetch: (url, init) => this.runtime.fetch(url, { ...init, skipRateLimit: true }),
+            featureFlags: (keys) => this.featureFlags.values(keys),
         })
         return this.skillsLibrary
+    }
+
+    // Flags are asked for as the user, so a user who opted out of telemetry gets none. A CI job's key
+    // acts for no person, so a job skips its token exchange here, as `apiHost` does.
+    private async flagsLogin(): Promise<FlagsLogin | undefined> {
+        if (!this.telemetry.isEnabled) {
+            return undefined
+        }
+        if (!this.credentialsRequest) {
+            const options = await this.credentialOptions().catch(() => undefined)
+            if (options === undefined) {
+                return undefined
+            }
+            if (orUndefined(() => workloadExchangeHost(this.runtime, options))) {
+                const fromEnv = await findCredentials(this.runtime, { ...options, envOnly: true }).catch(
+                    () => undefined
+                )
+                return fromEnv && { found: fromEnv, renewed: async () => fromEnv }
+            }
+        }
+        const found = await this.found().catch(() => undefined)
+        return found && { found, renewed: () => this.renewed() }
+    }
+
+    private found(): Promise<Credentials> {
+        this.foundRequest ??= this.credentialOptions().then((options) => findCredentials(this.runtime, options))
+        return this.foundRequest
+    }
+
+    // One renewal per command. The flags start it without making it the command's credentials, so
+    // telemetry doesn't wait on a renewal the command itself never asked for.
+    private renewed(): Promise<Credentials> {
+        this.renewal ??= this.found().then((found) => renewCredentials(this.runtime, found))
+        return this.renewal
     }
 
     private async credentialOptions(): Promise<CredentialOptions> {
@@ -238,9 +283,7 @@ export class Context {
 
     // Throws `not_authenticated` when there are none.
     credentials(): Promise<Credentials> {
-        this.credentialsRequest ??= this.credentialOptions().then((options) =>
-            resolveCredentials(this.runtime, options)
-        )
+        this.credentialsRequest ??= this.renewed()
         return this.credentialsRequest
     }
 

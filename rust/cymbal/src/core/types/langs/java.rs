@@ -9,7 +9,10 @@ use tracing::warn;
 use crate::{
     error::{FrameError, ProguardError, ResolveError, UnhandledError},
     frames::{record_frame_resolution_failure, Context, ContextLine, Frame},
-    langs::{utils::add_raw_to_junk, CommonFrameMetadata},
+    langs::{
+        utils::{add_raw_to_junk, get_context_lines},
+        CommonFrameMetadata,
+    },
     symbolication::symbol_store::{
         chunk_id::OrChunkId,
         proguard::{FetchedMapping, ProguardRef},
@@ -269,7 +272,24 @@ impl RawJavaFrame {
 
         let r = self.get_ref()?;
         let map: Arc<FetchedMapping> = catalog.lookup(team_id, r.clone()).await?;
-        let cache = map.get_cache()?;
+        let Some(cache) = map.get_cache()? else {
+            // A set without a mapping comes from an unobfuscated build, so the frame resolves
+            // as if it had no map_id, plus the source the set carries. `resolved_name` stays
+            // `None` there, which keeps the frame's fingerprint contribution unchanged.
+            let mut frame: Frame = (self, context_lines).into();
+            if let Some(context) = bundle_context(
+                &map,
+                &self.module,
+                self.filename.as_deref(),
+                self.lineno,
+                context_lines,
+            )
+            .await
+            {
+                frame.context = Some(context);
+            }
+            return Ok(vec![frame]);
+        };
 
         let frame = match self.filename.as_ref() {
             Some(file) => StackFrame::with_file(
@@ -285,10 +305,24 @@ impl RawJavaFrame {
             ),
         };
 
-        let res: Vec<Frame> = cache
+        let remapped: Vec<(Frame, String, Option<String>, usize)> = cache
             .remap_frame(&frame)
-            .map(|re| (self, re).into())
+            .map(|re| {
+                let (class, file, line) = (
+                    re.class().to_string(),
+                    re.file().map(str::to_string),
+                    re.line(),
+                );
+                ((self, re).into(), class, file, line)
+            })
             .collect();
+
+        let mut res = Vec::with_capacity(remapped.len());
+        for (mut frame, class, file, line) in remapped {
+            frame.context =
+                bundle_context(&map, &class, file.as_deref(), Some(line), context_lines).await;
+            res.push(frame);
+        }
 
         if res.is_empty() {
             warn!(
@@ -385,6 +419,54 @@ impl<'a> From<(&'a RawJavaFrame, StackFrame<'a>)> for Frame {
 
         f
     }
+}
+
+/// The keys a frame's source file can have in a JVM symbol set. They must match the keys
+/// `hog error-tracking bundle` writes: the package of the class as a path, then the file name
+/// (`com.acme.Foo$Bar` in `Foo.kt` gives `com/acme/Foo.kt`). A frame without a file name tries
+/// the outermost class name with each JVM source extension, and for a Kotlin file class
+/// (`PricingKt`), the file it was compiled from (`Pricing.kt`).
+fn source_keys(class: &str, file: Option<&str>) -> Vec<String> {
+    let (package, simple_name) = match class.rsplit_once('.') {
+        Some((package, simple_name)) => (Some(package), simple_name),
+        None => (None, class),
+    };
+    let file_names = match file.filter(|f| !f.is_empty()) {
+        Some(file) => vec![file.to_string()],
+        None => {
+            let outer = simple_name.split('$').next().unwrap_or(simple_name);
+            let mut names = vec![format!("{outer}.java"), format!("{outer}.kt")];
+            if let Some(file_stem) = outer.strip_suffix("Kt").filter(|stem| !stem.is_empty()) {
+                names.push(format!("{file_stem}.kt"));
+            }
+            names
+        }
+    };
+    file_names
+        .into_iter()
+        .map(|name| match package {
+            Some(package) => format!("{}/{name}", package.replace('.', "/")),
+            None => name,
+        })
+        .collect()
+}
+
+async fn bundle_context(
+    map: &Arc<FetchedMapping>,
+    class: &str,
+    file: Option<&str>,
+    line: Option<usize>,
+    context_lines: usize,
+) -> Option<Context> {
+    let line = line.filter(|line| *line > 0)?;
+    // JVM line numbers start at 1, and `get_context_lines` takes a 0-based line index.
+    let line_index = line - 1;
+    for key in source_keys(class, file) {
+        if let Some(source) = map.source(&key).await {
+            return get_context_lines(source.lines(), line_index, context_lines);
+        }
+    }
+    None
 }
 
 // Pass-through conversion for a frame that arrived already readable, because it carries
@@ -963,5 +1045,22 @@ mod tests {
             assert!(!frame.resolved);
             assert_eq!(frame.in_app, raw_in_app);
         }
+    }
+
+    #[test]
+    fn source_keys_follow_the_file_name_or_guess_it_from_the_class() {
+        assert_eq!(
+            super::source_keys("com.acme.Foo$Bar", Some("Foo.kt")),
+            vec!["com/acme/Foo.kt"]
+        );
+        assert_eq!(
+            super::source_keys("com.acme.PricingKt", None),
+            vec![
+                "com/acme/PricingKt.java",
+                "com/acme/PricingKt.kt",
+                "com/acme/Pricing.kt"
+            ]
+        );
+        assert_eq!(super::source_keys("Kt", None), vec!["Kt.java", "Kt.kt"]);
     }
 }

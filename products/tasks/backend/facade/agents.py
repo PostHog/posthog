@@ -33,7 +33,7 @@ from products.tasks.backend.logic.services.local_skills import (
     ENV_LOCAL_SKILLS_HOST_PATH,
     LocalSkillsCache,
 )
-from products.tasks.backend.logic.services.startup_failure import AgentStartupFailed
+from products.tasks.backend.logic.services.startup_failure import AgentStartupFailed, startup_failure_needs_user_action
 from products.tasks.backend.models import SandboxEnvironment
 
 
@@ -68,6 +68,7 @@ __all__ = [
     "TurnPollTimeout",
     "create_task_and_trigger",
     "create_skill_isolation_environment",
+    "startup_failure_needs_user_action",
     "extract_json_from_text",
     "poll_for_turn",
     "resolve_sandbox_context_for_local_dev",

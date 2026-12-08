@@ -8,6 +8,7 @@ const INJECTED_TAGS = [
     'posthog_context',
     'onboarding_brief',
     'slack_thread_context',
+    'slack_channel_instructions',
 ]
 const CUSTOM_INSTRUCTIONS_TAG = 'user_custom_instructions'
 const CUSTOM_INSTRUCTIONS_PREAMBLE = 'The user has saved custom instructions that apply to all of their tasks.'

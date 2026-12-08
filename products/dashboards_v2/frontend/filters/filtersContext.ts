@@ -1,6 +1,7 @@
 import { createContext } from 'react'
 
 import type { SavedFilter } from '../dashboard/document/dashboardTypes'
+import { parseOnce } from '../schema/parseOnce'
 import { type FilterSpec, findFilterKind } from './filterSpec'
 import { type TimeRange } from './time/timeRangeSchema'
 import type { FiltersController } from './useFiltersController'
@@ -71,6 +72,37 @@ export function withLockedValues(
         saved.filter((filter) => filter.locked && filter.value !== undefined).map((filter) => [filter.id, filter.value])
     )
     return canEdit ? { ...locked, ...values } : { ...values, ...locked }
+}
+
+/** The values with each filter's default where a viewer has picked nothing. */
+export function withDefaultValues(
+    values: Record<string, unknown>,
+    saved: SavedFilter[],
+    kinds: FilterSpec[]
+): Record<string, unknown> {
+    const next = { ...values }
+    for (const { id, type, config } of saved) {
+        const spec = findFilterKind(kinds, type)
+        if (!spec?.defaultValue || filterValue(values, id) !== undefined) {
+            continue
+        }
+        const parsed = parseOnce(spec.configSchema, config)
+        const fallback = parsed.success ? spec.defaultValue(parsed.data) : undefined
+        if (fallback !== undefined) {
+            next[id] = fallback
+        }
+    }
+    return next
+}
+
+/** What clearing a filter stores: nothing, or an empty value when the filter has a default. */
+export function clearedValue(filter: SavedFilter, kinds: FilterSpec[]): unknown {
+    const spec = findFilterKind(kinds, filter.type)
+    if (!spec?.clearedValue) {
+        return undefined
+    }
+    const parsed = parseOnce(spec.configSchema, filter.config)
+    return parsed.success ? spec.clearedValue(parsed.data) : undefined
 }
 
 /** The values without any saved filter's value that its filter type would reject, such as one from an edited URL. */

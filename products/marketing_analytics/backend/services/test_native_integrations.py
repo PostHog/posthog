@@ -11,6 +11,7 @@ from products.marketing_analytics.backend.services.native_integrations import (
     DISPLAY_NAMES,
     EXTERNAL_SOURCE_TYPE_TO_NATIVE,
     KEY_TO_NATIVE,
+    NATIVE_SOURCE_FEATURE_FLAGS,
     NATIVE_TO_KEY,
     OAUTH_KIND_BY_NATIVE,
     aliases_for,
@@ -160,30 +161,19 @@ class TestStructuralInvariants:
 
 
 class TestNativeSourceFeatureFlags:
-    @parameterized.expand(
-        [
-            (source, flag, enabled)
-            for source, flag in [
-                ("AmazonAds", "marketing-analytics-amazon-ads"),
-                ("RoktAds", "marketing-analytics-rokt-ads"),
-                ("TwitterAds", "marketing-analytics-twitter-ads"),
-                ("AppleSearchAds", "marketing-analytics-apple-ads"),
-                ("OpenAIAds", "marketing-analytics-openai-ads"),
-            ]
-            for enabled in [None, False, True, "control"]
-        ]
-    )
-    def test_source_rollout_does_not_disable_existing_integrations(
-        self, source: str, flag: str, enabled: bool | str | None
-    ) -> None:
+    @parameterized.expand([(None,), (False,), (True,), ("control",)])
+    def test_source_rollout_does_not_disable_existing_integrations(self, enabled: bool | str | None) -> None:
         team = Team(id=1, organization_id="00000000-0000-0000-0000-000000000001")
-        with patch(
-            "products.marketing_analytics.backend.services.native_integrations.get_feature_flag_or_none",
-            return_value=enabled,
-        ) as evaluate:
-            assert is_native_source_enabled(source, team) is (enabled is True)
+        with (
+            patch.dict(NATIVE_SOURCE_FEATURE_FLAGS, {"AppleSearchAds": "test-source-rollout"}, clear=True),
+            patch(
+                "products.marketing_analytics.backend.services.native_integrations.get_feature_flag_or_none",
+                return_value=enabled,
+            ) as evaluate,
+        ):
+            assert is_native_source_enabled("AppleSearchAds", team) is (enabled is True)
             evaluate.assert_called_once_with(
-                flag,
+                "test-source-rollout",
                 str(team.uuid),
                 groups={"organization": str(team.organization_id)},
                 group_properties={"organization": {"id": str(team.organization_id)}},

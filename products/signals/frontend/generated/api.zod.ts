@@ -63,6 +63,8 @@ export const signalsConfigCreateBodyImplementationRepositoriesItemMax = 255
 
 export const signalsConfigCreateBodyImplementationRepositoriesMax = 20
 
+export const signalsConfigCreateBodyAutoCloseInactiveReportsAfterDaysMin = 0
+
 export const SignalsConfigCreateBody = /* @__PURE__ */ zod.object({
     autostart_enabled: zod
         .boolean()
@@ -205,6 +207,13 @@ export const SignalsConfigCreateBody = /* @__PURE__ */ zod.object({
         .describe(
             "Whether anomaly scoring runs while the Product analytics source (analytics \/ anomaly_investigation) is on. Scoring checks this project's active trends insights for anomalies and writes the results as $anomaly_score events, which are not billed. True by default. False stops new scores and keeps alert signals; events written before stay. Turning the source off stops scoring whatever this value is, and turning the source on again keeps this value. Turning it on does not enroll a project that anomaly_scoring_available reports as not covered."
         ),
+    auto_close_inactive_reports_after_days: zod
+        .number()
+        .min(signalsConfigCreateBodyAutoCloseInactiveReportsAfterDaysMin)
+        .optional()
+        .describe(
+            'Days without activity after which PostHog closes an inbox report. 0 keeps inactive reports open. Accepted values: 0, 14. A report counts as active when a signal joined it, an agent or a person added to its work log, a person opened it, or one of its pull requests changed on GitHub. A closed report moves to the dismissed list with the reason `inactive`, and its open pull requests that PostHog opened are closed with a comment, except pull requests from work a person claimed. The report can be restored. A later signal about the same issue starts a new report. Reports written by a person are never closed this way. 14 by default for projects created on or after 2026-12-01, 0 by default for older projects.'
+        ),
 })
 
 /**
@@ -232,6 +241,9 @@ export const SignalsMonitorPrCreateBody = /* @__PURE__ */ zod.object({
 })
 
 export const signalsOnboardingCreateBodyScannerIdsMax = 100
+
+export const signalsOnboardingCreateBodySuggestionsItemGoalDefault = ``
+export const signalsOnboardingCreateBodySuggestionsItemGoalMax = 200
 
 export const signalsOnboardingCreateBodyActivationScoutsItemMax = 200
 
@@ -489,6 +501,13 @@ export const SignalsOnboardingCreateBody = /* @__PURE__ */ zod.object({
                     ),
                 title: zod.string().describe('Short sentence-case title: what the scout watches.'),
                 why_here: zod.string().describe('Project-specific evidence for this suggestion, in prose.'),
+                goal: zod
+                    .string()
+                    .max(signalsOnboardingCreateBodySuggestionsItemGoalMax)
+                    .default(signalsOnboardingCreateBodySuggestionsItemGoalDefault)
+                    .describe(
+                        'One plain sentence saying what the scout would do. Blank on batches stored before the field existed, so a client falls back to `description`, then to the first sentence of `why_here`.'
+                    ),
                 description: zod
                     .string()
                     .describe('Custom only: the one-line description the scout would be created with.'),
@@ -537,6 +556,9 @@ export const SignalsOnboardingCreateBody = /* @__PURE__ */ zod.object({
 })
 
 export const signalsOnboardingCompleteCreateBodyScannerIdsMax = 100
+
+export const signalsOnboardingCompleteCreateBodySuggestionsItemGoalDefault = ``
+export const signalsOnboardingCompleteCreateBodySuggestionsItemGoalMax = 200
 
 export const signalsOnboardingCompleteCreateBodyActivationScoutsItemMax = 200
 
@@ -794,6 +816,13 @@ export const SignalsOnboardingCompleteCreateBody = /* @__PURE__ */ zod.object({
                     ),
                 title: zod.string().describe('Short sentence-case title: what the scout watches.'),
                 why_here: zod.string().describe('Project-specific evidence for this suggestion, in prose.'),
+                goal: zod
+                    .string()
+                    .max(signalsOnboardingCompleteCreateBodySuggestionsItemGoalMax)
+                    .default(signalsOnboardingCompleteCreateBodySuggestionsItemGoalDefault)
+                    .describe(
+                        'One plain sentence saying what the scout would do. Blank on batches stored before the field existed, so a client falls back to `description`, then to the first sentence of `why_here`.'
+                    ),
                 description: zod
                     .string()
                     .describe('Custom only: the one-line description the scout would be created with.'),
@@ -2445,6 +2474,12 @@ export const SignalsScoutCreateBody = /* @__PURE__ */ zod
                     .describe(
                         'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
                     ),
+                combine_messages: zod
+                    .boolean()
+                    .nullish()
+                    .describe(
+                        "Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`."
+                    ),
                 lifecycle_locked: zod
                     .boolean()
                     .optional()
@@ -2807,6 +2842,12 @@ export const SignalsScoutConfigCreateBody = /* @__PURE__ */ zod
             .describe(
                 'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
             ),
+        combine_messages: zod
+            .boolean()
+            .nullish()
+            .describe(
+                "Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`."
+            ),
         lifecycle_locked: zod
             .boolean()
             .optional()
@@ -3055,6 +3096,9 @@ export const signalsScoutConfigUpdateBodyMaxReportActionsPerDayMax = 20
 export const signalsScoutConfigUpdateBodyMaxMessagesPerDayMin = 0
 export const signalsScoutConfigUpdateBodyMaxMessagesPerDayMax = 32767
 
+export const signalsScoutConfigUpdateBodySpendLimitUsdMin = 0.01
+export const signalsScoutConfigUpdateBodySpendLimitUsdExclusiveMax = 100000000
+
 export const signalsScoutConfigUpdateBodyPrecheckQueryMax = 10000
 
 export const signalsScoutConfigUpdateBodySuggestionIdMax = 64
@@ -3293,6 +3337,29 @@ export const SignalsScoutConfigUpdateBody = /* @__PURE__ */ zod
             .nullish()
             .describe(
                 'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
+            ),
+        combine_messages: zod
+            .boolean()
+            .nullish()
+            .describe(
+                "Whether a run's messages to the same Slack channel or member go out as one post, up to five messages a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`."
+            ),
+        spend_limit_usd: zod
+            .number()
+            .min(signalsScoutConfigUpdateBodySpendLimitUsdMin)
+            .lt(signalsScoutConfigUpdateBodySpendLimitUsdExclusiveMax)
+            .nullish()
+            .describe(
+                'The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.'
+            ),
+        spend_limit_window: zod
+            .union([
+                zod.enum(['day', 'week', 'month']).describe('\* `day` - Day\n\* `week` - Week\n\* `month` - Month'),
+                zod.null(),
+            ])
+            .optional()
+            .describe(
+                'The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.\n\n\* `day` - Day\n\* `week` - Week\n\* `month` - Month'
             ),
         precheck_query: zod
             .string()
@@ -3690,6 +3757,8 @@ export const signalsScoutEditReportBodyTitleMax = 300
 
 export const signalsScoutEditReportBodySummaryMax = 20000
 
+export const signalsScoutEditReportBodyBriefMax = 2000
+
 export const signalsScoutEditReportBodyAppendNoteMax = 10000
 
 export const signalsScoutEditReportBodyAppendEvidenceItemDescriptionMax = 4000
@@ -3796,6 +3865,13 @@ export const SignalsScoutEditReportBody = /* @__PURE__ */ zod
             .nullish()
             .describe(
                 'Optional new summary. Markdown is supported (headings, lists, code, links; images are not rendered); lead with one plain declarative sentence — it becomes the inbox card headline. A heading, or a bold label on a line of its own with a blank line above it, marks a section that a threaded Slack delivery splits into its own reply. The pipeline may later re-research and overwrite it.'
+            ),
+        brief: zod
+            .string()
+            .max(signalsScoutEditReportBodyBriefMax)
+            .nullish()
+            .describe(
+                'Optional new brief. Omit it (or send null) to keep the stored brief, and send an empty string to clear it. When you rewrite the summary of a report that has a brief, check that the brief still matches and send a new one if it does not. One or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. A Slack post of the report leads with it. Plain text on one line: markdown and links are not rendered, and line breaks are joined into one line. Leave out your own name, the run date, and openers such as `Summary for`. The report stores at most 280 characters. A longer brief is left out, not cut, the rest of the report is stored, and `quality_hints` says so.'
             ),
         append_note: zod
             .string()
@@ -4193,6 +4269,8 @@ export const signalsScoutEmitReportBodyTagsMax = 10
 
 export const signalsScoutEmitReportBodyIdempotencyKeyMax = 200
 
+export const signalsScoutEmitReportBodyBriefMax = 2000
+
 export const SignalsScoutEmitReportBody = /* @__PURE__ */ zod
     .object({
         title: zod
@@ -4514,9 +4592,16 @@ export const SignalsScoutEmitReportBody = /* @__PURE__ */ zod
             .describe(
                 "Optional name for this emission, unique within a scout's run or within a person's own reports. Reuse it verbatim to retry a call whose outcome you don't know (a timeout, a dropped connection): the retry returns the report the first call authored, with `idempotent_replay` true, instead of a second report. Omit it and the report's own content is the key, which covers a retry of the identical call — pass one when a retry might reword the report."
             ),
+        brief: zod
+            .string()
+            .max(signalsScoutEmitReportBodyBriefMax)
+            .nullish()
+            .describe(
+                'Optional. One or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. A Slack post of the report leads with it. Plain text on one line: markdown and links are not rendered, and line breaks are joined into one line. Leave out your own name, the run date, and openers such as `Summary for`. The report stores at most 280 characters. A longer brief is left out, not cut, the rest of the report is stored, and `quality_hints` says so.'
+            ),
     })
     .describe(
-        'Request body for the scout `emit-report` action and the inbox report `create` action. A scout run is\ntaken from the URL path; a person is the authenticated caller.'
+        'Request body for the scout `emit-report` action. Only scouts write a brief for now, so the inbox\nreport `create` action takes the base body without it.'
     )
 
 /**

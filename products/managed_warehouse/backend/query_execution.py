@@ -13,6 +13,7 @@ from posthog.hogql.constants import LimitContext
 from posthog.hogql.direct_connection import require_browser_session_for_organization_grant
 from posthog.hogql.direct_sql.trino_adapter import (
     TrinoQueryRequest,
+    ensure_read_only_raw_trino_query,
     ensure_read_only_raw_trino_statement,
     execute_trino_query,
 )
@@ -150,10 +151,12 @@ def execute_managed_trino_query(
         else None
     )
     limits = sql_editor_limits(str(team.organization_id), settings.max_execution_time)
+    # Compiled HogQL is always a SELECT. Only SQL that a person wrote can be a catalog listing statement.
+    read_only_guard = ensure_read_only_raw_trino_query if query.sendRawQuery else ensure_read_only_raw_trino_statement
     with map_scan_limit_error(limits):
         result = execute_trino_query(
             TrinoQueryRequest(
-                sql=ensure_read_only_raw_trino_statement(sql),
+                sql=read_only_guard(sql),
                 values=values,
                 timeout_seconds=limits.timeout_seconds,
                 timings=timings,

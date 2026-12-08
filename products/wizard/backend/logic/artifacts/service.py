@@ -10,10 +10,14 @@ from posthog.storage import object_storage
 
 from products.wizard.backend.facade.config import WIZARD_GIT_DIFF_CONTENT_TYPE
 from products.wizard.backend.facade.contracts import (
+    CreateNotebookArtifactInput,
     CreatePullRequestArtifactInput,
     WizardRunArtifactDTO,
     WizardRunGitDiffArtifactDTO,
+    WizardRunNotebookArtifactDTO,
     WizardRunPullRequestArtifactDTO,
+    WizardRunSpendProjectionArtifactDTO,
+    WizardSpendProjection,
 )
 from products.wizard.backend.facade.errors import WizardRunArtifactNotFoundError, WizardRunArtifactTooLargeError
 from products.wizard.backend.logic.artifacts import store
@@ -79,6 +83,32 @@ def create_pull_request_artifact(params: CreatePullRequestArtifactInput) -> Wiza
     )
 
     run_observability.pull_request_created(run, artifact)
+    return artifact
+
+
+def create_notebook_artifact(params: CreateNotebookArtifactInput) -> WizardRunNotebookArtifactDTO:
+    run = run_store.get_run(params.team_id, params.run_id)
+
+    artifact = store.upsert_notebook(
+        team_id=params.team_id,
+        run_id=run.id,
+        short_id=params.short_id,
+        dashboard_ids=params.dashboard_ids,
+        insight_ids=params.insight_ids,
+    )
+
+    run_observability.artifact_created(run, artifact)
+    return artifact
+
+
+def create_spend_projection_artifact(
+    team_id: int, run_id: UUID, projection: WizardSpendProjection
+) -> WizardRunSpendProjectionArtifactDTO:
+    run = run_store.get_run(team_id, run_id)
+
+    artifact = store.upsert_spend_projection(team_id=team_id, run_id=run.id, projection=projection)
+
+    run_observability.artifact_created(run, artifact)
     return artifact
 
 

@@ -1,5 +1,5 @@
 import { inReadingOrder } from '../../grid/layout/gridTiles'
-import type { SavedPanel } from '../../panels/core/panelSchema'
+import type { ColorThemeId, SavedPanel } from '../../panels/core/panelSchema'
 import { type Dashboard, type Tile, isGridTab, isSection, isSectionPanel } from './dashboardTypes'
 
 export function everyTile(tiles: Tile[]): Tile[] {
@@ -7,9 +7,15 @@ export function everyTile(tiles: Tile[]): Tile[] {
 }
 
 /** The tiles a slideshow steps through: every content tile in reading order, with a section's tiles in its place. */
-export function contentTilesInOrder(tiles: Tile[]): { id: string; panel: SavedPanel }[] {
+/** The content tiles in reading order, each with the color theme of the nearest section around it that picks one. */
+export function contentTilesInOrder(
+    tiles: Tile[],
+    sectionThemeId?: ColorThemeId
+): { id: string; panel: SavedPanel; sectionThemeId?: ColorThemeId }[] {
     return inReadingOrder(tiles).flatMap(({ id, panel }) =>
-        isSectionPanel(panel) ? contentTilesInOrder(panel.tiles) : [{ id, panel }]
+        isSectionPanel(panel)
+            ? contentTilesInOrder(panel.tiles, panel.appearance?.colorTheme ?? sectionThemeId)
+            : [{ id, panel, sectionThemeId }]
     )
 }
 

@@ -12,7 +12,6 @@ from parameterized import parameterized
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership, PersonalAPIKey, User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.session_recordings.models.session_recording import SessionRecording
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.exports.backend.models.exported_asset import ExportedAsset
@@ -28,9 +27,12 @@ from products.replay_vision.backend.models.replay_scanner_sweep_state import Rep
 from products.replay_vision.backend.tests.helpers import (
     _VisionAPITestCase,
     create_experiment,
+    make_observation,
+    mark_edited_and_swept,
     snapshot_for,
     update_experiment,
 )
+from products.session_replay.backend.models.session_recording import SessionRecording
 
 
 class _AccessControlTestCase(_VisionAPITestCase):
@@ -319,12 +321,9 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         scanner = self._create_scanner(name="targeted", experiment_targeting=targeting)
         # Swept since an edit a day ago and matched after it, so only a viewer shown no observations would read `no_matches`.
         ReplayObservation.objects.create(scanner=scanner, session_id="matched", scanner_snapshot=snapshot_for(scanner))
-        edited = timezone.now() - dt.timedelta(days=2)
-        ReplayScanner.objects.filter(id=scanner.id).update(
-            **state, created_at=edited - dt.timedelta(days=1), updated_at=edited, version_changed_at=edited
-        )
+        mark_edited_and_swept(scanner)
+        ReplayScanner.objects.filter(id=scanner.id).update(**state)
         ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
-            last_swept_at=timezone.now() - dt.timedelta(minutes=5),
             sweep_paused_until=timezone.now() + dt.timedelta(hours=1) if pause_reason else None,
             sweep_pause_reason=pause_reason,
         )
@@ -674,6 +673,49 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         self.assertEqual(dock_resp.status_code, 200, dock_resp.json())
         self.assertEqual(dock_resp.json()["results"], [])
 
+    @parameterized.expand(
+        [
+            ("visible row is the newest", ["visible", "hidden"], "no_matches_since_change"),
+            ("visible row is past the lookback", ["hidden", "visible"], "never_matched"),
+        ]
+    )
+    def test_ever_matched_looks_only_at_the_newest_observations(
+        self, _name: str, newest_first: list[str], reason: str
+    ) -> None:
+        restricted = create_experiment(self.team, "restricted-flag")
+        self._set_resource_default("replay_scanner", "viewer")
+        self._set_resource_default("experiment", "none")
+        self._grant_object_access(self.other_user, "experiment", str(restricted.id), "none")
+        self.team.session_recording_opt_in = True
+        self.team.save()
+
+        scanner = self._create_scanner(name="quiet", experiment_targeting={"experiment_id": restricted.id})
+        hidden_snapshot = snapshot_for(scanner)
+        scanner.experiment_targeting = None
+        scanner.save()
+        edited = mark_edited_and_swept(scanner)
+        for hours_before_edit, session_id in enumerate(newest_first, start=1):
+            observation = make_observation(
+                scanner,
+                session_id=session_id,
+                scanner_snapshot=snapshot_for(scanner) if session_id == "visible" else hidden_snapshot,
+            )
+            ReplayObservation.objects.filter(pk=observation.pk).update(
+                created_at=edited - dt.timedelta(hours=hours_before_edit)
+            )
+
+        self.client.force_login(self.other_user)
+        with (
+            patch("products.replay_vision.backend.api.scanners.scanner_serializer._EVER_OBSERVED_LOOKBACK_ROWS", 1),
+            patch(
+                "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings",
+                return_value=True,
+            ),
+        ):
+            resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
+        self.assertEqual(resp.status_code, 200, resp.json())
+        self.assertEqual((resp.json()["status"], resp.json()["status_reason"]), ("no_matches", reason))
+
     def test_a_snapshot_whose_stores_name_two_experiments_needs_both_readable(self) -> None:
         # The three stores can disagree on a row the mirror has not caught up with.
         readable = create_experiment(self.team, "readable-flag")
@@ -809,7 +851,15 @@ class TestObservationThumbnailAccessControl(_AccessControlTestCase):
     def test_a_reader_of_the_recording_gets_the_frame(self) -> None:
         self.client.force_login(self.other_user)
 
-        self.assertEqual(self.client.get(self.url).status_code, 302)
+        # A presigned URL on localhost makes the export read the object, which this test never writes.
+        with patch(
+            "products.exports.backend.models.exported_asset.object_storage.get_presigned_url",
+            return_value="https://storage.example.com/presigned",
+        ):
+            response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "https://storage.example.com/presigned")
 
     def test_a_reader_denied_the_recording_does_not(self) -> None:
         # Object-level access keys on the row id, which is what `check_access_level_for_object` reads.

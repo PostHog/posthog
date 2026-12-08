@@ -2,7 +2,7 @@ import { IconChevronDown, IconExpand45 } from '@posthog/icons'
 import { LemonButton, LemonSkeleton, LemonSwitch } from '@posthog/lemon-ui'
 
 import type { SessionListItemApi, TracePersonApi, SessionPreviewApi } from '../../../generated/api.schemas'
-import type { TraceCellLoad } from '../../shared/cellLoads'
+import { type TraceCellLoad, statusOf, valueOf } from '../../shared/cellLoads'
 import { IdChip } from '../../trace/components/IdChip'
 import { TracePersonCell } from '../../traces/components/TracePersonCell'
 import { sessionFacts } from '../sessionFacts'
@@ -114,11 +114,7 @@ export function SessionHeader({
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-secondary">
                 <IdChip id={sessionId} description="session ID" isSensitive />
                 {item ? <span>{sessionFacts(item).join(' · ')}</span> : <LemonSkeleton className="h-4 w-40" />}
-                <TracePersonCell
-                    person={person.status === 'ready' ? person.value : null}
-                    status={person.status}
-                    failedMessage={failedMessage}
-                />
+                <TracePersonCell person={valueOf(person)} status={statusOf(person)} failedMessage={failedMessage} />
                 {detailsFailed && onRetryDetails ? (
                     <LemonButton
                         size="xsmall"

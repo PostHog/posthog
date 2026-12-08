@@ -33,7 +33,7 @@ import type { ExperimentBasicApi } from 'products/experiments/frontend/generated
 
 import { visionScannersDraftCreate } from '../generated/api'
 import type { DraftScannerResponseApi, ScannerCreationMethodEnumApi, VisionQuotaApi } from '../generated/api.schemas'
-import type { ScannerTypeEnumApi } from '../generated/api.schemas'
+import type { ScannerExperimentScopeApi, ScannerTypeEnumApi } from '../generated/api.schemas'
 import { visionQuotaLogic } from '../logics/visionQuotaLogic'
 import { freeCreditsLeft } from '../utils/quotaProjection'
 import {
@@ -42,9 +42,11 @@ import {
     experimentScannerName,
     experimentScannerQuery,
     parseExperimentScannerParams,
+    ExperimentPrefillMode,
     prefillScannerForExperiment,
     ScannerExperimentScope,
     reconcileVariantKey,
+    scannerScopeEnabled,
 } from './experimentTargeting'
 import { newScanner } from './newScanner'
 import { ReplayScannerLogicProps, omitStamps, replayScannerLogic } from './replayScannerLogic'
@@ -96,6 +98,50 @@ function prefillQueryFromUrl(): RecordingsQuery | null {
 /** Until experiment scanners ship, the experiment entry points keep creating legacy targeting. */
 function experimentScannersEnabled(): boolean {
     return !!featureFlagLogic.values.featureFlags[FEATURE_FLAGS.VISION_EXPERIMENT_SCANNER]
+}
+
+/** Scope wins when both flags are on: the experiment type is retired under it, so naming that type would build a payload the API refuses. */
+function experimentPrefillMode(): ExperimentPrefillMode {
+    if (scannerScopeEnabled()) {
+        return 'scope'
+    }
+    return experimentScannersEnabled() ? 'experimentType' : 'legacyTargeting'
+}
+
+/** Under the scope flag both older stores are refused on write, so a drafted experiment has to carry a scope instead. */
+function draftedExperimentStore(
+    mode: ExperimentPrefillMode,
+    draftedExperiment: ScannerExperimentScope | null,
+    context: ExperimentScannerContext | null,
+    draftedScope: ScannerExperimentScopeApi | null = null
+): Partial<ScannerFormValues> {
+    const experimentId = draftedExperiment?.experimentId ?? (context ? (context.experiment.id as number) : null)
+    if (mode === 'scope') {
+        // The drafter's own scope wins: it names the variants the budget was sized against, which
+        // a scope rebuilt from the prefill cannot know until the experiment loads.
+        if (draftedScope) {
+            return { experiment_targeting: null, scope: draftedScope }
+        }
+        const variants = draftedExperiment?.variants ?? (context?.variantKey ? [context.variantKey] : null)
+        return {
+            experiment_targeting: null,
+            // The experiment is not loaded yet, so the full variant set is unknown; the save fills
+            // it in from the context the editor has by then.
+            scope: experimentId
+                ? { kind: 'experiment' as const, experiment_id: experimentId, ...(variants ? { variants } : {}) }
+                : null,
+        }
+    }
+    if (mode === 'experimentType') {
+        return { experiment_targeting: null }
+    }
+    return {
+        experiment_targeting: draftedExperiment
+            ? { experiment_id: draftedExperiment.experimentId, variant: draftedExperiment.variants?.[0] ?? null }
+            : context
+              ? buildExperimentTargeting(context)
+              : null,
+    }
 }
 
 function draftExperimentScope(goalDraft: DraftScannerResponseApi): ScannerExperimentScope | null {
@@ -635,11 +681,7 @@ export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scan
                             experiment,
                             variantKey: reconcileVariantKey(experiment, experimentParams.variantKey),
                         }
-                        const prefilled = prefillScannerForExperiment(
-                            experimentBase,
-                            context,
-                            experimentScannersEnabled()
-                        )
+                        const prefilled = prefillScannerForExperiment(experimentBase, context, experimentPrefillMode())
                         // Set the context only after the prefill is built, so a throw inside it
                         // doesn't leave a dangling context that the next startFromScratch re-applies.
                         actions.linkExperimentContext(context)
@@ -757,11 +799,17 @@ export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scan
                 // survive the AI draft the same way it survives a fresh start, or a scanner started
                 // from an experiment would end up watching every visitor instead of the participants.
                 // A draft that named an experiment itself is fresher intent, so it wins.
-                const asExperimentScanner = experimentScannersEnabled()
+                // The backend decides at draft time whether a scope comes back; reading the page's
+                // own flag instead would drop a scope the two disagree about.
+                const prefillMode = goalDraft.scope ? 'scope' : experimentPrefillMode()
                 const draftedExperiment = draftExperimentScope(goalDraft)
+                // Under the flag the draft names its experiment in `scope`, where the legacy reader
+                // finds nothing. Read as no draft, the prefill's own experiment would keep its name
+                // and query over a draft that chose another one, costed against other participants.
+                const draftNamedAnExperiment = !!draftedExperiment || !!goalDraft.scope
                 const linkedContext = values.linkedExperimentContext
-                const context = draftedExperiment ? null : linkedContext
-                if (values.experimentContext && (draftedExperiment || !linkedContext)) {
+                const context = draftNamedAnExperiment ? null : linkedContext
+                if (values.experimentContext && (draftNamedAnExperiment || !linkedContext)) {
                     // rebuildExperimentContext keeps a card whose experiment id already matches, so a
                     // draft that renames the variant would leave the Recordings step showing the old
                     // one while the scanner saves the new one. Drop the card and let it rebuild.
@@ -769,7 +817,7 @@ export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scan
                 }
                 const freeOnlyDraft = !!goalDraft.free_only
                 const base = newScanner(teamLogic.values.currentTeam?.name)
-                actions.resetScanner(context ? prefillScannerForExperiment(base, context, asExperimentScanner) : base)
+                actions.resetScanner(context ? prefillScannerForExperiment(base, context, prefillMode) : base)
                 const draftQuery = goalDraft.query as RecordingsQuery | undefined
                 // Applied as form values (not baked into the reset) so the draft persists like hand-edited
                 // input and survives a reload of the configure step.
@@ -778,7 +826,7 @@ export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scan
                     goal: payload?.request.goal.trim() || null,
                     name: context ? experimentScannerName(goalDraft.name, context.experiment.name) : goalDraft.name,
                     description: goalDraft.description,
-                    ...(asExperimentScanner
+                    ...(prefillMode === 'experimentType'
                         ? draftScannerTypeAndConfig(goalDraft, draftedExperiment, context)
                         : legacyDraftTypeAndConfig(goalDraft)),
                     // The drafted session filter (when the goal mapped to real screens or events); the
@@ -801,18 +849,7 @@ export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scan
                         : goalDraft.credit_limit != null
                           ? { credit_limit: goalDraft.credit_limit, credit_limit_enabled: true }
                           : {}),
-                    // The experiment type carries the experiment. Without it, the experiment the goal
-                    // named (or the one the wizard was entered from) stays legacy targeting.
-                    experiment_targeting: asExperimentScanner
-                        ? null
-                        : draftedExperiment
-                          ? {
-                                experiment_id: draftedExperiment.experimentId,
-                                variant: draftedExperiment.variants?.[0] ?? null,
-                            }
-                          : context
-                            ? buildExperimentTargeting(context)
-                            : null,
+                    ...draftedExperimentStore(prefillMode, draftedExperiment, context, goalDraft.scope ?? null),
                 })
                 // Loads the experiment so the editor shows its name and variants, the same way it
                 // does for a scanner started from the experiment itself.
@@ -859,7 +896,7 @@ export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scan
                     actions.setExperimentContext(null)
                 }
                 actions.resetScanner(
-                    context ? prefillScannerForExperiment(base, context, experimentScannersEnabled()) : base
+                    context ? prefillScannerForExperiment(base, context, experimentPrefillMode()) : base
                 )
             },
             discardScannerDraft: () => {

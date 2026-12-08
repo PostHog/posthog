@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import count
@@ -19,9 +20,16 @@ from posthog.temporal.common.utils import close_db_connections
 
 from ...merge_check.sources import GitHubReader, LandedChange, landed_change, read_closed_pull_requests, read_github
 from ..logic.intake import drain_legacy_held_requests
-from ..logic.pull_requests import OpenPullRequestsUnavailable, docs_github, open_writer_pull_requests
-from ..settings import writer_settings
+from ..logic.pull_requests import (
+    OpenDocsPullRequest,
+    OpenPullRequestsUnavailable,
+    docs_github,
+    open_docs_pull_requests,
+    stacked_task_ids_by_pull_request,
+)
+from ..settings import WriterSettings, writer_settings
 from .client import start_merge_check_workflow
+from .docs_queue_workflow import recheck_docs_queue, try_enqueue_reruns
 from .merge_workflow import GITHUB_READ_ERRORS
 from .publish_workflow import run_legacy_held_requests_activity
 from .pull_request_workflow import PullRequestInputs, start_pull_request_workflow
@@ -122,6 +130,7 @@ async def reconcile_merged_pull_requests_activity() -> None:
     if merges is None:
         return
     client = await async_connect()
+    await recheck_docs_queue(client)
     for change in merges.changes:
         await start_merge_check_workflow(change, team_id=merges.team_id, client=client)
     await database_sync_to_async(save_reconciled_at, thread_sensitive=False)(merges.reconciled_at_by_repository)
@@ -139,16 +148,35 @@ def open_writer_pull_request_watches() -> list[PullRequestInputs]:
     if writer is None:
         return []
     try:
-        open_pull_requests = open_writer_pull_requests(writer)
+        open_pull_requests = open_docs_pull_requests(writer)
     except OpenPullRequestsUnavailable as error:
         logger.warning("knowledge_writer_reconcile_watches_deferred", error_type=type(error).__name__)
         return []
-    return [
-        PullRequestInputs(
-            team_id=writer.team_id, repository=writer.docs_repository, pull_request_number=pull_request.number
-        )
-        for pull_request in open_pull_requests or []
+    open_writer_numbers = [
+        listed.writer_pull_request.number
+        for listed in open_pull_requests or []
+        if listed.writer_pull_request is not None
     ]
+    enqueue_reruns_of_orphaned_stacks(writer, open_pull_requests or [])
+    return [
+        PullRequestInputs(team_id=writer.team_id, repository=writer.docs_repository, pull_request_number=number)
+        for number in open_writer_numbers
+    ]
+
+
+def enqueue_reruns_of_orphaned_stacks(
+    writer: WriterSettings, open_pull_requests: Sequence[OpenDocsPullRequest]
+) -> None:
+    open_head_branches = {listed.stackable.head_branch for listed in open_pull_requests if listed.stackable is not None}
+    orphaned_numbers = {
+        listed.writer_pull_request.number
+        for listed in open_pull_requests
+        if listed.writer_pull_request is not None and listed.stacked_base_branch not in open_head_branches
+    }
+    for number, task_ids in stacked_task_ids_by_pull_request(writer).items():
+        if number in orphaned_numbers:
+            for task_id in task_ids:
+                try_enqueue_reruns(task_id, team_id=writer.team_id)
 
 
 async def watch_open_writer_pull_requests(client: Client) -> None:

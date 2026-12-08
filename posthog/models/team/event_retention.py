@@ -106,7 +106,14 @@ def team_plan(team: Team) -> TeamPlan:
     )
 
 
+def is_exempt_from_events_deletion(team_id: int) -> bool:
+    return team_id in settings.EVENTS_DELETION_EXEMPT_TEAM_IDS
+
+
 def should_delete_past_default_period(team: Team) -> bool:
+    if is_exempt_from_events_deletion(team.id):
+        return False
+
     if settings.EVENTS_DATA_RETENTION_ENFORCED is not None:
         return settings.EVENTS_DATA_RETENTION_ENFORCED
 

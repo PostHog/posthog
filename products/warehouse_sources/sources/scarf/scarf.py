@@ -1,13 +1,13 @@
 import csv
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, BinaryIO, ClassVar
+from typing import Any, BinaryIO, ClassVar, cast
 
 import pyarrow as pa
 import pyarrow.compute as pc
 from pyarrow import csv as pa_csv
-from requests import Session
+from requests import Request, Response, Session
 
 from products.warehouse_sources.sources.scarf.settings import (
     BASE_URL,
@@ -17,7 +17,6 @@ from products.warehouse_sources.sources.scarf.settings import (
     ENDPOINTS,
     FLOAT_COLUMNS,
     INTEGER_COLUMNS,
-    LIST_PAGE_SIZE,
     MAX_BACKFILL_DAYS,
     MAX_EXPORT_BYTES,
     MAX_WINDOW_DAYS,
@@ -26,12 +25,16 @@ from products.warehouse_sources.sources.scarf.settings import (
     ScarfEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
+    BasePaginator,
+    ClientConfig,
     JSONResponsePaginator,
+    Resource,
     RESTAPIConfig,
     ResumableSourceManager,
     SourceCursorManager,
     SourceInputs,
     SourceResponse,
+    build_dependent_resource,
     frozen,
     make_tracked_session,
     rest_api_resource,
@@ -215,6 +218,53 @@ def iter_windowed_export(
             manager.safe_point()
 
 
+class LastIdPaginator(BasePaginator):
+    """Pages a bare JSON array by sending the id of the last row as `after`, until a page comes back short."""
+
+    def __init__(self, page_size: int) -> None:
+        super().__init__()
+        self.page_size = page_size
+        self._after: str | None = None
+
+    def update_state(self, response: Response, data: list[Any] | None = None) -> None:
+        rows = data or []
+        last_id = rows[-1].get("id") if len(rows) >= self.page_size and isinstance(rows[-1], dict) else None
+        if not last_id or last_id == self._after:
+            self._has_next_page = False
+            return
+        self._after = last_id
+        self._has_next_page = True
+
+    def update_request(self, request: Request) -> None:
+        if self._after is not None:
+            if request.params is None:
+                request.params = {}
+            request.params["after"] = self._after
+
+
+def _client_config(api_token: str) -> ClientConfig:
+    return {
+        "base_url": BASE_URL,
+        "auth": {"type": "bearer", "token": api_token},
+        "allow_redirects": False,
+        # The next link comes from the response body, so it must stay on Scarf's API host.
+        "allowed_hosts": [],
+        "request_timeout": REQUEST_TIMEOUT,
+    }
+
+
+def _resume_hooks(
+    manager: ResumableSourceManager[ScarfResumeConfig],
+) -> tuple[Callable[[dict[str, Any] | None], None], dict[str, Any] | None]:
+    resume = manager.load_state() if manager.can_resume() else None
+
+    def save_checkpoint(state: dict[str, Any] | None) -> None:
+        if state:
+            manager.save_state(ScarfResumeConfig(paginator_state=state))
+
+    return save_checkpoint, resume.paginator_state if resume and resume.paginator_state else None
+
+
 def _list_resource(
     api_token: str,
     endpoint: ScarfEndpointConfig,
@@ -223,27 +273,15 @@ def _list_resource(
     job_id: str,
     manager: ResumableSourceManager[ScarfResumeConfig],
 ) -> Any:
-    resume = manager.load_state() if manager.can_resume() else None
-
-    def save_checkpoint(state: dict[str, Any] | None) -> None:
-        if state:
-            manager.save_state(ScarfResumeConfig(paginator_state=state))
-
+    save_checkpoint, initial_state = _resume_hooks(manager)
     config: RESTAPIConfig = {
-        "client": {
-            "base_url": BASE_URL,
-            "auth": {"type": "bearer", "token": api_token},
-            "allow_redirects": False,
-            # The next link comes from the response body, so it must stay on Scarf's API host.
-            "allowed_hosts": [],
-            "request_timeout": REQUEST_TIMEOUT,
-        },
+        "client": _client_config(api_token),
         "resources": [
             {
                 "name": endpoint.name,
                 "endpoint": {
                     "path": endpoint.path.replace("{owner}", owner),
-                    "params": {"per_page": LIST_PAGE_SIZE},
+                    "params": {"per_page": endpoint.page_size},
                     "data_selector": "results",
                     "data_selector_required": True,
                     "paginator": JSONResponsePaginator(next_url_path="_links.next"),
@@ -259,7 +297,48 @@ def _list_resource(
         job_id,
         None,
         resume_hook=save_checkpoint,
-        initial_paginator_state=resume.paginator_state if resume and resume.paginator_state else None,
+        initial_paginator_state=initial_state,
+    )
+
+
+def _fanout_resource(
+    api_token: str,
+    endpoint: ScarfEndpointConfig,
+    owner: str,
+    team_id: int,
+    job_id: str,
+    manager: ResumableSourceManager[ScarfResumeConfig],
+) -> Resource:
+    assert endpoint.fanout is not None
+    save_checkpoint, initial_state = _resume_hooks(manager)
+    return cast(
+        Resource,
+        build_dependent_resource(
+            endpoint_configs=ENDPOINTS,
+            child_endpoint=endpoint.name,
+            fanout=endpoint.fanout,
+            client_config=_client_config(api_token),
+            path_format_values={"owner": owner},
+            team_id=team_id,
+            job_id=job_id,
+            db_incremental_field_last_value=None,
+            # The domains route takes no page size, so each side sets its own in the fan-out params.
+            page_size_param=None,
+            parent_endpoint_extra={
+                "data_selector": "results",
+                "data_selector_required": True,
+                "paginator": JSONResponsePaginator(next_url_path="_links.next"),
+            },
+            child_endpoint_extra={
+                "data_selector_required": True,
+                "paginator": LastIdPaginator(endpoint.page_size) if endpoint.paged_by_last_id else "single_page",
+                # A package deleted after the package list was read has no domains or routes to read.
+                "response_actions": [{"status_code": 404, "action": "ignore"}],
+            },
+            resume_hook=save_checkpoint,
+            initial_paginator_state=initial_state,
+            resume_parent_pagination=True,
+        ),
     )
 
 
@@ -313,6 +392,13 @@ def scarf_source(
 
         def items() -> Iterator[ExportItem]:
             yield _read_export(_session(api_token), url, {})
+
+    elif endpoint.fanout is not None:
+        return SourceResponse(
+            name=endpoint.name,
+            items=lambda: _fanout_resource(api_token, endpoint, owner, inputs.team_id, inputs.job_id, manager),
+            primary_keys=endpoint.primary_keys,
+        )
 
     else:
         return SourceResponse(

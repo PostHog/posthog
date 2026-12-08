@@ -6,6 +6,7 @@ from django.db.models import Q
 
 import structlog
 
+from products.tasks.backend.facade.profiles import find_task_profile
 from products.tasks.backend.metrics import observe_task_wake_refused
 from products.tasks.backend.models import Task
 from products.tasks.backend.pr_urls import canonical_github_pull_request_url
@@ -68,6 +69,11 @@ def _canonical(url: str) -> str:
     return canonical_github_pull_request_url(url) or url
 
 
+def _done_when_pull_requests_close(profile_key: str | None) -> bool:
+    profile = find_task_profile(profile_key)
+    return profile is None or profile.done_when_pull_requests_close
+
+
 def record_pull_request_outcome(
     task_id: UUID | str, pr_url: str, *, state: Literal["merged", "closed", "open"]
 ) -> None:
@@ -76,18 +82,21 @@ def record_pull_request_outcome(
         row = (
             Task.objects.select_for_update(no_key=True)
             .filter(pk=task_id)
-            .values_list("pr_urls", "merged_pr_urls", "closed_pr_urls")
+            .values_list("pr_urls", "merged_pr_urls", "closed_pr_urls", "profile")
             .first()
         )
         if row is None:
             return
-        pr_urls, merged_urls, closed_urls = ({_canonical(value) for value in urls} for urls in row)
+        *url_lists, profile_key = row
+        pr_urls, merged_urls, closed_urls = ({_canonical(value) for value in urls} for urls in url_lists)
         if url not in pr_urls:
             return
         merged = (merged_urls | {url}) if state == "merged" else merged_urls - {url}
         closed = (closed_urls | {url}) if state == "closed" else closed_urls - {url}
         if (merged, closed) != (merged_urls, closed_urls):
             Task.objects.filter(pk=task_id).update(merged_pr_urls=sorted(merged), closed_pr_urls=sorted(closed))
+    if not _done_when_pull_requests_close(profile_key):
+        return
     if pr_urls <= merged | closed:
         reason = Task.StatusReason.FINISHED if merged else Task.StatusReason.CLOSED
         mark_done(task_id, reason=reason, actor=GITHUB_ACTOR)

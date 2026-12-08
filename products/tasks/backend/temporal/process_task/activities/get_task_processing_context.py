@@ -25,6 +25,7 @@ from products.tasks.backend.constants import (
     BAKED_REPO_CLONE_FEATURE_FLAG,
     BENJAMIN_FEATURE_FLAG,
     CODEX_SUBSCRIPTION_EGRESS_DOMAINS,
+    DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
     DESKTOP_WORKSPACE_WARM_FEATURE_FLAG,
     DEV_STACK_IMAGE_NAME,
     DEV_STACK_PREVIEW_FEATURE_FLAG,
@@ -133,6 +134,7 @@ class TaskProcessingContext:
     profile_key: str | None = None
     profile_idle_minutes: int | None = None
     profile_max_wake_minutes: int | None = None
+    resume_snapshot_ttl_days: int = DEFAULT_RESUME_SNAPSHOT_TTL_DAYS
     startup_requested_at: str | None = None
     task_runtime: str = Task.Runtime.ACP
     environment: str | None = None
@@ -151,6 +153,7 @@ class TaskProcessingContext:
     modal_domain_allowlist: list[str] | None = None
     agentsh_domain_allowlist: list[str] | None = None
     network_policy_fingerprint: str | None = None
+    shared_infrastructure_egress: bool = True
     json_schema: dict | None = None
     ci_prompt: str | None = None
     # Captured at workflow start so snapshot creation is deterministic across
@@ -177,6 +180,7 @@ class TaskProcessingContext:
     agent_egress_enrollment_enabled: bool = False
     agent_egress_maintain_for_run: bool = False
     agent_egress_git_reads: bool = False
+    github_api_read_access_requested: bool = False
     agent_proxy_keep_stream_open: bool = True  # Temporal payload compatibility
     # Set only when the run resolved to the VM runtime — custom images layer on the VM base.
     custom_image_name: str | None = None
@@ -450,11 +454,9 @@ class TaskProcessingContext:
         }
 
 
-PR_LOOP_FEATURE_FLAG = "tasks-pr-loop"
 CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY = "custom_image_fallback_reason"
 
 RUN_FEATURE_FLAG_KEYS: list[str] = [
-    PR_LOOP_FEATURE_FLAG,
     BENJAMIN_FEATURE_FLAG,
     MODAL_VM_SANDBOX_FEATURE_FLAG,
     OVERLAP_CLONE_BOOT_FEATURE_FLAG,
@@ -930,6 +932,8 @@ def _resolve_sandbox_backend(
     requested_template = (state or {}).get("sandbox_template")
     if requested_template not in (None, SandboxTemplate.DEFAULT_BASE.value):
         return "modal"
+    if (state or {}).get("wizard_config") is not None:
+        return "modal"
     if has_user_custom_image or task_runtime == Task.Runtime.PI:
         return "modal"
 
@@ -957,12 +961,14 @@ def _profile_allowed_domains(network: NetworkPolicy) -> list[str] | None:
     )
 
 
-def _compile_effective_network_policy(allowed_domains: list[str]) -> EffectiveNetworkPolicy:
+def _compile_effective_network_policy(
+    allowed_domains: list[str], *, shared_infrastructure: bool
+) -> EffectiveNetworkPolicy:
     debug_domains = _get_debug_only_domains() if settings.DEBUG else []
     debug_ports = _get_debug_only_ports() if settings.DEBUG else []
     return compile_network_policy(
         allowed_domains,
-        infrastructure_domains=enforced_egress_domains(),
+        infrastructure_domains=enforced_egress_domains(shared_infrastructure=shared_infrastructure),
         debug_domains=debug_domains,
         debug_ports=debug_ports,
     )
@@ -1115,6 +1121,14 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
     assert task.created_by is not None
 
     state = task_run.state or {}
+    if (
+        state.get("resume_from_run_id") or (task.runtime == Task.Runtime.PI and task_run.github_api_read_access is None)
+    ) and not task_run.supports_github_api_resume():
+        raise TaskInvalidStateError(
+            "Scoped GitHub API runs cannot be resumed into a successor",
+            {"run_id": run_id},
+            cause=RuntimeError("GitHub API resume is unsupported"),
+        )
     trial_origin = task.is_scout_experiment
     with StepTimer("resolve_actor"):
         actor_user = get_task_run_credential_user(task, state)
@@ -1147,7 +1161,24 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
             )
         else:
             sandbox_environment_name = sandbox_environment.name
-            custom_image = sandbox_environment.custom_image
+            network_only = profile is not None and profile.network.picked_environment_network_only
+            if network_only:
+                # Imported here: workflow_tasks reaches this module back through the serializers.
+                from products.tasks.backend.logic.services.workflow_tasks import (
+                    WorkflowTaskSandboxEnvironmentInvalid,
+                    validate_sandbox_environment,
+                )
+
+                # A queued run meets the rule a fresh trigger does, so editing the environment cannot widen it.
+                try:
+                    validate_sandbox_environment(task.team_id, sandbox_environment_id)
+                except WorkflowTaskSandboxEnvironmentInvalid as error:
+                    raise TaskInvalidStateError(
+                        str(error),
+                        {"sandbox_environment_id": sandbox_environment_id, "team_id": task.team_id},
+                        cause=error,
+                    )
+            custom_image = None if network_only else sandbox_environment.custom_image
             if custom_image is not None:
                 has_explicit_custom_image = True
                 if not custom_image.is_accessible_to_user(task.created_by_id):
@@ -1167,6 +1198,14 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
                     )
             if profile is not None and sandbox_environment.internal:
                 allowed_domains = _profile_allowed_domains(profile.network)
+            elif profile is not None and NetworkAccess.FULL not in profile.network.levels:
+                raise TaskInvalidStateError(
+                    f"Task profile {profile.key} does not accept sandbox environment {sandbox_environment_id}",
+                    {"sandbox_environment_id": sandbox_environment_id, "profile": profile.key},
+                    cause=RuntimeError(
+                        f"Task profile {profile.key} limits network access, so its runs cannot use a picked environment"
+                    ),
+                )
             elif sandbox_environment.network_access_level == SandboxEnvironment.NetworkAccessLevel.FULL:
                 allowed_domains = None
             else:
@@ -1217,16 +1256,9 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         distinct_id=distinct_id,
         sandbox_environment_id=sandbox_environment_id,
     )
-    # Signals implementation PRs are bot-authored and always benefit from the PR
-    # follow-up loop (fixing CI, replying to and resolving review threads), so they
-    # opt in unconditionally — independent of the org-level `tasks-pr-loop` rollout
-    # that gates other origins. This mirrors the babysitting the Slack coding bot
-    # gets for its PRs.
     flags = _fetch_run_flags(distinct_id=distinct_id, organization_id=organization_id, run_id=run_id)
     # The PR follow-up loop reads GitHub checks and reviews, so it stays off for GitLab merge requests.
-    pr_loop_enabled = task.repository_integration_id is None and (
-        task.origin_product == Task.OriginProduct.SIGNAL_REPORT or _flag_enabled(flags, PR_LOOP_FEATURE_FLAG)
-    )
+    pr_loop_enabled = task.repository_integration_id is None and task.origin_product == Task.OriginProduct.SIGNAL_REPORT
     log_with_activity_context(f"pr_loop_enabled: {pr_loop_enabled} for this task run", run_id=run_id)
     state_updates: dict[str, Any] = {PR_LOOP_ENABLED_STATE_KEY: pr_loop_enabled}
     include_live_context = state.get("include_live_context") is not False
@@ -1295,17 +1327,19 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
             and context_layer_facade.is_context_layer_enabled(organization_id=organization_id, distinct_id=distinct_id)
         )
 
-    if codex_model_access == "own-subscription" and allowed_domains is not None:
+    shared_infrastructure_egress = profile is None or profile.network.shared_infrastructure
+    if codex_model_access == "own-subscription" and allowed_domains is not None and shared_infrastructure_egress:
         allowed_domains = [
             *allowed_domains,
             *(domain for domain in CODEX_SUBSCRIPTION_EGRESS_DOMAINS if domain not in allowed_domains),
         ]
-
     effective_network_policy: EffectiveNetworkPolicy | None = None
     if allowed_domains is not None:
         try:
             with StepTimer("network_policy"):
-                effective_network_policy = _compile_effective_network_policy(allowed_domains)
+                effective_network_policy = _compile_effective_network_policy(
+                    allowed_domains, shared_infrastructure=shared_infrastructure_egress
+                )
         except NetworkPolicyValidationError as error:
             log_with_activity_context(
                 "sandbox_network_policy_invalid",
@@ -1493,6 +1527,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
     context = TaskProcessingContext(
         task_id=str(task.id),
         run_id=run_id,
+        github_api_read_access_requested=task_run.github_api_read_access is not None,
         startup_requested_at=task_run.startup_requested_at,
         team_id=task.team_id,
         team_uuid=str(task.team.uuid),
@@ -1507,6 +1542,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         profile_key=profile.key if profile else None,
         profile_idle_minutes=profile.idle_minutes if profile else None,
         profile_max_wake_minutes=profile.max_wake_minutes if profile else None,
+        resume_snapshot_ttl_days=profile.resume_snapshot_ttl_days if profile else DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
         task_runtime=task.runtime,
         environment=task_run.environment,
         task_created_by_id=task.created_by_id,
@@ -1526,6 +1562,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         agentsh_domain_allowlist=(
             list(effective_network_policy.agentsh_domains) if effective_network_policy is not None else None
         ),
+        shared_infrastructure_egress=shared_infrastructure_egress,
         network_policy_fingerprint=(
             effective_network_policy.fingerprint if effective_network_policy is not None else None
         ),

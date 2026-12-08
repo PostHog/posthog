@@ -28,3 +28,14 @@
     min-height: 0;
     margin-top: 0.5rem;
 }
+
+.MetricViz__noTrend {
+    padding-top: 0.25rem;
+    margin-top: auto;
+    border-top: 2px dashed var(--border);
+}
+
+.MetricViz__noTrendHint {
+    font-size: var(--text-xs);
+    color: var(--muted-foreground);
+}

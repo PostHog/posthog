@@ -33,15 +33,9 @@ from products.replay_vision.backend.embeddings import (
     observation_scope_params,
     team_embeddings_params,
 )
-from products.replay_vision.backend.highlight_rank import (
-    ANCHOR_VERSION,
-    HighlightCategory,
-    HighlightRank,
-    anchor_vectors,
-    classify,
-    current_ranks,
-    normalize,
-)
+from products.replay_vision.backend.highlight_rank.classification import anchor_vectors, classify, normalize
+from products.replay_vision.backend.highlight_rank.rank_store import current_ranks
+from products.replay_vision.backend.highlight_rank.taxonomy import ANCHOR_VERSION, HighlightCategory, HighlightRank
 from products.replay_vision.backend.models.replay_highlight_feed import HighlightWindow
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.observation_ranks import NewRank, record_ranks
@@ -106,7 +100,9 @@ def _waiting_out_capacity(team_id: int, prewhere: str, params: dict[str, Any]) -
         except ClickHouseAtCapacity:
             delay = _CAPACITY_RETRY_BASE_S * 2**attempt
             wait = random.uniform(delay, 2 * delay)
-            logger.info("replay_vision.watch_rank_backfill.capacity_wait", team_id=team_id, attempt=attempt, wait=wait)
+            logger.info(
+                "replay_vision.highlight_rank_backfill.capacity_wait", team_id=team_id, attempt=attempt, wait=wait
+            )
             time.sleep(wait)
     return _read_stored_vectors(team_id, prewhere, params)
 
@@ -187,7 +183,7 @@ def backfill_team_highlight_ranks(
                 )
     without_embedding = len(rows) - embedded
     logger.info(
-        "replay_vision.watch_rank_backfill.team_done",
+        "replay_vision.highlight_rank_backfill.team_done",
         team_id=team_id,
         observations=len(rows),
         ranked=ranked,

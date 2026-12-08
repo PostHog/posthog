@@ -1064,6 +1064,7 @@ export type ProjectCreateRequestApiConversationsSettings = { [key: string]: unkn
 /**
  * * `30d` - 30 Days
  * * `90d` - 90 Days
+ * * `6m` - 6 Months
  * * `1y` - 1 Year
  * * `5y` - 5 Years
  */
@@ -1073,6 +1074,7 @@ export type SessionRecordingRetentionPeriodEnumApi =
 export const SessionRecordingRetentionPeriodEnumApi = {
     '30d': '30d',
     '90d': '90d',
+    '6m': '6m',
     '1y': '1y',
     '5y': '5y',
 } as const
@@ -2961,10 +2963,11 @@ export interface ProjectCreateRequestApi {
     session_recording_trigger_match_type_config?: string | null
     /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
     session_recording_trigger_groups?: unknown
-    /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+    /** How long to keep new session recordings. Availability depends on plan.
      *
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years */
     session_recording_retention_period?: SessionRecordingRetentionPeriodEnumApi
@@ -3241,18 +3244,18 @@ export const RealtimeCohortsAccessEnumApi = {
 } as const
 
 export interface TeamRealtimeCohortsApi {
-    /** `serving` when the request's user sees realtime cohorts in this project: whether feature flags can target each cohort, and the control to turn realtime on and off for it. `off` otherwise.
+    /** `serving` when the request's user sees real-time cohorts in this project: whether feature flags can target each cohort, and the control to turn real-time on and off for it. `off` otherwise.
      *
      * * `off` - Off
      * * `serving` - Serving */
     access: RealtimeCohortsAccessEnumApi
     /**
-     * How many cohorts in this project have realtime on. Null when `access` is `off`.
+     * How many cohorts in this project have real-time on. Null when `access` is `off`.
      * @nullable
      */
     cohorts_used: number | null
     /**
-     * How many cohorts in this project the plan allows to have realtime on. Null when `access` is `off`, or when the plan sets no limit.
+     * How many cohorts in this project the plan allows to have real-time on. Null when `access` is `off`, or when the plan sets no limit.
      * @nullable
      */
     max_cohorts: number | null
@@ -4004,10 +4007,11 @@ export interface ProjectBackwardCompatApi {
     session_recording_trigger_match_type_config?: string | null
     /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
     session_recording_trigger_groups?: unknown
-    /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+    /** How long to keep new session recordings. Availability depends on plan.
      *
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years */
     session_recording_retention_period?: SessionRecordingRetentionPeriodEnumApi
@@ -4105,7 +4109,7 @@ export interface ProjectBackwardCompatApi {
      */
     readonly user_access_level: string | null
     readonly managed_viewsets: ProjectBackwardCompatApiManagedViewsets
-    /** Realtime cohorts as the request's user sees them in this project. */
+    /** Real-time cohorts as the request's user sees them in this project. */
     readonly realtime_cohorts: TeamRealtimeCohortsApi
     /** Error tracking AI features available to this project. Its error tracking settings show a switch for each one. Empty when the project has none. */
     readonly available_error_tracking_ai_features: readonly ErrorTrackingAIFeatureEnumApi[]
@@ -4903,10 +4907,11 @@ export interface PatchedProjectBackwardCompatApi {
     session_recording_trigger_match_type_config?: string | null
     /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
     session_recording_trigger_groups?: unknown
-    /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+    /** How long to keep new session recordings. Availability depends on plan.
      *
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years */
     session_recording_retention_period?: SessionRecordingRetentionPeriodEnumApi
@@ -5004,7 +5009,7 @@ export interface PatchedProjectBackwardCompatApi {
      */
     readonly user_access_level?: string | null
     readonly managed_viewsets?: PatchedProjectBackwardCompatApiManagedViewsets
-    /** Realtime cohorts as the request's user sees them in this project. */
+    /** Real-time cohorts as the request's user sees them in this project. */
     readonly realtime_cohorts?: TeamRealtimeCohortsApi
     /** Error tracking AI features available to this project. Its error tracking settings show a switch for each one. Empty when the project has none. */
     readonly available_error_tracking_ai_features?: readonly ErrorTrackingAIFeatureEnumApi[]
@@ -5744,6 +5749,8 @@ export interface PatchedFileSystemApi {
 export interface FileSystemMoveRequestApi {
     /** Full new path for the entry, including its own name as the last segment, such as 'Experiments/Q4/Weekly signups'. Missing parent folders are created. Escape a '/' inside a name as '\/'. */
     new_path: string
+    /** Set to true to rename a folder without merging. When another folder already has the new path, the move returns 409 with the code 'folder_exists' and changes nothing. By default, the moved folder merges into the folder at the new path. */
+    reject_merge?: boolean
 }
 
 export interface FileSystemHomeFolderApi {
@@ -5757,6 +5764,30 @@ export interface FileSystemHomeFolderApi {
      * @nullable
      */
     readonly path: string | null
+}
+
+export interface FileSystemMostViewedApi {
+    /** Project tree entry id. Use it with file-system-move. */
+    readonly id: string
+    /** Path of the item in the project tree, ending with its name. */
+    readonly path: string
+    /** Item type, such as `dashboard`, `notebook` or `canvas`. */
+    readonly type: string
+    /** Id of the item: the dashboard or canvas id, or the notebook or insight short_id. */
+    readonly ref: string
+    /**
+     * Link to the item in the app.
+     * @nullable
+     */
+    readonly href: string | null
+    /** Number of people who opened the item in the window. */
+    readonly viewers: number
+    /** Number of people who opened the item on two or more days in the window. */
+    readonly repeat_viewers: number
+    /** Sum over those people of the days each one opened the item in the window. */
+    readonly view_days: number
+    /** When anyone last opened the item. */
+    readonly last_viewed_at: string
 }
 
 export interface FileSystemRankedSearchItemApi {
@@ -7769,6 +7800,13 @@ export interface UserGitHubLinkStartRequestApi {
     team_id?: number | null
     /** Optional client hint (e.g. posthog_code) for return routing after OAuth. */
     connect_from?: string
+    /** Sign in with GitHub and link the installations the account can already access, instead of opening GitHub's install page. That page never returns to PostHog for an account that already has the App installed. When the account can access no installation, the flow continues to the install page. */
+    discover?: boolean
+    /**
+     * Relative path on this site to return to after linking. Only used with `discover`.
+     * @maxLength 2048
+     */
+    next?: string
 }
 
 export interface UserGitHubLinkStartResponseApi {
@@ -8277,6 +8315,43 @@ export type FileSystemFrequentListParams = {
      */
     search?: string
 }
+
+export type FileSystemMostViewedListParams = {
+    /**
+     * Count the people who opened each item in this many past days, at most 35.
+     * @minimum 1
+     * @maximum 35
+     */
+    days?: number
+    /**
+     * Maximum number of items to return.
+     * @minimum 1
+     * @maximum 50
+     */
+    limit?: number
+    /**
+     * `repeat_viewers` (default) ranks first the items that people opened on two or more days, which favors the work a team returns to over a report that many people opened once. `viewers` ranks by the number of people who opened the item.
+     *
+     * * `repeat_viewers` - Repeat viewers
+     * * `viewers` - Viewers
+     * @minLength 1
+     */
+    order_by?: FileSystemMostViewedListOrderBy
+    /**
+     * Only rank items of this type, such as `dashboard`, `notebook`, `canvas` or `insight`. Omit it to rank items of every type together.
+     * @minLength 1
+     * @maxLength 150
+     */
+    type?: string
+}
+
+export type FileSystemMostViewedListOrderBy =
+    (typeof FileSystemMostViewedListOrderBy)[keyof typeof FileSystemMostViewedListOrderBy]
+
+export const FileSystemMostViewedListOrderBy = {
+    RepeatViewers: 'repeat_viewers',
+    Viewers: 'viewers',
+} as const
 
 export type FileSystemSearchRetrieveParams = {
     /**

@@ -359,7 +359,9 @@ function applyOnce(dashboard: Dashboard, edit: DashboardEdit, view: View, sizeOf
         case 'setShowFilterBar':
         case 'addFilter':
         case 'removeFilter':
+        case 'updateFilter':
         case 'setFilterLocked':
+        case 'setFilterPlacement':
             return applyFilterEdit(dashboard, edit)
         default:
             return applyPresentationEdit(dashboard, edit)

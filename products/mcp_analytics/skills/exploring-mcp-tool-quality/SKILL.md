@@ -22,7 +22,7 @@ behind the MCP analytics dashboard and tool-quality screens.
 
 ## Governed metric first
 
-For any MCP failure-rate headline, call `posthog:metric-list` before a typed tool or SQL recipe and look for `mcp_tool_call_fail_pct`. If it is approved and not drifted, run it with `posthog:data-catalog-metric-run` and use that result as the canonical headline. When the user also asks which tools drive failures, run the headline first, then use the workflows below for the breakdown and label that breakdown noncanonical. If no governed metric matches, state that the catalog has no match and label the derived rate noncanonical.
+For any MCP failure-rate headline, call `posthog:metric-list` with `search` set to `mcp_tool_call_fail_pct, mcp tool failure rate` before a typed tool or SQL recipe and look for `mcp_tool_call_fail_pct`. If it is approved and not drifted, run it with `posthog:data-catalog-metric-run` and use that result as the canonical headline. When the user also asks which tools drive failures, run the headline first, then use the workflows below for the breakdown and label that breakdown noncanonical. If no governed metric matches, state that the catalog has no match and label the derived rate noncanonical.
 
 **For a single tool, prefer the typed tools** — `posthog:query-mcp-tool-stats` (calls,
 errors, p50/p95, users, sessions, intents), `posthog:query-mcp-tool-failures` (top error

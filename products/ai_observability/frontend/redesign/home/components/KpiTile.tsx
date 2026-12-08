@@ -9,6 +9,8 @@ export interface KpiTileProps {
     /** Null while the metrics load. */
     tile: TraceMetricTileApi | null
     to?: string
+    /** Whether the last bucket of the sparkline is still filling. */
+    lastBucketPartial: boolean
     chartOpen?: boolean
     /** Shows the chart button on a tile that is set up. */
     onToggleChart?: () => void
@@ -20,24 +22,42 @@ const TONE_TAG: Record<TraceMetricChangeToneApi, LemonTagType> = {
     [TraceMetricChangeToneApi.Neutral]: 'muted',
 }
 
+// The React 18 types have no `inert` prop, so the attribute goes in through a spread.
+const INERT = { inert: '' }
+
+const EXAMPLE_SERIES = [4, 6, 5, 8, 7, 10, 9]
+
 const TILE_CLASS = 'flex min-w-0 flex-col gap-1 rounded border bg-surface-primary p-3'
 
-function TileBody({ tile, slug }: { tile: TraceMetricTileApi; slug: string }): JSX.Element {
+function TileBody({
+    tile,
+    slug,
+    lastBucketPartial,
+}: {
+    tile: TraceMetricTileApi
+    slug: string
+    lastBucketPartial: boolean
+}): JSX.Element {
     if (tile.status === TraceMetricStatusApi.NotSetUp) {
         return (
             <>
-                <span className="text-base font-semibold text-secondary">Not set up</span>
-                {tile.docsUrl && tile.setupLabel ? (
-                    // pinned: data-attrs feed autocapture; dashboards and tests find the setup link by this value
-                    <Link
-                        to={tile.docsUrl}
-                        target="_blank"
-                        className="text-xs"
-                        data-attr={`home-tile-${slug}-not-set-up`}
-                    >
-                        {tile.setupLabel}
-                    </Link>
-                ) : null}
+                <div className="flex h-8 items-center">
+                    {tile.docsUrl && tile.setupLabel ? (
+                        <LemonButton
+                            type="secondary"
+                            size="xsmall"
+                            to={tile.docsUrl}
+                            targetBlank
+                            // pinned: data-attrs feed autocapture; dashboards and tests find the setup link by this value
+                            data-attr={`home-tile-${slug}-not-set-up`}
+                        >
+                            {tile.setupLabel}
+                        </LemonButton>
+                    ) : null}
+                </div>
+                <div aria-hidden="true" className="pointer-events-none h-8 opacity-40" {...INERT}>
+                    <KpiTileSparkline series={EXAMPLE_SERIES} lastBucketPartial={false} />
+                </div>
             </>
         )
     }
@@ -53,12 +73,16 @@ function TileBody({ tile, slug }: { tile: TraceMetricTileApi; slug: string }): J
                     </LemonTag>
                 ) : null}
             </div>
-            <div className="h-8">{tile.series.length > 0 ? <KpiTileSparkline series={tile.series} /> : null}</div>
+            <div className="h-8">
+                {tile.series.length > 0 ? (
+                    <KpiTileSparkline series={tile.series} lastBucketPartial={lastBucketPartial} />
+                ) : null}
+            </div>
         </>
     )
 }
 
-export function KpiTile({ tile, to, chartOpen = false, onToggleChart }: KpiTileProps): JSX.Element {
+export function KpiTile({ tile, to, lastBucketPartial, chartOpen = false, onToggleChart }: KpiTileProps): JSX.Element {
     if (tile === null) {
         return (
             <div className={TILE_CLASS}>
@@ -94,7 +118,7 @@ export function KpiTile({ tile, to, chartOpen = false, onToggleChart }: KpiTileP
                     />
                 ) : null}
             </div>
-            <TileBody tile={tile} slug={slug} />
+            <TileBody tile={tile} slug={slug} lastBucketPartial={lastBucketPartial} />
         </div>
     )
 }

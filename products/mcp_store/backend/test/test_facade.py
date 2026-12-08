@@ -26,6 +26,7 @@ from products.mcp_store.backend.facade.api import (
     member_server_tools,
     resolve_agent_gateway_server_ids,
     resolve_installations_for_sandbox,
+    slack_link_connects_slack_mcp,
     slack_mcp_installation_id,
     slack_mcp_user_scopes,
     team_tools_not_connected,
@@ -294,6 +295,10 @@ class TestConnectSlackMcpFromSlackLink(BaseTest):
                 auth_type="oauth",
                 sensitive_configuration={"access_token": existing_token},
             )
+        # A working connection stays as it is, so a new link would not connect it.
+        assert slack_link_connects_slack_mcp(self.team.id, self.user.id) is (
+            source == "slack_app" and team_enabled and not existing_token
+        )
         link = self._link_slack(granted)
 
         connected = connect_slack_mcp_from_slack_link(self.team.id, self.user, slack_link_id=str(link.id))
@@ -337,6 +342,7 @@ class TestConnectSlackMcpFromSlackLink(BaseTest):
         MCPServerInstallation.objects.create(
             team=self.team, user=self.user, url=SLACK_MCP_URL, auth_type="oauth", is_enabled=False
         )
+        assert slack_link_connects_slack_mcp(self.team.id, self.user.id) is False
         link = self._link_slack(self.SCOPES)
 
         connected = connect_slack_mcp_from_slack_link(self.team.id, self.user, slack_link_id=str(link.id))
@@ -723,6 +729,7 @@ class TestGetInstallationsForSandbox(BaseTest):
         principal = resolve_gateway_agent_token(owned[0].proxy_token or "")
         assert principal is not None
         assert principal.credential_owner_id == self.user.id
+        assert principal.may_run_write_tools is False
 
     @parameterized.expand([("deactivated",), ("removed_from_org",)])
     def test_built_in_agent_mounts_nothing_once_credential_owner_loses_eligibility(self, revocation: str) -> None:
@@ -757,7 +764,7 @@ class TestGetInstallationsForSandbox(BaseTest):
 
     def test_agent_token_stops_resolving_once_credential_owner_loses_eligibility(self) -> None:
         account = self._support_agent()
-        token = create_gateway_agent_token(account, credential_owner_id=self.user.id)
+        token = create_gateway_agent_token(account, credential_owner_id=self.user.id, may_run_write_tools=True)
         assert resolve_gateway_agent_token(token) is not None
 
         User.objects.filter(id=self.user.id).update(is_active=False)

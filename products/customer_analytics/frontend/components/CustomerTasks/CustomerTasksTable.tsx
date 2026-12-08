@@ -28,6 +28,7 @@ import { CustomerTaskModal } from './CustomerTaskModal'
 import { CustomerTasksFilters } from './CustomerTasksFilters'
 import type { customerTasksLogicType } from './customerTasksLogic'
 import { CustomerTaskStatusSelect } from './CustomerTaskStatusSelect'
+import { linkifyCustomerTaskDescription } from './linkifyCustomerTaskDescription'
 
 export interface CustomerTasksTableProps {
     logic: import('kea').BuiltLogic<customerTasksLogicType>
@@ -100,7 +101,9 @@ export function CustomerTasksTable({
                         {task.name}
                     </Link>
                     {task.description?.trim() && (
-                        <span className="text-xs text-muted line-clamp-2">{task.description}</span>
+                        <span className="text-xs text-muted line-clamp-2">
+                            {linkifyCustomerTaskDescription(task.description)}
+                        </span>
                     )}
                     <div className="CustomerTasksTable__narrow-assignee">
                         <CustomerTaskAssigneeSelect task={task} logic={logic} />

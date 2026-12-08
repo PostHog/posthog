@@ -38,6 +38,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.fan
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.warehouse_parent import (
     ParentTableRef,
+    WarehouseParentSnapshotFileMissingError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.testing import (
     DriveResult,
@@ -599,6 +600,56 @@ class TestStripeFlatResourceResumeCursor:
         assert [row["id"] for row in rows] == ["inpay_1", "inpay_2"]
         # First call carries the stale cursor and 404s; the recovery call drops it entirely.
         assert calls == [{"limit": DEFAULT_LIMIT, "starting_after": "inpay_gone"}, {"limit": DEFAULT_LIMIT}]
+
+    def test_restarts_listing_when_auto_paging_cursor_goes_stale_mid_run(self):
+        # The SDK's own `auto_paging_iter()` resumes pagination with `starting_after=<last
+        # listed item's id>`, not through our saved resume_params. When that item is deleted
+        # between the page that listed it and the next-page request, the 404 happens on a
+        # fresh run with no resume_params at all — the gap the resume_params-gated restart
+        # above didn't cover (production issue: a stale invoice_payment cursor 404s every
+        # retry because there was never any resume state to recover from).
+        calls: list[dict] = []
+        stale_error = stripe_lib.InvalidRequestError(
+            "No such invoice_payment: 'inpay_1'", "starting_after", code="resource_missing", http_status=404
+        )
+
+        class _StalePageList:
+            def auto_paging_iter(self):
+                yield {"id": "inpay_1"}
+                raise stale_error
+
+        def method(params=None):
+            calls.append(params or {})
+            if len(calls) == 1:
+                return cast(ListObject[Any], _StalePageList())
+            return cast(ListObject[Any], _FakeStripeList([{"id": "inpay_1"}, {"id": "inpay_2"}]))
+
+        resource = StripeResource(method=method)
+        resumable_source_manager = MagicMock()
+        resumable_source_manager.can_resume.return_value = False
+
+        with (
+            patch.object(stripe_module, "StripeClient"),
+            patch.object(stripe_module, "_build_resources", return_value={INVOICE_PAYMENT_RESOURCE_NAME: resource}),
+        ):
+            tables = list(
+                get_rows(
+                    api_key="sk_test_123",
+                    endpoint=INVOICE_PAYMENT_RESOURCE_NAME,
+                    account_id=None,
+                    db_incremental_field_last_value=None,
+                    db_incremental_field_earliest_value=None,
+                    logger=MagicMock(),
+                    resumable_source_manager=resumable_source_manager,
+                    api_version=STRIPE_API_VERSION_ACACIA,
+                )
+            )
+
+        rows = [row for table in tables for row in table.to_pylist()]
+        assert [row["id"] for row in rows] == ["inpay_1", "inpay_1", "inpay_2"]
+        # Neither call carries a cursor: the stale 404 came from the SDK's own pagination, and
+        # there was no saved resume state to have passed one in the first place.
+        assert calls == [{"limit": DEFAULT_LIMIT}, {"limit": DEFAULT_LIMIT}]
 
     def test_other_invalid_request_errors_still_raise(self):
         def method(params=None):
@@ -2639,7 +2690,7 @@ def _subscription_is(
 
 
 class TestWebhookRefetch:
-    def _transform(self, endpoint: str, obj: dict[str, Any]) -> list[dict[str, Any]]:
+    def _transform_events(self, endpoint: str, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         refetcher = WebhookObjectRefetcher(
             stripe_module.WEBHOOK_REFETCH[endpoint],
             MagicMock(),
@@ -2647,8 +2698,126 @@ class TestWebhookRefetch:
                 "sk_test", None, STRIPE_API_VERSION_ACACIA
             ),
         )
-        events = table_from_py_list([_event_row("evt_1", f"{obj['object']}.updated", 1700000100, obj)])
-        return stripe_module._refetching_webhook_table_transformer(refetcher)(events).to_pylist()
+        return stripe_module._refetching_webhook_table_transformer(refetcher)(table_from_py_list(events)).to_pylist()
+
+    def _transform(self, endpoint: str, obj: dict[str, Any]) -> list[dict[str, Any]]:
+        return self._transform_events(endpoint, [_event_row("evt_1", f"{obj['object']}.updated", 1700000100, obj)])
+
+    @parameterized.expand(
+        [
+            (
+                "conflicting snapshots",
+                [
+                    (1700000100, {"balance": 50, "email": "metadata@example.com"}),
+                    (1700000100, {"balance": 0, "email": "balance@example.com"}),
+                    (1700000100, {"balance": 50, "email": "tax@example.com"}),
+                ],
+                0,
+                "current@example.com",
+                1,
+            ),
+            (
+                "identical retries",
+                [(1700000100, {"balance": 50}), (1700000100, {"balance": 50})],
+                50,
+                None,
+                0,
+            ),
+            (
+                "different seconds",
+                [(1700000100, {"balance": 0}), (1700000200, {"balance": 50})],
+                50,
+                None,
+                0,
+            ),
+            (
+                "newer rank clears an older conflict",
+                [
+                    (1700000100, {"balance": 0}),
+                    (1700000100, {"balance": 50}),
+                    (1700000200, {"balance": 25}),
+                ],
+                25,
+                None,
+                0,
+            ),
+        ]
+    )
+    def test_customer_ties_read_only_when_winning_snapshots_conflict(
+        self,
+        _name: str,
+        deliveries: list[tuple[int, dict[str, Any]]],
+        expected_balance: int,
+        expected_email: str | None,
+        expected_requests: int,
+    ) -> None:
+        events = [
+            _event_row(f"evt_{index}", "customer.updated", created, {"id": "cus_1", "object": "customer", **fields})
+            for index, (created, fields) in enumerate(deliveries)
+        ]
+        current = {"id": "cus_1", "object": "customer", "balance": 0, "email": "current@example.com"}
+
+        with scripted_network([ScriptedResponse(json=current)]) as network:
+            rows = self._transform_events(CUSTOMER_RESOURCE_NAME, events)
+
+        assert [request.path for request in network.requests_log] == ["/v1/customers/cus_1"] * expected_requests
+        assert len(rows) == 1
+        assert rows[0]["balance"] == expected_balance
+        if expected_email is not None:
+            assert rows[0]["email"] == expected_email
+
+    def test_invoice_status_rank_breaks_tie_without_a_read(self) -> None:
+        events = [
+            _event_row("evt_paid", "invoice.paid", 1700000100, {"id": "in_1", "object": "invoice", "status": "paid"}),
+            _event_row(
+                "evt_open", "invoice.updated", 1700000100, {"id": "in_1", "object": "invoice", "status": "open"}
+            ),
+        ]
+
+        with scripted_network([]) as network:
+            rows = self._transform_events(INVOICE_RESOURCE_NAME, events)
+
+        assert network.requests_log == []
+        assert [row["status"] for row in rows] == ["paid"]
+
+    @parameterized.expand(
+        [
+            ("rejected", _error(400, "invalid_request_error", "parameter_unknown")),
+            ("deleted", ScriptedResponse(json={"id": "cus_1", "object": "customer", "deleted": True})),
+        ]
+    )
+    def test_unusable_customer_read_keeps_row_order_winner(self, _name: str, answer: ScriptedResponse) -> None:
+        events = [
+            _event_row("evt_1", "customer.updated", 1700000100, {"id": "cus_1", "object": "customer", "balance": 0}),
+            _event_row("evt_2", "customer.updated", 1700000100, {"id": "cus_1", "object": "customer", "balance": 50}),
+        ]
+
+        with scripted_network([answer]) as network:
+            rows = self._transform_events(CUSTOMER_RESOURCE_NAME, events)
+
+        assert [request.path for request in network.requests_log] == ["/v1/customers/cus_1"]
+        assert [row["balance"] for row in rows] == [50]
+
+    def test_two_conflicted_customers_are_read_once_each_in_object_order(self) -> None:
+        events = [
+            _event_row("evt_1", "customer.updated", 1700000100, {"id": "cus_1", "object": "customer", "balance": 50}),
+            _event_row("evt_2", "customer.updated", 1700000100, {"id": "cus_2", "object": "customer", "balance": 50}),
+            _event_row("evt_3", "customer.updated", 1700000100, {"id": "cus_1", "object": "customer", "balance": 25}),
+            _event_row("evt_4", "customer.updated", 1700000100, {"id": "cus_2", "object": "customer", "balance": 25}),
+        ]
+
+        def script(request: RecordedRequest) -> ScriptedResponse:
+            customer_id = request.path.rsplit("/", 1)[-1]
+            return ScriptedResponse(json={"id": customer_id, "object": "customer", "balance": 0})
+
+        with scripted_network(script) as network:
+            rows = self._transform_events(CUSTOMER_RESOURCE_NAME, events)
+
+        assert sorted(request.path for request in network.requests_log) == [
+            "/v1/customers/cus_1",
+            "/v1/customers/cus_2",
+        ]
+        assert [(row["id"], row["balance"]) for row in rows] == [("cus_1", 0), ("cus_2", 0)]
 
     @parameterized.expand(
         [
@@ -3804,6 +3973,21 @@ class TestStripeWarehouseResumeAcrossParentVersions:
             timedelta(0),
         ):
             pipeline.run_attempt(newest, nested_method)
+
+        assert [row["id"] for row in pipeline.table] == ["cbt_cus_1", "cbt_cus_2", "cbt_cus_3"]
+        assert calls == [("cus_1", None), ("cus_2", None), ("cus_3", None)]
+
+    def test_a_lost_file_of_the_checkpointed_version_restarts_the_next_attempt_fresh(self, tmp_path):
+        pipeline, uri, newest = self._interrupted_run(tmp_path)
+        current_files = set(deltalake.DeltaTable(uri).file_uris())
+        for file_uri in set(deltalake.DeltaTable(uri, version=newest.version - 1).file_uris()) - current_files:
+            Path(file_uri).unlink()
+
+        with pytest.raises(WarehouseParentSnapshotFileMissingError):
+            pipeline.run_attempt(newest, _paging_nested_method()[0])
+
+        nested_method, calls = _paging_nested_method()
+        pipeline.run_attempt(newest, nested_method)
 
         assert [row["id"] for row in pipeline.table] == ["cbt_cus_1", "cbt_cus_2", "cbt_cus_3"]
         assert calls == [("cus_1", None), ("cus_2", None), ("cus_3", None)]

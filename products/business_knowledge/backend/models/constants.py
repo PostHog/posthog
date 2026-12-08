@@ -61,12 +61,15 @@ class CrawlMode(models.TextChoices):
       same (scheme, host, port). Respects robots.txt.
     - GITHUB_REPO: reserved — landed later so existing rows don't need a
       migration when we add it.
+    - NOTION: one document for each Notion page shared with the source's
+      integration token. `source_url` is not fetched.
     """
 
     SINGLE = "single", "Single page"
     SITEMAP = "sitemap", "Sitemap"
     SAME_ORIGIN = "same_origin", "Same origin crawl"
     GITHUB_REPO = "github_repo", "GitHub repository"
+    NOTION = "notion", "Notion workspace"
 
 
 class RefreshInterval(models.TextChoices):

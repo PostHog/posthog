@@ -1,4 +1,4 @@
-# Machine-written. A test asserts this covers `ReplayScanner._MACHINE_OWNED_FIELDS`, a narrower set.
+# Machine-written.
 replay_scanner_machine_fields = [
     "scanner_version",
     "version_changed_at",
@@ -7,10 +7,6 @@ replay_scanner_machine_fields = [
     "prompt_question",
     "prompt_question_source",
     "prompt_valence",
-    "admission_budget_used",
-    "admission_budget_refreshed_at",
-    "admission_budget_period_start",
-    "admission_credits_since_refresh",
     "updated_at",
 ]
 

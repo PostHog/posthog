@@ -39,7 +39,6 @@ READERS: dict[str, str] = {
     "products/alerts/backend/models/alert.py": "the AlertConfiguration model and its subscription and check rows (G3)",
     "products/logs/backend/models.py": "the LogsAlertConfiguration model and its check and event rows (G3)",
     "products/alerts/backend/models/investigation.py": "investigation rows keep a foreign key to the row (G3)",
-    "products/pulse/backend/models.py": "Pulse links keep a foreign key to the row (G3)",
     "products/alerts/backend/admin.py": "Django admin for the model (G3)",
     "products/alerts/backend/platform_ownership.py": "create hand-over, row locks; moved edits write the copy (E1)",
     "products/logs/backend/platform_ownership.py": "ownership layer: create (E1)",
@@ -90,7 +89,6 @@ READERS: dict[str, str] = {
     "posthog/tasks/alerts/utils.py::_thresholds_drawn_on_chart": (
         "firing chart draws the rows the insight stack owns; moved alerts draw from their copies (G3)"
     ),
-    "products/logs/backend/temporal/activities.py": "legacy logs evaluator",
     "products/logs/backend/alert_creation.py": "alert limit counts the logs rows the platform does not own (G3)",
     "products/alerts/backend/llm_detector_limits.py": "AI cap counts insight-owned rows, then copies (G3)",
     "products/logs/backend/alert_deletion.py": "deletes the row with its copy (G2)",

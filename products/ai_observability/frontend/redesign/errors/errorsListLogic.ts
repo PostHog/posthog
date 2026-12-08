@@ -68,6 +68,7 @@ export interface errorsListLogicValues {
     count: number
     counts: ErrorListCountsApi | null
     items: ErrorListItemApi[]
+    lastBucketPartial: boolean
     nothingCaptured: boolean
     order: AiObservabilityErrorsListOrder | null
     page: ErrorListApi | null
@@ -131,6 +132,7 @@ export interface errorsListLogicMeta {
         items: (shown: ShownPage | null) => ErrorListItemApi[]
         counts: (shown: ShownPage | null) => ErrorListCountsApi | null
         count: (shown: ShownPage | null) => number
+        lastBucketPartial: (shown: ShownPage | null) => boolean
         nothingCaptured: (shown: ShownPage | null) => boolean
         refreshing: (pageLoading: boolean, shown: ShownPage | null) => boolean
         canShowPrevious: (pageIndex: number, pageLoading: boolean) => boolean
@@ -230,6 +232,7 @@ export const errorsListLogic = kea<errorsListLogicType>([
         items: [(s) => [s.shown], (shown: ShownPage | null): ErrorListItemApi[] => shown?.page.results ?? []],
         counts: [(s) => [s.shown], (shown: ShownPage | null): ErrorListCountsApi | null => shown?.page.counts ?? null],
         count: [(s) => [s.shown], (shown: ShownPage | null): number => shown?.page.count ?? 0],
+        lastBucketPartial: [(s) => [s.shown], (shown: ShownPage | null): boolean => !!shown?.page.lastBucketPartial],
         nothingCaptured: [(s) => [s.shown], (shown: ShownPage | null): boolean => !!shown?.page.nothingCaptured],
         refreshing: [
             (s) => [s.pageLoading, s.shown],

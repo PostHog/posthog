@@ -80,14 +80,11 @@ class InvalidIssueStatusError(Exception):
 
 
 _CLICKHOUSE_VISIBLE_ISSUE_STATE_FIELDS = ("status", "severity", "name", "description")
-# ClickHouse does not store these, so they never decide a sync. They are still re-read under the lock,
-# because `update_issue` saves the whole row and cymbal writes the latest release concurrently.
+# ClickHouse does not store the resolution fields, but a status update needs the current mode under the lock.
 _LOCKED_ISSUE_STATE_FIELDS = (
     *_CLICKHOUSE_VISIBLE_ISSUE_STATE_FIELDS,
     "resolved_at",
     "resolved_until",
-    "latest_release_id",
-    "latest_release_created_at",
 )
 
 
@@ -133,12 +130,6 @@ def _status_from_string(status: str) -> "ErrorTrackingIssue.Status | None":
         case "suppressed":
             return ErrorTrackingIssue.Status.SUPPRESSED
     return None
-
-
-def _has_clickhouse_visible_state_change(issue: ErrorTrackingIssue, fields: dict[str, Any]) -> bool:
-    return any(
-        field in fields and fields[field] != getattr(issue, field) for field in _CLICKHOUSE_VISIBLE_ISSUE_STATE_FIELDS
-    )
 
 
 def _resolved_at_for(status: str | None) -> datetime | None:
@@ -195,14 +186,13 @@ def update_issue(
         status_before = issue.status
         severity_before = issue.severity
         name_before = issue.name
-        description_before = issue.description
         status_after = fields.get("status")
-        severity_after = fields.get("severity")
-        name_after = fields.get("name")
-        status_updated = "status" in fields and status_after != status_before
-        severity_updated = "severity" in fields and severity_after != severity_before
-        name_updated = "name" in fields and name_after != name_before
-        description_updated = "description" in fields and fields["description"] != description_before
+        update_fields: list[str] = [key for key in _CLICKHOUSE_VISIBLE_ISSUE_STATE_FIELDS if key in fields]
+        updated = {key: fields[key] != getattr(issue, key) for key in update_fields}
+        status_updated = updated.get("status", False)
+        severity_updated = updated.get("severity", False)
+        name_updated = updated.get("name", False)
+        state_updated = any(updated.values())
         resolved_until_before = issue.resolved_until
         resolved_until_after = _resolved_until_after(
             status_before=status_before,
@@ -211,14 +201,15 @@ def update_issue(
             requested=fields.get("resolved_until"),
         )
         resolved_until_change = _resolved_until_change(resolved_until_before, resolved_until_after)
-        state_updated = _has_clickhouse_visible_state_change(issue, fields)
 
-        for key in ("status", "severity", "name", "description"):
-            if key in fields:
-                setattr(issue, key, fields[key])
+        for key in update_fields:
+            setattr(issue, key, fields[key])
         if status_updated:
             issue.resolved_at = resolved_at
-        issue.resolved_until = resolved_until_after
+            update_fields.append("resolved_at")
+        if resolved_until_after != resolved_until_before:
+            issue.resolved_until = resolved_until_after
+            update_fields.append("resolved_until")
 
         issue_changes: list[IssueChange] = []
         if status_updated:
@@ -235,37 +226,19 @@ def update_issue(
         if name_updated:
             issue_changes.append(IssueChange(issue=issue, data=NameChanged(previous=name_before)))
 
-        changes = []
-        if status_updated:
-            changes.append(
-                Change(
-                    type="ErrorTrackingIssue",
-                    field="status",
-                    before=status_before,
-                    after=status_after,
-                    action="changed",
-                )
-            )
-        if severity_updated:
-            changes.append(
-                Change(
-                    type="ErrorTrackingIssue",
-                    field="severity",
-                    before=severity_before,
-                    after=severity_after,
-                    action="changed",
-                )
-            )
-        if name_updated:
-            changes.append(
-                Change(type="ErrorTrackingIssue", field="name", before=name_before, after=name_after, action="changed")
-            )
+        changes = [
+            Change(type="ErrorTrackingIssue", field=field, before=before, after=fields[field], action="changed")
+            for field, before in (("status", status_before), ("severity", severity_before), ("name", name_before))
+            if updated.get(field, False)
+        ]
         if resolved_until_change is not None:
+            updated["resolved_until"] = True
             changes.append(resolved_until_change)
 
         if state_updated:
             issue.state_updated_at = timezone.now()
-        issue.save()
+            update_fields.append("state_updated_at")
+        issue.save(update_fields=update_fields)
         record_issue_changes(operation, issue_changes)
 
         if changes:
@@ -293,13 +266,6 @@ def update_issue(
     if state_updated:
         sync_issues_to_clickhouse(issue_ids=[issue.id], team_id=team_id)
 
-    updated = {
-        "status": status_updated,
-        "severity": severity_updated,
-        "name": name_updated,
-        "description": description_updated,
-        "resolved_until": resolved_until_change is not None,
-    }
     return IssueUpdateOutcome(issue=issue, changed_fields=tuple(key for key, changed in updated.items() if changed))
 
 

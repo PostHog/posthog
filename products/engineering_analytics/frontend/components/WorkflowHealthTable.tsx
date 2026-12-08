@@ -9,6 +9,7 @@ import { cn } from 'lib/utils/css-classes'
 import { humanFriendlyDuration } from 'lib/utils/durations'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { rowNavigationProps } from '../lib/rowNavigation'
@@ -98,6 +99,7 @@ export function WorkflowHealthTable({
     compact = false,
 }: WorkflowHealthTableProps): JSX.Element {
     const { searchParams } = useValues(router)
+    const { timezone } = useValues(teamLogic)
     const rowUrl = (row: WorkflowHealthRow): string =>
         withScope(
             urls.engineeringAnalyticsWorkflowRuns(row.repoOwner, row.repoName, row.workflowName),
@@ -228,7 +230,7 @@ export function WorkflowHealthTable({
                 if (row.buckets.length === 0) {
                     return <span className="text-xs text-secondary">—</span>
                 }
-                const { completed, failures, labels } = workflowFailureSeries(row.buckets, row.granularity)
+                const { completed, failures, labels } = workflowFailureSeries(row.buckets, row.granularity, timezone)
                 return (
                     <FailureSparkline
                         completed={completed}

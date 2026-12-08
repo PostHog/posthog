@@ -1,0 +1,12 @@
+name: synthetic-transactional-baseline
+traffic:
+    transactional_email:
+        ratePerSecond: 4
+    transactional_email_attachment:
+        ratePerSecond: 2
+    event_email:
+        ratePerSecond: 40
+settings:
+    CDP_EMAIL_ATTACHMENTS_TEAMS: '*'
+    CDP_SES_RATE_LIMIT_REFILL_PER_SECOND: '1000'
+    CDP_SES_RATE_LIMIT_CAPACITY: '2000'

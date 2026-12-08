@@ -64,6 +64,13 @@ from products.signals.backend.enums import (
 )
 from products.signals.backend.filter_expression import FilterValidationError
 from products.signals.backend.hybrid_search import SearchMode
+from products.signals.backend.report_auto_close import (
+    AUTO_CLOSE_DEFAULT_ON_FROM,
+    AUTO_CLOSE_OFF,
+    DEFAULT_INACTIVITY_DAYS,
+    SUPPORTED_INACTIVITY_DAYS,
+    auto_close_after_days,
+)
 from products.signals.backend.report_check_monitoring_timing import (
     MonitoringCheckTiming,
     MonitoringCheckTimingState as MonitoringCheckTimingPhase,
@@ -96,6 +103,11 @@ from products.signals.backend.report_monitoring_summary import (
     MonitoringSummaryState,
     ReportMonitoringOutcome,
     ReportMonitoringSummary,
+)
+from products.signals.backend.report_relationships import (
+    RelationshipDirection,
+    ReportRelationshipPage,
+    ReportRelationshipSummary,
 )
 from products.signals.backend.report_search import (
     DEFAULT_LIMIT as REPORT_SEARCH_DEFAULT_LIMIT,
@@ -883,6 +895,13 @@ class SourceFilterPreviewResponseSerializer(FilterExpressionErrorSerializer):
     excluded = SourceFilterPreviewRecordSerializer(
         many=True, help_text="The newest records that the filter excludes, at most 10."
     )
+    skipped_table_count = serializers.IntegerField(
+        help_text=(
+            "Synced warehouse tables of the source that the preview did not read. The preview reads at most 20 "
+            "tables, the most recently synced first, so the counts and records leave out the rest. 0 when it read "
+            "every table, and 0 unless `status` is `ok`."
+        )
+    )
 
 
 class SourceFilterValidateResponseSerializer(FilterExpressionErrorSerializer):
@@ -1080,6 +1099,22 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
             "project that anomaly_scoring_available reports as not covered."
         ),
     )
+    auto_close_inactive_reports_after_days = serializers.IntegerField(
+        required=False,
+        min_value=AUTO_CLOSE_OFF,
+        help_text=(
+            "Days without activity after which PostHog closes an inbox report. "
+            f"{AUTO_CLOSE_OFF} keeps inactive reports open. Accepted values: {AUTO_CLOSE_OFF}, "
+            f"{', '.join(str(days) for days in SUPPORTED_INACTIVITY_DAYS)}. A report counts as "
+            "active when a signal joined it, an agent or a person added to its work log, a person opened "
+            "it, or one of its pull requests changed on GitHub. A closed report moves to the dismissed "
+            "list with the reason `inactive`, and its open pull requests that PostHog opened are closed "
+            "with a comment, except pull requests from work a person claimed. The report can be "
+            "restored. A later signal about the same issue starts a new report. Reports written by a "
+            f"person are never closed this way. {DEFAULT_INACTIVITY_DAYS} by default for projects created on or after "
+            f"{AUTO_CLOSE_DEFAULT_ON_FROM.date().isoformat()}, {AUTO_CLOSE_OFF} by default for older projects."
+        ),
+    )
     anomaly_scoring_available = serializers.SerializerMethodField(
         help_text=(
             "Whether the anomaly scoring rollout covers this project. PostHog decides which projects it "
@@ -1104,6 +1139,9 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
         for field in STEERING_FIELDS.values():
             representation[field] = representation[field] or ""
         representation["default_autostart_priority"] = effective_autostart_priority(instance).value
+        representation["auto_close_inactive_reports_after_days"] = auto_close_after_days(
+            instance.auto_close_inactive_reports_after_days, instance.team.created_at
+        )
         return representation
 
     def update(self, instance: SignalTeamConfig, validated_data: dict[str, Any]) -> SignalTeamConfig:
@@ -1138,6 +1176,14 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
                 "Give the PostHog GitHub App access to it in your GitHub installation settings, then try again."
             )
         return repositories
+
+    def validate_auto_close_inactive_reports_after_days(self, value: int) -> int:
+        if value != AUTO_CLOSE_OFF and value not in SUPPORTED_INACTIVITY_DAYS:
+            supported = ", ".join(str(days) for days in SUPPORTED_INACTIVITY_DAYS)
+            raise serializers.ValidationError(
+                f"Use {AUTO_CLOSE_OFF} to keep inactive reports open, or one of these numbers of days: {supported}."
+            )
+        return value
 
     def validate_pull_request_label(self, value: str | None) -> str | None:
         # One stored shape for "use the default", so a team that clears the box does not get a
@@ -1196,6 +1242,7 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
             "pull_request_label",
             "implementation_repositories",
             "anomaly_scoring_enabled",
+            "auto_close_inactive_reports_after_days",
             "anomaly_scoring_available",
             "reports_generated_today",
             "daily_report_limit_reached",
@@ -1962,6 +2009,22 @@ class MonitoringReadingSerializer(serializers.Serializer):
     )
 
 
+class ReportOpenCheckSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="The follow-up check's ID.")
+    title = serializers.CharField(help_text="Short label for what the check expects after the fix ships.")
+    kind = serializers.ChoiceField(
+        choices=SignalReportCheck.Kind.choices,
+        help_text="`metric_threshold` compares one query result with a target. `agent` has a scout judge the claim.",
+    )
+    status = serializers.ChoiceField(
+        choices=SignalReportCheck.Status.choices,
+        help_text=(
+            "`pending` waits for the fix to ship: for Monitoring to start where the organization has it on, "
+            "otherwise for the report to resolve. `active` is scheduled to run."
+        ),
+    )
+
+
 class MonitoringLeadCheckSerializer(serializers.Serializer):
     check_id = serializers.UUIDField(help_text="The follow-up check this summary is drawn from.")
     title = serializers.CharField(help_text="The check's short label.")
@@ -2154,6 +2217,83 @@ class ReportLinkSummarySerializer(serializers.Serializer):
             "This report's other outgoing links to live reports, oldest first. Links inside the same plan are left "
             "out, and so is a `follow_up_of` to the report a `recurrence_of` strip names."
         ),
+    )
+
+
+_RELATIONSHIP_DIRECTION_HELP = (
+    "`outgoing`: this report `kind` the other report, as stored on this report. `incoming`: the other report "
+    "`kind` this report. An incoming `part_of` is a step of this plan, and an incoming `recurrence_of` is a later "
+    "report that says this one came back."
+)
+
+
+class RelatedReportRefSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="The other report's id. Read it in full with inbox-reports-retrieve.")
+    title = serializers.CharField(allow_null=True, help_text="The other report's title.")
+    status = serializers.ChoiceField(
+        choices=SignalReport.Status.choices,
+        help_text="The other report's status. Monitoring reads as resolved when its rollout is disabled.",
+    )
+
+
+class ReportRelationshipPreviewSerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(choices=ReportLinkKind.choices, help_text="The stored link type.")
+    direction = serializers.ChoiceField(choices=RelationshipDirection.choices, help_text=_RELATIONSHIP_DIRECTION_HELP)
+    report = RelatedReportRefSerializer(help_text="The report at the other end of the link.")
+    step_position = serializers.IntegerField(
+        allow_null=True,
+        help_text=(
+            "For `part_of` only: the step's position in its plan, counted from 1 among the plan's live steps in "
+            "the order `plan.steps` uses. Outgoing, it is this report's position in the other report's plan. "
+            "Incoming, it is the other report's position in this plan. Null for other kinds."
+        ),
+    )
+
+
+class ReportRelationshipSerializer(ReportRelationshipPreviewSerializer):
+    reason = serializers.CharField(allow_null=True, help_text="The one-line note the link was written with, if any.")
+
+
+class RelationshipCountSerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(choices=ReportLinkKind.choices, help_text="The stored link type.")
+    direction = serializers.ChoiceField(choices=RelationshipDirection.choices, help_text=_RELATIONSHIP_DIRECTION_HELP)
+    count = serializers.IntegerField(help_text="How many visible links of this kind and direction the report has.")
+
+
+class ReportRelationshipSummarySerializer(serializers.Serializer):
+    total = serializers.IntegerField(help_text="Visible direct links of the report, in both directions. 0 when none.")
+    counts = RelationshipCountSerializer(
+        many=True, help_text="Visible links by kind and direction. Only pairs with at least one link are listed."
+    )
+    preview = ReportRelationshipPreviewSerializer(
+        many=True,
+        help_text=(
+            "Up to 5 links: the first of each kind, then one from each kind and direction in turn. Ordered by kind "
+            "(`recurrence_of`, `duplicate_of`, `part_of`, `depends_on`, `follow_up_of`), outgoing before incoming, "
+            "then oldest first, with plan steps in plan order."
+        ),
+    )
+    has_more = serializers.BooleanField(
+        help_text="True when `total` exceeds the preview. Read every link with inbox-reports-retrieve."
+    )
+
+
+class ReportRelationshipPageSerializer(serializers.Serializer):
+    total = serializers.IntegerField(help_text="Visible direct links of the report, in both directions. 0 when none.")
+    counts = RelationshipCountSerializer(
+        many=True, help_text="Visible links by kind and direction. Only pairs with at least one link are listed."
+    )
+    relationships = ReportRelationshipSerializer(
+        many=True,
+        help_text=(
+            "One page of the report's visible direct links, in the same order as the list's preview: by kind "
+            "(`recurrence_of`, `duplicate_of`, `part_of`, `depends_on`, `follow_up_of`), outgoing before incoming, "
+            "then oldest first, with plan steps in plan order."
+        ),
+    )
+    next_offset = serializers.IntegerField(
+        allow_null=True,
+        help_text="Pass as `relationships_offset` to read the next page. Null on the last page.",
     )
 
 
@@ -2352,6 +2492,22 @@ class PersonalRankingQuerySerializer(serializers.Serializer):
     )
 
 
+class SignalReportErrorTrackingIssueQuerySerializer(serializers.Serializer):
+    issue_id = serializers.UUIDField(help_text="Id of an error tracking issue in this project.")
+
+
+class SignalReportErrorTrackingIssueResponseSerializer(serializers.Serializer):
+    report_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        help_text=(
+            "Ids of the inbox reports that reference the issue, most recently updated first, at most 10. A report "
+            "references the issue when its signals came from the issue, when a scout cited the issue as evidence, "
+            "or when its evidence or summary links the issue. Read one with inbox-reports-retrieve. An empty list "
+            "means no report references the issue."
+        ),
+    )
+
+
 class SignalReportSearchQuerySerializer(serializers.Serializer):
     query = serializers.CharField(
         max_length=1000,
@@ -2386,7 +2542,11 @@ class SignalReportSearchQuerySerializer(serializers.Serializer):
         ),
     )
     created_after = serializers.DateTimeField(
-        required=False, help_text="ISO 8601 datetime. Keeps reports created at or after this time."
+        required=False,
+        help_text=(
+            "ISO 8601 datetime. Keeps reports created at or after this time. Defaults to 30 days ago. Pass an "
+            "earlier time to search older reports."
+        ),
     )
     limit = serializers.IntegerField(
         min_value=1,
@@ -3048,8 +3208,9 @@ class SignalReportSerializer(serializers.ModelSerializer):
     suppression_source = serializers.SerializerMethodField(
         help_text=(
             "Who or what suppressed the report. Null unless status is suppressed. `dismissed`: a person or "
-            "agent dismissed it, it was merged into another report, or its pull request closed without "
-            "merging; dismissal_reason says which when one was given. `safety_judge`: the safety judge "
+            "agent dismissed it, it was merged into another report, its pull request closed without "
+            "merging, or PostHog closed it for inactivity; dismissal_reason says which when one was given. "
+            "`safety_judge`: the safety judge "
             "marked it unsafe. `not_actionable`: the actionability judge marked it not actionable. "
             "`system`: suppressed by the pipeline for another reason. Every value except `dismissed` is "
             "a verdict nobody has reviewed, listed by the `held_back` inbox view."
@@ -3172,10 +3333,24 @@ class SignalReportSerializer(serializers.ModelSerializer):
             "responses, because finding a plan's steps costs several queries per report."
         ),
     )
+    relationships = serializers.SerializerMethodField(
+        help_text=(
+            "Every visible direct link between this report and another, in both directions, one page at a time: "
+            "plans and their steps, dependencies, duplicates, recurrences, and follow-ups. Page with "
+            "`relationships_offset` and `relationships_limit`. Deleted reports are left out of the links and the "
+            "counts. Null in list responses, which carry `relationship_summary` instead."
+        ),
+    )
     decisions = serializers.SerializerMethodField(
         help_text=(
             "The current value of each decision made about the report (repository, priority, actionability, "
             "already addressed), with the reason stored with it and who set it. Always null in list responses."
+        ),
+    )
+    open_checks = serializers.SerializerMethodField(
+        help_text=(
+            "Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest "
+            "first. Empty when there are none. Always null in list responses."
         ),
     )
 
@@ -3186,6 +3361,7 @@ class SignalReportSerializer(serializers.ModelSerializer):
             "title",
             "summary",
             "summary_lead",
+            "brief",
             "reviewer_assignment",
             "status",
             "monitoring_started_at",
@@ -3234,9 +3410,18 @@ class SignalReportSerializer(serializers.ModelSerializer):
             "channel_id",
             "ranking",
             "plan",
+            "open_checks",
+            "relationships",
         ]
         read_only_fields = fields
         extra_kwargs = {
+            "brief": {
+                "help_text": (
+                    "One or two plain sentences a scout wrote to say what the report found and what it needs "
+                    "from a person. Plain text on one line. Null when the report has none, which is the case "
+                    "for every report the pipeline or a project member authored."
+                )
+            },
             "billing_exempt_reason": {
                 "help_text": (
                     "Non-null when this report is system-marked never-billable (PostHog-system origin, "
@@ -3267,6 +3452,12 @@ class SignalReportSerializer(serializers.ModelSerializer):
     @extend_schema_field(serializers.ChoiceField(choices=SignalReport.Status.choices))
     def get_status(self, obj: SignalReport) -> str:
         return self._display_status(obj, obj.status)
+
+    @extend_schema_field(ReportRelationshipPageSerializer(allow_null=True))
+    def get_relationships(self, obj: SignalReport) -> dict[str, object] | None:
+        pages: dict[str, ReportRelationshipPage] = self.context.get("report_relationships_map", {})
+        page = pages.get(str(obj.id))
+        return dict(ReportRelationshipPageSerializer(page).data) if page is not None else None
 
     @extend_schema_field(ReportPlanSerializer(allow_null=True))
     def get_plan(self, obj: SignalReport) -> dict | None:
@@ -3357,6 +3548,18 @@ class SignalReportSerializer(serializers.ModelSerializer):
             return None
         value = data.get("already_addressed")
         return value if isinstance(value, bool) else None
+
+    @extend_schema_field(ReportOpenCheckSerializer(many=True, allow_null=True))
+    def get_open_checks(self, obj: SignalReport) -> list[dict[str, object]] | None:
+        if isinstance(self, SignalReportListSerializer):
+            return None
+        checks = SignalReportCheck.objects.for_team(obj.team_id).filter(
+            report_id=obj.id, status__in=SignalReportCheck.OPEN_STATUSES
+        )
+        return [
+            dict(ReportOpenCheckSerializer(check).data)
+            for check in checks.only("id", "title", "kind", "status").order_by("-created_at")
+        ]
 
     @extend_schema_field(ReportDecisionsSerializer(allow_null=True))
     def get_decisions(self, obj: SignalReport) -> dict | None:
@@ -3778,6 +3981,11 @@ class SignalReportListSerializer(SignalReportSerializer):
             "Null when the language model did not rank the report, and for every other ranker."
         ),
     )
+    suggested_reviewer_count = serializers.IntegerField(
+        read_only=True,
+        default=0,
+        help_text="How many reviewers the report's newest reviewer suggestion names.",
+    )
     monitoring_summary = serializers.SerializerMethodField(
         help_text=(
             "Progress of the current Monitoring period, for the inbox row. Null unless the report is in Monitoring "
@@ -3796,6 +4004,14 @@ class SignalReportListSerializer(SignalReportSerializer):
             "live report, is no plan, or the inbox card links rollout is off for the organization."
         ),
     )
+    relationship_summary = serializers.SerializerMethodField(
+        help_text=(
+            "The report's visible direct links to other reports, in both directions: counts by kind and "
+            "direction, a preview of up to 5 links that covers every kind present, and `has_more`. `total` 0 "
+            "means no links. Null only when the links could not be read. inbox-reports-retrieve returns every "
+            "link in `relationships`."
+        ),
+    )
 
     class Meta(SignalReportSerializer.Meta):
         fields = [
@@ -3803,9 +4019,11 @@ class SignalReportListSerializer(SignalReportSerializer):
             "inbox_merge_key",
             "personal_tier",
             "personal_reason",
+            "suggested_reviewer_count",
             "monitoring_summary",
             "monitoring_outcome",
             "link_summary",
+            "relationship_summary",
         ]
         read_only_fields = fields
 
@@ -3814,6 +4032,12 @@ class SignalReportListSerializer(SignalReportSerializer):
         summaries: dict[str, ReportLinkSummary] = self.context.get("link_summaries_map", {})
         summary = summaries.get(str(obj.id))
         return dict(ReportLinkSummarySerializer(summary).data) if summary is not None else None
+
+    @extend_schema_field(ReportRelationshipSummarySerializer(allow_null=True))
+    def get_relationship_summary(self, obj: SignalReport) -> dict[str, object] | None:
+        summaries: dict[str, ReportRelationshipSummary] = self.context.get("relationship_summaries_map", {})
+        summary = summaries.get(str(obj.id))
+        return dict(ReportRelationshipSummarySerializer(summary).data) if summary is not None else None
 
     @extend_schema_field(ReportMonitoringSummarySerializer(allow_null=True))
     def get_monitoring_summary(self, obj: SignalReport) -> dict[str, object] | None:
@@ -3936,6 +4160,14 @@ class SignalReportListQuerySerializer(SignalReportFilterQuerySerializer):
             "For sort=recommended and sort=personal when the ranker is personal: the ranking_id of the "
             "first page. Pass it on later pages, so a new personal "
             "ranking does not reorder them. When that ranking no longer exists, the latest one applies."
+        ),
+    )
+    for_you_first = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text=(
+            "Put the reports `view=for_you` returns before every other report, each part in the requested "
+            "order. Lets a client that shows a For you group page through it before the rest. Defaults to false."
         ),
     )
     count_only = serializers.BooleanField(

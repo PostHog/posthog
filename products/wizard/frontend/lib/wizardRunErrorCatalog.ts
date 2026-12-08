@@ -95,6 +95,12 @@ const WIZARD_RUN_ERROR_CATALOG: Record<string, WizardRunErrorDetails> = {
         description: 'The Wizard could not detect a supported framework in this workspace.',
         resolution: 'Select the repository that contains your project root, then run the program again.',
     },
+    PHW_DETECT_INCOMPLETE: {
+        title: 'The repository is too large to check in full',
+        description:
+            'The setup agent could not look at every app in this repository, so it cannot tell whether there is one to set up.',
+        resolution: 'Run the program again. If it still fails, contact PostHog support.',
+    },
     PHW_DETECT_UNSUPPORTED_VERSION: {
         title: 'The framework version is not supported',
         description: 'The detected framework version is older than the Wizard supports.',
@@ -210,6 +216,18 @@ const WIZARD_RUN_ERROR_CATALOG: Record<string, WizardRunErrorDetails> = {
     PHW_AGENT_ORCHESTRATOR_SINK_INVARIANT: {
         title: 'The setup plan is invalid',
         description: 'The agent could not create a safe plan for the selected program.',
+    },
+    // Wizards before PHW_GATEWAY_RUN_LIMIT also send this code for the weekly run limit.
+    PHW_GATEWAY_MINT_REFUSED: {
+        title: 'The setup agent was not allowed to run',
+        description:
+            "PostHog refused the setup agent's AI access. The account's weekly Wizard run limit is the usual cause.",
+        resolution: 'Try again later. If it keeps failing, contact PostHog support.',
+    },
+    PHW_GATEWAY_RUN_LIMIT: {
+        title: 'This account has used its Wizard runs for the week',
+        description: 'PostHog limits how many Wizard runs an account can start each week.',
+        resolution: 'Try again next week.',
     },
     PHW_SETTINGS_UNFIXABLE_CONFLICT: {
         title: 'A local settings conflict cannot be fixed automatically',

@@ -17,9 +17,6 @@ from asgiref.sync import sync_to_async
 from temporalio.exceptions import ApplicationError
 
 from posthog.redis import get_async_client
-from posthog.session_recordings.queries.session_replay_events import SessionEventsPage, SessionReplayEvents
-from posthog.session_recordings.recordings.errors import RecordingDeletedError
-from posthog.session_recordings.session_recording_v2_service import RecordingBlock
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.temporal.activities.ensure_session_asset import ensure_session_asset
@@ -46,6 +43,8 @@ from products.replay_vision.backend.temporal.types import (
     SessionMetadata,
 )
 from products.replay_vision.backend.tests.helpers import _make_observation, make_scanner
+from products.session_replay.backend.facade.contracts import RecordingBlock, RecordingDeletedError
+from products.session_replay.backend.queries.session_replay_events import SessionEventsPage, SessionReplayEvents
 
 
 @pytest.mark.django_db(transaction=True)
@@ -104,7 +103,10 @@ class TestFetchSessionEventsActivity:
         assert stored.events.rows[0][1:] == ["$pageview", "2026-05-12T10:00:00Z", "sess-1"]
 
     @pytest.mark.asyncio
-    async def test_resolved_identity_reaches_both_the_payload_and_the_observation_row(self) -> None:
+    @pytest.mark.parametrize("stale_attempt", [False, True])
+    async def test_resolved_identity_reaches_both_the_payload_and_the_observation_row(
+        self, stale_attempt: bool
+    ) -> None:
         # The row's `recording_subject_email` and the prompt's identity block are fed by one resolution step.
         # If it stops populating, the email silently goes NULL — breaking the pinned properties, the
         # `recording_subject` filter, and the `order_by` — while every scan still succeeds.
@@ -134,12 +136,25 @@ class TestFetchSessionEventsActivity:
                 },
             ),
         ):
+            # A fetch from an attempt a retry has since replaced must leave the retry's row alone.
+            attempt = observation.created_at - dt.timedelta(minutes=1) if stale_attempt else observation.created_at
             await fetch_session_events(
-                FetchSessionEventsInputs(observation_id=observation.id, team_id=scanner.team_id, session_id="sess-1")
+                FetchSessionEventsInputs(
+                    observation_id=observation.id,
+                    team_id=scanner.team_id,
+                    session_id="sess-1",
+                    attempt_created_at=attempt,
+                )
             )
 
         redis_client = get_async_client(settings.REPLAY_VISION_REDIS_URL)
         key = generate_state_key(label=StateActivitiesEnum.SESSION_EVENTS, state_id=str(observation.id))
+        await sync_to_async(observation.refresh_from_db)()
+        if stale_attempt:
+            # The Redis key is shared by every attempt, so the stale payload must not reach the retry's model call.
+            assert not await redis_client.exists(key)
+            assert observation.recording_subject_email is None
+            return
         stored = await get_data_class_from_redis(redis_client, key, target_class=ScannerLlmInputs)
         assert stored is not None
         assert stored.identity.person_email == "rene@customer.example"
@@ -147,7 +162,6 @@ class TestFetchSessionEventsActivity:
         assert stored.identity.person_organization == "Customer Co"
         assert stored.session_geoip == {"$geoip_country_code": "US", "$geoip_subdivision_1_code": "CA"}
 
-        await sync_to_async(observation.refresh_from_db)()
         assert observation.recording_subject_email == "rene@customer.example"
         assert observation.session_geoip == {"$geoip_country_code": "US", "$geoip_subdivision_1_code": "CA"}
 
@@ -519,7 +533,7 @@ class TestFetchSessionNetworkActivity:
             for i in range(700)
         ]
         with (
-            patch.object(mod, "list_blocks_async", AsyncMock(return_value=blocks)),
+            patch.object(mod, "list_recording_blocks", AsyncMock(return_value=blocks)),
             patch.object(mod, "_collect", AsyncMock(return_value=SessionNetworkPayload(captured=True))) as collect,
         ):
             payload = await mod._load_payload(team_id=1, session_id="sess-1")
@@ -660,7 +674,7 @@ class TestFetchSessionNetworkActivity:
         from products.replay_vision.backend.temporal.activities import fetch_session_network as mod
 
         with (
-            patch.object(mod, "list_blocks_async", AsyncMock(side_effect=RecordingDeletedError("deleted"))),
+            patch.object(mod, "list_recording_blocks", AsyncMock(side_effect=RecordingDeletedError("deleted"))),
             patch.object(mod, "_collect", AsyncMock()) as collect,
         ):
             payload = await mod._load_payload(team_id=1, session_id="sess-1")
@@ -678,7 +692,7 @@ class TestFetchSessionNetworkActivity:
             )
         ]
         with (
-            patch.object(mod, "list_blocks_async", AsyncMock(return_value=huge)),
+            patch.object(mod, "list_recording_blocks", AsyncMock(return_value=huge)),
             patch.object(mod, "_collect", AsyncMock()) as collect,
         ):
             payload = await mod._load_payload(team_id=1, session_id="sess-1")

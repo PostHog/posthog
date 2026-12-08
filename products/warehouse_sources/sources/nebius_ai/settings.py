@@ -26,6 +26,8 @@ class NebiusAIEndpointConfig:
     time_cursor_paginated: bool = False
     # Child endpoints listed once per fine-tuning job; `path` carries a `{job_id}` placeholder.
     per_fine_tuning_job: bool = False
+    # Dedicated endpoints are only served under `/v0`; everything else is OpenAI-compatible `/v1`.
+    api_prefix: str = "/v1"
     params: dict[str, Any] = field(default_factory=dict)
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
     should_sync_default: bool = True
@@ -79,6 +81,13 @@ NEBIUS_AI_ENDPOINTS: dict[str, NebiusAIEndpointConfig] = {
         path="/operations",
         partition_key="created_at",
         time_cursor_paginated=True,
+    ),
+    "dedicated_endpoints": NebiusAIEndpointConfig(
+        name="dedicated_endpoints",
+        path="/dedicated_endpoints",
+        partition_key="created_at",
+        paginated=False,
+        api_prefix="/v0",
     ),
 }
 

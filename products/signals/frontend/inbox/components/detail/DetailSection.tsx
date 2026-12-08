@@ -3,6 +3,10 @@ import { ReactNode, useState } from 'react'
 import { IconCollapse, IconExpand } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
+
+import { QuillDetailLine, QuillDetailSection } from './QuillDetailSection'
+
 interface DetailSectionProps {
     icon: ReactNode
     title: string
@@ -18,6 +22,7 @@ interface DetailSectionProps {
     summary?: ReactNode | ((open: boolean) => ReactNode)
     /** Interactive controls rendered outside the collapse toggle so they stay independently clickable. */
     rightSlot?: ReactNode
+    line?: QuillDetailLine | null
     children: ReactNode
     /** When set, the header toggles the body open/closed. */
     collapsible?: boolean
@@ -25,6 +30,8 @@ interface DetailSectionProps {
     defaultCollapsed?: boolean
     /** Called with the new collapsed state whenever the header toggle is pressed. */
     onToggleCollapsed?: (collapsed: boolean) => void
+    /** Start open on the Quill surface, where every line otherwise starts closed. Read only on mount. */
+    quillDefaultOpen?: boolean
 }
 
 /**
@@ -41,15 +48,34 @@ export function DetailSection({
     meta,
     summary,
     rightSlot,
+    line,
     children,
     collapsible = false,
     defaultCollapsed = false,
     onToggleCollapsed,
+    quillDefaultOpen = false,
 }: DetailSectionProps): JSX.Element {
     const [collapsed, setCollapsed] = useState(defaultCollapsed)
+    const quillSurface = useQuillSurface()
     const open = !collapsible || !collapsed
     const renderedMeta = typeof meta === 'function' ? meta(open) : meta
     const renderedSummary = typeof summary === 'function' ? summary(open) : summary
+
+    if (quillSurface) {
+        return (
+            <QuillDetailSection
+                title={title}
+                afterTitle={afterTitle}
+                line={line}
+                meta={meta}
+                rightSlot={rightSlot}
+                defaultOpen={quillDefaultOpen}
+                onToggleCollapsed={onToggleCollapsed}
+            >
+                {children}
+            </QuillDetailSection>
+        )
+    }
 
     const toggle = (): void => {
         const next = !collapsed

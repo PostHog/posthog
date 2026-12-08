@@ -14,7 +14,7 @@ from asgiref.sync import async_to_sync
 
 from posthog.dataclasses import frozen
 
-from products.replay_vision.backend.highlight_rank import current_ranks
+from products.replay_vision.backend.highlight_rank.rank_store import current_ranks
 from products.replay_vision.backend.highlight_rank_backfill import stored_vectors_between
 from products.replay_vision.backend.highlight_semantics import SemanticItem, assign_semantics_batch
 from products.replay_vision.backend.highlight_themes import name_theme, naming_candidates
@@ -86,7 +86,7 @@ def _backfill_slice(team_id: int, slice_rows: list[_Pending]) -> int:
     if late := [observation_id for observation_id in ids if observation_id not in vectors]:
         vectors |= stored_vectors_between(team_id, late, since, None)
         if missing := sum(observation_id not in vectors for observation_id in late):
-            logger.info("replay_vision.watch_semantics_backfill.no_vector", team_id=team_id, observations=missing)
+            logger.info("replay_vision.highlight_semantics_backfill.no_vector", team_id=team_id, observations=missing)
     by_scanner: dict[str, list[SemanticItem]] = defaultdict(list)
     for row in slice_rows:
         if row.observation_id in vectors:
@@ -107,5 +107,5 @@ def _name_suggestable_themes(team_id: int) -> int:
         try:
             named += async_to_sync(name_theme)(team_id, theme_id, now) is not None
         except Exception:
-            logger.exception("replay_vision.watch_semantics_backfill.naming_failed", team_id=team_id)
+            logger.exception("replay_vision.highlight_semantics_backfill.naming_failed", team_id=team_id)
     return named

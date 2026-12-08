@@ -9,11 +9,13 @@ import { Button, ButtonGroup, Popover, PopoverContent, PopoverTrigger } from '@p
 import { propertyDefinitionsModel } from '~/models/propertyDefinitionsModel'
 import { PropertyDefinitionType } from '~/types'
 
+import { FilterActionButtons } from '../bar/FilterActionButtons'
 import { FilterPillContent } from '../bar/FilterPillContent'
 import { type FilterControlProps, INCOMPLETE_LABEL } from '../filterDefinition'
 import { ConditionEditor } from './ConditionEditor'
 import type { PropertyFilterConfig, PropertyFilterValue, PropertyValues } from './propertyFilterSpec'
 import {
+    COHORT_OPERATORS,
     type OperatorOption,
     type PropertyCondition,
     describeCondition,
@@ -44,6 +46,7 @@ export function PropertyFilter({
     onChange,
     defaultOpen,
     values,
+    actions,
 }: FilterControlProps<PropertyFilterConfig, PropertyFilterValue> & { values?: PropertyValues }): JSX.Element {
     const { describeProperty } = useValues(propertyDefinitionsModel)
     const { key, source } = filter.config
@@ -51,9 +54,15 @@ export function PropertyFilter({
         () => (values ? (search: string, signal: AbortSignal) => values({ key, source }, search, signal) : undefined),
         [values, key, source]
     )
-    const options = operatorsFor(
-        describeProperty(key, source === 'person' ? PropertyDefinitionType.Person : PropertyDefinitionType.Event)
-    )
+    const options =
+        source === 'cohort'
+            ? COHORT_OPERATORS
+            : operatorsFor(
+                  describeProperty(
+                      key,
+                      source === 'person' ? PropertyDefinitionType.Person : PropertyDefinitionType.Event
+                  )
+              )
     const { drafts, editing, edit, editFirstIncomplete, change, add, remove } = useConditionDrafts(
         value,
         options[0].operator,
@@ -123,14 +132,17 @@ export function PropertyFilter({
                         <IconPlus />
                         And
                     </Button>
-                    <Button
-                        size="sm"
-                        variant="primary"
-                        data-attr="dashboard-v2-filter-done"
-                        onClick={() => changeOpen(false)}
-                    >
-                        Done
-                    </Button>
+                    <span className="PropertyFilter__actions">
+                        <FilterActionButtons actions={actions} onClose={() => changeOpen(false)} />
+                        <Button
+                            size="sm"
+                            variant="primary"
+                            data-attr="dashboard-v2-filter-done"
+                            onClick={() => changeOpen(false)}
+                        >
+                            Done
+                        </Button>
+                    </span>
                 </div>
             </PopoverContent>
         </Popover>

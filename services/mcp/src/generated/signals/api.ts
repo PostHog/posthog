@@ -377,6 +377,8 @@ export const signalsConfigCreateBodyImplementationRepositoriesItemMax = 255
 
 export const signalsConfigCreateBodyImplementationRepositoriesMax = 20
 
+export const signalsConfigCreateBodyAutoCloseInactiveReportsAfterDaysMin = 0
+
 export const SignalsConfigCreateBody = () => zod.object({
     autostart_enabled: zod
         .boolean()
@@ -519,6 +521,13 @@ export const SignalsConfigCreateBody = () => zod.object({
         .describe(
             "Whether anomaly scoring runs while the Product analytics source (analytics \/ anomaly_investigation) is on. Scoring checks this project's active trends insights for anomalies and writes the results as $anomaly_score events, which are not billed. True by default. False stops new scores and keeps alert signals; events written before stay. Turning the source off stops scoring whatever this value is, and turning the source on again keeps this value. Turning it on does not enroll a project that anomaly_scoring_available reports as not covered."
         ),
+    auto_close_inactive_reports_after_days: zod
+        .number()
+        .min(signalsConfigCreateBodyAutoCloseInactiveReportsAfterDaysMin)
+        .optional()
+        .describe(
+            'Days without activity after which PostHog closes an inbox report. 0 keeps inactive reports open. Accepted values: 0, 14. A report counts as active when a signal joined it, an agent or a person added to its work log, a person opened it, or one of its pull requests changed on GitHub. A closed report moves to the dismissed list with the reason `inactive`, and its open pull requests that PostHog opened are closed with a comment, except pull requests from work a person claimed. The report can be restored. A later signal about the same issue starts a new report. Reports written by a person are never closed this way. 14 by default for projects created on or after 2026-12-01, 0 by default for older projects.'
+        ),
 })
 
 /**
@@ -572,6 +581,7 @@ export const SignalsReportsListParams = () => zod.object({
 export const signalsReportsListQueryCountOnlyDefault = false
 export const signalsReportsListQueryExcludeMax = 100
 
+export const signalsReportsListQueryForYouFirstDefault = false
 export const signalsReportsListQueryIncludeSourceMetadataDefault = true
 export const signalsReportsListQueryIncludeUnlistedDefault = false
 export const signalsReportsListQueryLimitMax = 1000
@@ -631,6 +641,12 @@ export const SignalsReportsListQueryParams = () => zod.object({
         .optional()
         .describe(
             'Report ids to leave out of the results and counts, for example the reports a client already shows, as repeated parameters or comma-separated. The other reports keep their order. At most 100.'
+        ),
+    for_you_first: zod
+        .boolean()
+        .default(signalsReportsListQueryForYouFirstDefault)
+        .describe(
+            'Put the reports `view=for_you` returns before every other report, each part in the requested order. Lets a client that shows a For you group page through it before the rest. Defaults to false.'
         ),
     has_implementation_pr: zod
         .boolean()
@@ -1066,6 +1082,26 @@ export const SignalsReportsRetrieveParams = () => zod.object({
         .describe(
             "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
         ),
+})
+
+export const signalsReportsRetrieveQueryRelationshipsLimitDefault = 50
+export const signalsReportsRetrieveQueryRelationshipsLimitMax = 200
+
+export const signalsReportsRetrieveQueryRelationshipsOffsetDefault = 0
+export const signalsReportsRetrieveQueryRelationshipsOffsetMin = 0
+
+export const SignalsReportsRetrieveQueryParams = () => zod.object({
+    relationships_limit: zod
+        .number()
+        .min(1)
+        .max(signalsReportsRetrieveQueryRelationshipsLimitMax)
+        .default(signalsReportsRetrieveQueryRelationshipsLimitDefault)
+        .describe('How many links one page of `relationships` holds. Defaults to 50, at most 200.'),
+    relationships_offset: zod
+        .number()
+        .min(signalsReportsRetrieveQueryRelationshipsOffsetMin)
+        .default(signalsReportsRetrieveQueryRelationshipsOffsetDefault)
+        .describe("Where the page of `relationships` starts. Pass the previous page's `relationships.next_offset`."),
 })
 
 /**
@@ -2214,7 +2250,7 @@ export const SignalsReportsRankingOutcomesListParams = () => zod.object({
 })
 
 /**
- * Rank the project's inbox reports by how well they match a query, best match first. A hybrid search merges keyword matches on the title and summary with semantic matches on the report's meaning. Reports older than 3 months can match on keywords only. Returns at most 25 results, with no total count and no pages: rephrase the query for different results.
+ * Rank the project's inbox reports by how well they match a query, best match first. A hybrid search merges keyword matches on the title and summary with semantic matches on the report's meaning. Covers reports created in the last 30 days unless `created_after` sets an earlier start. Reports older than 3 months can match on keywords only. Returns at most 25 results, with no total count and no pages: rephrase the query for different results.
  * @summary Search inbox reports
  */
 export const SignalsReportsSearchParams = () => zod.object({
@@ -2237,7 +2273,9 @@ export const SignalsReportsSearchQueryParams = () => zod.object({
     created_after: zod.iso
         .datetime({ offset: true })
         .optional()
-        .describe('ISO 8601 datetime. Keeps reports created at or after this time.'),
+        .describe(
+            'ISO 8601 datetime. Keeps reports created at or after this time. Defaults to 30 days ago. Pass an earlier time to search older reports.'
+        ),
     include_unlisted: zod
         .boolean()
         .default(signalsReportsSearchQueryIncludeUnlistedDefault)
@@ -3149,6 +3187,9 @@ export const signalsScoutConfigUpdateBodyReportActionsMax = 2
 export const signalsScoutConfigUpdateBodyMaxReportActionsPerDayMin = 0
 export const signalsScoutConfigUpdateBodyMaxReportActionsPerDayMax = 20
 
+export const signalsScoutConfigUpdateBodySpendLimitUsdMin = 0.01
+export const signalsScoutConfigUpdateBodySpendLimitUsdExclusiveMax = 100000000
+
 export const signalsScoutConfigUpdateBodyPrecheckQueryMax = 10000
 
 export const signalsScoutConfigUpdateBodySuggestionIdMax = 64
@@ -3379,6 +3420,23 @@ export const SignalsScoutConfigUpdateBody = () => zod
             .optional()
             .describe(
                 "Report actions this scout may start per rolling 24 hours, across all its runs. Defaults to 3. Only the person the scout's runs act as can raise it. A project admin can lower it."
+            ),
+        spend_limit_usd: zod
+            .number()
+            .min(signalsScoutConfigUpdateBodySpendLimitUsdMin)
+            .lt(signalsScoutConfigUpdateBodySpendLimitUsdExclusiveMax)
+            .nullish()
+            .describe(
+                'The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts and never during a run, so the scout can go over it by the cost of one run. Set it together with `spend_limit_window`, or set both to null.'
+            ),
+        spend_limit_window: zod
+            .union([
+                zod.enum(['day', 'week', 'month']).describe('\* `day` - Day\n\* `week` - Week\n\* `month` - Month'),
+                zod.null(),
+            ])
+            .optional()
+            .describe(
+                'The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.\n\n\* `day` - Day\n\* `week` - Week\n\* `month` - Month'
             ),
         precheck_query: zod
             .string()
@@ -4340,6 +4398,8 @@ export const signalsScoutEditReportBodyTitleMax = 300
 
 export const signalsScoutEditReportBodySummaryMax = 20000
 
+export const signalsScoutEditReportBodyBriefMax = 2000
+
 export const signalsScoutEditReportBodyAppendNoteMax = 10000
 
 export const signalsScoutEditReportBodyAppendEvidenceItemDescriptionMax = 4000
@@ -4446,6 +4506,13 @@ export const SignalsScoutEditReportBody = () => zod
             .nullish()
             .describe(
                 'Optional new summary. Markdown is supported (headings, lists, code, links; images are not rendered); lead with one plain declarative sentence — it becomes the inbox card headline. A heading, or a bold label on a line of its own with a blank line above it, marks a section that a threaded Slack delivery splits into its own reply. The pipeline may later re-research and overwrite it.'
+            ),
+        brief: zod
+            .string()
+            .max(signalsScoutEditReportBodyBriefMax)
+            .nullish()
+            .describe(
+                'Optional new brief. Omit it (or send null) to keep the stored brief, and send an empty string to clear it. When you rewrite the summary of a report that has a brief, check that the brief still matches and send a new one if it does not. One or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. A Slack post of the report leads with it. Plain text on one line: markdown and links are not rendered, and line breaks are joined into one line. Leave out your own name, the run date, and openers such as `Summary for`. The report stores at most 280 characters. A longer brief is left out, not cut, the rest of the report is stored, and `quality_hints` says so.'
             ),
         append_note: zod
             .string()
@@ -4878,6 +4945,8 @@ export const signalsScoutEmitReportBodyTagsMax = 10
 
 export const signalsScoutEmitReportBodyIdempotencyKeyMax = 200
 
+export const signalsScoutEmitReportBodyBriefMax = 2000
+
 export const SignalsScoutEmitReportBody = () => zod
     .object({
         title: zod
@@ -5199,9 +5268,16 @@ export const SignalsScoutEmitReportBody = () => zod
             .describe(
                 "Optional name for this emission, unique within a scout's run or within a person's own reports. Reuse it verbatim to retry a call whose outcome you don't know (a timeout, a dropped connection): the retry returns the report the first call authored, with `idempotent_replay` true, instead of a second report. Omit it and the report's own content is the key, which covers a retry of the identical call — pass one when a retry might reword the report."
             ),
+        brief: zod
+            .string()
+            .max(signalsScoutEmitReportBodyBriefMax)
+            .nullish()
+            .describe(
+                'Optional. One or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. A Slack post of the report leads with it. Plain text on one line: markdown and links are not rendered, and line breaks are joined into one line. Leave out your own name, the run date, and openers such as `Summary for`. The report stores at most 280 characters. A longer brief is left out, not cut, the rest of the report is stored, and `quality_hints` says so.'
+            ),
     })
     .describe(
-        'Request body for the scout `emit-report` action and the inbox report `create` action. A scout run is\ntaken from the URL path; a person is the authenticated caller.'
+        'Request body for the scout `emit-report` action. Only scouts write a brief for now, so the inbox\nreport `create` action takes the base body without it.'
     )
 
 /**

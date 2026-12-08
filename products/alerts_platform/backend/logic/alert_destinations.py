@@ -123,7 +123,7 @@ def create_alert_destinations(
         configuration = (
             PlatformAlertConfiguration.objects.for_team(team_id).select_for_update().get(id=configuration_id)
         )
-        _refuse_incidents_the_source_never_sends(configuration.source_kind, destinations)
+        _refuse_incidents_the_source_never_sends(configuration.source_kind, configuration.alert_kind, destinations)
         _refuse_duplicates(team_id, configuration.id, destinations, hog_function_groups)
         rows = [
             AlertDestination.objects.for_team(team_id).create(
@@ -234,6 +234,21 @@ def standalone_destination_counts(*, team_id: int, public_ids: Collection[UUID])
     These are the destinations a source that counts its HogFunctions misses. A row that copies a live
     HogFunction is that HogFunction's destination, by the rule delivery skips it with. Subscriber rows
     are left out, because a source counts its subscribers apart. One read for the whole page."""
+    return {
+        public_id: len(types)
+        for public_id, types in _standalone_destination_types(team_id=team_id, public_ids=public_ids).items()
+    }
+
+
+def standalone_destination_types(*, team_id: int, public_ids: Collection[UUID]) -> dict[UUID, frozenset[str]]:
+    """The types of the rows `standalone_destination_counts` counts, by the alert's public id."""
+    return {
+        public_id: frozenset(types)
+        for public_id, types in _standalone_destination_types(team_id=team_id, public_ids=public_ids).items()
+    }
+
+
+def _standalone_destination_types(*, team_id: int, public_ids: Collection[UUID]) -> dict[UUID, list[str]]:
     if not public_ids:
         return {}
     # The caller names the team, as `native_configuration_ids_by_source_config` takes it: a page of
@@ -256,12 +271,11 @@ def standalone_destination_counts(*, team_id: int, public_ids: Collection[UUID])
     copies = copies_of_live_hog_functions(
         team_id=team_id, copied_by_row={row.id: tuple(row.legacy_hog_function_ids or ()) for row in rows}
     )
-    counts: dict[UUID, int] = {}
+    types: dict[UUID, list[str]] = {}
     for row in rows:
         if row.id not in copies:
-            public_id = public_by_configuration[row.configuration_id]
-            counts[public_id] = counts.get(public_id, 0) + 1
-    return counts
+            types.setdefault(public_by_configuration[row.configuration_id], []).append(row.type)
+    return types
 
 
 def has_incident_destination(*, team_id: int, configuration_id: UUID) -> bool:
@@ -424,10 +438,12 @@ def _names_subscribers(row: AlertDestination) -> bool:
     return row.type == DestinationType.IN_APP or (row.type == DestinationType.EMAIL and "email_user_ids" in row.config)
 
 
-def _refuse_incidents_the_source_never_sends(source_kind: str, destinations: Sequence[NewAlertDestination]) -> None:
+def _refuse_incidents_the_source_never_sends(
+    source_kind: str, alert_kind: str, destinations: Sequence[NewAlertDestination]
+) -> None:
     # A source with no incident events never opens or resolves an incident, so an incident manager on
     # its alert would be saved and never hear anything.
-    spec = source_configs.spec(SourceKind(source_kind))
+    spec = source_configs.spec(SourceKind(source_kind), alert_kind)
     if spec is None or spec.incident_event_ids is not None:
         return
     for destination in destinations:
