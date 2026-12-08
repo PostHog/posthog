@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { handleAuthorize } from '@/handlers/authorize'
 import { handleCallback } from '@/handlers/callback'
+import { handleRevoke } from '@/handlers/passthrough'
 import { handleToken } from '@/handlers/token'
 import { hashKey, putPendingCallback } from '@/lib/kv'
 
@@ -264,5 +265,43 @@ describe('a client shared by users in both regions', () => {
         expect(new URL(response.headers.get('location')!).searchParams.get('error')).toBe('access_denied')
         const puts = vi.mocked(kv.put).mock.calls.map(([key]) => key as string)
         expect(puts.some((key) => key.startsWith('code_route:'))).toBe(false)
+    })
+
+    it.each([
+        ['no region selection', null],
+        ['a selection for the other region', 'us'],
+    ])('revokes an EU token in EU with %s', async (_, selection) => {
+        if (selection) {
+            await kv.put(`region:${await hashKey(PROXY_CLIENT_ID)}`, selection)
+        }
+        const revoked: string[] = []
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+                const region: Region = new URL(String(input)).hostname.startsWith('eu.') ? 'eu' : 'us'
+                const body = new URLSearchParams(String(init?.body ?? ''))
+                const expectedClient = region === 'eu' ? MAPPING.eu_client_id : MAPPING.us_client_id
+                if (body.get('client_id') !== expectedClient) {
+                    return new Response(JSON.stringify({ error: 'invalid_client' }), { status: 401 })
+                }
+                // A region answers 200 whether or not it issued the token.
+                if (region === 'eu') {
+                    revoked.push(body.get('token')!)
+                }
+                return new Response(null, { status: 200 })
+            })
+        )
+
+        const response = await handleRevoke(
+            new Request('https://oauth.posthog.com/oauth/revoke/', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({ client_id: PROXY_CLIENT_ID, token: 'rt_eu' }).toString(),
+            }),
+            kv
+        )
+
+        expect(response.status).toBe(200)
+        expect(revoked).toEqual(['rt_eu'])
     })
 })

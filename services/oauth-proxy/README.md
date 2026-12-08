@@ -21,7 +21,7 @@ The one exception is the OpenID Connect ID token: the worker verifies the region
 | `GET`  | `/oauth/authorize`, `/authorize`          | Region picker page, then redirect to the regional authorize endpoint               |
 | `GET`  | `/oauth/callback/<regional_client_id>`    | Receives the regional callback and forwards it to the client's `redirect_uri`      |
 | `POST` | `/oauth/token`, `/token`                  | Token exchange, routed by region                                                   |
-| `POST` | `/oauth/revoke`                           | Routed by `client_id`, falls back to trying both regions                           |
+| `POST` | `/oauth/revoke`                           | Sent to both regions, each with its own `client_id` for a proxy-registered client  |
 | `POST` | `/oauth/introspect`                       | US first, then EU (a 200 with `active: false` counts as a miss)                    |
 | `GET`  | `/oauth/userinfo`                         | Tries both regions with the bearer token                                           |
 | `GET`  | `/oauth/scopes`                           | The grantable API scopes and what each covers, fetched from US (10m cache)         |

@@ -1,7 +1,7 @@
 import { POSTHOG_EU_BASE_URL, POSTHOG_US_BASE_URL, type Region } from '@/lib/constants'
 import { type SigningKeyEnv, proxyJwks } from '@/lib/idtoken'
-import { getClientMapping, getRegionSelection } from '@/lib/kv'
-import { proxyPostWithClientId, proxyToRegion, tryBothRegions } from '@/lib/proxy'
+import { getClientMapping, resolveMappingRewrite } from '@/lib/kv'
+import { preferClientError, proxyPostWithClientId, proxyToRegion, tryBothRegions } from '@/lib/proxy'
 import { errorResponse } from '@/lib/validation'
 
 /**
@@ -14,10 +14,10 @@ const JWKS_CACHE_TTL_MS = 600 * 1000
 let cachedJwks: { body: string; cachedUntil: number } | null = null
 
 /**
- * Revoke token — route to the correct region based on client_id, fallback to try-both.
+ * Revoke token in both regions, each with its own client_id for a client registered through the proxy.
  */
 export async function handleRevoke(request: Request, kv: KVNamespace): Promise<Response> {
-    return routeByClientId(request, kv, '/oauth/revoke/')
+    return revokeInBothRegions(request, kv, '/oauth/revoke/')
 }
 
 /**
@@ -148,7 +148,7 @@ function jwksResponse(body: string, complete = true): Response {
     })
 }
 
-async function routeByClientId(request: Request, kv: KVNamespace, path: string): Promise<Response> {
+async function revokeInBothRegions(request: Request, kv: KVNamespace, path: string): Promise<Response> {
     const body = await request.text()
 
     const contentType = request.headers.get('content-type') || ''
@@ -173,19 +173,38 @@ async function routeByClientId(request: Request, kv: KVNamespace, path: string):
             body,
         })
 
-    if (clientId) {
-        const region = await getRegionSelection(kv, clientId)
-        if (region) {
-            const mapping = await getClientMapping(kv, clientId)
-            if (mapping) {
-                const regionalClientId = region === 'eu' ? mapping.eu_client_id : mapping.us_client_id
-                if (regionalClientId) {
-                    return proxyPostWithClientId(rebuild(), region, path, clientId, regionalClientId)
-                }
-            }
+    const mapping = clientId ? await getClientMapping(kv, clientId) : null
+
+    const revokeIn = (region: Region): Promise<Response> => {
+        const rewrite = mapping ? resolveMappingRewrite(mapping, region) : null
+        if (clientId && rewrite) {
+            return proxyPostWithClientId(
+                rebuild(),
+                region,
+                path,
+                clientId,
+                rewrite.regionalClientId,
+                undefined,
+                rewrite.clientSecretRewrite
+            )
         }
+        return proxyToRegion(rebuild(), region, path)
     }
 
-    const { response } = await tryBothRegions(rebuild(), path)
-    return response
+    // A region answers 200 for a token it never issued (RFC 7009 §2.2), so no region hint or
+    // first success proves the token is gone: only the issuing region can revoke it.
+    const [us, eu] = await Promise.all([revokeIn('us'), revokeIn('eu')])
+    return pickRevokeResponse(us, eu)
+}
+
+/**
+ * A 5xx means that region may still hold the token, so it wins and the client retries.
+ * Otherwise a 200 wins over a 4xx from the region where the client is not registered.
+ */
+function pickRevokeResponse(us: Response, eu: Response): Response {
+    const unavailable = [us, eu].find((response) => response.status >= 500)
+    if (unavailable) {
+        return unavailable
+    }
+    return us.ok ? us : eu.ok ? eu : preferClientError(us, eu)
 }
