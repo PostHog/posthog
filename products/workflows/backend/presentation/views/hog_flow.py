@@ -2273,6 +2273,16 @@ class HogFlowActionSerializer(serializers.Serializer):
                 }
             )
 
+    def _validate_webhook_url(self, action_id: Optional[str], template_id: str, inputs: dict[str, Any]) -> None:
+        accepted_template_id, accepted_inputs = (self.context.get("accepted_action_inputs") or {}).get(
+            action_id, ("", {})
+        )
+        webhook_error = webhook_url_error(
+            template_id, inputs, stored_inputs=[accepted_inputs] if accepted_template_id == template_id else []
+        )
+        if webhook_error:
+            raise serializers.ValidationError({"inputs": {"webhookUrl": webhook_error}})
+
     def _validate_create_task_action(self, inputs: dict) -> None:
         """Save-time checks for the "Create AI task" step beyond input shape: whether the
         chosen connectors, model and repository are actually usable, and the parallel-run
@@ -2938,16 +2948,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                 else:
                     function_config_serializer.is_valid(raise_exception=True)
                     data["config"]["inputs"] = function_config_serializer.validated_data["inputs"]
-                    accepted_template_id, accepted_inputs = (self.context.get("accepted_action_inputs") or {}).get(
-                        data.get("id"), ("", {})
-                    )
-                    webhook_error = webhook_url_error(
-                        template_id,
-                        data["config"]["inputs"],
-                        stored_inputs=[accepted_inputs] if accepted_template_id == template_id else [],
-                    )
-                    if webhook_error:
-                        raise serializers.ValidationError({"inputs": {"webhookUrl": webhook_error}})
+                    self._validate_webhook_url(data.get("id"), template_id, data["config"]["inputs"])
 
                 if not is_draft:
                     _reject_empty_required_lists(input_schema, data["config"].get("inputs") or {})
