@@ -65,7 +65,7 @@ def remove_person_from_static_cohort_in_clickhouse(
             UUID(person_uuid),
             cohort_id,
             team_id=team_id,
-            row_ids=None if row_ids is None else [UUID(row_id) for row_id in row_ids],
+            row_ids=row_ids,
         )
     except (ServerException, RedisError) as err:
         if isinstance(err, ServerException) and err.code != TOO_MANY_MUTATIONS:

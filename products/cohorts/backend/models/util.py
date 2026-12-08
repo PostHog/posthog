@@ -856,7 +856,7 @@ def insert_static_cohort(person_uuids: Sequence[Optional[uuid.UUID]], cohort_id:
 
 
 def remove_person_from_static_cohort(
-    person_uuid: uuid.UUID, cohort_id: int, *, team_id: int, row_ids: Sequence[uuid.UUID] | None = None
+    person_uuid: uuid.UUID, cohort_id: int, *, team_id: int, row_ids: Sequence[str] | None = None
 ) -> None:
     """Delete the person's rows, or only the rows in `row_ids` when the caller gives them.
 
@@ -864,11 +864,11 @@ def remove_person_from_static_cohort(
     """
     if row_ids is None:
         remove_people_from_static_cohort([person_uuid], cohort_id, team_id=team_id)
-    elif row_ids:
+    else:
         _delete_from_static_cohort(
             DELETE_STATIC_COHORT_ROWS,
             {
-                "row_ids": [str(row_id) for row_id in row_ids],
+                "row_ids": list(row_ids),
                 "person_id": str(person_uuid),
                 "cohort_id": cohort_id,
                 "team_id": team_id,
@@ -878,13 +878,13 @@ def remove_person_from_static_cohort(
         )
 
 
-def get_static_cohort_row_ids(person_uuid: uuid.UUID, cohort_id: int, *, team_id: int) -> list[uuid.UUID]:
+def get_static_cohort_row_ids(person_uuid: uuid.UUID, cohort_id: int, *, team_id: int) -> list[str]:
     tag_queries(product=ProductKey.COHORTS, cohort_id=cohort_id, team_id=team_id, feature=Feature.COHORT)
     rows = sync_execute(
         SELECT_STATIC_COHORT_ROW_IDS,
         {"person_id": str(person_uuid), "cohort_id": cohort_id, "team_id": team_id},
     )
-    return [row[0] for row in rows]
+    return [str(row[0]) for row in rows]
 
 
 def remove_people_from_static_cohort(

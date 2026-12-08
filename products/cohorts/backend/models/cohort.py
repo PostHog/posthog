@@ -1248,15 +1248,16 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         if insert_in_clickhouse:
             # An explicit addition undoes an earlier removal, so a repair must not delete these members.
             removed_uuids = clear_static_cohort_member_removals(cohort_id=self.pk, person_uuids=person_uuids)
-            existing_uuids = self._get_existing_ch_member_uuids(person_uuids, team_id, PERSON_STATIC_COHORT_TABLE)
             # A removed member's existing row may still have a delete pending, so the member gets a row of its own.
             # The pending delete removes only the rows that existed at the removal. Without the marks, every
             # existing member gets a new row.
-            new_uuids = [
-                UUID(u) for u in person_uuids if u not in existing_uuids or removed_uuids is None or u in removed_uuids
-            ]
+            if removed_uuids is None:
+                new_uuids = person_uuids
+            else:
+                existing_uuids = self._get_existing_ch_member_uuids(person_uuids, team_id, PERSON_STATIC_COHORT_TABLE)
+                new_uuids = [u for u in person_uuids if u not in existing_uuids or u in removed_uuids]
             if new_uuids:
-                insert_static_cohort(new_uuids, self.pk, team_id=team_id)
+                insert_static_cohort([UUID(u) for u in new_uuids], self.pk, team_id=team_id)
 
         insert_cohort_members(team_id, self.pk, person_ids, self.version, _skip_ownership_check=True)
 
@@ -1348,7 +1349,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                     # Without the mark, an addition cannot tell that this row has a delete pending, and the
                     # background delete cannot tell that the person was added back.
                     raise StaticCohortRemovalBusy() from err
-                row_ids = [str(row_id) for row_id in get_static_cohort_row_ids(person.uuid, self.pk, team_id=team_id)]
+                row_ids = get_static_cohort_row_ids(person.uuid, self.pk, team_id=team_id)
                 remove_person_from_static_cohort_in_clickhouse.delay(
                     team_id=team_id,
                     cohort_id=self.id,
