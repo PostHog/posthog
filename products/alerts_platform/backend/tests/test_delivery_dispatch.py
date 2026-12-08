@@ -471,7 +471,14 @@ SEND_OUTCOMES = [
 class TestDeliveryTelemetry(SimpleTestCase):
     def test_an_outcome_is_keyed_to_alerts_rather_than_to_hog_functions(self) -> None:
         with patch("products.alerts_platform.backend.delivery.telemetry.get_producer") as producer:
-            record_delivery(team_id=2, configuration_id="cfg-1", provider="slack", destination_id=None, succeeded=True)
+            record_delivery(
+                source=SourceKind.LOGS,
+                team_id=2,
+                configuration_id="cfg-1",
+                provider="slack",
+                destination_id=None,
+                succeeded=True,
+            )
 
         [metrics] = [c.kwargs["data"] for c in producer.return_value.produce.call_args_list]
         assert metrics["app_source"] == "alert"
@@ -483,6 +490,7 @@ class TestDeliveryTelemetry(SimpleTestCase):
     def _send_twice(succeeded: bool, error: str | None) -> None:
         for _ in range(2):
             record_delivery(
+                source=SourceKind.LOGS,
                 team_id=2,
                 configuration_id="cfg-1",
                 provider="slack",
@@ -521,8 +529,29 @@ class TestDeliveryTelemetry(SimpleTestCase):
         ] * 2
         assert logs[0]["instance_id"] != logs[1]["instance_id"]
 
+    def test_an_organization_alerts_send_writes_nothing_project_members_can_query(self) -> None:
+        with patch("products.alerts_platform.backend.delivery.telemetry.get_producer") as producer:
+            record_delivery(
+                source=SourceKind.BILLING,
+                team_id=2,
+                configuration_id="cfg-1",
+                provider="slack",
+                destination_id="fn-1",
+                succeeded=False,
+                error="channel_not_found",
+            )
+
+        producer.return_value.produce.assert_not_called()
+
     def test_a_broken_producer_does_not_fail_a_send_that_already_happened(self) -> None:
         with patch(
             "products.alerts_platform.backend.delivery.telemetry.get_producer", side_effect=RuntimeError("down")
         ):
-            record_delivery(team_id=2, configuration_id="cfg-1", provider="slack", destination_id=None, succeeded=True)
+            record_delivery(
+                source=SourceKind.LOGS,
+                team_id=2,
+                configuration_id="cfg-1",
+                provider="slack",
+                destination_id=None,
+                succeeded=True,
+            )

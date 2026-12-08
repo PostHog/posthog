@@ -350,6 +350,7 @@ def deliver_evaluation(request: AlertDeliveryRequest) -> DeliveryOutcome:
                 # Fails before a send starts, where `deliver` counts its failures, so it is counted here.
                 for _ in transitions:
                     record_delivery(
+                        source=request.source,
                         team_id=request.team_id,
                         configuration_id=request.configuration_id,
                         provider=WebhookTransport.provider,

@@ -18,12 +18,8 @@ if TYPE_CHECKING:
 with workflow.unsafe.imports_passed_through():
     from posthog.temporal.common.utils import close_db_connections
 
-    from products.alerts_platform.backend.facade.contracts import (
-        RECORD_OUTCOMES_ACTIVITY,
-        SourceBatchEvaluation,
-        SourceEvaluationInputs,
-        SourceOutcomeInputs,
-    )
+    from products.alerts_platform.backend.facade.contracts import SourceBatchEvaluation, SourceEvaluationInputs
+    from products.alerts_platform.backend.facade.temporal import record_and_start_deliveries
 
 WORKFLOW_NAME = "billing-alert-platform-evaluate"
 
@@ -32,7 +28,8 @@ EVALUATE_START_TO_CLOSE = dt.timedelta(seconds=60)
 EVALUATE_SCHEDULE_TO_CLOSE = EVALUATE_START_TO_CLOSE + dt.timedelta(seconds=20)
 RECORD_START_TO_CLOSE = dt.timedelta(seconds=8)
 RECORD_SCHEDULE_TO_CLOSE = dt.timedelta(seconds=12)
-# What the source needs from its binding's `evaluation_timeout`.
+# The platform's record timeouts, which `record_and_start_deliveries` uses. What the source needs from its
+# binding's `evaluation_timeout`.
 EVALUATION_BUDGET = EVALUATE_SCHEDULE_TO_CLOSE + RECORD_SCHEDULE_TO_CLOSE
 
 
@@ -50,8 +47,7 @@ def evaluate_billing_alerts_activity(inputs: SourceEvaluationInputs) -> SourceBa
 
 @workflow.defn(name=WORKFLOW_NAME)
 class BillingAlertPlatformEvaluateWorkflow(PostHogWorkflow):
-    """Evaluates one batch key and records what it decided. Delivers nothing, and writes only the
-    shared platform's own rows: billing's own stack owns the billing tables."""
+    """Evaluates one batch key, records what it decided, and starts the deliveries it asked for."""
 
     inputs_cls = SourceEvaluationInputs
 
@@ -65,16 +61,7 @@ class BillingAlertPlatformEvaluateWorkflow(PostHogWorkflow):
             schedule_to_close_timeout=EVALUATE_SCHEDULE_TO_CLOSE,
             retry_policy=RetryPolicy(maximum_attempts=1),
         )
-        if not evaluation.outcomes:
-            return 0
-        return await workflow.execute_activity(
-            RECORD_OUTCOMES_ACTIVITY,
-            SourceOutcomeInputs(team_id=inputs.batch_key.team_id, cutoff=inputs.cutoff, outcomes=evaluation.outcomes),
-            start_to_close_timeout=RECORD_START_TO_CLOSE,
-            schedule_to_close_timeout=RECORD_SCHEDULE_TO_CLOSE,
-            retry_policy=RetryPolicy(maximum_attempts=3),
-            result_type=int,
-        )
+        return await record_and_start_deliveries(inputs, evaluation)
 
 
 PLATFORM_EVALUATION_WORKFLOWS = [BillingAlertPlatformEvaluateWorkflow]

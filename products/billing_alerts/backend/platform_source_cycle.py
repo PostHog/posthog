@@ -5,7 +5,8 @@ compares it with the alert's threshold. The platform's default lifecycle decides
 means, and the platform's interval schedule decides when the next check runs. A failed check needs
 no retry of its own, because the next check reads the same running total.
 
-This decides what the platform would have said and delivers nothing.
+The platform delivers what a check announced to the alert's own destinations, worded by
+`platform_wording`.
 
 The platform row holds everything a check reads: the metric in `source_config`, the threshold in
 its condition, and `enabled` and the mute on the row itself.
@@ -25,12 +26,14 @@ from posthog.models import Organization
 
 from products.alerts_platform.backend.facade.api import due_checks, slot_of
 from products.alerts_platform.backend.facade.contracts import (
+    AlertDeliveryRequest,
     PlatformAlertCheckInput,
     PlatformAlertOutcome,
     SkipReason,
     SourceBatchEvaluation,
     SourceKind,
 )
+from products.alerts_platform.backend.facade.grouping import delivery_parts
 from products.alerts_platform.backend.facade.lifecycle import (
     NOTIFICATION_EVENT_KINDS,
     PLATFORM_DEFAULT_ALERT_POLICY,
@@ -58,6 +61,7 @@ from products.billing_alerts.backend.logic.evaluator import (
     fetch_billing_status,
 )
 from products.billing_alerts.backend.platform_source_config import BillingPlatformAlertConfig
+from products.billing_alerts.backend.platform_wording import EVENT_IDS_BY_KIND, alert_url
 
 logger = structlog.get_logger(__name__)
 
@@ -119,18 +123,45 @@ def evaluate_billing_batch(team_id: int, slot: str, cutoff: datetime) -> SourceB
             if lag_ms > 0:
                 safe_record(record_scheduler_lag, SOURCE, lag_ms)
 
-    outcomes = tuple(_decide(check, cutoff, billing_status) for check in checks)
-    return _within_payload_bound(outcomes, team_id)
+    decided = []
+    for check in checks:
+        outcome = _decide(check, cutoff, billing_status)
+        decided.append((outcome, _request(check, outcome)))
+    return _within_payload_bound(decided, team_id)
 
 
-def _within_payload_bound(outcomes: tuple[PlatformAlertOutcome, ...], team_id: int) -> SourceBatchEvaluation:
-    """The outcomes that fit the platform's batch payload bound. A check left out keeps its due time,
-    so a later tick evaluates it again. Billing fetches once per organization, so evaluating the
-    whole batch before trimming costs no extra billing call."""
+def _request(check: PlatformAlertCheckInput, recorded: PlatformAlertOutcome) -> AlertDeliveryRequest | None:
+    """The delivery for an outcome that announced a kind a billing destination can hear, else None.
+
+    No incident actions: billing destinations are chat and webhook only.
+    """
+    announced = recorded.failure or recorded.groups[0]
+    if announced.kind.value not in EVENT_IDS_BY_KIND:
+        return None
+    return AlertDeliveryRequest(
+        source=SourceKind.BILLING,
+        team_id=check.team_id,
+        configuration_id=str(check.id),
+        evaluation_key=recorded.evaluation_key,
+        destination_alert_id=str(check.destination_alert_id),
+        event_ids_by_kind=EVENT_IDS_BY_KIND,
+        source_alert_url=alert_url(),
+        owned_by_platform=check.owned_by_platform,
+        parts=delivery_parts(recorded),
+    )
+
+
+def _within_payload_bound(
+    decided: list[tuple[PlatformAlertOutcome, AlertDeliveryRequest | None]], team_id: int
+) -> SourceBatchEvaluation:
+    """The outcomes and deliveries that fit the platform's batch payload bound. A check left out keeps
+    its due time, so a later tick evaluates it again. Billing fetches once per organization, so
+    evaluating the whole batch before trimming costs no extra billing call."""
     kept: list[PlatformAlertOutcome] = []
+    deliveries: list[AlertDeliveryRequest] = []
     spent = 0
-    for outcome in outcomes:
-        size = payload_bytes(outcome)
+    for outcome, delivery in decided:
+        size = payload_bytes(outcome) + (payload_bytes(delivery) if delivery is not None else 0)
         if size > MAX_BATCH_PAYLOAD_BYTES:
             # It never fits, so it would stay due forever without anyone seeing why.
             logger.error(
@@ -145,7 +176,9 @@ def _within_payload_bound(outcomes: tuple[PlatformAlertOutcome, ...], team_id: i
             continue
         spent += size
         kept.append(outcome)
-    deferred = len(outcomes) - len(kept)
+        if delivery is not None:
+            deliveries.append(delivery)
+    deferred = len(decided) - len(kept)
     if deferred:
         logger.warning(
             "Deferred billing alert checks over the batch payload byte budget",
@@ -155,7 +188,7 @@ def _within_payload_bound(outcomes: tuple[PlatformAlertOutcome, ...], team_id: i
             budget_bytes=MAX_BATCH_PAYLOAD_BYTES,
         )
         safe_record(increment_checks_deferred, SOURCE, deferred)
-    return SourceBatchEvaluation(outcomes=tuple(kept), deliveries=(), omitted=deferred)
+    return SourceBatchEvaluation(outcomes=tuple(kept), deliveries=tuple(deliveries), omitted=deferred)
 
 
 def _decide(

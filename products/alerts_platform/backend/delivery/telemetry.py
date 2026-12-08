@@ -23,6 +23,8 @@ from posthog.kafka_client.topics import KAFKA_APP_METRICS2, KAFKA_LOG_ENTRIES
 from posthog.models.event.util import format_clickhouse_timestamp
 from posthog.temporal.common.logger import get_produce_only_logger
 
+from products.alerts_platform.backend.facade.contracts import ORGANIZATION_SOURCE_KINDS, SourceKind
+
 ALERT_APP_SOURCE: Final = "alert"
 # `log_source_id` is the destination HogFunction id. `instance_id` is unique per send, because `log_entries`
 # is a ReplacingMergeTree and two sends with the same key and microsecond would collapse into one row.
@@ -36,6 +38,7 @@ _send_logger = get_produce_only_logger(__name__)
 
 def record_delivery(
     *,
+    source: SourceKind,
     team_id: int,
     configuration_id: str,
     provider: str,
@@ -48,6 +51,10 @@ def record_delivery(
     `error` reaches the person who owns the alert, so it must already be safe to show: a
     transport's own refusal text or an exception class name, never a raw exception message.
     """
+    # Both tables are readable by anyone who can query the home team, and an organization's alerts
+    # are for its admins only, like their activity log.
+    if source in ORGANIZATION_SOURCE_KINDS:
+        return
     timestamp = dt.datetime.now(dt.UTC)
     payload = {
         "team_id": team_id,
