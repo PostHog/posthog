@@ -27,15 +27,18 @@ class TestMailtrapTemplates(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("invalid", "<p>{{#each items}}never closed</p>", "isn't valid Handlebars"),
-            ("too_many_tags", "<p>{{a}}</p>" * 20_001, "too large to convert"),
-            ("too_long", "<p>" + "x" * 1_000_001 + "{{a}}</p>", "too large to convert"),
+            ("invalid", "<p>{{#each items}}SECRET never closed</p>", "isn't valid Handlebars"),
+            ("too_many_tags", "<p>{{#if ok}}SECRET{{/if}}</p>" + "<p>{{a}}</p>" * 20_001, "too large to convert"),
+            ("too_long", "<p>{{#if ok}}SECRET{{/if}}" + "x" * 1_000_001 + "</p>", "too large to convert"),
+            ("unconverted_condition", "<p>{{#if access.first}}SECRET{{/if}}</p>", "a `#if` block"),
         ]
     )
-    def test_a_template_that_cant_convert_stays_as_text_and_says_so(self, _name: str, html: str, note: str) -> None:
-        converted = convert_template({"subject": "s", "body_html": html})
-        assert "{%" not in converted.html.replace('{{ "{{" }}', "")
-        assert any(note in text for text in converted.notes)
+    def test_a_template_that_cant_convert_is_not_sendable(self, _name: str, html: str, note: str) -> None:
+        converted = convert_template({"subject": "s", "body_html": html, "body_text": "SECRET"})
+
+        # As written, every branch would reach every recipient, so nothing of the template is left to send.
+        assert converted.skip_reason and note in converted.skip_reason
+        assert "SECRET" not in converted.subject + converted.html + converted.text
 
     @parameterized.expand(
         [
@@ -93,7 +96,7 @@ class TestMailtrapTemplates(SimpleTestCase):
 
         # Notes reach the run's results and the template's description, and a tag's arguments can hold private values.
         notes = " ".join(converted.notes)
-        assert "sk_live_SECRET123" not in notes and "sk_live_SECRET123" not in " ".join(converted.unconverted_blocks)
+        assert "sk_live_SECRET123" not in notes and "sk_live_SECRET123" not in (converted.skip_reason or "")
         assert kind in notes
 
     def test_triple_braces_print_html_unescaped(self) -> None:
