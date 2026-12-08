@@ -30,3 +30,14 @@ class WarehouseSourcesConfig(AppConfig):
         )
 
         register_source_kinds({kind: AuthType(auth_type) for kind, auth_type in CREDENTIAL_AUTH_TYPES.items()})
+
+        from posthog.hogql_queries.cache_key_contributors import register_cache_key_contributor  # noqa: PLC0415
+
+        def _warehouse_projection_revision(team_id: int) -> str | None:
+            from products.warehouse_sources.backend.facade.api import (  # noqa: PLC0415
+                team_warehouse_projection_revision,
+            )
+
+            return team_warehouse_projection_revision(team_id)
+
+        register_cache_key_contributor("warehouse_projection_revision", _warehouse_projection_revision)

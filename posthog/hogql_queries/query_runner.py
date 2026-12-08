@@ -3548,6 +3548,14 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         if retention_months is not None:
             payload["events_retention_floor_months"] = retention_months
 
+        if isinstance(self.team.pk, int):
+            from posthog.hogql_queries.cache_key_contributors import registered_cache_key_contributors
+
+            for contributor_key, contributor in registered_cache_key_contributors().items():
+                value = contributor(self.team.pk)
+                if value is not None:
+                    payload[contributor_key] = value
+
         return payload
 
     def get_query_identity(self) -> QueryIdentity:

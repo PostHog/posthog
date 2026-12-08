@@ -2716,6 +2716,13 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         updated_instance = self._save_merging_sync_type_config(
             instance, validated_data, original_sync_type_config, stage_locked_config
         )
+        if masked_columns_changed or enabled_columns_changed:
+            from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
+
+            invalidate_team_warehouse_projection_revision(updated_instance.team_id)
+            transaction.on_commit(
+                functools.partial(invalidate_team_warehouse_projection_revision, updated_instance.team_id)
+            )
         if publication_removal is not None:
             self._run_temporal_side_effect(publication_removal)
         # Ahead of the side effects below, because a sync they start would block the drop.

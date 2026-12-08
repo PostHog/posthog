@@ -7049,6 +7049,31 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
 
         trino_started_at = timezone.now() + timedelta(seconds=2)
         trino_finished_at = timezone.now() + timedelta(seconds=5)
+        # A completed Gigahog shadow import must not unblock models reading the primary DuckLake catalog.
+        record_source_job_state(
+            ManagedWarehouseSourceJobUpdate(
+                team_id=self.team.pk,
+                schema_ids=[schema.id],
+                source_job_id="src-shadow-1",
+                attempt_id="shadow-attempt-1",
+                workflow_type=ManagedWarehouseSourceJobWorkflow.REGISTER_GIGAHOG,
+                status=ManagedWarehouseSourceJobStatus.COMPLETED,
+                started_at=trino_started_at,
+                finished_at=trino_finished_at,
+            )
+        )
+        shadow_only_job = DataModelingJob.objects.create(
+            team=self.team,
+            saved_query=saved_query,
+            engine=DataModelingJobEngine.MANAGED_WAREHOUSE,
+        )
+        DataModelingJob.objects.filter(id=shadow_only_job.id).update(
+            created_at=trino_finished_at + timedelta(seconds=1)
+        )
+        assert (
+            saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, saved_query.id, str(shadow_only_job.id)) is True
+        )
+
         record_source_job_state(
             ManagedWarehouseSourceJobUpdate(
                 team_id=self.team.pk,
@@ -7181,8 +7206,15 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
             },
         )
 
+        from posthog.schema import HogQLQuery
+
+        from posthog.hogql_queries.hogql_query_runner import HogQLQueryRunner
+
         assert "email" in source_table.hogql_definition().fields
         assert "phone" in source_table.hogql_definition().fields
+        pre_mask_cache_key = HogQLQueryRunner(
+            query=HogQLQuery(query="SELECT email FROM stripe.customer"), team=self.team
+        ).get_cache_key()
 
         with mock.patch(
             "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
@@ -7195,6 +7227,11 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         schema.refresh_from_db()
         assert schema.sync_type_config.get("mask_rebuild_pending") is True
         assert schema.sync_type_config.get("pending_masked_columns") == ["email"]
+
+        pending_mask_cache_key = HogQLQueryRunner(
+            query=HogQLQuery(query="SELECT email FROM stripe.customer"), team=self.team
+        ).get_cache_key()
+        assert pending_mask_cache_key != pre_mask_cache_key
 
         from posthog.hogql.database.s3_table import DataWarehouseTable as HogQLDataWarehouseTable
 
@@ -7218,6 +7255,11 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         schema.refresh_from_db()
         assert "pending_masked_columns" not in (schema.sync_type_config or {})
         assert "email" in source_table.hogql_definition().fields
+        post_rebuild_cache_key = HogQLQueryRunner(
+            query=HogQLQuery(query="SELECT email FROM stripe.customer"), team=self.team
+        ).get_cache_key()
+        assert post_rebuild_cache_key != pending_mask_cache_key
+        assert post_rebuild_cache_key != pre_mask_cache_key
 
         # Masking a second column hides only the newly masked column; already-rebuilt email stays readable.
         with mock.patch(
@@ -7320,6 +7362,19 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         _preload_active_external_data_schemas([consolidated, history_table])
         assert "email" not in history_table.hogql_definition().fields
         assert "id" in history_table.hogql_definition().fields
+
+        from products.data_modeling.backend.facade.api import saved_query_blocked_by_mask_rebuild
+        from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery
+
+        history_model = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="orders_history_summary",
+            query={"kind": "HogQLQuery", "query": "SELECT id, email FROM postgres_orders_cdc"},
+            external_tables=["postgres_orders_cdc"],
+            is_materialized=True,
+        )
+        history_job = DataModelingJob.objects.create(team=self.team, saved_query=history_model)
+        assert saved_query_blocked_by_mask_rebuild(self.team.pk, history_model.id, str(history_job.id)) is True
 
         mock_s3 = mock.MagicMock()
         base = f"{settings.BUCKET_URL}/{schema.folder_path()}"

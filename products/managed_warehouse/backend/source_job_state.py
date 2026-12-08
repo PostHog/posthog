@@ -119,6 +119,7 @@ def source_schema_trino_ready_at(*, team_id: int, schema_id: UUID, after: dateti
             status=ManagedWarehouseSourceJob.Status.COMPLETED,
             started_at__gte=after,
         )
+        .exclude(workflow_type=ManagedWarehouseSourceJob.WorkflowType.REGISTER_GIGAHOG)
         .annotate(completed_at=Coalesce("finished_at", "started_at"))
         .order_by("completed_at", "started_at")
         .values_list("completed_at", flat=True)

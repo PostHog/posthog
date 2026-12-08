@@ -651,6 +651,9 @@ def _invalidate_masked_materializations_for_schema(
         locked.save(update_fields=["sync_type_config", "updated_at"], skip_activity_log=True)
 
     schema.sync_type_config = locked.sync_type_config
+    from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
+
+    invalidate_team_warehouse_projection_revision(locked.team_id)
 
 
 def _delete_queryable_snapshot_folders(
@@ -754,6 +757,9 @@ def retire_table_for_empty_mask_rebuild(
         locked.save(update_fields=["sync_type_config", "updated_at"], skip_activity_log=True)
 
     schema.sync_type_config = locked.sync_type_config
+    from products.warehouse_sources.backend.facade.api import invalidate_team_warehouse_projection_revision
+
+    invalidate_team_warehouse_projection_revision(locked.team_id)
 
 
 async def _invalidate_masked_materializations_step(

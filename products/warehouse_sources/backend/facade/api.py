@@ -168,7 +168,9 @@ __all__ = [
     "compute_schema_projection_revision",
     "folded_stat_column_names",
     "hosted_upload_s3_path",
+    "invalidate_team_warehouse_projection_revision",
     "schema_projection_revision",
+    "team_warehouse_projection_revision",
 ]
 
 # GitHub multi-repo source helpers live in ``github_warehouse_repos`` and pull the source
@@ -1218,21 +1220,28 @@ def warehouse_table_lookup_names(team_id: int, table_id: UUID) -> set[str]:
 
 
 def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.TableMaskRebuildState]:
-    """Tables with a pending mask rebuild or a recorded mask/projection invalidation timestamp."""
-    rows = _ExternalDataSchema.objects.filter(
-        team_id=team_id,
-        deleted=False,
-        table_id__isnull=False,
-        sync_type_config__has_any_keys=[
-            "mask_rebuild_pending",
-            "last_mask_rebuild_at",
-            "materialization_invalidated_at",
-        ],
-    ).values_list("id", "table_id", "sync_type_config")
+    """Tables (including CDC history companions) with a pending mask rebuild or invalidation timestamp."""
+    from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import registered_history_table
+
+    schemas = (
+        _ExternalDataSchema.objects.filter(
+            team_id=team_id,
+            deleted=False,
+            sync_type_config__has_any_keys=[
+                "mask_rebuild_pending",
+                "last_mask_rebuild_at",
+                "materialization_invalidated_at",
+            ],
+        )
+        .select_related("source")
+        .only("id", "team_id", "name", "table_id", "sync_type_config", "source")
+    )
 
     result: list[contracts.TableMaskRebuildState] = []
-    for schema_id, table_id, config in rows:
-        if table_id is None or not isinstance(config, dict):
+    seen_pairs: set[tuple[UUID, UUID]] = set()
+    for schema in schemas:
+        config = schema.sync_type_config
+        if not isinstance(config, dict):
             continue
         pending = bool(config.get("mask_rebuild_pending"))
         rebuilt_at: datetime | None = None
@@ -1245,12 +1254,23 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.
                     continue
                 if rebuilt_at is None or parsed > rebuilt_at:
                     rebuilt_at = parsed
-        if pending or rebuilt_at is not None:
-            result.append(
-                contracts.TableMaskRebuildState(
-                    schema_id=schema_id, table_id=table_id, pending=pending, rebuilt_at=rebuilt_at
+        if not (pending or rebuilt_at is not None):
+            continue
+        table_ids: list[UUID] = []
+        if schema.table_id is not None:
+            table_ids.append(schema.table_id)
+        history_table = registered_history_table(schema)
+        if history_table is not None and history_table.id != schema.table_id:
+            table_ids.append(history_table.id)
+        for table_id in table_ids:
+            pair = (schema.id, table_id)
+            if pair not in seen_pairs:
+                seen_pairs.add(pair)
+                result.append(
+                    contracts.TableMaskRebuildState(
+                        schema_id=schema.id, table_id=table_id, pending=pending, rebuilt_at=rebuilt_at
+                    )
                 )
-            )
     return result
 
 
@@ -1307,3 +1327,89 @@ def folded_stat_column_names(names: Collection[str]) -> set[str]:
     )
 
     return _folded_stat_column_names(names)
+
+
+_TEAM_PROJECTION_REVISION_CACHE_TTL_SECONDS = 3600
+
+
+def _team_projection_revision_cache_key(team_id: int) -> str:
+    return f"warehouse_projection_revision:{team_id}"
+
+
+def invalidate_team_warehouse_projection_revision(team_id: int) -> None:
+    """Clear the cached team warehouse projection revision so subsequent queries miss stale caches."""
+    from django.core.cache import cache
+
+    cache.delete(_team_projection_revision_cache_key(team_id))
+
+
+def team_warehouse_projection_revision(team_id: int) -> str | None:
+    """Digest of a team's active column selections and masks for query cache partitioning, or None if unused."""
+    import json
+    import hashlib
+
+    from django.core.cache import cache
+
+    cache_key = _team_projection_revision_cache_key(team_id)
+    cached = cache.get(cache_key)
+    if isinstance(cached, str):
+        return cached or None
+
+    rows = (
+        _ExternalDataSchema.objects.filter(team_id=team_id, deleted=False)
+        .filter(
+            Q(enabled_columns__isnull=False)
+            | Q(masked_columns__isnull=False)
+            | Q(
+                sync_type_config__has_any_keys=[
+                    "mask_rebuild_pending",
+                    "last_mask_rebuild_at",
+                    "materialization_invalidated_at",
+                ]
+            )
+        )
+        .order_by("id")
+        .values_list("id", "enabled_columns", "masked_columns", "table__columns", "sync_type_config")
+    )
+
+    entries: list[dict[str, object]] = []
+    for schema_id, enabled_columns, masked_columns, table_columns, sync_type_config in rows:
+        config = sync_type_config if isinstance(sync_type_config, dict) else {}
+        has_masks = isinstance(masked_columns, list) and len(masked_columns) > 0
+        has_rebuild_state = any(
+            config.get(key) is not None
+            for key in ("mask_rebuild_pending", "last_mask_rebuild_at", "materialization_invalidated_at")
+        )
+        if enabled_columns is None and not has_masks and not has_rebuild_state:
+            continue
+        entries.append(
+            {
+                "id": str(schema_id),
+                "enabled": sorted(name.lower() for name in enabled_columns if isinstance(name, str))
+                if isinstance(enabled_columns, list)
+                else None,
+                "masked": sorted(name.lower() for name in masked_columns if isinstance(name, str))
+                if isinstance(masked_columns, list)
+                else [],
+                "table_columns": sorted(name.lower() for name in table_columns if isinstance(name, str))
+                if isinstance(table_columns, dict)
+                else [],
+                "mask_generation": config.get("mask_rebuild_generation"),
+                "mask_pending": bool(config.get("mask_rebuild_pending")),
+                "pending_masked": sorted(
+                    name.lower() for name in (config.get("pending_masked_columns") or []) if isinstance(name, str)
+                )
+                if isinstance(config.get("pending_masked_columns"), list)
+                else None,
+                "last_mask_rebuild_at": config.get("last_mask_rebuild_at"),
+                "materialization_invalidated_at": config.get("materialization_invalidated_at"),
+            }
+        )
+
+    if not entries:
+        cache.set(cache_key, "", _TEAM_PROJECTION_REVISION_CACHE_TTL_SECONDS)
+        return None
+
+    digest = hashlib.sha256(json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+    cache.set(cache_key, digest, _TEAM_PROJECTION_REVISION_CACHE_TTL_SECONDS)
+    return digest
