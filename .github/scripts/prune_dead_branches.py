@@ -41,7 +41,7 @@ from typing import Any
 
 OWNER, NAME = "PostHog", "posthog"
 URL = f"https://github.com/{OWNER}/{NAME}"
-MIN_CLOSED_DAYS = 30
+MIN_CLOSED_DAYS = 90
 # Someone may still be about to push to a branch they created from master recently.
 MIN_IDLE_DAYS = 30
 # The default branch, Trunk's queue branches, and prefixes that rulesets or other tools manage.
