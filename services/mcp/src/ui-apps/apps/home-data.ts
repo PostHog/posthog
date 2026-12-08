@@ -92,6 +92,7 @@ export type HomeAction =
     | 'open_data_source'
     | 'check_again'
     | 'continue_in_chat'
+    | 'toggle_hedgehog_mode'
 
 export const HOME_DATA_TOOL_NAME = 'home-data'
 

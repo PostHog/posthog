@@ -3,6 +3,7 @@ import { resolve } from 'path'
 import { defineConfig, type Plugin } from 'vite'
 
 import { discoverApps } from './scripts/utils'
+import { lazyEntryGlobal } from './src/ui-apps/lib/lazy-entry'
 
 // Vite injects these values into each app bundle at build time.
 // Set POSTHOG_UI_APPS_TOKEN to enable analytics in UI apps
@@ -14,6 +15,7 @@ const POSTHOG_MCP_APPS_ANALYTICS_BASE_URL = process.env.POSTHOG_MCP_APPS_ANALYTI
 const APPS_DIR = resolve(__dirname, 'src/ui-apps/apps')
 
 const appName = process.env.UI_APP
+const entryName = process.env.UI_APP_ENTRY
 
 const BRAND_MODULE = /[\\/]@posthog[\\/]brand[\\/]dist[\\/].+\.mjs$/
 const BRAND_ASSET_URL = /new URL\(((["'])\.\/[^"']+\2), import\.meta\.url\)\.href/g
@@ -63,6 +65,8 @@ export default defineConfig({
     // The bundle runs on the host's page but loads from the static assets host, so image URLs must resolve
     // against the script's own URL, not the page's.
     base: './',
+    // outDir is inside public/, which holds files for the static assets host itself, such as _headers.
+    publicDir: false,
     plugins: [react(), brandAssetImports()],
     resolve: {
         alias: [
@@ -106,20 +110,31 @@ export default defineConfig({
         chunkSizeWarningLimit: 1000, // Suppress warnings because each bundle includes React
         rollupOptions: {
             input: appName
-                ? resolve(APPS_DIR, `${appName}.tsx`)
+                ? resolve(APPS_DIR, entryName ? `${appName}/${entryName}.tsx` : `${appName}.tsx`)
                 : Object.fromEntries(ALL_APPS.map((name) => [name, resolve(APPS_DIR, `${name}.tsx`)])),
+            // A lazy entry's exports become a global that the app reads once the entry's script has loaded.
+            ...(entryName ? { preserveEntrySignatures: 'exports-only' as const } : {}),
             output: appName
-                ? {
-                      inlineDynamicImports: true,
-                      // IIFE format avoids CORS issues when loading scripts cross-origin from sandboxed iframes
-                      format: 'iife' as const,
-                      // Predictable filenames so stub HTML can reference them without a manifest
-                      entryFileNames: `${appName}/main.js`,
-                      assetFileNames: (asset) =>
-                          asset.names.some((name) => name.endsWith('.css'))
-                              ? `${appName}/styles[extname]`
-                              : `${appName}/[name]-[hash][extname]`,
-                  }
+                ? entryName
+                    ? {
+                          inlineDynamicImports: true,
+                          format: 'iife' as const,
+                          name: lazyEntryGlobal(entryName),
+                          entryFileNames: `${appName}/${entryName}.js`,
+                          // Libraries in a lazy entry can request their assets by file name, so the names keep no hash.
+                          assetFileNames: `${appName}/[name][extname]`,
+                      }
+                    : {
+                          inlineDynamicImports: true,
+                          // IIFE format avoids CORS issues when loading scripts cross-origin from sandboxed iframes
+                          format: 'iife' as const,
+                          // Predictable filenames so stub HTML can reference them without a manifest
+                          entryFileNames: `${appName}/main.js`,
+                          assetFileNames: (asset) =>
+                              asset.names.some((name) => name.endsWith('.css'))
+                                  ? `${appName}/styles[extname]`
+                                  : `${appName}/[name]-[hash][extname]`,
+                      }
                 : {}, // Multi-app fallback — uses hashed filenames, not compatible with buildAppStubHtml. Always use the build script (which sets UI_APP per app).
         },
     },

@@ -430,6 +430,11 @@ For apps that need fully custom logic (like `debug.tsx` or `query-results.tsx`):
 2. **Create the entry point** manually at `src/ui-apps/apps/my-custom-app.tsx`.
    This file will NOT be overwritten by the generator.
 
+   To load part of the app only when a person needs it, such as a large library, put that part in `src/ui-apps/apps/my-custom-app/<entry>.tsx`.
+   The build bundles each file there as its own script, `<entry>.js`, next to the app's `main.js`.
+   The app loads it with `loadLazyEntry('<entry>')` from `src/ui-apps/lib/lazy-entry.ts`, which resolves to the entry's exports.
+   Import anything else from the entry with `import type` only, so its code stays out of `main.js`.
+
 3. **Regenerate** to pick up the registry entry:
 
    ```bash

@@ -27,3 +27,17 @@ export function discoverApps(): string[] {
 
     return apps
 }
+
+/**
+ * Discover an app's lazy entries in src/ui-apps/apps/<app>/. The build bundles each one on its own, so the app can
+ * load it only when it needs it. Returns entry names like "hedgehog-mode".
+ */
+export function discoverLazyEntries(app: string): string[] {
+    const entriesDir = resolve(APPS_DIR, app)
+    if (!existsSync(entriesDir)) {
+        return []
+    }
+    return readdirSync(entriesDir)
+        .filter((f) => f.endsWith('.tsx'))
+        .map((f) => f.replace(/\.tsx$/, ''))
+}

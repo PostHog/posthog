@@ -6573,6 +6573,9 @@ importers:
       '@posthog/brand':
         specifier: 'catalog:'
         version: 0.17.7(react@18.3.1)
+      '@posthog/hedgehog-mode':
+        specifier: ^0.0.64
+        version: 0.0.64(prop-types@15.8.1)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@posthog/llm-normalizer':
         specifier: workspace:*
         version: link:../../packages/llm-normalizer
@@ -6612,6 +6615,9 @@ importers:
       lucide-react:
         specifier: ^0.577.0
         version: 0.577.0(react@18.3.1)
+      pixi.js:
+        specifier: ^8.20.1
+        version: 8.20.1
       posthog-js-lite:
         specifier: 4.14.2
         version: 4.14.2

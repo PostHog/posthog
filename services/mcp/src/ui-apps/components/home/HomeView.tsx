@@ -14,6 +14,7 @@ import { setupLayout } from './setup/setup-paths'
 import { SetupPaths } from './setup/SetupPaths'
 import { homeTracker, trackAction } from './track'
 import { useAskInChat } from './useAskInChat'
+import { useHedgehogMode } from './useHedgehogMode'
 import { useHomeDataChanges } from './useHomeDataChanges'
 import { useHomeSections } from './useHomeSections'
 
@@ -41,6 +42,7 @@ export function HomeView({
     const [days, setDays] = useState<HomeBriefingDays>(7)
     const track = useMemo(() => homeTracker(data), [data])
     const chat = useAskInChat(app)
+    const hedgehogMode = useHedgehogMode()
     const viewed = useRef(false)
     const latestRequest = useRef(0)
     const conversationId = data.conversation_id
@@ -197,6 +199,21 @@ export function HomeView({
                 status={chat.outcome ? askStatus(chat.mode, chat.outcome.delivery) : null}
                 refresh={refresh}
                 onRefresh={refreshAll}
+                hedgehogMode={
+                    hedgehogMode && {
+                        status: hedgehogMode.status,
+                        onChange: (enabled) =>
+                            void hedgehogMode
+                                .setEnabled(enabled)
+                                .then((on) =>
+                                    trackAction(
+                                        track,
+                                        'toggle_hedgehog_mode',
+                                        enabled ? { enabled, loaded: on } : { enabled }
+                                    )
+                                ),
+                    }
+                }
                 openLink={openLink}
             />
             {firstEvent === 'shown' ? (

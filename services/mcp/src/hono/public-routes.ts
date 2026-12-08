@@ -95,6 +95,10 @@ export function registerPublicRoutes(app: Hono, redis: RedisWithPing, lifecycle:
     // Prod keeps its default caching.
     app.use('/ui-apps/*', async (c, next) => {
         await next()
+        // The app frame loads images with crossorigin="anonymous" so WebGL can draw them, and the browser rejects a
+        // cross-origin image that has no Access-Control-Allow-Origin header. public/_headers sets the same header on
+        // Cloudflare.
+        c.header('Access-Control-Allow-Origin', '*')
         if (isLocalApi()) {
             c.header('Cache-Control', 'no-store')
         }

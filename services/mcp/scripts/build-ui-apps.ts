@@ -16,7 +16,7 @@ import { config as dotenvConfig } from 'dotenv'
 import { existsSync, rmSync } from 'fs'
 import { join, resolve } from 'path'
 
-import { discoverApps, MCP_ROOT_DIR, ROOT_DIR } from './utils'
+import { discoverApps, discoverLazyEntries, MCP_ROOT_DIR, ROOT_DIR } from './utils'
 
 // Where to store the built files
 const OUT_DIR = resolve(MCP_ROOT_DIR, 'public/ui-apps')
@@ -34,20 +34,32 @@ if (existsSync(dotEnvPath)) {
     )
 }
 
-function buildAppAsync(appName: string): Promise<void> {
+async function buildAppAsync(appName: string): Promise<void> {
     if (!/^(?:generated\/)?[a-z_-]+$/.test(appName)) {
-        return Promise.reject(
-            new Error(`Invalid app name "${appName}": must only contain a-z, underscore, hyphen, or generated/ prefix`)
+        throw new Error(
+            `Invalid app name "${appName}": must only contain a-z, underscore, hyphen, or generated/ prefix`
         )
     }
+    await viteBuild(appName, { UI_APP: appName })
 
+    for (const entryName of discoverLazyEntries(appName)) {
+        if (!/^[a-z_-]+$/.test(entryName)) {
+            throw new Error(
+                `Invalid lazy entry name "${appName}/${entryName}": must only contain a-z, underscore, or hyphen`
+            )
+        }
+        await viteBuild(`${appName}/${entryName}`, { UI_APP: appName, UI_APP_ENTRY: entryName })
+    }
+}
+
+function viteBuild(label: string, env: Record<string, string>): Promise<void> {
     return new Promise((resolve, reject) => {
         // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process
         const child = exec('vite build --config vite.ui-apps.config.ts', {
             cwd: MCP_ROOT_DIR,
             env: {
                 ...process.env,
-                UI_APP: appName,
+                ...env,
                 BROWSERSLIST_IGNORE_OLD_DATA: '1',
                 VITE_CJS_IGNORE_WARNING: '1',
             },
@@ -60,10 +72,10 @@ function buildAppAsync(appName: string): Promise<void> {
 
         child.on('close', (code) => {
             if (code !== 0) {
-                console.error(`❌ ${appName} failed:\n${stderr}`)
-                reject(new Error(`Build failed for ${appName} (exit code ${code})`))
+                console.error(`❌ ${label} failed:\n${stderr}`)
+                reject(new Error(`Build failed for ${label} (exit code ${code})`))
             } else {
-                console.info(`  ✓ ${appName}`)
+                console.info(`  ✓ ${label}`)
                 resolve()
             }
         })
