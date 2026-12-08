@@ -996,7 +996,8 @@ async function copyNewFlagToAdditionalProjects(
 // KLUDGE: Payloads are returned in a <variant-key>: <payload> mapping.
 // This doesn't work for forms because variant-keys can be updated too which would invalidate the dictionary entry.
 // If a multivariant flag is returned, the payload dictionary will be transformed to be <variant-key-index>: <payload>
-export const variantKeyToIndexFeatureFlagPayloads = (flag: FeatureFlagType): FeatureFlagType => {
+export const variantKeyToIndexFeatureFlagPayloads = (loadedFlag: FeatureFlagType): FeatureFlagType => {
+    const flag = keyConditionsByConditionId(loadedFlag)
     if (!isV1FeatureFlagConfig(flag.filters) || !flag.filters.multivariate) {
         return flag
     }
@@ -1014,6 +1015,35 @@ export const variantKeyToIndexFeatureFlagPayloads = (flag: FeatureFlagType): Fea
             payloads: newPayloads,
         },
     }
+}
+
+type WithConditionIds = { condition_ids?: (string | null)[] | null }
+
+// A flag that replicates has one ID per release condition. Each condition keeps its ID as its sort key in the
+// editor, so a save after a reorder, an edit or a new condition sends each ID with its own condition.
+function keyConditionsByConditionId(flag: FeatureFlagType): FeatureFlagType {
+    const conditionIds = (flag as WithConditionIds).condition_ids
+    if (!conditionIds || !isV1FeatureFlagConfig(flag.filters) || conditionIds.length !== flag.filters.groups?.length) {
+        return flag
+    }
+    return {
+        ...flag,
+        filters: {
+            ...flag.filters,
+            groups: flag.filters.groups.map((group, index) => ({
+                ...group,
+                sort_key: conditionIds[index] ?? undefined,
+            })),
+        },
+    }
+}
+
+export function conditionIdsOfGroups(
+    groups: FeatureFlagGroupType[],
+    loadedConditionIds: (string | null)[]
+): (string | null)[] {
+    const known = new Set(loadedConditionIds)
+    return groups.map((group) => (group.sort_key && known.has(group.sort_key) ? group.sort_key : null))
 }
 
 // Reverse of `variantKeyToIndexFeatureFlagPayloads`: converts form-state payloads
@@ -1222,14 +1252,16 @@ function rollbackReasonFields(
 function cleanFlag(flag: Partial<FeatureFlagType>): Partial<FeatureFlagType> {
     const { created_at, id, created_by, last_modified_by, ...cleanedFlag } = flag
     // The loaded flag carries its condition IDs in the stored order. Sent after a reorder in the editor, they would
-    // move rollouts between conditions in the projects the flag replicates to. Without them, the API matches the
-    // conditions by content.
-    delete (cleanedFlag as { condition_ids?: unknown }).condition_ids
+    // move rollouts between conditions in the projects the flag replicates to, so they are rebuilt from the groups.
+    const loadedConditionIds = (cleanedFlag as WithConditionIds).condition_ids
+    delete (cleanedFlag as WithConditionIds).condition_ids
     if (cleanedFlag.filters && !isV1FeatureFlagConfig(cleanedFlag.filters)) {
         return cleanedFlag
     }
+    const groups = cleanedFlag.filters?.groups
     return {
         ...cleanedFlag,
+        ...(loadedConditionIds && groups ? { condition_ids: conditionIdsOfGroups(groups, loadedConditionIds) } : {}),
         filters: {
             ...cleanedFlag.filters,
             groups: cleanFilterGroups(cleanedFlag.filters?.groups) || [],

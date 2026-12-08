@@ -67,8 +67,7 @@ import {
 } from './defaultReleaseConditionsLogic'
 import { detectFeatureFlagChanges } from './featureFlagConfirmationLogic'
 import {
-    NEW_FLAG,
-    RollbackReasonSource,
+    conditionIdsOfGroups,
     convertIndexBasedPayloadsToVariantKeys,
     dependencyActionLabel,
     dependencyDisabledReason,
@@ -79,6 +78,8 @@ import {
     hasStaticCohortDependency,
     hasZeroRollout,
     indexToVariantKeyFeatureFlagPayloads,
+    NEW_FLAG,
+    RollbackReasonSource,
     scheduleDateFromStoredISO,
     scheduleDateToProjectTzISO,
     slugifyFeatureFlagKey,
@@ -86,6 +87,7 @@ import {
     validateFeatureFlagTags,
     validateFeatureFlagVariantKey,
     validateVariantRolloutSum,
+    variantKeyToIndexFeatureFlagPayloads,
 } from './featureFlagLogic'
 import { FeatureFlagsTab, featureFlagUrlFromList, featureFlagsLogic } from './featureFlagsLogic'
 
@@ -186,6 +188,24 @@ describe('payload conversion helpers', () => {
         ],
     ])('converts multivariate payloads %s', (_label, vars, payloads, expected) => {
         expect(convertIndexBasedPayloadsToVariantKeys(vars, payloads)).toEqual(expected)
+    })
+
+    it('sends each condition ID with its own condition after a reorder, and null for a new condition', () => {
+        const loaded = variantKeyToIndexFeatureFlagPayloads({
+            condition_ids: ['id-email', 'id-country'],
+            filters: {
+                groups: [
+                    { properties: [{ key: 'email' }], rollout_percentage: 100, variant: null },
+                    { properties: [{ key: 'country' }], rollout_percentage: 100, variant: null },
+                ],
+                multivariate: null,
+                payloads: {},
+            },
+        } as unknown as FeatureFlagType)
+        const [email, country] = loaded.filters.groups
+        const edited = [country, email, { properties: [], rollout_percentage: 0, variant: null, sort_key: 'new-uuid' }]
+
+        expect(conditionIdsOfGroups(edited, ['id-email', 'id-country'])).toEqual(['id-country', 'id-email', null])
     })
 
     it('keeps boolean flag payload handling unchanged', () => {
