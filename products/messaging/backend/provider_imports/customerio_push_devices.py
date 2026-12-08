@@ -6,17 +6,20 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from posthog.dataclasses import frozen
+from posthog.egress.customerio import CustomerIOEgressBudgetExhausted
+from posthog.egress.customerio.transport import customerio_pace_seconds
 
+from products.messaging.backend.provider_imports.base import ImportProviderUnavailable
 from products.messaging.backend.provider_imports.push_devices import ImportedPushDevice, PushOptOut, PushTokenKind
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError, CustomerIOClient
 from products.workflows.backend.facade.people_import import StagedContact
 
 # Customer.io returns the devices of up to 100 people a request.
 PEOPLE_PER_REQUEST = 100
-# Customer.io allows 10 App API requests a second.
-REQUEST_INTERVAL_SECONDS = 0.125
 RATE_LIMIT_ATTEMPTS = 4
 RATE_LIMIT_BACKOFF_SECONDS = 2
+BUDGET_ATTEMPTS = 12
+BUDGET_WAIT_SECONDS = 5
 
 
 def read_customerio_devices(
@@ -69,16 +72,23 @@ def _read(
 
 
 def _customers(client: CustomerIOClient, ids: list[str], id_type: Literal["id", "email"]) -> list[dict[str, Any]]:
-    attempt = 0
+    rate_limited = shed = 0
     while True:
-        time.sleep(REQUEST_INTERVAL_SECONDS)
+        time.sleep(customerio_pace_seconds(client.api_key))
         try:
             return client.get_customers_with_devices(ids, id_type)
+        except CustomerIOEgressBudgetExhausted as e:
+            shed += 1
+            if shed == BUDGET_ATTEMPTS:
+                raise ImportProviderUnavailable(
+                    "Other imports with this Customer.io key are using its request limit. The step tries again shortly."
+                ) from e
+            time.sleep(BUDGET_WAIT_SECONDS)
         except CustomerIOAPIError as e:
-            attempt += 1
-            if e.status_code != 429 or attempt == RATE_LIMIT_ATTEMPTS:
+            rate_limited += 1
+            if e.status_code != 429 or rate_limited == RATE_LIMIT_ATTEMPTS:
                 raise
-            time.sleep(RATE_LIMIT_BACKOFF_SECONDS * 2 ** (attempt - 1))
+            time.sleep(RATE_LIMIT_BACKOFF_SECONDS * 2 ** (rate_limited - 1))
 
 
 @frozen

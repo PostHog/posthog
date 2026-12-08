@@ -7,6 +7,7 @@ imported twice keeps one subscription.
 """
 
 import re
+import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import field
@@ -28,6 +29,7 @@ from products.messaging.backend.models.message_preferences import ALL_MESSAGE_PR
 from products.messaging.backend.provider_imports.base import (
     ImportContext,
     ImportPage,
+    ImportStepError,
     ImportStepSpec,
     SavedPage,
     StepCheckpoint,
@@ -46,6 +48,7 @@ _APNS_TOKEN = re.compile(r"^(?:[0-9a-fA-F]{2}){32,}$")
 MAX_NAMED_APPS = 10
 # A person merged many times can have thousands of IDs. Their opt-out goes on this many of them.
 MAX_OPT_OUT_IDS_PER_PERSON = 100
+MAX_CAPTURE_ATTEMPTS = 3
 NO_PEOPLE_MESSAGE = "Contacts sent no people to PostHog, so there were no devices to add."
 
 PUSH_DEVICE_COUNT_LABELS = (
@@ -70,8 +73,13 @@ PUSH_DEVICE_COUNT_LABELS = (
     ("several_channels", "Skipped because more than one push channel could take them"),
     ("wrong_token", "Skipped because the token doesn't fit the push channel"),
     ("no_person", "Skipped because the person isn't in PostHog"),
+    ("person_processing_off", "Skipped because person processing is off for the person"),
     ("not_stored", "Didn't reach PostHog"),
 )
+
+
+class PushDevicesNotStored(ImportStepError):
+    """Capture didn't store some devices of a part. The step retries from that part."""
 
 
 class PushOptOut(StrEnum):
@@ -281,19 +289,41 @@ def save_push_devices(
         subscriptions.append({"distinct_id": device.distinct_id, "device_token": device.token})
 
     api_token = Team.objects.only("api_token").get(id=context.team_id).api_token
+    # Each device's event ID comes from the run, the person and the device, and its timestamp from the run, so a
+    # retried part sends the same events and ingestion drops the copies.
+    import_id = uuid.uuid5(uuid.UUID(context.run_id), PUSH_DEVICES_STEP)
     failures: Counter[str] = Counter()
+    not_stored = 0
     for channel, subscriptions in by_channel.values():
         for start in range(0, len(subscriptions), MAX_SUBSCRIPTIONS_PER_REQUEST):
-            result = import_push_tokens(
-                channel,
-                subscriptions[start : start + MAX_SUBSCRIPTIONS_PER_REQUEST],
-                api_token,
-                # The person must exist, so a device never creates one the contacts step didn't import.
-                create_missing_persons=False,
-            )
-            counts["imported"] += result.imported
-            for failure in result.failed:
-                failures[_FAILURE_COUNTS[failure.reason]] += 1
+            batch = subscriptions[start : start + MAX_SUBSCRIPTIONS_PER_REQUEST]
+            for _ in range(MAX_CAPTURE_ATTEMPTS):
+                result = import_push_tokens(
+                    channel,
+                    batch,
+                    api_token,
+                    # The person must exist, so a device never creates one the contacts step didn't import.
+                    create_missing_persons=False,
+                    import_id=import_id,
+                    timestamp=context.run_started_at,
+                )
+                counts["imported"] += result.imported
+                retry: list[dict[str, str]] = []
+                for failure in result.failed:
+                    if failure.reason == PushTokenImportFailureReason.NOT_STORED:
+                        retry.append(batch[failure.index])
+                    else:
+                        failures[_FAILURE_COUNTS[failure.reason]] += 1
+                batch = retry
+                if not batch:
+                    break
+            not_stored += len(batch)
+    if not_stored:
+        # The save rolls back, so the step's checkpoint stays on this part and its retry sends the part again.
+        raise PushDevicesNotStored(
+            f"{not_stored:,} {'device' if not_stored == 1 else 'devices'} didn't reach PostHog. The step tries again "
+            "from where it stopped."
+        )
     counts.update(failures)
     return SavedPage(
         imported=counts["imported"],
@@ -365,6 +395,7 @@ _FAILURE_COUNTS: Mapping[PushTokenImportFailureReason, str] = defaultdict(
     {
         PushTokenImportFailureReason.UNKNOWN_PERSON: "no_person",
         PushTokenImportFailureReason.TOKEN_MISMATCH: "wrong_token",
+        PushTokenImportFailureReason.PERSON_PROCESSING_DISABLED: "person_processing_off",
     },
 )
 

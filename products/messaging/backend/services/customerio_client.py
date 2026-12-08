@@ -4,6 +4,8 @@ from typing import Any, Literal, Optional
 
 import requests
 
+from posthog.egress.customerio import customerio_request
+
 logger = logging.getLogger(__name__)
 
 REDIRECT_STATUSES = (301, 302, 303, 307, 308)
@@ -22,10 +24,11 @@ class CustomerIOClient:
     US_BASE_URL = "https://api.customer.io/v1"
     EU_BASE_URL = "https://beta-api-eu.customer.io/v1"
 
-    def __init__(self, app_api_key: str, region: str = "us", timeout: int = 30):
+    def __init__(self, app_api_key: str, region: str = "us", timeout: int = 30) -> None:
         self.api_key = app_api_key
         self.timeout = timeout
-        self.BASE_URL = self.EU_BASE_URL if region.lower() == "eu" else self.US_BASE_URL
+        self.region: Literal["us", "eu"] = "eu" if region.lower() == "eu" else "us"
+        self.BASE_URL = self.EU_BASE_URL if self.region == "eu" else self.US_BASE_URL
         self.session = requests.Session()
         # Don't store credentials in session headers - add them per request instead
         self.session.headers.update({"Accept": "application/json", "Content-Type": "application/json"})
@@ -125,10 +128,32 @@ class CustomerIOClient:
 
     def get_customers_with_devices(self, ids: list[str], id_type: Literal["id", "email"]) -> list[dict[str, Any]]:
         """The attributes and devices of up to 100 people, in no particular order. Each person has `identifiers`
-        with `id`, `email` and `cio_id`. A person Customer.io doesn't have is left out."""
-        customers = self._make_request(
-            "POST", "/customers/attributes", params={"id_type": id_type}, json_data={"ids": ids}
-        ).get("customers")
+        with `id`, `email` and `cio_id`. A person Customer.io doesn't have is left out.
+
+        Raises `CustomerIOEgressBudgetExhausted` when the key's shared budget sheds the call."""
+        try:
+            response = customerio_request(
+                "POST",
+                "/customers/attributes",
+                api_key=self.api_key,
+                region=self.region,
+                source="messaging_provider_import",
+                timeout=self.timeout,
+                params={"id_type": id_type},
+                json={"ids": ids},
+            )
+        except requests.exceptions.RequestException as e:
+            raise CustomerIOAPIError(f"Request failed: {type(e).__name__}")
+        if response.status_code in REDIRECT_STATUSES:
+            raise CustomerIOAPIError("Customer.io sent a redirect.", status_code=response.status_code)
+        if not response.ok:
+            raise CustomerIOAPIError(f"Customer.io API error: {response.status_code}", status_code=response.status_code)
+        try:
+            customers = response.json().get("customers")
+        except (ValueError, AttributeError):
+            raise CustomerIOAPIError(
+                "Customer.io sent a response PostHog can't read.", status_code=response.status_code
+            )
         return [customer for customer in customers if isinstance(customer, dict)] if isinstance(customers, list) else []
 
     def validate_credentials(self) -> bool:

@@ -13,6 +13,7 @@ from parameterized import parameterized
 
 from posthog.api.capture import CaptureInternalResult
 from posthog.api.integration_push_tokens import _TokenCipher, device_subscription_key
+from posthog.egress.customerio import transport as customerio_transport
 from posthog.models.integration import Integration
 
 from products.access_control.backend.facade.testing import set_member_property_access
@@ -55,6 +56,7 @@ class _CustomerIOTestCase(BaseTest):
             (f"{EXPORTS}.POLL_FIRST_DELAY_SECONDS", 0),
         ):
             self.enterContext(patch(target, value))
+        self.enterContext(patch.dict(customerio_transport._API_URLS, {"eu": fake.url, "us": f"{fake.url}/us"}))
         self.enterContext(patch(f"{EXPORTS}.time.sleep"))
         self.enterContext(patch("products.messaging.backend.provider_imports.runs.start_provider_import_workflow"))
 
@@ -506,8 +508,9 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
         self.enterContext(
             patch("posthog.api.integration_push_tokens.capture_batch_internal", side_effect=self._capture)
         )
-        for name in ("REQUEST_INTERVAL_SECONDS", "RATE_LIMIT_BACKOFF_SECONDS"):
-            self.enterContext(patch(f"products.messaging.backend.provider_imports.customerio_push_devices.{name}", 0))
+        devices = "products.messaging.backend.provider_imports.customerio_push_devices"
+        self.enterContext(patch(f"{devices}.customerio_pace_seconds", return_value=0))
+        self.enterContext(patch(f"{devices}.RATE_LIMIT_BACKOFF_SECONDS", 0))
 
     def _capture(self, *, events: list[dict[str, Any]], **_: Any) -> CaptureInternalResult:
         self.captured.extend(events)
@@ -655,24 +658,41 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
         assert not {"marketing_opt_outs", "topic_opt_outs"} & rerun.progress["push_devices"]["counts"].keys()
         assert self._preferences() == preferences
 
-    def test_opt_outs_stay_when_storing_the_devices_fails(self) -> None:
+    def test_a_part_capture_doesnt_store_keeps_its_opt_outs_and_resends_the_same_events(self) -> None:
         Integration.objects.create(team=self.team, kind="firebase", config={"project_id": "example-project"})
         _create_person(
             team=self.team, distinct_ids=["left-id", "left-app-id"], properties={"email": "left@example.com"}
         )
         flush_persons_and_events()
         self.workspace.people = [person(6, "left@example.com", unsubscribed=True, devices=[device(FCM_TOKEN + "-6")])]
-        self.enterContext(
-            patch(
-                "posthog.api.integration_push_tokens.capture_batch_internal", side_effect=RuntimeError("capture down")
-            )
-        )
+        outage = 3
 
-        with self.assertRaisesMessage(RuntimeError, "capture down"):
+        def capture(*, events: list[dict[str, Any]], **_: Any) -> CaptureInternalResult:
+            nonlocal outage
+            self.captured.extend(events)
+            uuids = [event["event_uuid"] for event in events]
+            if outage:
+                outage -= 1
+                return CaptureInternalResult(status_code=503, retried=uuids)
+            return CaptureInternalResult(status_code=200, ok=uuids)
+
+        self.enterContext(patch("posthog.api.integration_push_tokens.capture_batch_internal", side_effect=capture))
+
+        with self.assertRaisesMessage(ImportStepError, "1 device didn't reach PostHog"):
             self._run()
 
+        run = ProviderImportRun.objects.for_team(self.team.id).get()
+        assert run.progress["push_devices"]["checkpoint"] == {"part": 0}
         preferences = self._preferences()
         assert preferences.get("left-id") == preferences.get("left-app-id") == {"$all": "OPTED_OUT"}
+
+        runs.run_step(self.team.id, run.id, "push_devices", attempt=2)
+
+        run.refresh_from_db()
+        assert run.progress["push_devices"]["status"] == "completed"
+        assert run.progress["push_devices"]["imported"] == 1
+        assert len(self.captured) == 4
+        assert len({(event["event_uuid"], event["timestamp"]) for event in self.captured}) == 1
 
     def test_without_a_push_channel_the_step_is_skipped_and_asks_for_one(self) -> None:
         self.workspace.people = [person(1, devices=[device(APNS_TOKEN)])]

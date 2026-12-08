@@ -8,6 +8,7 @@ together with the step's progress, and resumes a retried step from the last save
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import field
+from datetime import datetime
 from typing import ClassVar, Literal
 
 from posthog.dataclasses import frozen
@@ -143,6 +144,8 @@ class ImportContext:
     steps: tuple[str, ...] = ()
     # Names what the run stores, so a retried page overwrites what it stored before.
     run_id: str = ""
+    # When the run started. Events a page sends carry it, so a retried page sends the same events.
+    run_started_at: datetime | None = None
     settings: Mapping[str, str] = field(default_factory=dict)
     completed_steps: tuple[str, ...] = ()
     images: TemplateImages = field(default_factory=TemplateImages)
