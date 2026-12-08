@@ -7,7 +7,6 @@ import pytest
 import time_machine
 from unittest import mock
 
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import error_message_matches
 from products.warehouse_sources.sources.metabase import metabase as metabase_module
 from products.warehouse_sources.sources.metabase._config import MetabaseAuthMethodConfig, MetabaseSourceConfig
 from products.warehouse_sources.sources.metabase.metabase import (
@@ -29,6 +28,7 @@ from products.warehouse_sources.sources.sdk.testing import (
     ScriptedResponse,
     SourceDriver,
     always,
+    error_message_matches,
     route,
     scripted_network,
 )
