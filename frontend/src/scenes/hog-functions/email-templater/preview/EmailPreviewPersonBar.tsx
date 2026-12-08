@@ -35,18 +35,17 @@ export function EmailPreviewPersonBar({
                     closeOnClickInside={false}
                     overlay={
                         <div className="ph-no-capture flex flex-col gap-2 p-1 w-64">
-                            {personsFailed ? (
+                            {personsFailed && (
                                 <span className="text-muted text-xs">
-                                    Couldn't load people. Fill in a custom person.
+                                    Couldn't load preview suggestions. Search for a person or enter custom values.
                                 </span>
-                            ) : (
-                                <PersonSearch
-                                    onPick={(person) => {
-                                        pickPerson(person)
-                                        setOpen(false)
-                                    }}
-                                />
                             )}
+                            <PersonSearch
+                                onPick={(person) => {
+                                    pickPerson(person)
+                                    setOpen(false)
+                                }}
+                            />
                             <LemonDivider className="my-0" />
                             <span className="font-semibold">Custom person</span>
                             <CustomPersonForm templates={templates} onDone={() => setOpen(false)} />

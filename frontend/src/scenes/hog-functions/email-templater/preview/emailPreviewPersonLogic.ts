@@ -10,12 +10,19 @@ import { AnyPersonScopeFilter, AnyPropertyFilter, PropertyFilterType, PropertyOp
 import { EmailPreviewPerson } from './emailPreview'
 
 const PREVIEW_PERSON_LIMIT = 25
-const HAS_EMAIL: AnyPersonScopeFilter = {
-    key: 'email',
-    type: PropertyFilterType.Person,
-    operator: PropertyOperator.IsSet,
-    value: PropertyOperator.IsSet,
-}
+const DEFAULT_PREVIEW_PERSON_FILTERS: AnyPersonScopeFilter[] = [
+    {
+        key: 'email',
+        type: PropertyFilterType.Person,
+        operator: PropertyOperator.IsSet,
+        value: PropertyOperator.IsSet,
+    },
+    {
+        type: PropertyFilterType.HogQL,
+        // The person table is sorted by team and ID, so this caps the candidate read before filtering on email.
+        key: 'id IN (SELECT id FROM raw_persons ORDER BY id LIMIT 10000)',
+    },
+]
 
 export interface PreviewPerson extends EmailPreviewPerson {
     displayName: string
@@ -298,7 +305,7 @@ export const emailPreviewPersonLogic = kea<emailPreviewPersonLogicType>([
                         tags: { productKey: ProductKey.WORKFLOWS },
                         // Audiences only offer person-scoped filters, which is all an actors query accepts.
                         // Without one, someone with no email address makes a poor preview of an email.
-                        properties: values.audience ?? [HAS_EMAIL],
+                        properties: values.audience ?? DEFAULT_PREVIEW_PERSON_FILTERS,
                         select: ['id', 'person_display_name -- Person', 'properties'],
                         limit: PREVIEW_PERSON_LIMIT,
                     }

@@ -1,11 +1,19 @@
-import { waitFor } from '@testing-library/react'
+import '@testing-library/jest-dom'
+
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expectLogic } from 'kea-test-utils'
+import { createElement } from 'react'
 
 import api from 'lib/api'
+import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 
+import { resumeKeaLoadersErrors, silenceKeaLoadersErrors } from '~/initKea'
+import { NodeKind } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
+import { PropertyFilterType, PropertyOperator } from '~/types'
 
 import { renderEmailPreview } from './emailPreview'
+import { EmailPreviewPersonBar } from './EmailPreviewPersonBar'
 import { emailPreviewPersonLogic } from './emailPreviewPersonLogic'
 
 const ADA = ['person-ada', { display_name: 'Ada' }, JSON.stringify({ email: 'ada@example.com' })]
@@ -24,8 +32,65 @@ describe('emailPreviewPersonLogic', () => {
     })
 
     afterEach(() => {
+        cleanup()
         logic.unmount()
         jest.restoreAllMocks()
+        resumeKeaLoadersErrors()
+    })
+
+    it('looks for a default preview person with email in a bounded ID sample', () => {
+        expect(api.query).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                kind: NodeKind.ActorsQuery,
+                limit: 25,
+                properties: [
+                    expect.objectContaining({
+                        type: PropertyFilterType.Person,
+                        key: 'email',
+                        operator: PropertyOperator.IsSet,
+                    }),
+                    {
+                        type: PropertyFilterType.HogQL,
+                        key: 'id IN (SELECT id FROM raw_persons ORDER BY id LIMIT 10000)',
+                    },
+                ],
+            })
+        )
+        expect(logic.values.previewPerson?.displayName).toBe('Ada')
+    })
+
+    it.each([
+        { outcome: 'times out', error: { status: 504, detail: 'The query timed out.' }, label: 'Choose a person' },
+        { outcome: 'finds no suggestions', error: null, label: 'No one yet' },
+    ])('lets the editor search the full project when the sample $outcome', async ({ error, label }) => {
+        silenceKeaLoadersErrors()
+        const toast = jest.spyOn(lemonToast, 'error').mockReturnValue('preview-error')
+        const query = jest.spyOn(api, 'query')
+        if (error) {
+            query.mockRejectedValueOnce(error)
+        } else {
+            query.mockResolvedValueOnce({ results: [] })
+        }
+        query.mockResolvedValueOnce({ results: [['person-sam', { display_name: 'Sam' }, '{"plan":"Pro"}']] } as any)
+
+        const { container } = render(createElement(EmailPreviewPersonBar, { templates: [], unresolvedCount: 0 }))
+
+        const picker = await screen.findByRole('button', { name: label })
+        await waitFor(() => expect(picker).toHaveAttribute('aria-disabled', 'false'))
+        fireEvent.click(picker)
+        const failureMessage = screen.queryByText(/Couldn't load preview suggestions/)
+        if (error) {
+            expect(failureMessage).toBeVisible()
+        } else {
+            expect(failureMessage).not.toBeInTheDocument()
+        }
+        expect(toast).not.toHaveBeenCalled()
+
+        fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Sam' } })
+        fireEvent.click(await screen.findByRole('button', { name: 'Sam' }))
+        expect(query.mock.lastCall?.[0]).toMatchObject({ kind: NodeKind.ActorsQuery, search: 'Sam' })
+        expect(query.mock.lastCall?.[0]).not.toHaveProperty('properties')
+        expect(within(container).getByRole('button', { name: 'Sam' })).toBeVisible()
     })
 
     it('previews a custom person until someone is picked from search', () => {
