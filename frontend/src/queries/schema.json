@@ -40729,6 +40729,19 @@
                 "attribution_window_days": {
                     "type": "number"
                 },
+                "brand_names": {
+                    "anyOf": [
+                        {
+                            "items": {
+                                "type": "string"
+                            },
+                            "type": "array"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
                 "campaign_field_preferences": {
                     "additionalProperties": {
                         "$ref": "#/definitions/CampaignFieldPreference"

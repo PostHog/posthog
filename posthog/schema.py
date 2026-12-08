@@ -34465,6 +34465,7 @@ class MarketingAnalyticsConfig(BaseModel):
     )
     attribution_mode: AttributionMode | None = None
     attribution_window_days: float | None = None
+    brand_names: list[str] | None = None
     campaign_field_preferences: dict[str, CampaignFieldPreference] | None = None
     campaign_name_mappings: dict[str, dict[str, list[str]]] | None = None
     conversion_goals: list[ConversionGoalFilter1 | ConversionGoalFilter2 | ConversionGoalFilter3] | None = None

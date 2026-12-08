@@ -138,6 +138,10 @@ class MarketingAnalyticsCampaignFieldPreferencesField(serializers.JSONField):
     pass
 
 
+MAX_BRAND_NAMES = 20
+MAX_BRAND_NAME_LENGTH = 80
+
+
 class TeamMarketingAnalyticsConfigSerializer(serializers.ModelSerializer, UserAccessControlSerializerMixin):
     sources_map = MarketingAnalyticsSourcesMapField(
         required=False,
@@ -193,6 +197,17 @@ class TeamMarketingAnalyticsConfigSerializer(serializers.ModelSerializer, UserAc
             "in campaign_name_mappings still take precedence."
         ),
     )
+    brand_names = serializers.ListField(
+        child=serializers.CharField(max_length=MAX_BRAND_NAME_LENGTH),
+        required=False,
+        allow_null=True,
+        max_length=MAX_BRAND_NAMES,
+        help_text=(
+            "Brand names that marketing recommendations treat as brand searches, replacing the brand read from the "
+            "Search Console domain. Null uses the domain. An empty list leaves only searches that behave like brand "
+            "searches. Matched as whole words, joined or not, ignoring case, accents and punctuation."
+        ),
+    )
 
     class Meta:
         model = TeamMarketingAnalyticsConfig
@@ -205,7 +220,16 @@ class TeamMarketingAnalyticsConfigSerializer(serializers.ModelSerializer, UserAc
             "campaign_name_mappings",
             "custom_source_mappings",
             "campaign_field_preferences",
+            "brand_names",
         ]
+
+    def validate_brand_names(self, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        names: dict[str, str] = {}
+        for name in value:
+            names.setdefault(name.casefold(), name)
+        return list(names.values())
 
     def to_internal_value(self, data):
         internal_value = super().to_internal_value(data)
@@ -258,6 +282,9 @@ class TeamMarketingAnalyticsConfigSerializer(serializers.ModelSerializer, UserAc
 
         if "campaign_field_preferences" in validated_data:
             instance.campaign_field_preferences = validated_data["campaign_field_preferences"]
+
+        if "brand_names" in validated_data:
+            instance.brand_names = validated_data["brand_names"]
 
         instance.save()
         return instance
