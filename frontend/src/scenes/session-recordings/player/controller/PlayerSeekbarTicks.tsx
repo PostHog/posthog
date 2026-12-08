@@ -13,6 +13,7 @@ import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { useFloatingContainer } from 'lib/hooks/useFloatingContainerContext'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { autoCaptureEventToDescription } from 'lib/utils/events'
 import { getPrimaryPropertyForEvent } from 'lib/utils/events'
 import {
@@ -23,7 +24,6 @@ import {
     InspectorListItemMetricEvent,
     InspectorListItemNotebookComment,
 } from 'scenes/session-recordings/player/inspector/playerInspectorLogic'
-import { QuillUserAvatar } from 'scenes/session-recordings/player/watch/QuillUserAvatar'
 import { isSingleEmoji } from 'scenes/session-recordings/utils'
 
 import { primaryEventPropertiesModel } from '~/models/primaryEventPropertiesModel'
@@ -141,14 +141,9 @@ function PlayerSeekbarTick({
             ) : (
                 <LazyTextContent text={item.data.content ?? ''} data-attr="PlayerSeekbarTicks--text-content" />
             )}
-            {quill ? (
-                <span className="ph-no-capture flex items-center gap-1.5">
-                    <QuillUserAvatar user={item.data.created_by} size="xs" />
-                    {item.data.created_by?.first_name || item.data.created_by?.email}
-                </span>
-            ) : (
+            <QuillSurfaceContext.Provider value={quill}>
                 <ProfilePicture user={item.data.created_by} showName size="md" type="person" />
-            )}
+            </QuillSurfaceContext.Provider>
         </div>
     )
     const glyph = isEmojiComment(item) ? (
@@ -172,7 +167,7 @@ function PlayerSeekbarTick({
             onClick={onClick}
         >
             {quill ? (
-                <QuillTooltip onOpenChange={(open) => open && reportTooltipShown()}>
+                <QuillTooltip disableHoverablePopup onOpenChange={(open) => open && reportTooltipShown()}>
                     <TooltipTrigger delay={10} render={glyph} />
                     <TooltipContent align="start" container={floatingContainer ?? undefined}>
                         {title}
