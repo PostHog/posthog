@@ -55,6 +55,9 @@ class RelationshipStatus(StrEnum):
 # Gates every catalog usage surface. While it is off, the usage endpoints answer 404.
 USAGE_FLAG_KEY = "data-catalog-usage"
 EFFECTIVENESS_FLAG_KEY = "data-catalog-effectiveness"
+# The compute gate of the proposed metrics flow. The flag releases to everyone, and its payload
+# `{"organization_ids": [...]}` lists the organizations that get the weekly run. It shows nothing to anyone.
+PROPOSED_METRICS_COMPUTE_FLAG_KEY = "data-catalog-proposed-metrics-compute"
 
 # The `source` that scheduled agents (scouts) stamp on the run event and on `$ai_generation`.
 # A scout can run one metric many times a day, so usage counts keep scouts apart from every
