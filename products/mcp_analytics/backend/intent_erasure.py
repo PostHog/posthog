@@ -118,7 +118,12 @@ def _replica_rows_exist(target: DeletionTarget, *, cluster: ClickhouseCluster, w
     placement = placement_for(cluster, target)
     if placement is None:
         return False
-    query = Query(f"SELECT 1 FROM {settings.CLICKHOUSE_DATABASE}.{target.data_table} WHERE {where} LIMIT 1", params)
+    query = Query(
+        f"SELECT 1 FROM {settings.CLICKHOUSE_DATABASE}.{target.data_table} WHERE {where} LIMIT 1",
+        params,
+        # A scan that stops at a read or time limit returns no rows. Throwing keeps the erasure pending instead.
+        settings={"read_overflow_mode": "throw", "timeout_overflow_mode": "throw"},
+    )
     # The cluster workload selector filters hosts; proof must include online and offline replicas.
     results = placement.cluster.map_hosts_by_role(
         query, placement.cluster.shard_role, workload=Workload.DEFAULT
