@@ -17,13 +17,18 @@ import { QuillDashboardAddTileButton } from './QuillDashboardAddTileButton'
 import { QuillDashboardCustomizeButton } from './QuillDashboardCustomizeButton'
 import { QuillDashboardSubscribeButton } from './QuillDashboardSubscribeButton'
 
-export function QuillDashboardHeaderActions(): JSX.Element | null {
+/** `page` is the scene header's first-row action, and `tab` the second row's actions. */
+export function QuillDashboardHeaderActions({ part }: { part: 'page' | 'tab' }): JSX.Element | null {
     const { dashboard, dashboardEditing, dashboardMode, dashboardLoading, canEditDashboard, tiles } =
         useValues(dashboardLogic)
     const { setDashboardMode } = useActions(dashboardLogic)
     const { push } = useActions(router)
 
     if (!dashboard) {
+        return null
+    }
+
+    if (part === 'tab' && dashboardMode === DashboardMode.Fullscreen && !dashboardEditing) {
         return null
     }
 
@@ -45,14 +50,19 @@ export function QuillDashboardHeaderActions(): JSX.Element | null {
         AccessControlLevel.Viewer
     )
 
+    if (part === 'page') {
+        return <QuillDashboardAddTileButton />
+    }
+
     return (
         <>
-            <QuillDashboardSubscribeButton />
+            <QuillDashboardSubscribeButton compact />
             <DashboardLayoutUndoButton />
             <DashboardShortcuts />
             {!dashboardEditing && (tiles.length > 0 || dashboard.is_shared) && (
                 <Button
                     variant="outline"
+                    size="sm"
                     data-attr="dashboard-share-button"
                     onClick={() => push(urls.dashboardSharing(dashboard.id))}
                     disabledReason={sharingDisabledReason}
@@ -61,8 +71,7 @@ export function QuillDashboardHeaderActions(): JSX.Element | null {
                     <span>{dashboard.is_shared ? 'Sharing' : 'Share'}</span>
                 </Button>
             )}
-            {canEditDashboard && tiles.length > 0 && <QuillDashboardCustomizeButton />}
-            <QuillDashboardAddTileButton />
+            {canEditDashboard && tiles.length > 0 && <QuillDashboardCustomizeButton compact />}
         </>
     )
 }

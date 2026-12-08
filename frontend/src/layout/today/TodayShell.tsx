@@ -26,8 +26,15 @@ import { TodayRailCustomizeDemo } from './TodayRailCustomizeDemo'
 import { TODAY_PANES } from './todayRailItems'
 import { todayRecentsLogic } from './todayRecentsLogic'
 import { TodayResizeGrip } from './TodayResizeGrip'
-import { TODAY_SIDEBAR_CLOSE_THRESHOLD, TodayRailPane, clampSidebarWidth, todayShellLogic } from './todayShellLogic'
+import {
+    TODAY_SIDEBAR_CLOSE_THRESHOLD,
+    TODAY_SIDEBAR_MAX_WIDTH,
+    TodayRailPane,
+    clampSidebarWidth,
+    todayShellLogic,
+} from './todayShellLogic'
 import { TodaySidebarCollapseButton } from './TodaySidebarCollapseButton'
+import { SHOW_SIDEBAR_ATTR, focusSidebarToggleAfterRender } from './todaySidebarFocus'
 import { TodaySidebarFooter } from './TodaySidebarFooter'
 import { TodaySidebarPinButton } from './TodaySidebarPinButton'
 import { TodayTabBar } from './TodayTabBar'
@@ -111,11 +118,12 @@ const NewSpaceDialog = lazyWithRetry(() =>
 export function TodayShell({ className }: { className?: string }): JSX.Element {
     const {
         activePane,
-        mobileLayout,
+        drawerLayout,
         paneHasSidebar,
         phoneLayout,
         sidebarVisible,
         sidebarWidth,
+        sidebarDockRoom,
         phoneHeaderHidden,
         railWidth,
     } = useValues(todayShellLogic)
@@ -147,6 +155,9 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
         containerRef: sidebarRef,
         persistent: true,
         closeThreshold: TODAY_SIDEBAR_CLOSE_THRESHOLD,
+        // Beside the open side panel, a drag stops where the scene would drop under its minimum. Past that the sidebar
+        // would turn into a drawer under the pointer. Always set, because kea merges new props into the old.
+        maxSize: Math.min(TODAY_SIDEBAR_MAX_WIDTH, sidebarDockRoom),
         onToggleClosed: (closed) => setSidebarOpen(!closed),
     }
     const { desiredSize } = useValues(resizerLogic(resizerLogicProps))
@@ -157,19 +168,23 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
     }, [desiredSize, setSidebarWidth])
 
     useEffect(() => {
-        if (!mobileLayout) {
+        if (!drawerLayout) {
             return
         }
         if (sidebarVisible) {
             returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
             drawerRef.current?.focus()
         } else if (returnFocusRef.current) {
-            if (returnFocusRef.current.isConnected) {
+            if (returnFocusRef.current.isConnected && returnFocusRef.current !== document.body) {
                 returnFocusRef.current.focus()
+            } else {
+                // The scene's sidebar crumb opened the drawer and unmounted before this effect saved it, so the page body
+                // was saved instead. The crumb that replaces it takes focus.
+                focusSidebarToggleAfterRender(SHOW_SIDEBAR_ATTR)
             }
             returnFocusRef.current = null
         }
-    }, [mobileLayout, sidebarVisible])
+    }, [drawerLayout, sidebarVisible])
 
     const builtinPane = placeMode ? builtinPlacePane(activePlace?.builtin) : null
     const paneSidebar = builtinPane
@@ -204,7 +219,8 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
             <QuillSceneHeader
                 // Transparent, not removed: the scene header keeps its border inside the same height, so both headers
                 // center their buttons on the same line.
-                className="group/header border-b-transparent"
+                // `--today-header-height` follows the scene header's line count, so both bottom borders stay in one line.
+                className="group/header h-[var(--today-header-height,2.625rem)] items-start border-b-transparent pt-1.75"
                 back={
                     <TodaySidebarCollapseButton
                         icon={
@@ -291,7 +307,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
             style={{ '--today-rail-width': `${railWidth}px` } as React.CSSProperties}
         >
             <TodayRail />
-            {mobileLayout ? (
+            {drawerLayout ? (
                 <>
                     <div
                         className="TodayShell__scrim"
@@ -304,6 +320,9 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                         tabIndex={-1}
                         className="group/sidebar TodayShell__sidebar TodayShell__drawer outline-none"
                         data-open={sidebarVisible}
+                        // Escape from inside the drawer. A handler between it and the window stops the key, so the
+                        // logic's window listener only hears it while focus is outside the drawer.
+                        onKeyDown={(event) => event.key === 'Escape' && setMobileSidebarOpen(false)}
                         aria-label={paneTitle}
                         aria-hidden={!sidebarVisible}
                         {...(sidebarVisible ? {} : { inert: '' })}

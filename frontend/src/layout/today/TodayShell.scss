@@ -50,6 +50,10 @@ body.has-today-phone-layout {
     &[data-open='true'] {
         visibility: visible;
         opacity: 1;
+
+        // Visible from the first frame, so the drawer can take focus as it opens. Closing still waits for the fade.
+        // Only the durations change, so the reduced motion rule's `transition: none` still wins.
+        transition-duration: 280ms, 200ms, 0s;
         transform: none;
     }
 
@@ -276,4 +280,14 @@ body.has-today-phone-layout :is(input, textarea, select):not([data-compact]) {
 
 :is(.dark, [theme='dark']) .TodayNavSwitchDialog__overlay:not([data-starting-style], [data-ending-style]) {
     opacity: 0.85;
+}
+
+// The sidebar pane header takes the scene header's height, so both bottom borders stay in one line. `SceneHeader` is
+// 42px, or 68px with its second line for the page description.
+.TodayAppLayout {
+    --today-header-height: 2.625rem;
+
+    &:has(header[data-scene-header][data-lines='2']) {
+        --today-header-height: 4.25rem;
+    }
 }

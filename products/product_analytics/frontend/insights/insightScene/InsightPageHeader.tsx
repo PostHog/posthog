@@ -12,6 +12,7 @@ import { insightLogic } from 'scenes/insights/insightLogic'
 import { insightSceneLogic } from 'scenes/insights/insightSceneLogic'
 import { getInsightIconTypeFromQuery, getOverrideWarningPropsForButton } from 'scenes/insights/utils'
 import { useMaxTool } from 'scenes/max/useMaxTool'
+import { urls } from 'scenes/urls'
 
 import { breadcrumbsLogic } from '~/layout/navigation/Breadcrumbs/breadcrumbsLogic'
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
@@ -20,12 +21,13 @@ import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { TodayFileScenePinButton } from '~/layout/today/TodayFileScenePinButton'
 import { isActorsQuery, isInsightQueryNode } from '~/queries/schema/node-guards'
 import { isEventsQuery, isGroupsQuery } from '~/queries/utils'
-import { AccessControlLevel, AccessControlResourceType, InsightLogicProps, ItemMode } from '~/types'
+import { AccessControlLevel, AccessControlResourceType, InsightLogicProps, InsightShortId, ItemMode } from '~/types'
 
 import { areAlertsSupportedForInsight } from 'products/alerts/frontend/logic/insightAlertsLogic'
 import { insightModalsLogic } from 'products/product_analytics/frontend/insights/insightScene/insightModalsLogic'
 import { InsightSaveButton } from 'products/product_analytics/frontend/insights/insightScene/InsightSaveButton'
 
+import { insightSwitcherLogic } from './insightSwitcherLogic'
 import { openInsightEditor } from './openInsightEditor'
 import { QuillInsightPageHeaderActions } from './QuillInsightPageHeaderActions'
 import { InsightSceneMenuBar } from './sidePanel/InsightSceneMenuBar'
@@ -77,6 +79,8 @@ export function InsightPageHeader({ insightLogicProps }: { insightLogicProps: In
         typeof lastBreadcrumb?.name === 'string' ? lastBreadcrumb.name : insight.name || insight.derived_name
 
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const { insights: switcherInsights, insightsLoading: switcherLoading } = useValues(insightSwitcherLogic)
+    const { loadInsights: loadSwitcherInsights } = useActions(insightSwitcherLogic)
     const canCreateAlertForInsight = areAlertsSupportedForInsight(query)
 
     const insightDisplayName = insight?.name || insight?.derived_name
@@ -148,9 +152,41 @@ export function InsightPageHeader({ insightLogicProps }: { insightLogicProps: In
                 descriptionMaxLength={400}
                 descriptionIgnoresForceEdit
                 maxToolProps={readDataMaxToolProps}
+                nameSwitcher={
+                    todayRailNav && isPersistedInsight
+                        ? {
+                              label: 'Insights',
+                              items: (switcherInsights ?? []).flatMap((item) =>
+                                  item.short_id
+                                      ? [
+                                            {
+                                                key: item.short_id,
+                                                name: item.name || item.derived_name || 'Untitled',
+                                                path: urls.insightView(item.short_id as InsightShortId),
+                                            },
+                                        ]
+                                      : []
+                              ),
+                              currentKey: insight.short_id ?? undefined,
+                              loading: switcherLoading,
+                              onOpen: () => switcherInsights === null && loadSwitcherInsights(),
+                              allLink: { name: 'All insights', path: urls.savedInsights() },
+                          }
+                        : undefined
+                }
+                tabActions={
+                    <QuillInsightPageHeaderActions
+                        part="tab"
+                        insightLogicProps={insightLogicProps}
+                        isPersistedInsight={isPersistedInsight}
+                        canCreateAlertForInsight={canCreateAlertForInsight}
+                        saveInsightToFolder={saveInsightToFolder}
+                    />
+                }
                 actions={
                     todayRailNav ? (
                         <QuillInsightPageHeaderActions
+                            part="page"
                             insightLogicProps={insightLogicProps}
                             isPersistedInsight={isPersistedInsight}
                             canCreateAlertForInsight={canCreateAlertForInsight}

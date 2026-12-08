@@ -3,10 +3,18 @@ import { Button, Popover, PopoverContent, PopoverTrigger } from '@posthog/quill'
 
 import { DashboardCustomizeMenu } from 'products/dashboards/frontend/components/DashboardCustomizeMenu/DashboardCustomizeMenu'
 
-export function QuillDashboardCustomizeButton(): JSX.Element {
+export function QuillDashboardCustomizeButton({ compact = false }: { compact?: boolean }): JSX.Element {
     return (
         <Popover>
-            <PopoverTrigger render={<Button variant="outline" data-attr="dashboard-edit-layout-customize-dropdown" />}>
+            <PopoverTrigger
+                render={
+                    <Button
+                        variant="outline"
+                        size={compact ? 'sm' : undefined}
+                        data-attr="dashboard-edit-layout-customize-dropdown"
+                    />
+                }
+            >
                 <IconGridMasonry />
                 Customize
             </PopoverTrigger>

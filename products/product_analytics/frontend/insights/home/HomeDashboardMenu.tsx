@@ -20,7 +20,12 @@ export function HomeDashboardMenu({
 
     if (!homeDashboardId) {
         return (
-            <Button variant="outline" onClick={openHomeDashboardStarter} data-attr="home-tab-choose-dashboard">
+            <Button
+                variant="outline"
+                size="sm"
+                onClick={openHomeDashboardStarter}
+                data-attr="home-tab-choose-dashboard"
+            >
                 Customize
             </Button>
         )
@@ -43,7 +48,9 @@ export function HomeDashboardMenu({
                     <IconEllipsis />
                 </DropdownMenuTrigger>
             ) : (
-                <DropdownMenuTrigger render={<Button variant="outline" data-attr="home-tab-dashboard-options" />}>
+                <DropdownMenuTrigger
+                    render={<Button variant="outline" size="sm" data-attr="home-tab-dashboard-options" />}
+                >
                     Customize
                     <IconChevronDown />
                 </DropdownMenuTrigger>

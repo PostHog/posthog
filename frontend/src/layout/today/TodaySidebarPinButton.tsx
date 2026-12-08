@@ -6,11 +6,11 @@ import { Button, Tooltip, TooltipContent, TooltipTrigger, cn } from '@posthog/qu
 import { todayShellLogic } from './todayShellLogic'
 
 export function TodaySidebarPinButton(): JSX.Element | null {
-    const { sidebarPinned, mobileLayout } = useValues(todayShellLogic)
+    const { sidebarPinned, drawerLayout } = useValues(todayShellLogic)
     const { toggleSidebarPinned } = useActions(todayShellLogic)
 
     // The drawer always closes when a page opens, so pinning has no effect there.
-    if (mobileLayout) {
+    if (drawerLayout) {
         return null
     }
 

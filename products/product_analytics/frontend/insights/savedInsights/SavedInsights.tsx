@@ -42,6 +42,7 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
+import { SceneHeaderTabs } from '~/layout/scenes/components/sceneHeader/SceneHeaderTabs'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { AccessControlLevel, AccessControlResourceType, ActivityScope, SavedInsightsTabs } from '~/types'
@@ -359,6 +360,59 @@ export function SavedInsights(): JSX.Element {
             )
         ) : null
 
+    const onTabChange = (newTab: SavedInsightsTabs): void => {
+        if (newTab === SavedInsightsTabs.Alerts) {
+            push(urls.alerts())
+            return
+        }
+        setSavedInsightsFilters({ tab: newTab })
+    }
+    const tabs: { key: SavedInsightsTabs; label: JSX.Element | string }[] = [
+        ...(showHomeTab ? [{ key: SavedInsightsTabs.Home, label: 'Home' }] : []),
+        { key: SavedInsightsTabs.All, label: 'All insights' },
+        { key: SavedInsightsTabs.Yours, label: 'My insights' },
+        { key: SavedInsightsTabs.Alerts, label: 'Alerts' },
+        {
+            key: SavedInsightsTabs.Notifications,
+            label: (
+                <span className="flex items-center gap-1.5">
+                    Notifications
+                    {notificationCount > 0 && (
+                        <LemonTag type="completion" size="small">
+                            {notificationCount}
+                        </LemonTag>
+                    )}
+                </span>
+            ),
+        },
+        { key: SavedInsightsTabs.History, label: 'History' },
+        ...(anomaliesTab
+            ? [
+                  {
+                      key: SavedInsightsTabs.Anomalies,
+                      label: (
+                          <span className="flex items-center gap-1.5">
+                              Anomalies
+                              <LemonTag type="warning" size="small">
+                                  Beta
+                              </LemonTag>
+                          </span>
+                      ),
+                  },
+              ]
+            : []),
+    ]
+    // Tab-level descriptors, only for tabs whose label does not say what they show. Alerts has none because it opens
+    // the Alerts page, which shows its own page-level descriptor.
+    const tabDescriptions: Partial<Record<SavedInsightsTabs, string>> = {
+        [SavedInsightsTabs.Home]: "Your project's home dashboard.",
+        [SavedInsightsTabs.Notifications]:
+            'Get notified when something happens in your product, such as users rage clicking.',
+        [SavedInsightsTabs.History]: 'Every change made to insights in this project.',
+    }
+    // "My insights" only narrows the rows, which the Created by filter also does, so the second row leaves it out.
+    const headerTabs = tabs.filter((t) => t.key !== SavedInsightsTabs.Yours)
+
     return (
         <SceneContent
             className={cn(
@@ -373,16 +427,18 @@ export function SavedInsights(): JSX.Element {
                 resourceType={{
                     type: sceneConfigurations[Scene.SavedInsights].iconType || 'default_icon_type',
                 }}
+                tabs={
+                    <SceneHeaderTabs
+                        tabs={headerTabs}
+                        activeKey={tab === SavedInsightsTabs.Yours ? SavedInsightsTabs.All : tab}
+                        onChange={onTabChange}
+                    />
+                }
+                tabActions={tab === SavedInsightsTabs.Home && showHomeTab ? <HomeDashboardMenu /> : undefined}
+                tabDescription={tabDescriptions[tab]}
                 actions={
                     todayRailNav ? (
-                        <>
-                            <NewInsightButton compact={tab === SavedInsightsTabs.Home && showHomeTab} />
-                            {currentTeam?.home_tab_dashboard && tab === SavedInsightsTabs.Home && showHomeTab && (
-                                <div className="@min-[48rem]/saved-insights:hidden">
-                                    <HomeDashboardMenu />
-                                </div>
-                            )}
-                        </>
+                        <NewInsightButton />
                     ) : (
                         <>
                             <NewInsightButton compact={tab === SavedInsightsTabs.Home && showHomeTab} />
@@ -393,54 +449,16 @@ export function SavedInsights(): JSX.Element {
                     )
                 }
             />
-            <LemonTabs
-                activeKey={tab}
-                onChange={(tab) => {
-                    if (tab === SavedInsightsTabs.Alerts) {
-                        push(urls.alerts())
-                        return
-                    }
-                    setSavedInsightsFilters({ tab })
-                }}
-                tabs={[
-                    ...(showHomeTab ? [{ key: SavedInsightsTabs.Home, label: 'Home' }] : []),
-                    { key: SavedInsightsTabs.All, label: 'All insights' },
-                    { key: SavedInsightsTabs.Yours, label: 'My insights' },
-                    { key: SavedInsightsTabs.Alerts, label: 'Alerts' },
-                    {
-                        key: SavedInsightsTabs.Notifications,
-                        label: (
-                            <span className="flex items-center gap-1.5">
-                                Notifications
-                                {notificationCount > 0 && (
-                                    <LemonTag type="completion" size="small">
-                                        {notificationCount}
-                                    </LemonTag>
-                                )}
-                            </span>
-                        ),
-                    },
-                    { key: SavedInsightsTabs.History, label: 'History' },
-                    ...(anomaliesTab
-                        ? [
-                              {
-                                  key: SavedInsightsTabs.Anomalies,
-                                  label: (
-                                      <span className="flex items-center gap-1.5">
-                                          Anomalies
-                                          <LemonTag type="warning" size="small">
-                                              Beta
-                                          </LemonTag>
-                                      </span>
-                                  ),
-                              },
-                          ]
-                        : []),
-                ]}
-                sceneInset
-                rightSlot={homeDashboardActions}
-                rightSlotClassName="hidden @min-[48rem]/saved-insights:flex"
-            />
+            {!todayRailNav && (
+                <LemonTabs
+                    activeKey={tab}
+                    onChange={onTabChange}
+                    tabs={tabs}
+                    sceneInset
+                    rightSlot={homeDashboardActions}
+                    rightSlotClassName="hidden @min-[48rem]/saved-insights:flex"
+                />
+            )}
 
             {tab === SavedInsightsTabs.Home && showHomeTab ? (
                 <>

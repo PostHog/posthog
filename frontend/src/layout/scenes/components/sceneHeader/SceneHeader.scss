@@ -1,0 +1,20 @@
+// Below 576px of scene, the first row keeps only the page's primary action. Scenes pass it last, and every other action
+// is also in the scene's menus. The folded Menu button then moves right, into the place the hidden actions left, so the
+// row ends with the menu and the primary action.
+// The app's utilities are important and sit in the `utilities` layer. Important rules in an earlier layer win, so these
+// rules sit in `base`.
+@layer base {
+    @container main-content (width < 36rem) {
+        [data-scene-header-actions] > :not(:last-child) {
+            display: none !important;
+        }
+
+        [data-scene-header-menus]:not(:empty) {
+            margin-inline-start: auto !important;
+        }
+
+        [data-scene-header-menus]:not(:empty) + [data-scene-header-actions] {
+            margin-inline-start: 0 !important;
+        }
+    }
+}

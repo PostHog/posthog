@@ -5,6 +5,7 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { DashboardEventSource } from 'lib/utils/eventUsageLogic'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene } from 'scenes/sceneTypes'
+import { urls } from 'scenes/urls'
 
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
@@ -39,7 +40,8 @@ export function DashboardHeader({
 }): JSX.Element | null {
     const { dashboard, dashboardLoading, dashboardMode, dashboardEditing, canEditDashboard } = useValues(dashboardLogic)
     const { setDashboardMode, loadDashboard } = useActions(dashboardLogic)
-    const { updateDashboard } = useActions(dashboardsModel)
+    const { updateDashboard, loadDashboardsIfNeeded } = useActions(dashboardsModel)
+    const { nameSortedDashboards, dashboardsLoading } = useValues(dashboardsModel)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     const isLoading = !dashboard && (loading || dashboardLoading)
@@ -125,11 +127,36 @@ export function DashboardHeader({
                           }
                         : undefined
                 }
+                nameSwitcher={
+                    todayRailNav && dashboard
+                        ? {
+                              label: 'Dashboards',
+                              items: nameSortedDashboards.map((item) => ({
+                                  key: String(item.id),
+                                  name: item.name || 'Untitled',
+                                  path: urls.dashboard(item.id),
+                              })),
+                              currentKey: String(dashboard.id),
+                              loading: dashboardsLoading,
+                              onOpen: loadDashboardsIfNeeded,
+                              allLink: { name: 'All dashboards', path: urls.dashboards() },
+                          }
+                        : undefined
+                }
+                tabActions={dashboard ? <QuillDashboardHeaderActions part="tab" /> : undefined}
                 actions={
-                    <>
-                        {todayRailNav && dashboard ? <QuillDashboardHeaderActions /> : actions}
-                        {extraActions}
-                    </>
+                    todayRailNav && dashboard ? (
+                        // The scene header keeps only the last action in a narrow scene, so the primary goes last.
+                        <>
+                            {extraActions}
+                            <QuillDashboardHeaderActions part="page" />
+                        </>
+                    ) : (
+                        <>
+                            {actions}
+                            {extraActions}
+                        </>
+                    )
                 }
             />
         </>

@@ -13,8 +13,8 @@ export interface QuillSceneHeaderProps {
 }
 
 /**
- * The title bar under the Today layout, for both a scene and the sidebar pane beside it. One component with a fixed
- * height keeps the two bottom borders in one line across the window.
+ * The title bar of the Today sidebar pane. Scenes use `SceneHeader`, and the pane takes that header's height, so the
+ * two bottom borders stay in one line across the window.
  */
 export function QuillSceneHeader({
     back,

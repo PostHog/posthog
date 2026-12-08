@@ -8,9 +8,16 @@ import { getToolSourceItems, isToolItem, toolLabel } from 'scenes/tools/toolsUti
 import { urls } from 'scenes/urls'
 
 import { navProductHrefForPath } from '~/layout/panel-layout/navbar/tabs/navProductItems'
+import { panelLayoutLogic } from '~/layout/panel-layout/panelLayoutLogic'
 import { initKeaTests } from '~/test/init'
 
-import { TODAY_SIDEBAR_MAX_WIDTH, railPaneForPath, railPaneHref, todayShellLogic } from './todayShellLogic'
+import {
+    TODAY_SIDEBAR_MAX_WIDTH,
+    TODAY_SIDEBAR_MIN_WIDTH,
+    railPaneForPath,
+    railPaneHref,
+    todayShellLogic,
+} from './todayShellLogic'
 import { TODAY_RAIL_WIDTH } from './todayShellSizes'
 
 describe('todayShellLogic', () => {
@@ -535,6 +542,36 @@ describe('todayShellLogic', () => {
 
             router.actions.push('/project/1/insights/abc')
             expect(logic.values.sidebarVisible).toBe(false)
+        } finally {
+            Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth })
+        }
+    })
+
+    it('opens a wide sidebar as a drawer while the side panel leaves the scene too little room, and docks it again after', () => {
+        const originalWidth = window.innerWidth
+        Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1100 })
+        try {
+            const logic = todayShellLogic()
+            logic.mount()
+            logic.actions.pickPane('products')
+            logic.actions.setSidebarOpen(true)
+            logic.actions.setSidebarWidth(TODAY_SIDEBAR_MAX_WIDTH)
+            const { railWidth } = logic.values
+            expect(logic.values.leftNavWidth).toBe(railWidth + TODAY_SIDEBAR_MAX_WIDTH)
+
+            panelLayoutLogic.actions.setSidePanelWidth(500)
+            expect(logic.values.drawerLayout).toBe(true)
+            expect(logic.values.sidebarVisible).toBe(false)
+            expect(logic.values.leftNavWidth).toBe(railWidth)
+
+            logic.actions.setSidebarWidth(TODAY_SIDEBAR_MIN_WIDTH)
+            expect(logic.values.drawerLayout).toBe(false)
+            expect(logic.values.leftNavWidth).toBe(railWidth + TODAY_SIDEBAR_MIN_WIDTH)
+
+            logic.actions.setSidebarWidth(TODAY_SIDEBAR_MAX_WIDTH)
+            panelLayoutLogic.actions.setSidePanelWidth(0)
+            expect(logic.values.sidebarVisible).toBe(true)
+            expect(logic.values.leftNavWidth).toBe(railWidth + TODAY_SIDEBAR_MAX_WIDTH)
         } finally {
             Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth })
         }

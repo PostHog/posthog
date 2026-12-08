@@ -26,6 +26,7 @@ import { sceneLayoutLogic } from '../sceneLayoutLogic'
 import { QuillSceneTitleSection } from './QuillSceneTitleSection'
 import { SceneBreadcrumbBackButton } from './SceneBreadcrumbs'
 import { SceneDescription } from './SceneDescription'
+import type { SceneHeaderCrumbMenuProps } from './sceneHeader/SceneHeaderCrumbMenu'
 import { sceneResourceIcon } from './sceneResourceIcon'
 import { SceneTitlePanelButton } from './SceneTitlePanelButton'
 import { useSceneNameEditing } from './useSceneNameEditing'
@@ -61,6 +62,19 @@ export type SceneMainTitleProps = {
      */
     description?: string | null
     resourceType: ResourceType
+    /** A callout about this object, between the header's rows, so it shows on every tab. Only the Today layout shows it. */
+    pageCallout?: React.ReactNode
+    /**
+     * A `SceneHeaderTabs` on the header's second row. Only the Today layout shows it, so a scene that passes it
+     * renders its own tabs elsewhere.
+     */
+    tabs?: React.ReactNode
+    /** Actions for the selected tab, on the header's second row after the tabs. Only the Today layout shows them. */
+    tabActions?: React.ReactNode
+    /** One sentence under the header on what the selected tab shows. Only the Today layout shows it. */
+    tabDescription?: React.ReactNode
+    /** The caret after an editable name, listing other things of the same kind. Only the Today layout shows it. */
+    nameSwitcher?: SceneHeaderCrumbMenuProps
     markdown?: boolean
     isLoading?: boolean
     onNameChange?: (value: string) => void

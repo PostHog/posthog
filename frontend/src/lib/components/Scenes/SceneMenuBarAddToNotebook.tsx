@@ -1,5 +1,5 @@
 import { useActions, useValues } from 'kea'
-import { useEffect } from 'react'
+import { useContext, useEffect } from 'react'
 
 import { IconNotebook, IconPlusSmall } from '@posthog/icons'
 
@@ -11,6 +11,7 @@ import {
 import { NotebookListItemType, NotebookTarget } from 'scenes/notebooks/types'
 
 import { SceneMenuBarItem, SceneMenuBarSeparator, SceneMenuBarSubMenu } from '~/layout/scenes/components/SceneMenuBar'
+import { SceneMenuBarSearchContext } from '~/layout/scenes/components/SceneMenuBarSearch'
 import { notebooksModel, openNotebook } from '~/models/notebooksModel'
 
 type SceneMenuBarAddToNotebookProps = {
@@ -40,13 +41,21 @@ export function SceneMenuBarAddToNotebook({
     const { resource } = notebookSelectButtonProps || {}
     const notebookResource = resource && typeof resource !== 'boolean' ? resource : null
 
+    // The search index mounts this with the page. The notebook lists load once someone opens a menu, so a page view
+    // that never opens one makes no notebook requests.
+    const search = useContext(SceneMenuBarSearchContext)
+    const shouldLoad = !search || !!search.menuOpened
+
     useEffect(() => {
+        if (!shouldLoad) {
+            return
+        }
         if (resource) {
             loadNotebooksContainingResource()
         }
         loadAllNotebooks()
         // oxlint-disable-next-line exhaustive-deps
-    }, [resource])
+    }, [resource, shouldLoad])
 
     const openAndAdd = (notebookShortId: string, exists: boolean): void => {
         void openNotebook(notebookShortId, NotebookTarget.Popover, (theNotebookLogic) => {

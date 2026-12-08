@@ -25,8 +25,9 @@ export interface QuillSceneNameProps {
     error?: string
 }
 
-// The name and its editor share one box (height, padding and a 1px border), so opening the editor moves nothing.
-const NAME_BOX = 'h-7 rounded-md border px-1.5 text-[length:var(--text-ui,0.8125rem)] leading-6.5 font-semibold'
+// The name and its editor share one box (height, padding and a 1px border), so opening the editor moves nothing. A long
+// name tops out at 240px, and the field sizes to its text inside the same width, so editing moves nothing beside it.
+const NAME_BOX = 'h-7 rounded-md border px-1.5 text-[length:var(--text-ui,0.8125rem)] leading-6.5 font-medium'
 
 export function QuillSceneName({
     name: initialName,
@@ -72,7 +73,7 @@ export function QuillSceneName({
             <div
                 ref={containerRef}
                 onBlur={blur}
-                className="flex min-w-0 flex-1 items-center gap-1"
+                className="flex min-w-0 flex-none items-center gap-1"
                 data-attr="scene-name-edit-row"
             >
                 {/* Always mounted, because wrapping the input only while there is an error remounts it and drops focus. */}
@@ -103,7 +104,7 @@ export function QuillSceneName({
                                 data-attr="scene-title-textarea"
                                 className={cn(
                                     NAME_BOX,
-                                    'max-w-120 min-w-0 flex-1',
+                                    'w-auto max-w-60 min-w-35 flex-none [field-sizing:content]',
                                     isGeneratingMetadata && 'opacity-80'
                                 )}
                             />
@@ -143,7 +144,7 @@ export function QuillSceneName({
         <div data-attr="scene-name" className="flex min-w-0 items-center gap-1">
             {editable ? (
                 // Clip, or the button padding spills under the suffix when a crowded row shrinks the heading.
-                <h1 className="m-0 flex min-w-0 overflow-hidden">
+                <h1 className="m-0 flex max-w-60 min-w-0 overflow-hidden">
                     <button
                         type="button"
                         onClick={startEditing}
@@ -160,7 +161,9 @@ export function QuillSceneName({
                     </button>
                 </h1>
             ) : (
-                <h1 className={cn(NAME_BOX, 'm-0 min-w-0 truncate border-transparent text-foreground')}>{label}</h1>
+                <h1 className={cn(NAME_BOX, 'm-0 max-w-60 min-w-0 truncate border-transparent text-foreground')}>
+                    {label}
+                </h1>
             )}
             {suffix}
         </div>

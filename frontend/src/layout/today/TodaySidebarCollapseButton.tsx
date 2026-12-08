@@ -4,6 +4,7 @@ import { Button, Kbd, Tooltip, TooltipContent, TooltipTrigger, cn } from '@posth
 
 import { IconHideSidebar, TODAY_PANES, todaySidebarShortcutLabel } from './todayRailItems'
 import { todayShellLogic } from './todayShellLogic'
+import { HIDE_SIDEBAR_ATTR, SHOW_SIDEBAR_ATTR, focusSidebarToggleAfterRender } from './todaySidebarFocus'
 
 // Both icons share one grid cell and cross-fade. Touch screens have no hover, so they show the hide icon.
 const ICON =
@@ -21,7 +22,7 @@ const HIDDEN_ON_HOVER = cn(
 
 /** Hides the sidebar from its own title row. The scene header then shows the pane title to open it again. */
 export function TodaySidebarCollapseButton({ icon }: { icon?: JSX.Element }): JSX.Element {
-    const { activePane } = useValues(todayShellLogic)
+    const { activePane, drawerLayout } = useValues(todayShellLogic)
     const { toggleSidebar } = useActions(todayShellLogic)
 
     return (
@@ -33,8 +34,15 @@ export function TodaySidebarCollapseButton({ icon }: { icon?: JSX.Element }): JS
                         size="icon"
                         className="-ms-2 shrink-0 text-muted-foreground"
                         aria-label="Hide sidebar"
-                        data-attr="today-pane-hide-sidebar"
-                        onClick={() => toggleSidebar('pane_header')}
+                        data-attr={HIDE_SIDEBAR_ATTR}
+                        onClick={() => {
+                            toggleSidebar('pane_header')
+                            // Hiding the docked sidebar removes this button, so focus goes to the crumb that shows it
+                            // again. A closing drawer returns focus itself.
+                            if (!drawerLayout) {
+                                focusSidebarToggleAfterRender(SHOW_SIDEBAR_ATTR)
+                            }
+                        }}
                     />
                 }
             >

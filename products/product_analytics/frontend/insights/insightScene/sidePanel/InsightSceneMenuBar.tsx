@@ -1,5 +1,6 @@
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
+import { useState } from 'react'
 
 import {
     IconBell,
@@ -24,10 +25,14 @@ import { exportsLogic } from 'lib/components/ExportButton/exportsLogic'
 import { metalyticsLogic } from 'lib/components/Metalytics/metalyticsLogic'
 import { openSaveAsCohortDialog } from 'lib/components/openSaveAsCohortDialog'
 import { captureImageLogic } from 'lib/components/Scenes/InsightOrDashboard/captureImageLogic'
+import { SceneMenuBarActivityItem } from 'lib/components/Scenes/SceneMenuBarActivityItem'
 import { SceneMenuBarAddToNotebook } from 'lib/components/Scenes/SceneMenuBarAddToNotebook'
 import { SceneMenuBarFileItems } from 'lib/components/Scenes/SceneMenuBarFileItems'
+import { SceneMenuBarMetalyticsItem } from 'lib/components/Scenes/SceneMenuBarMetalyticsItem'
 import { SceneMenuBarPinItem } from 'lib/components/Scenes/SceneMenuBarPinItem'
+import { SceneMenuBarTagsItem } from 'lib/components/Scenes/SceneMenuBarTagsItem'
 import { SceneTagsCombobox } from 'lib/components/Scenes/SceneTagsCombobox'
+import { SceneTagsDialog } from 'lib/components/Scenes/SceneTagsDialog'
 import { SceneActivityIndicator } from 'lib/components/Scenes/SceneUpdateActivityInfo'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -167,6 +172,8 @@ function InsightSceneMenuBarInner({ insightLogicProps }: { insightLogicProps: In
         metalyticsInstanceId != null &&
         featureFlags['metalytics'] &&
         hasAvailableFeature(AvailableFeature.AUDIT_LOGS)
+    const todayRailNav = !!featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV]
+    const [tagsDialogOpen, setTagsDialogOpen] = useState(false)
 
     const handleToggleQueryEditorPanel = (): void => {
         if (hasDashboardItemId && insightMode !== ItemMode.Edit) {
@@ -458,7 +465,26 @@ function InsightSceneMenuBarInner({ insightLogicProps }: { insightLogicProps: In
                         )}
                     </SceneMenuBarMenu>
                 )}
-                {showMetadataMenu && (
+                {todayRailNav && showMetalytics && (
+                    <SceneMenuBarMenu label="View" dataAttr={`${RESOURCE_TYPE}-menubar-view`}>
+                        <SceneMenuBarMetalyticsItem dataAttrKey={RESOURCE_TYPE} />
+                    </SceneMenuBarMenu>
+                )}
+                {showMetadataMenu && todayRailNav && (
+                    <SceneMenuBarMenu label="Metadata" dataAttr={`${RESOURCE_TYPE}-menubar-metadata`}>
+                        <SceneMenuBarTagsItem
+                            tags={insight.tags}
+                            onClick={() => setTagsDialogOpen(true)}
+                            dataAttrKey={RESOURCE_TYPE}
+                        />
+                        <SceneMenuBarActivityItem
+                            prefix="Last modified"
+                            at={insight.last_modified_at}
+                            by={insight.last_modified_by}
+                        />
+                    </SceneMenuBarMenu>
+                )}
+                {showMetadataMenu && !todayRailNav && (
                     <SceneMenuBarPopover
                         label="Metadata"
                         dataAttr={`${RESOURCE_TYPE}-menubar-metadata`}
@@ -504,6 +530,18 @@ function InsightSceneMenuBarInner({ insightLogicProps }: { insightLogicProps: In
                 )}
             </SceneMenuBar>
             {collectionTarget && <AnalyticsCollectionDialogHost target={collectionTarget} />}
+            {todayRailNav && (
+                <SceneTagsDialog
+                    open={tagsDialogOpen}
+                    onOpenChange={setTagsDialogOpen}
+                    description="Filter the saved insights list by tag to find this insight again."
+                    onSave={(tags) => setInsightMetadata({ tags })}
+                    tags={insight.tags}
+                    dataAttrKey={RESOURCE_TYPE}
+                    canEdit={canEditInsight}
+                    loading={isSavingTags}
+                />
+            )}
         </>
     )
 }

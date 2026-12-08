@@ -1,27 +1,32 @@
-import { useActions, useValues } from 'kea'
+import { useValues } from 'kea'
 import { useMemo, useState } from 'react'
 
-import { IconCollapse, IconExpand } from '@posthog/icons'
-import { Button, cn } from '@posthog/quill'
+import { cn } from '@posthog/quill'
 
 import { releaseStageProductForScene } from 'lib/components/ReleaseStageTag/releaseStage'
 import { ReleaseStageTag } from 'lib/components/ReleaseStageTag/ReleaseStageTag'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { organizationLogic } from 'scenes/organizationLogic'
 import { sceneLogic } from 'scenes/sceneLogic'
 
 import { breadcrumbsLogic } from '~/layout/navigation/Breadcrumbs/breadcrumbsLogic'
 import { todayShellLogic } from '~/layout/today/todayShellLogic'
 import { TodaySidebarBreadcrumb } from '~/layout/today/TodaySidebarBreadcrumb'
 
-import { sceneLayoutLogic } from '../sceneLayoutLogic'
-import { QuillSceneHeader } from './QuillSceneHeader'
 import { QuillSceneName } from './QuillSceneName'
-import { QuillSceneTrail } from './QuillSceneTrail'
 import { SceneDescription } from './SceneDescription'
-import { useRegisterSceneMenuBarSlot, useSceneMenuBarSlotFilled } from './SceneMenuBarSlotProvider'
+import { SceneHeader } from './sceneHeader/SceneHeader'
+import { SceneHeaderCrumbMenu } from './sceneHeader/SceneHeaderCrumbMenu'
+import { SceneHeaderDescription } from './sceneHeader/SceneHeaderDescription'
+import { SceneHeaderTrail } from './sceneHeader/SceneHeaderTrail'
+import { sceneProductGroups } from './sceneHeader/sceneProductPlaces'
+import { useRegisterSceneMenuBarSlot } from './SceneMenuBarSlotProvider'
 import { sceneResourceIcon } from './sceneResourceIcon'
 import type { SceneMainTitleProps } from './SceneTitleSection'
 import { SceneTitleSettingsButton } from './SceneTitleSettingsButton'
+import { useSceneNameEditing } from './useSceneNameEditing'
 
+/** `SceneTitleSection` under the Today layout. It maps the title section's props onto the `SceneHeader` slots. */
 export function QuillSceneTitleSection({
     name,
     nameCopyable,
@@ -36,7 +41,6 @@ export function QuillSceneTitleSection({
     onDescriptionChange,
     canEdit = false,
     forceEdit = false,
-    descriptionAlwaysVisible = false,
     descriptionIgnoresForceEdit = false,
     renameDebounceMs,
     saveOnBlur = false,
@@ -49,11 +53,24 @@ export function QuillSceneTitleSection({
     isGeneratingMetadata,
     descriptionMaxLength,
     sceneId,
+    pageCallout,
+    tabs,
+    tabActions,
+    tabDescription,
+    nameSwitcher,
 }: SceneMainTitleProps): JSX.Element {
+    const { featureFlags } = useValues(featureFlagLogic)
+    const { isAdminOrOwner } = useValues(organizationLogic)
+    const productGroups = useMemo(
+        () => sceneProductGroups(featureFlags, !!isAdminOrOwner),
+        [featureFlags, isAdminOrOwner]
+    )
+    const productKeyByName = useMemo(
+        () => new Map(productGroups.flatMap((group) => group.items.map((item) => [item.name, item.key]))),
+        [productGroups]
+    )
     const { breadcrumbs } = useValues(breadcrumbsLogic)
     const { activeSceneId } = useValues(sceneLogic)
-    const { showDescription } = useValues(sceneLayoutLogic)
-    const { toggleShowDescription } = useActions(sceneLayoutLogic)
     const { phoneHeaderShown, sidebarBreadcrumbShown } = useValues(todayShellLogic)
     // The phone header shows the title, so this row keeps only the actions. A new resource keeps its name field.
     const titleInPhoneHeader = phoneHeaderShown && !forceEdit
@@ -62,27 +79,16 @@ export function QuillSceneTitleSection({
         () => releaseStageProductForScene(releaseStageSceneId, name),
         [releaseStageSceneId, name]
     )
-    const staticName = name !== null && !titleInPhoneHeader && !(onNameChange && canEdit) && !forceEdit && !isLoading
-    const nameField = name !== null && !titleInPhoneHeader && !staticName
+    const nameShown = name !== null && !titleInPhoneHeader
+    const staticName = nameShown && !(onNameChange && canEdit) && !forceEdit && !isLoading
+    const nameField = nameShown && !staticName
     const descriptionForceEdit = forceEdit && !descriptionIgnoresForceEdit
-    const hasDescription = description != null && (description || canEdit)
-    const descriptionShown =
-        hasDescription &&
-        (descriptionAlwaysVisible || (showDescription && !titleInPhoneHeader && !staticName) || descriptionForceEdit)
-    const descriptionToggle = hasDescription && !descriptionAlwaysVisible && (
-        <Button
-            variant="default"
-            size="icon-sm"
-            aria-label={showDescription ? 'Hide description' : 'Show description'}
-            onClick={toggleShowDescription}
-            data-attr={showDescription ? 'toggle-description-button-collapse' : 'toggle-description-button-expand'}
-        >
-            {showDescription || descriptionForceEdit ? <IconCollapse /> : <IconExpand />}
-        </Button>
-    )
+    // The header shows the description on its second line, so the block under the header is only for a new object's
+    // description field.
+    const descriptionShown = description != null && (!!description || canEdit) && descriptionForceEdit
     const backTo = forceBackTo || (breadcrumbs.length > 2 ? breadcrumbs[breadcrumbs.length - 2] : undefined)
     const backPath = !titleInPhoneHeader && backTo && 'path' in backTo ? backTo.path : undefined
-    const resourceIcon = name !== null && !titleInPhoneHeader ? sceneResourceIcon(resourceType) : undefined
+    const resourceIcon = nameShown ? sceneResourceIcon(resourceType) : undefined
     const nameSuffixes = (
         // Lemon tags read --success and --warning, which quill redefines as pale fills
         <span data-not-quill className="contents">
@@ -92,25 +98,40 @@ export function QuillSceneTitleSection({
     )
     const [menuBarSlot, setMenuBarSlot] = useState<HTMLDivElement | null>(null)
     useRegisterSceneMenuBarSlot(menuBarSlot)
-    // The menu bar's Help menu carries the settings link, so the title shows its own only without a bar.
-    const menuBarShown = useSceneMenuBarSlotFilled()
+    // The page description is an object's own description. It takes a second line when there is text to show, and
+    // always for people who can edit it, where an empty one reads "Add a description". So the header's height depends
+    // on access, not on whether a description exists, and adding one moves nothing. A scene passes
+    // `onDescriptionChange` only when its object has a description field, to viewers too, so a product page's fixed
+    // summary never shows here. It edits in place like the name, with the name's editing behavior. The state lives here
+    // so the line stays open while someone clears the text to retype it.
+    const descriptionEditing = useSceneNameEditing({
+        name: description ?? undefined,
+        isLoading,
+        onChange: onDescriptionChange,
+        renameDebounceMs,
+        saveOnBlur,
+        isGeneratingMetadata,
+    })
+    const pageDescriptionShown =
+        !titleInPhoneHeader &&
+        !forceEdit &&
+        !isLoading &&
+        !!onDescriptionChange &&
+        (!!description?.trim() || descriptionEditing.isEditing || canEdit)
 
     return (
         <>
-            <QuillSceneHeader
+            <SceneHeader
+                menuSlotRef={setMenuBarSlot}
                 className={cn(
-                    'z-30 bg-[var(--scene-layout-background)] @2xl/main-content:sticky -top-[calc(var(--spacing)*4)]',
                     !noPadding && '-mx-4',
-                    titleInPhoneHeader && 'hidden has-[>div>*]:flex',
+                    titleInPhoneHeader && 'hidden has-[[data-scene-header-actions]>*]:flex',
                     className,
-                    // Last, so a caller's spacing cannot move the row. The sidebar toggle must sit on the same spot in
-                    // every scene. The menu bar portals into the row, so callers that make room for it above need not.
-                    'px-4',
+                    // After the scene's class, so its spacing cannot move the row off the top of the scene.
                     !noPadding && '-mt-4'
                 )}
-                rigidTitle={!nameField}
-                back={
-                    <QuillSceneTrail
+                trail={
+                    <SceneHeaderTrail
                         lead={sidebarBreadcrumbShown && <TodaySidebarBreadcrumb />}
                         parent={
                             backTo && backPath
@@ -121,57 +142,80 @@ export function QuillSceneTitleSection({
                         }
                         icon={resourceIcon}
                         iconLeadsName={resourceType.iconLeadsName}
-                        current={
-                            staticName
-                                ? { name, description: description || undefined, copyable: nameCopyable }
-                                : undefined
+                        current={staticName ? { name, copyable: nameCopyable } : undefined}
+                        parentMenu={
+                            backPath ? (
+                                <SceneHeaderCrumbMenu label="Products" groups={productGroups} currentKey={backPath} />
+                            ) : undefined
+                        }
+                        currentMenu={
+                            backPath ? (
+                                nameSwitcher && <SceneHeaderCrumbMenu {...nameSwitcher} />
+                            ) : (
+                                <SceneHeaderCrumbMenu
+                                    label="Products"
+                                    groups={productGroups}
+                                    currentKey={typeof name === 'string' ? productKeyByName.get(name) : undefined}
+                                />
+                            )
                         }
                     />
                 }
-                title={
-                    <>
-                        {staticName && (
-                            <>
-                                {nameAction}
-                                {nameSuffixes}
-                            </>
-                        )}
-                        {nameField && (
-                            <QuillSceneName
-                                name={name}
-                                isLoading={isLoading}
-                                onChange={onNameChange}
-                                error={nameError}
-                                canEdit={canEdit}
-                                forceEdit={forceEdit}
-                                renameDebounceMs={renameDebounceMs}
-                                saveOnBlur={saveOnBlur}
-                                onGenerateMetadata={onGenerateMetadata}
-                                isGeneratingMetadata={isGeneratingMetadata}
-                                fieldSuffix={descriptionIgnoresForceEdit && descriptionToggle}
-                                suffix={
-                                    <>
-                                        {nameAction}
-                                        {nameSuffixes}
-                                        {descriptionToggle}
-                                    </>
-                                }
-                            />
-                        )}
-                        {/* The scene menu bar portals in here, so its menus follow the name after a short divider. A narrow scene wraps
-                            the menus onto their own line, where the divider would lead the line, so it hides there. */}
-                        <div
-                            ref={setMenuBarSlot}
-                            className="flex shrink-0 items-center empty:hidden before:mx-1 before:h-4 before:w-px before:shrink-0 before:bg-[var(--border)] before:content-[''] @max-xl/main-content:before:hidden"
+                name={
+                    staticName ? (
+                        <>
+                            {nameAction}
+                            {nameSuffixes}
+                        </>
+                    ) : nameField ? (
+                        <QuillSceneName
+                            name={name}
+                            isLoading={isLoading}
+                            onChange={onNameChange}
+                            error={nameError}
+                            canEdit={canEdit}
+                            forceEdit={forceEdit}
+                            renameDebounceMs={renameDebounceMs}
+                            saveOnBlur={saveOnBlur}
+                            onGenerateMetadata={onGenerateMetadata}
+                            isGeneratingMetadata={isGeneratingMetadata}
+                            suffix={
+                                <>
+                                    {nameSwitcher && <SceneHeaderCrumbMenu {...nameSwitcher} />}
+                                    {nameAction}
+                                    {nameSuffixes}
+                                </>
+                            }
                         />
-                    </>
+                    ) : undefined
                 }
+                // The settings link comes first, so a narrow scene hides it with the other secondary actions. The Help
+                // menu links the same page.
                 actions={
                     <>
+                        <SceneTitleSettingsButton />
                         {actions}
-                        {!menuBarShown && <SceneTitleSettingsButton />}
                     </>
                 }
+                description={
+                    pageDescriptionShown && (
+                        <SceneHeaderDescription
+                            description={description ?? ''}
+                            markdown={markdown}
+                            canEdit={canEdit}
+                            onChange={onDescriptionChange}
+                            editing={descriptionEditing}
+                            renameDebounceMs={renameDebounceMs}
+                            saveOnBlur={saveOnBlur}
+                            maxLength={descriptionMaxLength}
+                            isGeneratingMetadata={isGeneratingMetadata}
+                        />
+                    )
+                }
+                pageCallout={pageCallout}
+                tabs={tabs}
+                tabActions={tabActions}
+                tabDescription={tabDescription}
             />
             {descriptionShown && (
                 <div className={cn(noPadding && cn('pl-4 pr-2', className))}>
