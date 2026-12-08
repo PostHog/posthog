@@ -1,6 +1,6 @@
 import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
-import type { editor } from 'monaco-editor'
+import type { IRange, editor } from 'monaco-editor'
 
 import {
     CyclotronJobTemplateSuggestionsButton,
@@ -13,6 +13,19 @@ import {
 import { CodeEditorInline } from 'lib/monaco/CodeEditorInline'
 
 import { emailTemplaterLogic } from './emailTemplaterLogic'
+import { stripInvisibleCharacters } from './stripInvisibleCharacters'
+
+/** Copied text often hides zero-width characters, which Monaco shows as boxes and which break addresses. */
+function cleanPastedText(editorInstance: editor.IStandaloneCodeEditor, range: IRange): void {
+    const pasted = editorInstance.getModel()?.getValueInRange(range)
+    if (pasted === undefined) {
+        return
+    }
+    const cleaned = stripInvisibleCharacters(pasted)
+    if (cleaned !== pasted) {
+        editorInstance.executeEdits('strip-invisible-characters', [{ range, text: cleaned }])
+    }
+}
 
 export function LiquidSupportedText({
     value,
@@ -36,6 +49,12 @@ export function LiquidSupportedText({
     const { onEditorMount, cursorOffset } = useTemplateEditorCursor()
 
     const templating = templatingEngine ?? 'hog'
+
+    const handleEditorMount = (editorInstance: editor.IStandaloneCodeEditor): void => {
+        const trackCursor = onEditorMountProp ?? onEditorMount
+        trackCursor(editorInstance)
+        editorInstance.onDidPaste(({ range }) => cleanPastedText(editorInstance, range))
+    }
 
     return (
         <span className={clsx('flex grow group relative justify-between', plain && 'items-center')}>
@@ -82,7 +101,7 @@ export function LiquidSupportedText({
                     value={value}
                     language={templating === 'hog' ? 'hogTemplate' : 'liquid'}
                     onChange={onChange}
-                    onMount={onEditorMountProp ?? onEditorMount}
+                    onMount={handleEditorMount}
                     allowManualResize={!plain}
                     {...(plain ? { minHeight: '34px', maxHeight: '34px' } : {})}
                     options={
