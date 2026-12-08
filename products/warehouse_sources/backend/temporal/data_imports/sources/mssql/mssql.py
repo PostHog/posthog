@@ -285,8 +285,9 @@ _SSH_HANDSHAKE_EOF_ERROR = "SSH gateway closed the connection during the SSH han
 # login. The server names the host, and the next login would carry the customer's password to it,
 # so only an Azure SQL gateway's redirect inside its own zone is followed, see
 # `_azure_redirect_addresses`. Every other redirect raises this. Retrying gets the same answer, so it
-# is classified non-retryable (see `MSSQLSource.get_non_retryable_errors`). The text leaves out the
-# host that the server named.
+# is classified non-retryable (see `MSSQLSource.get_non_retryable_errors`). This text leaves out the
+# host that the server named. When a followed redirect fails to connect, the error from
+# `open_connection` names that host, which is always inside the same Azure zone.
 _REDIRECT_ERROR = "SQL Server redirected the connection to another host"
 
 _NAMED_INSTANCE_ERROR = "SQL Server named instances are not supported"
