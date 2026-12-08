@@ -19,8 +19,7 @@ use std::sync::LazyLock;
 
 use serde_json::Value;
 
-/// Properties that must never be trimmed, matching the Node.js ingestion
-/// pipeline's `ALL_PROTECTED_PROPERTIES` in `person-property-utils.ts`.
+/// Properties that must never be trimmed.
 static PROTECTED_PROPERTIES: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     HashSet::from([
         // Core person properties

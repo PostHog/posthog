@@ -41,6 +41,8 @@ export const INGESTION_WARNING_TYPES = {
     group_upsert_message_size_too_large: { category: 'size', severity: 'error' },
     group_key_too_long: { category: 'size', severity: 'error' },
     group_type_too_long: { category: 'size', severity: 'error' },
+    // An AI event arrived with its heavy content removed because it was over the size cap.
+    ai_content_removed: { category: 'size', severity: 'warning' },
 
     // Person merges — rejected $identify / $create_alias / $merge_dangerously operations
     cannot_merge_already_identified: { category: 'merge', severity: 'warning' },

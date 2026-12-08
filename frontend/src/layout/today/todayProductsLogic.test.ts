@@ -77,7 +77,11 @@ describe('todayProductsLogic', () => {
         let capture: jest.SpyInstance
 
         const FLAGS = { path: 'Feature flags', href: '/feature_flags', type: 'feature_flag' } as FileSystemImport
-        const REPLAY = { path: 'Session replay', href: '/replay/home', type: 'session_recording' } as FileSystemImport
+        const REPLAY = {
+            path: 'Session replay',
+            href: '/replay/home',
+            type: 'session_recording_playlist',
+        } as FileSystemImport
 
         beforeEach(() => {
             useMocks({
@@ -90,7 +94,7 @@ describe('todayProductsLogic', () => {
                 post: {
                     '/api/projects/:team_id/file_system_shortcut/': {
                         id: 'sc-2',
-                        type: 'session_recording',
+                        type: 'session_recording_playlist',
                         path: 'Session replay',
                         href: '/replay/home',
                     },

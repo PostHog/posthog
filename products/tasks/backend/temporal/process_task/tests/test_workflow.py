@@ -106,6 +106,7 @@ from products.tasks.backend.temporal.process_task.workflow import (
     ProcessTaskInput,
     ProcessTaskOutput,
     ProcessTaskWorkflow,
+    ResumedSandboxState,
 )
 
 
@@ -1616,6 +1617,27 @@ class TestFollowupDeliveryFailureBookkeeping:
         assert workflow._completion_error_type == "followup_delivery_failed"
         assert emitted == []
 
+    async def test_agent_failure_after_a_failed_delivery_names_no_activity(self, monkeypatch):
+        delivery_error = ActivityError(
+            "Activity task failed",
+            scheduled_event_id=10,
+            started_event_id=11,
+            identity="worker-1",
+            activity_type="send_followup_to_sandbox",
+            activity_id="activity-1",
+            retry_state=RetryState.MAXIMUM_ATTEMPTS_REACHED,
+        )
+        delivery_error.__cause__ = ApplicationError("Sandbox session is dead", type="RuntimeError")
+        workflow, _ = self._workflow(monkeypatch, mode="background", delivery_error=delivery_error)
+        await workflow._send_followup_to_sandbox("try this", [], message_id="msg-1")
+        assert workflow._completion_failed_activity_type == "send_followup_to_sandbox"
+
+        await workflow.complete_task("failed", "agent crashed")
+
+        assert workflow._completion_error_type == "agent_reported"
+        assert workflow._completion_failed_activity_type is None
+        assert workflow._completion_failed_activity_retry_state is None
+
     @pytest.mark.parametrize("mode", ["interactive", "background"])
     async def test_active_session_cap_on_delivery_fails_the_run(self, monkeypatch, mode: str) -> None:
         delivery_error = ActivityError(
@@ -1856,6 +1878,39 @@ async def test_flush_boot_telemetry_drains_finished_and_late_milestones(monkeypa
     if scheduled_during_flush:
         expected.append("agent_first_activity_observed")
     assert tracked == expected
+
+
+@pytest.mark.parametrize(
+    ("started_at", "patched", "expect_refresh", "expect_patch_checked"),
+    [
+        (datetime(2026, 12, 8, 12, 0, tzinfo=UTC), True, True, True),
+        (datetime(2026, 12, 8, 12, 0, tzinfo=UTC), False, False, True),
+        (datetime(2026, 12, 8, 14, 0, tzinfo=UTC), False, True, False),
+    ],
+)
+async def test_read_access_credential_refresh_keeps_both_history_shapes_replayable(
+    monkeypatch, started_at, patched, expect_refresh, expect_patch_checked
+):
+    instance = ProcessTaskWorkflow()
+    instance._context = _build_context(github_integration_id=None, state={"github_read_access": True})
+    patch_ids: list[str] = []
+
+    def fake_patched(patch_id: str) -> bool:
+        patch_ids.append(patch_id)
+        return patched
+
+    monkeypatch.setattr(process_task_workflow_module.workflow, "patched", fake_patched)
+    monkeypatch.setattr(
+        process_task_workflow_module.workflow, "info", Mock(return_value=SimpleNamespace(start_time=started_at))
+    )
+    monkeypatch.setattr(instance, "_run_credential_refresh_until_sandbox_gone", AsyncMock())
+
+    refresh_task = instance._spawn_credential_refresh("sb-1")
+
+    assert (refresh_task is not None) is expect_refresh
+    assert (patch_ids == ["tasks-credential-refresh-read-access"]) is expect_patch_checked
+    if refresh_task is not None:
+        await refresh_task
 
 
 @pytest.mark.parametrize("timing_enabled", [False, True])
@@ -2778,6 +2833,8 @@ class TestProcessTaskWorkflowUnit:
             error_message=result.error,
             run_id="run-id",
             error_type="OrganizationExecutionError" if organization_blocked else "RuntimeError",
+            failed_activity_type="start_agent_server" if organization_blocked else None,
+            failed_activity_retry_state="NON_RETRYABLE_FAILURE" if organization_blocked else None,
         )
         assert result.sandbox_id == "sandbox-123"
         read_sandbox_logs_mock.assert_awaited_once_with("sandbox-123")
@@ -2810,7 +2867,8 @@ class TestProcessTaskWorkflowUnit:
         update_task_run_status_mock.assert_not_awaited()
         get_sandbox_mock.assert_not_awaited()
 
-    async def test_run_marks_failed_when_context_load_fails(self, monkeypatch):
+    @pytest.mark.parametrize("resumed, patched", [(False, True), (True, True), (True, False)])
+    async def test_run_marks_failed_when_context_load_fails(self, monkeypatch, resumed: bool, patched: bool):
         workflow = ProcessTaskWorkflow()
         get_task_processing_context_mock = AsyncMock(side_effect=RuntimeError("database connection closed"))
         update_task_run_status_mock = AsyncMock()
@@ -2823,23 +2881,54 @@ class TestProcessTaskWorkflowUnit:
         monkeypatch.setattr(workflow, "_track_workflow_event", track_workflow_event_mock)
         monkeypatch.setattr(workflow, "_post_slack_update", post_slack_update_mock)
         monkeypatch.setattr(process_task_workflow_module.workflow, "execute_activity", execute_activity)
+        monkeypatch.setattr(process_task_workflow_module.workflow, "in_workflow", lambda: resumed)
+        monkeypatch.setattr(process_task_workflow_module.workflow, "patched", lambda _marker: patched)
 
-        result = await workflow.run(ProcessTaskInput(run_id="run-id", stream_generation="resumed-generation"))
+        resumed_sandbox = (
+            ResumedSandboxState(
+                sandbox_id="sandbox-123",
+                sandbox_url="https://sandbox.example.com",
+                connect_token=None,
+                ci_repetitions=0,
+                stream_generation="resumed-generation",
+                pr_fingerprint=None,
+                pr_progress_emitted=False,
+                first_user_message_received=False,
+                is_agent_design_enabled=False,
+                last_active_time=None,
+            )
+            if resumed
+            else None
+        )
+        result = await workflow.run(
+            ProcessTaskInput(run_id="run-id", stream_generation="resumed-generation", resumed_sandbox=resumed_sandbox)
+        )
 
         assert result.success is False
         assert result.error == "database connection closed"
-        assert result.sandbox_id is None
+        assert result.sandbox_id == ("sandbox-123" if resumed and patched else None)
         update_task_run_status_mock.assert_awaited_once_with(
             "failed",
             error_message="database connection closed",
             run_id="run-id",
             error_type="RuntimeError",
+            failed_activity_type=None,
+            failed_activity_retry_state=None,
         )
         track_workflow_event_mock.assert_not_awaited()
         post_slack_update_mock.assert_not_awaited()
-        assert execute_activity.call_args.args[1] == CompleteRunStreamInput(
-            run_id="run-id", stream_generation="resumed-generation"
-        )
+        if resumed and patched:
+            assert execute_activity.call_args.args[0] is cleanup_sandbox
+            assert execute_activity.call_args.args[1] == CleanupSandboxInput(
+                sandbox_id="sandbox-123",
+                run_id="run-id",
+                complete_stream_on_cleanup=True,
+                stream_generation="resumed-generation",
+            )
+        else:
+            assert execute_activity.call_args.args[1] == CompleteRunStreamInput(
+                run_id="run-id", stream_generation="resumed-generation"
+            )
 
     @pytest.mark.parametrize(
         "activity_type, error_type, message",
@@ -2886,6 +2975,8 @@ class TestProcessTaskWorkflowUnit:
             error_message=message,
             run_id="run-id",
             error_type=error_type,
+            failed_activity_type=activity_type,
+            failed_activity_retry_state="MAXIMUM_ATTEMPTS_REACHED",
         )
 
     async def test_run_skips_relay_when_sandbox_event_ingest_is_enabled(self, monkeypatch):
@@ -3195,6 +3286,8 @@ class TestProcessTaskWorkflowUnit:
             error_message=SANDBOX_GONE_ERROR_MESSAGE,
             error_type=None,
             timeout_marker=SANDBOX_GONE_STATE_KEY,
+            failed_activity_type=None,
+            failed_activity_retry_state=None,
         )
         cleanup_sandbox_mock.assert_awaited_once_with("sandbox-123", complete_stream=True)
 
@@ -3207,6 +3300,8 @@ class TestProcessTaskWorkflowUnit:
                     "error_message": SANDBOX_GONE_ERROR_MESSAGE,
                     "error_type": None,
                     "timeout_marker": SANDBOX_GONE_STATE_KEY,
+                    "failed_activity_type": None,
+                    "failed_activity_retry_state": None,
                 },
                 id="ends_the_run",
             ),

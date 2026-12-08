@@ -223,7 +223,7 @@ export interface EmailStatusApi {
     /** When the email reached its current status. */
     status_at: string
     /**
-     * Why a failed email was not sent, or the bounce type of a bounced email. A failed send has `provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, `missing_recipient`, `sending_paused`, `sending_suspended` or `frequency_capped`. A run that stopped before the send has `canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can be added. A bounce has `hard`, `soft` or `unknown`. Null otherwise.
+     * Why a failed email was not sent, or the bounce type of a bounced email. A failed send has `provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, `missing_recipient`, `sending_paused`, `sending_suspended` or `frequency_capped`. A send the API refused can also have `transactional_email_paused`, `sandbox_recipient_not_member` or `sender_not_verified`. A run that stopped before the send has `canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can be added. A bounce has `hard`, `soft` or `unknown`. Null otherwise.
      * @nullable
      */
     reason: string | null
@@ -531,6 +531,7 @@ export type ProviderImportRunApiSettings = { [key: string]: string }
  * * `sendgrid` - SendGrid
  * * `mailgun` - Mailgun
  * * `mailchimp` - Mailchimp
+ * * `loops` - Loops
  */
 export type ImportProviderKeyEnumApi = (typeof ImportProviderKeyEnumApi)[keyof typeof ImportProviderKeyEnumApi]
 
@@ -541,6 +542,7 @@ export const ImportProviderKeyEnumApi = {
     Sendgrid: 'sendgrid',
     Mailgun: 'mailgun',
     Mailchimp: 'mailchimp',
+    Loops: 'loops',
 } as const
 
 /**
@@ -671,7 +673,8 @@ export interface ProviderImportRunApi {
      * * `postmark` - Postmark
      * * `sendgrid` - SendGrid
      * * `mailgun` - Mailgun
-     * * `mailchimp` - Mailchimp */
+     * * `mailchimp` - Mailchimp
+     * * `loops` - Loops */
     provider: ImportProviderKeyEnumApi
     /** `queued` until the first step starts, `running`, then `completed` when every step completed or `failed` when any step failed.
      *
@@ -711,7 +714,8 @@ export interface StartProviderImportApi {
      * * `postmark` - Postmark
      * * `sendgrid` - SendGrid
      * * `mailgun` - Mailgun
-     * * `mailchimp` - Mailchimp */
+     * * `mailchimp` - Mailchimp
+     * * `loops` - Loops */
     provider: ImportProviderKeyEnumApi
     /**
      * Keys of the steps to run, from the `providers` endpoint. They run in the provider's order, whatever order you send.
@@ -720,13 +724,18 @@ export interface StartProviderImportApi {
      */
     steps: string[]
     /**
-     * The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. PostHog deletes a Resend, Postmark, SendGrid, Mailgun or Mailchimp key when the run ends, so send it every time.
+     * The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. For Loops, an API key. PostHog deletes a Resend, Postmark, SendGrid, Mailgun, Mailchimp or Loops key when the run ends, so send it every time.
      * @maxLength 512
      */
     api_key?: string
     /** Values for the provider's `settings`, by setting key, from the `providers` endpoint. A setting with a null `default` is required, such as Mailgun's `region`. */
     settings?: StartProviderImportApiSettings
 }
+
+/**
+ * The same `settings` you'd start the import with, such as Mailgun's `region`.
+ */
+export type CheckDomainSetupApiSettings = { [key: string]: string }
 
 export interface CheckDomainSetupApi {
     /** The provider to import from.
@@ -736,13 +745,16 @@ export interface CheckDomainSetupApi {
      * * `postmark` - Postmark
      * * `sendgrid` - SendGrid
      * * `mailgun` - Mailgun
-     * * `mailchimp` - Mailchimp */
+     * * `mailchimp` - Mailchimp
+     * * `loops` - Loops */
     provider: ImportProviderKeyEnumApi
     /**
      * The provider's API key, the same one you'd start the import with. It isn't stored.
      * @maxLength 512
      */
     api_key: string
+    /** The same `settings` you'd start the import with, such as Mailgun's `region`. */
+    settings?: CheckDomainSetupApiSettings
 }
 
 export interface DomainSetupCheckApi {
@@ -804,7 +816,8 @@ export interface ImportProviderOptionApi {
      * * `postmark` - Postmark
      * * `sendgrid` - SendGrid
      * * `mailgun` - Mailgun
-     * * `mailchimp` - Mailchimp */
+     * * `mailchimp` - Mailchimp
+     * * `loops` - Loops */
     key: ImportProviderKeyEnumApi
     /** Display name of the provider. */
     label: string
@@ -2336,7 +2349,7 @@ export type WorkflowEmailLogListParams = {
      */
     date_to?: string
     /**
-     * Page size.
+     * Page size, at most 200.
      * @minimum 1
      * @maximum 200
      */

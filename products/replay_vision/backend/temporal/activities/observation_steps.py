@@ -22,6 +22,7 @@ from products.replay_vision.backend.temporal.activities.ensure_session_asset imp
 from products.replay_vision.backend.temporal.activities.fetch_session_events import fetch_session_events
 from products.replay_vision.backend.temporal.activities.fetch_session_network import fetch_session_network
 from products.replay_vision.backend.temporal.activities.observation_state import (
+    attempt_can_publish,
     mark_observation_running,
     mark_observation_succeeded,
 )
@@ -70,7 +71,9 @@ async def prepare_observation_activity(inputs: PrepareObservationInputs) -> Prep
     Every step is safe to repeat, so a retry of this activity re-runs all of them.
     """
     observation_id, team_id, session_id = inputs.observation_id, inputs.team_id, inputs.session_id
-    await _off_thread(mark_observation_running)(MarkObservationRunningInputs(observation_id=observation_id))
+    await _off_thread(mark_observation_running)(
+        MarkObservationRunningInputs(observation_id=observation_id, attempt_created_at=inputs.attempt_created_at)
+    )
     resolve: Awaitable[ResolveExperimentVariantOutput | None] = (
         resolve_experiment_variant(
             ResolveExperimentVariantInputs(observation_id=observation_id, team_id=team_id, session_id=session_id)
@@ -81,14 +84,24 @@ async def prepare_observation_activity(inputs: PrepareObservationInputs) -> Prep
     steps = [
         asyncio.ensure_future(
             fetch_session_events(
-                FetchSessionEventsInputs(observation_id=observation_id, team_id=team_id, session_id=session_id)
+                FetchSessionEventsInputs(
+                    observation_id=observation_id,
+                    team_id=team_id,
+                    session_id=session_id,
+                    attempt_created_at=inputs.attempt_created_at,
+                )
             )
         ),
         asyncio.ensure_future(ensure_session_asset(EnsureSessionAssetInputs(team_id=team_id, session_id=session_id))),
         asyncio.ensure_future(
             asyncio.wait_for(
                 fetch_session_network(
-                    FetchSessionNetworkInputs(observation_id=observation_id, team_id=team_id, session_id=session_id)
+                    FetchSessionNetworkInputs(
+                        observation_id=observation_id,
+                        team_id=team_id,
+                        session_id=session_id,
+                        attempt_created_at=inputs.attempt_created_at,
+                    )
                 ),
                 _NETWORK_FETCH_TIMEOUT_SECONDS,
             )
@@ -151,6 +164,11 @@ async def finalize_observation_activity(inputs: FinalizeObservationInputs) -> No
     deterministic idempotency key) but never a delivery step that ran after the write.
     """
     call_output = inputs.call_output
+    # Signals and deliveries key on the observation id, so an abandoned or superseded attempt's would shadow the retry's.
+    if not await _off_thread(attempt_can_publish)(inputs.observation_id, inputs.attempt_created_at):
+        activity.logger.info("replay_vision.finalize.superseded_by_retry")
+        await _cleanup_upload(inputs)
+        return
     signal_summaries: list[EmittedSignal] = []
     if call_output.signals:
         # Signals are advisory, and the emitter already swallows and counts its own failures. The time limit
@@ -163,6 +181,7 @@ async def finalize_observation_activity(inputs: FinalizeObservationInputs) -> No
                         observation_id=inputs.observation_id,
                         exported_asset_id=inputs.exported_asset_id,
                         signals=call_output.signals,
+                        attempt_created_at=inputs.attempt_created_at,
                     )
                 ),
                 SIGNAL_EMISSION_TIMEOUT_SECONDS + _SIGNAL_EMISSION_GRACE_SECONDS,
@@ -171,13 +190,18 @@ async def finalize_observation_activity(inputs: FinalizeObservationInputs) -> No
             record_side_effect_failure("signal")
             activity.logger.warning("replay_vision.signal_emission_timed_out")
 
-    await _off_thread(mark_observation_succeeded)(
+    settled = await _off_thread(mark_observation_succeeded)(
         MarkObservationSucceededInputs(
             observation_id=inputs.observation_id,
             scanner_type=inputs.scanner_type,
             scanner_result=scanner_result(call_output.model_output, signal_summaries, inputs.experiment_resolution),
+            attempt_created_at=inputs.attempt_created_at,
         )
     )
+    if not settled:
+        activity.logger.info("replay_vision.finalize.superseded_by_retry")
+        await _cleanup_upload(inputs)
+        return
 
     model_output = call_output.model_output
     deliveries: list[Awaitable[None]] = [
@@ -217,17 +241,20 @@ async def finalize_observation_activity(inputs: FinalizeObservationInputs) -> No
                 ),
             )
         )
-    if inputs.gemini_file_name:
-        gemini_file_name = inputs.gemini_file_name
-        # The Gemini cleanup sweep deletes files that this step leaves behind, so one attempt is enough.
-        deliveries.append(
-            _deliver(
-                "gemini_cleanup",
-                lambda: cleanup_gemini_file(CleanupGeminiFileInputs(gemini_file_name=gemini_file_name)),
-                attempts=1,
-            )
-        )
+    deliveries.append(_cleanup_upload(inputs))
     await asyncio.gather(*deliveries)
+
+
+async def _cleanup_upload(inputs: FinalizeObservationInputs) -> None:
+    if not inputs.gemini_file_name:
+        return
+    gemini_file_name = inputs.gemini_file_name
+    # The Gemini cleanup sweep deletes files that this step leaves behind, so one attempt is enough.
+    await _deliver(
+        "gemini_cleanup",
+        lambda: cleanup_gemini_file(CleanupGeminiFileInputs(gemini_file_name=gemini_file_name)),
+        attempts=1,
+    )
 
 
 def _off_thread(fn: Callable[_P, _R]) -> Callable[_P, Awaitable[_R]]:

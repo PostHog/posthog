@@ -183,6 +183,42 @@ class TestGetRows:
         assert [(row["consignment_id"], row["product_id"]) for row in result.rows] == expected_rows
         assert all("_consignments_id" not in row for row in result.rows)
 
+    @pytest.mark.parametrize(
+        "endpoint, child_segment",
+        [("purchase_order_line_items", "line_items"), ("purchase_order_deliveries", "deliveries")],
+    )
+    def test_purchase_order_children_fan_out_over_purchase_orders(self, endpoint: str, child_segment: str) -> None:
+        result = _driver().run(
+            endpoint,
+            [
+                _page([{"id": "po1", "version": 1}, {"id": "po2", "version": 2}], max_version=2),
+                _page([{"id": "x1", "version": 7}, {"id": "x2", "version": 9}], max_version=9),
+                _page([]),
+                _page([{"id": "x1", "version": 3}], max_version=3),
+                _page([]),
+                _page([]),
+            ],
+            api_version=LIGHTSPEED_RETAIL_API_VERSION_2026_07,
+        )
+
+        assert result.raised is None
+        assert [path.split("/api/2026-07")[1] for path in result.paths] == [
+            "/purchase_orders",
+            f"/purchase_orders/po1/{child_segment}",
+            f"/purchase_orders/po1/{child_segment}",
+            f"/purchase_orders/po2/{child_segment}",
+            f"/purchase_orders/po2/{child_segment}",
+            "/purchase_orders",
+        ]
+        assert result.params("after") == [None, None, "9", None, "3", "2"]
+        # Line item and delivery ids are only documented per purchase order, so the key pairs them.
+        assert [(row["purchase_order_id"], row["id"]) for row in result.rows] == [
+            ("po1", "x1"),
+            ("po1", "x2"),
+            ("po2", "x1"),
+        ]
+        assert all("_purchase_orders_id" not in row for row in result.rows)
+
 
 _GIFT_CARD_PAGES: list[dict[str, Any]] = [
     {"data": [{"id": "g3", "gift_card_transactions": [{"id": "t3"}]}, {"id": "g2", "gift_card_transactions": []}]},

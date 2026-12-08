@@ -185,4 +185,30 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             **_RELATIONSHIP_COLUMNS,
         },
     },
+    "team_members": {
+        "description": "One membership of a Productboard workspace member in a team.",
+        "docs_url": "https://developer.productboard.com/reference/listteammembers",
+        "columns": {
+            "team_id": "ID of the team.",
+            "id": "ID of the member who belongs to the team.",
+            "type": "The object type, always member.",
+            "fields": "The member's name and email. Both read [redacted] when the token lacks the members:pii:read scope.",
+        },
+    },
+    "member_activities": {
+        "description": "Daily activity counts for one member of the Productboard workspace.",
+        "docs_url": "https://developer.productboard.com/reference/listmemberactivities",
+        "columns": {
+            "date": "The day the activity counts cover.",
+            "memberId": "ID of the member.",
+            "domain": "The workspace domain.",
+            "role": "The member's role in the workspace on that day.",
+            "activeFlag": "Whether the member was active on that day.",
+            "boardOpenedCount": "Number of boards the member opened on that day.",
+            "featureCreatedCount": "Number of features the member created on that day.",
+            "noteCreatedCount": "Number of notes the member created on that day.",
+            "insightCreatedCount": "Number of insights the member created on that day.",
+            "noteStateChangedCount": "Number of note state changes the member made on that day.",
+        },
+    },
 }

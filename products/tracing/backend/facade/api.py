@@ -115,6 +115,7 @@ def run_count_query(
     service_names: list[str] | None = None,
     status_codes: list[int] | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
 ) -> TraceSpansQueryResponse | CachedTraceSpansQueryResponse:
     """Run a cheap scalar count of trace spans matching the given filters."""
     return _run_count_query(
@@ -123,6 +124,7 @@ def run_count_query(
         service_names=service_names,
         status_codes=status_codes,
         filter_group=filter_group,
+        session_id=session_id,
     )
 
 
@@ -133,6 +135,7 @@ def run_impact_query(
     service_names: list[str] | None = None,
     status_codes: list[int] | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
 ) -> TraceSpansQueryResponse | CachedTraceSpansQueryResponse:
     """Run the sessions/people aggregates for the spans matching the given filters."""
     return _run_impact_query(
@@ -141,6 +144,7 @@ def run_impact_query(
         service_names=service_names,
         status_codes=status_codes,
         filter_group=filter_group,
+        session_id=session_id,
     )
 
 
@@ -153,6 +157,7 @@ def run_attribute_breakdown_query(
     order_by: TraceSpanBreakdownOrderBy | None = None,
     compare_filter: CompareFilter | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
     service_names: list[str] | None = None,
     exclude_breakdown_filter: bool = False,
     facet_search: str | None = None,
@@ -166,6 +171,7 @@ def run_attribute_breakdown_query(
         order_by=order_by,
         compare_filter=compare_filter,
         filter_group=filter_group,
+        session_id=session_id,
         service_names=service_names,
         exclude_breakdown_filter=exclude_breakdown_filter,
         facet_search=facet_search,
@@ -195,6 +201,7 @@ def run_duration_histogram_query(
     service_names: list[str] | None = None,
     status_codes: list[int] | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
     root_spans: bool = True,
 ) -> TraceSpansQueryResponse | CachedTraceSpansQueryResponse:
     """Run the per-bucket duration histogram, stacked by service.
@@ -208,6 +215,7 @@ def run_duration_histogram_query(
         service_names=service_names,
         status_codes=status_codes,
         filter_group=filter_group,
+        session_id=session_id,
         root_spans=root_spans,
     )
 
@@ -219,6 +227,7 @@ def run_latency_heatmap_query(
     service_names: list[str] | None = None,
     status_codes: list[int] | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
     root_spans: bool = True,
 ) -> TraceSpansQueryResponse | CachedTraceSpansQueryResponse:
     """Run the latency-over-time heatmap: counts per (time bucket, 1-2-5 duration bucket).
@@ -232,6 +241,7 @@ def run_latency_heatmap_query(
         service_names=service_names,
         status_codes=status_codes,
         filter_group=filter_group,
+        session_id=session_id,
         root_spans=root_spans,
     )
 
@@ -243,6 +253,7 @@ def run_latency_percentiles_query(
     service_names: list[str] | None = None,
     status_codes: list[int] | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
 ) -> TraceSpansQueryResponse | CachedTraceSpansQueryResponse:
     """Run p50/p95/p99 span duration per time bucket over a service's entry spans, root spans as the fallback."""
     return _run_latency_percentiles_query(
@@ -251,6 +262,7 @@ def run_latency_percentiles_query(
         service_names=service_names,
         status_codes=status_codes,
         filter_group=filter_group,
+        session_id=session_id,
     )
 
 

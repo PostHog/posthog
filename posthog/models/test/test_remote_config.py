@@ -637,6 +637,13 @@ class TestRemoteConfig(_RemoteConfigBase):
         assert str(function.id) in result
         assert "example-private-browser-value" not in result
 
+    def test_product_tours_stay_off_for_opted_in_team(self):
+        self.team.product_tours_opt_in = True
+        self.team.save()
+
+        self.sync_remote_config()
+        assert self.remote_config.config["productTours"] is False
+
 
 class TestRemoteConfigSurveys(_RemoteConfigBase):
     # Largely copied from TestSurveysAPIList

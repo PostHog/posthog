@@ -68,6 +68,14 @@ PACKAGIST_ENDPOINTS: dict[str, PackagistEndpointConfig] = {
         description="Security advisories affecting the configured packages, as reported by the "
         "Packagist security advisories API.",
     ),
+    "dependents": PackagistEndpointConfig(
+        name="dependents",
+        # Rows aggregate across tracked packages, so the tracked package is part of the key.
+        primary_keys=["package", "name"],
+        # A widely required package has tens of thousands of dependents, one request per 100.
+        should_sync_default=False,
+        description="Package dependents: one row per package that requires each configured package.",
+    ),
 }
 
 ENDPOINTS = tuple(PACKAGIST_ENDPOINTS.keys())
