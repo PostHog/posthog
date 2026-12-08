@@ -1,0 +1,16 @@
+#!/bin/sh
+[ -f "$(dirname "$0")/_/husky.sh" ] && . "$(dirname "$0")/_/husky.sh"
+
+# $1 is "amend" or "rebase". A rebase onto master moves the merge base with
+# origin/master, so start Hoglint's background check of it
+# (bin/helpers/hoglint-command.sh). An amend keeps the merge base.
+[ "$1" = "rebase" ] || exit 0
+
+# Resolve the helpers relative to this hook file, not cwd, as .husky/post-checkout explains.
+HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -f "$HOOK_DIR/../bin/helpers/worktree-borrow.sh" ] && [ -f "$HOOK_DIR/../bin/helpers/hoglint-command.sh" ]; then
+    . "$HOOK_DIR/../bin/helpers/worktree-borrow.sh"
+    . "$HOOK_DIR/../bin/helpers/hoglint-command.sh"
+    posthog_hoglint_warm post-rewrite "$HOOK_DIR"
+fi
+exit 0

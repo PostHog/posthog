@@ -4,16 +4,26 @@
 # Args: $1=prev_ref, $2=new_ref, $3=1 if branch checkout, 0 if file checkout
 [ "$3" = "1" ] || exit 0
 
+# Resolve the helpers relative to this hook file, not cwd: core.hooksPath may
+# be absolute (hook file lives in the main clone) or relative (worktree's own
+# checkout), and cwd is always the active worktree, which may not contain them.
+HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# Start Hoglint's background check of the new merge base, so the first push
+# of this branch finds it stored (bin/helpers/hoglint-command.sh).
+# HOGLINT_WARM_DISABLED=1 turns it off.
+if [ -f "$HOOK_DIR/../bin/helpers/worktree-borrow.sh" ] && [ -f "$HOOK_DIR/../bin/helpers/hoglint-command.sh" ]; then
+    . "$HOOK_DIR/../bin/helpers/worktree-borrow.sh"
+    . "$HOOK_DIR/../bin/helpers/hoglint-command.sh"
+    posthog_hoglint_warm post-checkout "$HOOK_DIR"
+fi
+
 # Detect worktree: .git is a file (not a directory) pointing to the main repo
 [ -f .git ] || exit 0
 
 # Borrow the main clone's node_modules when lockfiles match, so the commit
 # hooks run without a local install. The borrow is a PATH export that dies
-# with this process, so it does not populate the worktree. Resolve the
-# helper relative to this hook file, not cwd: core.hooksPath may be absolute
-# (hook file lives in the main clone) or relative (worktree's own checkout),
-# and cwd is always the active worktree, which may not contain the helper.
-HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
+# with this process, so it does not populate the worktree.
 if [ -f "$HOOK_DIR/../bin/helpers/worktree-borrow.sh" ]; then
     . "$HOOK_DIR/../bin/helpers/worktree-borrow.sh"
 

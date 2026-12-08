@@ -207,6 +207,15 @@ do
         hoglint_not_judged no_merge_base "it has no merge base with origin/master" "Run 'git fetch origin master' to check it next time."
         continue
     fi
+    # A background warm of this merge base (bin/helpers/hoglint-command.sh) stores what this
+    # compare reads, so wait for it rather than scan the same base a second time. The wait comes
+    # out of the two minutes.
+    posthog_hoglint_warm_wait "$merge_base" "$hoglint_pin" "$hoglint_timeout"
+    if [ "$hoglint_warm_waited" -ge "$hoglint_timeout" ]; then
+        hoglint_not_judged timeout "it took longer than $hoglint_timeout seconds"
+        continue
+    fi
+    hoglint_deadline=$((hoglint_timeout - hoglint_warm_waited))
     hoglint_started_ns="$("$hoglint_python" -I -S -c 'import time; print(time.time_ns())' 2>/dev/null || true)"
     hoglint_json="$(mktemp)"
     hoglint_status=0
@@ -220,7 +229,7 @@ do
     hoglint_pid=$!
     (
         trap 'kill "$hoglint_sleep" 2>/dev/null; exit 0' TERM
-        sleep "$hoglint_timeout" &
+        sleep "$hoglint_deadline" &
         hoglint_sleep=$!
         wait "$hoglint_sleep" || exit 0
         touch "$hoglint_json.timeout"
