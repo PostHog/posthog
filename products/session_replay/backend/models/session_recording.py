@@ -51,7 +51,7 @@ class SessionRecording(UUIDTModel):
     # We create recording objects with both UUIDT and a unique session_id field to remain backwards compatible.
     # All other models related to the session recording model uses this unique `session_id` to create the link.
     session_id = models.CharField(unique=True, max_length=200)
-    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE)
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True, null=True, blank=True)
     deleted = models.BooleanField(null=True, blank=True)
 

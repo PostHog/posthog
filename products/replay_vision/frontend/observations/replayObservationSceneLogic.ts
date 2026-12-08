@@ -32,10 +32,9 @@ export function observationNotesDisabledReason(status: ObservationStatusEnumApi 
     if (status === null) {
         return 'Loading the observation...'
     }
-    // A retry deletes an unfinished scan and gives the new scan a new id, which would strand its notes.
     return status === 'pending' || status === 'running'
         ? 'You can add notes when the scan finishes.'
-        : 'You can add notes after the scan succeeds. A retry replaces this scan, so notes on it would be lost.'
+        : 'You can add notes after the scan succeeds.'
 }
 
 /** The notes button label. The count comes from the side panel's discussion logic, which reads the global

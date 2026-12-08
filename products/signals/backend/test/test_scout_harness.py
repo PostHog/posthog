@@ -67,6 +67,16 @@ from products.signals.backend.report_metrics import (
     MAX_LIVE_METRIC_QUERY_SERIES,
     MAX_REPORT_METRICS,
 )
+from products.signals.backend.scout_experiments import (
+    SPEND_AWARE_VARIANT,
+    SPEND_AWARENESS_EXPERIMENT,
+    ExperimentUnit,
+    ExperimentVaries,
+    ScoutExperiment,
+    ScoutExperimentAssignment,
+    ScoutExperimentResolution,
+    ScoutPromptSection,
+)
 from products.signals.backend.scout_harness import prompt as scout_prompt
 from products.signals.backend.scout_harness.derived_metadata import DERIVED_METADATA_KEY
 from products.signals.backend.scout_harness.lazy_seed import HARNESS_SEEDED_BY, _compute_row_hash
@@ -87,9 +97,11 @@ from products.signals.backend.scout_harness.prompt import (
     HARNESS_PROMPT_VERSION,
     MEMORY_UPKEEP_SCOUT,
     OWN_SCRATCHPAD_STALE_DAYS,
+    OWN_SPEND_WINDOW_DAYS,
     _checkout_section,
     build_run_prompt,
 )
+from products.signals.backend.scout_harness.run_spend import ScoutRunSpend
 from products.signals.backend.scout_harness.runner import (
     SIGNALS_SCOUT_FULL_NETWORK_ENV_NAME,
     SIGNALS_SCOUT_SANDBOX_ENV_NAME,
@@ -101,6 +113,7 @@ from products.signals.backend.scout_harness.runner import (
     _failure_streak_runs_in_window,
     _inbox_reports_search_available,
     _memory_upkeep_is_live,
+    _own_run_spend,
     _own_scratchpad_counts,
     arun_signals_scout,
 )
@@ -474,6 +487,18 @@ _MESSAGE_ROUTES = (
 )
 
 
+def _spend_awareness_arm(variant: str) -> ScoutExperimentResolution:
+    return ScoutExperimentResolution(
+        assignments=(
+            ScoutExperimentAssignment(flag_key=SPEND_AWARENESS_EXPERIMENT.flag_key, variant=variant, exposed=True),
+        )
+    )
+
+
+_SPEND_AWARE_ARM = _spend_awareness_arm(SPEND_AWARE_VARIANT)
+_SPEND_CONTROL_ARM = _spend_awareness_arm("control")
+
+
 class TestPromptCacheablePrefix(SimpleTestCase):
     @parameterized.expand(
         [
@@ -525,6 +550,10 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             mcp_server_names=["Datadog (EU)"],
             repositories=["acme-co/service"],
             own_scratchpad=ScratchpadCounts(live=41, without_expiry=29, not_updated_since_cutoff=17),
+            scout_experiments=_SPEND_AWARE_ARM,
+            own_spend=ScoutRunSpend(
+                runs=43, total_cents=Decimal("98765.4"), median_cents=Decimal("2297"), quiet_runs=31
+            ),
         )
 
         offsets = [
@@ -537,8 +566,10 @@ class TestPromptCacheablePrefix(SimpleTestCase):
                 "# Your checkout",
                 "# Structured output",
                 "# Messages",
+                "# Spend",
                 "# Your run identity",
                 "# Your scratchpad",
+                "# Your spend",
             )
         ]
         # Per-team values first, the run's own identity last.
@@ -556,6 +587,7 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             "acme-co/service",
             '"verdict"',
             "outside-team-change",
+            "987.65",
         ):
             assert value not in head, f"{value} interpolated above the per-run block"
 
@@ -692,6 +724,57 @@ class TestPromptCacheablePrefix(SimpleTestCase):
             assert "- live: 41\n- with no expiry: 29\n" in prompt
             assert f"- not updated in the last {OWN_SCRATCHPAD_STALE_DAYS} days: 17" in prompt
 
+    @parameterized.expand(
+        [
+            ("control_custom", False, "custom", None, False, False),
+            ("on_custom_with_figures", True, "custom", "figures", False, True),
+            ("on_canonical_with_figures", True, "canonical", "figures", False, True),
+            ("on_custom_unbilled_or_too_few_runs", True, "custom", None, False, False),
+            ("on_custom_private_trial", True, "custom", "figures", True, False),
+        ]
+    )
+    def test_spend_sections_render_only_in_the_spend_aware_arm_and_figures_only_when_read(
+        self,
+        _name: str,
+        spend_aware: bool,
+        origin: str,
+        figures: str | None,
+        is_private_trial: bool,
+        figures_rendered: bool,
+    ) -> None:
+        prompt = build_run_prompt(
+            LoadedSkill(
+                name="signals-scout-spender",
+                version=1,
+                body="watch",
+                description="d",
+                allowed_tools=["emit_report", "edit_report"],
+                files=[],
+                skill_id="skill-1",
+                origin=origin,  # type: ignore[arg-type]
+                authors=[],
+            ),
+            run_id="00000000-0000-0000-0000-000000000abc",
+            team_id=1,
+            started_at=datetime(2026, 5, 1, 12, 34, 56, tzinfo=UTC),
+            is_private_trial=is_private_trial,
+            scout_experiments=_SPEND_AWARE_ARM if spend_aware else _SPEND_CONTROL_ARM,
+            own_spend=(
+                ScoutRunSpend(runs=42, total_cents=Decimal("1260.4"), median_cents=Decimal("28.5"), quiet_runs=35)
+                if figures
+                else None
+            ),
+        )
+
+        assert ("# Spend\n" in prompt) is spend_aware
+        # A canonical scout's skill body is synced from PostHog, so only a custom scout suggests its own changes.
+        assert ("improve:<your-skill-name>:spend" in prompt) is (spend_aware and origin == "custom")
+        assert ("# Your spend" in prompt) is figures_rendered
+        if figures_rendered:
+            assert f"in the last {OWN_SPEND_WINDOW_DAYS} days" in prompt
+            assert "- runs: 42\n- total: 1,260 credits ($12.60)\n- median per run: 28 credits ($0.28)\n" in prompt
+            assert "- runs that emitted no finding and authored or edited no report: 35" in prompt
+
 
 class TestMemoryUpkeepSkillGate(BaseTest):
     @parameterized.expand(
@@ -739,6 +822,12 @@ class TestMemoryUpkeepCheck(SimpleTestCase):
                 "own_scratchpad",
                 "count_live_entries_created_by",
                 lambda: _own_scratchpad_counts(MagicMock(parent_team_id=None, id=1), "signals-scout-errors"),
+                None,
+            ),
+            (
+                "own_spend",
+                "own_run_spend",
+                lambda: _own_run_spend(MagicMock(id=1), "signals-scout-errors"),
                 None,
             ),
         ]
@@ -1959,6 +2048,12 @@ class TestPromptBuilder(BaseTest):
         assert f"at most {MAX_REPORT_METRICS} metrics" in prompt
         assert "Omit it or send null" in prompt
         assert "send `metrics: []` to clear" in prompt
+        # The inbox and Slack already show the scout and the post time, so a title or summary that
+        # opens with them pushes the finding out of the line a reader scans.
+        writing_report = prompt.split("# Writing the report")[1].split("\n# ")[0]
+        writing_summary = prompt.split("# Writing the summary")[1].split("\n# ")[0]
+        assert 'Leave out your own name, the word "digest", and the run date' in writing_report
+        assert '"Summary for <scout>"' in writing_summary
         # Signal-only sections (weak-finding schema, tagging taxonomy) are dropped
         # for a report scout — it doesn't fire `emit_signal`.
         assert "scout-emit-signal" not in prompt
@@ -2160,6 +2255,9 @@ class TestPromptBuilder(BaseTest):
         # rather than a skip — otherwise relapses on resolved/suppressed/failed reports are dropped.
         assert "relapse of a closed report" in prompt
         assert "Measuring report impact" in prompt
+        # The brief guidance rides in the author-time report-writing section, so an emit scout is told
+        # to write one; the edit-only variant below drops that whole section.
+        assert "one or two plain sentences that say what you found" in prompt
 
     def test_edit_only_report_scout_never_references_emit_tool(self) -> None:
         # The mirror case: an edit_report-only scout must never be told to author via
@@ -3620,6 +3718,15 @@ async def test_first_report_experiment_restarts_and_records_assignment(
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
+async def test_scout_waits_for_disconnect_confirmation(ateam: Team) -> None:
+    await SignalTeamConfig.objects.aupdate_or_create(team=ateam, defaults={"github_disconnect_id": uuid4()})
+    result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-general")
+    assert result.skip_reason == "Awaiting a project decision about continuing without GitHub"
+    assert result.run_id is None and result.task_run_id is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("same_execution", [False, True])
 async def test_first_report_concurrent_dispatch_creates_one_task(ateam: Team, same_execution: bool) -> None:
     Task = apps.get_model("tasks", "Task")
@@ -3819,6 +3926,129 @@ async def test_successful_run_captures_run_started_event(ateam, aerrors_skill):
     assert props["task_run_id"] == str(session.task_run.id)
     config = await database_sync_to_async(SignalScoutConfig.objects.get)(team=ateam, skill_name="signals-scout-errors")
     assert props["scout_config_id"] == str(config.id)
+
+
+@pytest.mark.parametrize(
+    "flag_response,stamped",
+    [
+        ("plain", {"$feature/scout-writing-style": "plain", "experiments": {"scout-writing-style": "plain"}}),
+        (None, {}),
+    ],
+)
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_run_stamps_and_exposes_only_the_experiments_that_exposed_it(
+    ateam: Team, aerrors_skill: LLMSkill, flag_response: str | None, stamped: dict[str, object]
+) -> None:
+    await LLMSkill.objects.filter(pk=aerrors_skill.pk).aupdate(allowed_tools=["emit_report"])
+    session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(ateam)
+    start = _fake_start_invoking_hook(session, result)
+    sent_prompts: list[str] = []
+
+    async def record_prompt(*, prompt: str, **kwargs: object) -> tuple[MagicMock, object]:
+        sent_prompts.append(prompt)
+        return await start(prompt=prompt, **kwargs)
+
+    writing_style = "Use concrete examples in the report."
+    experiment = ScoutExperiment(
+        flag_key="scout-writing-style",
+        variants=("control", "plain"),
+        unit=ExperimentUnit.PROJECT,
+        varies=ExperimentVaries.PROMPT_SECTION,
+        description="Report writing style",
+        prompt_sections={ScoutPromptSection.REPORT_WRITING_STYLE: {"plain": writing_style}},
+    )
+
+    with (
+        patch("products.signals.backend.scout_experiments.SCOUT_EXPERIMENTS", (experiment,)),
+        patch(
+            "products.signals.backend.scout_experiments.posthoganalytics.get_feature_flag",
+            return_value=flag_response,
+        ),
+        patch(
+            "products.signals.backend.scout_harness.runner.MultiTurnSession.start",
+            new=record_prompt,
+        ),
+        patch(
+            "products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env",
+            return_value="env-id",
+        ),
+        patch(
+            "products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team",
+            return_value=42,
+        ),
+        patch("products.signals.backend.scout_harness.runner.posthoganalytics.capture") as capture,
+    ):
+        run_result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
+
+    (prompt,) = sent_prompts
+    if stamped:
+        assert "- **Style:** write the title and summary in Simplified Technical English" not in prompt
+        assert prompt.index(writing_style) > prompt.index("# Your run identity")
+    else:
+        assert "- **Style:** write the title and summary in Simplified Technical English" in prompt
+        assert writing_style not in prompt
+
+    run = await database_sync_to_async(SignalScoutRun.objects.get)(id=run_result.run_id)
+    assert {key: (run.metadata or {}).get(key) for key in stamped} == stamped
+    assert ("experiments" in (run.metadata or {})) == bool(stamped)
+    events = {call.kwargs["event"]: call.kwargs for call in capture.call_args_list}
+    for lifecycle_event in ("signals_scout_run_started", "signals_scout_run_finished"):
+        properties = events[lifecycle_event]["properties"]
+        assert {key: properties.get(key) for key in stamped} == stamped
+        assert ("experiments" in properties) == bool(stamped)
+    exposures = [call.kwargs for call in capture.call_args_list if call.kwargs["event"] == "$experiment_exposure"]
+    if stamped:
+        assert len(exposures) == 1
+        assert exposures[0]["distinct_id"] == str(ateam.uuid)
+        assert exposures[0]["groups"]["project"] == str(ateam.uuid)
+        assert exposures[0]["properties"]["$feature_flag"] == "scout-writing-style"
+        assert exposures[0]["properties"]["$feature_flag_response"] == "plain"
+        assert exposures[0]["properties"]["run_id"] == run_result.run_id
+    else:
+        assert exposures == []
+
+
+@pytest.mark.parametrize("variant,figures_rendered", [(SPEND_AWARE_VARIANT, True), ("control", False)])
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_run_shows_its_own_spend_only_in_the_spend_aware_arm(
+    ateam: Team, aerrors_skill: LLMSkill, variant: str, figures_rendered: bool
+) -> None:
+    session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(ateam)
+    start = _fake_start_invoking_hook(session, result)
+    sent_prompts: list[str] = []
+
+    async def record_prompt(*, prompt: str, **kwargs: object) -> tuple[MagicMock, object]:
+        sent_prompts.append(prompt)
+        return await start(prompt=prompt, **kwargs)
+
+    with (
+        patch("products.signals.backend.scout_experiments.SCOUT_EXPERIMENTS", (SPEND_AWARENESS_EXPERIMENT,)),
+        patch(
+            "products.signals.backend.scout_experiments.posthoganalytics.get_feature_flag",
+            return_value=variant,
+        ),
+        patch("products.signals.backend.scout_harness.runner.scout_skill_spend_exempt", return_value=False),
+        patch(
+            "products.signals.backend.scout_harness.runner.own_run_spend",
+            return_value=ScoutRunSpend(
+                runs=42, total_cents=Decimal("1260.4"), median_cents=Decimal("28.5"), quiet_runs=35
+            ),
+        ),
+        patch("products.signals.backend.scout_harness.runner.MultiTurnSession.start", new=record_prompt),
+        patch(
+            "products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env",
+            return_value="env-id",
+        ),
+        patch("products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team", return_value=42),
+        patch("products.signals.backend.scout_harness.runner.posthoganalytics.capture"),
+    ):
+        await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
+
+    (prompt,) = sent_prompts
+    assert ("# Spend\n" in prompt) is figures_rendered
+    assert ("# Your spend" in prompt) is figures_rendered
 
 
 @pytest.mark.parametrize(

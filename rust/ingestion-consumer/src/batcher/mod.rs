@@ -46,7 +46,7 @@ use crate::debug_recorder::DebugRecorder;
 use crate::grpc_transport::GrpcTransport;
 use crate::order_sentinel::KeyOrderSentinel;
 use crate::types::Accumulator;
-use crate::worker_registry::WorkerId;
+use common_worker_routing::worker_registry::WorkerId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RevokeId(pub u64);

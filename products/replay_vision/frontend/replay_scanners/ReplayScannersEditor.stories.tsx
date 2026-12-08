@@ -62,7 +62,7 @@ export const ScannerEditorTriggersExperiment: StoryObj = {
 // has — a summarizer whose experiment lives in `scope`, not in the type's config.
 export const ScannerEditorScopeOnAnyType: StoryObj = {
     parameters: {
-        pageUrl: urls.replayVisionScannerConfigure(scopedSummarizerScanner.id),
+        pageUrl: urls.replayVisionScannerTriggers(scopedSummarizerScanner.id),
         featureFlags: { [FEATURE_FLAGS.VISION_SCANNER_SCOPE]: true },
     },
     decorators: [variantsDecorator(variantsReadout(), scopedSummarizerScanner)],
@@ -72,21 +72,13 @@ export const ScannerEditorScopeOnAnyType: StoryObj = {
 // starts empty, so a scanner watches every session its filters match until an experiment is picked.
 export const ScannerEditorScopeOnCreate: StoryObj = {
     parameters: {
-        pageUrl: urls.replayVisionScannerConfigure('new'),
+        pageUrl: urls.replayVisionScannerTriggers('new'),
         featureFlags: { [FEATURE_FLAGS.VISION_SCANNER_SCOPE]: true },
     },
 }
 
 export const ScannerEditorBudget: StoryObj = {
     parameters: { pageUrl: urls.replayVisionScannerBudget(summarizerScanner.id) },
-}
-
-// The recordings-first experiment arm only applies while creating, so this story starts a new scanner.
-export const ScannerEditorTriggersRecordingsFirst: StoryObj = {
-    parameters: {
-        pageUrl: urls.replayVisionScannerTriggers('new'),
-        featureFlags: { [FEATURE_FLAGS.VISION_SCANNER_WIZARD_RECORDINGS_FIRST]: 'test' },
-    },
 }
 
 // The goal step: one goal box with starters that fill it, a budget, and a single draft button.
@@ -150,15 +142,6 @@ const seedGoalOverviewDraft: Decorator = (StoryFn) => {
 export const ScannerEditorGoalOverview: StoryObj = {
     parameters: {
         pageUrl: urls.replayVisionScannerOverview('new'),
-    },
-    decorators: [seedGoalOverviewDraft],
-}
-
-// The recordings-first experiment arm reviews the eligible recordings before the prompt.
-export const ScannerEditorGoalOverviewRecordingsFirst: StoryObj = {
-    parameters: {
-        pageUrl: urls.replayVisionScannerOverview('new'),
-        featureFlags: { [FEATURE_FLAGS.VISION_SCANNER_WIZARD_RECORDINGS_FIRST]: 'test' },
     },
     decorators: [seedGoalOverviewDraft],
 }
