@@ -27,6 +27,7 @@ from posthog.credentials_service.errors import (
     SecretInRecoveryError,
     SecretMissingError,
 )
+from posthog.psycopg_helpers import BINARY_RESULT_ERROR, BinaryResultRefusedError
 from posthog.temporal.common.errors import NonReportableError
 from posthog.temporal.common.shutdown import WorkerShuttingDownError
 
@@ -465,12 +466,27 @@ class TestJobToContinue(BaseTest):
         assert list(billed_jobs) == [job.id]
 
 
-@pytest.mark.asyncio
-async def test_non_retryable_setup_error_routes_through_handler():
+def _cleanup_error_after_a_refusal() -> tuple[Exception, Exception]:
+    refusal = BinaryResultRefusedError(BINARY_RESULT_ERROR)
+    cleanup_error = Exception("server closed the connection unexpectedly")
+    cleanup_error.__context__ = refusal
+    return cleanup_error, refusal
+
+
+def _dns_error() -> tuple[Exception, Exception]:
     # A MongoDB mongodb+srv:// URI resolves DNS in the MongoClient constructor, so a deleted
     # cluster hostname raises during source setup (source_for_pipeline), before the run phase.
     error = Exception("The DNS query name does not exist: _mongodb._tcp.cluster0.example.mongodb.net.")
-    source = _make_source(error, {"The DNS query name does not exist": None})
+    return error, error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "make_error", [_dns_error, _cleanup_error_after_a_refusal], ids=["dns", "refusal_under_cleanup"]
+)
+async def test_non_retryable_setup_error_routes_through_handler(make_error):
+    error, handled_error = make_error()
+    source = _make_source(error, {"The DNS query name does not exist": None, BINARY_RESULT_ERROR: None})
 
     with _patched_activity(source) as handle_mock:
         # handle_non_retryable_error always raises (re-raises the error, or NonRetryableException
@@ -480,7 +496,7 @@ async def test_non_retryable_setup_error_routes_through_handler():
             await import_data_activity_sync(_inputs())
 
     handle_mock.assert_awaited_once()
-    assert handle_mock.await_args.args[5] is error
+    assert handle_mock.await_args.args[5] is handled_error
 
 
 @pytest.mark.asyncio

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import psycopg
 
-from posthog.psycopg_helpers import BinaryResultRefusedError, UnexpectedFetchResultError
+from posthog.psycopg_helpers import UNEXPECTED_FETCH_RESULT_ERROR, BinaryResultRefusedError, UnexpectedFetchResultError
 from posthog.test.test_psycopg_helpers import _FakeUserDatabaseServer
 
 from products.warehouse_sources.backend.temporal.data_imports.external_data_job import Any_Source_Errors
@@ -88,11 +88,19 @@ def test_a_statement_ended_by_the_deadline_raises_the_deadline_error(statement_e
     assert error.value.__cause__ is statement_error
 
 
-def test_a_statement_ended_by_the_deadline_can_keep_its_own_error() -> None:
-    statement_error = psycopg.errors.QueryCanceled("canceling statement due to user request")
-
-    with pytest.raises(psycopg.errors.QueryCanceled):
-        _statement_ended_by_the_deadline(MagicMock(), statement_error, raise_deadline_error=False)
+@pytest.mark.parametrize(
+    ("statement_error", "deadline_kwargs"),
+    [
+        (psycopg.errors.QueryCanceled("canceling statement due to user request"), {"raise_deadline_error": False}),
+        (UnexpectedFetchResultError(UNEXPECTED_FETCH_RESULT_ERROR), {}),
+    ],
+    ids=["deadline_error_turned_off", "refused_result"],
+)
+def test_a_statement_ended_by_the_deadline_can_keep_its_own_error(
+    statement_error: Exception, deadline_kwargs: dict[str, bool]
+) -> None:
+    with pytest.raises(type(statement_error)):
+        _statement_ended_by_the_deadline(MagicMock(), statement_error, **deadline_kwargs)
 
 
 def test_a_statement_that_fails_before_the_deadline_keeps_its_own_error() -> None:

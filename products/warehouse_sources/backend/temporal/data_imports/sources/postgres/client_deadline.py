@@ -17,7 +17,7 @@ import psycopg
 import structlog
 from psycopg.abc import Params, Query
 
-from posthog.psycopg_helpers import RefuseBinaryResultsMixin, UserServerServerCursor
+from posthog.psycopg_helpers import BinaryResultRefusedError, RefuseBinaryResultsMixin, UserServerServerCursor
 
 logger = structlog.get_logger(__name__)
 
@@ -119,6 +119,9 @@ def client_side_deadline(
     watchdog.start()
     try:
         yield
+    except BinaryResultRefusedError:
+        # A refused result is permanent, and the deadline error would make the run retry it.
+        raise
     except Exception as e:
         if raise_deadline_error and watchdog.expired:
             raise ClientDeadlineExceededError(timeout_seconds) from e

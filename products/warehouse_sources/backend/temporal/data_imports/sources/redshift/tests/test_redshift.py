@@ -17,6 +17,7 @@ from posthog.psycopg_helpers import (
     BINARY_RESULT_ERROR,
     HOST_RESOLUTION_TIMEOUT_ERROR,
     TEMPORARY_HOST_RESOLUTION_ERROR,
+    UNEXPECTED_FETCH_RESULT_ERROR,
     BinaryResultRefusedError,
 )
 
@@ -1027,8 +1028,9 @@ class TestRedshiftSourceNonRetryableErrors:
             'connection failed: connection to server at "10.0.0.1", port 5439 failed: '
             "server sent an error response during SSL exchange",
             str(psycopg.errors.ProtocolViolation(BINARY_RESULT_ERROR)),
+            str(psycopg.errors.ProtocolViolation(UNEXPECTED_FETCH_RESULT_ERROR)),
         ],
-        ids=["ssl_exchange_error_response", "binary_result_refused"],
+        ids=["ssl_exchange_error_response", "binary_result_refused", "fetch_result_refused"],
     )
     def test_permanent_server_failures_are_non_retryable(self, error_msg):
         source = RedshiftSource()

@@ -26,6 +26,7 @@ from posthog.credentials_service.errors import CredentialsServiceFailure
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models.integration import UndecryptedIntegrationSecretError
+from posthog.psycopg_helpers import BinaryResultRefusedError
 from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.activity_context import current_activity_attempt
 from posthog.temporal.common.errors import NonReportableApplicationError, NonReportableError
@@ -54,6 +55,7 @@ from products.warehouse_sources.backend.models.external_data_source import Exter
 from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.self_managed_access import AdoptionAccessError, adoption_access_error
+from products.warehouse_sources.backend.temporal.data_imports.cdc.errors import iter_cause_chain
 from products.warehouse_sources.backend.temporal.data_imports.destinations.enablement import (
     external_destination_ids_for,
 )
@@ -1128,6 +1130,18 @@ def _spent_resumable_cap_without_resuming(
         return False
 
 
+def _refused_result_or(error: Exception) -> Exception:
+    """Return the refused result in the chain of `error`, or `error` when there is none.
+
+    Cursor cleanup after a refusal talks to the same server, and its error replaces the refusal. The
+    source's error policy reads only the message of the error it gets, so it would retry the run.
+    """
+    for err in iter_cause_chain(error):
+        if isinstance(err, BinaryResultRefusedError):
+            return err
+    return error
+
+
 async def _handle_import_error(
     job_inputs: PipelineInputs,
     logger: FilteringBoundLogger,
@@ -1165,6 +1179,7 @@ async def _handle_import_error(
         raise error
 
     source_cls = SourceRegistry.get_source(job_inputs.job_type)
+    error = _refused_result_or(error)
     error_msg = str(error)
 
     # The schema this activity is running for can be deleted (or soft-deleted) between the job
