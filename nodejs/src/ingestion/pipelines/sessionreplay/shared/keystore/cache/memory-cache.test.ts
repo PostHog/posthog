@@ -67,6 +67,20 @@ describe('MemoryCachedKeyStore', () => {
             expect(result).toEqual(mockSessionKey)
         })
 
+        it('generates a key even when a cleartext answer for the session is cached', async () => {
+            mockDelegate.getKey.mockResolvedValueOnce({
+                plaintextKey: Buffer.alloc(0),
+                encryptedKey: Buffer.alloc(0),
+                sessionState: 'cleartext',
+            })
+            await cachedKeyStore.getKey('session-123', 1)
+
+            const result = await cachedKeyStore.generateKey('session-123', 1, 30)
+
+            expect(result).toEqual(mockSessionKey)
+            expect(await cachedKeyStore.getKey('session-123', 1)).toEqual(mockSessionKey)
+        })
+
         it('should propagate delegate generateKey error', async () => {
             mockDelegate.generateKey.mockRejectedValue(new Error('Generate failed'))
 
@@ -92,6 +106,31 @@ describe('MemoryCachedKeyStore', () => {
 
             expect(mockDelegate.getKey).not.toHaveBeenCalled()
             expect(result).toEqual(mockSessionKey)
+        })
+
+        it('keeps a cleartext answer only for the short cleartext TTL, so a key written later is used', async () => {
+            const cleartext: SessionKey = {
+                plaintextKey: Buffer.alloc(0),
+                encryptedKey: Buffer.alloc(0),
+                sessionState: 'cleartext',
+            }
+            mockDelegate.getKey.mockResolvedValueOnce(cleartext)
+            let now = performance.now()
+            const nowSpy = jest.spyOn(performance, 'now').mockImplementation(() => now)
+
+            try {
+                const store = new MemoryCachedKeyStore(mockDelegate, { cleartextTtlMs: 50 })
+
+                expect(await store.getKey('session-123', 1)).toEqual(cleartext)
+                expect(await store.getKey('session-123', 1)).toEqual(cleartext)
+
+                now += 60
+                await new Promise((resolve) => setTimeout(resolve, 5))
+
+                expect(await store.getKey('session-123', 1)).toEqual(mockSessionKey)
+            } finally {
+                nowSpy.mockRestore()
+            }
         })
 
         it('should propagate delegate getKey error', async () => {

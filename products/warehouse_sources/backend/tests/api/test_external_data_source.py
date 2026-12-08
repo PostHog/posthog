@@ -105,6 +105,7 @@ from products.warehouse_sources.backend.presentation.views.external_data_source.
 from products.warehouse_sources.backend.presentation.views.external_data_source.viewset import ExternalDataSourceViewSet
 from products.warehouse_sources.backend.self_managed_access import MIGRATION_MARKER_KEY
 from products.warehouse_sources.backend.temporal.data_imports.schema_flags import (
+    NEW_SOURCE_TYPE_PAUSED_MESSAGE,
     SOURCE_TYPE_PAUSED_MESSAGE,
     WAREHOUSE_SOURCES_PAUSED_FLAG,
 )
@@ -200,6 +201,9 @@ def _test_team_not_allowlisted_for_internal_hosts() -> contextlib.ExitStack:
         )
     )
     return stack
+
+
+EXECUTOR_SOURCE_REGISTRY = "products.warehouse_sources.backend.connector_gateway.executor.SourceRegistry"
 
 
 def _mock_source_without_oauth_fields(mock_get_source) -> None:
@@ -2343,7 +2347,7 @@ class TestExternalDataSource(APIBaseTest):
         baseline_savepoint_depth = len(connection.savepoint_ids)
         discovery_calls: list[tuple[list[str], int]] = []
 
-        def discover(_config, _team_id, names=None, api_version=None):
+        def discover(_config, _team_id, names=None, force_refresh=False, api_version=None):
             discovery_calls.append((sorted(names or []), len(connection.savepoint_ids)))
             return [
                 _SourceSchema(
@@ -4465,6 +4469,7 @@ class TestExternalDataSource(APIBaseTest):
                     "masked_columns": None,
                     "row_filters": None,
                     "row_filter_columns": None,
+                    "resync_history_limit_days": None,
                     "available_columns": [],
                     "revenue_analytics_protected_columns": [],
                     "source_column_metadata_available": False,
@@ -4658,15 +4663,15 @@ class TestExternalDataSource(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("refresh_schemas", None),
-            ("database_schema", "Stripe"),
-            ("database_schema_with_another_spelling", "stripe"),
+            ("refresh_schemas", None, SOURCE_TYPE_PAUSED_MESSAGE),
+            ("database_schema", "Stripe", NEW_SOURCE_TYPE_PAUSED_MESSAGE),
+            ("database_schema_with_another_spelling", "stripe", NEW_SOURCE_TYPE_PAUSED_MESSAGE),
         ]
     )
     @patch.object(StripeSource, "get_schemas")
     @patch.object(StripeSource, "validate_credentials")
     def test_a_paused_source_type_is_refused_before_the_source_is_reached(
-        self, _name, submitted_type, mock_validate_credentials, mock_get_schemas
+        self, _name, submitted_type, expected_message, mock_validate_credentials, mock_get_schemas
     ):
         source = self._create_external_data_source()
         if submitted_type is None:
@@ -4685,7 +4690,7 @@ class TestExternalDataSource(APIBaseTest):
             response = self.client.post(url, data=data, format="json")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert response.json()["detail"] == SOURCE_TYPE_PAUSED_MESSAGE
+        assert response.json()["detail"] == expected_message
         mock_validate_credentials.assert_not_called()
         mock_get_schemas.assert_not_called()
 
@@ -5017,6 +5022,7 @@ class TestExternalDataSource(APIBaseTest):
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_returns_400_when_get_schemas_raises(self, mock_source_registry):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         mock_source_registry.get_source.return_value.parse_config.return_value = None
         mock_source_registry.get_source.return_value.get_non_retryable_errors.return_value = {"Connection failed": None}
@@ -5052,6 +5058,7 @@ class TestExternalDataSource(APIBaseTest):
     def test_refresh_schemas_returns_specific_message_without_capture_for_expected_source_error(
         self, mock_source_registry, mock_capture_exception
     ):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         mock_source_registry.get_source.return_value.parse_config.return_value = None
         mock_source_registry.get_source.return_value.get_non_retryable_errors.return_value = {"timeout": None}
@@ -5072,6 +5079,7 @@ class TestExternalDataSource(APIBaseTest):
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.capture_exception")
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_captures_unexpected_source_error(self, mock_source_registry, mock_capture_exception):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         error = RuntimeError("schema parser exploded")
         mock_source_registry.get_source.return_value.parse_config.return_value = None
@@ -5149,6 +5157,7 @@ class TestExternalDataSource(APIBaseTest):
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_direct_postgres_soft_deletes_live_tables_for_deleted_schemas(self, mock_source_registry):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         mock_source_registry.get_source.return_value.parse_config.return_value = None
         mock_source_registry.get_source.return_value.get_schemas.return_value = []
@@ -5190,6 +5199,7 @@ class TestExternalDataSource(APIBaseTest):
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_direct_postgres_keeps_disabled_schema_table_deleted(self, mock_source_registry):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         mock_source_registry.get_source.return_value.parse_config.return_value = None
         mock_source_registry.get_source.return_value.get_schemas.return_value = [
@@ -5242,6 +5252,7 @@ class TestExternalDataSource(APIBaseTest):
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_direct_postgres_new_schema_is_opt_in(self, mock_source_registry):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         mock_source_registry.get_source.return_value.parse_config.return_value = None
         mock_source_registry.get_source.return_value.get_schemas.return_value = [
@@ -5276,6 +5287,7 @@ class TestExternalDataSource(APIBaseTest):
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_direct_postgres_preserves_disabled_schema_when_it_reappears(self, mock_source_registry):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         source = ExternalDataSource.objects.create(
             team_id=self.team.pk,
@@ -5327,6 +5339,7 @@ class TestExternalDataSource(APIBaseTest):
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_direct_postgres_preserves_enabled_schema_when_it_reappears(self, mock_source_registry):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         source = ExternalDataSource.objects.create(
             team_id=self.team.pk,
@@ -5402,6 +5415,7 @@ class TestExternalDataSource(APIBaseTest):
     def test_refresh_schemas_direct_postgres_updates_connection_metadata(
         self, _name, access_method, expected_metadata, mock_source_registry
     ):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         source = ExternalDataSource.objects.create(
             team_id=self.team.pk,
@@ -6923,6 +6937,7 @@ class TestExternalDataSource(APIBaseTest):
 
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.SourceRegistry")
     def test_refresh_schemas_renames_legacy_direct_query_rows(self, mock_source_registry):
+        self.enterContext(patch(EXECUTOR_SOURCE_REGISTRY, mock_source_registry))
         _mock_source_without_oauth_fields(mock_source_registry.get_source)
         # Direct-query mode opts in to eager renaming: the live `DataWarehouseTable` is rebuilt
         # from `schema_metadata` on every `refresh_schemas`, so renaming the row never orphans
@@ -7468,7 +7483,9 @@ class TestExternalDataSource(APIBaseTest):
         )
 
         self.assertEqual(response.status_code, 200)
-        mock_source.get_schemas.assert_called_once_with(parsed_config, self.team.pk)
+        mock_source.get_schemas.assert_called_once_with(
+            parsed_config, self.team.pk, names=None, force_refresh=False, api_version=None
+        )
 
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.get_postgres_schemas",

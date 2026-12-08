@@ -1337,7 +1337,7 @@ export namespace Schemas {
       topics: AEOPromptSetTopicCounts[];
       /** The current window split per answer engine and topic, ordered by engine, then topic. An engine and topic pair without an answered check is left out, so a missing pair means no data, not a rate of zero. */
       engine_topics: AEOPromptSetEngineTopicCounts[];
-      /** The 20 domains the engines cited most across all answers in the current window, most cited first, with the project's own domains flagged. */
+      /** The 20 registrable domains the engines cited most across all answers in the current window, most cited first, with the project's own domains flagged. A page on docs.example.com counts for example.com, so these rows match the rankings' top_domains. */
       top_domains: AEOPromptSetDomain[];
       /** The 20 web searches the engines ran most while answering in the current window, ranked by how many prompts triggered them, with how often those answers cited the project. */
       top_searches: AEOPromptSetSearch[];
@@ -17815,6 +17815,107 @@ export namespace Schemas {
       /** True when the request passed `viewed_within_days` and the caller viewed no insight or dashboard with an insight in that window, so the result covers every insight in the project instead. */
       viewed_scope_empty: boolean;
     }
+
+    export type LengthEnum = typeof LengthEnum[keyof typeof LengthEnum];
+
+
+    export const LengthEnum = {
+      Short: 'short',
+      Medium: 'medium',
+      Long: 'long',
+    } as const;
+
+    /**
+     * `experiment`: summarizes how each watched variant of an experiment is experienced.
+     */
+    export interface ExperimentScannerConfig {
+      /**
+         * What the scanner looks for, in plain language.
+         * @maxLength 20000
+         */
+      prompt: string;
+      /** How long each summary runs. */
+      length?: LengthEnum;
+      /** The experiment the scanner watches. Omitted when you can't view the experiment. */
+      experiment_id?: number | null;
+      /** Variant keys to watch; null watches every variant. */
+      variants?: string[] | null;
+      /** Sample each watched variant about evenly instead of in proportion to its rollout. */
+      balance_variants?: boolean;
+      /** Save disabled on a draft experiment and turn on when it launches. */
+      start_on_launch?: boolean;
+    }
+
+    export interface ScorerScale {
+      /** Lowest score; must be below `max`. */
+      min: number;
+      /** Highest score. */
+      max: number;
+      /** What the score measures, e.g. `buying intent`. */
+      label?: string | null;
+    }
+
+    /**
+     * `scorer`: scores each session on a numeric scale.
+     */
+    export interface ScorerScannerConfig {
+      /**
+         * What the scanner looks for, in plain language.
+         * @maxLength 20000
+         */
+      prompt: string;
+      /** The range scores fall in. */
+      scale: ScorerScale;
+    }
+
+    /**
+     * `classifier`: tags each session from a fixed set of categories.
+     */
+    export interface ClassifierScannerConfig {
+      /**
+         * What the scanner looks for, in plain language.
+         * @maxLength 20000
+         */
+      prompt: string;
+      /**
+         * The categories to pick from, unique after slugifying, each at most 100 characters.
+         * @minItems 1
+         * @maxItems 100
+         */
+      tags: string[];
+      /** Allow more than one category per session. */
+      multi_label?: boolean;
+      /** Let the model add its own tags alongside the fixed categories. */
+      allow_freeform_tags?: boolean;
+    }
+
+    /**
+     * `summarizer`: a free-text summary of each session.
+     */
+    export interface SummarizerScannerConfig {
+      /**
+         * What the scanner looks for, in plain language.
+         * @maxLength 20000
+         */
+      prompt: string;
+      /** How long the summary runs. */
+      length?: LengthEnum;
+    }
+
+    /**
+     * `monitor`: an open-ended observation against the prompt.
+     */
+    export interface MonitorScannerConfig {
+      /**
+         * What the scanner looks for, in plain language.
+         * @maxLength 20000
+         */
+      prompt: string;
+      /** Let the model answer `inconclusive` when the session can't settle the question. */
+      allow_inconclusive?: boolean;
+    }
+
+    export type AnyScannerConfig = ExperimentScannerConfig | ScorerScannerConfig | ClassifierScannerConfig | SummarizerScannerConfig | MonitorScannerConfig;
 
     export interface AppSandboxContract {
       status: string;
@@ -34596,6 +34697,10 @@ export namespace Schemas {
       head_sha: string;
     }
 
+    export interface ContinueWithoutGithub {
+      disconnect_id: string;
+    }
+
     export type ConversationMessagesItem = { [key: string]: unknown };
 
     export type ConversationPendingApprovalsItem = { [key: string]: unknown };
@@ -44180,7 +44285,7 @@ export namespace Schemas {
        * * `experiment` - Experiment */
       scanner_type: ScannerTypeEnum;
       /** Type-specific config for the drafted `scanner_type`; always includes `prompt`. */
-      scanner_config: unknown;
+      scanner_config: AnyScannerConfig;
       /** Why the draft picked this scanner type and configuration, addressed to the user. */
       rationale: string;
       /** `RecordingsQuery` narrowing which sessions get scanned; null when the draft targets every session. */
@@ -44925,6 +45030,12 @@ export namespace Schemas {
          */
       summary?: string | null;
       /**
+         * Optional new brief. Omit it (or send null) to keep the stored brief, and send an empty string to clear it. When you rewrite the summary of a report that has a brief, check that the brief still matches and send a new one if it does not. One or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. A Slack post of the report leads with it. Plain text on one line: markdown and links are not rendered, and line breaks are joined into one line. Leave out your own name, the run date, and openers such as `Summary for`. The report stores at most 280 characters. A longer brief is left out, not cut, the rest of the report is stored, and `quality_hints` says so.
+         * @maxLength 2000
+         * @nullable
+         */
+      brief?: string | null;
+      /**
          * Optional free-form note to append to the report's work log, attributed to this scout. Prefer it over rewriting a report you did not author: a note is additive and keeps the audit trail.
          * @maxLength 10000
          * @nullable
@@ -45045,6 +45156,7 @@ export namespace Schemas {
      * * `title` - title
      * * `summary` - summary
      * * `suggested_prompts` - suggested_prompts
+     * * `brief` - brief
      */
     export type ReportQualityHintFieldEnum = typeof ReportQualityHintFieldEnum[keyof typeof ReportQualityHintFieldEnum];
 
@@ -45053,6 +45165,7 @@ export namespace Schemas {
       Title: 'title',
       Summary: 'summary',
       SuggestedPrompts: 'suggested_prompts',
+      Brief: 'brief',
     } as const;
 
     export interface ReportQualityHint {
@@ -45067,7 +45180,8 @@ export namespace Schemas {
        *
        * * `title` - title
        * * `summary` - summary
-       * * `suggested_prompts` - suggested_prompts */
+       * * `suggested_prompts` - suggested_prompts
+       * * `brief` - brief */
       field: ReportQualityHintFieldEnum;
       /** What the check found and what to do next time. */
       message: string;
@@ -45076,7 +45190,7 @@ export namespace Schemas {
     export interface EditReportResponse {
       /** Id of the edited report. */
       report_id: string;
-      /** Which presentation fields changed (e.g. `title`, `summary`); empty if only a note was appended. */
+      /** Which presentation fields changed (`title`, `summary`, `brief`); empty if only a note was appended. */
       updated_fields: string[];
       /** Whether the edit included a note. True for a collapsed corroboration too, where the report's count moves and no work-log entry is written. Read `corroboration_collapsed` to tell the two apart. */
       note_appended: boolean;
@@ -45127,7 +45241,7 @@ export namespace Schemas {
       decision_fields_set: string[];
       /** Request fields the edit did not apply, each with the reason. Empty when every field applied. */
       warnings: EditReportWarning[];
-      /** Quality checks the title, summary, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
+      /** Quality checks the title, summary, brief, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep the brief and suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
       quality_hints: ReportQualityHint[];
       /** Whether your note raised the report's corroboration count instead of landing as its own entry. Only notes marked corroboration_only can collapse; free-form notes remain in the work log. */
       corroboration_collapsed: boolean;
@@ -45652,7 +45766,7 @@ export namespace Schemas {
       status: EmailDomainSetupStatusEnum;
       /** Whether the sender can send email. Set by email/verify once SES verifies the domain. */
       verified: boolean;
-      /** When SES and DNS were read. Responses are cached for 10 seconds unless refresh is set. */
+      /** When SES and DNS were read. Responses are cached for 10 seconds unless refresh is set. When the project has checked too often, this is the time of the last recorded status. */
       checked_at: string;
       /** The three setup steps, in order. */
       steps: EmailDomainStatusStep[];
@@ -46402,7 +46516,7 @@ export namespace Schemas {
       remediation: string | null;
       /** True when this call authored nothing because the emission had already landed — the fields above describe that first report. Expected on a retry; treat the report as filed and don't send it again. */
       idempotent_replay: boolean;
-      /** Quality checks the title, summary, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
+      /** Quality checks the title, summary, brief, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep the brief and suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
       quality_hints: ReportQualityHint[];
     }
 
@@ -56902,6 +57016,30 @@ export namespace Schemas {
       Ineligible: 'ineligible',
     } as const;
 
+    export type ObservationErrorKindEnum = typeof ObservationErrorKindEnum[keyof typeof ObservationErrorKindEnum];
+
+
+    export const ObservationErrorKindEnum = {
+      ProviderTransient: 'provider_transient',
+      ProviderRejected: 'provider_rejected',
+      RasterizationFailed: 'rasterization_failed',
+      ValidationFailed: 'validation_failed',
+      InfraTransient: 'infra_transient',
+      InternalError: 'internal_error',
+      Orphaned: 'orphaned',
+      PiiDetected: 'pii_detected',
+      NoRecording: 'no_recording',
+      TooShort: 'too_short',
+      TooInactive: 'too_inactive',
+      TooLong: 'too_long',
+      NoEvents: 'no_events',
+      NoSnapshots: 'no_snapshots',
+      TooLarge: 'too_large',
+      NotExposed: 'not_exposed',
+      ExperimentUnresolved: 'experiment_unresolved',
+      NoAiConsent: 'no_ai_consent',
+    } as const;
+
     /**
      * Experiment scanners with balanced sampling: the 0..1 rate each watched variant was sampled at by the tick that dispatched this scan. Null otherwise, so even per-variant counts can be read against the rates that produced them.
      * @nullable
@@ -56931,7 +57069,7 @@ export namespace Schemas {
       /** Whether the observation was run with Signal emission enabled. */
       emits_signals: boolean;
       /** Scanner-type-specific configuration at run time (prompt, tags, scale, etc.). */
-      scanner_config: unknown;
+      scanner_config: AnyScannerConfig;
       /**
          * Experiment scanners with balanced sampling: the 0..1 rate each watched variant was sampled at by the tick that dispatched this scan. Null otherwise, so even per-variant counts can be read against the rates that produced them.
          * @nullable
@@ -57140,6 +57278,8 @@ export namespace Schemas {
       readonly status: ObservationStatusEnum;
       /** Populated on terminal non-success statuses; formatted as `kind:human-readable message`. For `ineligible`, kind is one of no_recording / too_short / too_inactive / too_long / no_events / no_snapshots / too_large / not_exposed / experiment_unresolved. For `failed`, kind is one of provider_transient / provider_rejected / rasterization_failed / validation_failed / infra_transient / internal_error / orphaned / pii_detected. */
       readonly error_reason: string;
+      /** The kind half of `error_reason`, parsed. Null while the observation is pending, running or succeeded, and for a reason this API doesn't recognize. */
+      readonly error_kind: ObservationErrorKindEnum | null;
       /** Temporal workflow id for progress queries and debugging. Empty until the workflow starts. */
       readonly workflow_id: string;
       /** Frozen view of the scanner at run time; scanner edits do not retroactively mutate this observation. */
@@ -58356,6 +58496,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly row_filter_columns: readonly RowFilterColumn[] | null;
+      /**
+         * How many days back a resync of this schema re-imports, or `null` when a resync restores all the history the source has. A resync deletes the table first, so rows older than this window are lost.
+         * @nullable
+         */
+      readonly resync_history_limit_days: number | null;
       /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
       readonly available_columns: readonly ExternalDataSchemaAvailableColumnsItem[];
       /** Raw column names that must stay synced and unmasked while Revenue Analytics is enabled on this source. */
@@ -66333,6 +66478,7 @@ export namespace Schemas {
       KeywordTracking: 'keyword_tracking',
       ConversionMismatch: 'conversion_mismatch',
       SearchSettings: 'search_settings',
+      AdCopy: 'ad_copy',
     } as const;
 
     export type MarketingAnalyticsRecommendationIdentitySourceType = typeof MarketingAnalyticsRecommendationIdentitySourceType[keyof typeof MarketingAnalyticsRecommendationIdentitySourceType];
@@ -66379,6 +66525,7 @@ export namespace Schemas {
       Account: 'account',
       Campaign: 'campaign',
       SearchTerm: 'search_term',
+      AdGroup: 'ad_group',
     } as const;
 
     export type MarketingAnalyticsRecommendationResolutionState = typeof MarketingAnalyticsRecommendationResolutionState[keyof typeof MarketingAnalyticsRecommendationResolutionState];
@@ -66475,7 +66622,9 @@ export namespace Schemas {
     } as const;
 
     export interface MarketingAnalyticsRecommendationsSource {
-      /** Google Ads ad group table, used to tell which ad groups are paused or removed. */
+      /** Google Ads daily ad group stats table, used for the spend of each ad group. */
+      adGroupStatsTable?: string | null;
+      /** Google Ads ad group table, used for the name and status of each ad group. */
       adGroupTable?: string | null;
       /** Google Ads ad table, used to read the ad copy and landing pages of each ad group. */
       adTable?: string | null;
@@ -67510,6 +67659,8 @@ export namespace Schemas {
       response?: TraceSpansQueryResponse | null;
       rootSpans?: boolean | null;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       statusCodes?: number[] | null;
       tags?: QueryLogTags | null;
       traceId?: string | null;
@@ -67559,6 +67710,8 @@ export namespace Schemas {
       modifiers?: HogQLQueryModifiers | null;
       response?: TraceSpansAggregationQueryResponse | null;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       tags?: QueryLogTags | null;
       /** version of the node, used for schema migrations */
       version?: number | null;
@@ -67621,6 +67774,8 @@ export namespace Schemas {
       /** Service name that scopes the returned tree. Applied to the spans CTE so the call-tree only contains spans from this service, even when matched traces span multiple services. */
       serviceName: string;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       /** Span name to scope the matched trace set. Required because the `(trace_id, parent_span_id)` self-join is prohibitive without bounding the matched traces — at high name cardinality the query becomes unsafe to run. */
       spanName: string;
       tags?: QueryLogTags | null;
@@ -67691,6 +67846,8 @@ export namespace Schemas {
       orderBy?: TraceSpanBreakdownOrderBy | null;
       response?: TraceSpansAttributeBreakdownQueryResponse | null;
       serviceNames?: string[] | null;
+      /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+      sessionId?: string | null;
       tags?: QueryLogTags | null;
       /** version of the node, used for schema migrations */
       version?: number | null;
@@ -70683,6 +70840,12 @@ export namespace Schemas {
     }
 
     export interface InboxOnboardingState {
+      can_confirm_github_disconnect?: boolean;
+      /**
+         * The disconnect awaiting a project decision, if any.
+         * @nullable
+         */
+      github_disconnect_id?: string | null;
       /** Whether this project can activate Self-driving without connecting GitHub. */
       github_optional_available?: boolean;
       /** Canonical scout skill names that quick setup enables for this project, with the general scout first. */
@@ -78236,8 +78399,10 @@ export namespace Schemas {
       readonly year: number;
       /** When the wrap was computed. */
       readonly generated_at: string;
-      /** When the wrap stops showing, 14 days after it was computed. */
+      /** When the wrap stops showing: January 15 of the next year, in UTC. */
       readonly expires_at: string;
+      /** When the pop-up stops opening on its own: January 1 of the next year, in UTC. The header button still opens the wrap until `expires_at`. */
+      readonly pop_up_until: string;
       /** Values for each story card. */
       readonly cards: MCPWrappedCards;
     }
@@ -83123,7 +83288,7 @@ export namespace Schemas {
       /** The prompt text this version ran with, taken from the observation run snapshots. */
       prompt: string;
       /** The full type-specific config this version ran with (prompt plus, depending on scanner type, allow_inconclusive, tags, scale, or length), taken from the observation run snapshots. */
-      scanner_config: unknown;
+      scanner_config: AnyScannerConfig;
       /**
          * The scanner type this version ran as.
          * @nullable
@@ -88305,8 +88470,8 @@ export namespace Schemas {
       entry_point?: string | null;
       /** Set with `enabled: true` to turn on a scanner whose creator can no longer view recordings. The caller becomes the scanner's creator, and scheduled scans then run as the caller. Without it, that request fails with code `scanner_creator_lost_access`. */
       take_over_as_creator?: boolean;
-      /** Type-specific configuration. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`. */
-      scanner_config: unknown;
+      /** Type-specific configuration, shaped by `scanner_type`. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`, and experiment scanners add `experiment_id`. */
+      scanner_config: AnyScannerConfig;
       /** The current prompt condensed by AI into the one question the scanner answers about a session. Falls back to the prompt's first line when no question matches the current prompt. */
       readonly prompt_question: string;
       /** Persisted `RecordingsQuery` shape used to pick candidate sessions. `date_from`/`date_to` are stripped on save — the schedule controls time, not the user. */
@@ -88369,10 +88534,10 @@ export namespace Schemas {
          */
       readonly estimated_monthly_credits: number | null;
       /** Credits billed for this scanner's observations created in the current billing period (1 credit = $0.01), each at the price frozen when it succeeded. Deleted observations still count. */
-      readonly credits_this_month: number;
+      readonly credits_this_period: number;
       /** Billed observations this scanner created in the current billing period, including deleted ones. */
-      readonly observations_this_month: number;
-      /** Credits counted against `credit_limit` for the current billing period: settled receipts plus in-flight observations, priced from their frozen snapshot model. This is what the limit gate measures, so it includes work still in progress. It is not the same as `credits_this_month`, which counts only succeeded observations. For a `free_only` scanner bound by the organization's free credits, this is the organization's usage, not the scanner's own. */
+      readonly observations_this_period: number;
+      /** Credits counted against `credit_limit` for the current billing period: settled receipts plus in-flight observations, priced from their frozen snapshot model. This is what the limit gate measures, so it includes work still in progress. It is not the same as `credits_this_period`, which counts only succeeded observations. For a `free_only` scanner bound by the organization's free credits, this is the organization's usage, not the scanner's own. */
       readonly credits_used_against_limit: number;
       /** True when the organization's free credits bind this `free_only` scanner rather than its own `credit_limit`. `credits_used_against_limit` is then the organization's usage, measured against its free credits. */
       readonly limit_from_free_credits: boolean;
@@ -90297,6 +90462,102 @@ export namespace Schemas {
       status: SignalReportCheckStatusEnum;
     }
 
+    /**
+     * * `outgoing` - Outgoing
+     * * `incoming` - Incoming
+     */
+    export type RelationshipDirectionEnum = typeof RelationshipDirectionEnum[keyof typeof RelationshipDirectionEnum];
+
+
+    export const RelationshipDirectionEnum = {
+      Outgoing: 'outgoing',
+      Incoming: 'incoming',
+    } as const;
+
+    export interface RelationshipCount {
+      /** The stored link type.
+       *
+       * * `depends_on` - Depends on
+       * * `part_of` - Part of
+       * * `follow_up_of` - Follow-up of
+       * * `duplicate_of` - Duplicate of
+       * * `recurrence_of` - Recurrence of */
+      kind: ReportLinkKindEnum;
+      /** `outgoing`: this report `kind` the other report, as stored on this report. `incoming`: the other report `kind` this report. An incoming `part_of` is a step of this plan, and an incoming `recurrence_of` is a later report that says this one came back.
+       *
+       * * `outgoing` - Outgoing
+       * * `incoming` - Incoming */
+      direction: RelationshipDirectionEnum;
+      /** How many visible links of this kind and direction the report has. */
+      count: number;
+    }
+
+    export interface RelatedReportRef {
+      /** The other report's id. Read it in full with inbox-reports-retrieve. */
+      id: string;
+      /**
+         * The other report's title.
+         * @nullable
+         */
+      title: string | null;
+      /** The other report's status. Monitoring reads as resolved when its rollout is disabled.
+       *
+       * * `potential` - Potential
+       * * `candidate` - Candidate
+       * * `in_progress` - In Progress
+       * * `pending_input` - Pending Input
+       * * `ready` - Ready
+       * * `monitoring` - Monitoring
+       * * `resolved` - Resolved
+       * * `closed` - Closed
+       * * `failed` - Failed
+       * * `deleted` - Deleted
+       * * `suppressed` - Suppressed */
+      status: SignalReportStatusEnum;
+    }
+
+    export interface ReportRelationship {
+      /** The stored link type.
+       *
+       * * `depends_on` - Depends on
+       * * `part_of` - Part of
+       * * `follow_up_of` - Follow-up of
+       * * `duplicate_of` - Duplicate of
+       * * `recurrence_of` - Recurrence of */
+      kind: ReportLinkKindEnum;
+      /** `outgoing`: this report `kind` the other report, as stored on this report. `incoming`: the other report `kind` this report. An incoming `part_of` is a step of this plan, and an incoming `recurrence_of` is a later report that says this one came back.
+       *
+       * * `outgoing` - Outgoing
+       * * `incoming` - Incoming */
+      direction: RelationshipDirectionEnum;
+      /** The report at the other end of the link. */
+      report: RelatedReportRef;
+      /**
+         * For `part_of` only: the step's position in its plan, counted from 1 among the plan's live steps in the order `plan.steps` uses. Outgoing, it is this report's position in the other report's plan. Incoming, it is the other report's position in this plan. Null for other kinds.
+         * @nullable
+         */
+      step_position: number | null;
+      /**
+         * The one-line note the link was written with, if any.
+         * @nullable
+         */
+      reason: string | null;
+    }
+
+    export interface ReportRelationshipPage {
+      /** Visible direct links of the report, in both directions. 0 when none. */
+      total: number;
+      /** Visible links by kind and direction. Only pairs with at least one link are listed. */
+      counts: RelationshipCount[];
+      /** One page of the report's visible direct links, in the same order as the list's preview: by kind (`recurrence_of`, `duplicate_of`, `part_of`, `depends_on`, `follow_up_of`), outgoing before incoming, then oldest first, with plan steps in plan order. */
+      relationships: ReportRelationship[];
+      /**
+         * Pass as `relationships_offset` to read the next page. Null on the last page.
+         * @nullable
+         */
+      next_offset: number | null;
+    }
+
     export interface ReportMonitoringSummary {
       /** Where the Monitoring period stands. `not_on_track`: a check's latest interim reading misses its target. `awaiting_reading`: a metric check has no interim reading yet. `readings_hidden`: this viewer may not read the data of a metric check whose readings would decide the state. `on_track`: every metric check's latest reading meets its target. `final_check_only`: no metric check takes interim readings, so the outcome waits for the final checks. `window_ended`: every observation window has ended and final verification is due or running.
        *
@@ -90350,6 +90611,40 @@ export namespace Schemas {
       other_links: OtherReportLink[];
     }
 
+    export interface ReportRelationshipPreview {
+      /** The stored link type.
+       *
+       * * `depends_on` - Depends on
+       * * `part_of` - Part of
+       * * `follow_up_of` - Follow-up of
+       * * `duplicate_of` - Duplicate of
+       * * `recurrence_of` - Recurrence of */
+      kind: ReportLinkKindEnum;
+      /** `outgoing`: this report `kind` the other report, as stored on this report. `incoming`: the other report `kind` this report. An incoming `part_of` is a step of this plan, and an incoming `recurrence_of` is a later report that says this one came back.
+       *
+       * * `outgoing` - Outgoing
+       * * `incoming` - Incoming */
+      direction: RelationshipDirectionEnum;
+      /** The report at the other end of the link. */
+      report: RelatedReportRef;
+      /**
+         * For `part_of` only: the step's position in its plan, counted from 1 among the plan's live steps in the order `plan.steps` uses. Outgoing, it is this report's position in the other report's plan. Incoming, it is the other report's position in this plan. Null for other kinds.
+         * @nullable
+         */
+      step_position: number | null;
+    }
+
+    export interface ReportRelationshipSummary {
+      /** Visible direct links of the report, in both directions. 0 when none. */
+      total: number;
+      /** Visible links by kind and direction. Only pairs with at least one link are listed. */
+      counts: RelationshipCount[];
+      /** Up to 5 links: the first of each kind, then one from each kind and direction in turn. Ordered by kind (`recurrence_of`, `duplicate_of`, `part_of`, `depends_on`, `follow_up_of`), outgoing before incoming, then oldest first, with plan steps in plan order. */
+      preview: ReportRelationshipPreview[];
+      /** True when `total` exceeds the preview. Read every link with inbox-reports-retrieve. */
+      has_more: boolean;
+    }
+
     export interface SignalReportList {
       readonly id: string;
       /** @nullable */
@@ -90358,6 +90653,11 @@ export namespace Schemas {
       readonly summary: string | null;
       /** The opening of `summary` as plain text on one line: the text before its first section heading, with chart links removed and other links reduced to their text. At most 450 characters. */
       readonly summary_lead: string;
+      /**
+         * One or two plain sentences a scout wrote to say what the report found and what it needs from a person. Plain text on one line. Null when the report has none, which is the case for every report the pipeline or a project member authored.
+         * @nullable
+         */
+      readonly brief: string | null;
       /** Reviewer control and state token for preparing an automatic proposal. */
       readonly reviewer_assignment: ReviewerControlResponse | null;
       /** Current report status. Monitoring reads as resolved when its rollout is disabled. */
@@ -90501,6 +90801,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly open_checks: readonly ReportOpenCheck[] | null;
+      /** Every visible direct link between this report and another, in both directions, one page at a time: plans and their steps, dependencies, duplicates, recurrences, and follow-ups. Page with `relationships_offset` and `relationships_limit`. Deleted reports are left out of the links and the counts. Null in list responses, which carry `relationship_summary` instead. */
+      readonly relationships: ReportRelationshipPage | null;
       /**
          * Sort key from the ranker named by the list response's ranker field, for sort=recommended and sort=personal only. Lower keys rank first, so rows from several requests merge in the order of one request. The priority ranker uses the priority rank only, from 0 (P0) to 5 (no priority). For the personal ranker, a report in the stored personal ranking gets its position in that ranking from 0, and every other report gets the number of those positions plus its priority rank. Null for every other sort.
          * @nullable
@@ -90524,6 +90826,8 @@ export namespace Schemas {
       readonly monitoring_outcome: ReportMonitoringOutcome | null;
       /** The one link the inbox row shows, read for the whole page at once. Null when the report links to no live report, is no plan, or the inbox card links rollout is off for the organization. */
       readonly link_summary: ReportLinkSummary | null;
+      /** The report's visible direct links to other reports, in both directions: counts by kind and direction, a preview of up to 5 links that covers every kind present, and `has_more`. `total` 0 means no links. Null only when the links could not be read. inbox-reports-retrieve returns every link in `relationships`. */
+      readonly relationship_summary: ReportRelationshipSummary | null;
     }
 
     export interface PaginatedSignalReportListList {
@@ -98933,6 +99237,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly row_filter_columns?: readonly RowFilterColumn[] | null;
+      /**
+         * How many days back a resync of this schema re-imports, or `null` when a resync restores all the history the source has. A resync deletes the table first, so rows older than this window are lost.
+         * @nullable
+         */
+      readonly resync_history_limit_days?: number | null;
       /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
       readonly available_columns?: readonly PatchedExternalDataSchemaAvailableColumnsItem[];
       /** Raw column names that must stay synced and unmasked while Revenue Analytics is enabled on this source. */
@@ -103154,8 +103463,8 @@ export namespace Schemas {
       entry_point?: string | null;
       /** Set with `enabled: true` to turn on a scanner whose creator can no longer view recordings. The caller becomes the scanner's creator, and scheduled scans then run as the caller. Without it, that request fails with code `scanner_creator_lost_access`. */
       take_over_as_creator?: boolean;
-      /** Type-specific configuration. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`. */
-      scanner_config?: unknown;
+      /** Type-specific configuration, shaped by `scanner_type`. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`, and experiment scanners add `experiment_id`. */
+      scanner_config?: AnyScannerConfig;
       /** The current prompt condensed by AI into the one question the scanner answers about a session. Falls back to the prompt's first line when no question matches the current prompt. */
       readonly prompt_question?: string;
       /** Persisted `RecordingsQuery` shape used to pick candidate sessions. `date_from`/`date_to` are stripped on save — the schedule controls time, not the user. */
@@ -103218,10 +103527,10 @@ export namespace Schemas {
          */
       readonly estimated_monthly_credits?: number | null;
       /** Credits billed for this scanner's observations created in the current billing period (1 credit = $0.01), each at the price frozen when it succeeded. Deleted observations still count. */
-      readonly credits_this_month?: number;
+      readonly credits_this_period?: number;
       /** Billed observations this scanner created in the current billing period, including deleted ones. */
-      readonly observations_this_month?: number;
-      /** Credits counted against `credit_limit` for the current billing period: settled receipts plus in-flight observations, priced from their frozen snapshot model. This is what the limit gate measures, so it includes work still in progress. It is not the same as `credits_this_month`, which counts only succeeded observations. For a `free_only` scanner bound by the organization's free credits, this is the organization's usage, not the scanner's own. */
+      readonly observations_this_period?: number;
+      /** Credits counted against `credit_limit` for the current billing period: settled receipts plus in-flight observations, priced from their frozen snapshot model. This is what the limit gate measures, so it includes work still in progress. It is not the same as `credits_this_period`, which counts only succeeded observations. For a `free_only` scanner bound by the organization's free credits, this is the organization's usage, not the scanner's own. */
       readonly credits_used_against_limit?: number;
       /** True when the organization's free credits bind this `free_only` scanner rather than its own `credit_limit`. `credits_used_against_limit` is then the organization's usage, measured against its free credits. */
       readonly limit_from_free_credits?: boolean;
@@ -116936,6 +117245,7 @@ export namespace Schemas {
      * * `keyword_tracking` - Keyword Tracking
      * * `conversion_mismatch` - Conversion Mismatch
      * * `search_settings` - Search Settings
+     * * `ad_copy` - Ad Copy
      */
     export type RecommendationRuleEnum = typeof RecommendationRuleEnum[keyof typeof RecommendationRuleEnum];
 
@@ -116954,6 +117264,7 @@ export namespace Schemas {
       KeywordTracking: 'keyword_tracking',
       ConversionMismatch: 'conversion_mismatch',
       SearchSettings: 'search_settings',
+      AdCopy: 'ad_copy',
     } as const;
 
     /**
@@ -116981,7 +117292,8 @@ export namespace Schemas {
        * * `striking_distance` - Striking Distance
        * * `keyword_tracking` - Keyword Tracking
        * * `conversion_mismatch` - Conversion Mismatch
-       * * `search_settings` - Search Settings */
+       * * `search_settings` - Search Settings
+       * * `ad_copy` - Ad Copy */
       rule: RecommendationRuleEnum;
       /** The ad platform the ids belong to.
        *
@@ -118257,6 +118569,11 @@ export namespace Schemas {
       readonly summary: string | null;
       /** The opening of `summary` as plain text on one line: the text before its first section heading, with chart links removed and other links reduced to their text. At most 450 characters. */
       readonly summary_lead: string;
+      /**
+         * One or two plain sentences a scout wrote to say what the report found and what it needs from a person. Plain text on one line. Null when the report has none, which is the case for every report the pipeline or a project member authored.
+         * @nullable
+         */
+      readonly brief: string | null;
       /** Reviewer control and state token for preparing an automatic proposal. */
       readonly reviewer_assignment: ReviewerControlResponse | null;
       /** Current report status. Monitoring reads as resolved when its rollout is disabled. */
@@ -118400,6 +118717,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly open_checks: readonly ReportOpenCheck[] | null;
+      /** Every visible direct link between this report and another, in both directions, one page at a time: plans and their steps, dependencies, duplicates, recurrences, and follow-ups. Page with `relationships_offset` and `relationships_limit`. Deleted reports are left out of the links and the counts. Null in list responses, which carry `relationship_summary` instead. */
+      readonly relationships: ReportRelationshipPage | null;
     }
 
     /**
@@ -123740,6 +124059,101 @@ export namespace Schemas {
       source_id: string;
       /** The inbox report this finding linked to, or null if none could be resolved. */
       report: LinkedSignalReport | null;
+    }
+
+    /**
+     * Request body for the scout `emit-report` action. Only scouts write a brief for now, so the inbox
+     * report `create` action takes the base body without it.
+     */
+    export interface ScoutEmitReportRequest {
+      /**
+         * One-line report title the inbox shows. Conventional-commit style (`type(scope): description`, e.g. `fix(insights): missing series color`) renders with type/scope styling.
+         * @maxLength 300
+         */
+      title: string;
+      /** The report body the inbox shows. Markdown is supported (headings, lists, code, links; images are not rendered). Lead with one plain declarative sentence — the inbox card uses your first line verbatim as the headline (~140 chars, emphasis stripped), then renders the full markdown in the detail view. A heading, or a bold label on a line of its own with a blank line above it, marks a section that a threaded Slack delivery splits into its own reply. */
+      summary: string;
+      /**
+         * The observations backing the report — each becomes a bound signal. At least one.
+         * @minItems 1
+         */
+      evidence: ReportEvidence[];
+      /** 2-3 sentence evidence-grounded justification for the actionability call below. */
+      actionability_explanation: string;
+      /** The scout's actionability call: `immediately_actionable` -> the report surfaces READY; `requires_human_input` -> PENDING_INPUT; `not_actionable` -> suppressed. A safety-judge failure suppresses the report regardless. A root cause you have not found is not human input: a report that names the evidence, the code surface, or a reproducible failure path is `immediately_actionable`, because investigating it is the action. Reserve `requires_human_input` for a report blocked on a decision only a person can make.
+       *
+       * * `immediately_actionable` - immediately_actionable
+       * * `requires_human_input` - requires_human_input
+       * * `not_actionable` - not_actionable */
+      actionability: ActionabilityEnum;
+      /** Whether the issue is already being handled — fixed in recent changes, or with a fix in flight (an open PR, a recently active branch, an assigned / in-progress issue or agent task). Gates autostart of a scout report, so a wrong `false` opens a duplicate PR. Tracked separately. */
+      already_addressed?: boolean;
+      /**
+         * Optional repo for opening a draft PR, by autostart of a scout report or by a person from the inbox. Pass `owner/repo` whenever you can say where a fix would land. Nothing selects a repository for you: omit the field when you can't tell, and the report records no repository unless its text links exactly one connected repo, so it cannot autostart a draft PR. Keep the `NO_REPO` sentinel for the rare report where nothing under version control could change, since a skill body, a config file, or a doc still lives in a repo.
+         * @nullable
+         */
+      repository?: string | null;
+      /** Optional priority (`P0`-`P4`). Required for autostart; pair with `priority_explanation`.
+       *
+       * * `P0` - P0
+       * * `P1` - P1
+       * * `P2` - P2
+       * * `P3` - P3
+       * * `P4` - P4 */
+      priority?: AutonomyPriorityEnum | null;
+      /**
+         * 2-3 sentence justification for `priority`. Required when `priority` is set.
+         * @nullable
+         */
+      priority_explanation?: string | null;
+      /**
+         * Optional reviewers to route the report to (each a `github_login` and/or `user_uuid`). This is the primary way a report reaches a human — the inbox floats a reviewer's own reports to the top of their inbox even when no PR is involved — so set it whenever you can name a plausible owner. On a scout report it also gates autostart: a PR opens only if at least one reviewer clears their autonomy threshold. A report a person files never autostarts.
+         * @maxItems 10
+         */
+      suggested_reviewers?: SuggestedReviewer[];
+      /**
+         * Optional charts to attach to the report — the inbox renders them inline, so a metric move is something the reader sees rather than a number they take on trust. Attach one whenever the finding rests on a trend, a spike, or a comparison you already queried. Reference a chart from `summary` as `[label](chart:<chart_id>)` to place it in the body; an unreferenced chart renders below the summary.
+         * @maxItems 20
+         */
+      charts?: ReportChart[];
+      /**
+         * Optional typed impact measurements, at most 6. Mark one metric `primary` for the key observation and the rest `supporting`, for users, sessions, occurrences, conversion, latency, or revenue. Every metric needs a live `query`: an InsightVizNode wrapping one bounded TrendsQuery built only from EventsNode or ActionsNode sources, with at most 1000 estimated longitudinal points. An affected-users metric counts distinct people through one series with `math: dau`; never sum its buckets. A `value`/`value_at` snapshot is only an optional cached fallback, and a metric without a query is invalid.
+         * @maxItems 6
+         */
+      metrics?: ReportMetricWrite[];
+      /**
+         * Optional follow-up prompts to offer above the report's `Ask AI` box: questions to ask, or next-step actions to request (e.g. carrying out the report's recommendation). The reader clicks one to fill the box with it, then sends or edits it. Write the prompts your own research left open, phrased as the reader would send them. The report stores at most 3 unique prompts of up to 200 characters each. A prompt past those bounds is left out, not cut, and the rest of the report is stored. `quality_hints` says which bound left a prompt out.
+         * @maxItems 10
+         * @items.maxLength 2000
+         */
+      suggested_prompts?: string[];
+      /**
+         * Typed, directed links from the new report to reports that already exist. Send them here, not in a later `edit-report` call, because autostart reads them when the report is created: a `duplicate_of` link to a report that already has a pull request, or a `depends_on` link to a report with no pull request yet, stops a second draft PR. Only the new report gets a row, so link from the side the sentence starts at. Links of the same kind must stay acyclic and every report must be in this project.
+         * @maxItems 10
+         */
+      links?: ReportLinkWrite[];
+      /**
+         * The GitHub issues this report is about, when the finding came from an issue tracker. Pass the issue whenever the report is about one, so the report links back to it: a GitHub issue signal for the same issue then joins this report instead of opening a second one. When the project turned on GitHub issue comments, the issue gets one comment that links the report once its GitHub source ingests the issue. At most 5 per call.
+         * @maxItems 5
+         */
+      source_issues?: SourceIssueWrite[];
+      /**
+         * Optional slug tags that group the report with related ones, at most 10. Write lowercase kebab-case slugs that name the category of the report (`cost-spike`, `tracking-gap`), not the specific entity. Reuse a slug the project already uses before you coin a new one. Near-miss formats are normalized to slugs, and a tag that is empty or longer than 50 characters after normalization is rejected.
+         * @maxItems 10
+         */
+      tags?: string[];
+      /**
+         * Optional name for this emission, unique within a scout's run or within a person's own reports. Reuse it verbatim to retry a call whose outcome you don't know (a timeout, a dropped connection): the retry returns the report the first call authored, with `idempotent_replay` true, instead of a second report. Omit it and the report's own content is the key, which covers a retry of the identical call — pass one when a retry might reword the report.
+         * @maxLength 200
+         * @nullable
+         */
+      idempotency_key?: string | null;
+      /**
+         * Optional. One or two plain sentences that say what you found and, when the report needs a person, what you need from them. A reader should know from the brief alone whether to open the report. A Slack post of the report leads with it. Plain text on one line: markdown and links are not rendered, and line breaks are joined into one line. Leave out your own name, the run date, and openers such as `Summary for`. The report stores at most 280 characters. A longer brief is left out, not cut, the rest of the report is stored, and `quality_hints` says so.
+         * @maxLength 2000
+         * @nullable
+         */
+      brief?: string | null;
     }
 
     /**
@@ -130489,6 +130903,8 @@ export namespace Schemas {
       sync_methods: string[];
       incremental_fields: string[];
       primary_keys: string[];
+      /** Days of history a resync of this table imports again, or null when a resync restores all the history the source has. A resync deletes the table first, so older rows are lost. */
+      resync_history_limit_days?: number | null;
     }
 
     /**
@@ -143586,7 +144002,7 @@ export namespace Schemas {
     export interface _MetricQueryResponse {
       /** One series per (clause, label-set). A single ungrouped query returns exactly one series with empty labels. */
       results: _MetricSeries[];
-      /** Set when the query returned no points, with what to check before querying again, or when a histogram_quantile merged different bucket layouts, with how to read the result. */
+      /** Set when the query returned no points, with what to check before querying again, when a histogram_quantile merged different bucket layouts, with how to read the result, or when a PromQL step is wider than a range in the expression, so samples between steps are skipped. */
       hint?: string;
       /** Number of series left out because every point was zero or null. Set only when dropEmptySeries left some out. */
       omitted_empty_series?: number;
@@ -144222,6 +144638,12 @@ export namespace Schemas {
       compareFilter?: _CompareFilter;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Property filters applied to spans in both windows. */
       filterGroup?: _SpanPropertyFilter[];
       /**
@@ -144301,6 +144723,12 @@ export namespace Schemas {
       compareFilter?: _CompareFilter;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Property filters scoping the spans the breakdown runs over (e.g. only error spans). */
       filterGroup?: _SpanPropertyFilter[];
     }
@@ -144377,6 +144805,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the count. Either a flat list of filters or a nested filter group. */
@@ -144400,6 +144834,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the query. */
@@ -144532,6 +144972,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the query. */
@@ -144587,6 +145033,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Column to order by. Defaults to timestamp. Ordering by timestamp paginates via the keyset cursor ('after'); ordering by duration paginates via 'offset'.
@@ -144656,6 +145108,12 @@ export namespace Schemas {
       dateRange?: _TracingDateRange;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans. */
       statusCodes?: number[];
       /** Property filters for the query. */
@@ -144795,6 +145253,12 @@ export namespace Schemas {
       compareFilter?: _CompareFilter;
       /** Filter by service names. */
       serviceNames?: string[];
+      /**
+         * Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope.
+         * @maxLength 200
+         * @nullable
+         */
+      sessionId?: string | null;
       /** Additional property filters applied to spans in both windows. */
       filterGroup?: _SpanPropertyFilter[];
     }
@@ -147445,7 +147909,7 @@ export namespace Schemas {
      */
     date_to?: string | null;
     /**
-     * List the answers that cited a page on this domain or one of its subdomains, case ignored. Takes a host from the overview's top_domains (docs.example.com) or a domain from the rankings (example.com).
+     * List the answers that cited a page on this domain or one of its subdomains, case ignored. Takes a domain from top_domains in the overview or the rankings (example.com), or a host such as docs.example.com.
      * @minLength 1
      * @maxLength 253
      */
@@ -157715,7 +158179,7 @@ export namespace Schemas {
 
     export type IntegrationsEmailStatusRetrieveParams = {
     /**
-     * Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records.
+     * Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records. When the project has checked too often, it answers with the last recorded status.
      */
     refresh?: boolean;
     };
@@ -161387,6 +161851,20 @@ export namespace Schemas {
       Mine: 'mine',
     } as const;
 
+    export type SignalsReportsRetrieveParams = {
+    /**
+     * How many links one page of `relationships` holds. Defaults to 50, at most 200.
+     * @minimum 1
+     * @maximum 200
+     */
+    relationships_limit?: number;
+    /**
+     * Where the page of `relationships` starts. Pass the previous page's `relationships.next_offset`.
+     * @minimum 0
+     */
+    relationships_offset?: number;
+    };
+
     export type SignalsReportsPlanStepsDestroyParams = {
     /**
      * Optional one-line note on why. Recorded on the links this call writes, or on the work-log note it leaves. Capped at 500 characters.
@@ -163803,6 +164281,15 @@ export namespace Schemas {
     export type VisionAlertsEventsListParams = {
     /**
      * Narrow the history to one event kind.
+     *
+     * * `check` - Check
+     * * `reset` - Reset
+     * * `enable` - Enable
+     * * `disable` - Disable
+     * * `snooze` - Snooze
+     * * `unsnooze` - Unsnooze
+     * * `threshold_change` - Threshold change
+     * @minLength 1
      */
     kind?: VisionAlertsEventsListKind;
     /**
@@ -163820,12 +164307,12 @@ export namespace Schemas {
 
     export const VisionAlertsEventsListKind = {
       Check: 'check',
-      Disable: 'disable',
-      Enable: 'enable',
       Reset: 'reset',
+      Enable: 'enable',
+      Disable: 'disable',
       Snooze: 'snooze',
-      ThresholdChange: 'threshold_change',
       Unsnooze: 'unsnooze',
+      ThresholdChange: 'threshold_change',
     } as const;
 
     export type VisionGroupsListParams = {
@@ -163836,11 +164323,13 @@ export namespace Schemas {
     /**
      * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
      * @minLength 1
+     * @maxLength 64
      */
     date_from?: string;
     /**
      * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
      * @minLength 1
+     * @maxLength 64
      */
     date_to?: string;
     /**
@@ -163897,11 +164386,13 @@ export namespace Schemas {
     /**
      * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
      * @minLength 1
+     * @maxLength 64
      */
     date_from?: string;
     /**
      * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
      * @minLength 1
+     * @maxLength 64
      */
     date_to?: string;
     /**
@@ -164045,11 +164536,13 @@ export namespace Schemas {
     /**
      * Only observations analyzed at or after this time. Accepts ISO 8601, a relative date like `-7d`, or `now`; values without an explicit offset are interpreted in the project's timezone.
      * @minLength 1
+     * @maxLength 64
      */
     date_from?: string;
     /**
      * Only observations analyzed at or before this time. Accepts ISO 8601, a relative date like `-1d`, or `now` for the current time; omit it to query through the current time. Date-only values include the whole day, interpreted in the project's timezone.
      * @minLength 1
+     * @maxLength 64
      */
     date_to?: string;
     /**
@@ -164130,7 +164623,7 @@ export namespace Schemas {
      */
     offset?: number;
     /**
-     * Sort scanners by name, created_at, updated_at, scanner_type, enabled, sampling_rate, created_by, credits_this_month. Prefix with `-` for descending.
+     * Sort scanners by name, created_at, updated_at, scanner_type, enabled, sampling_rate, created_by, credits_this_period. Prefix with `-` for descending.
      */
     order_by?: string;
     /**
@@ -164525,7 +165018,7 @@ export namespace Schemas {
      */
     min_score?: number;
     /**
-     * Window size in days for the coverage `recent_sessions` count. Clamped to [1, 365]. Defaults to 14 when omitted.
+     * Window size in days for the coverage `recent_sessions` count. Clamped to [1, 365]. Defaults to 14.
      */
     recent_days?: number;
     /**
@@ -164637,11 +165130,13 @@ export namespace Schemas {
     /**
      * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
      * @minLength 1
+     * @maxLength 64
      */
     date_from?: string;
     /**
      * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
      * @minLength 1
+     * @maxLength 64
      */
     date_to?: string;
     /**
@@ -164685,11 +165180,13 @@ export namespace Schemas {
     /**
      * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
      * @minLength 1
+     * @maxLength 64
      */
     date_from?: string;
     /**
      * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
      * @minLength 1
+     * @maxLength 64
      */
     date_to?: string;
     /**

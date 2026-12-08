@@ -6582,6 +6582,7 @@ export interface ExternalDataSourceSchema extends SimpleExternalDataSourceSchema
     row_filters?: RowFilter[] | null
     /** Columns a row filter may use; null means any column in `available_columns`. */
     row_filter_columns?: readonly RowFilterColumnApi[] | null
+    resync_history_limit_days?: ExternalDataSchemaApi['resync_history_limit_days']
     /** User-managed vendor API version override; null syncs on the source's pinned version */
     api_version?: string | null
     /** Set when this schema's version override is deprecated by the vendor */
