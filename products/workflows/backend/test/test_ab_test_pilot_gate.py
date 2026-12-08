@@ -30,7 +30,7 @@ class TestPilotGate(ClickhouseTestMixin, BaseTest):
         clicks = {0: timedelta(hours=1), 1: timedelta(hours=3), 2: timedelta(hours=6)}
         for index in range(10):
             person = _create_person(team=self.team, distinct_ids=[f"person-{index}"])
-            props = {"$workflow_id": str(broadcast.id)}
+            props = {"$workflow_id": str(broadcast.id), "$workflow_invocation_id": f"first-{index}"}
             _create_event(
                 team=self.team,
                 event="$workflows_email_sent",
@@ -59,9 +59,27 @@ class TestPilotGate(ClickhouseTestMixin, BaseTest):
                         event=event,
                         distinct_id=f"person-{index}",
                         person_id=person.uuid,
-                        properties=props,
+                        properties={**props, "$workflow_invocation_id": f"second-{index}"},
                         timestamp=sent_at + delay,
                     )
+            if index == 5:
+                # A send that overlaps the first one's window doesn't take its click too.
+                _create_event(
+                    team=self.team,
+                    event="$workflows_email_sent",
+                    distinct_id=f"person-{index}",
+                    person_id=person.uuid,
+                    properties={**props, "$workflow_invocation_id": f"second-{index}"},
+                    timestamp=sent_at + timedelta(minutes=30),
+                )
+                _create_event(
+                    team=self.team,
+                    event="$workflows_email_link_clicked",
+                    distinct_id=f"person-{index}",
+                    person_id=person.uuid,
+                    properties=props,
+                    timestamp=sent_at + timedelta(hours=1),
+                )
             if index == 4:
                 # A send whose deadline has not passed yet is left out.
                 _create_event(
@@ -92,8 +110,8 @@ class TestPilotGate(ClickhouseTestMixin, BaseTest):
             user=self.user,
         )
 
-        # Three of eleven closed sends had a click within four hours.
-        assert expected == 272
+        # Four of twelve closed sends had their own click within four hours.
+        assert expected == 333
 
     def test_matches_an_action_goal_by_its_id(self):
         expr = _outcome_expr(self.team, {"kind": "ActionsNode", "id": "7"})

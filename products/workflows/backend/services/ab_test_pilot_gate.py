@@ -60,15 +60,15 @@ def _expected_outcomes(team: Team, series: dict[str, Any], per_send: bool, deadl
         SELECT count(), countIf(hit) FROM (
             SELECT s.uuid AS send,
                 max(o.timestamp >= s.sent_at AND o.timestamp <= s.sent_at + toIntervalHour({hours})
-                    AND ({any_send} OR o.workflow_id = s.workflow_id)) AS hit
+                    AND ({any_send} OR o.invocation_id = s.invocation_id)) AS hit
             FROM (
-                SELECT uuid, person_id, properties.$workflow_id AS workflow_id, timestamp AS sent_at
+                SELECT uuid, person_id, properties.$workflow_invocation_id AS invocation_id, timestamp AS sent_at
                 FROM events
                 WHERE event = '$workflows_email_sent' AND timestamp >= {since} AND timestamp <= {closed}
                     AND properties.$workflow_id IN {ids}
             ) AS s
             LEFT JOIN (
-                SELECT person_id, properties.$workflow_id AS workflow_id, timestamp
+                SELECT person_id, properties.$workflow_invocation_id AS invocation_id, timestamp
                 FROM events
                 WHERE {outcome} AND timestamp >= {since} AND person_id IN (
                     SELECT person_id FROM events
