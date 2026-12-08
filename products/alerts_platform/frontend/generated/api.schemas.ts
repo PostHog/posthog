@@ -283,6 +283,7 @@ export interface AlertRouteMatchApi {
  * * `metrics` - Metrics
  * * `traces` - Traces
  * * `error_tracking` - Error tracking
+ * * `data_modeling` - Data modeling
  */
 export type PlatformAlertConfigurationSourceKindEnumApi =
     (typeof PlatformAlertConfigurationSourceKindEnumApi)[keyof typeof PlatformAlertConfigurationSourceKindEnumApi]
@@ -295,6 +296,7 @@ export const PlatformAlertConfigurationSourceKindEnumApi = {
     Metrics: 'metrics',
     Traces: 'traces',
     ErrorTracking: 'error_tracking',
+    DataModeling: 'data_modeling',
 } as const
 
 /**
@@ -601,7 +603,8 @@ export interface PlatformAlertConfigurationApi {
      * * `warehouse_destination` - Warehouse destination
      * * `metrics` - Metrics
      * * `traces` - Traces
-     * * `error_tracking` - Error tracking */
+     * * `error_tracking` - Error tracking
+     * * `data_modeling` - Data modeling */
     readonly source_kind: PlatformAlertConfigurationSourceKindEnumApi
     /** How the alert's checks decide. threshold compares a value with a bound. appearance announces each new, or returning, identity once, such as a new log pattern.
      *
@@ -704,6 +707,84 @@ export interface PaginatedPlatformAlertConfigurationListApi {
     /** @nullable */
     previous?: string | null
     results: PlatformAlertConfigurationApi[]
+}
+
+/**
+ * Product whose data the alert evaluates. It cannot change after the create.
+ */
+export type DataModelingPlatformAlertConfigurationCreateApiSourceKind =
+    (typeof DataModelingPlatformAlertConfigurationCreateApiSourceKind)[keyof typeof DataModelingPlatformAlertConfigurationCreateApiSourceKind]
+
+export const DataModelingPlatformAlertConfigurationCreateApiSourceKind = {
+    DataModeling: 'data_modeling',
+} as const
+
+export interface DataModelingAlertConfigApi {
+    /**
+     * Views the alert watches. With no views and no tags, the alert watches every materialized view in the project, including views added later.
+     * @maxItems 100
+     */
+    saved_query_ids?: string[]
+    /**
+     * The alert also watches every view with any of these tags. Case is ignored.
+     * @maxItems 100
+     */
+    tags?: string[]
+}
+
+/**
+ * Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates.
+ */
+export type DataModelingPlatformAlertConfigurationCreateApiLabels = { [key: string]: string }
+
+/**
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ */
+export type DataModelingPlatformAlertConfigurationCreateApiAnnotations = { [key: string]: string }
+
+/**
+ * The settings of a new alert. Every one but source_config has a default, which is stored.
+ */
+export interface DataModelingPlatformAlertConfigurationCreateApi {
+    /** Product whose data the alert evaluates. It cannot change after the create. */
+    source_kind: DataModelingPlatformAlertConfigurationCreateApiSourceKind
+    /**
+     * Human-readable name of the alert. Defaults to 'Untitled alert'.
+     * @maxLength 255
+     */
+    name?: string
+    /** Whether the alert is evaluated on schedule. Defaults to true. */
+    enabled?: boolean
+    /** Settings for a data_modeling alert. The bound the alert is evaluated against is under condition. */
+    source_config: DataModelingAlertConfigApi
+    /** How the alert splits its results into instances. Defaults to mode single. */
+    grouping?: GroupingApi
+    /** Blocked local time windows (HH:MM in the project timezone) when the alert does not notify. Null means no quiet hours. Defaults to null. */
+    schedule_restriction?: AlertScheduleRestrictionApi | null
+    /**
+     * Number of recent checks considered when deciding to fire. Most source kinds allow up to 10; metrics alerts allow up to 1441. Defaults to 1.
+     * @minimum 1
+     * @maximum 1441
+     */
+    evaluation_periods?: number
+    /**
+     * Number of breaching checks within evaluation_periods required to fire. Cannot exceed evaluation_periods. Defaults to 1.
+     * @minimum 1
+     * @maximum 1441
+     */
+    datapoints_to_alarm?: number
+    /**
+     * Minimum minutes between notifications for the same alert. Defaults to 0.
+     * @minimum 0
+     * @maximum 2147483647
+     */
+    cooldown_minutes?: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+    send_resolved?: boolean
+    /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
+    labels?: DataModelingPlatformAlertConfigurationCreateApiLabels
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    annotations?: DataModelingPlatformAlertConfigurationCreateApiAnnotations
 }
 
 /**
@@ -1706,12 +1787,78 @@ export interface WarehouseSourcePlatformAlertConfigurationCreateApi {
 }
 
 export type PlatformAlertConfigurationCreateApi =
+    | DataModelingPlatformAlertConfigurationCreateApi
     | ErrorTrackingPlatformAlertConfigurationCreateApi
     | LogsPlatformAlertConfigurationCreateApi
     | MetricsPlatformAlertConfigurationCreateApi
     | TracesPlatformAlertConfigurationCreateApi
     | WarehouseDestinationPlatformAlertConfigurationCreateApi
     | WarehouseSourcePlatformAlertConfigurationCreateApi
+
+/**
+ * Product whose data the alert evaluates. It cannot change, so it must match the stored value.
+ */
+export type DataModelingPlatformAlertConfigurationEditApiSourceKind =
+    (typeof DataModelingPlatformAlertConfigurationEditApiSourceKind)[keyof typeof DataModelingPlatformAlertConfigurationEditApiSourceKind]
+
+export const DataModelingPlatformAlertConfigurationEditApiSourceKind = {
+    DataModeling: 'data_modeling',
+} as const
+
+/**
+ * Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates.
+ */
+export type DataModelingPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
+
+/**
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ */
+export type DataModelingPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
+
+/**
+ * The settings an edit can change. Each source kind subclasses it with a typed `source_config`.
+ */
+export interface DataModelingPlatformAlertConfigurationEditApi {
+    /** Product whose data the alert evaluates. It cannot change, so it must match the stored value. */
+    source_kind: DataModelingPlatformAlertConfigurationEditApiSourceKind
+    /**
+     * Human-readable name of the alert.
+     * @maxLength 255
+     */
+    name: string
+    /** Whether the alert is evaluated on schedule. */
+    enabled: boolean
+    /** Settings for a data_modeling alert. The bound the alert is evaluated against is under condition. */
+    source_config: DataModelingAlertConfigApi
+    /** How the alert splits its results into instances. */
+    grouping: GroupingApi
+    /** Blocked local time windows (HH:MM in the project timezone) when the alert does not notify. Null means no quiet hours. */
+    schedule_restriction: AlertScheduleRestrictionApi | null
+    /**
+     * Number of recent checks considered when deciding to fire. Most source kinds allow up to 10; metrics alerts allow up to 1441.
+     * @minimum 1
+     * @maximum 1441
+     */
+    evaluation_periods: number
+    /**
+     * Number of breaching checks within evaluation_periods required to fire. Cannot exceed evaluation_periods.
+     * @minimum 1
+     * @maximum 1441
+     */
+    datapoints_to_alarm: number
+    /**
+     * Minimum minutes between notifications for the same alert.
+     * @minimum 0
+     * @maximum 2147483647
+     */
+    cooldown_minutes: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
+    /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
+    labels?: DataModelingPlatformAlertConfigurationEditApiLabels
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    annotations?: DataModelingPlatformAlertConfigurationEditApiAnnotations
+}
 
 /**
  * Product whose data the alert evaluates. It cannot change, so it must match the stored value.
@@ -2260,6 +2407,7 @@ export interface WarehouseSourcePlatformAlertConfigurationEditApi {
 }
 
 export type PlatformAlertConfigurationEditApi =
+    | DataModelingPlatformAlertConfigurationEditApi
     | ErrorTrackingPlatformAlertConfigurationEditApi
     | InsightPlatformAlertConfigurationEditApi
     | LogsPlatformAlertConfigurationEditApi
@@ -2267,6 +2415,71 @@ export type PlatformAlertConfigurationEditApi =
     | TracesPlatformAlertConfigurationEditApi
     | WarehouseDestinationPlatformAlertConfigurationEditApi
     | WarehouseSourcePlatformAlertConfigurationEditApi
+
+/**
+ * Product whose data the alert evaluates. It cannot change, so it must match the stored value.
+ */
+export type PatchedDataModelingPlatformAlertConfigurationEditApiSourceKind =
+    (typeof PatchedDataModelingPlatformAlertConfigurationEditApiSourceKind)[keyof typeof PatchedDataModelingPlatformAlertConfigurationEditApiSourceKind]
+
+export const PatchedDataModelingPlatformAlertConfigurationEditApiSourceKind = {
+    DataModeling: 'data_modeling',
+} as const
+
+/**
+ * Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates.
+ */
+export type PatchedDataModelingPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
+
+/**
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ */
+export type PatchedDataModelingPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
+
+/**
+ * The settings an edit can change. Each source kind subclasses it with a typed `source_config`.
+ */
+export interface PatchedDataModelingPlatformAlertConfigurationEditApi {
+    /** Product whose data the alert evaluates. It cannot change, so it must match the stored value. */
+    source_kind: PatchedDataModelingPlatformAlertConfigurationEditApiSourceKind
+    /**
+     * Human-readable name of the alert.
+     * @maxLength 255
+     */
+    name?: string
+    /** Whether the alert is evaluated on schedule. */
+    enabled?: boolean
+    /** Settings for a data_modeling alert. The bound the alert is evaluated against is under condition. */
+    source_config?: DataModelingAlertConfigApi
+    /** How the alert splits its results into instances. */
+    grouping?: GroupingApi
+    /** Blocked local time windows (HH:MM in the project timezone) when the alert does not notify. Null means no quiet hours. */
+    schedule_restriction?: AlertScheduleRestrictionApi | null
+    /**
+     * Number of recent checks considered when deciding to fire. Most source kinds allow up to 10; metrics alerts allow up to 1441.
+     * @minimum 1
+     * @maximum 1441
+     */
+    evaluation_periods?: number
+    /**
+     * Number of breaching checks within evaluation_periods required to fire. Cannot exceed evaluation_periods.
+     * @minimum 1
+     * @maximum 1441
+     */
+    datapoints_to_alarm?: number
+    /**
+     * Minimum minutes between notifications for the same alert.
+     * @minimum 0
+     * @maximum 2147483647
+     */
+    cooldown_minutes?: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
+    /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
+    labels?: PatchedDataModelingPlatformAlertConfigurationEditApiLabels
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    annotations?: PatchedDataModelingPlatformAlertConfigurationEditApiAnnotations
+}
 
 /**
  * Product whose data the alert evaluates. It cannot change, so it must match the stored value.
@@ -2729,6 +2942,7 @@ export interface PatchedWarehouseSourcePlatformAlertConfigurationEditApi {
 }
 
 export type PatchedPlatformAlertConfigurationEditApi =
+    | PatchedDataModelingPlatformAlertConfigurationEditApi
     | PatchedErrorTrackingPlatformAlertConfigurationEditApi
     | PatchedInsightPlatformAlertConfigurationEditApi
     | PatchedLogsPlatformAlertConfigurationEditApi
@@ -2946,7 +3160,8 @@ export interface PlatformAlertSourceKindFacetValueApi {
      * * `warehouse_destination` - Warehouse destination
      * * `metrics` - Metrics
      * * `traces` - Traces
-     * * `error_tracking` - Error tracking */
+     * * `error_tracking` - Error tracking
+     * * `data_modeling` - Data modeling */
     value: PlatformAlertConfigurationSourceKindEnumApi
     /** How many alerts are of this source kind. */
     count: number
@@ -2985,6 +3200,7 @@ export type PlatformAlertsListParams = {
      * * `metrics` - Metrics
      * * `traces` - Traces
      * * `error_tracking` - Error tracking
+     * * `data_modeling` - Data modeling
      * @minLength 1
      */
     source_kind?: PlatformAlertsListSourceKind
@@ -3001,6 +3217,7 @@ export const PlatformAlertsListSourceKind = {
     Metrics: 'metrics',
     Traces: 'traces',
     ErrorTracking: 'error_tracking',
+    DataModeling: 'data_modeling',
 } as const
 
 export type PlatformAlertsEventsListParams = {

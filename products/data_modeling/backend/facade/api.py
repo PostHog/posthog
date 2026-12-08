@@ -203,6 +203,8 @@ _LAZY = {
     "plan_prompt_jev_on_zero_rows": "logic.describe_columns",
     "print_describe_variant": "logic.describe_columns",
     "rename_described_columns": "logic.describe_columns",
+    "covering_alerts": "alerts.covering",
+    "CoveringAlert": "facade.contracts",
 }
 
 __all__ = sorted(_LAZY)

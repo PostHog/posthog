@@ -86,6 +86,12 @@ export const SOURCE_KINDS: Record<PlatformAlertConfigurationSourceKindEnumApi, S
         alertUrl: () => urls.errorTracking(),
         platformDestinations: true,
     },
+    [PlatformAlertConfigurationSourceKindEnumApi.DataModeling]: {
+        label: 'Data modeling',
+        iconType: 'data_warehouse',
+        alertUrl: () => urls.models(),
+        platformDestinations: true,
+    },
 }
 
 export function sourceAlertUrl(configuration: PlatformAlertConfigurationApi): string | null {

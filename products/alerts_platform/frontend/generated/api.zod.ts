@@ -228,7 +228,9 @@ export const platformAlertsCreateBodyOneNameDefault = `Untitled alert`
 export const platformAlertsCreateBodyOneNameMax = 255
 
 export const platformAlertsCreateBodyOneEnabledDefault = true
-export const platformAlertsCreateBodyOneSourceConfigOneFiltersPropertiesMax = 20
+export const platformAlertsCreateBodyOneSourceConfigOneSavedQueryIdsMax = 100
+
+export const platformAlertsCreateBodyOneSourceConfigOneTagsMax = 100
 
 export const platformAlertsCreateBodyOneGroupingOneMaxInstancesDefault = 100
 export const platformAlertsCreateBodyOneGroupingOneMaxInstancesMax = 100
@@ -249,8 +251,7 @@ export const platformAlertsCreateBodyTwoNameDefault = `Untitled alert`
 export const platformAlertsCreateBodyTwoNameMax = 255
 
 export const platformAlertsCreateBodyTwoEnabledDefault = true
-export const platformAlertsCreateBodyTwoSourceConfigOneConditionThresholdCountMin = 0
-export const platformAlertsCreateBodyTwoSourceConfigOneConditionThresholdCountMax = 2147483647
+export const platformAlertsCreateBodyTwoSourceConfigOneFiltersPropertiesMax = 20
 
 export const platformAlertsCreateBodyTwoGroupingOneMaxInstancesDefault = 100
 export const platformAlertsCreateBodyTwoGroupingOneMaxInstancesMax = 100
@@ -271,9 +272,9 @@ export const platformAlertsCreateBodyThreeNameDefault = `Untitled alert`
 export const platformAlertsCreateBodyThreeNameMax = 255
 
 export const platformAlertsCreateBodyThreeEnabledDefault = true
-export const platformAlertsCreateBodyThreeSourceConfigOneQueryMax = 10000
+export const platformAlertsCreateBodyThreeSourceConfigOneConditionThresholdCountMin = 0
+export const platformAlertsCreateBodyThreeSourceConfigOneConditionThresholdCountMax = 2147483647
 
-export const platformAlertsCreateBodyThreeSourceConfigOneConditionKindDefault = `threshold`
 export const platformAlertsCreateBodyThreeGroupingOneMaxInstancesDefault = 100
 export const platformAlertsCreateBodyThreeGroupingOneMaxInstancesMax = 100
 
@@ -293,8 +294,9 @@ export const platformAlertsCreateBodyFourNameDefault = `Untitled alert`
 export const platformAlertsCreateBodyFourNameMax = 255
 
 export const platformAlertsCreateBodyFourEnabledDefault = true
-export const platformAlertsCreateBodyFourSourceConfigOneConditionThresholdMin = 0
+export const platformAlertsCreateBodyFourSourceConfigOneQueryMax = 10000
 
+export const platformAlertsCreateBodyFourSourceConfigOneConditionKindDefault = `threshold`
 export const platformAlertsCreateBodyFourGroupingOneMaxInstancesDefault = 100
 export const platformAlertsCreateBodyFourGroupingOneMaxInstancesMax = 100
 
@@ -314,9 +316,8 @@ export const platformAlertsCreateBodyFiveNameDefault = `Untitled alert`
 export const platformAlertsCreateBodyFiveNameMax = 255
 
 export const platformAlertsCreateBodyFiveEnabledDefault = true
-export const platformAlertsCreateBodyFiveSourceConfigOneDestinationIdsMax = 100
+export const platformAlertsCreateBodyFiveSourceConfigOneConditionThresholdMin = 0
 
-export const platformAlertsCreateBodyFiveSourceConfigOneEmailProjectMembersDefault = false
 export const platformAlertsCreateBodyFiveGroupingOneMaxInstancesDefault = 100
 export const platformAlertsCreateBodyFiveGroupingOneMaxInstancesMax = 100
 
@@ -336,10 +337,8 @@ export const platformAlertsCreateBodySixNameDefault = `Untitled alert`
 export const platformAlertsCreateBodySixNameMax = 255
 
 export const platformAlertsCreateBodySixEnabledDefault = true
-export const platformAlertsCreateBodySixSourceConfigOneSourceIdsMax = 100
+export const platformAlertsCreateBodySixSourceConfigOneDestinationIdsMax = 100
 
-export const platformAlertsCreateBodySixSourceConfigOneGroupByDefault = `source`
-export const platformAlertsCreateBodySixSourceConfigOneIncludeBillingLimitsDefault = false
 export const platformAlertsCreateBodySixSourceConfigOneEmailProjectMembersDefault = false
 export const platformAlertsCreateBodySixGroupingOneMaxInstancesDefault = 100
 export const platformAlertsCreateBodySixGroupingOneMaxInstancesMax = 100
@@ -356,12 +355,36 @@ export const platformAlertsCreateBodySixCooldownMinutesMin = 0
 export const platformAlertsCreateBodySixCooldownMinutesMax = 2147483647
 
 export const platformAlertsCreateBodySixSendResolvedDefault = true
+export const platformAlertsCreateBodySevenNameDefault = `Untitled alert`
+export const platformAlertsCreateBodySevenNameMax = 255
+
+export const platformAlertsCreateBodySevenEnabledDefault = true
+export const platformAlertsCreateBodySevenSourceConfigOneSourceIdsMax = 100
+
+export const platformAlertsCreateBodySevenSourceConfigOneGroupByDefault = `source`
+export const platformAlertsCreateBodySevenSourceConfigOneIncludeBillingLimitsDefault = false
+export const platformAlertsCreateBodySevenSourceConfigOneEmailProjectMembersDefault = false
+export const platformAlertsCreateBodySevenGroupingOneMaxInstancesDefault = 100
+export const platformAlertsCreateBodySevenGroupingOneMaxInstancesMax = 100
+
+export const platformAlertsCreateBodySevenGroupingOneOnOverflowDefault = `degrade_visible`
+export const platformAlertsCreateBodySevenEvaluationPeriodsDefault = 1
+export const platformAlertsCreateBodySevenEvaluationPeriodsMax = 1441
+
+export const platformAlertsCreateBodySevenDatapointsToAlarmDefault = 1
+export const platformAlertsCreateBodySevenDatapointsToAlarmMax = 1441
+
+export const platformAlertsCreateBodySevenCooldownMinutesDefault = 0
+export const platformAlertsCreateBodySevenCooldownMinutesMin = 0
+export const platformAlertsCreateBodySevenCooldownMinutesMax = 2147483647
+
+export const platformAlertsCreateBodySevenSendResolvedDefault = true
 
 export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
     zod
         .object({
             source_kind: zod
-                .enum(['error_tracking'])
+                .enum(['data_modeling'])
                 .describe('Product whose data the alert evaluates. It cannot change after the create.'),
             name: zod
                 .string()
@@ -374,31 +397,21 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
                 .describe('Whether the alert is evaluated on schedule. Defaults to true.'),
             source_config: zod
                 .object({
-                    filters: zod
-                        .object({
-                            properties: zod
-                                .array(zod.record(zod.string(), zod.unknown()))
-                                .max(platformAlertsCreateBodyOneSourceConfigOneFiltersPropertiesMax)
-                                .optional()
-                                .describe(
-                                    'Property filters on the exception event. Every filter must match. At most 20 filters.'
-                                ),
-                        })
+                    saved_query_ids: zod
+                        .array(zod.uuid())
+                        .max(platformAlertsCreateBodyOneSourceConfigOneSavedQueryIdsMax)
                         .optional()
-                        .describe('The issues and exceptions the alert announces.'),
-                    condition: zod
-                        .object({
-                            triggers: zod
-                                .array(zod.enum(['issue_created', 'issue_reopened', 'issue_assigned']))
-                                .min(1)
-                                .describe(
-                                    'The issue changes the alert announces. Each matching change is announced once.'
-                                ),
-                        })
-                        .describe('The issue changes the alert announces.'),
+                        .describe(
+                            'Views the alert watches. With no views and no tags, the alert watches every materialized view in the project, including views added later.'
+                        ),
+                    tags: zod
+                        .array(zod.string())
+                        .max(platformAlertsCreateBodyOneSourceConfigOneTagsMax)
+                        .optional()
+                        .describe('The alert also watches every view with any of these tags. Case is ignored.'),
                 })
                 .describe(
-                    'Settings for a error_tracking alert. The bound the alert is evaluated against is under condition.'
+                    'Settings for a data_modeling alert. The bound the alert is evaluated against is under condition.'
                 ),
             grouping: zod
                 .object({
@@ -505,7 +518,7 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
     zod
         .object({
             source_kind: zod
-                .enum(['logs'])
+                .enum(['error_tracking'])
                 .describe('Product whose data the alert evaluates. It cannot change after the create.'),
             name: zod
                 .string()
@@ -520,57 +533,30 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
                 .object({
                     filters: zod
                         .object({
-                            filterGroup: zod
-                                .union([
-                                    zod.object({
-                                        type: zod.enum(['AND', 'OR']),
-                                        values: zod.array(
-                                            zod
-                                                .record(zod.string(), zod.unknown())
-                                                .describe(
-                                                    'Deep\/recursive schema (opaque in Zod — use TypeScript types for full shape)'
-                                                )
-                                        ),
-                                    }),
-                                    zod.null(),
-                                ])
-                                .optional(),
-                            serviceNames: zod.union([zod.array(zod.string()), zod.null()]).optional(),
-                            severityLevels: zod
-                                .union([
-                                    zod.array(zod.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal'])),
-                                    zod.null(),
-                                ])
-                                .optional(),
+                            properties: zod
+                                .array(zod.record(zod.string(), zod.unknown()))
+                                .max(platformAlertsCreateBodyTwoSourceConfigOneFiltersPropertiesMax)
+                                .optional()
+                                .describe(
+                                    'Property filters on the exception event. Every filter must match. At most 20 filters.'
+                                ),
                         })
-                        .describe(
-                            'The logs the alert counts: severityLevels, serviceNames, or a filterGroup of property filters. An enabled alert needs at least one.'
-                        ),
+                        .optional()
+                        .describe('The issues and exceptions the alert announces.'),
                     condition: zod
                         .object({
-                            threshold_count: zod
-                                .number()
-                                .min(platformAlertsCreateBodyTwoSourceConfigOneConditionThresholdCountMin)
-                                .max(platformAlertsCreateBodyTwoSourceConfigOneConditionThresholdCountMax)
+                            triggers: zod
+                                .array(zod.enum(['issue_created', 'issue_reopened', 'issue_assigned']))
+                                .min(1)
                                 .describe(
-                                    'Number of matching log entries in the window that breaches the threshold. Use 0 with the above operator to fire on any matching log.'
+                                    'The issue changes the alert announces. Each matching change is announced once.'
                                 ),
-                            threshold_operator: zod
-                                .enum(['above', 'below'])
-                                .describe('Whether the alert fires when the count is above or below the threshold.'),
-                            window_minutes: zod
-                                .union([
-                                    zod.literal(5),
-                                    zod.literal(10),
-                                    zod.literal(15),
-                                    zod.literal(30),
-                                    zod.literal(60),
-                                ])
-                                .describe('Time window in minutes over which logs are counted.'),
                         })
-                        .describe('The bound the count is checked against.'),
+                        .describe('The issue changes the alert announces.'),
                 })
-                .describe('Settings for a logs alert. The bound the alert is evaluated against is under condition.'),
+                .describe(
+                    'Settings for a error_tracking alert. The bound the alert is evaluated against is under condition.'
+                ),
             grouping: zod
                 .object({
                     mode: zod
@@ -676,7 +662,7 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
     zod
         .object({
             source_kind: zod
-                .enum(['metrics'])
+                .enum(['logs'])
                 .describe('Product whose data the alert evaluates. It cannot change after the create.'),
             name: zod
                 .string()
@@ -689,33 +675,59 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
                 .describe('Whether the alert is evaluated on schedule. Defaults to true.'),
             source_config: zod
                 .object({
-                    query: zod
-                        .string()
-                        .min(1)
-                        .max(platformAlertsCreateBodyThreeSourceConfigOneQueryMax)
+                    filters: zod
+                        .object({
+                            filterGroup: zod
+                                .union([
+                                    zod.object({
+                                        type: zod.enum(['AND', 'OR']),
+                                        values: zod.array(
+                                            zod
+                                                .record(zod.string(), zod.unknown())
+                                                .describe(
+                                                    'Deep\/recursive schema (opaque in Zod — use TypeScript types for full shape)'
+                                                )
+                                        ),
+                                    }),
+                                    zod.null(),
+                                ])
+                                .optional(),
+                            serviceNames: zod.union([zod.array(zod.string()), zod.null()]).optional(),
+                            severityLevels: zod
+                                .union([
+                                    zod.array(zod.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal'])),
+                                    zod.null(),
+                                ])
+                                .optional(),
+                        })
                         .describe(
-                            "A PromQL expression over this project's metrics. Each series it returns is one group. For a threshold condition, leave the comparison out of the expression."
+                            'The logs the alert counts: severityLevels, serviceNames, or a filterGroup of property filters. An enabled alert needs at least one.'
                         ),
                     condition: zod
                         .object({
-                            kind: zod
-                                .enum(['threshold', 'present'])
-                                .default(platformAlertsCreateBodyThreeSourceConfigOneConditionKindDefault)
+                            threshold_count: zod
+                                .number()
+                                .min(platformAlertsCreateBodyThreeSourceConfigOneConditionThresholdCountMin)
+                                .max(platformAlertsCreateBodyThreeSourceConfigOneConditionThresholdCountMax)
                                 .describe(
-                                    "threshold compares each series' latest value with `threshold`. present fires for every series the query returns, for a query that already filters to the series in breach."
+                                    'Number of matching log entries in the window that breaches the threshold. Use 0 with the above operator to fire on any matching log.'
                                 ),
-                            operator: zod
-                                .union([zod.enum(['gt', 'gte', 'lt', 'lte', 'eq', 'ne']), zod.null()])
-                                .optional()
-                                .describe("How a series' value compares with `threshold`. Required for a threshold."),
-                            threshold: zod
-                                .union([zod.number(), zod.null()])
-                                .optional()
-                                .describe('The value a series is compared with. Required for a threshold.'),
+                            threshold_operator: zod
+                                .enum(['above', 'below'])
+                                .describe('Whether the alert fires when the count is above or below the threshold.'),
+                            window_minutes: zod
+                                .union([
+                                    zod.literal(5),
+                                    zod.literal(10),
+                                    zod.literal(15),
+                                    zod.literal(30),
+                                    zod.literal(60),
+                                ])
+                                .describe('Time window in minutes over which logs are counted.'),
                         })
-                        .describe('When a series is in breach.'),
+                        .describe('The bound the count is checked against.'),
                 })
-                .describe('Settings for a metrics alert. The bound the alert is evaluated against is under condition.'),
+                .describe('Settings for a logs alert. The bound the alert is evaluated against is under condition.'),
             grouping: zod
                 .object({
                     mode: zod
@@ -816,19 +828,12 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
                 .describe(
                     'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
                 ),
-            check_interval_minutes: zod
-                .number()
-                .min(1)
-                .optional()
-                .describe(
-                    'Minutes between scheduled checks. One of: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60. Defaults to 1 on a create. An edit that leaves it out keeps the stored value.'
-                ),
         })
         .describe('The settings of a new alert. Every one but source_config has a default, which is stored.'),
     zod
         .object({
             source_kind: zod
-                .enum(['traces'])
+                .enum(['metrics'])
                 .describe('Product whose data the alert evaluates. It cannot change after the create.'),
             name: zod
                 .string()
@@ -841,69 +846,33 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
                 .describe('Whether the alert is evaluated on schedule. Defaults to true.'),
             source_config: zod
                 .object({
-                    filters: zod
-                        .object({
-                            serviceNames: zod
-                                .array(zod.string())
-                                .optional()
-                                .describe('Services whose requests the alert measures.'),
-                            filterGroup: zod
-                                .union([
-                                    zod.object({
-                                        type: zod.enum(['AND', 'OR']),
-                                        values: zod.array(
-                                            zod
-                                                .record(zod.string(), zod.unknown())
-                                                .describe(
-                                                    'Deep\/recursive schema (opaque in Zod — use TypeScript types for full shape)'
-                                                )
-                                        ),
-                                    }),
-                                    zod.null(),
-                                ])
-                                .optional()
-                                .describe(
-                                    'Span, span attribute and resource attribute filters, as the tracing scene sends.'
-                                ),
-                        })
-                        .optional()
-                        .describe('The requests the alert measures.'),
+                    query: zod
+                        .string()
+                        .min(1)
+                        .max(platformAlertsCreateBodyFourSourceConfigOneQueryMax)
+                        .describe(
+                            "A PromQL expression over this project's metrics. Each series it returns is one group. For a threshold condition, leave the comparison out of the expression."
+                        ),
                     condition: zod
                         .object({
-                            measure: zod
-                                .enum(['request_count', 'error_count', 'error_rate', 'latency'])
+                            kind: zod
+                                .enum(['threshold', 'present'])
+                                .default(platformAlertsCreateBodyFourSourceConfigOneConditionKindDefault)
                                 .describe(
-                                    'What the alert measures over requests: their count, the count with an error status, the share with an error status, or a latency percentile. A request is a trace root, server or consumer span.'
+                                    "threshold compares each series' latest value with `threshold`. present fires for every series the query returns, for a query that already filters to the series in breach."
                                 ),
-                            percentile: zod
-                                .union([
-                                    zod.union([zod.literal(50), zod.literal(90), zod.literal(95), zod.literal(99)]),
-                                    zod.null(),
-                                ])
+                            operator: zod
+                                .union([zod.enum(['gt', 'gte', 'lt', 'lte', 'eq', 'ne']), zod.null()])
                                 .optional()
-                                .describe('The latency percentile. Required for latency.'),
+                                .describe("How a series' value compares with `threshold`. Required for a threshold."),
                             threshold: zod
-                                .number()
-                                .min(platformAlertsCreateBodyFourSourceConfigOneConditionThresholdMin)
-                                .describe(
-                                    'The bound: a count for request_count and error_count, a fraction from 0 to 1 for error_rate, milliseconds for latency.'
-                                ),
-                            threshold_operator: zod
-                                .enum(['above', 'below'])
-                                .describe('Whether the alert fires above or below it.'),
-                            window_minutes: zod
-                                .union([
-                                    zod.literal(5),
-                                    zod.literal(10),
-                                    zod.literal(15),
-                                    zod.literal(30),
-                                    zod.literal(60),
-                                ])
-                                .describe('Time window in minutes that each check measures.'),
+                                .union([zod.number(), zod.null()])
+                                .optional()
+                                .describe('The value a series is compared with. Required for a threshold.'),
                         })
-                        .describe('The bound the measure is checked against.'),
+                        .describe('When a series is in breach.'),
                 })
-                .describe('Settings for a traces alert. The bound the alert is evaluated against is under condition.'),
+                .describe('Settings for a metrics alert. The bound the alert is evaluated against is under condition.'),
             grouping: zod
                 .object({
                     mode: zod
@@ -1004,12 +973,19 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
                 .describe(
                     'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
                 ),
+            check_interval_minutes: zod
+                .number()
+                .min(1)
+                .optional()
+                .describe(
+                    'Minutes between scheduled checks. One of: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60. Defaults to 1 on a create. An edit that leaves it out keeps the stored value.'
+                ),
         })
         .describe('The settings of a new alert. Every one but source_config has a default, which is stored.'),
     zod
         .object({
             source_kind: zod
-                .enum(['warehouse_destination'])
+                .enum(['traces'])
                 .describe('Product whose data the alert evaluates. It cannot change after the create.'),
             name: zod
                 .string()
@@ -1022,23 +998,69 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
                 .describe('Whether the alert is evaluated on schedule. Defaults to true.'),
             source_config: zod
                 .object({
-                    destination_ids: zod
-                        .array(zod.uuid())
-                        .max(platformAlertsCreateBodyFiveSourceConfigOneDestinationIdsMax)
+                    filters: zod
+                        .object({
+                            serviceNames: zod
+                                .array(zod.string())
+                                .optional()
+                                .describe('Services whose requests the alert measures.'),
+                            filterGroup: zod
+                                .union([
+                                    zod.object({
+                                        type: zod.enum(['AND', 'OR']),
+                                        values: zod.array(
+                                            zod
+                                                .record(zod.string(), zod.unknown())
+                                                .describe(
+                                                    'Deep\/recursive schema (opaque in Zod — use TypeScript types for full shape)'
+                                                )
+                                        ),
+                                    }),
+                                    zod.null(),
+                                ])
+                                .optional()
+                                .describe(
+                                    'Span, span attribute and resource attribute filters, as the tracing scene sends.'
+                                ),
+                        })
                         .optional()
-                        .describe(
-                            'Warehouse destinations the alert watches. Empty watches every destination in the project, including destinations added later. The grouping must be by_result_labels with keys [destination_id].'
-                        ),
-                    email_project_members: zod
-                        .boolean()
-                        .default(platformAlertsCreateBodyFiveSourceConfigOneEmailProjectMembersDefault)
-                        .describe(
-                            'Whether project members who get data pipeline error emails also get an email when this alert fires or resolves.'
-                        ),
+                        .describe('The requests the alert measures.'),
+                    condition: zod
+                        .object({
+                            measure: zod
+                                .enum(['request_count', 'error_count', 'error_rate', 'latency'])
+                                .describe(
+                                    'What the alert measures over requests: their count, the count with an error status, the share with an error status, or a latency percentile. A request is a trace root, server or consumer span.'
+                                ),
+                            percentile: zod
+                                .union([
+                                    zod.union([zod.literal(50), zod.literal(90), zod.literal(95), zod.literal(99)]),
+                                    zod.null(),
+                                ])
+                                .optional()
+                                .describe('The latency percentile. Required for latency.'),
+                            threshold: zod
+                                .number()
+                                .min(platformAlertsCreateBodyFiveSourceConfigOneConditionThresholdMin)
+                                .describe(
+                                    'The bound: a count for request_count and error_count, a fraction from 0 to 1 for error_rate, milliseconds for latency.'
+                                ),
+                            threshold_operator: zod
+                                .enum(['above', 'below'])
+                                .describe('Whether the alert fires above or below it.'),
+                            window_minutes: zod
+                                .union([
+                                    zod.literal(5),
+                                    zod.literal(10),
+                                    zod.literal(15),
+                                    zod.literal(30),
+                                    zod.literal(60),
+                                ])
+                                .describe('Time window in minutes that each check measures.'),
+                        })
+                        .describe('The bound the measure is checked against.'),
                 })
-                .describe(
-                    'Settings for a warehouse_destination alert. The bound the alert is evaluated against is under condition.'
-                ),
+                .describe('Settings for a traces alert. The bound the alert is evaluated against is under condition.'),
             grouping: zod
                 .object({
                     mode: zod
@@ -1144,7 +1166,7 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
     zod
         .object({
             source_kind: zod
-                .enum(['warehouse_source'])
+                .enum(['warehouse_destination'])
                 .describe('Product whose data the alert evaluates. It cannot change after the create.'),
             name: zod
                 .string()
@@ -1157,24 +1179,12 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
                 .describe('Whether the alert is evaluated on schedule. Defaults to true.'),
             source_config: zod
                 .object({
-                    source_ids: zod
+                    destination_ids: zod
                         .array(zod.uuid())
-                        .max(platformAlertsCreateBodySixSourceConfigOneSourceIdsMax)
+                        .max(platformAlertsCreateBodySixSourceConfigOneDestinationIdsMax)
                         .optional()
                         .describe(
-                            'Warehouse sources the alert watches. Empty watches every source in the project, including sources added later.'
-                        ),
-                    group_by: zod
-                        .enum(['schema', 'source'])
-                        .default(platformAlertsCreateBodySixSourceConfigOneGroupByDefault)
-                        .describe(
-                            'schema keeps one alert instance, and sends one message, per failing table. source keeps one per source, whatever number of its tables fail. The grouping must be by_result_labels with keys [schema_id] or [source_id] to match.'
-                        ),
-                    include_billing_limits: zod
-                        .boolean()
-                        .default(platformAlertsCreateBodySixSourceConfigOneIncludeBillingLimitsDefault)
-                        .describe(
-                            "Whether a table that stops syncing at the project's billing limit also fires the alert."
+                            'Warehouse destinations the alert watches. Empty watches every destination in the project, including destinations added later. The grouping must be by_result_labels with keys [destination_id].'
                         ),
                     email_project_members: zod
                         .boolean()
@@ -1184,7 +1194,7 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
                         ),
                 })
                 .describe(
-                    'Settings for a warehouse_source alert. The bound the alert is evaluated against is under condition.'
+                    'Settings for a warehouse_destination alert. The bound the alert is evaluated against is under condition.'
                 ),
             grouping: zod
                 .object({
@@ -1288,6 +1298,153 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
                 ),
         })
         .describe('The settings of a new alert. Every one but source_config has a default, which is stored.'),
+    zod
+        .object({
+            source_kind: zod
+                .enum(['warehouse_source'])
+                .describe('Product whose data the alert evaluates. It cannot change after the create.'),
+            name: zod
+                .string()
+                .max(platformAlertsCreateBodySevenNameMax)
+                .default(platformAlertsCreateBodySevenNameDefault)
+                .describe("Human-readable name of the alert. Defaults to 'Untitled alert'."),
+            enabled: zod
+                .boolean()
+                .default(platformAlertsCreateBodySevenEnabledDefault)
+                .describe('Whether the alert is evaluated on schedule. Defaults to true.'),
+            source_config: zod
+                .object({
+                    source_ids: zod
+                        .array(zod.uuid())
+                        .max(platformAlertsCreateBodySevenSourceConfigOneSourceIdsMax)
+                        .optional()
+                        .describe(
+                            'Warehouse sources the alert watches. Empty watches every source in the project, including sources added later.'
+                        ),
+                    group_by: zod
+                        .enum(['schema', 'source'])
+                        .default(platformAlertsCreateBodySevenSourceConfigOneGroupByDefault)
+                        .describe(
+                            'schema keeps one alert instance, and sends one message, per failing table. source keeps one per source, whatever number of its tables fail. The grouping must be by_result_labels with keys [schema_id] or [source_id] to match.'
+                        ),
+                    include_billing_limits: zod
+                        .boolean()
+                        .default(platformAlertsCreateBodySevenSourceConfigOneIncludeBillingLimitsDefault)
+                        .describe(
+                            "Whether a table that stops syncing at the project's billing limit also fires the alert."
+                        ),
+                    email_project_members: zod
+                        .boolean()
+                        .default(platformAlertsCreateBodySevenSourceConfigOneEmailProjectMembersDefault)
+                        .describe(
+                            'Whether project members who get data pipeline error emails also get an email when this alert fires or resolves.'
+                        ),
+                })
+                .describe(
+                    'Settings for a warehouse_source alert. The bound the alert is evaluated against is under condition.'
+                ),
+            grouping: zod
+                .object({
+                    mode: zod
+                        .enum(['single', 'by_result_labels'])
+                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .describe(
+                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                        ),
+                    keys: zod
+                        .array(zod.string())
+                        .optional()
+                        .describe(
+                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                        ),
+                    max_instances: zod
+                        .number()
+                        .min(1)
+                        .max(platformAlertsCreateBodySevenGroupingOneMaxInstancesMax)
+                        .default(platformAlertsCreateBodySevenGroupingOneMaxInstancesDefault)
+                        .describe(
+                            'Most instances the alert keeps at once. Groups past it are not tracked, and the last message says how many were left out.'
+                        ),
+                    on_overflow: zod
+                        .enum(['degrade_visible'])
+                        .describe('\* `degrade_visible` - Degrade visible')
+                        .default(platformAlertsCreateBodySevenGroupingOneOnOverflowDefault)
+                        .describe(
+                            'What happens to groups past max_instances. degrade_visible names how many were left out.\n\n\* `degrade_visible` - Degrade visible'
+                        ),
+                })
+                .optional()
+                .describe('How the alert splits its results into instances. Defaults to mode single.'),
+            schedule_restriction: zod
+                .union([
+                    zod.object({
+                        blocked_windows: zod
+                            .array(
+                                zod.object({
+                                    start: zod
+                                        .string()
+                                        .describe(
+                                            'Start time HH:MM (24-hour, project timezone). Inclusive. Each window must span ≥ 30 minutes on the local daily timeline (half-open [start, end)).'
+                                        ),
+                                    end: zod
+                                        .string()
+                                        .describe(
+                                            'End time HH:MM (24-hour). Exclusive (half-open interval). Each window must span ≥ 30 minutes locally.'
+                                        ),
+                                })
+                            )
+                            .describe(
+                                'Blocked local time windows when the alert must not run. Overlapping or identical windows are merged when saved. At most five windows before normalization; empty array clears quiet hours.'
+                            ),
+                    }),
+                    zod.null(),
+                ])
+                .optional()
+                .describe(
+                    'Blocked local time windows (HH:MM in the project timezone) when the alert does not notify. Null means no quiet hours. Defaults to null.'
+                ),
+            evaluation_periods: zod
+                .number()
+                .min(1)
+                .max(platformAlertsCreateBodySevenEvaluationPeriodsMax)
+                .default(platformAlertsCreateBodySevenEvaluationPeriodsDefault)
+                .describe(
+                    'Number of recent checks considered when deciding to fire. Most source kinds allow up to 10; metrics alerts allow up to 1441. Defaults to 1.'
+                ),
+            datapoints_to_alarm: zod
+                .number()
+                .min(1)
+                .max(platformAlertsCreateBodySevenDatapointsToAlarmMax)
+                .default(platformAlertsCreateBodySevenDatapointsToAlarmDefault)
+                .describe(
+                    'Number of breaching checks within evaluation_periods required to fire. Cannot exceed evaluation_periods. Defaults to 1.'
+                ),
+            cooldown_minutes: zod
+                .number()
+                .min(platformAlertsCreateBodySevenCooldownMinutesMin)
+                .max(platformAlertsCreateBodySevenCooldownMinutesMax)
+                .default(platformAlertsCreateBodySevenCooldownMinutesDefault)
+                .describe('Minimum minutes between notifications for the same alert. Defaults to 0.'),
+            send_resolved: zod
+                .boolean()
+                .default(platformAlertsCreateBodySevenSendResolvedDefault)
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
+                ),
+            labels: zod
+                .record(zod.string(), zod.string())
+                .optional()
+                .describe(
+                    'Labels that say who owns the alert and how urgent it is, such as {\"team\": \"checkout\", \"severity\": \"critical\"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates.'
+                ),
+            annotations: zod
+                .record(zod.string(), zod.string())
+                .optional()
+                .describe(
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                ),
+        })
+        .describe('The settings of a new alert. Every one but source_config has a default, which is stored.'),
 ])
 
 /**
@@ -1296,7 +1453,9 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
  */
 export const platformAlertsUpdateBodyOneNameMax = 255
 
-export const platformAlertsUpdateBodyOneSourceConfigOneFiltersPropertiesMax = 20
+export const platformAlertsUpdateBodyOneSourceConfigOneSavedQueryIdsMax = 100
+
+export const platformAlertsUpdateBodyOneSourceConfigOneTagsMax = 100
 
 export const platformAlertsUpdateBodyOneGroupingOneMaxInstancesDefault = 100
 export const platformAlertsUpdateBodyOneGroupingOneMaxInstancesMax = 100
@@ -1311,16 +1470,8 @@ export const platformAlertsUpdateBodyOneCooldownMinutesMax = 2147483647
 
 export const platformAlertsUpdateBodyTwoNameMax = 255
 
-export const platformAlertsUpdateBodyTwoSourceConfigOneConditionThresholdNameDefault = ``
-export const platformAlertsUpdateBodyTwoSourceConfigOneConditionThresholdNameMax = 255
+export const platformAlertsUpdateBodyTwoSourceConfigOneFiltersPropertiesMax = 20
 
-export const platformAlertsUpdateBodyTwoSourceConfigOneSkipWeekendDefault = false
-export const platformAlertsUpdateBodyTwoSourceConfigOneEvaluationDelayIntervalsDefault = 0
-export const platformAlertsUpdateBodyTwoSourceConfigOneEvaluationDelayIntervalsMin = 0
-
-export const platformAlertsUpdateBodyTwoSourceConfigOneInvestigationAgentEnabledDefault = false
-export const platformAlertsUpdateBodyTwoSourceConfigOneInvestigationGatesNotificationsDefault = false
-export const platformAlertsUpdateBodyTwoSourceConfigOneInvestigationInconclusiveActionDefault = `notify`
 export const platformAlertsUpdateBodyTwoGroupingOneMaxInstancesDefault = 100
 export const platformAlertsUpdateBodyTwoGroupingOneMaxInstancesMax = 100
 
@@ -1334,9 +1485,16 @@ export const platformAlertsUpdateBodyTwoCooldownMinutesMax = 2147483647
 
 export const platformAlertsUpdateBodyThreeNameMax = 255
 
-export const platformAlertsUpdateBodyThreeSourceConfigOneConditionThresholdCountMin = 0
-export const platformAlertsUpdateBodyThreeSourceConfigOneConditionThresholdCountMax = 2147483647
+export const platformAlertsUpdateBodyThreeSourceConfigOneConditionThresholdNameDefault = ``
+export const platformAlertsUpdateBodyThreeSourceConfigOneConditionThresholdNameMax = 255
 
+export const platformAlertsUpdateBodyThreeSourceConfigOneSkipWeekendDefault = false
+export const platformAlertsUpdateBodyThreeSourceConfigOneEvaluationDelayIntervalsDefault = 0
+export const platformAlertsUpdateBodyThreeSourceConfigOneEvaluationDelayIntervalsMin = 0
+
+export const platformAlertsUpdateBodyThreeSourceConfigOneInvestigationAgentEnabledDefault = false
+export const platformAlertsUpdateBodyThreeSourceConfigOneInvestigationGatesNotificationsDefault = false
+export const platformAlertsUpdateBodyThreeSourceConfigOneInvestigationInconclusiveActionDefault = `notify`
 export const platformAlertsUpdateBodyThreeGroupingOneMaxInstancesDefault = 100
 export const platformAlertsUpdateBodyThreeGroupingOneMaxInstancesMax = 100
 
@@ -1350,9 +1508,9 @@ export const platformAlertsUpdateBodyThreeCooldownMinutesMax = 2147483647
 
 export const platformAlertsUpdateBodyFourNameMax = 255
 
-export const platformAlertsUpdateBodyFourSourceConfigOneQueryMax = 10000
+export const platformAlertsUpdateBodyFourSourceConfigOneConditionThresholdCountMin = 0
+export const platformAlertsUpdateBodyFourSourceConfigOneConditionThresholdCountMax = 2147483647
 
-export const platformAlertsUpdateBodyFourSourceConfigOneConditionKindDefault = `threshold`
 export const platformAlertsUpdateBodyFourGroupingOneMaxInstancesDefault = 100
 export const platformAlertsUpdateBodyFourGroupingOneMaxInstancesMax = 100
 
@@ -1366,8 +1524,9 @@ export const platformAlertsUpdateBodyFourCooldownMinutesMax = 2147483647
 
 export const platformAlertsUpdateBodyFiveNameMax = 255
 
-export const platformAlertsUpdateBodyFiveSourceConfigOneConditionThresholdMin = 0
+export const platformAlertsUpdateBodyFiveSourceConfigOneQueryMax = 10000
 
+export const platformAlertsUpdateBodyFiveSourceConfigOneConditionKindDefault = `threshold`
 export const platformAlertsUpdateBodyFiveGroupingOneMaxInstancesDefault = 100
 export const platformAlertsUpdateBodyFiveGroupingOneMaxInstancesMax = 100
 
@@ -1381,9 +1540,8 @@ export const platformAlertsUpdateBodyFiveCooldownMinutesMax = 2147483647
 
 export const platformAlertsUpdateBodySixNameMax = 255
 
-export const platformAlertsUpdateBodySixSourceConfigOneDestinationIdsMax = 100
+export const platformAlertsUpdateBodySixSourceConfigOneConditionThresholdMin = 0
 
-export const platformAlertsUpdateBodySixSourceConfigOneEmailProjectMembersDefault = false
 export const platformAlertsUpdateBodySixGroupingOneMaxInstancesDefault = 100
 export const platformAlertsUpdateBodySixGroupingOneMaxInstancesMax = 100
 
@@ -1397,10 +1555,8 @@ export const platformAlertsUpdateBodySixCooldownMinutesMax = 2147483647
 
 export const platformAlertsUpdateBodySevenNameMax = 255
 
-export const platformAlertsUpdateBodySevenSourceConfigOneSourceIdsMax = 100
+export const platformAlertsUpdateBodySevenSourceConfigOneDestinationIdsMax = 100
 
-export const platformAlertsUpdateBodySevenSourceConfigOneGroupByDefault = `source`
-export const platformAlertsUpdateBodySevenSourceConfigOneIncludeBillingLimitsDefault = false
 export const platformAlertsUpdateBodySevenSourceConfigOneEmailProjectMembersDefault = false
 export const platformAlertsUpdateBodySevenGroupingOneMaxInstancesDefault = 100
 export const platformAlertsUpdateBodySevenGroupingOneMaxInstancesMax = 100
@@ -1413,11 +1569,29 @@ export const platformAlertsUpdateBodySevenDatapointsToAlarmMax = 1441
 export const platformAlertsUpdateBodySevenCooldownMinutesMin = 0
 export const platformAlertsUpdateBodySevenCooldownMinutesMax = 2147483647
 
+export const platformAlertsUpdateBodyEightNameMax = 255
+
+export const platformAlertsUpdateBodyEightSourceConfigOneSourceIdsMax = 100
+
+export const platformAlertsUpdateBodyEightSourceConfigOneGroupByDefault = `source`
+export const platformAlertsUpdateBodyEightSourceConfigOneIncludeBillingLimitsDefault = false
+export const platformAlertsUpdateBodyEightSourceConfigOneEmailProjectMembersDefault = false
+export const platformAlertsUpdateBodyEightGroupingOneMaxInstancesDefault = 100
+export const platformAlertsUpdateBodyEightGroupingOneMaxInstancesMax = 100
+
+export const platformAlertsUpdateBodyEightGroupingOneOnOverflowDefault = `degrade_visible`
+export const platformAlertsUpdateBodyEightEvaluationPeriodsMax = 1441
+
+export const platformAlertsUpdateBodyEightDatapointsToAlarmMax = 1441
+
+export const platformAlertsUpdateBodyEightCooldownMinutesMin = 0
+export const platformAlertsUpdateBodyEightCooldownMinutesMax = 2147483647
+
 export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
     zod
         .object({
             source_kind: zod
-                .enum(['error_tracking'])
+                .enum(['data_modeling'])
                 .describe(
                     'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
                 ),
@@ -1425,31 +1599,21 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
             enabled: zod.boolean().describe('Whether the alert is evaluated on schedule.'),
             source_config: zod
                 .object({
-                    filters: zod
-                        .object({
-                            properties: zod
-                                .array(zod.record(zod.string(), zod.unknown()))
-                                .max(platformAlertsUpdateBodyOneSourceConfigOneFiltersPropertiesMax)
-                                .optional()
-                                .describe(
-                                    'Property filters on the exception event. Every filter must match. At most 20 filters.'
-                                ),
-                        })
+                    saved_query_ids: zod
+                        .array(zod.uuid())
+                        .max(platformAlertsUpdateBodyOneSourceConfigOneSavedQueryIdsMax)
                         .optional()
-                        .describe('The issues and exceptions the alert announces.'),
-                    condition: zod
-                        .object({
-                            triggers: zod
-                                .array(zod.enum(['issue_created', 'issue_reopened', 'issue_assigned']))
-                                .min(1)
-                                .describe(
-                                    'The issue changes the alert announces. Each matching change is announced once.'
-                                ),
-                        })
-                        .describe('The issue changes the alert announces.'),
+                        .describe(
+                            'Views the alert watches. With no views and no tags, the alert watches every materialized view in the project, including views added later.'
+                        ),
+                    tags: zod
+                        .array(zod.string())
+                        .max(platformAlertsUpdateBodyOneSourceConfigOneTagsMax)
+                        .optional()
+                        .describe('The alert also watches every view with any of these tags. Case is ignored.'),
                 })
                 .describe(
-                    'Settings for a error_tracking alert. The bound the alert is evaluated against is under condition.'
+                    'Settings for a data_modeling alert. The bound the alert is evaluated against is under condition.'
                 ),
             grouping: zod
                 .object({
@@ -1551,7 +1715,7 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
     zod
         .object({
             source_kind: zod
-                .enum(['insight'])
+                .enum(['error_tracking'])
                 .describe(
                     'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
                 ),
@@ -1559,99 +1723,32 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
             enabled: zod.boolean().describe('Whether the alert is evaluated on schedule.'),
             source_config: zod
                 .object({
-                    insight_id: zod
-                        .number()
-                        .describe('The insight the alert checks. It cannot change through this API.'),
-                    condition: zod
+                    filters: zod
                         .object({
-                            threshold: zod
-                                .union([
-                                    zod.object({
-                                        bounds: zod
-                                            .union([
-                                                zod.object({
-                                                    lower: zod
-                                                        .union([zod.number(), zod.null()])
-                                                        .optional()
-                                                        .describe(
-                                                            'Alert fires when the value drops below this number.'
-                                                        ),
-                                                    upper: zod
-                                                        .union([zod.number(), zod.null()])
-                                                        .optional()
-                                                        .describe('Alert fires when the value exceeds this number.'),
-                                                }),
-                                                zod.null(),
-                                            ])
-                                            .optional(),
-                                        type: zod
-                                            .enum(['absolute', 'percentage'])
-                                            .describe(
-                                                'Whether bounds are compared as absolute values or as percentage change from the previous interval.'
-                                            ),
-                                    }),
-                                    zod.null(),
-                                ])
-                                .describe(
-                                    "The bounds the insight's value is checked against, absolute or as a percentage change."
-                                ),
-                            comparison: zod
-                                .object({
-                                    type: zod.enum(['absolute_value', 'relative_increase', 'relative_decrease']),
-                                })
-                                .describe(
-                                    'How the value is compared: as it is, or as an increase or decrease from the previous interval.'
-                                ),
-                            threshold_name: zod
-                                .string()
-                                .max(platformAlertsUpdateBodyTwoSourceConfigOneConditionThresholdNameMax)
-                                .default(platformAlertsUpdateBodyTwoSourceConfigOneConditionThresholdNameDefault)
-                                .describe("The threshold's name, shown with its bounds on the insight."),
-                            detector: zod
-                                .union([zod.record(zod.string(), zod.unknown()), zod.null()])
+                            properties: zod
+                                .array(zod.record(zod.string(), zod.unknown()))
+                                .max(platformAlertsUpdateBodyTwoSourceConfigOneFiltersPropertiesMax)
                                 .optional()
                                 .describe(
-                                    "The anomaly detector the alert uses in place of its threshold, or null for a threshold alert. It can't change through this API."
+                                    'Property filters on the exception event. Every filter must match. At most 20 filters.'
                                 ),
                         })
-                        .describe("The bound the insight's value is checked against."),
-                    config: zod
-                        .union([zod.record(zod.string(), zod.unknown()), zod.null()])
                         .optional()
-                        .describe(
-                            "Which part of the insight the alert reads, such as the series and whether the current interval counts. It can't change through this API."
-                        ),
-                    skip_weekend: zod
-                        .boolean()
-                        .default(platformAlertsUpdateBodyTwoSourceConfigOneSkipWeekendDefault)
-                        .describe("Whether checks skip Saturdays and Sundays. It can't change through this API."),
-                    evaluation_delay_intervals: zod
-                        .number()
-                        .min(platformAlertsUpdateBodyTwoSourceConfigOneEvaluationDelayIntervalsMin)
-                        .default(platformAlertsUpdateBodyTwoSourceConfigOneEvaluationDelayIntervalsDefault)
-                        .describe(
-                            "How many of the most recent intervals a check leaves out, so late data can arrive. It can't change through this API."
-                        ),
-                    investigation_agent_enabled: zod
-                        .boolean()
-                        .default(platformAlertsUpdateBodyTwoSourceConfigOneInvestigationAgentEnabledDefault)
-                        .describe(
-                            "Whether an AI agent investigates each firing of an anomaly alert. It can't change through this API."
-                        ),
-                    investigation_gates_notifications: zod
-                        .boolean()
-                        .default(platformAlertsUpdateBodyTwoSourceConfigOneInvestigationGatesNotificationsDefault)
-                        .describe(
-                            "Whether a firing waits for the agent's verdict, and is dropped when the agent calls it a false positive. It can't change through this API."
-                        ),
-                    investigation_inconclusive_action: zod
-                        .enum(['notify', 'suppress'])
-                        .default(platformAlertsUpdateBodyTwoSourceConfigOneInvestigationInconclusiveActionDefault)
-                        .describe(
-                            "What a waiting firing does when the agent's verdict is inconclusive. It can't change through this API."
-                        ),
+                        .describe('The issues and exceptions the alert announces.'),
+                    condition: zod
+                        .object({
+                            triggers: zod
+                                .array(zod.enum(['issue_created', 'issue_reopened', 'issue_assigned']))
+                                .min(1)
+                                .describe(
+                                    'The issue changes the alert announces. Each matching change is announced once.'
+                                ),
+                        })
+                        .describe('The issue changes the alert announces.'),
                 })
-                .describe('Settings for a insight alert. The bound the alert is evaluated against is under condition.'),
+                .describe(
+                    'Settings for a error_tracking alert. The bound the alert is evaluated against is under condition.'
+                ),
             grouping: zod
                 .object({
                     mode: zod
@@ -1752,7 +1849,7 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
     zod
         .object({
             source_kind: zod
-                .enum(['logs'])
+                .enum(['insight'])
                 .describe(
                     'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
                 ),
@@ -1760,59 +1857,99 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
             enabled: zod.boolean().describe('Whether the alert is evaluated on schedule.'),
             source_config: zod
                 .object({
-                    filters: zod
+                    insight_id: zod
+                        .number()
+                        .describe('The insight the alert checks. It cannot change through this API.'),
+                    condition: zod
                         .object({
-                            filterGroup: zod
+                            threshold: zod
                                 .union([
                                     zod.object({
-                                        type: zod.enum(['AND', 'OR']),
-                                        values: zod.array(
-                                            zod
-                                                .record(zod.string(), zod.unknown())
-                                                .describe(
-                                                    'Deep\/recursive schema (opaque in Zod — use TypeScript types for full shape)'
-                                                )
-                                        ),
+                                        bounds: zod
+                                            .union([
+                                                zod.object({
+                                                    lower: zod
+                                                        .union([zod.number(), zod.null()])
+                                                        .optional()
+                                                        .describe(
+                                                            'Alert fires when the value drops below this number.'
+                                                        ),
+                                                    upper: zod
+                                                        .union([zod.number(), zod.null()])
+                                                        .optional()
+                                                        .describe('Alert fires when the value exceeds this number.'),
+                                                }),
+                                                zod.null(),
+                                            ])
+                                            .optional(),
+                                        type: zod
+                                            .enum(['absolute', 'percentage'])
+                                            .describe(
+                                                'Whether bounds are compared as absolute values or as percentage change from the previous interval.'
+                                            ),
                                     }),
                                     zod.null(),
                                 ])
-                                .optional(),
-                            serviceNames: zod.union([zod.array(zod.string()), zod.null()]).optional(),
-                            severityLevels: zod
-                                .union([
-                                    zod.array(zod.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal'])),
-                                    zod.null(),
-                                ])
-                                .optional(),
-                        })
-                        .describe(
-                            'The logs the alert counts: severityLevels, serviceNames, or a filterGroup of property filters. An enabled alert needs at least one.'
-                        ),
-                    condition: zod
-                        .object({
-                            threshold_count: zod
-                                .number()
-                                .min(platformAlertsUpdateBodyThreeSourceConfigOneConditionThresholdCountMin)
-                                .max(platformAlertsUpdateBodyThreeSourceConfigOneConditionThresholdCountMax)
                                 .describe(
-                                    'Number of matching log entries in the window that breaches the threshold. Use 0 with the above operator to fire on any matching log.'
+                                    "The bounds the insight's value is checked against, absolute or as a percentage change."
                                 ),
-                            threshold_operator: zod
-                                .enum(['above', 'below'])
-                                .describe('Whether the alert fires when the count is above or below the threshold.'),
-                            window_minutes: zod
-                                .union([
-                                    zod.literal(5),
-                                    zod.literal(10),
-                                    zod.literal(15),
-                                    zod.literal(30),
-                                    zod.literal(60),
-                                ])
-                                .describe('Time window in minutes over which logs are counted.'),
+                            comparison: zod
+                                .object({
+                                    type: zod.enum(['absolute_value', 'relative_increase', 'relative_decrease']),
+                                })
+                                .describe(
+                                    'How the value is compared: as it is, or as an increase or decrease from the previous interval.'
+                                ),
+                            threshold_name: zod
+                                .string()
+                                .max(platformAlertsUpdateBodyThreeSourceConfigOneConditionThresholdNameMax)
+                                .default(platformAlertsUpdateBodyThreeSourceConfigOneConditionThresholdNameDefault)
+                                .describe("The threshold's name, shown with its bounds on the insight."),
+                            detector: zod
+                                .union([zod.record(zod.string(), zod.unknown()), zod.null()])
+                                .optional()
+                                .describe(
+                                    "The anomaly detector the alert uses in place of its threshold, or null for a threshold alert. It can't change through this API."
+                                ),
                         })
-                        .describe('The bound the count is checked against.'),
+                        .describe("The bound the insight's value is checked against."),
+                    config: zod
+                        .union([zod.record(zod.string(), zod.unknown()), zod.null()])
+                        .optional()
+                        .describe(
+                            "Which part of the insight the alert reads, such as the series and whether the current interval counts. It can't change through this API."
+                        ),
+                    skip_weekend: zod
+                        .boolean()
+                        .default(platformAlertsUpdateBodyThreeSourceConfigOneSkipWeekendDefault)
+                        .describe("Whether checks skip Saturdays and Sundays. It can't change through this API."),
+                    evaluation_delay_intervals: zod
+                        .number()
+                        .min(platformAlertsUpdateBodyThreeSourceConfigOneEvaluationDelayIntervalsMin)
+                        .default(platformAlertsUpdateBodyThreeSourceConfigOneEvaluationDelayIntervalsDefault)
+                        .describe(
+                            "How many of the most recent intervals a check leaves out, so late data can arrive. It can't change through this API."
+                        ),
+                    investigation_agent_enabled: zod
+                        .boolean()
+                        .default(platformAlertsUpdateBodyThreeSourceConfigOneInvestigationAgentEnabledDefault)
+                        .describe(
+                            "Whether an AI agent investigates each firing of an anomaly alert. It can't change through this API."
+                        ),
+                    investigation_gates_notifications: zod
+                        .boolean()
+                        .default(platformAlertsUpdateBodyThreeSourceConfigOneInvestigationGatesNotificationsDefault)
+                        .describe(
+                            "Whether a firing waits for the agent's verdict, and is dropped when the agent calls it a false positive. It can't change through this API."
+                        ),
+                    investigation_inconclusive_action: zod
+                        .enum(['notify', 'suppress'])
+                        .default(platformAlertsUpdateBodyThreeSourceConfigOneInvestigationInconclusiveActionDefault)
+                        .describe(
+                            "What a waiting firing does when the agent's verdict is inconclusive. It can't change through this API."
+                        ),
                 })
-                .describe('Settings for a logs alert. The bound the alert is evaluated against is under condition.'),
+                .describe('Settings for a insight alert. The bound the alert is evaluated against is under condition.'),
             grouping: zod
                 .object({
                     mode: zod
@@ -1913,7 +2050,7 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
     zod
         .object({
             source_kind: zod
-                .enum(['metrics'])
+                .enum(['logs'])
                 .describe(
                     'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
                 ),
@@ -1921,33 +2058,59 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
             enabled: zod.boolean().describe('Whether the alert is evaluated on schedule.'),
             source_config: zod
                 .object({
-                    query: zod
-                        .string()
-                        .min(1)
-                        .max(platformAlertsUpdateBodyFourSourceConfigOneQueryMax)
+                    filters: zod
+                        .object({
+                            filterGroup: zod
+                                .union([
+                                    zod.object({
+                                        type: zod.enum(['AND', 'OR']),
+                                        values: zod.array(
+                                            zod
+                                                .record(zod.string(), zod.unknown())
+                                                .describe(
+                                                    'Deep\/recursive schema (opaque in Zod — use TypeScript types for full shape)'
+                                                )
+                                        ),
+                                    }),
+                                    zod.null(),
+                                ])
+                                .optional(),
+                            serviceNames: zod.union([zod.array(zod.string()), zod.null()]).optional(),
+                            severityLevels: zod
+                                .union([
+                                    zod.array(zod.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal'])),
+                                    zod.null(),
+                                ])
+                                .optional(),
+                        })
                         .describe(
-                            "A PromQL expression over this project's metrics. Each series it returns is one group. For a threshold condition, leave the comparison out of the expression."
+                            'The logs the alert counts: severityLevels, serviceNames, or a filterGroup of property filters. An enabled alert needs at least one.'
                         ),
                     condition: zod
                         .object({
-                            kind: zod
-                                .enum(['threshold', 'present'])
-                                .default(platformAlertsUpdateBodyFourSourceConfigOneConditionKindDefault)
+                            threshold_count: zod
+                                .number()
+                                .min(platformAlertsUpdateBodyFourSourceConfigOneConditionThresholdCountMin)
+                                .max(platformAlertsUpdateBodyFourSourceConfigOneConditionThresholdCountMax)
                                 .describe(
-                                    "threshold compares each series' latest value with `threshold`. present fires for every series the query returns, for a query that already filters to the series in breach."
+                                    'Number of matching log entries in the window that breaches the threshold. Use 0 with the above operator to fire on any matching log.'
                                 ),
-                            operator: zod
-                                .union([zod.enum(['gt', 'gte', 'lt', 'lte', 'eq', 'ne']), zod.null()])
-                                .optional()
-                                .describe("How a series' value compares with `threshold`. Required for a threshold."),
-                            threshold: zod
-                                .union([zod.number(), zod.null()])
-                                .optional()
-                                .describe('The value a series is compared with. Required for a threshold.'),
+                            threshold_operator: zod
+                                .enum(['above', 'below'])
+                                .describe('Whether the alert fires when the count is above or below the threshold.'),
+                            window_minutes: zod
+                                .union([
+                                    zod.literal(5),
+                                    zod.literal(10),
+                                    zod.literal(15),
+                                    zod.literal(30),
+                                    zod.literal(60),
+                                ])
+                                .describe('Time window in minutes over which logs are counted.'),
                         })
-                        .describe('When a series is in breach.'),
+                        .describe('The bound the count is checked against.'),
                 })
-                .describe('Settings for a metrics alert. The bound the alert is evaluated against is under condition.'),
+                .describe('Settings for a logs alert. The bound the alert is evaluated against is under condition.'),
             grouping: zod
                 .object({
                     mode: zod
@@ -2043,19 +2206,12 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
                 .describe(
                     'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
                 ),
-            check_interval_minutes: zod
-                .number()
-                .min(1)
-                .optional()
-                .describe(
-                    'Minutes between scheduled checks. One of: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60. Defaults to 1 on a create. An edit that leaves it out keeps the stored value.'
-                ),
         })
         .describe('The settings an edit can change. Each source kind subclasses it with a typed `source_config`.'),
     zod
         .object({
             source_kind: zod
-                .enum(['traces'])
+                .enum(['metrics'])
                 .describe(
                     'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
                 ),
@@ -2063,69 +2219,33 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
             enabled: zod.boolean().describe('Whether the alert is evaluated on schedule.'),
             source_config: zod
                 .object({
-                    filters: zod
-                        .object({
-                            serviceNames: zod
-                                .array(zod.string())
-                                .optional()
-                                .describe('Services whose requests the alert measures.'),
-                            filterGroup: zod
-                                .union([
-                                    zod.object({
-                                        type: zod.enum(['AND', 'OR']),
-                                        values: zod.array(
-                                            zod
-                                                .record(zod.string(), zod.unknown())
-                                                .describe(
-                                                    'Deep\/recursive schema (opaque in Zod — use TypeScript types for full shape)'
-                                                )
-                                        ),
-                                    }),
-                                    zod.null(),
-                                ])
-                                .optional()
-                                .describe(
-                                    'Span, span attribute and resource attribute filters, as the tracing scene sends.'
-                                ),
-                        })
-                        .optional()
-                        .describe('The requests the alert measures.'),
+                    query: zod
+                        .string()
+                        .min(1)
+                        .max(platformAlertsUpdateBodyFiveSourceConfigOneQueryMax)
+                        .describe(
+                            "A PromQL expression over this project's metrics. Each series it returns is one group. For a threshold condition, leave the comparison out of the expression."
+                        ),
                     condition: zod
                         .object({
-                            measure: zod
-                                .enum(['request_count', 'error_count', 'error_rate', 'latency'])
+                            kind: zod
+                                .enum(['threshold', 'present'])
+                                .default(platformAlertsUpdateBodyFiveSourceConfigOneConditionKindDefault)
                                 .describe(
-                                    'What the alert measures over requests: their count, the count with an error status, the share with an error status, or a latency percentile. A request is a trace root, server or consumer span.'
+                                    "threshold compares each series' latest value with `threshold`. present fires for every series the query returns, for a query that already filters to the series in breach."
                                 ),
-                            percentile: zod
-                                .union([
-                                    zod.union([zod.literal(50), zod.literal(90), zod.literal(95), zod.literal(99)]),
-                                    zod.null(),
-                                ])
+                            operator: zod
+                                .union([zod.enum(['gt', 'gte', 'lt', 'lte', 'eq', 'ne']), zod.null()])
                                 .optional()
-                                .describe('The latency percentile. Required for latency.'),
+                                .describe("How a series' value compares with `threshold`. Required for a threshold."),
                             threshold: zod
-                                .number()
-                                .min(platformAlertsUpdateBodyFiveSourceConfigOneConditionThresholdMin)
-                                .describe(
-                                    'The bound: a count for request_count and error_count, a fraction from 0 to 1 for error_rate, milliseconds for latency.'
-                                ),
-                            threshold_operator: zod
-                                .enum(['above', 'below'])
-                                .describe('Whether the alert fires above or below it.'),
-                            window_minutes: zod
-                                .union([
-                                    zod.literal(5),
-                                    zod.literal(10),
-                                    zod.literal(15),
-                                    zod.literal(30),
-                                    zod.literal(60),
-                                ])
-                                .describe('Time window in minutes that each check measures.'),
+                                .union([zod.number(), zod.null()])
+                                .optional()
+                                .describe('The value a series is compared with. Required for a threshold.'),
                         })
-                        .describe('The bound the measure is checked against.'),
+                        .describe('When a series is in breach.'),
                 })
-                .describe('Settings for a traces alert. The bound the alert is evaluated against is under condition.'),
+                .describe('Settings for a metrics alert. The bound the alert is evaluated against is under condition.'),
             grouping: zod
                 .object({
                     mode: zod
@@ -2221,12 +2341,19 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
                 .describe(
                     'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
                 ),
+            check_interval_minutes: zod
+                .number()
+                .min(1)
+                .optional()
+                .describe(
+                    'Minutes between scheduled checks. One of: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60. Defaults to 1 on a create. An edit that leaves it out keeps the stored value.'
+                ),
         })
         .describe('The settings an edit can change. Each source kind subclasses it with a typed `source_config`.'),
     zod
         .object({
             source_kind: zod
-                .enum(['warehouse_destination'])
+                .enum(['traces'])
                 .describe(
                     'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
                 ),
@@ -2234,23 +2361,69 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
             enabled: zod.boolean().describe('Whether the alert is evaluated on schedule.'),
             source_config: zod
                 .object({
-                    destination_ids: zod
-                        .array(zod.uuid())
-                        .max(platformAlertsUpdateBodySixSourceConfigOneDestinationIdsMax)
+                    filters: zod
+                        .object({
+                            serviceNames: zod
+                                .array(zod.string())
+                                .optional()
+                                .describe('Services whose requests the alert measures.'),
+                            filterGroup: zod
+                                .union([
+                                    zod.object({
+                                        type: zod.enum(['AND', 'OR']),
+                                        values: zod.array(
+                                            zod
+                                                .record(zod.string(), zod.unknown())
+                                                .describe(
+                                                    'Deep\/recursive schema (opaque in Zod — use TypeScript types for full shape)'
+                                                )
+                                        ),
+                                    }),
+                                    zod.null(),
+                                ])
+                                .optional()
+                                .describe(
+                                    'Span, span attribute and resource attribute filters, as the tracing scene sends.'
+                                ),
+                        })
                         .optional()
-                        .describe(
-                            'Warehouse destinations the alert watches. Empty watches every destination in the project, including destinations added later. The grouping must be by_result_labels with keys [destination_id].'
-                        ),
-                    email_project_members: zod
-                        .boolean()
-                        .default(platformAlertsUpdateBodySixSourceConfigOneEmailProjectMembersDefault)
-                        .describe(
-                            'Whether project members who get data pipeline error emails also get an email when this alert fires or resolves.'
-                        ),
+                        .describe('The requests the alert measures.'),
+                    condition: zod
+                        .object({
+                            measure: zod
+                                .enum(['request_count', 'error_count', 'error_rate', 'latency'])
+                                .describe(
+                                    'What the alert measures over requests: their count, the count with an error status, the share with an error status, or a latency percentile. A request is a trace root, server or consumer span.'
+                                ),
+                            percentile: zod
+                                .union([
+                                    zod.union([zod.literal(50), zod.literal(90), zod.literal(95), zod.literal(99)]),
+                                    zod.null(),
+                                ])
+                                .optional()
+                                .describe('The latency percentile. Required for latency.'),
+                            threshold: zod
+                                .number()
+                                .min(platformAlertsUpdateBodySixSourceConfigOneConditionThresholdMin)
+                                .describe(
+                                    'The bound: a count for request_count and error_count, a fraction from 0 to 1 for error_rate, milliseconds for latency.'
+                                ),
+                            threshold_operator: zod
+                                .enum(['above', 'below'])
+                                .describe('Whether the alert fires above or below it.'),
+                            window_minutes: zod
+                                .union([
+                                    zod.literal(5),
+                                    zod.literal(10),
+                                    zod.literal(15),
+                                    zod.literal(30),
+                                    zod.literal(60),
+                                ])
+                                .describe('Time window in minutes that each check measures.'),
+                        })
+                        .describe('The bound the measure is checked against.'),
                 })
-                .describe(
-                    'Settings for a warehouse_destination alert. The bound the alert is evaluated against is under condition.'
-                ),
+                .describe('Settings for a traces alert. The bound the alert is evaluated against is under condition.'),
             grouping: zod
                 .object({
                     mode: zod
@@ -2351,7 +2524,7 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
     zod
         .object({
             source_kind: zod
-                .enum(['warehouse_source'])
+                .enum(['warehouse_destination'])
                 .describe(
                     'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
                 ),
@@ -2359,24 +2532,12 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
             enabled: zod.boolean().describe('Whether the alert is evaluated on schedule.'),
             source_config: zod
                 .object({
-                    source_ids: zod
+                    destination_ids: zod
                         .array(zod.uuid())
-                        .max(platformAlertsUpdateBodySevenSourceConfigOneSourceIdsMax)
+                        .max(platformAlertsUpdateBodySevenSourceConfigOneDestinationIdsMax)
                         .optional()
                         .describe(
-                            'Warehouse sources the alert watches. Empty watches every source in the project, including sources added later.'
-                        ),
-                    group_by: zod
-                        .enum(['schema', 'source'])
-                        .default(platformAlertsUpdateBodySevenSourceConfigOneGroupByDefault)
-                        .describe(
-                            'schema keeps one alert instance, and sends one message, per failing table. source keeps one per source, whatever number of its tables fail. The grouping must be by_result_labels with keys [schema_id] or [source_id] to match.'
-                        ),
-                    include_billing_limits: zod
-                        .boolean()
-                        .default(platformAlertsUpdateBodySevenSourceConfigOneIncludeBillingLimitsDefault)
-                        .describe(
-                            "Whether a table that stops syncing at the project's billing limit also fires the alert."
+                            'Warehouse destinations the alert watches. Empty watches every destination in the project, including destinations added later. The grouping must be by_result_labels with keys [destination_id].'
                         ),
                     email_project_members: zod
                         .boolean()
@@ -2386,7 +2547,7 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
                         ),
                 })
                 .describe(
-                    'Settings for a warehouse_source alert. The bound the alert is evaluated against is under condition.'
+                    'Settings for a warehouse_destination alert. The bound the alert is evaluated against is under condition.'
                 ),
             grouping: zod
                 .object({
@@ -2485,6 +2646,143 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
                 ),
         })
         .describe('The settings an edit can change. Each source kind subclasses it with a typed `source_config`.'),
+    zod
+        .object({
+            source_kind: zod
+                .enum(['warehouse_source'])
+                .describe(
+                    'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
+                ),
+            name: zod.string().max(platformAlertsUpdateBodyEightNameMax).describe('Human-readable name of the alert.'),
+            enabled: zod.boolean().describe('Whether the alert is evaluated on schedule.'),
+            source_config: zod
+                .object({
+                    source_ids: zod
+                        .array(zod.uuid())
+                        .max(platformAlertsUpdateBodyEightSourceConfigOneSourceIdsMax)
+                        .optional()
+                        .describe(
+                            'Warehouse sources the alert watches. Empty watches every source in the project, including sources added later.'
+                        ),
+                    group_by: zod
+                        .enum(['schema', 'source'])
+                        .default(platformAlertsUpdateBodyEightSourceConfigOneGroupByDefault)
+                        .describe(
+                            'schema keeps one alert instance, and sends one message, per failing table. source keeps one per source, whatever number of its tables fail. The grouping must be by_result_labels with keys [schema_id] or [source_id] to match.'
+                        ),
+                    include_billing_limits: zod
+                        .boolean()
+                        .default(platformAlertsUpdateBodyEightSourceConfigOneIncludeBillingLimitsDefault)
+                        .describe(
+                            "Whether a table that stops syncing at the project's billing limit also fires the alert."
+                        ),
+                    email_project_members: zod
+                        .boolean()
+                        .default(platformAlertsUpdateBodyEightSourceConfigOneEmailProjectMembersDefault)
+                        .describe(
+                            'Whether project members who get data pipeline error emails also get an email when this alert fires or resolves.'
+                        ),
+                })
+                .describe(
+                    'Settings for a warehouse_source alert. The bound the alert is evaluated against is under condition.'
+                ),
+            grouping: zod
+                .object({
+                    mode: zod
+                        .enum(['single', 'by_result_labels'])
+                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .describe(
+                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                        ),
+                    keys: zod
+                        .array(zod.string())
+                        .optional()
+                        .describe(
+                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                        ),
+                    max_instances: zod
+                        .number()
+                        .min(1)
+                        .max(platformAlertsUpdateBodyEightGroupingOneMaxInstancesMax)
+                        .default(platformAlertsUpdateBodyEightGroupingOneMaxInstancesDefault)
+                        .describe(
+                            'Most instances the alert keeps at once. Groups past it are not tracked, and the last message says how many were left out.'
+                        ),
+                    on_overflow: zod
+                        .enum(['degrade_visible'])
+                        .describe('\* `degrade_visible` - Degrade visible')
+                        .default(platformAlertsUpdateBodyEightGroupingOneOnOverflowDefault)
+                        .describe(
+                            'What happens to groups past max_instances. degrade_visible names how many were left out.\n\n\* `degrade_visible` - Degrade visible'
+                        ),
+                })
+                .describe('How the alert splits its results into instances.'),
+            schedule_restriction: zod
+                .union([
+                    zod.object({
+                        blocked_windows: zod
+                            .array(
+                                zod.object({
+                                    start: zod
+                                        .string()
+                                        .describe(
+                                            'Start time HH:MM (24-hour, project timezone). Inclusive. Each window must span ≥ 30 minutes on the local daily timeline (half-open [start, end)).'
+                                        ),
+                                    end: zod
+                                        .string()
+                                        .describe(
+                                            'End time HH:MM (24-hour). Exclusive (half-open interval). Each window must span ≥ 30 minutes locally.'
+                                        ),
+                                })
+                            )
+                            .describe(
+                                'Blocked local time windows when the alert must not run. Overlapping or identical windows are merged when saved. At most five windows before normalization; empty array clears quiet hours.'
+                            ),
+                    }),
+                    zod.null(),
+                ])
+                .describe(
+                    'Blocked local time windows (HH:MM in the project timezone) when the alert does not notify. Null means no quiet hours.'
+                ),
+            evaluation_periods: zod
+                .number()
+                .min(1)
+                .max(platformAlertsUpdateBodyEightEvaluationPeriodsMax)
+                .describe(
+                    'Number of recent checks considered when deciding to fire. Most source kinds allow up to 10; metrics alerts allow up to 1441.'
+                ),
+            datapoints_to_alarm: zod
+                .number()
+                .min(1)
+                .max(platformAlertsUpdateBodyEightDatapointsToAlarmMax)
+                .describe(
+                    'Number of breaching checks within evaluation_periods required to fire. Cannot exceed evaluation_periods.'
+                ),
+            cooldown_minutes: zod
+                .number()
+                .min(platformAlertsUpdateBodyEightCooldownMinutesMin)
+                .max(platformAlertsUpdateBodyEightCooldownMinutesMax)
+                .describe('Minimum minutes between notifications for the same alert.'),
+            send_resolved: zod
+                .boolean()
+                .optional()
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
+                ),
+            labels: zod
+                .record(zod.string(), zod.string())
+                .optional()
+                .describe(
+                    'Labels that say who owns the alert and how urgent it is, such as {\"team\": \"checkout\", \"severity\": \"critical\"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates.'
+                ),
+            annotations: zod
+                .record(zod.string(), zod.string())
+                .optional()
+                .describe(
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                ),
+        })
+        .describe('The settings an edit can change. Each source kind subclasses it with a typed `source_config`.'),
 ])
 
 /**
@@ -2493,7 +2791,9 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
  */
 export const platformAlertsPartialUpdateBodyOneNameMax = 255
 
-export const platformAlertsPartialUpdateBodyOneSourceConfigOneFiltersPropertiesMax = 20
+export const platformAlertsPartialUpdateBodyOneSourceConfigOneSavedQueryIdsMax = 100
+
+export const platformAlertsPartialUpdateBodyOneSourceConfigOneTagsMax = 100
 
 export const platformAlertsPartialUpdateBodyOneGroupingOneMaxInstancesDefault = 100
 export const platformAlertsPartialUpdateBodyOneGroupingOneMaxInstancesMax = 100
@@ -2508,16 +2808,8 @@ export const platformAlertsPartialUpdateBodyOneCooldownMinutesMax = 2147483647
 
 export const platformAlertsPartialUpdateBodyTwoNameMax = 255
 
-export const platformAlertsPartialUpdateBodyTwoSourceConfigOneConditionThresholdNameDefault = ``
-export const platformAlertsPartialUpdateBodyTwoSourceConfigOneConditionThresholdNameMax = 255
+export const platformAlertsPartialUpdateBodyTwoSourceConfigOneFiltersPropertiesMax = 20
 
-export const platformAlertsPartialUpdateBodyTwoSourceConfigOneSkipWeekendDefault = false
-export const platformAlertsPartialUpdateBodyTwoSourceConfigOneEvaluationDelayIntervalsDefault = 0
-export const platformAlertsPartialUpdateBodyTwoSourceConfigOneEvaluationDelayIntervalsMin = 0
-
-export const platformAlertsPartialUpdateBodyTwoSourceConfigOneInvestigationAgentEnabledDefault = false
-export const platformAlertsPartialUpdateBodyTwoSourceConfigOneInvestigationGatesNotificationsDefault = false
-export const platformAlertsPartialUpdateBodyTwoSourceConfigOneInvestigationInconclusiveActionDefault = `notify`
 export const platformAlertsPartialUpdateBodyTwoGroupingOneMaxInstancesDefault = 100
 export const platformAlertsPartialUpdateBodyTwoGroupingOneMaxInstancesMax = 100
 
@@ -2531,9 +2823,16 @@ export const platformAlertsPartialUpdateBodyTwoCooldownMinutesMax = 2147483647
 
 export const platformAlertsPartialUpdateBodyThreeNameMax = 255
 
-export const platformAlertsPartialUpdateBodyThreeSourceConfigOneConditionThresholdCountMin = 0
-export const platformAlertsPartialUpdateBodyThreeSourceConfigOneConditionThresholdCountMax = 2147483647
+export const platformAlertsPartialUpdateBodyThreeSourceConfigOneConditionThresholdNameDefault = ``
+export const platformAlertsPartialUpdateBodyThreeSourceConfigOneConditionThresholdNameMax = 255
 
+export const platformAlertsPartialUpdateBodyThreeSourceConfigOneSkipWeekendDefault = false
+export const platformAlertsPartialUpdateBodyThreeSourceConfigOneEvaluationDelayIntervalsDefault = 0
+export const platformAlertsPartialUpdateBodyThreeSourceConfigOneEvaluationDelayIntervalsMin = 0
+
+export const platformAlertsPartialUpdateBodyThreeSourceConfigOneInvestigationAgentEnabledDefault = false
+export const platformAlertsPartialUpdateBodyThreeSourceConfigOneInvestigationGatesNotificationsDefault = false
+export const platformAlertsPartialUpdateBodyThreeSourceConfigOneInvestigationInconclusiveActionDefault = `notify`
 export const platformAlertsPartialUpdateBodyThreeGroupingOneMaxInstancesDefault = 100
 export const platformAlertsPartialUpdateBodyThreeGroupingOneMaxInstancesMax = 100
 
@@ -2547,9 +2846,9 @@ export const platformAlertsPartialUpdateBodyThreeCooldownMinutesMax = 2147483647
 
 export const platformAlertsPartialUpdateBodyFourNameMax = 255
 
-export const platformAlertsPartialUpdateBodyFourSourceConfigOneQueryMax = 10000
+export const platformAlertsPartialUpdateBodyFourSourceConfigOneConditionThresholdCountMin = 0
+export const platformAlertsPartialUpdateBodyFourSourceConfigOneConditionThresholdCountMax = 2147483647
 
-export const platformAlertsPartialUpdateBodyFourSourceConfigOneConditionKindDefault = `threshold`
 export const platformAlertsPartialUpdateBodyFourGroupingOneMaxInstancesDefault = 100
 export const platformAlertsPartialUpdateBodyFourGroupingOneMaxInstancesMax = 100
 
@@ -2563,8 +2862,9 @@ export const platformAlertsPartialUpdateBodyFourCooldownMinutesMax = 2147483647
 
 export const platformAlertsPartialUpdateBodyFiveNameMax = 255
 
-export const platformAlertsPartialUpdateBodyFiveSourceConfigOneConditionThresholdMin = 0
+export const platformAlertsPartialUpdateBodyFiveSourceConfigOneQueryMax = 10000
 
+export const platformAlertsPartialUpdateBodyFiveSourceConfigOneConditionKindDefault = `threshold`
 export const platformAlertsPartialUpdateBodyFiveGroupingOneMaxInstancesDefault = 100
 export const platformAlertsPartialUpdateBodyFiveGroupingOneMaxInstancesMax = 100
 
@@ -2578,9 +2878,8 @@ export const platformAlertsPartialUpdateBodyFiveCooldownMinutesMax = 2147483647
 
 export const platformAlertsPartialUpdateBodySixNameMax = 255
 
-export const platformAlertsPartialUpdateBodySixSourceConfigOneDestinationIdsMax = 100
+export const platformAlertsPartialUpdateBodySixSourceConfigOneConditionThresholdMin = 0
 
-export const platformAlertsPartialUpdateBodySixSourceConfigOneEmailProjectMembersDefault = false
 export const platformAlertsPartialUpdateBodySixGroupingOneMaxInstancesDefault = 100
 export const platformAlertsPartialUpdateBodySixGroupingOneMaxInstancesMax = 100
 
@@ -2594,10 +2893,8 @@ export const platformAlertsPartialUpdateBodySixCooldownMinutesMax = 2147483647
 
 export const platformAlertsPartialUpdateBodySevenNameMax = 255
 
-export const platformAlertsPartialUpdateBodySevenSourceConfigOneSourceIdsMax = 100
+export const platformAlertsPartialUpdateBodySevenSourceConfigOneDestinationIdsMax = 100
 
-export const platformAlertsPartialUpdateBodySevenSourceConfigOneGroupByDefault = `source`
-export const platformAlertsPartialUpdateBodySevenSourceConfigOneIncludeBillingLimitsDefault = false
 export const platformAlertsPartialUpdateBodySevenSourceConfigOneEmailProjectMembersDefault = false
 export const platformAlertsPartialUpdateBodySevenGroupingOneMaxInstancesDefault = 100
 export const platformAlertsPartialUpdateBodySevenGroupingOneMaxInstancesMax = 100
@@ -2610,11 +2907,29 @@ export const platformAlertsPartialUpdateBodySevenDatapointsToAlarmMax = 1441
 export const platformAlertsPartialUpdateBodySevenCooldownMinutesMin = 0
 export const platformAlertsPartialUpdateBodySevenCooldownMinutesMax = 2147483647
 
+export const platformAlertsPartialUpdateBodyEightNameMax = 255
+
+export const platformAlertsPartialUpdateBodyEightSourceConfigOneSourceIdsMax = 100
+
+export const platformAlertsPartialUpdateBodyEightSourceConfigOneGroupByDefault = `source`
+export const platformAlertsPartialUpdateBodyEightSourceConfigOneIncludeBillingLimitsDefault = false
+export const platformAlertsPartialUpdateBodyEightSourceConfigOneEmailProjectMembersDefault = false
+export const platformAlertsPartialUpdateBodyEightGroupingOneMaxInstancesDefault = 100
+export const platformAlertsPartialUpdateBodyEightGroupingOneMaxInstancesMax = 100
+
+export const platformAlertsPartialUpdateBodyEightGroupingOneOnOverflowDefault = `degrade_visible`
+export const platformAlertsPartialUpdateBodyEightEvaluationPeriodsMax = 1441
+
+export const platformAlertsPartialUpdateBodyEightDatapointsToAlarmMax = 1441
+
+export const platformAlertsPartialUpdateBodyEightCooldownMinutesMin = 0
+export const platformAlertsPartialUpdateBodyEightCooldownMinutesMax = 2147483647
+
 export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
     zod
         .object({
             source_kind: zod
-                .enum(['error_tracking'])
+                .enum(['data_modeling'])
                 .describe(
                     'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
                 ),
@@ -2626,32 +2941,22 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
             enabled: zod.boolean().optional().describe('Whether the alert is evaluated on schedule.'),
             source_config: zod
                 .object({
-                    filters: zod
-                        .object({
-                            properties: zod
-                                .array(zod.record(zod.string(), zod.unknown()))
-                                .max(platformAlertsPartialUpdateBodyOneSourceConfigOneFiltersPropertiesMax)
-                                .optional()
-                                .describe(
-                                    'Property filters on the exception event. Every filter must match. At most 20 filters.'
-                                ),
-                        })
+                    saved_query_ids: zod
+                        .array(zod.uuid())
+                        .max(platformAlertsPartialUpdateBodyOneSourceConfigOneSavedQueryIdsMax)
                         .optional()
-                        .describe('The issues and exceptions the alert announces.'),
-                    condition: zod
-                        .object({
-                            triggers: zod
-                                .array(zod.enum(['issue_created', 'issue_reopened', 'issue_assigned']))
-                                .min(1)
-                                .describe(
-                                    'The issue changes the alert announces. Each matching change is announced once.'
-                                ),
-                        })
-                        .describe('The issue changes the alert announces.'),
+                        .describe(
+                            'Views the alert watches. With no views and no tags, the alert watches every materialized view in the project, including views added later.'
+                        ),
+                    tags: zod
+                        .array(zod.string())
+                        .max(platformAlertsPartialUpdateBodyOneSourceConfigOneTagsMax)
+                        .optional()
+                        .describe('The alert also watches every view with any of these tags. Case is ignored.'),
                 })
                 .optional()
                 .describe(
-                    'Settings for a error_tracking alert. The bound the alert is evaluated against is under condition.'
+                    'Settings for a data_modeling alert. The bound the alert is evaluated against is under condition.'
                 ),
             grouping: zod
                 .object({
@@ -2758,7 +3063,7 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
     zod
         .object({
             source_kind: zod
-                .enum(['insight'])
+                .enum(['error_tracking'])
                 .describe(
                     'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
                 ),
@@ -2770,104 +3075,33 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
             enabled: zod.boolean().optional().describe('Whether the alert is evaluated on schedule.'),
             source_config: zod
                 .object({
-                    insight_id: zod
-                        .number()
-                        .describe('The insight the alert checks. It cannot change through this API.'),
-                    condition: zod
+                    filters: zod
                         .object({
-                            threshold: zod
-                                .union([
-                                    zod.object({
-                                        bounds: zod
-                                            .union([
-                                                zod.object({
-                                                    lower: zod
-                                                        .union([zod.number(), zod.null()])
-                                                        .optional()
-                                                        .describe(
-                                                            'Alert fires when the value drops below this number.'
-                                                        ),
-                                                    upper: zod
-                                                        .union([zod.number(), zod.null()])
-                                                        .optional()
-                                                        .describe('Alert fires when the value exceeds this number.'),
-                                                }),
-                                                zod.null(),
-                                            ])
-                                            .optional(),
-                                        type: zod
-                                            .enum(['absolute', 'percentage'])
-                                            .describe(
-                                                'Whether bounds are compared as absolute values or as percentage change from the previous interval.'
-                                            ),
-                                    }),
-                                    zod.null(),
-                                ])
-                                .describe(
-                                    "The bounds the insight's value is checked against, absolute or as a percentage change."
-                                ),
-                            comparison: zod
-                                .object({
-                                    type: zod.enum(['absolute_value', 'relative_increase', 'relative_decrease']),
-                                })
-                                .describe(
-                                    'How the value is compared: as it is, or as an increase or decrease from the previous interval.'
-                                ),
-                            threshold_name: zod
-                                .string()
-                                .max(platformAlertsPartialUpdateBodyTwoSourceConfigOneConditionThresholdNameMax)
-                                .default(platformAlertsPartialUpdateBodyTwoSourceConfigOneConditionThresholdNameDefault)
-                                .describe("The threshold's name, shown with its bounds on the insight."),
-                            detector: zod
-                                .union([zod.record(zod.string(), zod.unknown()), zod.null()])
+                            properties: zod
+                                .array(zod.record(zod.string(), zod.unknown()))
+                                .max(platformAlertsPartialUpdateBodyTwoSourceConfigOneFiltersPropertiesMax)
                                 .optional()
                                 .describe(
-                                    "The anomaly detector the alert uses in place of its threshold, or null for a threshold alert. It can't change through this API."
+                                    'Property filters on the exception event. Every filter must match. At most 20 filters.'
                                 ),
                         })
-                        .describe("The bound the insight's value is checked against."),
-                    config: zod
-                        .union([zod.record(zod.string(), zod.unknown()), zod.null()])
                         .optional()
-                        .describe(
-                            "Which part of the insight the alert reads, such as the series and whether the current interval counts. It can't change through this API."
-                        ),
-                    skip_weekend: zod
-                        .boolean()
-                        .default(platformAlertsPartialUpdateBodyTwoSourceConfigOneSkipWeekendDefault)
-                        .describe("Whether checks skip Saturdays and Sundays. It can't change through this API."),
-                    evaluation_delay_intervals: zod
-                        .number()
-                        .min(platformAlertsPartialUpdateBodyTwoSourceConfigOneEvaluationDelayIntervalsMin)
-                        .default(platformAlertsPartialUpdateBodyTwoSourceConfigOneEvaluationDelayIntervalsDefault)
-                        .describe(
-                            "How many of the most recent intervals a check leaves out, so late data can arrive. It can't change through this API."
-                        ),
-                    investigation_agent_enabled: zod
-                        .boolean()
-                        .default(platformAlertsPartialUpdateBodyTwoSourceConfigOneInvestigationAgentEnabledDefault)
-                        .describe(
-                            "Whether an AI agent investigates each firing of an anomaly alert. It can't change through this API."
-                        ),
-                    investigation_gates_notifications: zod
-                        .boolean()
-                        .default(
-                            platformAlertsPartialUpdateBodyTwoSourceConfigOneInvestigationGatesNotificationsDefault
-                        )
-                        .describe(
-                            "Whether a firing waits for the agent's verdict, and is dropped when the agent calls it a false positive. It can't change through this API."
-                        ),
-                    investigation_inconclusive_action: zod
-                        .enum(['notify', 'suppress'])
-                        .default(
-                            platformAlertsPartialUpdateBodyTwoSourceConfigOneInvestigationInconclusiveActionDefault
-                        )
-                        .describe(
-                            "What a waiting firing does when the agent's verdict is inconclusive. It can't change through this API."
-                        ),
+                        .describe('The issues and exceptions the alert announces.'),
+                    condition: zod
+                        .object({
+                            triggers: zod
+                                .array(zod.enum(['issue_created', 'issue_reopened', 'issue_assigned']))
+                                .min(1)
+                                .describe(
+                                    'The issue changes the alert announces. Each matching change is announced once.'
+                                ),
+                        })
+                        .describe('The issue changes the alert announces.'),
                 })
                 .optional()
-                .describe('Settings for a insight alert. The bound the alert is evaluated against is under condition.'),
+                .describe(
+                    'Settings for a error_tracking alert. The bound the alert is evaluated against is under condition.'
+                ),
             grouping: zod
                 .object({
                     mode: zod
@@ -2973,7 +3207,7 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
     zod
         .object({
             source_kind: zod
-                .enum(['logs'])
+                .enum(['insight'])
                 .describe(
                     'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
                 ),
@@ -2985,60 +3219,106 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
             enabled: zod.boolean().optional().describe('Whether the alert is evaluated on schedule.'),
             source_config: zod
                 .object({
-                    filters: zod
+                    insight_id: zod
+                        .number()
+                        .describe('The insight the alert checks. It cannot change through this API.'),
+                    condition: zod
                         .object({
-                            filterGroup: zod
+                            threshold: zod
                                 .union([
                                     zod.object({
-                                        type: zod.enum(['AND', 'OR']),
-                                        values: zod.array(
-                                            zod
-                                                .record(zod.string(), zod.unknown())
-                                                .describe(
-                                                    'Deep\/recursive schema (opaque in Zod — use TypeScript types for full shape)'
-                                                )
-                                        ),
+                                        bounds: zod
+                                            .union([
+                                                zod.object({
+                                                    lower: zod
+                                                        .union([zod.number(), zod.null()])
+                                                        .optional()
+                                                        .describe(
+                                                            'Alert fires when the value drops below this number.'
+                                                        ),
+                                                    upper: zod
+                                                        .union([zod.number(), zod.null()])
+                                                        .optional()
+                                                        .describe('Alert fires when the value exceeds this number.'),
+                                                }),
+                                                zod.null(),
+                                            ])
+                                            .optional(),
+                                        type: zod
+                                            .enum(['absolute', 'percentage'])
+                                            .describe(
+                                                'Whether bounds are compared as absolute values or as percentage change from the previous interval.'
+                                            ),
                                     }),
                                     zod.null(),
                                 ])
-                                .optional(),
-                            serviceNames: zod.union([zod.array(zod.string()), zod.null()]).optional(),
-                            severityLevels: zod
-                                .union([
-                                    zod.array(zod.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal'])),
-                                    zod.null(),
-                                ])
-                                .optional(),
-                        })
-                        .describe(
-                            'The logs the alert counts: severityLevels, serviceNames, or a filterGroup of property filters. An enabled alert needs at least one.'
-                        ),
-                    condition: zod
-                        .object({
-                            threshold_count: zod
-                                .number()
-                                .min(platformAlertsPartialUpdateBodyThreeSourceConfigOneConditionThresholdCountMin)
-                                .max(platformAlertsPartialUpdateBodyThreeSourceConfigOneConditionThresholdCountMax)
                                 .describe(
-                                    'Number of matching log entries in the window that breaches the threshold. Use 0 with the above operator to fire on any matching log.'
+                                    "The bounds the insight's value is checked against, absolute or as a percentage change."
                                 ),
-                            threshold_operator: zod
-                                .enum(['above', 'below'])
-                                .describe('Whether the alert fires when the count is above or below the threshold.'),
-                            window_minutes: zod
-                                .union([
-                                    zod.literal(5),
-                                    zod.literal(10),
-                                    zod.literal(15),
-                                    zod.literal(30),
-                                    zod.literal(60),
-                                ])
-                                .describe('Time window in minutes over which logs are counted.'),
+                            comparison: zod
+                                .object({
+                                    type: zod.enum(['absolute_value', 'relative_increase', 'relative_decrease']),
+                                })
+                                .describe(
+                                    'How the value is compared: as it is, or as an increase or decrease from the previous interval.'
+                                ),
+                            threshold_name: zod
+                                .string()
+                                .max(platformAlertsPartialUpdateBodyThreeSourceConfigOneConditionThresholdNameMax)
+                                .default(
+                                    platformAlertsPartialUpdateBodyThreeSourceConfigOneConditionThresholdNameDefault
+                                )
+                                .describe("The threshold's name, shown with its bounds on the insight."),
+                            detector: zod
+                                .union([zod.record(zod.string(), zod.unknown()), zod.null()])
+                                .optional()
+                                .describe(
+                                    "The anomaly detector the alert uses in place of its threshold, or null for a threshold alert. It can't change through this API."
+                                ),
                         })
-                        .describe('The bound the count is checked against.'),
+                        .describe("The bound the insight's value is checked against."),
+                    config: zod
+                        .union([zod.record(zod.string(), zod.unknown()), zod.null()])
+                        .optional()
+                        .describe(
+                            "Which part of the insight the alert reads, such as the series and whether the current interval counts. It can't change through this API."
+                        ),
+                    skip_weekend: zod
+                        .boolean()
+                        .default(platformAlertsPartialUpdateBodyThreeSourceConfigOneSkipWeekendDefault)
+                        .describe("Whether checks skip Saturdays and Sundays. It can't change through this API."),
+                    evaluation_delay_intervals: zod
+                        .number()
+                        .min(platformAlertsPartialUpdateBodyThreeSourceConfigOneEvaluationDelayIntervalsMin)
+                        .default(platformAlertsPartialUpdateBodyThreeSourceConfigOneEvaluationDelayIntervalsDefault)
+                        .describe(
+                            "How many of the most recent intervals a check leaves out, so late data can arrive. It can't change through this API."
+                        ),
+                    investigation_agent_enabled: zod
+                        .boolean()
+                        .default(platformAlertsPartialUpdateBodyThreeSourceConfigOneInvestigationAgentEnabledDefault)
+                        .describe(
+                            "Whether an AI agent investigates each firing of an anomaly alert. It can't change through this API."
+                        ),
+                    investigation_gates_notifications: zod
+                        .boolean()
+                        .default(
+                            platformAlertsPartialUpdateBodyThreeSourceConfigOneInvestigationGatesNotificationsDefault
+                        )
+                        .describe(
+                            "Whether a firing waits for the agent's verdict, and is dropped when the agent calls it a false positive. It can't change through this API."
+                        ),
+                    investigation_inconclusive_action: zod
+                        .enum(['notify', 'suppress'])
+                        .default(
+                            platformAlertsPartialUpdateBodyThreeSourceConfigOneInvestigationInconclusiveActionDefault
+                        )
+                        .describe(
+                            "What a waiting firing does when the agent's verdict is inconclusive. It can't change through this API."
+                        ),
                 })
                 .optional()
-                .describe('Settings for a logs alert. The bound the alert is evaluated against is under condition.'),
+                .describe('Settings for a insight alert. The bound the alert is evaluated against is under condition.'),
             grouping: zod
                 .object({
                     mode: zod
@@ -3144,7 +3424,7 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
     zod
         .object({
             source_kind: zod
-                .enum(['metrics'])
+                .enum(['logs'])
                 .describe(
                     'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
                 ),
@@ -3156,34 +3436,60 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
             enabled: zod.boolean().optional().describe('Whether the alert is evaluated on schedule.'),
             source_config: zod
                 .object({
-                    query: zod
-                        .string()
-                        .min(1)
-                        .max(platformAlertsPartialUpdateBodyFourSourceConfigOneQueryMax)
+                    filters: zod
+                        .object({
+                            filterGroup: zod
+                                .union([
+                                    zod.object({
+                                        type: zod.enum(['AND', 'OR']),
+                                        values: zod.array(
+                                            zod
+                                                .record(zod.string(), zod.unknown())
+                                                .describe(
+                                                    'Deep\/recursive schema (opaque in Zod — use TypeScript types for full shape)'
+                                                )
+                                        ),
+                                    }),
+                                    zod.null(),
+                                ])
+                                .optional(),
+                            serviceNames: zod.union([zod.array(zod.string()), zod.null()]).optional(),
+                            severityLevels: zod
+                                .union([
+                                    zod.array(zod.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal'])),
+                                    zod.null(),
+                                ])
+                                .optional(),
+                        })
                         .describe(
-                            "A PromQL expression over this project's metrics. Each series it returns is one group. For a threshold condition, leave the comparison out of the expression."
+                            'The logs the alert counts: severityLevels, serviceNames, or a filterGroup of property filters. An enabled alert needs at least one.'
                         ),
                     condition: zod
                         .object({
-                            kind: zod
-                                .enum(['threshold', 'present'])
-                                .default(platformAlertsPartialUpdateBodyFourSourceConfigOneConditionKindDefault)
+                            threshold_count: zod
+                                .number()
+                                .min(platformAlertsPartialUpdateBodyFourSourceConfigOneConditionThresholdCountMin)
+                                .max(platformAlertsPartialUpdateBodyFourSourceConfigOneConditionThresholdCountMax)
                                 .describe(
-                                    "threshold compares each series' latest value with `threshold`. present fires for every series the query returns, for a query that already filters to the series in breach."
+                                    'Number of matching log entries in the window that breaches the threshold. Use 0 with the above operator to fire on any matching log.'
                                 ),
-                            operator: zod
-                                .union([zod.enum(['gt', 'gte', 'lt', 'lte', 'eq', 'ne']), zod.null()])
-                                .optional()
-                                .describe("How a series' value compares with `threshold`. Required for a threshold."),
-                            threshold: zod
-                                .union([zod.number(), zod.null()])
-                                .optional()
-                                .describe('The value a series is compared with. Required for a threshold.'),
+                            threshold_operator: zod
+                                .enum(['above', 'below'])
+                                .describe('Whether the alert fires when the count is above or below the threshold.'),
+                            window_minutes: zod
+                                .union([
+                                    zod.literal(5),
+                                    zod.literal(10),
+                                    zod.literal(15),
+                                    zod.literal(30),
+                                    zod.literal(60),
+                                ])
+                                .describe('Time window in minutes over which logs are counted.'),
                         })
-                        .describe('When a series is in breach.'),
+                        .describe('The bound the count is checked against.'),
                 })
                 .optional()
-                .describe('Settings for a metrics alert. The bound the alert is evaluated against is under condition.'),
+                .describe('Settings for a logs alert. The bound the alert is evaluated against is under condition.'),
             grouping: zod
                 .object({
                     mode: zod
@@ -3284,19 +3590,12 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
                 .describe(
                     'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
                 ),
-            check_interval_minutes: zod
-                .number()
-                .min(1)
-                .optional()
-                .describe(
-                    'Minutes between scheduled checks. One of: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60. Defaults to 1 on a create. An edit that leaves it out keeps the stored value.'
-                ),
         })
         .describe('The settings an edit can change. Each source kind subclasses it with a typed `source_config`.'),
     zod
         .object({
             source_kind: zod
-                .enum(['traces'])
+                .enum(['metrics'])
                 .describe(
                     'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
                 ),
@@ -3308,70 +3607,34 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
             enabled: zod.boolean().optional().describe('Whether the alert is evaluated on schedule.'),
             source_config: zod
                 .object({
-                    filters: zod
-                        .object({
-                            serviceNames: zod
-                                .array(zod.string())
-                                .optional()
-                                .describe('Services whose requests the alert measures.'),
-                            filterGroup: zod
-                                .union([
-                                    zod.object({
-                                        type: zod.enum(['AND', 'OR']),
-                                        values: zod.array(
-                                            zod
-                                                .record(zod.string(), zod.unknown())
-                                                .describe(
-                                                    'Deep\/recursive schema (opaque in Zod — use TypeScript types for full shape)'
-                                                )
-                                        ),
-                                    }),
-                                    zod.null(),
-                                ])
-                                .optional()
-                                .describe(
-                                    'Span, span attribute and resource attribute filters, as the tracing scene sends.'
-                                ),
-                        })
-                        .optional()
-                        .describe('The requests the alert measures.'),
+                    query: zod
+                        .string()
+                        .min(1)
+                        .max(platformAlertsPartialUpdateBodyFiveSourceConfigOneQueryMax)
+                        .describe(
+                            "A PromQL expression over this project's metrics. Each series it returns is one group. For a threshold condition, leave the comparison out of the expression."
+                        ),
                     condition: zod
                         .object({
-                            measure: zod
-                                .enum(['request_count', 'error_count', 'error_rate', 'latency'])
+                            kind: zod
+                                .enum(['threshold', 'present'])
+                                .default(platformAlertsPartialUpdateBodyFiveSourceConfigOneConditionKindDefault)
                                 .describe(
-                                    'What the alert measures over requests: their count, the count with an error status, the share with an error status, or a latency percentile. A request is a trace root, server or consumer span.'
+                                    "threshold compares each series' latest value with `threshold`. present fires for every series the query returns, for a query that already filters to the series in breach."
                                 ),
-                            percentile: zod
-                                .union([
-                                    zod.union([zod.literal(50), zod.literal(90), zod.literal(95), zod.literal(99)]),
-                                    zod.null(),
-                                ])
+                            operator: zod
+                                .union([zod.enum(['gt', 'gte', 'lt', 'lte', 'eq', 'ne']), zod.null()])
                                 .optional()
-                                .describe('The latency percentile. Required for latency.'),
+                                .describe("How a series' value compares with `threshold`. Required for a threshold."),
                             threshold: zod
-                                .number()
-                                .min(platformAlertsPartialUpdateBodyFiveSourceConfigOneConditionThresholdMin)
-                                .describe(
-                                    'The bound: a count for request_count and error_count, a fraction from 0 to 1 for error_rate, milliseconds for latency.'
-                                ),
-                            threshold_operator: zod
-                                .enum(['above', 'below'])
-                                .describe('Whether the alert fires above or below it.'),
-                            window_minutes: zod
-                                .union([
-                                    zod.literal(5),
-                                    zod.literal(10),
-                                    zod.literal(15),
-                                    zod.literal(30),
-                                    zod.literal(60),
-                                ])
-                                .describe('Time window in minutes that each check measures.'),
+                                .union([zod.number(), zod.null()])
+                                .optional()
+                                .describe('The value a series is compared with. Required for a threshold.'),
                         })
-                        .describe('The bound the measure is checked against.'),
+                        .describe('When a series is in breach.'),
                 })
                 .optional()
-                .describe('Settings for a traces alert. The bound the alert is evaluated against is under condition.'),
+                .describe('Settings for a metrics alert. The bound the alert is evaluated against is under condition.'),
             grouping: zod
                 .object({
                     mode: zod
@@ -3472,12 +3735,19 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
                 .describe(
                     'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
                 ),
+            check_interval_minutes: zod
+                .number()
+                .min(1)
+                .optional()
+                .describe(
+                    'Minutes between scheduled checks. One of: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60. Defaults to 1 on a create. An edit that leaves it out keeps the stored value.'
+                ),
         })
         .describe('The settings an edit can change. Each source kind subclasses it with a typed `source_config`.'),
     zod
         .object({
             source_kind: zod
-                .enum(['warehouse_destination'])
+                .enum(['traces'])
                 .describe(
                     'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
                 ),
@@ -3489,24 +3759,70 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
             enabled: zod.boolean().optional().describe('Whether the alert is evaluated on schedule.'),
             source_config: zod
                 .object({
-                    destination_ids: zod
-                        .array(zod.uuid())
-                        .max(platformAlertsPartialUpdateBodySixSourceConfigOneDestinationIdsMax)
+                    filters: zod
+                        .object({
+                            serviceNames: zod
+                                .array(zod.string())
+                                .optional()
+                                .describe('Services whose requests the alert measures.'),
+                            filterGroup: zod
+                                .union([
+                                    zod.object({
+                                        type: zod.enum(['AND', 'OR']),
+                                        values: zod.array(
+                                            zod
+                                                .record(zod.string(), zod.unknown())
+                                                .describe(
+                                                    'Deep\/recursive schema (opaque in Zod — use TypeScript types for full shape)'
+                                                )
+                                        ),
+                                    }),
+                                    zod.null(),
+                                ])
+                                .optional()
+                                .describe(
+                                    'Span, span attribute and resource attribute filters, as the tracing scene sends.'
+                                ),
+                        })
                         .optional()
-                        .describe(
-                            'Warehouse destinations the alert watches. Empty watches every destination in the project, including destinations added later. The grouping must be by_result_labels with keys [destination_id].'
-                        ),
-                    email_project_members: zod
-                        .boolean()
-                        .default(platformAlertsPartialUpdateBodySixSourceConfigOneEmailProjectMembersDefault)
-                        .describe(
-                            'Whether project members who get data pipeline error emails also get an email when this alert fires or resolves.'
-                        ),
+                        .describe('The requests the alert measures.'),
+                    condition: zod
+                        .object({
+                            measure: zod
+                                .enum(['request_count', 'error_count', 'error_rate', 'latency'])
+                                .describe(
+                                    'What the alert measures over requests: their count, the count with an error status, the share with an error status, or a latency percentile. A request is a trace root, server or consumer span.'
+                                ),
+                            percentile: zod
+                                .union([
+                                    zod.union([zod.literal(50), zod.literal(90), zod.literal(95), zod.literal(99)]),
+                                    zod.null(),
+                                ])
+                                .optional()
+                                .describe('The latency percentile. Required for latency.'),
+                            threshold: zod
+                                .number()
+                                .min(platformAlertsPartialUpdateBodySixSourceConfigOneConditionThresholdMin)
+                                .describe(
+                                    'The bound: a count for request_count and error_count, a fraction from 0 to 1 for error_rate, milliseconds for latency.'
+                                ),
+                            threshold_operator: zod
+                                .enum(['above', 'below'])
+                                .describe('Whether the alert fires above or below it.'),
+                            window_minutes: zod
+                                .union([
+                                    zod.literal(5),
+                                    zod.literal(10),
+                                    zod.literal(15),
+                                    zod.literal(30),
+                                    zod.literal(60),
+                                ])
+                                .describe('Time window in minutes that each check measures.'),
+                        })
+                        .describe('The bound the measure is checked against.'),
                 })
                 .optional()
-                .describe(
-                    'Settings for a warehouse_destination alert. The bound the alert is evaluated against is under condition.'
-                ),
+                .describe('Settings for a traces alert. The bound the alert is evaluated against is under condition.'),
             grouping: zod
                 .object({
                     mode: zod
@@ -3612,7 +3928,7 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
     zod
         .object({
             source_kind: zod
-                .enum(['warehouse_source'])
+                .enum(['warehouse_destination'])
                 .describe(
                     'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
                 ),
@@ -3624,24 +3940,12 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
             enabled: zod.boolean().optional().describe('Whether the alert is evaluated on schedule.'),
             source_config: zod
                 .object({
-                    source_ids: zod
+                    destination_ids: zod
                         .array(zod.uuid())
-                        .max(platformAlertsPartialUpdateBodySevenSourceConfigOneSourceIdsMax)
+                        .max(platformAlertsPartialUpdateBodySevenSourceConfigOneDestinationIdsMax)
                         .optional()
                         .describe(
-                            'Warehouse sources the alert watches. Empty watches every source in the project, including sources added later.'
-                        ),
-                    group_by: zod
-                        .enum(['schema', 'source'])
-                        .default(platformAlertsPartialUpdateBodySevenSourceConfigOneGroupByDefault)
-                        .describe(
-                            'schema keeps one alert instance, and sends one message, per failing table. source keeps one per source, whatever number of its tables fail. The grouping must be by_result_labels with keys [schema_id] or [source_id] to match.'
-                        ),
-                    include_billing_limits: zod
-                        .boolean()
-                        .default(platformAlertsPartialUpdateBodySevenSourceConfigOneIncludeBillingLimitsDefault)
-                        .describe(
-                            "Whether a table that stops syncing at the project's billing limit also fires the alert."
+                            'Warehouse destinations the alert watches. Empty watches every destination in the project, including destinations added later. The grouping must be by_result_labels with keys [destination_id].'
                         ),
                     email_project_members: zod
                         .boolean()
@@ -3652,7 +3956,7 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
                 })
                 .optional()
                 .describe(
-                    'Settings for a warehouse_source alert. The bound the alert is evaluated against is under condition.'
+                    'Settings for a warehouse_destination alert. The bound the alert is evaluated against is under condition.'
                 ),
             grouping: zod
                 .object({
@@ -3734,6 +4038,153 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
                 .number()
                 .min(platformAlertsPartialUpdateBodySevenCooldownMinutesMin)
                 .max(platformAlertsPartialUpdateBodySevenCooldownMinutesMax)
+                .optional()
+                .describe('Minimum minutes between notifications for the same alert.'),
+            send_resolved: zod
+                .boolean()
+                .optional()
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
+                ),
+            labels: zod
+                .record(zod.string(), zod.string())
+                .optional()
+                .describe(
+                    'Labels that say who owns the alert and how urgent it is, such as {\"team\": \"checkout\", \"severity\": \"critical\"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates.'
+                ),
+            annotations: zod
+                .record(zod.string(), zod.string())
+                .optional()
+                .describe(
+                    'Context for whoever responds, such as {\"runbook_url\": \"https:\/\/...\"}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https:\/\/.'
+                ),
+        })
+        .describe('The settings an edit can change. Each source kind subclasses it with a typed `source_config`.'),
+    zod
+        .object({
+            source_kind: zod
+                .enum(['warehouse_source'])
+                .describe(
+                    'Product whose data the alert evaluates. It cannot change, so it must match the stored value.'
+                ),
+            name: zod
+                .string()
+                .max(platformAlertsPartialUpdateBodyEightNameMax)
+                .optional()
+                .describe('Human-readable name of the alert.'),
+            enabled: zod.boolean().optional().describe('Whether the alert is evaluated on schedule.'),
+            source_config: zod
+                .object({
+                    source_ids: zod
+                        .array(zod.uuid())
+                        .max(platformAlertsPartialUpdateBodyEightSourceConfigOneSourceIdsMax)
+                        .optional()
+                        .describe(
+                            'Warehouse sources the alert watches. Empty watches every source in the project, including sources added later.'
+                        ),
+                    group_by: zod
+                        .enum(['schema', 'source'])
+                        .default(platformAlertsPartialUpdateBodyEightSourceConfigOneGroupByDefault)
+                        .describe(
+                            'schema keeps one alert instance, and sends one message, per failing table. source keeps one per source, whatever number of its tables fail. The grouping must be by_result_labels with keys [schema_id] or [source_id] to match.'
+                        ),
+                    include_billing_limits: zod
+                        .boolean()
+                        .default(platformAlertsPartialUpdateBodyEightSourceConfigOneIncludeBillingLimitsDefault)
+                        .describe(
+                            "Whether a table that stops syncing at the project's billing limit also fires the alert."
+                        ),
+                    email_project_members: zod
+                        .boolean()
+                        .default(platformAlertsPartialUpdateBodyEightSourceConfigOneEmailProjectMembersDefault)
+                        .describe(
+                            'Whether project members who get data pipeline error emails also get an email when this alert fires or resolves.'
+                        ),
+                })
+                .optional()
+                .describe(
+                    'Settings for a warehouse_source alert. The bound the alert is evaluated against is under condition.'
+                ),
+            grouping: zod
+                .object({
+                    mode: zod
+                        .enum(['single', 'by_result_labels'])
+                        .describe('\* `single` - Single\n\* `by_result_labels` - By result labels')
+                        .describe(
+                            'single keeps one instance for the whole alert. by_result_labels keeps one instance per distinct value of the labels in keys, so each group fires and resolves on its own.\n\n\* `single` - Single\n\* `by_result_labels` - By result labels'
+                        ),
+                    keys: zod
+                        .array(zod.string())
+                        .optional()
+                        .describe(
+                            'Result labels whose values make a group, such as service_name. Empty for mode single, required for by_result_labels. Changing them deletes the existing instances and closes their notification threads without a message.'
+                        ),
+                    max_instances: zod
+                        .number()
+                        .min(1)
+                        .max(platformAlertsPartialUpdateBodyEightGroupingOneMaxInstancesMax)
+                        .default(platformAlertsPartialUpdateBodyEightGroupingOneMaxInstancesDefault)
+                        .describe(
+                            'Most instances the alert keeps at once. Groups past it are not tracked, and the last message says how many were left out.'
+                        ),
+                    on_overflow: zod
+                        .enum(['degrade_visible'])
+                        .describe('\* `degrade_visible` - Degrade visible')
+                        .default(platformAlertsPartialUpdateBodyEightGroupingOneOnOverflowDefault)
+                        .describe(
+                            'What happens to groups past max_instances. degrade_visible names how many were left out.\n\n\* `degrade_visible` - Degrade visible'
+                        ),
+                })
+                .optional()
+                .describe('How the alert splits its results into instances.'),
+            schedule_restriction: zod
+                .union([
+                    zod.object({
+                        blocked_windows: zod
+                            .array(
+                                zod.object({
+                                    start: zod
+                                        .string()
+                                        .describe(
+                                            'Start time HH:MM (24-hour, project timezone). Inclusive. Each window must span ≥ 30 minutes on the local daily timeline (half-open [start, end)).'
+                                        ),
+                                    end: zod
+                                        .string()
+                                        .describe(
+                                            'End time HH:MM (24-hour). Exclusive (half-open interval). Each window must span ≥ 30 minutes locally.'
+                                        ),
+                                })
+                            )
+                            .describe(
+                                'Blocked local time windows when the alert must not run. Overlapping or identical windows are merged when saved. At most five windows before normalization; empty array clears quiet hours.'
+                            ),
+                    }),
+                    zod.null(),
+                ])
+                .optional()
+                .describe(
+                    'Blocked local time windows (HH:MM in the project timezone) when the alert does not notify. Null means no quiet hours.'
+                ),
+            evaluation_periods: zod
+                .number()
+                .min(1)
+                .max(platformAlertsPartialUpdateBodyEightEvaluationPeriodsMax)
+                .optional()
+                .describe(
+                    'Number of recent checks considered when deciding to fire. Most source kinds allow up to 10; metrics alerts allow up to 1441.'
+                ),
+            datapoints_to_alarm: zod
+                .number()
+                .min(1)
+                .max(platformAlertsPartialUpdateBodyEightDatapointsToAlarmMax)
+                .optional()
+                .describe(
+                    'Number of breaching checks within evaluation_periods required to fire. Cannot exceed evaluation_periods.'
+                ),
+            cooldown_minutes: zod
+                .number()
+                .min(platformAlertsPartialUpdateBodyEightCooldownMinutesMin)
+                .max(platformAlertsPartialUpdateBodyEightCooldownMinutesMax)
                 .optional()
                 .describe('Minimum minutes between notifications for the same alert.'),
             send_resolved: zod

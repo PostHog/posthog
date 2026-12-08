@@ -10,6 +10,7 @@ import { apiMutator } from '../../../../frontend/src/lib/api-orval-mutator'
  */
 import type {
     DataModelingEdgesListParams,
+    DataModelingNodesFailureAlertsListParams,
     DataModelingNodesLineageRetrieveParams,
     DataModelingNodesListParams,
     DataModelingNodesRetrieveParams,
@@ -19,6 +20,7 @@ import type {
     ModelUsageApi,
     NodeApi,
     NodeAttentionCountApi,
+    NodeFailureAlertApi,
     NodeFrequencyBoundsApi,
     NodeResumeApi,
     NodeRunApi,
@@ -239,6 +241,41 @@ export const dataModelingNodesDestroy = async (projectId: string, id: string, op
     return apiMutator<void>(getDataModelingNodesDestroyUrl(projectId, id), {
         ...options,
         method: 'DELETE',
+    })
+}
+
+export const getDataModelingNodesFailureAlertsListUrl = (
+    projectId: string,
+    id: string,
+    params?: DataModelingNodesFailureAlertsListParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/data_modeling_nodes/${id}/failure_alerts/?${stringifiedParams}`
+        : `/api/projects/${projectId}/data_modeling_nodes/${id}/failure_alerts/`
+}
+
+/**
+ * The enabled materialization failure alerts that watch this node's view.
+ */
+export const dataModelingNodesFailureAlertsList = async (
+    projectId: string,
+    id: string,
+    params?: DataModelingNodesFailureAlertsListParams,
+    options?: RequestInit
+): Promise<NodeFailureAlertApi[]> => {
+    return apiMutator<NodeFailureAlertApi[]>(getDataModelingNodesFailureAlertsListUrl(projectId, id, params), {
+        ...options,
+        method: 'GET',
     })
 }
 

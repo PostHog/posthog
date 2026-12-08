@@ -331,6 +331,15 @@ export interface PatchedNodeApi {
     readonly watching?: boolean
 }
 
+export interface NodeFailureAlertApi {
+    /** The alert's ID on the alerts platform. */
+    id: string
+    /** The alert's name. */
+    name: string
+    /** Where the alert sends: a Slack channel as #name, any other destination by its type. */
+    destinations: string[]
+}
+
 /**
  * * `15min` - 15min
  * * `30min` - 30min
@@ -670,6 +679,13 @@ export const DataModelingNodesRetrieveLookup = {
     SavedQuery: 'saved_query',
     WarehouseTable: 'warehouse_table',
 } as const
+
+export type DataModelingNodesFailureAlertsListParams = {
+    /**
+     * A search term.
+     */
+    search?: string
+}
 
 export type DataModelingNodesLineageRetrieveParams = {
     /**

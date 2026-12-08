@@ -90,6 +90,22 @@ Internal notification instances may reset silently so later changes can notify a
 The intended conversation lifetime is one thread per issue, per alert and destination, independent of those resets.
 Persistent threads across resets still require delivery support; per-issue grouping alone does not provide it.
 
+### Data modeling rollout
+
+`platform-alerts-source-data-modeling` gates materialization failure alerts: creation, reads, and their destinations.
+The `data-modeling-alert-evaluate` workflow checks each alert every 5 minutes on the evaluation queue.
+It reads each materialized view's latest ClickHouse job that finished, plus its node's suspension.
+Running, cancelled and skipped jobs are left out, so a retry neither resolves nor fires the alert.
+Each failing view is one group, keyed by `saved_query_id`, with the labels `view` and `reason` (`suspended`, `quality_blocked` or `failed`, in that order of precedence).
+An alert watches every materialized view, or only the views its `saved_query_ids` or `tags` name. Tags match without regard to case.
+An alert reports only the views its creator can view (`warehouse_view` access).
+Saving an alert, by create or by edit, makes the person saving it the creator (`edit_takes_ownership`).
+When the creator is deactivated or leaves the organization, each check fails with a message that says to edit the alert, and the alert moves to Errored or Broken.
+A view that stops failing resolves. A view that is deleted, stops materializing, or leaves the alert's scope resolves with `reason=no_longer_watched`.
+Messages carry the view's name, the reason and a link to its materialization tab. They never quote the job's error.
+These alerts have no email destination. The existing failure emails continue.
+`GET /api/projects/:team_id/data_modeling_nodes/:id/failure_alerts/` lists the enabled alerts that watch a node's view.
+
 ### Project-wide routing permissions
 
 Routing can redirect alerts from every source.

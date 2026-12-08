@@ -21,6 +21,10 @@ from products.data_modeling.backend.temporal.activities import (
     stage_queryable_files_activity,
     succeed_materialization_activity,
 )
+from products.data_modeling.backend.temporal.alert_evaluate import (
+    DataModelingAlertEvaluateWorkflow,
+    evaluate_data_modeling_alerts_activity,
+)
 from products.data_modeling.backend.temporal.workflows import (
     EnrichViewSemanticsWorkflow,
     ExecuteDAGWorkflow,
@@ -37,6 +41,8 @@ WORKFLOWS = [MaterializeViewWorkflow, ExecuteDAGWorkflow]
 # WORKFLOWS/ACTIVITIES above) so start_temporal_worker registers it only on the metadata queue.
 SEMANTIC_ENRICHMENT_WORKFLOWS = [EnrichViewSemanticsWorkflow]
 SEMANTIC_ENRICHMENT_ACTIVITIES: list[ActivityDefinition] = [enrich_view_semantics_activity]
+ALERT_EVALUATION_WORKFLOWS = [DataModelingAlertEvaluateWorkflow]
+ALERT_EVALUATION_ACTIVITIES: list[ActivityDefinition] = [evaluate_data_modeling_alerts_activity]
 ACTIVITIES: list[ActivityDefinition] = [
     check_managed_warehouse_shadow_eligibility_activity,
     check_managed_warehouse_shadow_enabled_activity,

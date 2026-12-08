@@ -47,6 +47,7 @@ __all__ = [
     "progress_saved_error",
     "saved_progress",
     "is_node_suspended",
+    "is_quality_blocked_error",
     "mark_node_suspended",
     "maybe_suspend_node_for_engine",
     "retire_orphaned_endpoint_saved_query",
@@ -65,6 +66,10 @@ CONSECUTIVE_FAILURES_TO_SUSPEND = 5
 
 # Shared with quality_block_materialization so the counter below can recognize its job rows.
 QUALITY_BLOCKED_ERROR_PREFIX = "Not published:"
+
+
+def is_quality_blocked_error(error: str | None) -> bool:
+    return error is not None and error.startswith(QUALITY_BLOCKED_ERROR_PREFIX)
 
 
 def get_previous_jobs(

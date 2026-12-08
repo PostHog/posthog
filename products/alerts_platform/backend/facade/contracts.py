@@ -42,6 +42,7 @@ class SourceKind(StrEnum):
     METRICS = "metrics"
     TRACES = "traces"
     ERROR_TRACKING = "error_tracking"
+    DATA_MODELING = "data_modeling"
 
 
 @frozen
@@ -1554,6 +1555,7 @@ class NativeAlertLifecycle:
     # False for a kind whose alerts without a source row the platform deletes but does not create
     # yet. The API then neither publishes nor accepts a create of the kind.
     creates: bool = True
+    edit_takes_ownership: bool = False
 
     def __post_init__(self) -> None:
         if not self.platform_destinations and self.remove_destinations is None:

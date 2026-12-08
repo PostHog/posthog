@@ -760,3 +760,12 @@ class TeamLineageResync:
 
     def count(self, outcome: LineageResyncOutcome) -> int:
         return sum(1 for line in self.lines if line.outcome == outcome)
+
+
+@frozen
+class CoveringAlert:
+    """An enabled materialization failure alert that watches one view, and where it sends."""
+
+    id: UUID
+    name: str
+    destinations: tuple[str, ...]

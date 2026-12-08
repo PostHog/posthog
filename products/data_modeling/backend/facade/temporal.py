@@ -10,6 +10,7 @@ Imports temporalio and the activity modules, so it must only be imported off the
 
 from posthog.temporal.common.registration import HistogramSpec, QueueBinding, TemporalRegistration
 
+from products.data_modeling.backend import temporal as data_modeling_temporal
 from products.data_modeling.backend.facade.temporal_metrics import (
     DATA_MODELING_DURATION_HISTOGRAM_BUCKETS,
     DATA_MODELING_DURATION_HISTOGRAM_METRICS,
@@ -42,6 +43,11 @@ TEMPORAL = TemporalRegistration(
         ),
         QueueBinding(
             queue_setting="DATA_MODELING_TASK_QUEUE", workflows=tuple(WORKFLOWS), activities=tuple(ACTIVITIES)
+        ),
+        QueueBinding(
+            queue_setting="ALERTS_PLATFORM_EVALUATION_TASK_QUEUE",
+            workflows=tuple(data_modeling_temporal.ALERT_EVALUATION_WORKFLOWS),
+            activities=tuple(data_modeling_temporal.ALERT_EVALUATION_ACTIVITIES),
         ),
     ),
     histograms=(

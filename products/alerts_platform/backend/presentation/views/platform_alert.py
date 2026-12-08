@@ -392,6 +392,7 @@ SOURCE_KIND_RESOURCE: dict[str, APIScopeObject] = {
     PlatformAlertConfigurationSourceKind.TRACES.value: "tracing",
     PlatformAlertConfigurationSourceKind.ERROR_TRACKING.value: "error_tracking",
     PlatformAlertConfigurationSourceKind.INSIGHT.value: "insight",
+    PlatformAlertConfigurationSourceKind.DATA_MODELING.value: "warehouse_view",
 }
 
 
@@ -833,15 +834,25 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         # The schedule is written apart from the settings, so it is not part of the edit.
         check_interval_minutes = fields.pop("check_interval_minutes", None)
 
+        spec = editable_source_configs().get(SourceKind(current.source_kind))
+        takes_ownership = spec is not None and spec.native is not None and spec.native.edit_takes_ownership
         try:
-            updated = platform_api.update_configuration(
-                team_id=team_id,
-                source_kinds=self._writable_source_kinds,
-                configuration_id=configuration_id,
-                # A partial update names only the fields it changes. The rest keep what is stored.
-                change=lambda stored: replace(stored, **fields),
-                check_interval_minutes=check_interval_minutes,
-            )
+            with transaction.atomic():
+                updated = platform_api.update_configuration(
+                    team_id=team_id,
+                    source_kinds=self._writable_source_kinds,
+                    configuration_id=configuration_id,
+                    # A partial update names only the fields it changes. The rest keep what is stored.
+                    change=lambda stored: replace(stored, **fields),
+                    check_interval_minutes=check_interval_minutes,
+                )
+                if updated is not None and takes_ownership:
+                    platform_api.assign_native_creator(
+                        team_id=team_id,
+                        source_kinds=self._writable_source_kinds,
+                        configuration_id=configuration_id,
+                        created_by_id=cast(User, request.user).id,
+                    )
         except PlatformAlertNotEditable as error:
             raise Conflict(str(error)) from error
         except InvalidPlatformAlertEdit as error:

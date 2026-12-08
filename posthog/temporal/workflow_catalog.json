@@ -445,6 +445,11 @@
     "task_queues": "DATA_WAREHOUSE_CDP_PRODUCER_TASK_QUEUE,DATA_WAREHOUSE_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "data-modeling-alert-evaluate",
+    "product": "data_modeling",
+    "task_queues": "ALERTS_PLATFORM_EVALUATION_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "data-modeling-enrich-view-semantics",
     "product": "data_modeling",
     "task_queues": "DATA_WAREHOUSE_METADATA_TASK_QUEUE"

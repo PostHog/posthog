@@ -13,6 +13,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, Throttled
 
 from posthog.api.pagination import BoundedPageNumberPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.api.tagged_item import current_tag_names
 from posthog.auth import SessionAuthentication
 from posthog.exceptions import Conflict
 from posthog.helpers.impersonation import is_impersonated
@@ -35,6 +36,7 @@ from products.data_modeling.backend.facade.api import (
     cadence_changes,
     can_describe_node,
     clear_legacy_sync_interval,
+    covering_alerts,
     delete_node,
     endpoint_link,
     failing_model_count,
@@ -207,6 +209,15 @@ class NodeFrequencyBoundsSerializer(serializers.Serializer):
     )
     options = NodeFrequencyOptionSerializer(
         many=True, help_text="Every cadence a picker may show, finest first. Empty when the node has no view."
+    )
+
+
+class NodeFailureAlertSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="The alert's ID on the alerts platform.")
+    name = serializers.CharField(help_text="The alert's name.")
+    destinations = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="Where the alert sends: a Slack channel as #name, any other destination by its type.",
     )
 
 
@@ -721,6 +732,22 @@ class NodeViewSet(
         listed = self._exclude_hidden_nodes(Node.objects.filter(team_id=self.team_id, dag_id__in=dag_ids))
         listed_ids = {str(node_id) for node_id in listed.values_list("id", flat=True)}
         return {node_id: name for node_id, name in self._readable_node_names(resolved).items() if node_id in listed_ids}
+
+    @extend_schema(responses=NodeFailureAlertSerializer(many=True))
+    @action(methods=["GET"], detail=True, pagination_class=None)
+    def failure_alerts(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
+        """The enabled materialization failure alerts that watch this node's view."""
+        self._require_warehouse_access(level="viewer", message=READ_DENIED)
+        node = self.get_object()
+        if node.saved_query is None:
+            return response.Response([])
+        alerts = covering_alerts(
+            team_id=self.team_id,
+            organization_id=self.team.organization_id,
+            saved_query_id=str(node.saved_query_id),
+            tags=current_tag_names(node.saved_query),
+        )
+        return response.Response(NodeFailureAlertSerializer(alerts, many=True).data)
 
     @extend_schema(responses=NodeFrequencyBoundsSerializer)
     @action(methods=["GET"], detail=True)
