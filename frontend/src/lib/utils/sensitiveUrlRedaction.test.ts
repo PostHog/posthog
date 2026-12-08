@@ -29,8 +29,8 @@ describe('redactSensitiveUrl', () => {
         ],
         [
             'an export file link',
-            `https://us.posthog.com/exporter/export-1.png?to%6Ben=${TOKEN}`,
-            'https://us.posthog.com/exporter/export-1.png?:query',
+            `https://us.posthog.com/exporter/export%2D1.png?to%6Ben=${TOKEN}`,
+            'https://us.posthog.com/exporter/export%2D1.png?:query',
         ],
         [
             'a reset request with a long parameter before the token',
