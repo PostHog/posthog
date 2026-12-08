@@ -10,10 +10,10 @@ import type { NoOptions, VizProps } from '../../vizTypes'
 
 export function BarListViz({ frames, onItemClick }: VizProps<NoOptions>): JSX.Element {
     const series = useMemo(() => largestFirst(categoriesFromFrames(frames)), [frames])
-    // Row labels are raw event values, such as screen names. `ph-replay-block` keeps them out of session replay and still
-    // lets autocapture record clicks on the rows.
+    // Row labels are raw event values, such as screen names, and quill also puts them in each row's `title`. These
+    // classes keep them out of session replay and out of the element chain that autocapture records.
     return (
-        <div className="BarListViz ph-replay-block">
+        <div className="BarListViz ph-replay-block ph-no-capture">
             <BarList
                 series={series}
                 onRowClick={onItemClick && ((row) => onItemClick(clickFromSeries(row)))}
