@@ -78,7 +78,7 @@ class _GatedTile:
 _MAX_REF_BYTES = 32 * 1024 * 1024
 
 
-def _gated_panels(spec: Any) -> Counter[_GatedTile]:
+def _gated_panels(spec: Any, *, capped: bool = True) -> Counter[_GatedTile]:
     shared = spec.get("panels") if isinstance(spec, dict) else None
     shared = shared if isinstance(shared, dict) else {}
     # Counted, so a second copy of a tile under the same id reads as an added tile.
@@ -120,7 +120,7 @@ def _gated_panels(spec: Any) -> Counter[_GatedTile]:
             memo_key = f"{digest}:{own_json}"
             if memo_key not in ref_products:
                 ref_bytes += size
-                if ref_bytes > _MAX_REF_BYTES:
+                if capped and ref_bytes > _MAX_REF_BYTES:
                     raise BoardSpecInvalid("The document's tiles point at shared panels too many times.")
                 ref_products[memo_key] = _panel_products({**shared[ref], **panel})
             products = ref_products[memo_key]
@@ -175,9 +175,10 @@ def check_panel_access(old_spec: Any, new_spec: Any, can_access: CanAccess) -> N
         return
     # Rows saved before a schema upgrade are compared upgraded, or every untouched gated tile would read as changed.
     try:
-        old = _gated_panels(upgrade(old_spec)) if old_spec is not None else Counter()
+        old = _gated_panels(upgrade(old_spec), capped=False) if old_spec is not None else Counter()
     except BoardSpecInvalid:
-        old = _gated_panels(old_spec)
+        # A saved board is walked uncapped, so one saved before the cap can still be saved smaller.
+        old = _gated_panels(old_spec, capped=False)
     added = {(tile.product, tile.project) for tile in _gated_panels(new_spec) - old}
     for product, project in sorted(added, key=lambda pair: (pair[0], pair[1] or 0)):
         if not can_access(product, project):
