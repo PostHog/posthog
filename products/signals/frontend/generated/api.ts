@@ -2833,8 +2833,8 @@ export const getSignalsScoutConfigPublishHandoverUrl = (
     const stringifiedParams = normalizedParams.toString()
 
     return stringifiedParams.length > 0
-        ? `/api/projects/${projectId}/signals/scout/configs/publish-handover/?${stringifiedParams}`
-        : `/api/projects/${projectId}/signals/scout/configs/publish-handover/`
+        ? `/api/projects/${projectId}/signals/scout/configs/publish_handover/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/scout/configs/publish_handover/`
 }
 
 /**

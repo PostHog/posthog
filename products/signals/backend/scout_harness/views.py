@@ -4802,7 +4802,6 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
     @action(
         detail=False,
         methods=["get"],
-        url_path="publish-handover",
         pagination_class=None,
         required_scopes=["signal_scout:read"],
     )

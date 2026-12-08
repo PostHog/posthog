@@ -2264,7 +2264,7 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
         if has_config:
             self._config()
 
-        response = self.client.get(f"{self._list_url()}publish-handover/", {"skill_name": "signals-scout-hygiene"})
+        response = self.client.get(f"{self._list_url()}publish_handover/", {"skill_name": "signals-scout-hygiene"})
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert [scout["skill_name"] for scout in response.json()["scouts"]] == expected
