@@ -83,8 +83,7 @@ IN_SCOPE_TRUE = (
     "a question. The message can be in any language."
 )
 IN_SCOPE_FALSE = (
-    "Anything else: a message that mentions any bot or app, including a bot other than this assistant; an "
-    "announcement, a status update, a statement or an opinion that is not of a kind the channel "
+    "Anything else: an announcement, a status update, a statement or an opinion that is not of a kind the channel "
     "names, a rhetorical question, a social message, a joke, a greeting, a thank-you, a call to meet or talk, a "
     "request for a person to do something, or a question only one named person can answer. "
     "When `channel_purpose` and `task_instructions` do not name bug reports or papercuts, a statement that reports "

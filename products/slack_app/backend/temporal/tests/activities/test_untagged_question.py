@@ -69,8 +69,6 @@ class TestClassifyUntaggedQuestion(SimpleTestCase):
         }
         instructions = [question.instructions for question in client.decide.call_args.kwargs["questions"].values()]
         assert not any("papercuts" in text or "draft PR" in text for text in instructions)
-        criteria_false = client.decide.call_args.kwargs["questions"][IN_SCOPE_QUESTION_ID].criteria_false
-        assert "any bot or app" in criteria_false
 
 
 class TestRequestUntaggedQuestionConfirmation(TestCase):
