@@ -440,6 +440,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   private goalRevision = 0;
   private goalChanges: Promise<unknown> = Promise.resolve();
   private mcpRefreshes = 0;
+  private threadSetups = 0;
   private mcpRefreshing = false;
   /** Native goal ticks start outside prompt(), so TurnController does not own them. */
   private nativeGoalTurnId?: string;
@@ -764,6 +765,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       additionalDirectories?: string[];
     },
   ): Promise<{ threadId: string; thread: AppServerThread | undefined }> {
+    this.threadSetups++;
     this.cancelNextGoalTurn = false;
     this.nativeGoalTurnId = undefined;
     this.subagentParents.clear();
@@ -1250,12 +1252,14 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     }
     const sessionId = this.sessionId ?? parentId;
     const refreshes = this.mcpRefreshes;
+    const setups = this.threadSetups;
     const owns = () =>
       !this.session.abortController.signal.aborted &&
       this.reasoningFork === attempt &&
       this.threadId === parentId &&
       (this.sessionId ?? parentId) === sessionId &&
-      this.mcpRefreshes === refreshes;
+      this.mcpRefreshes === refreshes &&
+      this.threadSetups === setups;
     const copyId = randomUUID();
     const copyPath = join(
       dirname(parentPath),
