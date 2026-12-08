@@ -8,6 +8,7 @@ calls show up in our HTTP logs, OTel metrics, and sample-capture pipeline.
 
 import dataclasses
 from collections.abc import Iterator
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional
 from urllib.parse import urlencode, urljoin
 
@@ -15,21 +16,38 @@ import requests
 import structlog
 
 from products.warehouse_sources.sources.revenuecat.constants import (
+    CHART_RESOURCE_NAME,
     REVENUECAT_API_BASE_URL,
     REVENUECAT_AUTO_WEBHOOK_NAME,
 )
-from products.warehouse_sources.sources.revenuecat.settings import REVENUECAT_API_ENDPOINTS
+from products.warehouse_sources.sources.revenuecat.settings import (
+    CHART_DEFAULT_HISTORY,
+    CHART_NAMES,
+    CHART_PARTITION_KEYS,
+    CHART_PERMISSION,
+    CHART_PRIMARY_KEYS,
+    CHART_RESOLUTION,
+    CHART_SEGMENT,
+    CHART_WINDOW,
+    REVENUECAT_API_ENDPOINTS,
+)
 from products.warehouse_sources.sources.sdk import (
     ExternalWebhookInfo,
     JSONResponsePaginator,
     Resource,
     RESTAPIConfig,
     ResumableSourceManager,
+    SourceInputs,
     SourceResponse,
     WebhookCreationResult,
     WebhookDeletionResult,
     make_tracked_session,
+    raise_for_retryable_status,
+    raise_for_status_redacted,
+    reach_safe_point,
+    resolve_incremental_start,
     rest_api_resource,
+    vendor_retry,
 )
 
 LOGGER = structlog.get_logger(__name__)
@@ -51,6 +69,8 @@ class RevenueCatResumeConfig:
     endpoint: str
     starting_after: str | None = None
     next_url: str | None = None
+    chart_name: str | None = None
+    window_start: str | None = None
 
 
 def _auth_headers(api_key: str) -> dict[str, str]:
@@ -425,6 +445,186 @@ def revenuecat_api_source(
         partition_count=1,
         partition_size=1,
     )
+
+
+CHART_FORBIDDEN_REASON = (
+    f"Give your v2 secret API key the `{CHART_PERMISSION}` permission (Charts & Metrics, read) to sync charts."
+)
+
+
+@vendor_retry(safe_point=reach_safe_point)
+def _get_chart_json(session: requests.Session, url: str, params: dict[str, Any]) -> dict[str, Any]:
+    response = session.get(url, params=params, timeout=REQUEST_TIMEOUT_SECONDS)
+    raise_for_retryable_status(response, vendor="RevenueCat", url=url)
+    raise_for_status_redacted(response, url=url)
+    payload = response.json()
+    return payload if isinstance(payload, dict) else {}
+
+
+def _chart_url(project_id: str, chart_name: str, suffix: str = "") -> str:
+    return f"{REVENUECAT_API_BASE_URL}{_project_path(project_id, f'/charts/{chart_name}{suffix}')}"
+
+
+def _chart_params(options: dict[str, Any]) -> dict[str, Any] | None:
+    """Daily resolution, segmented by store when the chart offers it. None when the chart has no daily view."""
+    resolutions = [r for r in options.get("resolutions") or [] if isinstance(r, dict)]
+    resolution_id: str | None = "0" if not resolutions else None
+    for resolution in resolutions:
+        if resolution.get("display_name") == CHART_RESOLUTION and resolution.get("id") is not None:
+            resolution_id = str(resolution["id"])
+            break
+    if resolution_id is None:
+        return None
+    params: dict[str, Any] = {"realtime": "true", "resolution": resolution_id}
+    segments = options.get("segments") or []
+    if any(isinstance(segment, dict) and segment.get("id") == CHART_SEGMENT for segment in segments):
+        params["segment"] = CHART_SEGMENT
+    return params
+
+
+def _series(series: list[Any], index: Any) -> dict[str, Any]:
+    if isinstance(index, int) and not isinstance(index, bool) and 0 <= index < len(series):
+        entry = series[index]
+        if isinstance(entry, dict):
+            return entry
+    return {}
+
+
+def _chart_rows(project_id: str, chart_name: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Flatten realtime chart points (`{cohort, measure, segment?, value, incomplete}`) into one row each."""
+    measures = payload.get("measures") or []
+    segments = payload.get("segments") or []
+    currency = payload.get("yaxis_currency")
+    rows: list[dict[str, Any]] = []
+    for point in payload.get("values") or []:
+        if not isinstance(point, dict):
+            continue
+        cohort = point.get("cohort")
+        if not isinstance(cohort, int | float) or isinstance(cohort, bool):
+            continue
+        measure_index = point.get("measure", 0)
+        measure = _series(measures, measure_index)
+        segment = _series(segments, point.get("segment")) if segments else {}
+        value = point.get("value")
+        rows.append(
+            {
+                "project_id": project_id,
+                "chart_name": chart_name,
+                "date": datetime.fromtimestamp(int(cohort), tz=UTC).date(),
+                "cohort": int(cohort),
+                "segment": segment.get("display_name") or "Total",
+                "is_total": bool(segment.get("is_total")) if segment else True,
+                "measure": measure.get("display_name") or f"measure_{measure_index}",
+                "unit": measure.get("unit"),
+                "value": float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None,
+                "incomplete": bool(point.get("incomplete", False)),
+                "currency": currency,
+            }
+        )
+    return rows
+
+
+def _chart_windows(start: date, end: date) -> list[tuple[date, date]]:
+    windows: list[tuple[date, date]] = []
+    cursor = start
+    while cursor <= end:
+        window_end = min(cursor + CHART_WINDOW - timedelta(days=1), end)
+        windows.append((cursor, window_end))
+        cursor = window_end + timedelta(days=1)
+    return windows
+
+
+def _chart_plan(start: date, resume: RevenueCatResumeConfig | None) -> list[tuple[str, date]]:
+    """The charts left to read and the day each one starts at, after any saved position."""
+    plan = [(chart_name, start) for chart_name in CHART_NAMES]
+    if resume is None or resume.chart_name not in CHART_NAMES or not resume.window_start:
+        return plan
+    resume_index = CHART_NAMES.index(resume.chart_name)
+    resumed_start = max(start, date.fromisoformat(resume.window_start))
+    return [(resume.chart_name, resumed_start), *plan[resume_index + 1 :]]
+
+
+def revenuecat_charts_source(
+    api_key: str,
+    project_id: str,
+    inputs: SourceInputs,
+    resumable_source_manager: ResumableSourceManager[RevenueCatResumeConfig],
+) -> SourceResponse:
+    """Sync daily chart values, one request per chart and year-long window.
+
+    The Charts & Metrics domain allows 25 requests a minute, so each chart's options are read once
+    per run and the date range is split into a few long windows rather than many short ones.
+    """
+    normalized_project_id = _normalize_project_id(project_id)
+    start = resolve_incremental_start(
+        inputs.should_use_incremental_field,
+        inputs.db_incremental_field_last_value,
+        default=inputs.history_start or CHART_DEFAULT_HISTORY,
+    ).date()
+    end = datetime.now(UTC).date()
+
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    if resume is not None and resume.endpoint != CHART_RESOURCE_NAME:
+        resume = None
+    plan = _chart_plan(start, resume)
+    session = _session(api_key)
+
+    def next_position(plan_index: int, window_index: int, windows: list[tuple[date, date]]) -> tuple[str, date] | None:
+        if window_index + 1 < len(windows):
+            return plan[plan_index][0], windows[window_index + 1][0]
+        if plan_index + 1 < len(plan):
+            return plan[plan_index + 1]
+        return None
+
+    def items() -> Iterator[list[dict[str, Any]]]:
+        for plan_index, (chart_name, chart_start) in enumerate(plan):
+            options = _get_chart_json(
+                session, _chart_url(normalized_project_id, chart_name, "/options"), {"realtime": "true"}
+            )
+            params = _chart_params(options)
+            windows = _chart_windows(chart_start, end) if params is not None else []
+            if params is None:
+                inputs.logger.info("RevenueCat chart has no daily resolution, skipping", chart_name=chart_name)
+            for window_index, (window_start, window_end) in enumerate(windows):
+                payload = _get_chart_json(
+                    session,
+                    _chart_url(normalized_project_id, chart_name),
+                    {**(params or {}), "start_date": window_start.isoformat(), "end_date": window_end.isoformat()},
+                )
+                rows = _chart_rows(normalized_project_id, chart_name, payload)
+                position = next_position(plan_index, window_index, windows)
+                if position is not None:
+                    resumable_source_manager.save_state(
+                        RevenueCatResumeConfig(
+                            endpoint=CHART_RESOURCE_NAME, chart_name=position[0], window_start=position[1].isoformat()
+                        )
+                    )
+                if rows:
+                    yield rows
+                resumable_source_manager.safe_point()
+            if not windows:
+                resumable_source_manager.safe_point()
+
+    return SourceResponse(
+        items=items,
+        primary_keys=CHART_PRIMARY_KEYS,
+        name=CHART_RESOURCE_NAME,
+        partition_keys=CHART_PARTITION_KEYS,
+        partition_mode="datetime",
+        partition_format="month",
+        partition_count=1,
+        partition_size=1,
+    )
+
+
+def chart_permission_error(api_key: str, project_id: str) -> str | None:
+    """A reason when RevenueCat denies the key access to charts, else None (a blip is not a denial)."""
+    url = _chart_url(_normalize_project_id(project_id), CHART_NAMES[0], "/options")
+    try:
+        response = _session(api_key).get(url, params={"realtime": "true"}, timeout=REQUEST_TIMEOUT_SECONDS)
+    except requests.RequestException:
+        return None
+    return CHART_FORBIDDEN_REASON if response.status_code == 403 else None
 
 
 def _update_webhook_integration(api_key: str, project_id: str, webhook_id: str, updates: dict[str, Any]) -> None:

@@ -8,6 +8,7 @@ synced RevenueCat table. Columns absent here fall back to LLM enrichment.
 
 from products.warehouse_sources.sources.revenuecat.constants import (
     APP_RESOURCE_NAME,
+    CHART_RESOURCE_NAME,
     CUSTOMER_RESOURCE_NAME,
     ENTITLEMENT_RESOURCE_NAME,
     EVENT_RESOURCE_NAME,
@@ -105,6 +106,27 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "event_timestamp_ms": "Time the event occurred, in milliseconds since epoch.",
             "created_at": "Time the event occurred (Unix seconds, derived from event_timestamp_ms).",
             "api_version": "RevenueCat webhook payload API version.",
+        },
+    },
+    CHART_RESOURCE_NAME: {
+        "description": (
+            "Daily values of RevenueCat charts (MRR, active subscriptions, new paid subscriptions, active "
+            "trials, new trials, revenue, new customers and churn), one row per chart, day, store segment "
+            "and measure."
+        ),
+        "docs_url": "https://www.revenuecat.com/docs/api-v2/charts-and-metrics",
+        "columns": {
+            "project_id": "ID of the RevenueCat project the chart belongs to.",
+            "chart_name": "Name of the RevenueCat chart (e.g. mrr, actives, trials, revenue).",
+            "date": "UTC day the data point covers.",
+            "cohort": "Start of the period the data point covers (Unix seconds).",
+            "segment": "Store segment of the data point, or 'Total' for the sum across stores.",
+            "is_total": "Whether the row is the total across all segments. Do not sum it with the other segments.",
+            "measure": "Display name of the measure the value belongs to (a chart can return several).",
+            "unit": "Unit of the measure (e.g. '$' for money, '#' for counts, '%' for rates).",
+            "value": "Value of the measure for the day and segment.",
+            "incomplete": "Whether RevenueCat flags the period as incomplete (e.g. the current day).",
+            "currency": "Currency of monetary values (the chart's y-axis currency).",
         },
     },
 }
