@@ -462,8 +462,13 @@ NEXT_STEP_EXPECTED = {
 }
 
 
+JUDGE_CALLS: list[dict[str, Any]] = []
+
+
 async def _judge_finds_the_closing_question(self, output, expected=None, **kwargs):
-    return BraintrustScore(name=self._name(), score=1.0 if CLOSING_QUESTION in output["message"] else 0.0)
+    JUDGE_CALLS.append(output)
+    judged = f"{output['message']}\n{output.get('later_message', '')}"
+    return BraintrustScore(name=self._name(), score=1.0 if CLOSING_QUESTION in judged else 0.0)
 
 
 def _judge(scorer, output):
@@ -502,6 +507,38 @@ def test_next_step_judges_skip_the_last_message_when_the_case_opts_out(scorer):
     score = _judge_with(scorer, output, {**NEXT_STEP_EXPECTED, "next_steps_in_last_message": False})
 
     assert score.score == 0.0
+
+
+@pytest.mark.parametrize("scorer", [ClosingQuestionWithOptions(), RecommendsTurningOn(), OffersScheduledChange()])
+@pytest.mark.parametrize(
+    "turns,expected_judged",
+    [
+        ("two", ["create_turn", "later_turn"]),
+        ("one", ["create_turn"]),
+    ],
+)
+def test_next_step_judges_make_one_call_and_record_what_they_judged(scorer, turns, expected_judged):
+    if turns == "two":
+        output = _two_turn_output(
+            [_create(), _text("Created the flag, and it's off.")], [_text("Added the beta emails.")], last_message=""
+        )
+    else:
+        output = _output(_create(), _text("Created the flag, and it's off."), last_message="")
+    JUDGE_CALLS.clear()
+
+    score = _judge(scorer, output)
+
+    assert len(JUDGE_CALLS) == 1
+    assert score.metadata["judged"] == expected_judged
+
+
+def test_next_step_judges_judge_the_later_message_when_the_create_turn_says_nothing():
+    output = _two_turn_output([_create()], [_text(CLOSING_QUESTION)], last_message=CLOSING_QUESTION)
+
+    prepared = ClosingQuestionWithOptions()._prepare(output, NEXT_STEP_EXPECTED)
+
+    assert prepared["output"]["message"] == "(empty)"
+    assert prepared["output"]["later_message"] == CLOSING_QUESTION
 
 
 def test_other_report_judges_read_only_the_create_turn():
