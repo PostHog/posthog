@@ -143,6 +143,10 @@ class TestTransactionalPushLog(ClickhouseTestMixin, APIBaseTest):
             logs=[
                 ("info", "[Action:transactional_push] Push notification accepted by FCM for 0 of 0 device(s)."),
                 ("warn", "[Action:transactional_push] No active FCM device token found for distinct_id: bob"),
+                (
+                    "info",
+                    "[Action:x] Push notification accepted by FCM for 1 of 1 device(s).] Push notification throttled",
+                ),
                 ("warn", "Workflow-level warning that is not about the push step"),
             ],
         )

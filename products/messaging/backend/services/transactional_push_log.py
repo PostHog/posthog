@@ -94,7 +94,8 @@ _RUNS = """
 
 # The push step logs this line when a device took the push. Anchored past the step's prefix, because a warning can quote a
 # caller's distinct ID, which could hold the same words.
-_ACCEPTED_LINE = r"^\[Action:[^\]]*\] Push notification accepted by (FCM|APNs) for [1-9]"
+# The whole line, since a step ID is editable and is copied into other lines, so it could hold this text.
+_ACCEPTED_LINE = r"^\[Action:[^\]]*\] Push notification accepted by (FCM|APNs) for [1-9][0-9]* of [0-9]+ device\(s\)\.$"
 
 # A run counts as sent once any device took the push. The stored copy usually shows it, but storing one can fail after the
 # provider took the push, so the line the step logged counts too.
