@@ -9488,6 +9488,100 @@ class TestExternalDataSchemaMaskedColumns(APIBaseTest):
         schema.refresh_from_db()
         assert schema.masked_columns == []
 
+    def test_pending_column_mapping_stays_isolated_until_snapshot_pointer_switches(self) -> None:
+        from asgiref.sync import async_to_sync, sync_to_async
+
+        from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
+        from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_sync import (
+            PENDING_COLUMN_SOURCE_NAMES_KEY,
+            validate_schema_and_update_table,
+        )
+        from products.warehouse_sources.backend.types import DataWarehouseTableFormat
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        table = DataWarehouseTable.objects.create(
+            name="postgres_contacts_atomic_map",
+            format=DataWarehouseTableFormat.DeltaS3Wrapper,
+            team=self.team,
+            url_pattern="https://bucket.s3/contacts_atomic_map/*",
+            queryable_folder="contacts_atomic_map__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "_email": {"clickhouse": "Nullable(String)"},
+                "email": {"clickhouse": "Nullable(String)"},
+            },
+            options={"column_source_names": {"id": "id", "_email": "Email", "email": "email"}},
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="contacts_atomic_map",
+            team=self.team,
+            source=source,
+            table=table,
+            should_sync=True,
+            masked_columns=["Email"],
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "mask_rebuild_pending": True,
+                "pending_masked_columns": ["Email"],
+                "column_source_names": {"id": "id", "_email": "Email", "email": "email"},
+            },
+        )
+        job = ExternalDataJob.objects.create(
+            team=self.team,
+            pipeline=source,
+            schema=schema,
+            status=ExternalDataJob.Status.RUNNING,
+        )
+
+        # Extract stages the new mapping (after Postgres dropped lowercase `email`) without
+        # mutating the active mapping before the queryable snapshot pointer switches.
+        schema.sync_type_config = {
+            **schema.sync_type_config,
+            PENDING_COLUMN_SOURCE_NAMES_KEY: {
+                str(job.id): {
+                    "mapping": {"id": "id", "email": "Email"},
+                    "ambiguous": [],
+                    "is_full_replace": True,
+                }
+            },
+        }
+        schema.save(update_fields=["sync_type_config"])
+
+        # While the old queryable folder is still active, `_email` must remain hidden.
+        pre_switch_fields = table.hogql_definition().fields
+        assert "_email" not in pre_switch_fields
+
+        with (
+            mock.patch(
+                "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_sync.database_sync_to_async_pool",
+                side_effect=lambda fn: sync_to_async(fn, thread_sensitive=True),
+            ),
+            mock.patch.object(
+                DataWarehouseTable,
+                "get_columns",
+                return_value={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+            ),
+            mock.patch.object(DataWarehouseTable, "get_count", return_value=5),
+        ):
+            async_to_sync(validate_schema_and_update_table)(
+                run_id=str(job.id),
+                team_id=self.team.pk,
+                schema_id=schema.id,
+                table_schema_dict={"id": "StringDatabaseField", "email": "StringDatabaseField"},
+                row_count=5,
+                table_format=DataWarehouseTableFormat.DeltaS3Wrapper,
+                queryable_folder="contacts_atomic_map__query_2",
+            )
+
+        table.refresh_from_db()
+        schema.refresh_from_db()
+        assert table.queryable_folder == "contacts_atomic_map__query_2"
+        assert table.options.get("column_source_names") == {"id": "id", "email": "Email"}
+        assert schema.sync_type_config.get("column_source_names") == {"id": "id", "email": "Email"}
+        assert PENDING_COLUMN_SOURCE_NAMES_KEY not in schema.sync_type_config
+
     def test_rejected_when_no_masking_key_is_set(self) -> None:
         schema = self._create()
         with mock.patch(f"{self.VIEWS}.masking_key_unavailable", return_value=True):

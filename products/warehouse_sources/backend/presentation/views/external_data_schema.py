@@ -2750,6 +2750,24 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             )
             for table in tables_by_id.values():
                 current_columns = table.columns or {}
+                table_opts = table.options if isinstance(table.options, dict) else {}
+                raw_table_source_map = table_opts.get("column_source_names")
+                effective_source_map = (
+                    {k: v for k, v in raw_table_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+                    if isinstance(raw_table_source_map, dict)
+                    else column_source_names
+                )
+                if "ambiguous_storage_columns" in table_opts:
+                    raw_table_ambiguous = table_opts.get("ambiguous_storage_columns")
+                    effective_ambiguous = (
+                        [col for col in raw_table_ambiguous if isinstance(col, str)]
+                        if isinstance(raw_table_ambiguous, list)
+                        else None
+                    )
+                elif "column_source_names" in table_opts:
+                    effective_ambiguous = None
+                else:
+                    effective_ambiguous = ambiguous_storage_columns
                 # A history table also carries its validity and partition columns, which no source column selects.
                 # Use strict projection (fall_back_to_all_columns=False) so replacing the only synced column with
                 # an unsynced column still prunes metadata, drops stale stats, and invalidates downstream models.
@@ -2762,8 +2780,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                         ph_naming=table.has_ph_history_naming,
                         fall_back_to_all_columns=False,
                         known_source_columns=known_source_columns,
-                        column_source_names=column_source_names,
-                        ambiguous_storage_columns=ambiguous_storage_columns,
+                        column_source_names=effective_source_map,
+                        ambiguous_storage_columns=effective_ambiguous,
                     )
                 else:
                     projected_columns = _filter_dwh_columns_by_enabled_columns(
@@ -2773,8 +2791,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                         instance.incremental_field,
                         fall_back_to_all_columns=False,
                         known_source_columns=known_source_columns,
-                        column_source_names=column_source_names,
-                        ambiguous_storage_columns=ambiguous_storage_columns,
+                        column_source_names=effective_source_map,
+                        ambiguous_storage_columns=effective_ambiguous,
                     )
                 if projected_columns != current_columns:
                     removed_columns = set(current_columns) - set(projected_columns)
@@ -2874,7 +2892,6 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         if masked_columns_changed:
             # Profiles computed before the mask hold plaintext bounds, and the profiler recomputes them only daily.
             history_table = registered_history_table(updated_instance) or history_table_to_drop
-            retained_ids = {table.id for table in retained_unlinked_tables(updated_instance)}
             raw_source_map = (updated_instance.sync_type_config or {}).get("column_source_names")
             mask_column_source_names = (
                 {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
@@ -2887,12 +2904,30 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 if isinstance(raw_meta_cols, list)
                 else None
             )
-            for table_id in {updated_instance.table_id, history_table.id if history_table else None, *retained_ids}:
+            mask_tables_by_id: dict[uuid.UUID, DataWarehouseTable] = {}
+            if updated_instance.table is not None:
+                mask_tables_by_id[updated_instance.table.id] = updated_instance.table
+            if history_table is not None:
+                mask_tables_by_id.setdefault(history_table.id, history_table)
+            for retained_table in retained_unlinked_tables(updated_instance):
+                mask_tables_by_id.setdefault(retained_table.id, retained_table)
+            for table_id in {updated_instance.table_id, *mask_tables_by_id.keys()}:
+                target_table = mask_tables_by_id.get(table_id) if table_id is not None else None
+                raw_table_map = (
+                    target_table.options.get("column_source_names")
+                    if target_table is not None and isinstance(target_table.options, dict)
+                    else None
+                )
+                table_mask_source_map = (
+                    {k: v for k, v in raw_table_map.items() if isinstance(k, str) and isinstance(v, str)}
+                    if isinstance(raw_table_map, dict)
+                    else mask_column_source_names
+                )
                 clear_masked_column_bounds(
                     updated_instance.team_id,
                     table_id,
                     updated_instance.masked_columns,
-                    column_source_names=mask_column_source_names,
+                    column_source_names=table_mask_source_map,
                     known_source_columns=mask_known_source_columns,
                 )
                 if table_id is not None:

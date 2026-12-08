@@ -1389,6 +1389,27 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             ]
         return rows
 
+    def _effective_column_source_names(self, row: _OwningSchemaProjectionRow) -> dict[str, str] | None:
+        raw_table_map = self.options.get("column_source_names") if isinstance(self.options, dict) else None
+        raw_source_map = (
+            raw_table_map if isinstance(raw_table_map, dict) else row.sync_type_config.get("column_source_names")
+        )
+        return (
+            {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+            if isinstance(raw_source_map, dict)
+            else None
+        )
+
+    def _effective_ambiguous_storage_columns(self, row: _OwningSchemaProjectionRow) -> list[str] | None:
+        opts = self.options if isinstance(self.options, dict) else {}
+        if "ambiguous_storage_columns" in opts:
+            raw_ambiguous = opts.get("ambiguous_storage_columns")
+        elif "column_source_names" in opts:
+            raw_ambiguous = None
+        else:
+            raw_ambiguous = row.sync_type_config.get("ambiguous_storage_columns")
+        return [col for col in raw_ambiguous if isinstance(col, str)] if isinstance(raw_ambiguous, list) else None
+
     def _filter_columns_for_active_selection(
         self,
         columns: dict[str, Any],
@@ -1428,16 +1449,8 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
                 if isinstance(raw_meta_cols, list)
                 else None
             )
-            raw_source_map = row.sync_type_config.get("column_source_names")
-            column_source_names = (
-                {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
-                if isinstance(raw_source_map, dict)
-                else None
-            )
-            raw_ambiguous = row.sync_type_config.get("ambiguous_storage_columns")
-            ambiguous_storage_columns = (
-                [col for col in raw_ambiguous if isinstance(col, str)] if isinstance(raw_ambiguous, list) else None
-            )
+            column_source_names = self._effective_column_source_names(row)
+            ambiguous_storage_columns = self._effective_ambiguous_storage_columns(row)
             filtered = filter_dwh_columns_by_enabled_columns(
                 columns,
                 [col for col in row.enabled_columns if isinstance(col, str)],
@@ -1471,12 +1484,7 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
         pending_masked_unmapped: set[str] = set()
         table_id_str = str(self.id)
         for row in rows:
-            raw_source_map = row.sync_type_config.get("column_source_names")
-            column_source_names = (
-                {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
-                if isinstance(raw_source_map, dict)
-                else None
-            )
+            column_source_names = self._effective_column_source_names(row)
             raw_metadata = row.sync_type_config.get("schema_metadata")
             raw_meta_cols = raw_metadata.get("columns") if isinstance(raw_metadata, dict) else None
             known_source_columns = (

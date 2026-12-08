@@ -809,7 +809,12 @@ def _write_statistics(
             return None, None, None
         raw_masked, raw_config = row
         config = raw_config if isinstance(raw_config, dict) else {}
-        raw_source_map = config.get("column_source_names")
+        table_opts = table.options if isinstance(table.options, dict) else {}
+        raw_source_map = (
+            table_opts.get("column_source_names")
+            if isinstance(table_opts.get("column_source_names"), dict)
+            else config.get("column_source_names")
+        )
         source_map = (
             {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
             if isinstance(raw_source_map, dict)

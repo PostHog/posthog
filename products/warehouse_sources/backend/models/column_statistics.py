@@ -272,6 +272,17 @@ def visible_stat_columns_by_table(
         invalidated_at: datetime | None = None
         mask_rebuilt_at: datetime | None = None
         all_known_physical: set[str] = {col for col in raw_columns if isinstance(col, str)}
+        table_opts = table.options if isinstance(table.options, dict) else {}
+        raw_table_map = table_opts.get("column_source_names")
+        if isinstance(raw_table_map, dict):
+            for storage_name in raw_table_map:
+                if isinstance(storage_name, str):
+                    all_known_physical.add(storage_name)
+        raw_table_ambig = table_opts.get("ambiguous_storage_columns")
+        if isinstance(raw_table_ambig, list):
+            for storage_name in raw_table_ambig:
+                if isinstance(storage_name, str):
+                    all_known_physical.add(storage_name)
         for row in projection_rows:
             inv = _parse_iso_timestamp(row.sync_type_config.get("materialization_invalidated_at"))
             if inv is not None and (invalidated_at is None or inv > invalidated_at):

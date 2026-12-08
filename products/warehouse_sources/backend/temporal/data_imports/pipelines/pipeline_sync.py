@@ -97,6 +97,155 @@ def _record_query_folder_pointer(
 # `sync_type_config` key holding the fingerprint of the inputs the table's `columns` were last built
 # from, so a sync whose inputs match can skip introspecting the table again.
 REGISTERED_SCHEMA_FINGERPRINT_KEY = "registered_schema_fingerprint"
+# Extract stages each run's source-to-storage mapping under this key so live readers keep using the
+# active snapshot's mapping until load switches `queryable_folder` and promotes the mapping atomically.
+PENDING_COLUMN_SOURCE_NAMES_KEY = "pending_column_source_names_by_run_id"
+_MAX_PENDING_COLUMN_MAPPINGS = 8
+
+
+def apply_column_source_names_update(
+    target: dict[str, Any],
+    *,
+    batch_mapping: dict[str, str],
+    run_ambiguous: list[str],
+    is_full_replace: bool,
+) -> bool:
+    has_renamed = any(source_name != storage_name for storage_name, source_name in batch_mapping.items())
+    if (
+        not has_renamed
+        and not run_ambiguous
+        and "column_source_names" not in target
+        and "ambiguous_storage_columns" not in target
+    ):
+        return False
+    if is_full_replace:
+        target["column_source_names"] = dict(batch_mapping)
+        if run_ambiguous:
+            target["ambiguous_storage_columns"] = list(run_ambiguous)
+        else:
+            target.pop("ambiguous_storage_columns", None)
+        return True
+    existing = target.get("column_source_names")
+    merged = dict(existing) if isinstance(existing, dict) else {}
+    raw_ambiguous = target.get("ambiguous_storage_columns")
+    ambiguous = [name for name in raw_ambiguous if isinstance(name, str)] if isinstance(raw_ambiguous, list) else []
+    ambiguous_set = set(ambiguous)
+    for storage_name in run_ambiguous:
+        merged.pop(storage_name, None)
+        if storage_name not in ambiguous_set:
+            ambiguous.append(storage_name)
+            ambiguous_set.add(storage_name)
+    for storage_name, source_name in batch_mapping.items():
+        previous_source = merged.get(storage_name)
+        if storage_name in ambiguous_set or (previous_source is not None and previous_source != source_name):
+            merged.pop(storage_name, None)
+            if storage_name not in ambiguous_set:
+                ambiguous.append(storage_name)
+                ambiguous_set.add(storage_name)
+        else:
+            merged[storage_name] = source_name
+    target["column_source_names"] = merged
+    if ambiguous:
+        target["ambiguous_storage_columns"] = ambiguous
+    return True
+
+
+def promote_pending_column_source_names(
+    schema_config: dict[str, Any],
+    table_options: dict[str, Any],
+    run_id: str,
+    *,
+    update_schema_config: bool = True,
+) -> tuple[bool, bool]:
+    """Promote staged column mapping for `run_id` into `table_options` (and optionally `schema_config`).
+
+    Returns ``(schema_changed, table_options_changed)``.
+    """
+    raw_pending = schema_config.get(PENDING_COLUMN_SOURCE_NAMES_KEY)
+    entry = raw_pending.get(run_id) if isinstance(raw_pending, dict) else None
+    if isinstance(entry, dict):
+        raw_map = entry.get("mapping")
+        batch_mapping = (
+            {k: v for k, v in raw_map.items() if isinstance(k, str) and isinstance(v, str)}
+            if isinstance(raw_map, dict)
+            else {}
+        )
+        raw_ambiguous = entry.get("ambiguous")
+        run_ambiguous = (
+            [name for name in raw_ambiguous if isinstance(name, str)] if isinstance(raw_ambiguous, list) else []
+        )
+        is_full_replace = bool(entry.get("is_full_replace"))
+        table_changed = apply_column_source_names_update(
+            table_options,
+            batch_mapping=batch_mapping,
+            run_ambiguous=run_ambiguous,
+            is_full_replace=is_full_replace,
+        )
+        schema_changed = False
+        if update_schema_config:
+            apply_column_source_names_update(
+                schema_config,
+                batch_mapping=batch_mapping,
+                run_ambiguous=run_ambiguous,
+                is_full_replace=is_full_replace,
+            )
+            remaining = {k: v for k, v in raw_pending.items() if k != run_id} if isinstance(raw_pending, dict) else {}
+            if remaining:
+                schema_config[PENDING_COLUMN_SOURCE_NAMES_KEY] = remaining
+            else:
+                schema_config.pop(PENDING_COLUMN_SOURCE_NAMES_KEY, None)
+            schema_changed = True
+        return schema_changed, table_changed
+
+    if not update_schema_config:
+        # CDC companion seeding in `both` mode runs after the main table already promoted `pending[run_id]`;
+        # copy the promoted snapshot mapping onto the companion table so it tracks its own files.
+        raw_schema_map = schema_config.get("column_source_names")
+        raw_schema_ambiguous = schema_config.get("ambiguous_storage_columns")
+        table_changed = False
+        if isinstance(raw_schema_map, dict):
+            copied_map = {k: v for k, v in raw_schema_map.items() if isinstance(k, str) and isinstance(v, str)}
+            if table_options.get("column_source_names") != copied_map:
+                table_options["column_source_names"] = copied_map
+                table_changed = True
+        if isinstance(raw_schema_ambiguous, list):
+            copied_ambig = [name for name in raw_schema_ambiguous if isinstance(name, str)]
+            if table_options.get("ambiguous_storage_columns") != copied_ambig:
+                table_options["ambiguous_storage_columns"] = copied_ambig
+                table_changed = True
+        elif "ambiguous_storage_columns" in table_options:
+            table_options.pop("ambiguous_storage_columns", None)
+            table_changed = True
+        return False, table_changed
+
+    return False, False
+
+
+def _table_or_schema_column_mapping(
+    table_options: Any, schema_config: Any
+) -> tuple[dict[str, str] | None, list[str] | None]:
+    opts = table_options if isinstance(table_options, dict) else {}
+    cfg = schema_config if isinstance(schema_config, dict) else {}
+    raw_source_map = (
+        opts.get("column_source_names")
+        if isinstance(opts.get("column_source_names"), dict)
+        else cfg.get("column_source_names")
+    )
+    column_source_names = (
+        {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
+        if isinstance(raw_source_map, dict)
+        else None
+    )
+    if "ambiguous_storage_columns" in opts:
+        raw_ambiguous = opts.get("ambiguous_storage_columns")
+    elif "column_source_names" in opts:
+        raw_ambiguous = None
+    else:
+        raw_ambiguous = cfg.get("ambiguous_storage_columns")
+    ambiguous_storage_columns = (
+        [col for col in raw_ambiguous if isinstance(col, str)] if isinstance(raw_ambiguous, list) else None
+    )
+    return column_source_names, ambiguous_storage_columns
 
 
 def registered_schema_fingerprint(
@@ -534,9 +683,33 @@ async def validate_schema_and_update_table(
                 if live_size_mib is not None:
                     table.size_in_s3_mib = live_size_mib
                     update_fields.append("size_in_s3_mib")
-                retry_on_db_connection_drop(
-                    lambda: table.save(update_fields=update_fields, internally_computed_url_pattern=True)
-                )
+
+                def _publish_pointer_and_mapping() -> None:
+                    with transaction.atomic():
+                        locked_table = DataWarehouseTable.raw_objects.select_for_update().get(id=table.id)
+                        locked_schema = ExternalDataSchema.objects.select_for_update(of=("self",)).get(
+                            id=_schema_id, team_id=team_id
+                        )
+                        config = dict(locked_schema.sync_type_config or {})
+                        table_options = {
+                            **(locked_table.options if isinstance(locked_table.options, dict) else {}),
+                            **(table.options if isinstance(table.options, dict) else {}),
+                        }
+                        fields_to_save = list(update_fields)
+                        schema_changed, table_opts_changed = promote_pending_column_source_names(
+                            config, table_options, run_id, update_schema_config=True
+                        )
+                        if table_opts_changed:
+                            table.options = table_options
+                            if "options" not in fields_to_save:
+                                fields_to_save.append("options")
+                        if schema_changed:
+                            locked_schema.sync_type_config = config
+                            locked_schema.save(update_fields=["sync_type_config", "updated_at"], skip_activity_log=True)
+                            external_data_schema.sync_type_config = config
+                        table.save(update_fields=fields_to_save, internally_computed_url_pattern=True)
+
+                retry_on_db_connection_drop(_publish_pointer_and_mapping)
                 _record_storage_delta(job, storage_delta_mib)
                 _record_query_folder_pointer(
                     _schema_id, team_id, previous_queryable_folder, queryable_folder, run_id, logger
@@ -544,12 +717,30 @@ async def validate_schema_and_update_table(
 
             else:
                 logger.debug(f"Creating table for schema: {str(schema_id)}")
-                table = DataWarehouseTable.objects.create(
-                    external_data_source_id=job.pipeline.id,
-                    created_via=DataWarehouseTableCreatedVia.SOURCE,
-                    size_in_s3_mib=live_size_mib,
-                    **table_params,
-                )
+
+                def _create_table_and_promote_mapping() -> DataWarehouseTable:
+                    with transaction.atomic():
+                        locked_schema = ExternalDataSchema.objects.select_for_update(of=("self",)).get(
+                            id=_schema_id, team_id=team_id
+                        )
+                        config = dict(locked_schema.sync_type_config or {})
+                        table_options: dict[str, Any] = {}
+                        schema_changed, _ = promote_pending_column_source_names(
+                            config, table_options, run_id, update_schema_config=True
+                        )
+                        if schema_changed:
+                            locked_schema.sync_type_config = config
+                            locked_schema.save(update_fields=["sync_type_config", "updated_at"], skip_activity_log=True)
+                            external_data_schema.sync_type_config = config
+                        return DataWarehouseTable.objects.create(
+                            external_data_source_id=job.pipeline.id,
+                            created_via=DataWarehouseTableCreatedVia.SOURCE,
+                            size_in_s3_mib=live_size_mib,
+                            options=table_options,
+                            **table_params,
+                        )
+
+                table = retry_on_db_connection_drop(_create_table_and_promote_mapping)
                 _record_storage_delta(job, _storage_delta_mib(None, live_size_mib))
                 _record_query_folder_pointer(_schema_id, team_id, None, queryable_folder, run_id, logger)
                 table_created = table
@@ -618,17 +809,8 @@ async def validate_schema_and_update_table(
                         if isinstance(raw_meta_cols, list)
                         else None
                     )
-                    raw_source_map = (schema_model.sync_type_config or {}).get("column_source_names")
-                    column_source_names = (
-                        {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
-                        if isinstance(raw_source_map, dict)
-                        else None
-                    )
-                    raw_ambiguous = (schema_model.sync_type_config or {}).get("ambiguous_storage_columns")
-                    ambiguous_storage_columns = (
-                        [col for col in raw_ambiguous if isinstance(col, str)]
-                        if isinstance(raw_ambiguous, list)
-                        else None
+                    column_source_names, ambiguous_storage_columns = _table_or_schema_column_mapping(
+                        table_for_update.options, schema_model.sync_type_config
                     )
                     columns = filter_dwh_columns_by_enabled_columns(
                         columns,
@@ -788,14 +970,43 @@ async def register_cdc_companion_table(
                 if live_size_mib is not None:
                     table.size_in_s3_mib = live_size_mib
                     update_fields.append("size_in_s3_mib")
-                retry_on_db_connection_drop(
-                    lambda: table.save(update_fields=update_fields, internally_computed_url_pattern=True)
-                )
+
+                def _publish_companion_pointer_and_mapping() -> None:
+                    with transaction.atomic():
+                        locked_table = DataWarehouseTable.raw_objects.select_for_update().get(id=table.id)
+                        locked_schema = (
+                            ExternalDataSchema.objects.select_for_update(of=("self",))
+                            .filter(id=schema_id, team_id=team_id)
+                            .first()
+                        )
+                        table_options = {
+                            **(locked_table.options if isinstance(locked_table.options, dict) else {}),
+                            **(table.options if isinstance(table.options, dict) else {}),
+                        }
+                        if locked_schema is not None:
+                            config = dict(locked_schema.sync_type_config or {})
+                            schema_changed, table_opts_changed = promote_pending_column_source_names(
+                                config,
+                                table_options,
+                                run_id,
+                                update_schema_config=set_as_schema_table,
+                            )
+                            if table_opts_changed:
+                                table.options = table_options
+                            if schema_changed:
+                                locked_schema.sync_type_config = config
+                                locked_schema.save(
+                                    update_fields=["sync_type_config", "updated_at"], skip_activity_log=True
+                                )
+                        table.save(update_fields=update_fields, internally_computed_url_pattern=True)
+
+                retry_on_db_connection_drop(_publish_companion_pointer_and_mapping)
                 run_pending_access_rules_copy(schema_id, team_id, table)
             else:
                 # The table and the access rules it waits for commit together, so it is never readable without them.
                 with transaction.atomic():
                     lock_schema_for_history_registration(schema_id, team_id)
+                    locked_schema = ExternalDataSchema.objects.filter(id=schema_id, team_id=team_id).first()
                     # A registration that overlapped this one may have created the table while this one waited.
                     registered = not_another_schemas_table(
                         DataWarehouseTable.objects.filter(
@@ -818,6 +1029,22 @@ async def register_cdc_companion_table(
                         companion_table.mark_as_history_table(
                             ph_naming=history_naming_of(table_schema_dict or {}) == HISTORY_NAMING
                         )
+                        if locked_schema is not None:
+                            config = dict(locked_schema.sync_type_config or {})
+                            table_options = dict(companion_table.options or {})
+                            schema_changed, table_opts_changed = promote_pending_column_source_names(
+                                config,
+                                table_options,
+                                run_id,
+                                update_schema_config=set_as_schema_table,
+                            )
+                            if table_opts_changed:
+                                companion_table.options = table_options
+                            if schema_changed:
+                                locked_schema.sync_type_config = config
+                                locked_schema.save(
+                                    update_fields=["sync_type_config", "updated_at"], skip_activity_log=True
+                                )
                         companion_table.save()
                     else:
                         previous_queryable_folder = registered.queryable_folder
@@ -827,6 +1054,22 @@ async def register_cdc_companion_table(
                         companion_table.url_pattern = new_url_pattern
                         companion_table.queryable_folder = queryable_folder
                         companion_table.mark_as_history_table()
+                        if locked_schema is not None:
+                            config = dict(locked_schema.sync_type_config or {})
+                            table_options = dict(companion_table.options or {})
+                            schema_changed, table_opts_changed = promote_pending_column_source_names(
+                                config,
+                                table_options,
+                                run_id,
+                                update_schema_config=set_as_schema_table,
+                            )
+                            if table_opts_changed:
+                                companion_table.options = table_options
+                            if schema_changed:
+                                locked_schema.sync_type_config = config
+                                locked_schema.save(
+                                    update_fields=["sync_type_config", "updated_at"], skip_activity_log=True
+                                )
                         companion_table.save(
                             update_fields=["format", "url_pattern", "queryable_folder", "options"],
                             internally_computed_url_pattern=True,
@@ -868,17 +1111,8 @@ async def register_cdc_companion_table(
                             if isinstance(raw_meta_cols, list)
                             else None
                         )
-                        raw_source_map = (schema_model.sync_type_config or {}).get("column_source_names")
-                        column_source_names = (
-                            {k: v for k, v in raw_source_map.items() if isinstance(k, str) and isinstance(v, str)}
-                            if isinstance(raw_source_map, dict)
-                            else None
-                        )
-                        raw_ambiguous = (schema_model.sync_type_config or {}).get("ambiguous_storage_columns")
-                        ambiguous_storage_columns = (
-                            [col for col in raw_ambiguous if isinstance(col, str)]
-                            if isinstance(raw_ambiguous, list)
-                            else None
+                        column_source_names, ambiguous_storage_columns = _table_or_schema_column_mapping(
+                            table_for_update.options, schema_model.sync_type_config
                         )
                         columns = registered_history_columns(
                             columns,

@@ -1453,65 +1453,51 @@ class PipelineV3(Generic[ResumableData]):
                 await self._logger.aexception("V3 Pipeline: Failed to persist observed columns into schema_metadata")
 
         if self._column_source_names or self._run_ambiguous_storage_columns:
+            from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_sync import (
+                _MAX_PENDING_COLUMN_MAPPINGS,
+                PENDING_COLUMN_SOURCE_NAMES_KEY,
+            )
+
             batch_mapping = dict(self._column_source_names)
             run_ambiguous = sorted(self._run_ambiguous_storage_columns)
             is_full_replace = self._reset_pipeline or (
                 not self._is_incremental and not self._schema.is_append and self._resource.replace_scope is None
             )
+            run_id_key = str(self._job.id)
 
-            def _update_column_source_names(config: dict[str, Any]) -> None:
+            def _stage_pending_column_source_names(config: dict[str, Any]) -> None:
                 has_renamed = any(source_name != storage_name for storage_name, source_name in batch_mapping.items())
                 if (
                     not has_renamed
                     and not run_ambiguous
                     and "column_source_names" not in config
                     and "ambiguous_storage_columns" not in config
+                    and PENDING_COLUMN_SOURCE_NAMES_KEY not in config
                 ):
                     return
-                if is_full_replace:
-                    config["column_source_names"] = batch_mapping
-                    if run_ambiguous:
-                        config["ambiguous_storage_columns"] = run_ambiguous
-                    else:
-                        config.pop("ambiguous_storage_columns", None)
-                else:
-                    existing = config.get("column_source_names")
-                    merged = dict(existing) if isinstance(existing, dict) else {}
-                    raw_ambiguous = config.get("ambiguous_storage_columns")
-                    ambiguous = (
-                        [name for name in raw_ambiguous if isinstance(name, str)]
-                        if isinstance(raw_ambiguous, list)
-                        else []
-                    )
-                    ambiguous_set = set(ambiguous)
-                    for storage_name in run_ambiguous:
-                        merged.pop(storage_name, None)
-                        if storage_name not in ambiguous_set:
-                            ambiguous.append(storage_name)
-                            ambiguous_set.add(storage_name)
-                    for storage_name, source_name in batch_mapping.items():
-                        previous_source = merged.get(storage_name)
-                        if storage_name in ambiguous_set or (
-                            previous_source is not None and previous_source != source_name
-                        ):
-                            merged.pop(storage_name, None)
-                            if storage_name not in ambiguous_set:
-                                ambiguous.append(storage_name)
-                                ambiguous_set.add(storage_name)
-                        else:
-                            merged[storage_name] = source_name
-                    config["column_source_names"] = merged
-                    if ambiguous:
-                        config["ambiguous_storage_columns"] = ambiguous
+                # Stage under this run's ID rather than overwriting live `column_source_names` early:
+                # the load step promotes it atomically with `DataWarehouseTable.queryable_folder` so
+                # readers always resolve masks against the mapping for the snapshot they query.
+                existing_pending = config.get(PENDING_COLUMN_SOURCE_NAMES_KEY)
+                pending_by_run = dict(existing_pending) if isinstance(existing_pending, dict) else {}
+                pending_by_run.pop(run_id_key, None)
+                pending_by_run[run_id_key] = {
+                    "mapping": batch_mapping,
+                    "ambiguous": run_ambiguous,
+                    "is_full_replace": is_full_replace,
+                }
+                while len(pending_by_run) > _MAX_PENDING_COLUMN_MAPPINGS:
+                    pending_by_run.pop(next(iter(pending_by_run)))
+                config[PENDING_COLUMN_SOURCE_NAMES_KEY] = pending_by_run
 
             try:
                 await database_sync_to_async_pool(update_sync_type_config_keys)(
                     self._schema.id,
                     self._job.team_id,
-                    mutate=_update_column_source_names,
+                    mutate=_stage_pending_column_source_names,
                 )
             except Exception:
-                await self._logger.aexception("V3 Pipeline: Failed to persist column_source_names")
+                await self._logger.aexception("V3 Pipeline: Failed to stage pending column_source_names")
 
         total_batches = self._total_batches()
 
