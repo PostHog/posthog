@@ -2324,7 +2324,6 @@ _PREFLIGHT_PORTS: tuple[tuple[int, str], ...] = (
     (6379, "redis"),
     (6399, "redis-cluster"),
     (19000, "objectstorage"),
-    (19001, "objectstorage-master"),
 )
 
 _COMPOSE_NAME_RE = re.compile(r"[^a-zA-Z0-9_.-]")

@@ -16,6 +16,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     FlaggedAd,
     Keyword,
     KeywordTracking,
+    NetworkSpend,
     OrganicQueryStats,
     PolicyAds,
     PolicyTopic,
@@ -1098,7 +1099,7 @@ class TestMarketingRecommendations(SimpleTestCase):
                 [GENERIC_POLICY_FIX],
             ),
             (
-                "only_another_campaigns_ads",
+                "ad_table_not_read",
                 None,
                 (),
                 "Some ads or asset groups are limited or disapproved by Google policy, which cuts the campaign's reach.",
@@ -1166,9 +1167,14 @@ class TestMarketingRecommendations(SimpleTestCase):
         expected_copy: list[str] | None = None,
     ) -> None:
         campaign = _campaign(status_reasons=("HAS_ADS_DISAPPROVED",))
-        policy_ads: tuple[PolicyAds, ...] = (PolicyAds(campaign_id="other", disapproved=3, limited=0),)
-        if totals:
-            policy_ads += (PolicyAds(campaign_id="c1", disapproved=totals[0], limited=totals[1]),)
+        policy_ads = (
+            None
+            if totals is None
+            else (
+                PolicyAds(campaign_id="other", disapproved=3, limited=0),
+                PolicyAds(campaign_id="c1", disapproved=totals[0], limited=totals[1]),
+            )
+        )
         flagged_ads = (
             *(
                 FlaggedAd(
@@ -1195,6 +1201,21 @@ class TestMarketingRecommendations(SimpleTestCase):
             "Search",
             *(expected_copy if expected_copy is not None else [f"Ad {i}" for i in range(len(named))]),
         ]
+
+    @parameterized.expand(
+        [
+            ("search_with_only_paused_flagged_ads", "SEARCH", ("HAS_ADS_LIMITED_BY_POLICY",), False),
+            ("performance_max_reports_asset_groups", "PERFORMANCE_MAX", ("HAS_ASSET_GROUPS_DISAPPROVED",), True),
+            ("shopping_can_flag_products_without_ads", "SHOPPING", ("HAS_ADS_LIMITED_BY_POLICY",), True),
+        ]
+    )
+    def test_policy_limited_needs_a_flagged_ad_that_can_serve(
+        self, _name: str, channel_type: str, status_reasons: tuple[str, ...], expected: bool
+    ) -> None:
+        campaign = _campaign(channel_type=channel_type, status_reasons=status_reasons)
+        inputs = replace(_inputs((campaign,)), policy_ads=(PolicyAds(campaign_id="other", disapproved=1, limited=0),))
+
+        assert any(rec.rule == "policy_limited" for rec in recommend(inputs)) is expected
 
     @parameterized.expand(
         [
@@ -1720,6 +1741,75 @@ class TestMarketingRecommendations(SimpleTestCase):
             )
             for rec in rows
         ] == ([("account", "Acme Ads", expected[0], expected[1])] if expected else [])
+
+    @parameterized.expand(
+        [
+            (
+                "partners_cost_more",
+                {"targets_search_partners": True},
+                (120.0, "estimated", "Include Google search partners"),
+            ),
+            (
+                "partners_convert_almost_as_well",
+                {"targets_search_partners": True, "search_partners_spend": NetworkSpend(cost=200, conversions=4)},
+                None,
+            ),
+            (
+                "partners_spend_little",
+                {"targets_search_partners": True, "search_partners_spend": NetworkSpend(cost=40, conversions=0)},
+                None,
+            ),
+            ("partners_off", {"targets_search_partners": False}, None),
+            (
+                "display_without_conversions",
+                {"targets_display": True},
+                (200.0, "measured", "Include Google Display Network"),
+            ),
+            (
+                "display_below_the_cost_of_one_conversion",
+                {"targets_display": True, "display_spend": NetworkSpend(cost=55, conversions=0)},
+                None,
+            ),
+            (
+                "partners_and_display",
+                {"targets_search_partners": True, "targets_display": True},
+                (320.0, "estimated", "Include Google search partners and Include Google Display Network"),
+            ),
+            (
+                "too_few_google_search_conversions",
+                {"targets_search_partners": True, "google_search_spend": NetworkSpend(cost=400, conversions=10)},
+                None,
+            ),
+            ("paused", {"targets_search_partners": True, "primary_status": "PAUSED"}, None),
+            ("not_search", {"targets_search_partners": True, "channel_type": "PERFORMANCE_MAX"}, None),
+        ]
+    )
+    def test_search_settings_flag_defaults_that_spend_outside_google_search(
+        self, _name: str, settings: dict[str, object], expected: tuple[float, str, str] | None
+    ) -> None:
+        campaign = _campaign(
+            **{
+                "google_search_spend": NetworkSpend(cost=800, conversions=20),
+                "search_partners_spend": NetworkSpend(cost=200, conversions=2),
+                "display_spend": NetworkSpend(cost=200, conversions=0),
+                **settings,
+            }
+        )
+
+        rows = [rec for rec in recommend(_inputs((campaign,))) if rec.rule == "search_settings"]
+
+        assert [(rec.subject, rec.impact, rec.impactType, (rec.steps or [])[-1].text) for rec in rows] == (
+            [
+                (
+                    "Search",
+                    expected[0],
+                    expected[1],
+                    f"Open its settings, expand Networks, clear {expected[2]}, and save.",
+                )
+            ]
+            if expected
+            else []
+        )
 
 
 class TestHiddenSearchSpend(SimpleTestCase):

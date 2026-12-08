@@ -9,12 +9,13 @@ import type { Definition } from '../cards/definitions'
 import type { ObservationName } from '../environment/failover'
 import { ReplicaOf, nameOf } from '../environment/identity'
 import type { RoleExit } from '../environment/supervisor'
+import { transactionalEmail } from '../generator/traffic'
 import type { QueueCounts, WriterActivity, WriterBackends } from '../probe/cyclotron-probe'
 import type { VacuumRead, VacuumSettingsRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { ValveTimelineEntry } from '../valves/valves'
 import { CounterReading, counterDrift } from './drift'
-import { deliveryKey, isThrottled, unjudgedNoLossOf } from './invariants'
+import { deliveryKey, isAccepted, isThrottled, unjudgedNoLossOf } from './invariants'
 import type { JudgeEvidence } from './invariants'
 import type { IntakeAnswer, JournalEntry } from './judge'
 import { SCRAPE_GAP_MS, WORKER_OF } from './pickups'
@@ -1426,12 +1427,123 @@ export const RECOVERY_MEASUREMENTS: MeasurementDefinition[] = [
     },
 ]
 
+const isPlainTransactional = ({ kind, traffic }: JournalEntry): boolean =>
+    traffic === transactionalEmail.name || (traffic === undefined && kind === 'transactional')
+
+const runIncomplete = (evidence: MeasureEvidence): { incomplete?: true } =>
+    feedbackCompleteness(evidence).incomplete || evidence.interrupted ? { incomplete: true } : {}
+
+const intake503CountOf = (answer: IntakeAnswer): number =>
+    (answer.retryStatuses ?? []).filter((status) => status === 503).length +
+    (!answer.accepted && 'status' in answer && answer.status === 503 ? 1 : 0)
+
+function plainTransactionalSummary({ journal, truth }: MeasureEvidence) {
+    const entries = journal.filter(isPlainTransactional)
+    const byDelivery = Map.groupBy(
+        [...truth]
+            .filter((r) => r.kind === 'ses.send' && r.unitId !== undefined && r.actionId !== undefined)
+            .sort((a, b) => a.seq - b.seq),
+        ({ unitId, actionId }) => deliveryKey(unitId!, actionId!)
+    )
+    const latencies: number[] = []
+    let missingRetryStatuses = false
+    const counts = {
+        offered: entries.length,
+        accepted: 0,
+        retried: 0,
+        intake_503: 0,
+        refused: 0,
+        delivered: 0,
+        duplicates: 0,
+        unknown: 0,
+        undelivered: 0,
+    }
+    for (const entry of entries) {
+        const retried = (entry.answer.retries ?? 0) > 0
+        counts.retried += retried ? 1 : 0
+        if (retried && entry.answer.retryStatuses === undefined) {
+            missingRetryStatuses = true
+        }
+        counts.intake_503 += intake503CountOf(entry.answer)
+        counts[entry.answer.accepted ? 'accepted' : 'refused'] += 1
+        for (const actionId of entry.expect.deliveries) {
+            const attempts = byDelivery.get(deliveryKey(entry.unitId, actionId)) ?? []
+            const ok = attempts.filter(({ status }) => isAccepted(status))
+            counts.duplicates += Math.max(0, ok.length - 1)
+            if (ok.length > 0) {
+                counts.delivered += 1
+                if (entry.answer.accepted) {
+                    latencies.push(Date.parse(ok[0].at) - entry.offeredAt)
+                }
+            } else if (entry.answer.accepted) {
+                counts[attempts.at(-1)?.status === 0 ? 'unknown' : 'undelivered'] += 1
+            }
+        }
+    }
+    return { counts, latencies: latencies.sort((a, b) => a - b), missingRetryStatuses }
+}
+
+export const transactionalDeliveryLatencyMs: MeasurementDefinition = {
+    name: 'transactional_delivery_latency_ms',
+    params: z.object({}).strict(),
+    unit: 'ms',
+    measure: (evidence) => {
+        if (evidence.unread !== undefined) {
+            return truthUnread(evidence, evidence.unread)
+        }
+        const { counts, latencies } = plainTransactionalSummary(evidence)
+        const incomplete =
+            counts.unknown > 0 || counts.undelivered > 0 || runIncomplete(evidence).incomplete
+                ? { incomplete: true as const }
+                : {}
+        if (latencies.length === 0) {
+            const unmeasured =
+                counts.accepted === 0
+                    ? 'no accepted plain transactional sends'
+                    : 'no accepted plain transactional send reached SES'
+            return (['p50', 'p95', 'max'] as const).map((key) => ({
+                key,
+                value: null,
+                censored: true as const,
+                unmeasured,
+                ...incomplete,
+            }))
+        }
+        return [
+            { key: 'p50', value: nearestRank(latencies, 0.5), ...incomplete },
+            { key: 'p95', value: nearestRank(latencies, 0.95), ...incomplete },
+            { key: 'max', value: latencies.at(-1)!, ...incomplete },
+        ]
+    },
+}
+
+export const transactionalDeliveryOutcomes: MeasurementDefinition = {
+    name: 'transactional_delivery_outcomes',
+    params: z.object({}).strict(),
+    unit: 'sends',
+    measure: (evidence) => {
+        if (evidence.unread !== undefined) {
+            return truthUnread(evidence, evidence.unread)
+        }
+        const { counts, missingRetryStatuses } = plainTransactionalSummary(evidence)
+        const incomplete = runIncomplete(evidence)
+        return Object.entries(counts).map(([key, value]) => ({
+            key,
+            value,
+            ...incomplete,
+            ...(key === 'intake_503' && missingRetryStatuses ? { incomplete: true as const } : {}),
+        }))
+    },
+}
+
 export const MEASUREMENTS: MeasurementDefinition[] = [
     roleCpuSeconds,
     roleRssMaxBytes,
     roleRestarts,
     pgReadBytes,
     deliveryLatencyMs,
+    transactionalDeliveryLatencyMs,
+    transactionalDeliveryOutcomes,
     sesFeedbackMs,
     sesFeedbackPosts,
     sesNotificationsLost,

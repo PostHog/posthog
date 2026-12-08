@@ -2,9 +2,27 @@ import { humanFriendlyNumber } from 'lib/utils/numbers'
 
 import type { AEOPromptSetOverviewApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
+import type { ContentAutopilotPromptsError } from './contentAutopilotPromptsLogic'
+import type { SetupWizardStep } from './contentAutopilotSetupLogic'
 import { positionLabel } from './promptReport'
 import { formatShare } from './shares'
 import { sortEngines } from './utils'
+
+export type OverviewScreen = 'disabled' | 'wizard' | 'error' | 'report'
+
+/** The wizard reads only the setup context, so an overview failure must not hide it mid-setup. */
+export const overviewScreen = (
+    overviewError: ContentAutopilotPromptsError | null,
+    wizardStep: SetupWizardStep | null
+): OverviewScreen => {
+    if (overviewError === 'forbidden') {
+        return 'disabled'
+    }
+    if (wizardStep) {
+        return 'wizard'
+    }
+    return overviewError === 'failed' ? 'error' : 'report'
+}
 
 /** Without a single check in either window, the overview has nothing to show. */
 export const promptsOverviewHasChecks = (overview: AEOPromptSetOverviewApi): boolean =>

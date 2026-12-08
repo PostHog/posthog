@@ -6,6 +6,7 @@ import {
     SimpleSpanProcessor,
 } from '@opentelemetry/sdk-trace-node'
 
+import { DependencyWaits } from './dependency-wait'
 import { LazyLoader } from './lazy-loader'
 import { delay } from './utils'
 
@@ -83,6 +84,28 @@ describe('LazyLoader', () => {
             const result2 = await lazyLoader.get('key1')
             expect(result2).toBe('value1')
             expect(loader).toHaveBeenCalledTimes(1)
+        })
+
+        it('counts a lookup that waits on the reload of a value past its refresh age as a dependency wait', async () => {
+            loader.mockResolvedValueOnce({ key1: 'value1' })
+            await lazyLoader.get('key1')
+            jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 6)
+            let reloadStarted: () => void = () => {}
+            const started = new Promise<void>((resolve) => (reloadStarted = resolve))
+            let finishReload: (values: Record<string, string>) => void = () => {}
+            loader.mockImplementationOnce(() => {
+                reloadStarted()
+                return new Promise((resolve) => (finishReload = resolve))
+            })
+            const waits = new DependencyWaits()
+
+            const lookup = waits.run(() => lazyLoader.get('key1'))
+            await started
+            expect(waits.isWaiting()).toBe(true)
+
+            finishReload({ key1: 'value2' })
+            await expect(lookup).resolves.toBe('value2')
+            expect(waits.isWaiting()).toBe(false)
         })
 
         it('handles null values', async () => {

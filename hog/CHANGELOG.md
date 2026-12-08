@@ -1,5 +1,28 @@
 # hog
 
+## 1.1.1 — 2026-12-04
+
+### Patch changes
+
+- [bc32f398ef3](https://github.com/PostHog/posthog/commit/bc32f398ef3dbce0295852a63838253bf7dd1a9a) `hog error-tracking upload` and `process` now skip a JavaScript bundle without a sourcemap when you pass it as a path or on stdin, and list it as skipped, as they do in a folder. Before, the whole upload stopped with `unknown_artifact`, which broke uploads from the posthog-js bundler plugins. — Thanks @posthog[bot]!
+- Changes built into hog since v1.1.0, from these pull requests:
+
+  - [#147349](https://github.com/PostHog/posthog/pull/147349) perf(frontend): cut production build memory and time
+  - [#145885](https://github.com/PostHog/posthog/pull/145885) feat(mcp): add a get-started tool for projects with no events
+  - [#146002](https://github.com/PostHog/posthog/pull/146002) feat(mcp): add a card arm to the get-started experiment
+  - [#147648](https://github.com/PostHog/posthog/pull/147648) chore(aeo): remove the exa and perplexity engines
+  - [#147456](https://github.com/PostHog/posthog/pull/147456) feat(experiments): expose the completed window setting to mcp agents
+  - [#143617](https://github.com/PostHog/posthog/pull/143617) feat(marketing-analytics): recommend fixing google ads conversion mismatch
+  - [#146160](https://github.com/PostHog/posthog/pull/146160) feat(skills): add customer skills for actions and conversion goals
+  - [#147957](https://github.com/PostHog/posthog/pull/147957) chore(deps): Update @posthog/mcp to 1.12.0
+  - [#146570](https://github.com/PostHog/posthog/pull/146570) feat(experiments): flag significant secondary metrics that chance can explain
+  - [#147397](https://github.com/PostHog/posthog/pull/147397) feat(error-tracking): expose platform alerts through mcp
+  - [#147845](https://github.com/PostHog/posthog/pull/147845) fix(mcp): keep each capped log row with its full resource attributes
+  - [#145361](https://github.com/PostHog/posthog/pull/145361) feat(mcp): let one query tool run several query kinds
+  - [#148051](https://github.com/PostHog/posthog/pull/148051) fix(marketing-analytics): give each overcounted campaign its own steps
+  - [#146968](https://github.com/PostHog/posthog/pull/146968) feat(mcp): show the cohorts-create messaging hint once per user
+  - [#148006](https://github.com/PostHog/posthog/pull/148006) fix(mcp): pass the api error message field to the agent
+
 ## 1.1.0 — 2026-12-03
 
 ### Minor changes

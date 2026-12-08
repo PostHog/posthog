@@ -1,3 +1,5 @@
+import '../bar/AddFilterMenu.css'
+
 import { useRef, useState } from 'react'
 
 import {
@@ -18,6 +20,8 @@ import { FilterActionMenuItems } from '../bar/FilterActionMenuItems'
 import { FilterPillContent } from '../bar/FilterPillContent'
 import type { FilterControlProps } from '../filterDefinition'
 import { FieldSearch } from '../pickers/FieldSearch'
+import type { TaxonomySearch } from '../pickers/taxonomy'
+import { TaxonomyPicker } from '../pickers/TaxonomyPicker'
 import {
     type BreakdownFilterConfig,
     type BreakdownFilterValue,
@@ -33,6 +37,8 @@ export type BreakdownSearch = {
     load: (search: string, signal: AbortSignal) => Promise<BreakdownOption[]>
     /** Names a picked property the options don't list. Left out, it shows its key. */
     labelOf?: (pick: BreakdownPick) => string
+    /** Each kind's id is the breakdown type its properties split by. Left out, search is a plain list. */
+    taxonomy?: TaxonomySearch
 }
 
 const samePick = (a: BreakdownPick, b: BreakdownPick): boolean => a.type === b.type && a.key === b.key
@@ -56,9 +62,16 @@ export function BreakdownFilter({
     const labelOf = (pick: BreakdownPick): string =>
         filter.config.options.find((option) => samePick(option, pick))?.label ?? search?.labelOf?.(pick) ?? pick.key
     const full = picks.length >= MAX_BREAKDOWNS
+    const namespace = search?.taxonomy?.namespace?.() ?? 'default'
     const toggle = (pick: BreakdownPick, checked: boolean): void => {
         const next = checked ? [...picks, pick] : picks.filter((other) => !samePick(other, pick))
         onChange(next.length > 0 ? next : undefined)
+    }
+    const add = (pick: BreakdownPick): void => {
+        setSearching(false)
+        if (!picks.some((other) => samePick(other, pick)) && !full) {
+            onChange([...picks, pick])
+        }
     }
     return (
         <>
@@ -114,16 +127,23 @@ export function BreakdownFilter({
             {search && (
                 <Popover open={searching} onOpenChange={setSearching}>
                     <PopoverContent anchor={triggerRef} align="start" className="AddFilterMenu__popover">
-                        <FieldSearch
-                            load={search.load}
-                            placeholder="Search properties"
-                            onPick={({ type, key }) => {
-                                setSearching(false)
-                                if (!picks.some((pick) => samePick(pick, { type, key })) && !full) {
-                                    onChange([...picks, { type, key }])
-                                }
-                            }}
-                        />
+                        {search.taxonomy ? (
+                            <TaxonomyPicker
+                                kinds={search.taxonomy.kinds}
+                                variant={search.taxonomy.variant?.()}
+                                loadValues={search.taxonomy.values}
+                                namespace={namespace}
+                                recentStorageKey={`dashboards-v2-recent-properties-${namespace}`}
+                                placeholder="Search properties"
+                                onPick={({ kind, item }) => add({ type: kind, key: item.key })}
+                            />
+                        ) : (
+                            <FieldSearch
+                                load={search.load}
+                                placeholder="Search properties"
+                                onPick={({ type, key }) => add({ type, key })}
+                            />
+                        )}
                     </PopoverContent>
                 </Popover>
             )}

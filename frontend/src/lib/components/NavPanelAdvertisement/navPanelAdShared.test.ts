@@ -17,6 +17,8 @@ describe('navPanelAdShared', () => {
             ['with a productKey', { ...VALID_PAYLOAD, productKey: 'session_replay' }, true],
             ['with an explicitly undefined productKey', { ...VALID_PAYLOAD, productKey: undefined }, true],
             ['with a non-string productKey', { ...VALID_PAYLOAD, productKey: 42 }, false],
+            ['with a requiredFlag', { ...VALID_PAYLOAD, requiredFlag: 'phai-sandbox-mode' }, true],
+            ['with an empty requiredFlag', { ...VALID_PAYLOAD, requiredFlag: ' ' }, false],
             ['missing a required field', { ...VALID_PAYLOAD, title: undefined }, false],
             ['not an object', 'managed-warehouse-beta', false],
             ['still carrying the old emoji fields', { ...VALID_PAYLOAD, emoji: '🏠', emojiLabel: 'house' }, true],

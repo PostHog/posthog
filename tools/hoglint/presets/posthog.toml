@@ -60,7 +60,7 @@ facade-leaves-team-scope = "edge.chain startswith '.objects.unscoped()' or edge.
 [fields]
 package   = { type = "id", required_on = ["**"] }
 tier      = { type = "enum", values = ["core", "product", "leaf", "tool"], required_on = ["**"] }
-role      = { type = "enum", values = ["foundation", "feature"], required_on = ["products/*/**"] }
+role      = { type = "enum", values = ["foundation", "feature", "top"], required_on = ["products/*/**"] }
 zone      = { type = "zone" }
 owners    = { type = "set" }
 stage     = { type = "enum", values = ["proto-product"] }
@@ -116,8 +116,14 @@ set   = { package = "{product}", tier = "product", role = "feature" }
 
 # Foundation products others build on. They never depend on feature products.
 [[assign]]
-match    = ["products/access_control/**", "products/notifications/**", "products/event_definitions/**", "products/highlights/**", "products/board_specs/**"]
+match    = ["products/access_control/**", "products/notifications/**", "products/event_definitions/**", "products/highlights/**", "products/board_specs/**", "products/warehouse_destinations/**"]
 set      = { role = "foundation" }
+override = true
+
+# Top products sit above every other package: nothing imports them (top-direction).
+[[assign]]
+match    = ["products/billing_alerts/**", "products/cross_project_dashboards/**"]
+set      = { role = "top" }
 override = true
 
 # Product code that still lives outside products/ keeps its product id.
@@ -1234,6 +1240,24 @@ contexts   = { exclude = ["test", "type_only"] }
 on_unresolved = "incomplete"
 identity   = "package-pair"
 growth_key = ["src.package", "dst.package"]
+
+# Django settings name a top product's AppConfig as a string, which is no dependency, so that dotted path
+# is allowed. Only a resolved loader counts, because dynamic-imports already marks a computed one incomplete.
+[rules.top-direction]
+primitive     = "edge"
+doc           = "No product or core code imports a top product, tests and type-only imports included, nor loads it with importlib by a literal name. A top product reaches the rest through the declarations core loads (routes, registries, Temporal). This rule reads Python only: no tool checks frontend imports into a top product yet."
+why           = "No product or core code imports a top product. Reach it through a declaration (route, registry, Temporal) or HTTP, or move the reusable part below it. Frontend code follows the same rule, but no tool checks it yet."
+ways          = [
+  { safety = "care", text = "Reach the top product through a declaration that core loads (a route, a registry or a Temporal declaration) or through HTTP." },
+  { safety = "care", text = "Move the part that other code needs out of the top product, into a product below it." },
+  { safety = "person", text = "If the product should not be top, stop and tell the person. Roles are policy." },
+]
+kinds         = ["import", "reference", "dotted-path", "model-label", "relation", "dynamic-import"]
+select        = "crosses-package and dst.role == 'top' and not (edge.kind == 'dynamic-import' and edge.resolution != 'resolved') and not (edge.kind == 'dotted-path' and 'test' in edge.context and edge.role != 'patch-target') and not (src.settings == true and edge.kind == 'dotted-path')"
+contexts      = { exclude = ["migration"] }
+on_unresolved = "finding"
+identity      = ["dst.symbol", "src.module", "edge.kind"]
+growth_key    = ["dst.symbol", "src.module", "edge.kind"]
 
 [rules.infrastructure-direction]
 primitive  = "edge"

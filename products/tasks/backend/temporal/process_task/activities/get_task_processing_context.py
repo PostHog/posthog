@@ -180,6 +180,7 @@ class TaskProcessingContext:
     agent_egress_enrollment_enabled: bool = False
     agent_egress_maintain_for_run: bool = False
     agent_egress_git_reads: bool = False
+    github_api_read_access_requested: bool = False
     agent_proxy_keep_stream_open: bool = True  # Temporal payload compatibility
     # Set only when the run resolved to the VM runtime — custom images layer on the VM base.
     custom_image_name: str | None = None
@@ -453,11 +454,9 @@ class TaskProcessingContext:
         }
 
 
-PR_LOOP_FEATURE_FLAG = "tasks-pr-loop"
 CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY = "custom_image_fallback_reason"
 
 RUN_FEATURE_FLAG_KEYS: list[str] = [
-    PR_LOOP_FEATURE_FLAG,
     BENJAMIN_FEATURE_FLAG,
     MODAL_VM_SANDBOX_FEATURE_FLAG,
     OVERLAP_CLONE_BOOT_FEATURE_FLAG,
@@ -1122,6 +1121,14 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
     assert task.created_by is not None
 
     state = task_run.state or {}
+    if (
+        state.get("resume_from_run_id") or (task.runtime == Task.Runtime.PI and task_run.github_api_read_access is None)
+    ) and not task_run.supports_github_api_resume():
+        raise TaskInvalidStateError(
+            "Scoped GitHub API runs cannot be resumed into a successor",
+            {"run_id": run_id},
+            cause=RuntimeError("GitHub API resume is unsupported"),
+        )
     trial_origin = task.is_scout_experiment
     with StepTimer("resolve_actor"):
         actor_user = get_task_run_credential_user(task, state)
@@ -1249,16 +1256,9 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         distinct_id=distinct_id,
         sandbox_environment_id=sandbox_environment_id,
     )
-    # Signals implementation PRs are bot-authored and always benefit from the PR
-    # follow-up loop (fixing CI, replying to and resolving review threads), so they
-    # opt in unconditionally — independent of the org-level `tasks-pr-loop` rollout
-    # that gates other origins. This mirrors the babysitting the Slack coding bot
-    # gets for its PRs.
     flags = _fetch_run_flags(distinct_id=distinct_id, organization_id=organization_id, run_id=run_id)
     # The PR follow-up loop reads GitHub checks and reviews, so it stays off for GitLab merge requests.
-    pr_loop_enabled = task.repository_integration_id is None and (
-        task.origin_product == Task.OriginProduct.SIGNAL_REPORT or _flag_enabled(flags, PR_LOOP_FEATURE_FLAG)
-    )
+    pr_loop_enabled = task.repository_integration_id is None and task.origin_product == Task.OriginProduct.SIGNAL_REPORT
     log_with_activity_context(f"pr_loop_enabled: {pr_loop_enabled} for this task run", run_id=run_id)
     state_updates: dict[str, Any] = {PR_LOOP_ENABLED_STATE_KEY: pr_loop_enabled}
     include_live_context = state.get("include_live_context") is not False
@@ -1527,6 +1527,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
     context = TaskProcessingContext(
         task_id=str(task.id),
         run_id=run_id,
+        github_api_read_access_requested=task_run.github_api_read_access is not None,
         startup_requested_at=task_run.startup_requested_at,
         team_id=task.team_id,
         team_uuid=str(task.team.uuid),

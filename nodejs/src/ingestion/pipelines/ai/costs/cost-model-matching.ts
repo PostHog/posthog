@@ -1,15 +1,16 @@
 import { logger } from '~/common/utils/logger'
 import { Properties } from '~/plugin-scaffold'
 
-import { resolveModelCostForProvider, resolveProviderAliases } from './provider-matching'
-import { manualCostsByModel, openRouterCostsByModel } from './providers'
+import { SERVICE_TIER_KEY_SUFFIXES, resolveModelCostForProvider, resolveProviderAliases } from './provider-matching'
+import { gatewayCostsByModel, manualCostsByModel } from './providers'
 import type { ModelCostRow, ResolvedModelCost } from './providers/types'
 
 // Work around for new gemini models that require special cost calculations
 const SPECIAL_COST_MODELS = ['gemini-2.5-pro-preview']
 
 export enum CostModelSource {
-    OpenRouter = 'openrouter',
+    // Priced from the gateway export; the value is persisted in `$ai_cost_model_source` and must not change.
+    Gateway = 'openrouter',
     Manual = 'manual',
     Custom = 'custom',
     Passthrough = 'passthrough',
@@ -20,10 +21,13 @@ export interface CostModelResult {
     source: CostModelSource
 }
 
+const ownRow = (table: Record<string, ModelCostRow | undefined>, key: string): ModelCostRow | undefined =>
+    Object.hasOwn(table, key) ? table[key] : undefined
+
 const findManualCost = (model: string): ModelCostRow | undefined => {
     const lowerCaseModel: string = model.toLowerCase()
 
-    const exactMatch: ModelCostRow | undefined = manualCostsByModel[lowerCaseModel]
+    const exactMatch: ModelCostRow | undefined = ownRow(manualCostsByModel, lowerCaseModel)
 
     if (exactMatch) {
         return exactMatch
@@ -32,7 +36,7 @@ const findManualCost = (model: string): ModelCostRow | undefined => {
     if (lowerCaseModel.includes('/')) {
         const withoutProvider: string = lowerCaseModel.split('/').pop() ?? lowerCaseModel
 
-        return manualCostsByModel[withoutProvider]
+        return ownRow(manualCostsByModel, withoutProvider)
     }
 
     return undefined
@@ -83,7 +87,12 @@ const getAiProvider = (properties: Properties): string | undefined => {
 // the requested tier there, and a request can be refused.
 const getServedServiceTier = (properties: Properties): unknown => properties['$ai_service_tier']
 
-export const findCostFromModel = (model: string, properties: Properties): CostModelResult | undefined => {
+// The cost generator passes the gateway export to preview its matches.
+export const findCostFromModel = (
+    model: string,
+    properties: Properties,
+    costsByModel: Record<string, ModelCostRow> = gatewayCostsByModel
+): CostModelResult | undefined => {
     const provider = getAiProvider(properties)
     const serviceTier = getServedServiceTier(properties)
 
@@ -102,19 +111,19 @@ export const findCostFromModel = (model: string, properties: Properties): CostMo
         return { cost: resolvedManualMatch, source: CostModelSource.Manual }
     }
 
-    const openRouterMatch: ModelCostRow | undefined = searchModelInCosts(model, openRouterCostsByModel)
+    const gatewayMatch: ModelCostRow | undefined = searchModelInCosts(model, costsByModel, provider, serviceTier)
 
-    const resolvedOpenRouterMatch: ResolvedModelCost | undefined = openRouterMatch
+    const resolvedGatewayMatch: ResolvedModelCost | undefined = gatewayMatch
         ? resolveModelCostForProvider(
-              openRouterMatch.cost,
-              resolveBedrockInferenceProfileProvider(model, openRouterMatch.cost, provider),
-              openRouterMatch.model,
+              gatewayMatch.cost,
+              resolveBedrockInferenceProfileProvider(model, gatewayMatch.cost, provider),
+              gatewayMatch.model,
               serviceTier
           )
         : undefined
 
-    if (resolvedOpenRouterMatch) {
-        return { cost: resolvedOpenRouterMatch, source: CostModelSource.OpenRouter }
+    if (resolvedGatewayMatch) {
+        return { cost: resolvedGatewayMatch, source: CostModelSource.Gateway }
     }
 
     logger.warn(`No cost found for model: ${model}${provider ? ` (provider: ${provider})` : ''}`)
@@ -144,11 +153,95 @@ const getModelMatchVariants = (model: string): string[] => {
     return Array.from(variants).filter((variant) => variant.length > 0)
 }
 
-const searchModelInCosts = (model: string, costsDict: Record<string, ModelCostRow>): ModelCostRow | undefined => {
+// Provider keys are short; a longer `$ai_provider` matches no key, so it is not resolved.
+const MAX_PROVIDER_LENGTH = 128
+
+const TIER_SUFFIXES: string[] = Object.values(SERVICE_TIER_KEY_SUFFIXES).flat()
+
+/** A row carries the provider through the served tier's key or a base key, never another tier's key. */
+const carriesProvider = (row: ModelCostRow, provider: string | undefined, serviceTier: unknown): boolean => {
+    if (provider === undefined || provider.length > MAX_PROVIDER_LENGTH) {
+        return false
+    }
+    const resolved = resolveModelCostForProvider(row.cost, provider, row.model, serviceTier)?.provider
+    if (resolved === undefined || resolved === 'default') {
+        return false
+    }
+    const servedSuffixes =
+        typeof serviceTier === 'string' && Object.hasOwn(SERVICE_TIER_KEY_SUFFIXES, serviceTier)
+            ? SERVICE_TIER_KEY_SUFFIXES[serviceTier]
+            : []
+    return !TIER_SUFFIXES.some((suffix) => resolved.endsWith(suffix) && !servedSuffixes.includes(suffix))
+}
+
+const MODEL_NAME_COLLATOR = new Intl.Collator('en-US')
+
+/** Matches the generator's sort order; the code-point fallback keeps distinct names from tying. */
+export const compareModelNames = (a: string, b: string): number =>
+    MODEL_NAME_COLLATOR.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0)
+
+const precedesByName = (candidate: ModelCostRow, current: ModelCostRow): boolean =>
+    compareModelNames(candidate.model, current.model) < 0
+
+export const bareModelName = (model: string): string => normalizeModelForMatching(model.split('/').pop() ?? model)
+
+// Breaks step 2 ties so the result never depends on insertion order.
+const preferSubMatch = (
+    candidate: ModelCostRow,
+    current: ModelCostRow,
+    carries: (row: ModelCostRow) => boolean
+): boolean => {
+    const candidateCarries = carries(candidate)
+    if (candidateCarries !== carries(current)) {
+        return candidateCarries
+    }
+    if (candidate.model.length !== current.model.length) {
+        return candidate.model.length < current.model.length
+    }
+    return precedesByName(candidate, current)
+}
+
+interface IndexedRow {
+    row: ModelCostRow
+    variants: string[]
+    bareName: string
+}
+
+// Tables are built once and never mutated, so each keeps the index built on its first lookup.
+const rowIndexes = new WeakMap<Record<string, ModelCostRow>, IndexedRow[]>()
+
+const indexRows = (costsDict: Record<string, ModelCostRow>): IndexedRow[] => {
+    let rows = rowIndexes.get(costsDict)
+    if (rows === undefined) {
+        rows = Object.values(costsDict).map((row) => ({
+            row,
+            variants: getModelMatchVariants(row.model),
+            bareName: bareModelName(row.model),
+        }))
+        rowIndexes.set(costsDict, rows)
+    }
+    return rows
+}
+
+const searchModelInCosts = (
+    model: string,
+    costsDict: Record<string, ModelCostRow>,
+    provider?: string,
+    serviceTier?: unknown
+): ModelCostRow | undefined => {
     const lowerCaseModel: string = model.toLowerCase()
+    const carriesByRow = new Map<ModelCostRow, boolean>()
+    const carries = (row: ModelCostRow): boolean => {
+        let result = carriesByRow.get(row)
+        if (result === undefined) {
+            result = carriesProvider(row, provider, serviceTier)
+            carriesByRow.set(row, result)
+        }
+        return result
+    }
 
     // 1. Exact match keeps the model as-is (for example, `gpt-4` stays `gpt-4`)
-    let cost: ModelCostRow | undefined = costsDict[lowerCaseModel]
+    const cost: ModelCostRow | undefined = ownRow(costsDict, lowerCaseModel)
 
     if (cost) {
         return cost
@@ -160,14 +253,19 @@ const searchModelInCosts = (model: string, costsDict: Record<string, ModelCostRo
     let longestMatchLength: number = 0
 
     const modelVariants: string[] = getModelMatchVariants(model)
+    const indexedRows = indexRows(costsDict)
 
-    for (const entry of Object.values(costsDict)) {
-        const entryVariants = getModelMatchVariants(entry.model)
-
+    for (const { row: entry, variants: entryVariants } of indexedRows) {
         for (const entryVariant of entryVariants) {
             for (const modelVariant of modelVariants) {
                 if (modelVariant.includes(entryVariant)) {
-                    if (entryVariant.length > longestMatchLength) {
+                    if (
+                        entryVariant.length > longestMatchLength ||
+                        (entryVariant.length === longestMatchLength &&
+                            bestSubMatch !== undefined &&
+                            bestSubMatch !== entry &&
+                            preferSubMatch(entry, bestSubMatch, carries))
+                    ) {
                         longestMatchLength = entryVariant.length
 
                         bestSubMatch = entry
@@ -183,20 +281,34 @@ const searchModelInCosts = (model: string, costsDict: Record<string, ModelCostRo
         return bestSubMatch
     }
 
-    // 3. Model inside a known name covers shortened inputs (for example, `gpt-4` matches `gpt-4-turbo`)
-    cost = Object.values(costsDict).find((entry) => {
-        const entryVariants = getModelMatchVariants(entry.model)
-
-        return entryVariants.some((entryVariant) =>
-            modelVariants.some((modelVariant) => entryVariant.includes(modelVariant))
-        )
-    })
-
-    if (cost) {
-        return cost
+    // 3. Model inside a known name covers shortened inputs (for example, `gpt-4` matches `gpt-4-turbo`).
+    // The first match in name order wins, unless a row with the same bare name carries the event's provider key.
+    const superMatches = indexedRows.filter(({ variants }) =>
+        variants.some((entryVariant) => modelVariants.some((modelVariant) => entryVariant.includes(modelVariant)))
+    )
+    let firstSuperMatch: IndexedRow | undefined = undefined
+    for (const entry of superMatches) {
+        if (firstSuperMatch === undefined || precedesByName(entry.row, firstSuperMatch.row)) {
+            firstSuperMatch = entry
+        }
+    }
+    if (firstSuperMatch === undefined || carries(firstSuperMatch.row)) {
+        return firstSuperMatch?.row
     }
 
-    return undefined
+    const tiedName = firstSuperMatch.bareName
+    let carryingTie: ModelCostRow | undefined = undefined
+    for (const { row: entry, bareName } of superMatches) {
+        if (
+            bareName === tiedName &&
+            (carryingTie === undefined || precedesByName(entry, carryingTie)) &&
+            carries(entry)
+        ) {
+            carryingTie = entry
+        }
+    }
+
+    return carryingTie ?? firstSuperMatch.row
 }
 
 export const requireSpecialCost = (aiModel: string): boolean => {

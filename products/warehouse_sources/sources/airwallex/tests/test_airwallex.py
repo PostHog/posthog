@@ -2,6 +2,8 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import time_machine
+
 from parameterized import parameterized
 from requests import PreparedRequest, Response
 from requests.structures import CaseInsensitiveDict
@@ -219,34 +221,42 @@ class TestAirwallexTransport:
         assert result.requests[1].param(param) == "500"
         assert result.requests[1].param(unused) is None
 
-    def test_subscription_items_fan_out_over_every_subscription(self) -> None:
+    @parameterized.expand(
+        [
+            ("SubscriptionItems", "/api/v1/billing/subscriptions", "items", "subscription_id"),
+            ("InvoiceLineItems", "/api/v1/billing/invoices", "line_items", "invoice_id"),
+        ]
+    )
+    def test_child_items_fan_out_over_every_parent(
+        self, endpoint: str, parent_path: str, child_suffix: str, parent_key: str
+    ) -> None:
         result = _driver().run(
-            "SubscriptionItems",
+            endpoint,
             [
                 _login_response(),
-                _page([{"id": "sub_1"}, {"id": "sub_2"}]),
-                _page([{"id": "si_1", "subscription_id": "sub_1"}], page_after="cur1"),
-                _page([{"id": "si_2", "subscription_id": "sub_1"}]),
-                _page([{"id": "si_1", "subscription_id": "sub_2"}]),
+                _page([{"id": "p_1"}, {"id": "p_2"}]),
+                _page([{"id": "c_1", parent_key: "p_1"}], page_after="cur1"),
+                _page([{"id": "c_2", parent_key: "p_1"}]),
+                _page([{"id": "c_1", parent_key: "p_2"}]),
             ],
         )
 
         assert result.raised is None
         assert result.paths[1:] == [
-            "/api/v1/billing/subscriptions",
-            "/api/v1/billing/subscriptions/sub_1/items",
-            "/api/v1/billing/subscriptions/sub_1/items",
-            "/api/v1/billing/subscriptions/sub_2/items",
+            parent_path,
+            f"{parent_path}/p_1/{child_suffix}",
+            f"{parent_path}/p_1/{child_suffix}",
+            f"{parent_path}/p_2/{child_suffix}",
         ]
         assert result.params("page")[2:] == [None, "cur1", None]
-        assert [(row["subscription_id"], row["id"]) for row in result.rows] == [
-            ("sub_1", "si_1"),
-            ("sub_1", "si_2"),
-            ("sub_2", "si_1"),
+        assert [(row[parent_key], row["id"]) for row in result.rows] == [
+            ("p_1", "c_1"),
+            ("p_1", "c_2"),
+            ("p_2", "c_1"),
         ]
         assert result.response is not None
-        # Item ids are only documented as unique within a subscription.
-        assert result.response.primary_keys == ["subscription_id", "id"]
+        # Child ids are only documented as unique within their parent.
+        assert result.response.primary_keys == [parent_key, "id"]
 
     def test_subscription_items_resume_skips_finished_subscriptions(self) -> None:
         result = _driver().run(
@@ -267,6 +277,81 @@ class TestAirwallexTransport:
 
         assert result.raised is None
         assert result.paths[1:] == ["/api/v1/billing/subscriptions", "/api/v1/billing/subscriptions/sub_2/items"]
+
+    @parameterized.expand(
+        [
+            (
+                "full_refresh_starts_at_the_floor",
+                "2015-02-15T00:00:00Z",
+                {},
+                [
+                    ("2015-01-01T00:00:00Z", "2015-02-01T00:00:00Z", "0"),
+                    ("2015-01-01T00:00:00Z", "2015-02-01T00:00:00Z", "1"),
+                    ("2015-02-01T00:00:00Z", "2015-02-15T00:00:00Z", "0"),
+                ],
+            ),
+            (
+                "incremental_starts_at_the_watermark",
+                "2026-03-01T00:00:00Z",
+                {
+                    "incremental_field": "created_at",
+                    "db_incremental_field_last_value": datetime(2026, 1, 10, tzinfo=UTC),
+                },
+                [
+                    ("2026-01-10T00:00:00Z", "2026-02-10T00:00:00Z", "0"),
+                    ("2026-01-10T00:00:00Z", "2026-02-10T00:00:00Z", "1"),
+                    ("2026-02-10T00:00:00Z", "2026-03-01T00:00:00Z", "0"),
+                ],
+            ),
+        ]
+    )
+    def test_conversions_walk_bounded_created_at_windows_up_to_now(
+        self, _name: str, now: str, inputs: dict[str, Any], expected: list[tuple[str, str, str]]
+    ) -> None:
+        # Without both bounds the API answers for 31 days only, so a request missing one silently
+        # drops every older conversion.
+        with time_machine.travel(now, tick=False):
+            result = _driver().run(
+                "Conversions",
+                [
+                    _login_response(),
+                    _page([{"conversion_id": "c_1"}], has_more=True),
+                    _page([{"conversion_id": "c_2"}], has_more=False),
+                    _page([], has_more=False),
+                ],
+                **inputs,
+            )
+
+        assert result.raised is None
+        assert (
+            list(
+                zip(
+                    result.params("from_created_at")[1:],
+                    result.params("to_created_at")[1:],
+                    result.params("page_num")[1:],
+                )
+            )
+            == expected
+        )
+        assert [row["conversion_id"] for row in result.rows] == ["c_1", "c_2"]
+        assert result.saved_states == [
+            AirwallexResumeConfig(page_num=1, window_start=expected[0][0]),
+            AirwallexResumeConfig(page_num=0, window_start=expected[2][0]),
+        ]
+
+    @time_machine.travel("2026-03-01T00:00:00Z", tick=False)
+    def test_conversions_resume_from_the_saved_window_and_page(self) -> None:
+        result = _driver().run(
+            "Conversions",
+            [_login_response(), _page([{"conversion_id": "c_1"}], has_more=False)],
+            resume_state=AirwallexResumeConfig(page_num=3, window_start="2026-02-10T00:00:00Z"),
+        )
+
+        assert result.raised is None
+        assert result.requests[1].param("from_created_at") == "2026-02-10T00:00:00Z"
+        assert result.requests[1].param("to_created_at") == "2026-03-01T00:00:00Z"
+        assert result.requests[1].param("page_num") == "3"
+        assert len(result.requests) == 2
 
     def test_page_number_paginator_stops_at_the_api_cap(self) -> None:
         # page_num is capped at 2000; walking past it would request pages the API rejects.

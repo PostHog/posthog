@@ -69,7 +69,7 @@ def _make_connection_error(secret: str) -> RequestsConnectionError:
     url = f"https://api.example.com/items?api_key={quote(secret, safe='')}"
     return RequestsConnectionError(
         f"HTTPSConnectionPool(host='api.example.com', port=443): Max retries exceeded with url: {url} "
-        "(Caused by ProxyError('Cannot connect to proxy.'))"
+        "(Caused by ProxyError('Unable to connect to proxy'))"
     )
 
 

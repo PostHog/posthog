@@ -7,6 +7,7 @@ import pytest
 import time_machine
 from unittest.mock import patch
 
+from django.conf import settings
 from django.db import IntegrityError, OperationalError, connections, transaction
 from django.utils import timezone
 
@@ -18,6 +19,7 @@ from temporalio.testing import ActivityEnvironment
 
 from posthog.models import Organization, Team
 from posthog.models.user import User
+from posthog.redis import get_client
 from posthog.test.waiting import wait_until
 
 from products.exports.backend.models.exported_asset import ExportedAsset
@@ -35,10 +37,14 @@ from products.replay_vision.backend.models.replay_observation import (
     ObservationTrigger,
     ReplayObservation,
 )
+from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
+from products.replay_vision.backend.models.replay_observation_view import ReplayObservationView
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.models.replay_vision_admission_budget import ReplayVisionAdmissionBudget
-from products.replay_vision.backend.quota import QuotaSnapshot, compute_scanner_budget
-from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
+from products.replay_vision.backend.quota import QuotaState, compute_scanner_budget
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity import (
+    call_scanner_provider_activity,
+)
 from products.replay_vision.backend.temporal.activities.count_in_flight_applies import count_in_flight_applies
 from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
 from products.replay_vision.backend.temporal.activities.upload_video_to_gemini import upload_video_to_gemini_activity
@@ -48,6 +54,7 @@ from products.replay_vision.backend.temporal.errors import (
     SCANNER_ADMISSION_BUSY_ERROR_TYPE,
     ConsentWithdrawnError,
 )
+from products.replay_vision.backend.temporal.state import StateActivitiesEnum, generate_state_key
 from products.replay_vision.backend.temporal.types import (
     CallScannerProviderInputs,
     CreateObservationInputs,
@@ -60,6 +67,7 @@ from products.replay_vision.backend.tests.helpers import (
     _make_observation,
     make_scanner,
     seed_scanner_spend,
+    snapshot_for,
     unsynced_allowance,
 )
 
@@ -378,12 +386,11 @@ class TestCreateObservationActivity:
         with patch(
             "products.replay_vision.backend.temporal.activities.create_observation.quota_state_for_cap"
         ) as mock_snapshot:
-            mock_snapshot.return_value = QuotaSnapshot(
+            mock_snapshot.return_value = QuotaState(
                 credit_limit=5,
                 credits_used=5,
                 period_start=dt.datetime.now(dt.UTC),
                 period_end=dt.datetime.now(dt.UTC),
-                projected_monthly_credits=0,
             )
             result = create_observation_activity(
                 CreateObservationInputs(
@@ -509,12 +516,11 @@ class TestCreateObservationActivity:
         with (
             patch(
                 "products.replay_vision.backend.temporal.activities.create_observation.quota_state_for_cap",
-                return_value=QuotaSnapshot(
+                return_value=QuotaState(
                     credit_limit=5,
                     credits_used=5,
                     period_start=dt.datetime.now(dt.UTC),
                     period_end=dt.datetime.now(dt.UTC),
-                    projected_monthly_credits=0,
                 ),
             ),
             patch(
@@ -1014,6 +1020,69 @@ class TestCreateObservationActivity:
         assert sorted(created.values()) == [False, True]
         assert ReplayObservation.objects.filter(team=scanner_a.team, status=ObservationStatus.PENDING).count() == 1
 
+    @parameterized.expand(
+        [
+            ("failed", ObservationStatus.FAILED, True),
+            ("ineligible", ObservationStatus.INELIGIBLE, True),
+            ("succeeded", ObservationStatus.SUCCEEDED, False),
+        ]
+    )
+    def test_a_retry_retakes_a_finished_row_in_place(
+        self, _name: str, seeded_status: str, expect_retaken: bool
+    ) -> None:
+        scanner = make_scanner()
+        existing = ReplayObservation.objects.create(
+            scanner=scanner,
+            team=scanner.team,
+            session_id="sess-retake",
+            status=seeded_status,
+            error_reason="provider_transient:Timed out.",
+            started_at=timezone.now(),
+            workflow_id="wf-old",
+            scanner_snapshot=snapshot_for(scanner),
+            triggered_by=ObservationTrigger.SCHEDULE,
+            completed_at=timezone.now(),
+        )
+        ReplayObservationLabel.objects.create(observation=existing, team=scanner.team, is_correct=False)
+        viewer = User.objects.create(email="retake-viewer@example.com")
+        ReplayObservationView.objects.for_team(scanner.team_id).create(
+            observation=existing, team=scanner.team, user=viewer
+        )
+        stash = get_client(settings.REPLAY_VISION_REDIS_URL)
+        events_key = generate_state_key(StateActivitiesEnum.SESSION_EVENTS, str(existing.id))
+        stash.set(events_key, b"stale")
+
+        with unsynced_allowance(credit_limit=1_000_000):
+            result = create_observation_activity(
+                CreateObservationInputs(
+                    scanner_id=scanner.id,
+                    team_id=scanner.team_id,
+                    session_id="sess-retake",
+                    triggered_by=ObservationTrigger.RETRY,
+                    triggered_by_user_id=None,
+                    workflow_id="wf-new",
+                )
+            )
+
+        assert result.was_created is expect_retaken
+        assert result.observation_id == existing.id
+        existing.refresh_from_db()
+        assert existing.status == (ObservationStatus.PENDING if expect_retaken else seeded_status)
+        # The workflow fences its later writes with this, so it must name the retaken attempt.
+        assert (result.attempt_created_at == existing.created_at) is expect_retaken
+        # The failed attempt's error would otherwise still show once the re-run succeeds.
+        assert (existing.error_reason == "") is expect_retaken
+        assert (existing.started_at is None) is expect_retaken
+        # The failed attempt's rating would otherwise read as a verdict on the new result.
+        assert ReplayObservationLabel.objects.filter(observation_id=existing.id).exists() is not expect_retaken
+        # A view of the failed attempt would otherwise mark the new result as already seen.
+        assert (
+            ReplayObservationView.objects.unscoped().filter(observation_id=existing.id).exists() is not expect_retaken
+        )
+        # The fetch step skips a stashed key, so the failed attempt's events would be scanned again.
+        assert bool(stash.exists(events_key)) is not expect_retaken
+        stash.delete(events_key)
+
     @parameterized.expand([("scanner_cap", True), ("org_limit", False)])
     def test_retry_near_the_cap_reclaims_its_own_pending_row(self, _name: str, scanner_capped: bool) -> None:
         # A Temporal retry whose first attempt committed the insert but lost the result must get its
@@ -1069,7 +1138,7 @@ class TestEgressConsentRecheck:
     async def test_provider_aborts_before_generation_when_consent_withdrawn(self) -> None:
         team = await sync_to_async(self._team_without_consent)()
         with patch(
-            "products.replay_vision.backend.temporal.activities.call_scanner_provider._run_mission"
+            "products.replay_vision.backend.temporal.activities.call_scanner_provider.mission._run_mission"
         ) as mock_run_mission:
             with pytest.raises(ConsentWithdrawnError) as exc_info:
                 await ActivityEnvironment().run(

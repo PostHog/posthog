@@ -35,6 +35,7 @@ from posthog.hogql.query import HogQLQueryExecutor
 from posthog.hogql.query_stats import query_stats_scope
 
 from posthog.models import Team
+from posthog.psycopg_helpers import UserServerCursor
 
 from products.managed_warehouse.backend.facade.contracts import ManagedWarehouseTarget
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSchema, ExternalDataSource
@@ -992,6 +993,48 @@ class TestDirectPostgresQuery(APIBaseTest):
         job_inputs = cast(dict[str, Any], source.job_inputs)
         mocked_connection.execute.assert_called_once_with(f"USE {escape_postgres_identifier(job_inputs['schema'])}")
         mocked_connection.adapters.register_loader.assert_any_call("date", LenientDirectPostgresDateLoader)
+
+    @patch("posthog.hogql.direct_sql.postgres_adapter.psycopg.connect")
+    def test_send_raw_query_opens_the_connection_with_the_binary_refusing_cursor(self, mock_connect):
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="source_id",
+            connection_id="connection_id",
+            status=ExternalDataSource.Status.COMPLETED,
+            source_type="Postgres",
+            access_method=ExternalDataSource.AccessMethod.DIRECT,
+            prefix="ph3",
+            job_inputs={
+                "host": "localhost",
+                "port": 5432,
+                "database": "postgres",
+                "user": "postgres",
+                "password": "postgres",
+                "schema": "ph3",
+            },
+        )
+
+        mocked_cursor = MagicMock()
+        mocked_cursor.fetchall.return_value = [(1,)]
+        column = MagicMock(type_code=23)
+        column.name = "value"
+        mocked_cursor.description = [column]
+        mocked_connection = MagicMock()
+        mocked_connection.cursor.return_value.__enter__.return_value = mocked_cursor
+        mock_connect.return_value.__enter__.return_value = mocked_connection
+
+        executor = HogQLQueryExecutor(
+            query="SELECT 1 AS value",
+            team=self.team,
+            connection_id=str(source.id),
+            send_raw_query=True,
+        )
+
+        executor.execute()
+
+        # A direct source is user-controlled, so its connection must refuse binary-format
+        # results. A refactor that drops the cursor factory removes the refusal.
+        self.assertEqual(mock_connect.call_args.kwargs["cursor_factory"], UserServerCursor)
 
     @patch("posthog.hogql.direct_sql.postgres_adapter.psycopg.connect")
     def test_send_raw_query_uses_duckdb_schema_without_hydrating_catalog(self, mock_connect):

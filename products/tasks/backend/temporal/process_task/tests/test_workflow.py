@@ -1616,6 +1616,27 @@ class TestFollowupDeliveryFailureBookkeeping:
         assert workflow._completion_error_type == "followup_delivery_failed"
         assert emitted == []
 
+    async def test_agent_failure_after_a_failed_delivery_names_no_activity(self, monkeypatch):
+        delivery_error = ActivityError(
+            "Activity task failed",
+            scheduled_event_id=10,
+            started_event_id=11,
+            identity="worker-1",
+            activity_type="send_followup_to_sandbox",
+            activity_id="activity-1",
+            retry_state=RetryState.MAXIMUM_ATTEMPTS_REACHED,
+        )
+        delivery_error.__cause__ = ApplicationError("Sandbox session is dead", type="RuntimeError")
+        workflow, _ = self._workflow(monkeypatch, mode="background", delivery_error=delivery_error)
+        await workflow._send_followup_to_sandbox("try this", [], message_id="msg-1")
+        assert workflow._completion_failed_activity_type == "send_followup_to_sandbox"
+
+        await workflow.complete_task("failed", "agent crashed")
+
+        assert workflow._completion_error_type == "agent_reported"
+        assert workflow._completion_failed_activity_type is None
+        assert workflow._completion_failed_activity_retry_state is None
+
     @pytest.mark.parametrize("mode", ["interactive", "background"])
     async def test_active_session_cap_on_delivery_fails_the_run(self, monkeypatch, mode: str) -> None:
         delivery_error = ActivityError(
@@ -2778,6 +2799,8 @@ class TestProcessTaskWorkflowUnit:
             error_message=result.error,
             run_id="run-id",
             error_type="OrganizationExecutionError" if organization_blocked else "RuntimeError",
+            failed_activity_type="start_agent_server" if organization_blocked else None,
+            failed_activity_retry_state="NON_RETRYABLE_FAILURE" if organization_blocked else None,
         )
         assert result.sandbox_id == "sandbox-123"
         read_sandbox_logs_mock.assert_awaited_once_with("sandbox-123")
@@ -2834,6 +2857,8 @@ class TestProcessTaskWorkflowUnit:
             error_message="database connection closed",
             run_id="run-id",
             error_type="RuntimeError",
+            failed_activity_type=None,
+            failed_activity_retry_state=None,
         )
         track_workflow_event_mock.assert_not_awaited()
         post_slack_update_mock.assert_not_awaited()
@@ -2886,6 +2911,8 @@ class TestProcessTaskWorkflowUnit:
             error_message=message,
             run_id="run-id",
             error_type=error_type,
+            failed_activity_type=activity_type,
+            failed_activity_retry_state="MAXIMUM_ATTEMPTS_REACHED",
         )
 
     async def test_run_skips_relay_when_sandbox_event_ingest_is_enabled(self, monkeypatch):
@@ -3195,6 +3222,8 @@ class TestProcessTaskWorkflowUnit:
             error_message=SANDBOX_GONE_ERROR_MESSAGE,
             error_type=None,
             timeout_marker=SANDBOX_GONE_STATE_KEY,
+            failed_activity_type=None,
+            failed_activity_retry_state=None,
         )
         cleanup_sandbox_mock.assert_awaited_once_with("sandbox-123", complete_stream=True)
 
@@ -3207,6 +3236,8 @@ class TestProcessTaskWorkflowUnit:
                     "error_message": SANDBOX_GONE_ERROR_MESSAGE,
                     "error_type": None,
                     "timeout_marker": SANDBOX_GONE_STATE_KEY,
+                    "failed_activity_type": None,
+                    "failed_activity_retry_state": None,
                 },
                 id="ends_the_run",
             ),
