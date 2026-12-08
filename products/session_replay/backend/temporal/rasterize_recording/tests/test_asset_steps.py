@@ -77,22 +77,22 @@ def _patches(asset: MagicMock, head_object_return: dict | None = None):
     head_mock = MagicMock(return_value=head_object_return)
     return (
         patch(
-            f"products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.start_asset_render",
+            "products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.start_asset_render",
             side_effect=lambda _asset_id: _asset_render(asset),
         ),
         patch(
-            f"products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.settings",
+            "products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.settings",
             MOCK_SETTINGS,
         ),
         patch(
-            f"products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.complete_asset_render"
+            "products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.complete_asset_render"
         ),
         patch(
-            f"products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.object_storage.head_object",
+            "products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.object_storage.head_object",
             head_mock,
         ),
         patch(
-            f"products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.record_asset_render_failure"
+            "products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.record_asset_render_failure"
         ),
     ), head_mock
 

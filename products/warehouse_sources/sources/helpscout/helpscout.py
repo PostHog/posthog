@@ -59,7 +59,7 @@ class HelpScoutResumeConfig:
 def _uses_v3_route(config: HelpScoutEndpointConfig, api_version: str) -> bool:
     if api_version not in (HELP_SCOUT_API_VERSION_V2, HELP_SCOUT_API_VERSION_V3):
         raise ValueError(f"Unsupported Help Scout API version: {api_version}")
-    return api_version == HELP_SCOUT_API_VERSION_V3 and config.has_v3_route
+    return config.v3_only or (api_version == HELP_SCOUT_API_VERSION_V3 and config.has_v3_route)
 
 
 def _api_base(config: HelpScoutEndpointConfig, api_version: str) -> str:
