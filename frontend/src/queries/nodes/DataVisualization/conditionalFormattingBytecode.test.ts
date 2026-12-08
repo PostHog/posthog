@@ -1,3 +1,5 @@
+import { RE2JS } from 're2js'
+
 import { execHog } from 'lib/hog'
 
 import { ConditionalFormattingRule } from '~/queries/schema/schema-general'
@@ -540,6 +542,27 @@ describe('conditional formatting bytecode', () => {
         // return match(value, input) or true, so the cell is colored whenever the pattern compiles
         const bytecode = ['_H', 1, 32, 'value', 1, 1, 32, 'input', 1, 1, 2, 'match', 2, 29, 4, 2, 38]
         expect(colors([rule('not_a_template', bytecode, pattern)], 'a', 'STRING')).toBe(colored)
+    })
+
+    it.each([
+        // Each pattern is about 9,000 units, so the six together are past what one clear-all budget held.
+        ['six large patterns', ['a', 'b', 'c', 'd', 'e', 'f'].map((atom) => `(?:${atom}{1000}){9}`), 6],
+        ['patterns that differ only in repeated modifiers', ['(?i)x', '(?i)(?i)x', '(?i)(?i)(?i)x'], 1],
+    ])('compiles %s once across a table of cells', (_name, patterns, compiles) => {
+        // return match(value, input) or true
+        const bytecode = ['_H', 1, 32, 'value', 1, 1, 32, 'input', 1, 1, 2, 'match', 2, 29, 4, 2, 38]
+        const rules = patterns.map((pattern) => rule('not_a_template', bytecode, pattern))
+        const compile = jest.spyOn(RE2JS, 'compile')
+        try {
+            for (let cell = 0; cell < 20; cell++) {
+                for (const formattingRule of rules) {
+                    colors([formattingRule], `cell ${cell}`, 'STRING')
+                }
+            }
+            expect(compile).toHaveBeenCalledTimes(compiles)
+        } finally {
+            compile.mockRestore()
+        }
     })
 
     it.each([

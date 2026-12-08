@@ -148,30 +148,42 @@ export function expandedRegexSize(pattern: string): number {
     return levels.reduce((sum, level) => sum + level.total + 2, -2)
 }
 
-// A formatting rule matches the same pattern once per table cell. The cache is bounded by the summed size of its
-// patterns, because a compiled pattern near the size limit holds about a megabyte.
-const compiledRegexes = new Map<string, RE2JS>()
-const MAX_CACHED_REGEX_SIZE = 5 * MAX_EXPANDED_REGEX_SIZE
+// A formatting rule matches the same pattern once per table cell. Entries are evicted least recently used first, so
+// the patterns of one table stay cached across its cells. The size budget bounds memory, because a compiled pattern
+// near the size limit holds about a megabyte, and the count bounds patterns that cost nothing to compile.
+const compiledRegexes = new Map<string, { compiled: RE2JS; size: number }>()
+const MAX_CACHED_REGEX_SIZE = 10 * MAX_EXPANDED_REGEX_SIZE
+const MAX_CACHED_REGEXES = 100
 let cachedRegexSize = 0
 
 function compileRegex(regex: string): RE2JS {
-    const cached = compiledRegexes.get(regex)
-    if (cached) {
-        return cached
+    // Checked on the raw pattern, so modifier groups that compile to nothing cannot pad it.
+    if (regex.length > MAX_EXPANDED_REGEX_SIZE) {
+        throw new Error('Regular expression is too large')
     }
     const { regex: newRegex, insensitive, multiline, dotall } = gatherRegExModifiers(regex, 's')
-    const size = expandedRegexSize(newRegex)
+    const flags =
+        (insensitive ? RE2JS.CASE_INSENSITIVE : 0) | (multiline ? RE2JS.MULTILINE : 0) | (dotall ? RE2JS.DOTALL : 0)
+    const key = `${flags}:${newRegex}`
+    const cached = compiledRegexes.get(key)
+    if (cached) {
+        compiledRegexes.delete(key)
+        compiledRegexes.set(key, cached)
+        return cached.compiled
+    }
+    const size = Math.max(expandedRegexSize(newRegex), 1)
     if (size > MAX_EXPANDED_REGEX_SIZE) {
         throw new Error('Regular expression is too large')
     }
-    const flags =
-        (insensitive ? RE2JS.CASE_INSENSITIVE : 0) | (multiline ? RE2JS.MULTILINE : 0) | (dotall ? RE2JS.DOTALL : 0)
     const compiled = RE2JS.compile(newRegex, flags)
-    if (cachedRegexSize + size > MAX_CACHED_REGEX_SIZE) {
-        compiledRegexes.clear()
-        cachedRegexSize = 0
+    for (const [oldestKey, oldest] of compiledRegexes) {
+        if (compiledRegexes.size < MAX_CACHED_REGEXES && cachedRegexSize + size <= MAX_CACHED_REGEX_SIZE) {
+            break
+        }
+        compiledRegexes.delete(oldestKey)
+        cachedRegexSize -= oldest.size
     }
-    compiledRegexes.set(regex, compiled)
+    compiledRegexes.set(key, { compiled, size })
     cachedRegexSize += size
     return compiled
 }
