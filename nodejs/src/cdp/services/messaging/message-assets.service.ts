@@ -204,7 +204,9 @@ export class MessageAssetsService {
         if (platforms.length === 0) {
             return null
         }
-        const sensitive = invocation.hogFunction.metadata?.sensitive === true
+        // A transactional push can carry a sign-in code whatever the step says, so its content is never kept.
+        const sensitive =
+            invocation.hogFunction.metadata?.sensitive === true || invocation.state.transactionalPush === true
         return {
             team_id: invocation.teamId,
             function_kind: 'hog_flow',

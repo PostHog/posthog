@@ -404,6 +404,34 @@ describe('PersonsManagerService', () => {
             expect(person?.properties).toEqual(expected)
         })
 
+        it('throws instead of using the replica when a lookup requires the leader and the leader read fails', async () => {
+            const manager = consistentManager(
+                newUser({ plan: 'free' }, new ConnectError('leader down', Code.Unavailable))
+            )
+            const lookup = (): ReturnType<PersonsManagerService['getCyclotronPerson']> =>
+                manager.getCyclotronPerson(TEAM_1, 'new_user', 'distinct_id', {
+                    forceFresh: true,
+                    requireLeaderRead: true,
+                })
+
+            await expect(lookup()).rejects.toThrow('Consistent person read failed')
+            // The failure pauses leader reads, and a lookup that requires the leader keeps failing until they resume.
+            await expect(lookup()).rejects.toThrow('Consistent person reads are paused')
+        })
+
+        it('uses the replica for a lookup that requires the leader when the router has no leader', async () => {
+            const manager = consistentManager(
+                newUser({ plan: 'free' }, new ConnectError('leader backend not configured', Code.Unimplemented))
+            )
+
+            const person = await manager.getCyclotronPerson(TEAM_1, 'new_user', 'distinct_id', {
+                forceFresh: true,
+                requireLeaderRead: true,
+            })
+
+            expect(person?.properties).toEqual({ plan: 'free' })
+        })
+
         it('keeps the leader properties for a later lookup that does not ask for forceFresh', async () => {
             const manager = consistentManager(newUser({ plan: 'free' }, { plan: 'paid' }))
 

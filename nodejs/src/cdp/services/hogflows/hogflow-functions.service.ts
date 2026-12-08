@@ -150,19 +150,28 @@ export class HogFlowFunctionsService {
                   renderedWorkflowVersion: savedState.renderedWorkflowVersion ?? invocation.hogFlow.version,
               }
             : {
-                  globals: await this.hogFunctionExecutor.hogExecutor.buildInputsWithGlobals(
-                      hogFunction,
-                      globalsWithSource,
-                      undefined,
-                      {
-                          appSourceId: invocation.parentRunId ?? invocation.hogFlow.id,
-                          instanceId: invocation.state.currentAction?.id,
-                          workflowId: invocation.hogFlow.id,
-                          invocationId: invocation.id,
-                          workflowVersion: invocation.hogFlow.version,
-                      },
-                      signal
-                  ),
+                  globals: await this.hogFunctionExecutor.hogExecutor
+                      .buildInputsWithGlobals(
+                          hogFunction,
+                          globalsWithSource,
+                          undefined,
+                          {
+                              appSourceId: invocation.parentRunId ?? invocation.hogFlow.id,
+                              instanceId: invocation.state.currentAction?.id,
+                              workflowId: invocation.hogFlow.id,
+                              invocationId: invocation.id,
+                              workflowVersion: invocation.hogFlow.version,
+                          },
+                          signal
+                      )
+                      .catch((error) => {
+                          // The template's code can put a request variable in its error, and the run's logs and error
+                          // are shown to project members, so a transactional push reports only that rendering failed.
+                          if (invocation.state.transactionalPush === true) {
+                              throw new Error('The push notification could not be rendered')
+                          }
+                          throw error
+                      }),
                   timings: [],
                   attempts: 0,
                   actionId: invocation.state.currentAction?.id,
@@ -180,6 +189,7 @@ export class HogFlowFunctionsService {
                 ...(invocation.state.send && { send: invocation.state.send }),
                 ...(invocation.state.scheduledAt && { scheduledAt: invocation.state.scheduledAt }),
                 ...(invocation.state.acceptedAt && { acceptedAt: invocation.state.acceptedAt }),
+                ...(invocation.state.transactionalPush && { transactionalPush: true }),
             },
         }
 

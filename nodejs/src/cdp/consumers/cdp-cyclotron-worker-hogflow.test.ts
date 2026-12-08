@@ -4,6 +4,7 @@ import { DateTime } from 'luxon'
 import { register } from 'prom-client'
 
 import { HogFlow } from '~/cdp/schema/hogflow'
+import { pushStepDigestOf } from '~/cdp/services/hogflows/transactional-push'
 import { InternalPersonWithDistinctId, PersonReadRepository } from '~/common/persons/repositories/person-repository'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
@@ -124,6 +125,13 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 teamId: team.id,
                 distinctId: 'distinct_A_1',
                 properties: { name: 'Person A 1' },
+            },
+            {
+                id: '9',
+                uuid: 'dd3d6f80-60ad-45c3-bd61-e2300f2ba7e9',
+                teamId: team.id,
+                distinctId: 'push_person',
+                properties: { name: 'Push Person', '$device_push_subscription_com.example.app:abc': 'encrypted-token' },
             },
             {
                 id: '2',
@@ -396,7 +404,23 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             expect(personManagerSpy).not.toHaveBeenCalled()
         })
 
-        it('attaches the person to a transactional email without their properties', async () => {
+        it.each([
+            ['a transactional email without their properties', 'distinct_A_1', '$transactional_email', false, {}],
+            [
+                'an email run of a push-only workflow without their devices',
+                'push_person',
+                '$transactional_email',
+                true,
+                {},
+            ],
+            [
+                'a transactional push without their properties, which the push step reads fresh',
+                'push_person',
+                '$transactional_push',
+                true,
+                {},
+            ],
+        ])('attaches the person to %s', async (_name, distinctId, event, sendsPush, expectedProperties) => {
             const transactional = await insertHogFlow(
                 hub.postgres,
                 new FixtureHogFlowBuilder()
@@ -405,14 +429,38 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                     .withWorkflow({
                         actions: {
                             trigger: { type: 'trigger', config: { type: 'api' } },
+                            ...(sendsPush
+                                ? {
+                                      push: {
+                                          type: 'function_push',
+                                          config: {
+                                              template_id: 'template-native-push',
+                                              inputs: {
+                                                  distinctId: {
+                                                      value: '{{ event.distinct_id }}',
+                                                      templating: 'liquid',
+                                                  },
+                                              },
+                                          },
+                                      },
+                                  }
+                                : {}),
                             exit: { type: 'exit', config: {} },
                         },
-                        edges: [{ from: 'trigger', to: 'exit', type: 'continue' }],
-                    })
+                        edges: sendsPush
+                            ? [
+                                  { from: 'trigger', to: 'push', type: 'continue' },
+                                  { from: 'push', to: 'exit', type: 'continue' },
+                              ]
+                            : [{ from: 'trigger', to: 'exit', type: 'continue' }],
+                    } as any)
                     .build()
             )
             const invocation = createSerializedHogFlowInvocation(transactional, {
-                event: { distinct_id: 'distinct_A_1', properties: { to: 'a@example.com' } } as any,
+                event: { event, distinct_id: distinctId, properties: {} } as any,
+                ...(event === '$transactional_push'
+                    ? { transactionalPush: true, transactionalPushStep: pushStepDigestOf(transactional) }
+                    : {}),
             })
 
             const results = (await processor.processInvocations([
@@ -420,13 +468,155 @@ describe('CdpCyclotronWorkerHogFlow', () => {
             ])) as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>[]
 
             // The send is still recorded against the person, but the template can't read what they hold.
-            expect(results[0].invocation.person).toMatchObject({
-                id: 'dd3d6f80-60ad-45c3-bd61-e2300f2ba7e1',
-                properties: {},
-                name: '',
-            })
+            expect(results[0].invocation.person).toMatchObject({ properties: expectedProperties, name: '' })
+            expect(Object.keys(results[0].invocation.person!.properties)).toEqual(Object.keys(expectedProperties))
             const refreshed = await results[0].invocation.refreshPerson!()
-            expect(refreshed.person).toMatchObject({ properties: {}, name: '' })
+            expect(refreshed.person).toMatchObject({ properties: expectedProperties, name: '' })
+        })
+
+        it.each([
+            [
+                'its push now goes to someone else',
+                { distinctId: { value: '{{ variables.target }}', templating: 'liquid' } },
+                'push',
+            ],
+            [
+                'it now sends an email too',
+                { distinctId: { value: '{{ event.distinct_id }}', templating: 'liquid' } },
+                'push',
+                true,
+            ],
+            [
+                'its trigger no longer leads to the push',
+                { distinctId: { value: '{{ event.distinct_id }}', templating: 'liquid' } },
+                'exit',
+            ],
+            [
+                'its push now leads back to itself',
+                { distinctId: { value: '{{ event.distinct_id }}', templating: 'liquid' } },
+                'push',
+                false,
+                'push',
+            ],
+            [
+                'its push now has a mapping, which can override the channels',
+                { distinctId: { value: '{{ event.distinct_id }}', templating: 'liquid' } },
+                'push',
+                false,
+                'exit',
+                [{ inputs: { channels: { value: [3] } } }],
+            ],
+        ])(
+            'cancels a queued transactional push when %s',
+            async (_name, inputs, afterTrigger, addsEmail = false, afterPush = 'exit', mappings = undefined) => {
+                const edited = await insertHogFlow(
+                    hub.postgres,
+                    new FixtureHogFlowBuilder()
+                        .withTeamId(team.id)
+                        .withStatus('active')
+                        .withWorkflow({
+                            actions: {
+                                trigger: { type: 'trigger', config: { type: 'api' } },
+                                push: {
+                                    type: 'function_push',
+                                    config: { template_id: 'template-native-push', inputs, mappings },
+                                },
+                                ...(addsEmail
+                                    ? {
+                                          email: {
+                                              type: 'function_email',
+                                              config: { template_id: 'template-email', inputs: {} },
+                                          },
+                                      }
+                                    : {}),
+                                exit: { type: 'exit', config: {} },
+                            },
+                            edges: [
+                                { from: 'trigger', to: afterTrigger, type: 'continue' },
+                                { from: 'push', to: afterPush, type: 'continue' },
+                            ],
+                        } as any)
+                        .build()
+                )
+                const invocation = createSerializedHogFlowInvocation(edited, {
+                    event: { event: '$transactional_push', distinct_id: 'push_person', properties: {} } as any,
+                    transactionalPush: true,
+                })
+
+                const [result] = await processor.processInvocations([invocation])
+
+                expect(result).toMatchObject({ finished: true, canceled: true })
+                expect(result.logs.map((l) => l.message)).toContain(
+                    'Run canceled: the workflow no longer only sends a push to the person in the request'
+                )
+            }
+        )
+
+        it('cancels a queued transactional push whose step changed after it was accepted', async () => {
+            const flow = await insertHogFlow(
+                hub.postgres,
+                new FixtureHogFlowBuilder()
+                    .withTeamId(team.id)
+                    .withStatus('active')
+                    .withWorkflow({
+                        actions: {
+                            trigger: { type: 'trigger', config: { type: 'api' } },
+                            push: {
+                                type: 'function_push',
+                                config: {
+                                    template_id: 'template-native-push',
+                                    inputs: {
+                                        distinctId: { value: '{{ event.distinct_id }}', templating: 'liquid' },
+                                        channels: { value: [2] },
+                                    },
+                                },
+                            },
+                            exit: { type: 'exit', config: {} },
+                        },
+                        edges: [
+                            { from: 'trigger', to: 'push', type: 'continue' },
+                            { from: 'push', to: 'exit', type: 'continue' },
+                        ],
+                    } as any)
+                    .build()
+            )
+            const invocation = createSerializedHogFlowInvocation(flow, {
+                event: { event: '$transactional_push', distinct_id: 'push_person', properties: {} } as any,
+                transactionalPush: true,
+                transactionalPushStep: 'digest-of-the-step-when-the-push-was-accepted',
+            })
+
+            const [result] = await processor.processInvocations([invocation])
+
+            expect(result).toMatchObject({ finished: true, canceled: true })
+            expect(result.logs.map((l) => l.message)).toContain(
+                'Run canceled: the push step changed after the push was accepted'
+            )
+        })
+
+        it('runs a captured event that carries the transactional push name', async () => {
+            const flow = await insertHogFlow(
+                hub.postgres,
+                new FixtureHogFlowBuilder()
+                    .withTeamId(team.id)
+                    .withStatus('active')
+                    .withWorkflow({
+                        actions: {
+                            trigger: { type: 'trigger', config: { type: 'event', filters: {} } },
+                            exit: { type: 'exit', config: {} },
+                        },
+                        edges: [{ from: 'trigger', to: 'exit', type: 'continue' }],
+                    } as any)
+                    .build()
+            )
+            const invocation = createSerializedHogFlowInvocation(flow, {
+                event: { event: '$transactional_push', distinct_id: 'push_person', properties: {} } as any,
+            })
+
+            const [result] = await processor.processInvocations([invocation])
+
+            expect(result).toMatchObject({ finished: true })
+            expect(result.canceled).toBeFalsy()
         })
 
         it('should make minimal calls to the person manager', async () => {

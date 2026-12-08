@@ -9,14 +9,14 @@ import { ScopedServiceJwt } from './scoped-service-jwt'
 // touch another team or flow. Routes scoped tighter than a workflow (batch cancel) pass the
 // narrower claims via extraClaims and every one must match too; a route without a workflow
 // in its path (step resume) pins the job through extraClaims instead. Writes the 401 itself
-// and returns false on any mismatch.
+// and returns no claims on any mismatch.
 export function verifyScopedWorkflowJwt(
     jwt: ScopedServiceJwt,
     req: ModifiedRequest,
     res: express.Response,
     label: string,
     extraClaims?: Record<string, string | undefined>
-): boolean {
+): Record<string, unknown> | undefined {
     const { team_id, id } = req.params
     const authHeader = req.headers['authorization']
     const token = typeof authHeader === 'string' && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : undefined
@@ -30,7 +30,7 @@ export function verifyScopedWorkflowJwt(
     const flowMatches = id === undefined || claims?.hog_flow_id === id
     if (!claims || claims.team_id !== parseInt(team_id) || !flowMatches || !extrasMatch) {
         res.status(401).json({ error: `Unauthorized: Invalid ${label} token` })
-        return false
+        return undefined
     }
-    return true
+    return claims
 }
