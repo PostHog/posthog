@@ -7390,11 +7390,16 @@ export const dashboardLogic = kea<dashboardLogicType>([
             if (variableDefinition) {
                 const variable = { code_name: variableDefinition.code_name, variableId, value, isNull }
                 const variables = { ...values.currentDashboardSettings.variables }
+                // A missing draft key is the variable default in this logic, and the saved
+                // dashboard value on the refresh request. Drop the key only when those agree.
+                const variableDefault = {
+                    value: variableDefinition.default_value,
+                    isNull: variableDefinition.isNull,
+                }
+                const savedVariable = values.savedDashboardSettings.variables[variableId]
                 if (
-                    dashboardVariableValuesEqual(variable, {
-                        value: variableDefinition.default_value,
-                        isNull: variableDefinition.isNull,
-                    })
+                    dashboardVariableValuesEqual(variable, variableDefault) &&
+                    (!savedVariable || dashboardVariableValuesEqual(savedVariable, variableDefault))
                 ) {
                     delete variables[variableId]
                 } else {

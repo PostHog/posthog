@@ -90,3 +90,11 @@ reason = "Session replay registers its playlist model with the file system's unf
 owners = ["team-replay"]
 scope = "prod"
 review_by = 2027-03-01
+
+[[exception]]
+rule = "facade-no-drf"
+match = { "src.module" = "products.session_replay.backend.facade.api", "dst.module" = "products.session_replay.backend.presentation.rate_limits" }
+reason = "Dashboards runs the recordings listing throttles before a session replay list widget, and only replay's facade may hand them out, so the facade lazily calls the presentation throttle check. A dashboards registration hook would close a session_replay to dashboards package cycle. Exit: replay registers the whole session replay list widget with dashboards, so dashboards stops importing replay."
+owners = ["team-replay"]
+scope = "prod"
+review_by = 2027-03-01

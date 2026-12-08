@@ -5486,6 +5486,51 @@ describe('dashboardLogic', () => {
             expect(logic.values.dashboardSettingsState).toBe('unsavedChanges')
         })
 
+        it('keeps the chosen default in the refresh payload when the dashboard saved another value', async () => {
+            await mountDashboardWithVariable({ dashboardOverride: { value: 'persisted', isNull: false } })
+            const insightRefreshUrls: string[] = []
+            useMocks({
+                get: {
+                    '/api/environments/:team_id/insights/:id/': ({ request }) => {
+                        insightRefreshUrls.push(request.url)
+                        return [200, logic.values.insightTiles[0]?.insight ?? null]
+                    },
+                },
+            })
+
+            await expectLogic(logic, () => {
+                logic.actions.overrideVariableValue(variableId, 'Default org', false)
+            }).toFinishAllListeners()
+
+            expect(logic.values.currentDashboardSettings.variables[variableId]).toEqual(
+                expect.objectContaining({ value: 'Default org', isNull: false })
+            )
+            expect(logic.values.effectiveVariablesAndAssociatedInsights[0].variable.value).toBe('Default org')
+
+            const variablesOverrides = insightRefreshUrls.flatMap((url) => {
+                const raw = new URL(url).searchParams.get('variables_override')
+                return raw == null ? [] : [JSON.parse(raw)]
+            })
+            expect(variablesOverrides).toContainEqual({
+                [variableId]: expect.objectContaining({ value: 'Default org', isNull: false }),
+            })
+        })
+
+        it('keeps the saved SQL variable when that value is selected again', async () => {
+            await mountDashboardWithVariable({ dashboardOverride: { value: 'persisted', isNull: false } })
+
+            await expectLogic(logic, () => {
+                logic.actions.overrideVariableValue(variableId, 'persisted', false)
+            }).toFinishAllListeners()
+
+            expect(logic.values.dashboardSettingsState).toBe('saved')
+            expect(logic.values.effectiveVariablesAndAssociatedInsights[0].variable.value).toBe('persisted')
+            expect(logic.values.currentDashboardSettings.variables[variableId]).toEqual(
+                expect.objectContaining({ value: 'persisted' })
+            )
+            expect(router.values.searchParams).toEqual({})
+        })
+
         it('discards filter and SQL variable changes and restores the saved settings', async () => {
             await mountDashboardWithVariable({ urlValue: 'url-val' })
             router.actions.push('/', {

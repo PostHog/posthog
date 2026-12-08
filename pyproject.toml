@@ -113,14 +113,17 @@ dependencies = [
     "pydantic~=2.14.2",
     "pypdf==7.2.0",
     "pyod==3.6.7",
+    "pyopenssl==25.3.0",
     "pyjwt~=2.15.1",
-    "pymssql==2.4.6",
     "pymysql==1.1.1",
     "pymongo==4.20.2",
     "pyroscope-io~=1.2.5",
     "croniter~=6.0.0",
     "python-dateutil~=2.9.0",
     "python-docx==1.2.0",
+    # Pinned to one version: the MSSQL source builds its login from private names of this library,
+    # see `sources/mssql/connection.py`. It imports pyopenssl for TLS.
+    "python-tds==1.17.1",
     "python-snappy~=0.7.3",
     "python3-saml==1.16.0",
     # clickhouse-driver converts DateTime results with pytz. Keep it on the IANA release that

@@ -310,11 +310,22 @@ describe('CDP API', () => {
         })
     })
 
-    it('still converts a clickhouse_event that has a timestamp but no event name', async () => {
+    it.each([
+        ['has a timestamp but no event name', {}],
+        [
+            'carries its JSON columns as objects',
+            {
+                event: '$pageview',
+                person_id: new UUIDT().toString(),
+                properties: { $current_url: 'https://example.com' },
+                person_properties: { email: 'test@example.com' },
+            },
+        ],
+    ])('still converts a clickhouse_event that %s', async (_name, fields) => {
         const res = await supertest(app)
             .post(`/api/projects/${hogFunction.team_id}/hog_functions/${hogFunction.id}/invocations`)
             .send({
-                clickhouse_event: { uuid: new UUIDT().toString(), timestamp: '2021-09-28 14:00:00.000' },
+                clickhouse_event: { uuid: new UUIDT().toString(), timestamp: '2021-09-28 14:00:00.000', ...fields },
                 mock_async_functions: true,
             })
 
@@ -1268,6 +1279,25 @@ describe('CDP API', () => {
                 }
             }
         )
+
+        it('matches the filter against a clickhouse_event whose properties are an object', async () => {
+            const res = await supertest(app)
+                .post(`/api/projects/${team.id}/hog_flows/new/invocations`)
+                .send({
+                    clickhouse_event: {
+                        uuid: new UUIDT().toString(),
+                        event: '$account_custom_property_changed',
+                        distinct_id: 'distinct-id',
+                        timestamp: '2021-09-28 14:00:00.000',
+                        properties: { property_name: 'Plan', current_value: 'enterprise' },
+                    },
+                    mock_async_functions: true,
+                    configuration: { ...accountPropertyChangedFlowConfiguration, team_id: team.id },
+                })
+
+            expect(res.status).toEqual(200)
+            expect(res.body).toMatchObject({ status: 'success', nextActionId: 'exit_node' })
+        })
 
         const slackMessageFlowConfiguration = {
             id: 'slack-message-flow',

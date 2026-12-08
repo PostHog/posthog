@@ -371,7 +371,7 @@ function ruleNotice(rule: GuidanceRule, state: ResolvedState, call: GuidanceCall
     if ('experiment' in rule) {
         return experimentNotice(rule, state)
     }
-    if (state.toolFeatureFlags?.[rule.flag] !== true) {
+    if (rule.flag !== undefined && state.toolFeatureFlags?.[rule.flag] !== true) {
         return { ruleId: rule.id, outcome: 'flag_off' }
     }
     return { ruleId: rule.id, outcome: 'shown', text: typeof rule.text === 'string' ? rule.text : rule.text(call) }

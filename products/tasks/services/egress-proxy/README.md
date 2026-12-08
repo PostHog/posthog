@@ -610,6 +610,24 @@ It does not mount the adapter, provision the service key, or remove sandbox cred
 The credential client requires a verified TLS path to Django; the metadata client's optional cluster HTTP path does not apply.
 Before serving Git traffic, maintain proxy state within its lease without a database lookup for every Git request.
 
+### GitHub API read grants
+
+`AgentEgressGitHubGrants` stores API read credentials separately from Git transport credentials.
+Each credential names one exact repository, a project integration reference, an installation ID, an expiry and a subset of `pull_request_search`, `pull_request_list`, `pull_request_get`, `pull_request_files` and `pull_request_reviews`.
+The trusted publisher supplies that scope; this storage layer does not mint tokens or verify the installation's repository permissions with GitHub.
+
+Publication replaces the complete encrypted set, up to ten repositories, under a separate version.
+It requires a live execution and the expected previous version; identical retries are safe.
+Lookup rechecks run authority, including cancellation and terminal status in the grant read, and requires the exact repository and operation.
+Publication and lookup require the original project's GitHub connection to exist and still name the same installation.
+Another project's shared installation or a new connection to the same installation cannot keep an old grant valid.
+Withdrawal advances the version even before the first publication, so an in-flight publisher cannot restore withdrawn access.
+Revocation, execution replacement and sandbox cleanup clear both grant payloads.
+Credential expiry stays independent of lease renewal.
+
+This is the storage contract only. There is no API read endpoint, worker publisher or sandbox client yet.
+Deploy the new cleanup code everywhere before enabling API grant publication; older workers only clear Git credentials.
+
 ## Registration and time
 
 `Lookup` receives the verified team, run and execution IDs and returns their current registration.

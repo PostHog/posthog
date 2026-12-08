@@ -282,6 +282,13 @@ export { computeVisibleXLabels } from './overlays/AxisLabels'
 
 export { AnomalyPointsLayer } from './overlays/AnomalyPointsLayer'
 export type { AnomalyMarker } from './overlays/AnomalyPointsLayer'
+export { AnnotationsOverlay } from './overlays/Annotations/AnnotationsOverlay'
+export type {
+    AnnotationsOverlayProps,
+    AnnotationsOverlayVariant,
+    AnnotationsPopoverContext,
+} from './overlays/Annotations/AnnotationsOverlay'
+export type { AnnotationsGroupingUnit, ChartAnnotation } from './overlays/Annotations/annotation-layout'
 export { movingAverageKey } from './charts/utils/derived-series'
 
 // Timeseries utils

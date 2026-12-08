@@ -126,10 +126,8 @@ class TestDeletePersonsAsync(SimpleTestCase):
                 PersonDeletionFailure(
                     step=PersonDeletionStep.QUEUE_TRAINING_DELETION, person_uuid=failed, error="RuntimeError: x"
                 ),
-                # Deleted, only its publish failed: a retry would not find it, so it is left out.
-                PersonDeletionFailure(
-                    step=PersonDeletionStep.PUBLISH_CLICKHOUSE_TOMBSTONE, person_uuid=uuid4(), error="TimeoutError"
-                ),
+                # Deleted, only its log entry failed: a retry would not find it, so it is left out.
+                PersonDeletionFailure(step=PersonDeletionStep.LOG_ACTIVITY, person_uuid=uuid4(), error="TimeoutError"),
             ],
         )
         with patch.object(delete_persons_async, "retry", side_effect=Retry("retry")) as retry:
@@ -211,17 +209,6 @@ class TestDeletePersonsAsync(SimpleTestCase):
     @parameterized.expand(
         [
             ("all_deleted", PersonProfileDeletionResult(deleted_count=2)),
-            (
-                "publish_failed_after_deletion",
-                PersonProfileDeletionResult(
-                    deleted_count=2,
-                    failures=[
-                        PersonDeletionFailure(
-                            step=PersonDeletionStep.PUBLISH_CLICKHOUSE_TOMBSTONE, person_uuid=uuid4(), error="x"
-                        )
-                    ],
-                ),
-            ),
             (
                 "activity_log_failed_after_deletion",
                 PersonProfileDeletionResult(

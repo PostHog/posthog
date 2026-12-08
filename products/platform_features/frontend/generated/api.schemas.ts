@@ -1812,6 +1812,7 @@ export type ActivityLogListParams = {
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
      * * `RecommendationResolution` - RecommendationResolution
+     * * `AutoresearchProjectSettings` - AutoresearchProjectSettings
      * @minLength 1
      */
     scope?: ActivityLogListScope
@@ -1940,6 +1941,7 @@ export const ActivityLogListScope = {
     ReviewProjectSettings: 'ReviewProjectSettings',
     ReviewInstallationClaim: 'ReviewInstallationClaim',
     RecommendationResolution: 'RecommendationResolution',
+    AutoresearchProjectSettings: 'AutoresearchProjectSettings',
 } as const
 
 /**
@@ -2055,6 +2057,7 @@ export const ActivityLogListScope = {
  * * `ReviewProjectSettings` - ReviewProjectSettings
  * * `ReviewInstallationClaim` - ReviewInstallationClaim
  * * `RecommendationResolution` - RecommendationResolution
+ * * `AutoresearchProjectSettings` - AutoresearchProjectSettings
  */
 export type ActivityLogListScopesItem = (typeof ActivityLogListScopesItem)[keyof typeof ActivityLogListScopesItem]
 
@@ -2171,6 +2174,7 @@ export const ActivityLogListScopesItem = {
     ReviewProjectSettings: 'ReviewProjectSettings',
     ReviewInstallationClaim: 'ReviewInstallationClaim',
     RecommendationResolution: 'RecommendationResolution',
+    AutoresearchProjectSettings: 'AutoresearchProjectSettings',
 } as const
 
 export type AdvancedActivityLogsListParams = {

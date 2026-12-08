@@ -1,0 +1,281 @@
+"""Opens one TDS connection to SQL Server with python-tds.
+
+`pytds.connect` is not used, because it cannot do these things this source needs:
+
+- Encrypt without a certificate check. It only encrypts with a CA file, and it always verifies.
+- Refuse a redirect. It follows the server's routing answer to any host, with no host check.
+- Fail on the first refused connect. It retries inside the login timeout and then raises a
+  `TimeoutError` with no message.
+- Limit how long a peer can hold the connection, and how large a packet buffer it can ask for.
+
+So this module fills `_TdsLogin` and drives `_TdsSocket` as `pytds.connect` does. Both are private
+names, which is why `python-tds` is pinned to one version in `pyproject.toml`.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+import uuid
+import socket
+import weakref
+import collections
+
+import pytds
+import pytds.tz
+import OpenSSL.SSL
+from pytds import lcid, tds_base
+from pytds.connection import NonMarsConnection
+from pytds.tds_socket import _TdsSocket
+from pytds.tds_writer import _TdsWriter
+
+# Stable prefixes, matched by `MSSQLSource.get_non_retryable_errors` and `MSSQLErrors`.
+MSSQL_SERVER_UNREACHABLE_ERROR = "Could not open a TCP connection to SQL Server"
+MSSQL_SERVER_CONNECTION_FAILED_ERROR = "SQL Server connection failed during the login"
+MSSQL_CONNECT_TIMED_OUT_ERROR = "connection timed out"
+# Stable prefix, matched by `MSSQLSource.get_retryable_errors`. The server was reachable, so a
+# later attempt can succeed.
+MSSQL_LOGIN_TIMED_OUT_ERROR = "SQL Server did not finish the login in time"
+MSSQL_DOMAIN_LOGIN_ERROR = "SQL Server domain logins are not supported"
+MSSQL_UNSUPPORTED_LOGIN_CHARACTER_ERROR = (
+    "SQL Server login value holds a character outside the Basic Multilingual Plane"
+)
+
+# The largest packet the TDS protocol allows.
+_MAX_PACKET_SIZE = 32767
+
+
+class MSSQLRedirectError(Exception):
+    """The server answered the login with a routing instruction to another host.
+
+    This module never dials that host. Nothing has checked it.
+    """
+
+    def __init__(self, host: str, port: int) -> None:
+        super().__init__(f"SQL Server redirected the connection to {host}:{port}")
+        self.host = host
+        self.port = port
+
+
+class _DeadlineSocket:
+    """The TCP socket of one connection, with a time limit on a whole unit of work.
+
+    A socket timeout limits one wait for bytes. A peer that sends a few bytes inside each wait
+    never reaches it, and so holds the thread, the socket and the SSH tunnel for as long as it
+    likes. Here every wait gets only the time that is left of the unit of work, and the wait after
+    that raises `TimeoutError`.
+    """
+
+    def __init__(self, sock: socket.socket, timeout_seconds: float) -> None:
+        self._sock = sock
+        self._closed = False
+        self.restart(timeout_seconds)
+
+    def restart(self, timeout_seconds: float) -> None:
+        """Start a new unit of work that has `timeout_seconds` to finish."""
+        self._deadline = time.monotonic() + timeout_seconds
+
+    def _arm(self) -> None:
+        # python-tds closes the socket when a read fails, and its next statement still writes to
+        # it. That write must fail as the closed connection it is, and not as a bad file descriptor.
+        if self._closed:
+            raise pytds.ClosedConnectionError()
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("timed out")
+        self._sock.settimeout(remaining)
+
+    def recv(self, size: int) -> bytes:
+        self._arm()
+        return self._sock.recv(size)
+
+    def recv_into(self, buffer: bytearray | memoryview, size: int = 0, flags: int = 0) -> int:
+        self._arm()
+        return self._sock.recv_into(buffer, size, flags)
+
+    def sendall(self, buf: bytes, flags: int = 0) -> None:
+        self._arm()
+        self._sock.sendall(buf, flags)
+
+    def gettimeout(self) -> float | None:
+        return self._sock.gettimeout()
+
+    def settimeout(self, timeout: float | None) -> None:
+        # python-tds lifts the socket timeout while it waits for a commit or a rollback. The deadline stays.
+        pass
+
+    def close(self) -> None:
+        self._closed = True
+        self._sock.close()
+
+
+class _BoundedWriter(_TdsWriter):
+    """A packet writer that refuses a buffer larger than the protocol allows.
+
+    The server names the packet size, and python-tds allocates a buffer of that size at once. The
+    stock writer takes any size, so a peer could make the process allocate until it is killed.
+    """
+
+    @property
+    def bufsize(self) -> int:
+        return len(self._buf)
+
+    @bufsize.setter
+    def bufsize(self, bufsize: int) -> None:
+        if bufsize > _MAX_PACKET_SIZE:
+            raise pytds.InterfaceError(f"The server asked for a packet size of {bufsize} bytes")
+        _TdsWriter.bufsize.fset(self, bufsize)
+
+
+_deadline_sockets: weakref.WeakKeyDictionary[pytds.Connection, _DeadlineSocket] = weakref.WeakKeyDictionary()
+
+
+def restart_deadline(connection: pytds.Connection, timeout_seconds: float) -> None:
+    """Give `connection` `timeout_seconds` for its next unit of work, such as one batch of rows."""
+    _deadline_sockets[connection].restart(timeout_seconds)
+
+
+def close_connection(connection: pytds.Connection) -> None:
+    """Close `connection` and its socket.
+
+    python-tds ends an encrypted connection with a TLS shutdown before it closes the socket. The
+    shutdown raises when the peer is already gone, and the socket would then stay open.
+    """
+    try:
+        connection.close()
+    except (OSError, OpenSSL.SSL.Error):
+        pass
+    finally:
+        _deadline_sockets[connection].close()
+
+
+def _tls_context() -> OpenSSL.SSL.Context:
+    # The source has never verified the server certificate, and the connect form says so. A SQL
+    # Server without a configured certificate presents a self-signed one, so a check would refuse it.
+    context = OpenSSL.SSL.Context(OpenSSL.SSL.TLS_CLIENT_METHOD)
+    context.set_verify(OpenSSL.SSL.VERIFY_NONE, None)
+    # SQL Server does not speak TLS 1.3 inside the TDS pre-login exchange.
+    context.set_max_proto_version(OpenSSL.SSL.TLS1_2_VERSION)
+    return context
+
+
+def open_connection(
+    address: str,
+    port: int,
+    *,
+    server_name: str,
+    database: str,
+    user: str,
+    password: str,
+    login_timeout_seconds: float,
+    work_timeout_seconds: float,
+    require_encryption: bool,
+) -> pytds.Connection:
+    """Connect to `address` and log in. The connection is in autocommit mode.
+
+    `address` is the only host dialled. `server_name` is the name the login and the TLS handshake
+    carry, so a gateway that routes on the name still sees it when `address` is a pinned IP.
+
+    The TCP connect and the login each get `login_timeout_seconds`. All work after the login gets
+    `work_timeout_seconds` in total, until the caller starts a new unit with `restart_deadline`.
+
+    Raises `pytds.OperationalError` with a stable prefix when the server cannot be reached or drops
+    the login, and `MSSQLRedirectError` when it routes the login to another host.
+    """
+    # python-tds counts the characters of a login value where the protocol counts UTF-16 code
+    # units. A character outside the Basic Multilingual Plane is two units, so every value after
+    # it would sit at the wrong offset, and the server would read a wrong password.
+    # A user of the form `DOMAIN\user` is a Windows domain login, which needs NTLM. python-tds sends
+    # its NTLM answer in the wrong kind of packet, and as a SQL login it would send the domain
+    # password to the server. So the login is refused before anything is sent.
+    if "\\" in user:
+        raise pytds.OperationalError(MSSQL_DOMAIN_LOGIN_ERROR)
+    if any(ord(character) > 0xFFFF for value in (server_name, database, user, password) for character in value):
+        raise pytds.OperationalError(MSSQL_UNSUPPORTED_LOGIN_CHARACTER_ERROR)
+
+    login = tds_base._TdsLogin()
+    login.client_host_name = socket.gethostname()[:128]
+    login.library = "Python TDS Library"
+    login.app_name = "PostHog"
+    # The login refuses a server name of more than 128 characters, and a DNS name can have 253.
+    # python-tds encodes the name as ASCII for the TLS handshake.
+    if not server_name.isascii():
+        try:
+            server_name = server_name.encode("idna").decode("ascii")
+        except UnicodeError as e:
+            raise pytds.OperationalError(f"{MSSQL_SERVER_UNREACHABLE_ERROR} ({server_name}:{port}): {e}") from e
+    login.server_name = server_name if len(server_name) <= 128 else address
+    # The error classifiers match the English text of the server.
+    login.language = "us_english"
+    login.port = port
+    login.user_name = user
+    login.password = password
+    login.database = database
+    login.tds_version = tds_base.TDS74
+    login.client_lcid = lcid.LANGID_ENGLISH_US
+    login.pid = os.getpid()
+    login.client_id = uuid.getnode()
+    login.client_tz = pytds.tz.local
+    # The flag `pytds.connect` sets. It turns ANSI_DEFAULTS on, as an ODBC client does.
+    login.option_flag2 = tds_base.TDS_ODBC_ON
+    login.connect_timeout = login_timeout_seconds
+    login.query_timeout = work_timeout_seconds
+    login.bytes_to_unicode = True
+    login.servers = collections.deque([(address, port, "")])
+    login.tls_ctx = _tls_context()
+    login.validate_host = False
+    # With ENCRYPT_OFF, a server that can encrypt still encrypts the login packet, and the whole
+    # connection when it requires that. A server that cannot encrypt gets the login in the clear.
+    # ENCRYPT_ON makes the server encrypt the whole connection or refuse.
+    login.enc_login_only = not require_encryption
+    login.enc_flag = pytds.PreLoginEnc.ENCRYPT_ON if require_encryption else pytds.PreLoginEnc.ENCRYPT_OFF
+
+    try:
+        sock = socket.create_connection((address, port), login_timeout_seconds)
+    except TimeoutError as e:
+        raise pytds.OperationalError(
+            f"{MSSQL_SERVER_UNREACHABLE_ERROR} ({server_name}:{port}): {MSSQL_CONNECT_TIMED_OUT_ERROR}"
+        ) from e
+    except OSError as e:
+        raise pytds.OperationalError(f"{MSSQL_SERVER_UNREACHABLE_ERROR} ({server_name}:{port}): {e}") from e
+
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        transport = _DeadlineSocket(sock, login_timeout_seconds)
+        tds_socket = _TdsSocket(
+            sock=transport,
+            login=login,
+            row_strategy=pytds.tuple_row_strategy,
+            autocommit=True,
+        )
+        session = tds_socket.main_session
+        session._writer = _BoundedWriter(transport, login.blocksize, session)
+        try:
+            route = tds_socket.login()
+            # The login did not ask for MARS. A peer that turns it on anyway makes python-tds
+            # replace the session, and the new one has a stock writer.
+            if tds_socket.mars_enabled:
+                raise pytds.InterfaceError("The server turned on MARS, which the login did not ask for")
+        except pytds.DatabaseError:
+            # The server answered the login with its own error, such as error 18456.
+            raise
+        except TimeoutError as e:
+            raise pytds.OperationalError(
+                f"{MSSQL_LOGIN_TIMED_OUT_ERROR} ({server_name}:{port}): {MSSQL_CONNECT_TIMED_OUT_ERROR}"
+            ) from e
+        except Exception as e:
+            # Every other failure means the peer dropped the exchange or did not speak TDS. python-tds
+            # raises whatever its parser hit on bytes it cannot read, such as a `ValueError`.
+            raise pytds.OperationalError(
+                f"{MSSQL_SERVER_CONNECTION_FAILED_ERROR} ({server_name}:{port}): {type(e).__name__}: {e}"
+            ) from e
+        if route is not None:
+            raise MSSQLRedirectError(route["server"], route["port"])
+        transport.restart(work_timeout_seconds)
+        connection = NonMarsConnection(pooling=False, key=(), tds_socket=tds_socket)
+        _deadline_sockets[connection] = transport
+        return connection
+    except BaseException:
+        sock.close()
+        raise
