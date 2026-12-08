@@ -66,10 +66,13 @@ from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.approvals.backend.actions.experiments import LaunchExperimentAction
 from products.approvals.backend.ownership import scope_by_owner_enabled
 from products.approvals.backend.policies import PolicyEngine
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.cohorts.backend.models.cohort import Cohort
 from products.experiments.backend.cohort_references import cohort_ids
 from products.experiments.backend.facade.contracts import (
@@ -1153,15 +1156,17 @@ class ExperimentService:
             if experiment_id is not None
             else set()
         )
-        denied = UserAccessControl(user=user, team=team).denied_object_ids(
-            "experiment_saved_metric",
+        to_check = [saved_metric for saved_metric in saved_metrics if saved_metric.id not in linked_ids]
+        if not to_check:
+            return
+        subject = Subject(user_id=user.pk)
+        viewable = authorization.check(
             [
-                (str(saved_metric.id), team.id, saved_metric.created_by_id)
-                for saved_metric in saved_metrics
-                if saved_metric.id not in linked_ids
-            ],
-            "viewer",
+                CheckRequest(resource=resource_for_object(saved_metric), action=Action.VIEW, subject=subject)
+                for saved_metric in to_check
+            ]
         )
+        denied = [str(saved_metric.id) for saved_metric, ok in zip(to_check, viewable, strict=True) if not ok]
         if denied:
             raise PermissionDenied(
                 f"You don't have viewer access to shared metric(s) {', '.join(denied)}. "
