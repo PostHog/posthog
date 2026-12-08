@@ -875,6 +875,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             or key in url_keys
             or _reads_other_inputs(inputs, key)
             or _may_set_host_header(inputs, key)
+            or _may_set_host_header(stored_inputs, key)
         }
         # New code can send to any address, whatever the inputs hold.
         code_changed = "hog" in attrs and hog.strip() != (instance.hog or "").strip()

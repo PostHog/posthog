@@ -830,6 +830,22 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
             self.assertEqual(response.json()["attr"], "inputs")
             self.assertEqual((webhook.inputs or {})["url"]["value"], "https://hooks.example.com/alerts")
 
+    def test_generic_api_keeps_an_alert_webhooks_saved_headers_with_its_host_override(self):
+        webhook = self._create_alert_destination_from(
+            template_webhook,
+            inputs={"url": _FIXED_URL, "headers": {"value": {"Host": "alerts.example.com"}}},
+            encrypted_inputs={"secret_headers": {"value": {"Authorization": "stored"}}},
+        )
+
+        # Without the override, the same URL can reach another site on that server
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/",
+            data={"inputs": {**(webhook.inputs or {}), "headers": {"value": {}}}},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertEqual(response.json()["attr"], "inputs")
+
     def test_generic_api_treats_any_input_of_edited_alert_code_as_reaching_its_address(self):
         # The tracer can't see the URL change through `alias`, so edited code isn't traced at all
         webhook = self._create_alert_destination_from(
