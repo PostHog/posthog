@@ -6,6 +6,7 @@ import { HogFlowManagerService } from './hogflows/hogflow-manager.service'
 import { HogFunctionMonitoringService } from './monitoring/hog-function-monitoring.service'
 import { HogMaskerService } from './monitoring/hog-masker.service'
 import { HogWatcherService, HogWatcherState } from './monitoring/hog-watcher.service'
+import { OrganizationAdmission } from './organization-admission'
 
 jest.mock('../../common/services/keyed-rate-limiter.service', () => ({
     KeyedRateLimiterService: jest.fn().mockImplementation(() => ({
@@ -17,6 +18,7 @@ const config = {
     CDP_RATE_LIMITER_BUCKET_SIZE: 100,
     CDP_RATE_LIMITER_REFILL_RATE: 10,
     CDP_RATE_LIMITER_TTL: 60,
+    CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: false,
 }
 
 function makeHogFlowInvocation(hogFlowId = 'flow-1', overrides: { billable_action_types?: string[] } = {}) {
@@ -87,6 +89,7 @@ describe('HogFlowInvocationPipeline', () => {
         workflowsActivationReporter = { report: jest.fn() }
 
         pipeline = new HogFlowInvocationPipeline(config, {
+            consumerName: 'test',
             hogFlowManager,
             hogFlowExecutor,
             hogWatcher,
@@ -97,6 +100,7 @@ describe('HogFlowInvocationPipeline', () => {
             quotaLimiting,
             redis: {} as any,
             valkeyShadow: { writer: {} as any, reader: {} as any },
+            organizationAdmission: new OrganizationAdmission('off', {} as any),
         })
 
         rateLimitGroupedMock = (pipeline as any).hogRateLimiter.rateLimitGrouped as jest.Mock
@@ -107,9 +111,8 @@ describe('HogFlowInvocationPipeline', () => {
     })
 
     it('returns empty when no hogflows match', async () => {
-        const result = await pipeline.buildInvocations([makeGlobals()])
+        const result = await pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })
         expect(result).toEqual([])
-        expect(hogFlowManager.getHogFlowsForTeams).toHaveBeenCalledWith([1])
     })
 
     it('returns invocations for matching hogflows and queues triggered metric', async () => {
@@ -123,7 +126,7 @@ describe('HogFlowInvocationPipeline', () => {
         hogWatcher.getEffectiveStates.mockResolvedValue({ [inv.hogFlow.id]: { state: HogWatcherState.healthy } } as any)
         rateLimitGroupedMock.mockResolvedValue([[null, { isRateLimited: false }]])
 
-        const result = await pipeline.buildInvocations([makeGlobals()])
+        const result = await pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })
 
         expect(result).toEqual([inv])
         expect(hogFunctionMonitoringService.queueAppMetrics).toHaveBeenCalledWith(
@@ -140,7 +143,9 @@ describe('HogFlowInvocationPipeline', () => {
     it('rejects rather than dropping an event when no dead-letter service can keep it', async () => {
         hogFlowExecutor.buildHogFlowInvocations.mockRejectedValue(new Error('builder walked off a cliff'))
 
-        await expect(pipeline.buildInvocations([makeGlobals()])).rejects.toThrow('builder walked off a cliff')
+        await expect(pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })).rejects.toThrow(
+            'builder walked off a cliff'
+        )
     })
 
     it('drops rate-limited invocations with metric + log', async () => {
@@ -154,7 +159,7 @@ describe('HogFlowInvocationPipeline', () => {
         hogWatcher.getEffectiveStates.mockResolvedValue({ [inv.hogFlow.id]: { state: HogWatcherState.healthy } } as any)
         rateLimitGroupedMock.mockResolvedValue([[null, { isRateLimited: true }]])
 
-        const result = await pipeline.buildInvocations([makeGlobals()])
+        const result = await pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })
 
         expect(result).toEqual([])
         expect(hogFunctionMonitoringService.queueAppMetric).toHaveBeenCalledWith(
@@ -177,7 +182,7 @@ describe('HogFlowInvocationPipeline', () => {
         rateLimitGroupedMock.mockResolvedValue([[null, { isRateLimited: false }]])
         quotaLimiting.isTeamQuotaLimited.mockResolvedValue(true)
 
-        const result = await pipeline.buildInvocations([makeGlobals()])
+        const result = await pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })
         expect(result).toEqual([])
         expect(workflowsActivationReporter.report).toHaveBeenCalledWith(inv.teamId, 'workflows send blocked', {
             reason: 'quota_limited',
@@ -199,7 +204,7 @@ describe('HogFlowInvocationPipeline', () => {
         } as any)
         rateLimitGroupedMock.mockResolvedValue([[null, { isRateLimited: false }]])
 
-        const result = await pipeline.buildInvocations([makeGlobals()])
+        const result = await pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })
 
         expect(result).toEqual([])
         expect(hogFunctionMonitoringService.queueAppMetric).toHaveBeenCalledWith(
@@ -221,7 +226,7 @@ describe('HogFlowInvocationPipeline', () => {
         } as any)
         rateLimitGroupedMock.mockResolvedValue([[null, { isRateLimited: false }]])
 
-        const result = await pipeline.buildInvocations([makeGlobals()])
+        const result = await pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })
 
         expect(result).toHaveLength(1)
         expect(result[0].queuePriority).toBe(2)
@@ -240,7 +245,7 @@ describe('HogFlowInvocationPipeline', () => {
         rateLimitGroupedMock.mockResolvedValue([[null, { isRateLimited: false }]])
         hogMasker.filterByMasking.mockResolvedValue({ masked: [inv], notMasked: [], release: async () => {} })
 
-        const result = await pipeline.buildInvocations([makeGlobals()])
+        const result = await pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })
 
         expect(result).toEqual([])
         expect(hogFunctionMonitoringService.queueAppMetrics).toHaveBeenCalledWith(

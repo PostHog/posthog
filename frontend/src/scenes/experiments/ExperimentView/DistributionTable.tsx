@@ -24,8 +24,9 @@ import {
 } from '~/scenes/experiments/ExperimentForm/VariantDistributionEditor'
 import { experimentLogic } from '~/scenes/experiments/experimentLogic'
 import { modalsLogic } from '~/scenes/experiments/modalsLogic'
-import { getBaselineVariantKey, getExperimentVariants } from '~/scenes/experiments/utils'
 import { MultivariateFlagVariant } from '~/types'
+
+import { getBaselineVariantKey, getExperimentVariants } from 'products/experiments/frontend/utils'
 
 import { HoldoutSelector } from './HoldoutSelector'
 import { VariantNotes } from './VariantNotes'

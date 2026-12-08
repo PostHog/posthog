@@ -64,6 +64,7 @@ from products.error_tracking.backend.logic.ai_features import (
     ai_feature_blocked,
     ai_feature_flag_enabled,
     ai_feature_setting_on,
+    is_ai_data_processing_approved,
 )
 from products.error_tracking.backend.logic.issue_summary_config import (
     ISSUE_SUMMARY_FLAG,
@@ -252,13 +253,6 @@ def summary_sources_readable(team_id: int, user: User) -> bool:
     except UserNotOrganizationMemberError:
         return False
     return ISSUE_SUMMARY_SOURCE_PROPERTIES.isdisjoint(split_restricted_property_names(restrictions).event)
-
-
-def is_ai_data_processing_approved(team_id: int) -> bool:
-    """Fail closed when the team or its organization is missing."""
-    return bool(
-        Team.objects.filter(id=team_id).values_list("organization__is_ai_data_processing_approved", flat=True).first()
-    )
 
 
 def get_issue_summary(team_id: int, issue_id: UUID | str) -> ErrorTrackingIssueSummary | None:

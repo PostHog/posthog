@@ -18,6 +18,7 @@ import {
     freeCreditsUsedQuota,
     freeOnlyScanner,
     quota,
+    scopedSummarizerScanner,
     summarizerScanner,
     variantsDecorator,
     variantsReadout,
@@ -56,16 +57,28 @@ export const ScannerEditorTriggersExperiment: StoryObj = {
     decorators: [variantsDecorator(variantsReadout())],
 }
 
-export const ScannerEditorBudget: StoryObj = {
-    parameters: { pageUrl: urls.replayVisionScannerBudget(summarizerScanner.id) },
+// The scope field on an answer format that is not the experiment type: which sessions the scanner
+// watches is its own choice now, so every format offers it. This is the shape a migrated scanner
+// has — a summarizer whose experiment lives in `scope`, not in the type's config.
+export const ScannerEditorScopeOnAnyType: StoryObj = {
+    parameters: {
+        pageUrl: urls.replayVisionScannerTriggers(scopedSummarizerScanner.id),
+        featureFlags: { [FEATURE_FLAGS.VISION_SCANNER_SCOPE]: true },
+    },
+    decorators: [variantsDecorator(variantsReadout(), scopedSummarizerScanner)],
 }
 
-// The recordings-first experiment arm only applies while creating, so this story starts a new scanner.
-export const ScannerEditorTriggersRecordingsFirst: StoryObj = {
+// Creating one: the type picker no longer offers the retired experiment type, and the scope field
+// starts empty, so a scanner watches every session its filters match until an experiment is picked.
+export const ScannerEditorScopeOnCreate: StoryObj = {
     parameters: {
         pageUrl: urls.replayVisionScannerTriggers('new'),
-        featureFlags: { [FEATURE_FLAGS.VISION_SCANNER_WIZARD_RECORDINGS_FIRST]: 'test' },
+        featureFlags: { [FEATURE_FLAGS.VISION_SCANNER_SCOPE]: true },
     },
+}
+
+export const ScannerEditorBudget: StoryObj = {
+    parameters: { pageUrl: urls.replayVisionScannerBudget(summarizerScanner.id) },
 }
 
 // The goal step: one goal box with starters that fill it, a budget, and a single draft button.
@@ -101,6 +114,7 @@ const goalDraft: DraftScannerResponseApi = {
     model: 'gemini-3-flash-preview',
     credit_limit: 5000,
     free_only: false,
+    scope: null,
     estimated_monthly_observations: 1000,
 }
 
@@ -128,15 +142,6 @@ const seedGoalOverviewDraft: Decorator = (StoryFn) => {
 export const ScannerEditorGoalOverview: StoryObj = {
     parameters: {
         pageUrl: urls.replayVisionScannerOverview('new'),
-    },
-    decorators: [seedGoalOverviewDraft],
-}
-
-// The recordings-first experiment arm reviews the eligible recordings before the prompt.
-export const ScannerEditorGoalOverviewRecordingsFirst: StoryObj = {
-    parameters: {
-        pageUrl: urls.replayVisionScannerOverview('new'),
-        featureFlags: { [FEATURE_FLAGS.VISION_SCANNER_WIZARD_RECORDINGS_FIRST]: 'test' },
     },
     decorators: [seedGoalOverviewDraft],
 }

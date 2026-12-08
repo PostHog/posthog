@@ -46,14 +46,15 @@ class TestClusteringJobViewSet(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["results"], [])
 
-    def test_list_returns_jobs_ordered_by_created_at(self):
+    def test_list_returns_supported_jobs_ordered_by_created_at(self):
         self._create_job(name="First")
-        self._create_job(name="Second")
+        self._create_job(name="Default - evaluations", analysis_level="evaluation")
+        self._create_job(name="Second", analysis_level="generation")
         response = self.client.get(self._url())
         names = [j["name"] for j in response.json()["results"]]
         self.assertEqual(names, ["First", "Second"])
 
-    def test_create_job(self):
+    def test_create_job(self) -> None:
         response = self.client.post(
             self._url(),
             {"name": "Prod Traffic", "analysis_level": "trace", "event_filters": [], "enabled": True},
@@ -114,8 +115,16 @@ class TestClusteringJobViewSet(APIBaseTest):
     def test_create_enforces_max_jobs_per_team(self):
         from products.ai_observability.backend.logic.clustering.constants import MAX_JOBS_PER_TEAM
 
-        for i in range(MAX_JOBS_PER_TEAM):
+        self._create_job(name="Default - evaluations", analysis_level="evaluation")
+        for i in range(MAX_JOBS_PER_TEAM - 1):
             self._create_job(name=f"Job {i}")
+
+        response = self.client.post(
+            self._url(),
+            {"name": "Last Available Slot", "analysis_level": "generation"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
         response = self.client.post(
             self._url(),
@@ -126,7 +135,7 @@ class TestClusteringJobViewSet(APIBaseTest):
         self.assertIn("Maximum", response.json()["detail"])
 
     def test_create_enforces_unique_name_per_team(self):
-        self._create_job(name="Duplicate")
+        self._create_job(name="Duplicate", analysis_level="generation")
         response = self.client.post(
             self._url(),
             {"name": "Duplicate", "analysis_level": "trace"},
@@ -189,10 +198,11 @@ class TestClusteringJobViewSet(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.json()["analysis_level"], level)
 
-    def test_create_rejects_invalid_analysis_level(self):
+    @parameterized.expand([("invalid",), ("evaluation",)])
+    def test_create_rejects_invalid_analysis_level(self, level):
         response = self.client.post(
             self._url(),
-            {"name": "Bad Level", "analysis_level": "invalid"},
+            {"name": "Bad Level", "analysis_level": level},
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -423,12 +433,14 @@ class TestClusteringRunWithJobId(APIBaseTest):
         self.assertEqual(workflow_inputs.analysis_level, "generation")
         self.assertEqual(workflow_inputs.event_filters, filters)
 
+    @parameterized.expand([("unknown",), ("evaluation",)])
     @patch("posthoganalytics.feature_enabled", return_value=True)
     @patch("products.ai_observability.backend.api.clustering.sync_connect")
-    def test_invalid_clustering_job_id_returns_404(self, mock_connect, _mock_flag):
+    def test_unavailable_clustering_job_id_returns_404(self, target, mock_connect, _mock_flag):
+        job_id = self._create_job(analysis_level=target).id if target == "evaluation" else uuid.uuid4()
         response = self.client.post(
             self._run_url(),
-            self._minimal_run_payload(clustering_job_id=str(uuid.uuid4())),
+            self._minimal_run_payload(clustering_job_id=str(job_id)),
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)

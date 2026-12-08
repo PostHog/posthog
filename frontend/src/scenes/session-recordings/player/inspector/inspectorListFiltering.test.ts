@@ -202,6 +202,19 @@ describe('filtering inspector list items', () => {
         expect(result?.key).toBe(expectedKey)
     })
 
+    it.each([
+        ['$mcp_tool_call', 'events-mcp'],
+        ['$mcp_tool_error', 'events-mcp'],
+        ['$identify', 'events-posthog'],
+    ])('maps event %s to minifilter %s', (event, expectedKey) => {
+        const miniFiltersByKey = Object.fromEntries(MiniFilters.map((f) => [f.key, f])) as Record<
+            string,
+            SharedListMiniFilter
+        >
+        const item = { type: 'events', data: { event } } as unknown as InspectorListItemEvent
+        expect(itemToMiniFilter(item, miniFiltersByKey)?.key).toBe(expectedKey)
+    })
+
     it('only shows matching events when show matching events is true', () => {
         expect(
             filterInspectorListItems({

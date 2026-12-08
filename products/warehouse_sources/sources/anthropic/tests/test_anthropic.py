@@ -328,19 +328,55 @@ class TestUsageReportGroupByFallback:
                 2,
             ),
             (
-                "first_walk_narrows_the_group_by_once_the_page_is_small",
+                "first_walk_narrows_the_group_by_back_at_the_history_page",
                 None,
                 [
                     _usage_page("2023-01-01T00:00:00Z", "2023-02-01T00:00:00Z", next_page="P2"),
                     _OVERFLOW,
                     _OVERFLOW,
-                    _usage_page("2023-02-01T00:00:00Z", "2023-02-08T00:00:00Z", rows=1, has_more=False),
+                    _usage_page("2023-02-01T00:00:00Z", "2023-03-04T00:00:00Z", rows=1, has_more=False),
                 ],
                 [
                     ("2023-01-01T00:00:00Z", None, "31", 0),
                     ("2023-01-01T00:00:00Z", "P2", "31", 0),
                     ("2023-02-01T00:00:00Z", None, "7", 0),
-                    ("2023-02-01T00:00:00Z", None, "7", 1),
+                    ("2023-02-01T00:00:00Z", None, "31", 1),
+                ],
+                1,
+            ),
+            (
+                # A breakdown the report never serves is rejected on the first, empty page. Left on the
+                # small page, the history walk needs four times the requests and the rate limit stops it.
+                "first_walk_rejected_for_its_breakdown_keeps_the_history_page",
+                None,
+                [
+                    _OVERFLOW,
+                    _OVERFLOW,
+                    _usage_page("2023-01-01T00:00:00Z", "2023-02-01T00:00:00Z", next_page="P2"),
+                    _usage_page("2023-02-01T00:00:00Z", "2023-03-04T00:00:00Z", rows=1, has_more=False),
+                ],
+                [
+                    ("2023-01-01T00:00:00Z", None, "31", 0),
+                    ("2023-01-01T00:00:00Z", None, "7", 0),
+                    ("2023-01-01T00:00:00Z", None, "31", 1),
+                    ("2023-01-01T00:00:00Z", "P2", "31", 1),
+                ],
+                1,
+            ),
+            (
+                "narrowed_history_walk_still_shrinks_a_page_that_overflows",
+                None,
+                [
+                    _OVERFLOW,
+                    _OVERFLOW,
+                    _OVERFLOW,
+                    _usage_page("2023-01-01T00:00:00Z", "2023-01-08T00:00:00Z", rows=1, has_more=False),
+                ],
+                [
+                    ("2023-01-01T00:00:00Z", None, "31", 0),
+                    ("2023-01-01T00:00:00Z", None, "7", 0),
+                    ("2023-01-01T00:00:00Z", None, "31", 1),
+                    ("2023-01-01T00:00:00Z", None, "7", 1),
                 ],
                 1,
             ),
@@ -389,7 +425,7 @@ class TestUsageReportGroupByFallback:
                 _usage_page("2023-01-01T00:00:00Z", "2023-02-01T00:00:00Z", next_page="P2"),
                 _OVERFLOW,
                 _OVERFLOW,
-                _usage_page("2023-02-01T00:00:00Z", "2023-02-08T00:00:00Z", next_page="P3"),
+                _usage_page("2023-02-01T00:00:00Z", "2023-03-04T00:00:00Z", next_page="P3"),
                 _RATE_LIMITED,
             ],
             incremental_field="starting_at",
@@ -398,13 +434,13 @@ class TestUsageReportGroupByFallback:
 
         retry = _driver().run(
             "usage_report",
-            [_usage_page("2023-02-08T00:00:00Z", "2023-02-15T00:00:00Z", rows=1, has_more=False)],
+            [_usage_page("2023-03-04T00:00:00Z", "2023-04-04T00:00:00Z", rows=1, has_more=False)],
             resume_state=first.final_state,
             incremental_field="starting_at",
         )
 
         assert retry.raised is None
-        assert _usage_requests(retry) == [("2023-02-08T00:00:00Z", None, "7", 1)]
+        assert _usage_requests(retry) == [("2023-03-04T00:00:00Z", None, "31", 1)]
         assert len(retry.rows) == 1
 
 

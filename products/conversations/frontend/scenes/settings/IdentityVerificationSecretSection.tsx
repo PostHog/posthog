@@ -8,7 +8,6 @@ import { TZLabel } from 'lib/components/TZLabel'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
-import { teamLogic } from 'scenes/teamLogic'
 
 import { SceneSection } from '~/layout/scenes/components/SceneSection'
 
@@ -16,9 +15,9 @@ import { QuillIdentityVerificationSecret } from '../../components/QuillIdentityV
 import { signingSecretLogic } from './signingSecretLogic'
 
 export function IdentityVerificationSecretSection(): JSX.Element {
-    const { signingSecret, signingSecretLoading, signingSecretLoadFailed } = useValues(signingSecretLogic)
+    const { signingSecret, signingSecretLoading, signingSecretLoadFailed, isTeamTokenResetAvailable } =
+        useValues(signingSecretLogic)
     const { rotateSigningSecret, loadSigningSecret, expirePreviousSecret } = useActions(signingSecretLogic)
-    const { isTeamTokenResetAvailable } = useValues(teamLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     const secret = signingSecret?.secret ?? null
@@ -62,7 +61,7 @@ export function IdentityVerificationSecretSection(): JSX.Element {
                 secret={secret}
                 previousSecretValidUntil={previousSecretValidUntil}
                 loading={signingSecretLoading}
-                showSkeleton={signingSecretLoading && !signingSecret}
+                showSkeleton={!signingSecret && !signingSecretLoadFailed}
                 loadFailed={signingSecretLoadFailed}
                 canManageSecret={isTeamTokenResetAvailable}
                 onRetry={() => loadSigningSecret()}
@@ -79,7 +78,11 @@ export function IdentityVerificationSecretSection(): JSX.Element {
             description="Signs the identity hashes that verify who a user is in the support widget. Only use it server-side and keep it out of client code."
         >
             <LemonCard hoverEffect={false} className="flex flex-col gap-y-2 max-w-[800px] px-4 py-3">
-                {signingSecretLoading && !signingSecret ? (
+                {!isTeamTokenResetAvailable ? (
+                    <LemonBanner type="info">
+                        Only project admins can view or rotate the identity verification secret.
+                    </LemonBanner>
+                ) : !signingSecret && !signingSecretLoadFailed ? (
                     <LemonSkeleton className="h-10" />
                 ) : signingSecretLoadFailed ? (
                     <LemonBanner type="error" action={{ children: 'Retry', onClick: () => loadSigningSecret() }}>
@@ -96,11 +99,6 @@ export function IdentityVerificationSecretSection(): JSX.Element {
                                     data-attr="conversations-rotate-signing-secret"
                                     onClick={openRotateDialog}
                                     loading={signingSecretLoading}
-                                    disabledReason={
-                                        !isTeamTokenResetAvailable
-                                            ? 'You do not have permission to rotate this secret'
-                                            : undefined
-                                    }
                                     tooltip={secret ? 'Rotate secret' : 'Generate secret'}
                                 />
                             }
@@ -118,9 +116,6 @@ export function IdentityVerificationSecretSection(): JSX.Element {
                                 action={{
                                     children: 'Expire now',
                                     'data-attr': 'conversations-expire-previous-signing-secret',
-                                    disabledReason: !isTeamTokenResetAvailable
-                                        ? 'You do not have permission to expire the previous secret'
-                                        : undefined,
                                     onClick: openExpirePreviousDialog,
                                 }}
                             >

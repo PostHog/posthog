@@ -12,6 +12,8 @@ from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, alw
         (None, "/v1/rentals"),
         ("bills", "/v1/bills"),
         ("lease_transactions", "/v1/leases"),
+        ("bill_payments", "/v1/bills"),
+        ("task_history", "/v1/tasks"),
         ("general_ledger_transactions", "/v1/glaccounts"),
         ("custom_field_definitions", "/v1/customfields/entityType/Rentals/definitions"),
     ],

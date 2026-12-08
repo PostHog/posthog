@@ -330,6 +330,9 @@ pub const FLAG_REALTIME_COHORT_DB_QUERY_TIME: &str = "flags_realtime_cohort_db_q
 pub const FLAG_GROUP_QUERY_TIME: &str = "flags_group_query_time";
 pub const FLAG_GROUP_PROCESSING_TIME: &str = "flags_group_processing_time";
 pub const FLAG_DB_CONNECTION_TIME: &str = "flags_db_connection_time";
+// Wall time of the preparation join in `evaluate_flags_with_overrides`, in fractional ms.
+// docs/internal/feature-flags/database-interaction-patterns.md defines its labels.
+pub const FLAG_DB_PREP_DURATION_MS: &str = "flags_db_prep_duration_ms";
 
 // Flag request kludges (to see how often we have to massage our request data to be able to parse it)
 pub const FLAG_REQUEST_KLUDGE_COUNTER: &str = "flags_request_kludge_total";

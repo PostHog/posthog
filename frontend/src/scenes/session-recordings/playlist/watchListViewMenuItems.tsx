@@ -5,12 +5,7 @@ import { LemonMenuItem, LemonMenuItems } from 'lib/lemon-ui/LemonMenu/LemonMenu'
 
 import { RecordingUniversalFilters } from '~/types'
 
-import {
-    useAutoplayMenuItems,
-    useHideRecordingsMenuItems,
-    useLayoutMenuItems,
-    useTimestampFormatMenuItems,
-} from './listViewMenuItems'
+import { useAutoplayMenuItems, useHideRecordingsMenuItems, useTimestampFormatMenuItems } from './listViewMenuItems'
 import {
     RecordingSort,
     preferredRecordingsSortStorage,
@@ -75,10 +70,8 @@ export function useWatchViewMenuItems(
 export function useWatchSettingsMenuItems(): LemonMenuItems {
     const timestampItems = useTimestampFormatMenuItems()
     const autoplayItems = useAutoplayMenuItems()
-    const layoutItems = useLayoutMenuItems()
     return [
         { title: 'Timestamps', items: timestampItems },
         { title: 'Autoplay', items: autoplayItems },
-        ...(layoutItems.length ? [{ title: 'Layout', items: layoutItems }] : []),
     ]
 }

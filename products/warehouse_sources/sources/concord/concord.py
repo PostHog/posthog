@@ -166,13 +166,17 @@ def _select_child_rows(
     selector: str | None,
     logger: FilteringBoundLogger | None = None,
     single_object: bool = False,
+    keyed_by_id: bool = False,
 ) -> list[dict[str, Any]]:
     """Select the rows of a per-agreement child response.
 
     `/approval`, `/signature` and `/metadata` answer with one object describing the agreement, which
-    becomes a single row. `/members` and `/versions` answer with a bare JSON array; every other
-    child endpoint wraps its rows in a key.
+    becomes a single row. `/comments` answers with an object mapping each comment uuid to the
+    comment. `/members` and `/versions` answer with a bare JSON array; every other child endpoint
+    wraps its rows in a key.
     """
+    if keyed_by_id:
+        return [row for row in payload.values() if isinstance(row, dict)] if isinstance(payload, dict) else []
     if single_object:
         # An agreement with nothing configured answers `{}`, which would seed a row holding only the
         # parent uid — drop it so the table carries a row only where Concord has something to say.
@@ -401,7 +405,9 @@ def _fetch_child_rows(
         raise
     return [
         _normalize_child_row(config.name, row, agreement_uuid)
-        for row in _select_child_rows(payload, config.data_selector, logger, config.single_object_child)
+        for row in _select_child_rows(
+            payload, config.data_selector, logger, config.single_object_child, config.rows_keyed_by_id
+        )
     ]
 
 

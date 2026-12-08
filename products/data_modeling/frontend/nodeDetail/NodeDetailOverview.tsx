@@ -1,42 +1,22 @@
 import { useActions, useValues } from 'kea'
-import type { ReactNode } from 'react'
 
 import { materializationJobsLogic } from 'scenes/data-warehouse/saved_queries/materializationJobsLogic'
 import { inheritedCadence, SyncFrequencyValue } from 'scenes/data-warehouse/saved_queries/SyncFrequencySelect'
 import { urls } from 'scenes/urls'
 
 import { SERVING_ENGINE } from '../suspension'
-import { ModelHealthSummary, type ModelHealthSummaryProps } from './ModelHealthSummary'
 import { modelScheduleLabel } from './modelScheduleLabel'
-import { ModelTableSummary, type ModelTableSummaryProps } from './ModelTableSummary'
-import { ModelViewSummary, type ModelViewSummaryProps } from './ModelViewSummary'
 import { nodeDetailSceneLogic } from './nodeDetailSceneLogic'
+import { QuillModelHealthSummary } from './QuillModelHealthSummary'
+import { QuillModelMetadata } from './QuillModelMetadata'
+import { QuillModelTableSummary } from './QuillModelTableSummary'
+import { QuillModelViewSummary } from './QuillModelViewSummary'
 
-export interface NodeDetailOverviewSummaries {
-    TableSummary: (props: ModelTableSummaryProps) => JSX.Element
-    ViewSummary: (props: ModelViewSummaryProps) => JSX.Element
-    HealthSummary: (props: ModelHealthSummaryProps) => JSX.Element
-}
-
-const LEMON_SUMMARIES: NodeDetailOverviewSummaries = {
-    TableSummary: ModelTableSummary,
-    ViewSummary: ModelViewSummary,
-    HealthSummary: ModelHealthSummary,
-}
-
-export function NodeDetailOverview({
-    id,
-    metadata,
-    summaries = LEMON_SUMMARIES,
-}: {
-    id: string
-    metadata?: ReactNode
-    summaries?: NodeDetailOverviewSummaries
-}): JSX.Element | null {
-    const { TableSummary, ViewSummary, HealthSummary } = summaries
+export function NodeDetailOverview({ id }: { id: string }): JSX.Element | null {
     const sceneLogic = nodeDetailSceneLogic({ id })
     const {
         node,
+        modelMetadata,
         savedQuery: sceneSavedQuery,
         isMaterialized,
         savedQueryError,
@@ -47,6 +27,7 @@ export function NodeDetailOverview({
         tableDetailsError,
     } = useValues(sceneLogic)
     const { loadTableDetails } = useActions(sceneLogic)
+    const metadata = modelMetadata && <QuillModelMetadata {...modelMetadata} />
     const materializationLogic = materializationJobsLogic({
         viewId: node?.saved_query_id ?? '',
         kind: node?.type === 'endpoint' ? 'endpoint' : 'view',
@@ -69,7 +50,7 @@ export function NodeDetailOverview({
     }
     if (node.type === 'table') {
         return (
-            <TableSummary
+            <QuillModelTableSummary
                 id={id}
                 node={node}
                 table={tableDetails?.table ?? null}
@@ -85,7 +66,7 @@ export function NodeDetailOverview({
     }
     if (!(savedQuery?.is_materialized ?? isMaterialized)) {
         return (
-            <ViewSummary
+            <QuillModelViewSummary
                 downstreamCount={node.downstream_count}
                 lineageUrl={urls.nodeDetail(id, 'lineage')}
                 metadata={metadata}
@@ -115,7 +96,7 @@ export function NodeDetailOverview({
     const latestJob = dataModelingJobs?.results?.[0]
 
     return (
-        <HealthSummary
+        <QuillModelHealthSummary
             metadata={metadata}
             status={latestJob?.status ?? savedQuery?.status ?? effectiveLastRunStatus}
             suspended={suspended}

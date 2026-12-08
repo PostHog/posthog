@@ -27,8 +27,22 @@ BUILDS_DESCRIPTIONS: CanonicalDescriptions = {
     }.items()
 }
 
+DEPENDENCIES_DESCRIPTIONS: CanonicalDescriptions = {
+    f"{tool.lower()}_dependencies": {
+        "description": f"Library dependencies of each {tool} build, one row per build.",
+        "docs_url": API_DOCS_URL,
+        "columns": {
+            "buildId": f"The Build Scan identifier of the {tool} build.",
+            "availableAt": "Time when Develocity finished receiving and processing the build, in milliseconds since the Unix epoch.",
+            "dependencies": "Dependencies of the build, each with its package URL (purl) identity, version, the repository it resolved from, and the origin that served it, such as a remote repository or the Develocity Artifact Cache.",
+        },
+    }
+    for tool in ("Gradle", "Maven")
+}
+
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     **BUILDS_DESCRIPTIONS,
+    **DEPENDENCIES_DESCRIPTIONS,
     "build_tests": {
         "description": "Test executions of each build, one row per build, with every test work unit, container, and test case.",
         "docs_url": API_DOCS_URL,

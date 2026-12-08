@@ -1,22 +1,29 @@
 import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
-import { waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
+import { createElement } from 'react'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
+import { maxMocks } from 'scenes/max/testUtils'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
 import type { MockResolverInfo, Mocks } from '~/mocks/utils'
 import { initKeaTests } from '~/test/init'
+import type { PreflightStatus } from '~/types'
 
+import { NewWorkflowAgent } from '../../Workflows/NewWorkflowAgent'
 import type { WorkflowsOnboardingPath } from '../workflowsSetupGuideLogic'
 import { onboardingWizardUrl } from './onboardingWizardSteps'
+import { WizardTemplateStep } from './WizardTemplateStep'
 import { workflowsOnboardingWizardLogic } from './workflowsOnboardingWizardLogic'
 
 const EMAIL_CHANNEL = {
@@ -33,6 +40,7 @@ const WELCOME_TEMPLATE = {
     name: 'Welcome new users',
     description: 'Send a welcome email after sign-up.',
     scope: 'global',
+    tags: [],
     actions: [],
     edges: [],
 }
@@ -92,7 +100,10 @@ describe('workflowsOnboardingWizardLogic', () => {
     })
 
     afterEach(() => {
-        logic?.unmount()
+        cleanup()
+        if (logic?.isMounted()) {
+            logic.unmount()
+        }
         jest.restoreAllMocks()
     })
 
@@ -409,6 +420,143 @@ describe('workflowsOnboardingWizardLogic', () => {
 
         expect(removeProjectIdIfPresent(router.values.location.pathname)).toBe(urls.broadcastNew())
     })
+
+    const AI_FIRST_FLAGS = [
+        FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW,
+        FEATURE_FLAGS.PHAI_SCENE_AUTO_OPEN,
+        FEATURE_FLAGS.PHAI_SANDBOX_MODE,
+    ]
+
+    const setAiFirstFlags = (flags: string[]): void => {
+        featureFlagLogic.actions.setFeatureFlags(flags, {
+            ...Object.fromEntries(flags.map((flag) => [flag, true])),
+            [FEATURE_FLAGS.WORKFLOWS_WIZARD_JOURNEY_FIRST]: 'test',
+        })
+    }
+
+    const enterJourneyStep = async (cloud: boolean): Promise<HTMLElement> => {
+        logic = workflowsOnboardingWizardLogic()
+        logic.mount()
+        router.actions.push(onboardingWizardUrl('messaging', { step: 'journey' }))
+        await expectLogic(logic).toFinishAllListeners()
+        preflightLogic.actions.loadPreflightSuccess({ cloud, is_debug: false } as PreflightStatus)
+        expect(logic.values.currentStep).toBe('journey')
+        return render(createElement(WizardTemplateStep)).container
+    }
+
+    const shown = (container: HTMLElement, dataAttr: string): boolean =>
+        container.querySelector(`[data-attr="workflows-onboarding-wizard-${dataAttr}"]`) !== null
+
+    it.each<[string, boolean, string[], boolean, boolean, boolean]>([
+        ['self-hosted without PostHog AI', false, [], false, false, false],
+        ['Cloud without PostHog AI', true, [], false, true, true],
+        ['Cloud with PostHog AI', true, AI_FIRST_FLAGS, true, true, true],
+    ])('the journey step offers only AI paths that work: %s', async (_, cloud, flags, inApp, agentPrompt, box) => {
+        setAiFirstFlags(flags)
+        const container = await enterJourneyStep(cloud)
+
+        expect({
+            box: shown(container, 'ai-entry'),
+            inApp: shown(container, 'build-with-ai'),
+            agentPrompt: shown(container, 'agent-prompt'),
+        }).toEqual({ box, inApp, agentPrompt })
+    })
+
+    it('the agent menu leaves out the launchers that pass the prompt in a URL', async () => {
+        setAiFirstFlags([])
+        const container = await enterJourneyStep(true)
+
+        await userEvent.click(container.querySelector('[aria-label="Open prompt in an agent"]')!)
+
+        const menu = await waitFor(() => {
+            const items = Array.from(document.querySelectorAll('[role="menuitem"]'), (item) => item.textContent)
+            expect(items.length).toBeGreaterThan(0)
+            return items.join('|')
+        })
+        expect(menu).toContain('Codex')
+        expect(menu).not.toContain('Claude Code on the web')
+        expect(menu).not.toContain('Cursor')
+    })
+
+    it('copying the prompt puts the description, the draft-only rule and the project on the clipboard', async () => {
+        setAiFirstFlags([])
+        const writeText = jest.fn().mockResolvedValue(undefined)
+        const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+        try {
+            const container = await enterJourneyStep(true)
+            fireEvent.change(container.querySelector('[data-attr="workflows-onboarding-wizard-ai-description"]')!, {
+                target: { value: 'Welcome new signups' },
+            })
+
+            fireEvent.click(container.querySelector('button[data-attr="workflows-onboarding-wizard-agent-prompt"]')!)
+
+            await waitFor(() => expect(writeText).toHaveBeenCalled())
+            const copied: string = writeText.mock.calls[0][0]
+            expect(copied).toContain('Build a PostHog workflow that does this: Welcome new signups')
+            expect(copied).toContain('Do not launch it.')
+            expect(copied).toContain(`use the PostHog MCP server in PostHog project ${MOCK_DEFAULT_TEAM.id}`)
+        } finally {
+            if (clipboard) {
+                Object.defineProperty(navigator, 'clipboard', clipboard)
+            } else {
+                delete (navigator as { clipboard?: Clipboard }).clipboard
+            }
+        }
+    })
+
+    it.each([
+        ['fills the composer with the description', '  Welcome new signups  ', 'Welcome new signups'],
+        ['opens an empty composer without one', '   ', ''],
+    ])(
+        'building with PostHog AI %s after the wizard unmounts, with no exposure before the click',
+        async (_, description, prompt) => {
+            useMocks(maxMocks)
+            setAiFirstFlags(AI_FIRST_FLAGS)
+            const capture = jest.spyOn(posthog, 'capture')
+            const recordExposure = jest.spyOn(posthog, 'getFeatureFlag').mockReturnValue(undefined)
+            const aiFirstExposures = (): number =>
+                capture.mock.calls.filter(
+                    ([event, properties]) =>
+                        event === '$feature_flag_called' &&
+                        properties?.$feature_flag === FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW
+                ).length +
+                recordExposure.mock.calls.filter(([flag]) => flag === FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW).length
+            const wizard = await enterJourneyStep(true)
+
+            expect(shown(wizard, 'build-with-ai')).toBe(true)
+
+            fireEvent.change(wizard.querySelector('[data-attr="workflows-onboarding-wizard-ai-description"]')!, {
+                target: { value: description },
+            })
+            expect(aiFirstExposures()).toBe(0)
+            await expectLogic(logic, () => {
+                fireEvent.click(wizard.querySelector('[data-attr="workflows-onboarding-wizard-build-with-ai"]')!)
+            }).toFinishAllListeners()
+
+            expect(aiFirstExposures()).toBeGreaterThan(0)
+            expect(removeProjectIdIfPresent(router.values.location.pathname)).toBe(urls.workflowNew())
+            expect(router.values.searchParams).toEqual({ mode: 'ai' })
+            expect(capture).toHaveBeenCalledWith('workflows onboarding wizard step completed', {
+                path: 'messaging',
+                step: 'journey',
+                skipped: false,
+            })
+            expect(capture).toHaveBeenCalledWith('workflows onboarding wizard finished', {
+                path: 'messaging',
+                template_id: 'posthog_ai',
+            })
+
+            cleanup()
+            logic.unmount()
+            const { container } = render(createElement(NewWorkflowAgent))
+            await waitFor(() =>
+                expect(container.querySelector<HTMLTextAreaElement>('[data-attr="task-composer-input"]')?.value).toBe(
+                    prompt
+                )
+            )
+        }
+    )
 
     let sdkRuns = 0
 

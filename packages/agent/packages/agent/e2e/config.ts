@@ -58,9 +58,7 @@ export const E2E = {
     if (adapter === "claude") {
       return process.env.POSTHOG_CODE_E2E_CLAUDE_MODEL || "claude-haiku-4-5";
     }
-    // gpt-5-mini is on the product block list, but that gate is only enforced in
-    // Agent.run — the e2e drives createAcpConnection directly, so it's accepted.
-    return process.env.POSTHOG_CODE_E2E_CODEX_MODEL || "gpt-5-mini";
+    return process.env.POSTHOG_CODE_E2E_CODEX_MODEL || "gpt-6-luna";
   },
 
   /**
@@ -117,7 +115,11 @@ export const E2E = {
       binaryPath: NATIVE_CODEX_BIN,
       apiBaseUrl: openAiBase(),
       apiKey: TOKEN,
-      httpHeaders: { "X-PostHog-Product": GATEWAY_PRODUCT },
+      httpHeaders: {
+        "X-PostHog-Product": GATEWAY_PRODUCT,
+        // Encrypted reasoning cannot move between providers, so every turn of a conversation stays on one.
+        "X-PostHog-Provider": "openai",
+      },
       model: modelOverride || this.model("codex"),
       ...(configOverrides ? { configOverrides } : {}),
     };

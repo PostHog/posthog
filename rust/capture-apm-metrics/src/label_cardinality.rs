@@ -25,6 +25,7 @@ const MEASURE_CHUNK_ROWS: usize = 1024;
 const HISTOGRAM_SUFFIXES: [&str; 3] = ["_bucket", "_count", "_sum"];
 const SERVICE_NAME_RESOURCE: &str = "service.name";
 const MAX_NAME_CHARS: usize = 100;
+const MAX_PENDING_FLAGS: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -200,6 +201,26 @@ struct Candidate {
     flagged: Vec<(Scope, u64)>,
 }
 
+#[derive(serde::Serialize)]
+struct Flag {
+    metric: Box<str>,
+    scope: &'static str,
+    key: Box<str>,
+    distinct_values: u64,
+}
+
+pub struct TakenFlags {
+    token_hash: u64,
+    flags: Vec<Flag>,
+    header: String,
+}
+
+impl TakenFlags {
+    pub fn header(&self) -> &str {
+        &self.header
+    }
+}
+
 struct NewSeriesCount {
     window: i64,
     count: u32,
@@ -222,6 +243,7 @@ pub struct LabelCardinality {
     candidates_per_token: DashMap<u64, usize>,
     protected: HashSet<(Scope, u64)>,
     start_window: i64,
+    pending_flags: DashMap<u64, Vec<Flag>>,
 }
 
 impl LabelCardinality {
@@ -244,6 +266,7 @@ impl LabelCardinality {
         Self {
             protected,
             start_window,
+            pending_flags: DashMap::new(),
             settings,
             clock,
             new_series: DashMap::new(),
@@ -577,7 +600,40 @@ impl LabelCardinality {
                 "mode" => self.settings.mode.as_str()
             )
             .increment(1);
+            let mut pending = self.pending_flags.entry(candidate.token_hash).or_default();
+            if pending.len() < MAX_PENDING_FLAGS {
+                pending.push(Flag {
+                    metric: candidate.family.clone(),
+                    scope: match scope {
+                        Scope::Attribute => "attribute",
+                        Scope::Resource => "resource",
+                    },
+                    key: entry.name.clone(),
+                    distinct_values: distinct,
+                });
+            }
         }
+    }
+
+    /// The flags of `token`, once. The caller sends them with the token's next batch, so the
+    /// consumer, which knows the team, can report them.
+    pub fn take_flags(&self, token: &str) -> Option<TakenFlags> {
+        if self.pending_flags.is_empty() {
+            return None;
+        }
+        let (token_hash, flags) = self.pending_flags.remove(&token_key(token))?;
+        let header = serde_json::to_string(&flags).ok()?;
+        Some(TakenFlags {
+            token_hash,
+            flags,
+            header,
+        })
+    }
+
+    pub fn restore_flags(&self, taken: TakenFlags) {
+        let mut pending = self.pending_flags.entry(taken.token_hash).or_default();
+        pending.extend(taken.flags);
+        pending.truncate(MAX_PENDING_FLAGS);
     }
 
     fn prune(&self, now: i64) {
@@ -604,6 +660,8 @@ impl LabelCardinality {
             false
         });
         self.tracked_per_token.retain(|_, count| *count > 0);
+        self.pending_flags
+            .retain(|token_hash, _| self.candidates_per_token.contains_key(token_hash));
         gauge!("capture_metrics_label_cardinality_candidates")
             .set(self.candidate_count.load(Ordering::Acquire) as f64);
     }
@@ -857,6 +915,26 @@ mod tests {
         detector.observe(TOKEN, &rows, &all_rows_new(&rows), &rw());
         end_window(&detector, &now);
         assert!(!rule_keys(&detector).is_empty());
+    }
+
+    #[test]
+    fn a_flag_is_handed_out_once_to_its_token() {
+        let (detector, now) = detector(Mode::Shadow);
+        let ids = rows_with("jobs", "request_id", (0..1000).map(|i| format!("r{i}")));
+        detector.note_new_series(TOKEN, &ids, &all_rows_new(&ids), &rw());
+        end_window(&detector, &now);
+
+        assert!(detector.take_flags("phc_other").is_none());
+        let taken = detector.take_flags(TOKEN).unwrap();
+        let flags: serde_json::Value = serde_json::from_str(taken.header()).unwrap();
+        assert_eq!(flags[0]["metric"], "jobs");
+        assert_eq!(flags[0]["scope"], "attribute");
+        assert_eq!(flags[0]["key"], "request_id");
+        assert!(flags[0]["distinct_values"].as_u64().unwrap() >= LIMIT);
+        assert!(detector.take_flags(TOKEN).is_none());
+
+        detector.restore_flags(taken);
+        assert!(detector.take_flags(TOKEN).is_some());
     }
 
     #[test]

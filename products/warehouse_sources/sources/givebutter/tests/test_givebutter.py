@@ -125,15 +125,19 @@ def test_empty_collection_is_not_a_missing_data_envelope(
         list(pages(givebutter_source("test-api-key", inputs, manager)))
 
 
-def test_household_array_pagination_resumes_by_page_number(
+def test_households_read_the_paginated_envelope_and_resume_from_the_next_link(
     requests_mock: Mocker, inputs: SourceInputs, manager: ResumableSourceManager[GivebutterResumeConfig]
 ) -> None:
     inputs.schema_name = "households"
-    requests_mock.get(API + "households?page=1", json=[{"id": 101}])
-    requests_mock.get(API + "households?page=2", json=[{"id": 102}])
-    requests_mock.get(API + "households?page=3", json=[])
+    next_url = API + "households?page=2"
+    requests_mock.get(
+        API + "households",
+        json={"data": [{"id": 101}], "links": {"next": next_url}, "meta": {"current_page": 1}},
+    )
+    requests_mock.get(next_url, json={"data": [{"id": 102}], "links": {"next": None}, "meta": {"current_page": 2}})
     iterator = pages(givebutter_source("test-api-key", inputs, manager))
     assert next(iterator) == [{"id": 101}]
+    manager.confirm()
     assert next(iterator) == [{"id": 102}]
     manager.confirm()
     manager.commit()
@@ -141,7 +145,7 @@ def test_household_array_pagination_resumes_by_page_number(
     requests_mock.reset_mock()
 
     assert list(pages(givebutter_source("test-api-key", inputs, manager))) == [[{"id": 102}]]
-    assert [request.qs for request in requests_mock.request_history] == [{"page": ["2"]}, {"page": ["3"]}]
+    assert [request.url for request in requests_mock.request_history] == [next_url]
 
 
 @pytest.mark.parametrize(

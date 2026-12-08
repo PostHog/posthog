@@ -150,6 +150,7 @@ class MySQLAdapter:
         source = request.source
         from products.warehouse_sources.backend.facade.source_management import (
             HostNotAllowedError,
+            SSHTunnelConnectError,
             TemporaryHostResolutionError,
         )
 
@@ -185,6 +186,7 @@ class MySQLAdapter:
         except (
             pymysql.MySQLError,
             BaseSSHTunnelForwarderError,
+            SSHTunnelConnectError,
             ExposedHogQLError,
             HostNotAllowedError,
             TemporaryHostResolutionError,

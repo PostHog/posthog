@@ -2,7 +2,6 @@ import { buildIntegerMatcher } from '~/common/config/config'
 import { decideProcessPerson, isDistinctIdUnmergeable } from '~/common/persons/person-utils'
 import type { ChunkProcessingStep } from '~/ingestion/framework/base-chunk-pipeline'
 import { PipelineResult, ok } from '~/ingestion/framework/results'
-import type { ProcessingStep } from '~/ingestion/framework/steps'
 import { PluginEvent } from '~/plugin-scaffold'
 import { EventHeaders, InternalPerson, Team } from '~/types'
 
@@ -17,14 +16,13 @@ export interface MergeFoldPair {
  * A fold plan shared by a consecutive run of $identify events in one
  * token:distinct_id group. The first event of the run executes all pairs in a
  * single merge operation; later events in the run find their pair satisfied
- * and skip the database entirely.
+ * and send no merge of their own.
  *
  * - `planned`: not executed yet — the first merge event to reach the person
  *   step runs the folded merge.
  * - `executed`: the folded merge committed; events whose anon id is in
  *   `pairs` short-circuit.
- * - `abandoned`: the fold was skipped (limit pre-check) or failed after
- *   retries; every event processes individually through the sequential path.
+ * - `abandoned`: the fold was refused or failed; every event processes individually through the sequential path.
  */
 export interface MergeFoldPlan {
     targetDistinctId: string
@@ -62,17 +60,6 @@ export interface WithMergeFoldDecision {
 
 // Decisions carry no per-event state, so every immediate value shares one instance.
 const IMMEDIATE: MergeFoldDecision = { type: 'immediate' }
-
-/**
- * Per-item step for lanes where no merges can occur, and so nothing can fold:
- * decide `immediate` for every event so the person step's input is satisfied
- * without the lane's callers having to supply a decision.
- */
-export function createImmediateMergeFoldStep<T>(): ProcessingStep<T, T & WithMergeFoldDecision> {
-    return function immediateMergeFoldStep(value: T): Promise<PipelineResult<T & WithMergeFoldDecision>> {
-        return Promise.resolve(ok({ ...value, mergeFold: IMMEDIATE }))
-    }
-}
 
 // Only $identify runs are folded. $create_alias/$merge_dangerously have
 // different isMergeAllowed semantics per pair, and observed merge storms are
@@ -163,7 +150,7 @@ function planRun<T extends MergeFoldScanItem>(
         // An id no merge can involve never folds; keeping its event on the
         // immediate path emits the per-event warning and keeps is_identified
         // untouched. The same width the merge itself refuses on, so a pair
-        // the fold accepted cannot fail the transaction at the column limit.
+        // the fold accepted cannot fail at the column limit.
         if (isDistinctIdUnmergeable(anonDistinctId)) {
             continue
         }

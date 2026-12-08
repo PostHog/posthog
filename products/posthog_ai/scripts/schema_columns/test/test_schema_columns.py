@@ -17,7 +17,7 @@ REFERENCES = Path(__file__).resolve().parents[3] / "skills" / "querying-posthog-
 SCHEMA_DISCOVERY_DOCS = (
     REFERENCES / "guidelines.md",
     REPO_ROOT / "services" / "mcp" / "src" / "templates" / "sections" / "schema-discovery.md",
-    REPO_ROOT / "products" / "customer_analytics" / "skills" / "SKILL.md",
+    REPO_ROOT / "products" / "customer_analytics" / "skills" / "adding-warehouse-person-properties" / "SKILL.md",
 )
 
 # `- `tables` — one row per table. Fields: table_catalog, table_schema, …`

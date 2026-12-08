@@ -2,8 +2,8 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
         "analysis_level": {
-            "description": "* `trace` - trace\n* `generation` - generation\n* `evaluation` - evaluation",
-            "enum": ["trace", "generation", "evaluation"],
+            "description": "* `trace` - trace\n* `generation` - generation",
+            "enum": ["trace", "generation"],
             "type": "string"
         },
         "enabled": {

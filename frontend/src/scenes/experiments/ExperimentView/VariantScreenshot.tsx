@@ -17,8 +17,9 @@ import { ZoomableImage } from 'lib/components/ZoomableImage/ZoomableImage'
 import { useUploadFiles } from 'lib/hooks/useUploadFiles'
 import { backendAssetUrl } from 'lib/utils/apiHost'
 
+import { getExperimentVariants } from 'products/experiments/frontend/utils'
+
 import { experimentLogic } from '../experimentLogic'
-import { getExperimentVariants } from '../utils'
 import { VariantTag } from './VariantTag'
 
 interface ViewerScreenshot {

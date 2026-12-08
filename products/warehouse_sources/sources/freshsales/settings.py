@@ -19,6 +19,19 @@ class FreshsalesSelectorFanout:
 
 
 @dataclass(frozen=True)
+class FreshsalesViewFanout:
+    # Envelope key of the parent rows on the parent's view pages, e.g. "contacts".
+    parent_object_key: str
+    # Child path per parent row, formatted with the parent's id.
+    child_path: str
+    # Column that carries the parent id on each child row.
+    parent_id_column: str
+    # Child field unique within one parent. A page that repeats the previous page's keys means the
+    # child endpoint ignored `page`, so the walk stops there.
+    child_key: str
+
+
+@dataclass(frozen=True)
 class FreshsalesEndpointConfig:
     name: str
     # API resource segment, e.g. "contacts" -> /crm/sales/api/contacts/...
@@ -46,6 +59,10 @@ class FreshsalesEndpointConfig:
     # Some selector endpoints only cover the default parent, so the whole collection needs a walk
     # over the parent selector instead of one request.
     selector_fanout: Optional[FreshsalesSelectorFanout] = None
+    # Child endpoint read once per row of this endpoint's view (`resource` + `requires_view`).
+    view_fanout: Optional[FreshsalesViewFanout] = None
+    # Off for fan-outs that make one request per parent row, which can be slow at the API rate limit.
+    should_sync_default: bool = True
     # Incremental sync is full-refresh only for now (see note below), so this stays empty for every
     # endpoint. Kept as the source of truth so enabling incremental later is a settings-only change.
     incremental_fields: list[IncrementalField] = field(default_factory=list)
@@ -200,6 +217,24 @@ FRESHSALES_ENDPOINTS: dict[str, FreshsalesEndpointConfig] = {
             paginated=True,
             parent_id_column="list_id",
         ),
+    ),
+    "contact_activities": FreshsalesEndpointConfig(
+        name="contact_activities",
+        # Probed by check_credentials and walked for parents; rows come from the fan-out below.
+        resource="contacts",
+        object_key="activities",
+        requires_view=True,
+        sort="created_at",
+        # An activity on a deal or account shows on the timeline of every linked contact.
+        primary_key=["contact_id", "composite_id"],
+        partition_key="created_at",
+        view_fanout=FreshsalesViewFanout(
+            parent_object_key="contacts",
+            child_path="contacts/{parent_id}/activities.json",
+            parent_id_column="contact_id",
+            child_key="composite_id",
+        ),
+        should_sync_default=False,
     ),
 }
 

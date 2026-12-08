@@ -32,10 +32,10 @@ import type {
     ExperimentHealthFindingApi,
 } from 'products/experiments/frontend/generated/api.schemas'
 import type { ExperimentHealthFinding } from 'products/experiments/frontend/health/experimentHealthFindingEvents'
+import type { ExperimentSavedMetric } from 'products/experiments/frontend/utils'
 
 import { ExperimentWarning, experimentLogic } from './experimentLogic'
 import { experimentMetricsLogic } from './experimentMetricsLogic'
-import type { ExperimentSavedMetric } from './utils'
 
 jest.mock('lib/lemon-ui/LemonToast/LemonToast', () => ({
     lemonToast: {
@@ -62,7 +62,7 @@ describe('experimentLogic', () => {
     // Transform null to undefined where needed
     const experiment = {
         ...experimentJson,
-        created_by: { ...experimentJson.created_by, hedgehog_config: undefined },
+        created_by: { ...experimentJson.created_by, type: 'human', hedgehog_config: undefined },
         holdout: undefined,
         primary_metrics_ordered_uuids: null,
         secondary_metrics_ordered_uuids: null,
@@ -2863,6 +2863,61 @@ describe('experimentLogic', () => {
                 const checkedEvents = captureSpy.mock.calls.filter(([event]) => event === 'experiment health checked')
                 expect(checkedEvents).toHaveLength(1)
                 expect(checkedEvents[0][1]).toMatchObject({ duration_ms: expect.any(Number), ...expected })
+            }
+        )
+
+        it.each<{ desc: string; exposures: any; healthFails?: boolean; expected: Record<string, unknown> }>([
+            {
+                desc: 'before the exposure answer, which can still add a finding',
+                exposures: null,
+                expected: { health_finding_count: 2, health_issue_count: 1, health_findings_loaded: false },
+            },
+            {
+                desc: 'after the exposure answer',
+                exposures: {
+                    timeseries: [],
+                    total_exposures: {},
+                    health_findings: [healthFinding('zero_exposures', 'flag_not_called')],
+                },
+                expected: { health_finding_count: 3, health_issue_count: 2, health_findings_loaded: true },
+            },
+            {
+                desc: 'after a failed health request, which leaves the counts empty',
+                exposures: { timeseries: [], total_exposures: {}, health_findings: [] },
+                healthFails: true,
+                expected: { health_finding_count: 0, health_issue_count: 0, health_findings_loaded: false },
+            },
+        ])(
+            'reports the issues apart from the notes when the health tab opens, $desc',
+            ({ exposures, healthFails, expected }) => {
+                setHealthFindingsFlag(true)
+                const keyedLogic = mountKeyedLogic()
+                const captureSpy = jest.spyOn(posthog, 'capture').mockReturnValue(undefined as any)
+                keyedLogic.actions.setExperiment(
+                    createExperiment({ id: 7, ...running, feature_flag: flag(true, multivariantFilters) })
+                )
+                if (healthFails) {
+                    keyedLogic.actions.loadExperimentHealthFailure('Request failed')
+                } else {
+                    keyedLogic.actions.loadExperimentHealthSuccess({
+                        findings: [
+                            healthFinding('no_metric', null),
+                            { ...healthFinding('split_changed_mid_run', 'rebalanced'), severity: 'info' },
+                        ],
+                        checks: [],
+                    })
+                }
+                if (exposures) {
+                    keyedLogic.actions.loadExposuresSuccess(exposures)
+                }
+
+                keyedLogic.actions.reportHealthChecksOpened('tab')
+
+                const openedEvents = captureSpy.mock.calls.filter(
+                    ([event]) => event === 'experiment health checks opened'
+                )
+                expect(openedEvents).toHaveLength(1)
+                expect(openedEvents[0][1]).toMatchObject(expected)
             }
         )
 

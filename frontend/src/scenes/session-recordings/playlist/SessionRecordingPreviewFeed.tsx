@@ -64,9 +64,9 @@ export const SessionRecordingPreviewFeed = memo(
                         </span>
                     )}
                     {loading ? (
-                        <Skeleton className="w-14 h-14 shrink-0 rounded" />
+                        <Skeleton className="w-[3.15rem] h-[3.15rem] shrink-0 rounded" />
                     ) : (
-                        <div className="grid grid-cols-2 grid-rows-2 gap-0.5 p-0.5 w-14 h-14 shrink-0 rounded border border-border bg-muted overflow-hidden ph-no-capture">
+                        <div className="grid grid-cols-2 grid-rows-2 gap-0.5 p-0.5 w-[3.15rem] h-[3.15rem] shrink-0 rounded border border-border bg-muted overflow-hidden ph-no-capture">
                             {iconProperties.map(({ property, value, label }) => (
                                 <Tooltip key={property}>
                                     <TooltipTrigger
@@ -81,11 +81,12 @@ export const SessionRecordingPreviewFeed = memo(
                             ))}
                         </div>
                     )}
-                    <div className="grow min-w-0 flex flex-col gap-y-0.5">
+                    <div className="grow min-w-0 flex flex-col gap-y-px leading-4">
                         <div className="flex items-start gap-x-1.5">
                             <span
                                 className={clsx(
-                                    'line-clamp-2 grow text-xs leading-snug ph-no-capture',
+                                    startUrl ? 'line-clamp-1' : 'line-clamp-2',
+                                    'grow text-xs leading-4 [overflow-wrap:anywhere] ph-no-capture',
                                     recording.viewed ? 'font-medium' : 'font-semibold'
                                 )}
                             >
@@ -102,7 +103,7 @@ export const SessionRecordingPreviewFeed = memo(
                                 </Tooltip>
                             )}
                             {(recording.ongoing || !recording.viewed) && (
-                                <span className="flex items-center gap-x-1.5 shrink-0 h-[1lh] text-xs leading-snug">
+                                <span className="flex items-center gap-x-1.5 shrink-0 h-[1lh] text-xs leading-4">
                                     {recording.ongoing && (
                                         <Tooltip>
                                             <TooltipTrigger render={<span className="inline-flex" />}>
@@ -131,7 +132,7 @@ export const SessionRecordingPreviewFeed = memo(
                                 </TooltipContent>
                             </Tooltip>
                         )}
-                        <div className="flex items-center gap-x-2 flex-wrap text-muted-foreground">
+                        <div className="flex items-center gap-x-2 h-4 overflow-hidden text-muted-foreground">
                             <RecordingRowStat icon={<IconCursorClick />} value={recording.click_count} label="Clicks" />
                             <RecordingRowStat
                                 icon={<IconKeyboard />}

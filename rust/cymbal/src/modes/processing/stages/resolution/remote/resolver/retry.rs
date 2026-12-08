@@ -102,7 +102,7 @@ pub(super) async fn resolve_work_item(
                 .increment(1);
                 debug!(
                     endpoint = %endpoint,
-                    token = work_item.token,
+                    work_item_id = work_item.token,
                     attempt,
                     error = %err,
                     reason = err.reason_tag(),
@@ -175,7 +175,7 @@ pub(super) async fn resolve_work_item(
                 metrics::counter!(REMOTE_RESOLUTION_OVERLOAD_ESCALATIONS).increment(1);
                 debug!(
                     endpoint = %endpoint,
-                    token = work_item.token,
+                    work_item_id = work_item.token,
                     attempt,
                     "remote resolution returned item overload; rerouting with overload policy"
                 );
@@ -196,7 +196,7 @@ pub(super) async fn resolve_work_item(
                     .increment(1);
                 debug!(
                     endpoint = %endpoint,
-                    token = work_item.token,
+                    work_item_id = work_item.token,
                     attempt,
                     "remote resolution returned item retry; rerouting"
                 );
@@ -257,7 +257,6 @@ async fn wait_for_terminal_or_acceptance(
                 return Ok((outcome, permit));
             }
             _ = &mut sleep => {
-                session.cancel();
                 return Err((RemoteCallError::Deadline(deadline), permit));
             }
         }
@@ -272,7 +271,7 @@ fn single_outcome(
     for outcome in outcomes {
         if outcome.id != token {
             warn!(
-                token,
+                work_item_id = token,
                 outcome_id = outcome.id,
                 "remote resolution outcome id did not match submitted item; ignoring outcome"
             );

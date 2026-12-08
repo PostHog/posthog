@@ -72,14 +72,20 @@ def _parse_bot_authors(raw_text: str | None, repository: str) -> list[dict[str, 
         if not isinstance(entry, dict) or not _is_identity(entry):
             logger.warning("stamphog_bot_author_entry_ignored", repository=repository)
             continue
-        bot_authors.append(entry)
+        bot_authors.append({key: entry[key] for key in ("name", "login", "id")})
     return bot_authors
 
 
 def _is_identity(entry: dict[str, Any]) -> bool:
     name, login, user_id = entry.get("name"), entry.get("login"), entry.get("id")
+    # The engine reads `attestations`, which limits the proofs that count for the bot, and refuses
+    # the whole policy when it is malformed or empty.
+    limits = entry.get("attestations", ["absent"])
     return (
-        set(entry) == {"name", "login", "id"}
+        {"name", "login", "id"} <= set(entry) <= {"name", "login", "id", "attestations"}
+        and isinstance(limits, list)
+        and bool(limits)
+        and all(isinstance(limit, str) and limit for limit in limits)
         and isinstance(name, str)
         and bool(name)
         and isinstance(login, str)

@@ -11,11 +11,7 @@ from posthog.exceptions_capture import capture_exception
 from posthog.models.utils import strip_null_bytes
 
 from products.data_warehouse.backend.tasks.tasks import schedule_external_data_failure_digest
-from products.warehouse_sources.backend.facade.models import (
-    WORKER_RESTART_ERROR_MESSAGE,
-    ExternalDataJob,
-    ExternalDataSchema,
-)
+from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSchema
 from products.warehouse_sources.backend.facade.pipelines import (
     LOCK_TAKEOVER_LATEST_ERROR,
     TERMINAL_JOB_STATUSES,
@@ -187,22 +183,26 @@ def update_external_job_status(
         # later can stale-overwrite newer data or flip this job's status. A normal v3 completion
         # has drained the queue by construction, so the common completion path stays queue-free.
         # on_commit: the queue is a separate Postgres; never call it holding these row locks.
-        # Worker restarts stop a run without a final batch, and Failed stays absorbing, so a later
-        # batch can neither complete the job nor promote its cursor. The loader drains those batches
-        # for a merge sync and fails them for any other, and the next job continues from the cursor
-        # that this run committed. Sweeping them would leave a gap of rows that no run reads again.
-        stopped_by_worker_restarts = (
-            status == ExternalDataJobStatus.FAILED and error_to_persist == WORKER_RESTART_ERROR_MESSAGE
-        )
         should_sweep_queue = (
             model.pipeline_version == ExternalDataJobPipelineVersion.V3
             and status in TERMINAL_JOB_STATUSES
             and (status != ExternalDataJobStatus.COMPLETED or is_takeover_recovery)
-            and not stopped_by_worker_restarts
         )
         if should_sweep_queue:
+            # The loader still loads the incremental batches of most failed jobs: Failed stays
+            # absorbing, so they can neither complete the job nor promote its cursor, and the
+            # primary key merge makes the next run's re-read idempotent. Sweeping them would throw
+            # away rows that were already extracted, and after worker restarts it would leave a
+            # gap, because the next job continues from the cursor this run committed.
+            exclude_sync_types = _sync_types_the_loader_drains(status, error_to_persist)
             transaction.on_commit(
-                partial(_sweep_v3_queue_batches_swallowing_errors, job_id=job_id, status=status, logger=logger)
+                partial(
+                    _sweep_v3_queue_batches_swallowing_errors,
+                    job_id=job_id,
+                    status=status,
+                    exclude_sync_types=exclude_sync_types,
+                    logger=logger,
+                )
             )
 
     model.refresh_from_db()
@@ -230,13 +230,29 @@ def _is_cancellation(error: BaseException) -> bool:
     return isinstance(error, asyncio.CancelledError) or type(error).__name__ == "CancelledError"
 
 
+def _sync_types_the_loader_drains(status: ExternalDataJobStatus, latest_error: str | None) -> list[str] | None:
+    # Deferred: the consumer module is heavy and imports back through this module.
+    from products.warehouse_sources.backend.facade.pipelines import (
+        DRAINABLE_AFTER_FAILURE_SYNC_TYPE,
+        loader_drains_failed_job,
+    )
+
+    if loader_drains_failed_job(status, latest_error):
+        return [DRAINABLE_AFTER_FAILURE_SYNC_TYPE]
+    return None
+
+
 def _sweep_v3_queue_batches_swallowing_errors(
-    *, job_id: str, status: ExternalDataJobStatus, logger: FilteringBoundLogger
+    *,
+    job_id: str,
+    status: ExternalDataJobStatus,
+    exclude_sync_types: list[str] | None = None,
+    logger: FilteringBoundLogger,
 ) -> None:
     # A queue-DB error must never surface into the caller that just committed the status write.
     # The stale-stranded reconcile sweep on the loader retries what this misses.
     try:
-        _sweep_v3_queue_batches(job_id=job_id, status=status, logger=logger)
+        _sweep_v3_queue_batches(job_id=job_id, status=status, exclude_sync_types=exclude_sync_types, logger=logger)
     except Exception as e:
         if _is_cancellation(e):
             # Activity cancellation, not a sweep failure — propagate so the caller's own cancellation
@@ -247,8 +263,14 @@ def _sweep_v3_queue_batches_swallowing_errors(
         capture_exception(e)
 
 
-def _sweep_v3_queue_batches(*, job_id: str, status: ExternalDataJobStatus, logger: FilteringBoundLogger) -> None:
-    """Fail any still-non-terminal queue batches of a v3 job that just went terminal."""
+def _sweep_v3_queue_batches(
+    *,
+    job_id: str,
+    status: ExternalDataJobStatus,
+    exclude_sync_types: list[str] | None = None,
+    logger: FilteringBoundLogger,
+) -> None:
+    """Fail the non-terminal queue batches of a v3 job that just went terminal, except the excluded sync types."""
     # Deferred: the queue package imports back through this module (see postgres_queue.consumer),
     # so a top-level import would cycle.
     import psycopg
@@ -263,6 +285,7 @@ def _sweep_v3_queue_batches(*, job_id: str, status: ExternalDataJobStatus, logge
             conn,
             job_id=job_id,
             reason=f"job finalized as {status} before its queue drained",
+            exclude_sync_types=exclude_sync_types,
         )
     finally:
         conn.close()
@@ -274,4 +297,5 @@ def _sweep_v3_queue_batches(*, job_id: str, status: ExternalDataJobStatus, logge
             job_id=job_id,
             status=status,
             batch_count=swept,
+            spared_sync_types=exclude_sync_types,
         )

@@ -84,10 +84,6 @@ from posthog.clickhouse.query_log_archive import (
     SHARDED_QUERY_LOG_ARCHIVE_V3_TABLE_SQL,
     WRITABLE_QUERY_LOG_ARCHIVE_V3_TABLE_SQL,
 )
-from posthog.clickhouse.replay_metadata_purge import (
-    DROP_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL,
-    REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL,
-)
 from posthog.cloud_utils import TEST_clear_instance_license_cache
 from posthog.dataclasses import frozen
 from posthog.errors import CHQueryErrorUnknownTable
@@ -223,13 +219,6 @@ from posthog.models.web_preaggregated.team_selection import (
     WEB_PRE_AGGREGATED_TEAM_SELECTION_TABLE_SQL,
 )
 from posthog.organization_caching import access_cache
-from posthog.session_recordings.sql.session_replay_event_sql import (
-    DISTRIBUTED_SESSION_REPLAY_EVENTS_TABLE_SQL,
-    DROP_KAFKA_SESSION_REPLAY_EVENTS_TABLE_SQL,
-    DROP_SESSION_REPLAY_EVENTS_TABLE_SQL,
-    KAFKA_SESSION_REPLAY_EVENTS_TABLE_SQL,
-    SESSION_REPLAY_EVENTS_TABLE_SQL,
-)
 from posthog.test import flush_lock_guard
 from posthog.test.assert_faster_than import assert_faster_than
 
@@ -239,6 +228,15 @@ from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.event_definitions.backend.sql import DROP_PROPERTY_DEFINITIONS_TABLE_SQL, PROPERTY_DEFINITIONS_TABLE_SQL
 from products.product_analytics.backend.facade.models import Insight
+from products.session_replay.backend.facade.clickhouse import (
+    DISTRIBUTED_SESSION_REPLAY_EVENTS_TABLE_SQL,
+    DROP_KAFKA_SESSION_REPLAY_EVENTS_TABLE_SQL,
+    DROP_REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL,
+    DROP_SESSION_REPLAY_EVENTS_TABLE_SQL,
+    KAFKA_SESSION_REPLAY_EVENTS_TABLE_SQL,
+    REPLAY_METADATA_PURGE_WORKLIST_TABLE_SQL,
+    SESSION_REPLAY_EVENTS_TABLE_SQL,
+)
 
 events_cache_tests: list[dict[str, Any]] = []
 

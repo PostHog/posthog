@@ -35,6 +35,10 @@ FULL_REFRESH_ENDPOINTS = (
     "store_groups",
     "websites",
     "countries",
+    "sales_rules",
+    "attribute_sets",
+    "companies",
+    "inventory_source_items",
 )
 
 

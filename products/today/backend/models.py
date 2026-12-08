@@ -1,12 +1,11 @@
 """Django models for today. Keep models thin; logic lives in logic/."""
 
-from django.contrib.postgres.fields import ArrayField
 from django.db import models
 
 from posthog.models.scoping.product_mixin import ProductTeamModel
 from posthog.models.utils import uuid7
 
-from .facade.enums import HighlightsStatus, HogAccessory, SeasonalActionKind, SeasonalItemIcon
+from .facade.enums import HighlightsStatus
 
 
 class TodayHighlights(ProductTeamModel):
@@ -46,57 +45,39 @@ class TodayPulsePins(ProductTeamModel):
         return f"{self.user_id} {len(self.pins)} pins"
 
 
-class SeasonalCampaign(models.Model):
+class TodaySeasonalProgress(ProductTeamModel):
     id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
-    key = models.SlugField(
-        max_length=100, unique=True, help_text="A new key starts everyone's progress and dismissal again."
-    )
-    is_active = models.BooleanField(default=False)
-    starts_at = models.DateTimeField(null=True, blank=True)
-    ends_at = models.DateTimeField(null=True, blank=True)
-    title = models.CharField(max_length=200)
-    description = models.TextField()
-    reason = models.CharField(max_length=300, blank=True)
-    badge = models.CharField(max_length=50, blank=True)
-    bubble = models.CharField(max_length=100)
-    done_title = models.CharField(max_length=200)
-    done_description = models.TextField()
-    accessories = ArrayField(
-        models.CharField(max_length=32, choices=HogAccessory.choices),
-        default=list,
-        blank=True,
-        size=4,
-        help_text="Up to 4, separated by commas, for example xmas-hat,xmas-scarf.",
-    )
-    snow = models.BooleanField(default=False)
-    lights = models.BooleanField(default=False)
-    created_at = models.DateTimeField(auto_now_add=True)
+    user_id = models.BigIntegerField()
+    campaign = models.CharField(max_length=100)
+    completed_keys = models.JSONField(default=list)
+    dismissed = models.BooleanField(default=False)
     updated_at = models.DateTimeField(auto_now=True)
 
-    def __str__(self) -> str:
-        return self.key
-
-
-class SeasonalCampaignItem(models.Model):
-    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
-    campaign = models.ForeignKey(SeasonalCampaign, on_delete=models.CASCADE, related_name="items")
-    key = models.SlugField(max_length=100, db_index=False)
-    order = models.PositiveSmallIntegerField(default=0)
-    title = models.CharField(max_length=200)
-    description = models.TextField()
-    icon = models.CharField(max_length=32, choices=SeasonalItemIcon.choices, blank=True)
-    action_kind = models.CharField(max_length=32, choices=SeasonalActionKind.choices)
-    action_settings = models.JSONField(
-        default=dict,
-        blank=True,
-        help_text='JSON for the action. Do it with PostHog AI: {"prompt": "..."}.',
-    )
-
-    class Meta:
-        ordering = ["order", "id"]
+    class Meta(ProductTeamModel.Meta):
         constraints = [
-            models.UniqueConstraint(fields=["campaign", "key"], name="today_seasonal_item_unique_key"),
+            models.UniqueConstraint(
+                fields=["team_id", "user_id", "campaign"], name="today_seasonal_progress_unique_user"
+            ),
         ]
+        indexes = [models.Index(fields=["user_id"], name="today_seasonal_progress_user")]
 
     def __str__(self) -> str:
-        return f"{self.campaign_id} {self.key}"
+        return f"{self.user_id} {self.campaign}"
+
+
+class TodayPlaces(ProductTeamModel):
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    user_id = models.BigIntegerField()
+    places = models.JSONField(null=True, blank=True)
+    rail_display = models.CharField(max_length=16, default="icons-labels", db_default="icons-labels")
+    version = models.PositiveIntegerField(default=0, db_default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta(ProductTeamModel.Meta):
+        constraints = [
+            models.UniqueConstraint(fields=["team_id", "user_id"], name="today_places_unique_user"),
+        ]
+        indexes = [models.Index(fields=["user_id"], name="today_places_user")]
+
+    def __str__(self) -> str:
+        return f"{self.user_id} places v{self.version}"

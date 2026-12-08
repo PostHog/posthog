@@ -18,6 +18,8 @@ export const AllOk: Story = {}
 
 export const ChartOpen: Story = { args: { openChartKey: TraceMetricKeyApi.ErrorRate } }
 
+export const PartialLastDay: Story = { args: { metrics: { ...METRICS, lastBucketPartial: true } } }
+
 export const AllNotSetUp: Story = { args: { metrics: METRICS_NOT_SET_UP } }
 
 export const Loading: Story = { args: { metrics: null, loading: true } }

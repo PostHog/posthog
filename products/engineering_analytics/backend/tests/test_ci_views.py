@@ -17,7 +17,11 @@ from deltalake import DeltaTable, write_deltalake
 from parameterized import parameterized
 
 from posthog.hogql import ast
+from posthog.hogql.database.database import Database
+from posthog.hogql.database.direct_trino_table import DirectTrinoTable
+from posthog.hogql.database.models import TableNode
 from posthog.hogql.query import execute_hogql_query
+from posthog.hogql.transforms.trino.manifest import transpile_hogql_to_trino_with_database
 
 from posthog.clickhouse.client import sync_execute
 
@@ -42,6 +46,8 @@ from products.engineering_analytics.backend.logic.views import (
 )
 from products.engineering_analytics.backend.logic.views.incremental_floor import SEED_LOOKBACK
 from products.engineering_analytics.backend.logic.views.source_schema import (
+    DEPOT_JOB_ATTEMPTS_COLUMNS,
+    PULL_REQUESTS_COLUMNS,
     WORKFLOW_JOBS_COLUMNS,
     WORKFLOW_RUNS_COLUMNS,
 )
@@ -50,6 +56,7 @@ from products.engineering_analytics.backend.tests._github_fixtures import (
     repo_id,
     seeding_object_storage,
 )
+from products.warehouse_sources.backend.facade.hogql import hogql_fields_and_structure_for_columns
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSchema, ExternalDataSource
 from products.warehouse_sources.backend.facade.testing import create_data_warehouse_table_from_csv
 from products.warehouse_sources.backend.facade.types import DataWarehouseManagedViewSetKind, ExternalDataSourceType
@@ -396,12 +403,13 @@ class TestStoredCIConfig(SimpleTestCase):
             ("jobs_with_depot", ci_rows.jobs_select, ci_rows.JOB_INCREMENTAL_CONFIG, True),
         ]
     )
-    def test_stored_views_are_eligible_for_their_incremental_config(
+    def test_stored_views_are_eligible_for_their_incremental_config_and_compile_for_trino(
         self, _name: str, select: Callable[[JobSourceTables], str], raw_config: dict[str, Any], with_depot: bool
     ) -> None:
         source = JobSourceTables(
             github_workflow_jobs="github_workflow_jobs",
             github_workflow_runs="github_workflow_runs",
+            pull_requests="pull_requests",
             source_id="source",
             repository=_REPO,
             depot_job_attempts=depot_ci.DepotJobAttempts(table="depot_job_attempts", repository=_REPO)
@@ -412,6 +420,31 @@ class TestStoredCIConfig(SimpleTestCase):
         assert config is not None
         result = check_incremental_eligibility(select(source), config)
         assert result.eligible, result.blockers
+
+        database = Database(include_posthog_tables=False)
+        for name, columns in (
+            ("github_workflow_jobs", WORKFLOW_JOBS_COLUMNS),
+            ("github_workflow_runs", WORKFLOW_RUNS_COLUMNS),
+            ("pull_requests", PULL_REQUESTS_COLUMNS),
+            ("depot_job_attempts", DEPOT_JOB_ATTEMPTS_COLUMNS),
+        ):
+            fields, _ = hogql_fields_and_structure_for_columns(columns)
+            database.tables.add_child(
+                TableNode(
+                    name=name,
+                    table=DirectTrinoTable(
+                        name=name,
+                        fields=fields,
+                        external_data_source_id="source",
+                        trino_catalog="ducklake",
+                        trino_schema="github",
+                        trino_table_name=name,
+                    ),
+                )
+            )
+        transpile_hogql_to_trino_with_database(
+            select(source), database=database, values={"incremental_window_start": None}, limit_top_select=False
+        )
 
 
 class TestStoredCIViews(ClickhouseTestMixin, BaseTest):

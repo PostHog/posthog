@@ -13,6 +13,7 @@ import {
     getSessionId,
     getSpanId,
     getTraceId,
+    getTraceSampled,
     isReleaseIdMissingFromSDK,
 } from './utils'
 
@@ -244,6 +245,16 @@ describe('Error Display', () => {
         expect(getId({ [property]: 'correlation-id' })).toEqual('correlation-id')
         expect(getId({ [property]: 42 })).toBeUndefined()
         expect(getId({ [property]: '' })).toBeUndefined()
+    })
+
+    // Only an explicit false means unsampled: older SDKs never send the property and must keep the trace view.
+    it.each([
+        ['unsampled', { $trace_sampled: false }, false],
+        ['sampled', { $trace_sampled: true }, true],
+        ['missing', {}, undefined],
+        ['non-boolean', { $trace_sampled: 'false' }, undefined],
+    ])('getTraceSampled reads a %s trace', (_name, properties, expected) => {
+        expect(getTraceSampled(properties as ErrorEventProperties)).toEqual(expected)
     })
 
     it('normalizes the singular exception release property', () => {

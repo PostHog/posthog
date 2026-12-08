@@ -1,0 +1,35 @@
+@layer components {
+    /*
+     * What `popupSibling` renders on a Select or Combobox: it sits in the positioner beside the popup, so it does not
+     * share the popup's scale in and out. It fades in once the popup has opened, and hides on the first frame
+     * of the close, so it never floats beside a popup that is still opening or already leaving.
+     */
+    .quill-popup-sibling {
+        position: absolute;
+        inset: 0;
+        z-index: var(--quill-z-popover, 50);
+        pointer-events: none;
+        transition: opacity var(--quill-popup-duration, 150ms) cubic-bezier(0.215, 0.61, 0.355, 1)
+            var(--quill-popup-duration, 150ms);
+
+        @starting-style {
+            opacity: 0;
+        }
+    }
+
+    .quill-popup-sibling > * {
+        pointer-events: auto;
+    }
+
+    [data-closed] > .quill-popup-sibling {
+        opacity: 0;
+        transition: none;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .quill-popup-sibling {
+            opacity: 1;
+            transition: none;
+        }
+    }
+}

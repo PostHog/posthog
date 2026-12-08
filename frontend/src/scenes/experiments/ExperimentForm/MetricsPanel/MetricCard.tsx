@@ -7,8 +7,8 @@ import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonTag } from 'lib/lemon-ui/LemonTag'
 
 import type { ExperimentMetric } from '~/queries/schema/schema-general'
-import { getDefaultMetricTitle, getMetricTag } from '~/scenes/experiments/MetricsView/shared/utils'
 
+import { getDefaultMetricTitle, getMetricTag } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import type { MetricContext } from 'products/experiments/frontend/modals/ExperimentMetricModal/experimentMetricModalLogic'
 import { experimentMetricModalLogic } from 'products/experiments/frontend/modals/ExperimentMetricModal/experimentMetricModalLogic'
 import { metricUsesWarehouseNativeSource } from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'

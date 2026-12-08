@@ -97,14 +97,6 @@ impl storage::PersonLookup for FailingStorage {
         Err(self.error.clone())
     }
 
-    async fn delete_persons(
-        &self,
-        _team_id: i64,
-        _uuids: &[Uuid],
-    ) -> storage::StorageResult<storage::DeletePersonsOutcome> {
-        Err(self.error.clone())
-    }
-
     async fn delete_tombstoned_persons(
         &self,
         _team_id: i64,
@@ -119,23 +111,6 @@ impl storage::PersonLookup for FailingStorage {
         _team_id: i64,
         _uuids: &[Uuid],
     ) -> storage::StorageResult<Vec<storage::types::TombstonedPerson>> {
-        Err(self.error.clone())
-    }
-
-    async fn ack_person_tombstones(
-        &self,
-        _team_id: i64,
-        _acked: &[(Uuid, i64)],
-    ) -> storage::StorageResult<i64> {
-        Err(self.error.clone())
-    }
-
-    async fn list_person_tombstone_queue(
-        &self,
-        _after: (i64, Uuid),
-        _team_id: Option<i64>,
-        _limit: i64,
-    ) -> storage::StorageResult<Vec<storage::types::PersonTombstoneQueueEntry>> {
         Err(self.error.clone())
     }
 
@@ -162,15 +137,6 @@ impl storage::PersonLookup for FailingStorage {
         _distinct_id: &str,
         _version: i64,
     ) -> storage::StorageResult<Option<storage::Person>> {
-        Err(self.error.clone())
-    }
-
-    async fn set_person_version_floor(
-        &self,
-        _team_id: i64,
-        _person_id: i64,
-        _min_version: i64,
-    ) -> storage::StorageResult<bool> {
         Err(self.error.clone())
     }
 
@@ -220,6 +186,15 @@ impl storage::DistinctIdLookup for FailingStorage {
         _distinct_ids: &[String],
         _consistency: storage::postgres::ConsistencyLevel,
     ) -> storage::StorageResult<Vec<storage::types::DistinctIdRow>> {
+        Err(self.error.clone())
+    }
+
+    async fn resolve_person_ids(
+        &self,
+        _team_id: i64,
+        _distinct_ids: &[String],
+        _consistency: storage::postgres::ConsistencyLevel,
+    ) -> storage::StorageResult<Vec<storage::DistinctIdMapping>> {
         Err(self.error.clone())
     }
 }
@@ -543,14 +518,6 @@ impl storage::PersonLookup for SuccessStorage {
             .collect())
     }
 
-    async fn delete_persons(
-        &self,
-        _team_id: i64,
-        _uuids: &[Uuid],
-    ) -> storage::StorageResult<storage::DeletePersonsOutcome> {
-        Ok(storage::DeletePersonsOutcome::default())
-    }
-
     async fn delete_tombstoned_persons(
         &self,
         _team_id: i64,
@@ -565,23 +532,6 @@ impl storage::PersonLookup for SuccessStorage {
         _team_id: i64,
         _uuids: &[Uuid],
     ) -> storage::StorageResult<Vec<storage::types::TombstonedPerson>> {
-        Ok(Vec::new())
-    }
-
-    async fn ack_person_tombstones(
-        &self,
-        _team_id: i64,
-        _acked: &[(Uuid, i64)],
-    ) -> storage::StorageResult<i64> {
-        Ok(0)
-    }
-
-    async fn list_person_tombstone_queue(
-        &self,
-        _after: (i64, Uuid),
-        _team_id: Option<i64>,
-        _limit: i64,
-    ) -> storage::StorageResult<Vec<storage::types::PersonTombstoneQueueEntry>> {
         Ok(Vec::new())
     }
 
@@ -609,15 +559,6 @@ impl storage::PersonLookup for SuccessStorage {
         _version: i64,
     ) -> storage::StorageResult<Option<storage::Person>> {
         Ok(None)
-    }
-
-    async fn set_person_version_floor(
-        &self,
-        _team_id: i64,
-        _person_id: i64,
-        _min_version: i64,
-    ) -> storage::StorageResult<bool> {
-        Ok(false)
     }
 
     async fn ensure_person_version_floors(
@@ -666,6 +607,15 @@ impl storage::DistinctIdLookup for SuccessStorage {
         _distinct_ids: &[String],
         _consistency: storage::postgres::ConsistencyLevel,
     ) -> storage::StorageResult<Vec<storage::types::DistinctIdRow>> {
+        Ok(Vec::new())
+    }
+
+    async fn resolve_person_ids(
+        &self,
+        _team_id: i64,
+        _distinct_ids: &[String],
+        _consistency: storage::postgres::ConsistencyLevel,
+    ) -> storage::StorageResult<Vec<storage::DistinctIdMapping>> {
         Ok(Vec::new())
     }
 }
@@ -1046,14 +996,6 @@ impl storage::PersonLookup for PopulatedStorage {
             .collect())
     }
 
-    async fn delete_persons(
-        &self,
-        _team_id: i64,
-        _uuids: &[Uuid],
-    ) -> storage::StorageResult<storage::DeletePersonsOutcome> {
-        Ok(storage::DeletePersonsOutcome::default())
-    }
-
     async fn delete_tombstoned_persons(
         &self,
         _team_id: i64,
@@ -1068,23 +1010,6 @@ impl storage::PersonLookup for PopulatedStorage {
         _team_id: i64,
         _uuids: &[Uuid],
     ) -> storage::StorageResult<Vec<storage::types::TombstonedPerson>> {
-        Ok(Vec::new())
-    }
-
-    async fn ack_person_tombstones(
-        &self,
-        _team_id: i64,
-        _acked: &[(Uuid, i64)],
-    ) -> storage::StorageResult<i64> {
-        Ok(0)
-    }
-
-    async fn list_person_tombstone_queue(
-        &self,
-        _after: (i64, Uuid),
-        _team_id: Option<i64>,
-        _limit: i64,
-    ) -> storage::StorageResult<Vec<storage::types::PersonTombstoneQueueEntry>> {
         Ok(Vec::new())
     }
 
@@ -1112,15 +1037,6 @@ impl storage::PersonLookup for PopulatedStorage {
         _version: i64,
     ) -> storage::StorageResult<Option<storage::Person>> {
         Ok(None)
-    }
-
-    async fn set_person_version_floor(
-        &self,
-        _team_id: i64,
-        _person_id: i64,
-        _min_version: i64,
-    ) -> storage::StorageResult<bool> {
-        Ok(false)
     }
 
     async fn ensure_person_version_floors(
@@ -1169,6 +1085,15 @@ impl storage::DistinctIdLookup for PopulatedStorage {
         _distinct_ids: &[String],
         _consistency: storage::postgres::ConsistencyLevel,
     ) -> storage::StorageResult<Vec<storage::types::DistinctIdRow>> {
+        Ok(Vec::new())
+    }
+
+    async fn resolve_person_ids(
+        &self,
+        _team_id: i64,
+        _distinct_ids: &[String],
+        _consistency: storage::postgres::ConsistencyLevel,
+    ) -> storage::StorageResult<Vec<storage::DistinctIdMapping>> {
         Ok(Vec::new())
     }
 }
@@ -1527,14 +1452,6 @@ impl storage::PersonLookup for ConsistencyTrackingStorage {
             .collect())
     }
 
-    async fn delete_persons(
-        &self,
-        _team_id: i64,
-        _uuids: &[Uuid],
-    ) -> storage::StorageResult<storage::DeletePersonsOutcome> {
-        Ok(storage::DeletePersonsOutcome::default())
-    }
-
     async fn delete_tombstoned_persons(
         &self,
         _team_id: i64,
@@ -1549,23 +1466,6 @@ impl storage::PersonLookup for ConsistencyTrackingStorage {
         _team_id: i64,
         _uuids: &[Uuid],
     ) -> storage::StorageResult<Vec<storage::types::TombstonedPerson>> {
-        Ok(Vec::new())
-    }
-
-    async fn ack_person_tombstones(
-        &self,
-        _team_id: i64,
-        _acked: &[(Uuid, i64)],
-    ) -> storage::StorageResult<i64> {
-        Ok(0)
-    }
-
-    async fn list_person_tombstone_queue(
-        &self,
-        _after: (i64, Uuid),
-        _team_id: Option<i64>,
-        _limit: i64,
-    ) -> storage::StorageResult<Vec<storage::types::PersonTombstoneQueueEntry>> {
         Ok(Vec::new())
     }
 
@@ -1593,15 +1493,6 @@ impl storage::PersonLookup for ConsistencyTrackingStorage {
         _version: i64,
     ) -> storage::StorageResult<Option<storage::Person>> {
         Ok(None)
-    }
-
-    async fn set_person_version_floor(
-        &self,
-        _team_id: i64,
-        _person_id: i64,
-        _min_version: i64,
-    ) -> storage::StorageResult<bool> {
-        Ok(false)
     }
 
     async fn ensure_person_version_floors(
@@ -1652,6 +1543,16 @@ impl storage::DistinctIdLookup for ConsistencyTrackingStorage {
         _distinct_ids: &[String],
         consistency: storage::postgres::ConsistencyLevel,
     ) -> storage::StorageResult<Vec<storage::types::DistinctIdRow>> {
+        self.record(consistency);
+        Ok(Vec::new())
+    }
+
+    async fn resolve_person_ids(
+        &self,
+        _team_id: i64,
+        _distinct_ids: &[String],
+        consistency: storage::postgres::ConsistencyLevel,
+    ) -> storage::StorageResult<Vec<storage::DistinctIdMapping>> {
         self.record(consistency);
         Ok(Vec::new())
     }
@@ -1941,14 +1842,6 @@ impl storage::GroupStorage for ConsistencyTrackingStorage {
 
 #[async_trait]
 impl storage::PersonRepair for FailingStorage {
-    async fn raise_person_version_floors(
-        &self,
-        _team_id: i64,
-        _floors: &[(Uuid, i64)],
-    ) -> storage::StorageResult<Vec<storage::types::RaiseResult>> {
-        Err(self.error.clone())
-    }
-
     async fn restore_persons(
         &self,
         _team_id: i64,
@@ -1968,14 +1861,6 @@ impl storage::PersonRepair for FailingStorage {
 
 #[async_trait]
 impl storage::PersonRepair for SuccessStorage {
-    async fn raise_person_version_floors(
-        &self,
-        _team_id: i64,
-        _floors: &[(Uuid, i64)],
-    ) -> storage::StorageResult<Vec<storage::types::RaiseResult>> {
-        Ok(Vec::new())
-    }
-
     async fn restore_persons(
         &self,
         _team_id: i64,
@@ -1995,14 +1880,6 @@ impl storage::PersonRepair for SuccessStorage {
 
 #[async_trait]
 impl storage::PersonRepair for PopulatedStorage {
-    async fn raise_person_version_floors(
-        &self,
-        _team_id: i64,
-        _floors: &[(Uuid, i64)],
-    ) -> storage::StorageResult<Vec<storage::types::RaiseResult>> {
-        Ok(Vec::new())
-    }
-
     async fn restore_persons(
         &self,
         _team_id: i64,
@@ -2022,14 +1899,6 @@ impl storage::PersonRepair for PopulatedStorage {
 
 #[async_trait]
 impl storage::PersonRepair for ConsistencyTrackingStorage {
-    async fn raise_person_version_floors(
-        &self,
-        _team_id: i64,
-        _floors: &[(Uuid, i64)],
-    ) -> storage::StorageResult<Vec<storage::types::RaiseResult>> {
-        Ok(Vec::new())
-    }
-
     async fn restore_persons(
         &self,
         _team_id: i64,

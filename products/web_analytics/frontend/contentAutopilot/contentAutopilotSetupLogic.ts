@@ -657,8 +657,13 @@ export const contentAutopilotSetupLogic = kea<contentAutopilotSetupLogicType>([
             if (values.job?.status === 'cancelled') {
                 return
             }
+            // Only a run the person started opens the results. Setup's own run finishes while they review, and
+            // the review waits for their Next.
+            const startedByPerson = !!values.jobRef?.onlyFirstRun
             actions.dismissJob()
-            actions.setWizardStep('results')
+            if (startedByPerson) {
+                actions.setWizardStep('results')
+            }
         },
         resumeFirstChecks: () => {
             // A run restored after a reload is followed only while the backend says it is going. A run that already

@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from products.replay_vision.backend.session_limits import MAX_SESSION_ID_LENGTH
+from products.replay_vision.backend.facade.contracts import MAX_SESSION_ID_LENGTH
 
 
 class SweepScannerInputs(BaseModel, frozen=True):
@@ -20,16 +20,6 @@ class FindScannerCandidatesInputs(BaseModel, frozen=True):
     candidate_limit: int | None = None
 
 
-class CountInFlightAppliesInputs(BaseModel, frozen=True):
-    scanner_id: UUID
-    team_id: int
-
-
-class InFlightApplyCounts(BaseModel, frozen=True):
-    scanner: int
-    team: int
-
-
 class CandidateSessionPayload(BaseModel, frozen=True):
     session_id: str = Field(min_length=1, max_length=MAX_SESSION_ID_LENGTH)
     session_end: dt.datetime
@@ -37,7 +27,6 @@ class CandidateSessionPayload(BaseModel, frozen=True):
 
 class FindScannerCandidatesOutput(BaseModel, frozen=True):
     candidates: list[CandidateSessionPayload]
-    saturated: bool
     # Settle horizon the query covered; None on short-circuit paths, which skips the empty-sweep advance.
     swept_through: dt.datetime | None = None
     # Stragglers from the periodic full-events-lookback catch-up pass; dispatch-only, never drive

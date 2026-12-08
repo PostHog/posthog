@@ -8,6 +8,7 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 
 from posthog.clickhouse.workload import Workload
+from posthog.event_usage import AnalyticsProps, EventSource
 from posthog.hogql_queries.utils.event_usage import (
     EVENT_USAGE_APP_SOURCE,
     MAX_EVENTS_LOGGED_PER_QUERY,
@@ -16,9 +17,26 @@ from posthog.hogql_queries.utils.event_usage import (
     fetch_event_property_usage,
     fetch_most_used_event_names,
     log_event_usage_from_query_metadata,
+    resolve_usage_source,
 )
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
 from posthog.test.fixtures import create_app_metric2
+
+
+class TestResolveUsageSource(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("analytics_props_name_the_surface", {"source": EventSource.ALERT}, None, "alert"),
+            ("analytics_props_win_over_the_request_tag", {"source": EventSource.SUBSCRIPTION}, "web", "subscription"),
+            ("the_request_tag_is_the_fallback", None, "mcp", "mcp"),
+            ("a_free_form_tag_is_dropped", None, "metrics_alert", ""),
+            ("nothing_names_a_source", None, None, ""),
+        ]
+    )
+    def test_resolves_to_a_known_surface_or_nothing(
+        self, _name: str, analytics_props: AnalyticsProps | None, tagged_source: str | None, expected: str
+    ) -> None:
+        assert resolve_usage_source(analytics_props, tagged_source) == expected
 
 
 class TestLogEventUsageFromQueryMetadata(SimpleTestCase):

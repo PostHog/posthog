@@ -1,4 +1,8 @@
-from posthog.rate_limit import PersonalOrProjectSecretApiKeyRateThrottle, ProjectSecretApiKeyTeamRateThrottle
+from posthog.rate_limit import (
+    PersonalApiKeyOrUserRateThrottle,
+    PersonalOrProjectSecretApiKeyRateThrottle,
+    ProjectSecretApiKeyTeamRateThrottle,
+)
 
 
 class KnowledgeBurstRateThrottle(PersonalOrProjectSecretApiKeyRateThrottle):
@@ -31,3 +35,10 @@ KNOWLEDGE_THROTTLES = [
     KnowledgeProjectSecretApiKeyTeamBurstThrottle,
     KnowledgeProjectSecretApiKeyTeamSustainedThrottle,
 ]
+
+
+class NotionSourceCreateThrottle(PersonalApiKeyOrUserRateThrottle):
+    """Creating a Notion source calls Notion inside the request, so session requests count here too."""
+
+    scope = "business_knowledge_notion_source_create"
+    rate = "10/minute"

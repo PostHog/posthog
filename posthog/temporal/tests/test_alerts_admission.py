@@ -7,7 +7,9 @@ from posthog.redis import get_client
 from posthog.temporal.alerts.admission import (
     INFLIGHT_KEY,
     SLOT_LEASE_SECONDS,
+    PoolAdmission,
     admit_evaluation_slots,
+    admit_into_pool,
     hold_evaluation_slot,
     inflight_alert_ids,
     refresh_evaluation_slot,
@@ -43,8 +45,10 @@ def _hold(alert_id: str, *, limit: int, lease_seconds: float = SLOT_LEASE_SECOND
 def test_admission_fills_only_the_free_capacity_and_slots_outlive_any_check() -> None:
     with time_machine.travel(_at(0), tick=False):
         first_hold = _hold("running", limit=3)
-        assert admit_evaluation_slots(["a", "b", "c"], limit=3, expires_at=_expiry()) == ["a", "b"]
-        assert admit_evaluation_slots(["c"], limit=3, expires_at=_expiry(1)) == []
+        assert admit_into_pool(["a", "b", "c"], limit=3, expires_at=_expiry()) == PoolAdmission(
+            admitted=["a", "b"], free_slots_before=2
+        )
+        assert admit_into_pool(["c"], limit=3, expires_at=_expiry(1)) == PoolAdmission(admitted=[], free_slots_before=0)
         # A check that lost its slot to a full set gets none back; one still in the set re-holds regardless.
         assert hold_evaluation_slot("c", limit=3) is None
         assert hold_evaluation_slot("a", limit=3) == _expiry()

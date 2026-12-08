@@ -265,16 +265,21 @@ def _return_rows(
     last_value: Any,
 ) -> Iterator[list[dict[str, Any]]]:
     base: dict[str, Any] = {"limit": config.page_size}
-    if should_use_incremental_field and last_value is not None and config.modified_start_param:
+    window_end: str | None = None
+    if should_use_incremental_field and last_value is not None:
+        assert config.modified_start_param and config.modified_end_param
         start = parse_datetime_value(last_value)
         if start is None:
             raise ValueError(f"Cannot read the incremental cursor {last_value!r} as a datetime")
+        # A resumed offset cursor only points at the same row if the window is the same.
+        window_end = (resume.window_end if resume is not None else None) or datetime.now(UTC).isoformat()
         base[config.modified_start_param] = format_datetime(start, "iso_z")
+        base[config.modified_end_param] = format_datetime(datetime.fromisoformat(window_end), "iso_z")
 
     cursor = resume.next_cursor if resume is not None else None
     for page in _cursor_pages(client, config, base, cursor):
         if page.next_cursor:
-            manager.save_state(WalmartResumeConfig(next_cursor=page.next_cursor))
+            manager.save_state(WalmartResumeConfig(next_cursor=page.next_cursor, window_end=window_end))
         if page.rows:
             yield page.rows
 

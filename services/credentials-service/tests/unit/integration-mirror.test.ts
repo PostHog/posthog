@@ -3,10 +3,50 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { type MirrorDecision, decideMirror } from '@/integrations/mirror'
-import { type MirrorRowBody, mirrorBody } from '@/integrations/validation'
+import { forEachLimit } from '@/integrations/service'
+import { type MirrorRowBody, mirrorBody, mirrorDigestsBody } from '@/integrations/validation'
 
 const TEAM = { type: 'team' as const, id: 101 }
 const FIXTURE = JSON.parse(readFileSync(join(import.meta.dirname, '../fixtures/mirror-request.json'), 'utf8'))
+
+it('settles active workers and stops scheduling after a failure', async () => {
+    const started: number[] = []
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+        release = resolve
+    })
+    let finished = false
+    const task = forEachLimit([1, 2, 3], 2, async (item) => {
+        started.push(item)
+        if (item === 1) throw new Error('failure')
+        await pending
+        finished = true
+    })
+    await Promise.resolve()
+    release()
+    await expect(task).rejects.toThrow('failure')
+    expect(finished).toBe(true)
+    expect(started).toEqual([1, 2])
+})
+
+describe('mirrorDigestsBody', () => {
+    it.each([
+        ['a 31-byte salt', { salt: Buffer.alloc(31).toString('base64') }],
+        ['a 33-byte salt', { salt: Buffer.alloc(33).toString('base64') }],
+        ['an empty salt', { salt: '' }],
+        ['invalid base64', { salt: '!'.repeat(44) }],
+        ['a limit above 1000', { limit: 1001 }],
+        ['a zero limit', { limit: 0 }],
+        ['more than 1000 ids', { legacy_ids: Array.from({ length: 1001 }, (_, i) => i + 1) }],
+        ['an empty list', { legacy_ids: [] }],
+        ['ids with a cursor', { legacy_ids: [1], after_legacy_id: 1 }],
+        ['an unknown field', { team_id: 101 }],
+    ])('rejects %s', (_name, body) => {
+        expect(
+            mirrorDigestsBody.safeParse({ kind: 'hubspot', salt: Buffer.alloc(32).toString('base64'), ...body }).success
+        ).toBe(false)
+    })
+})
 
 function upsert(sourceVersion: number): MirrorRowBody {
     return {

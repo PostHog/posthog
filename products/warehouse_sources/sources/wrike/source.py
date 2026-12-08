@@ -18,7 +18,7 @@ from products.warehouse_sources.sources.sdk import (
     detect,
 )
 from products.warehouse_sources.sources.wrike._config import WrikeSourceConfig
-from products.warehouse_sources.sources.wrike.settings import ENDPOINTS
+from products.warehouse_sources.sources.wrike.settings import ENDPOINTS, WRIKE_ENDPOINTS
 from products.warehouse_sources.sources.wrike.wrike import (
     WrikeResumeConfig,
     validate_credentials as validate_wrike_credentials,
@@ -49,7 +49,7 @@ class WrikeSource(ResumableSource[WrikeSourceConfig, WrikeResumeConfig]):
             releaseStatus=ReleaseStatus.GA,
             caption="""Enter a Wrike permanent access token to pull your Wrike data into the PostHog Data warehouse.
 
-Create a permanent access token under **Apps & Integrations → API** in Wrike. The token needs read access (the default `Default` scope is sufficient) to the resources you want to sync.
+Create a permanent access token under **Apps & Integrations → API** in Wrike. The token needs read access (the default `Default` scope is sufficient) to the resources you want to sync. The `job_roles` table also needs the `amReadOnlyUser` scope.
 
 Set **Host** to the domain shown in your browser when you're logged into Wrike (e.g. `www.wrike.com`, `app-us2.wrike.com`, or `app-eu.wrike.com`).""",
             iconPath="/static/services/wrike.png",
@@ -97,14 +97,13 @@ Set **Host** to the domain shown in your browser when you're logged into Wrike (
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        # Wrike's API has no reliably-verifiable server-side timestamp filter, so every endpoint
-        # ships as full refresh (see settings.py for the rationale).
+        # Only `comments` has a server-side timestamp filter (see settings.py for the rationale).
         schemas = [
             SourceSchema(
                 name=endpoint,
-                supports_incremental=False,
-                supports_append=False,
-                incremental_fields=[],
+                supports_incremental=bool(WRIKE_ENDPOINTS[endpoint].incremental_fields),
+                supports_append=bool(WRIKE_ENDPOINTS[endpoint].incremental_fields),
+                incremental_fields=WRIKE_ENDPOINTS[endpoint].incremental_fields,
             )
             for endpoint in ENDPOINTS
         ]
@@ -134,5 +133,7 @@ Set **Host** to the domain shown in your browser when you're logged into Wrike (
             team_id=inputs.team_id,
             job_id=inputs.job_id,
             resumable_source_manager=resumable_source_manager,
-            db_incremental_field_last_value=None,  # every Wrike endpoint is full refresh
+            db_incremental_field_last_value=inputs.db_incremental_field_last_value
+            if inputs.should_use_incremental_field
+            else None,
         )

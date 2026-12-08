@@ -36,10 +36,10 @@ from psycopg.errors import InsufficientPrivilege
 
 from posthog.integrations import IntegrationRecord
 from posthog.models.integration import IntegrationError, RedshiftIntegration, redshift_integration_from_record
+from posthog.storage.customer_s3 import InvalidCredentialsError
 
 from products.batch_exports.backend.facade.destinations.postgres import Fields, PostgreSQLClient
 from products.batch_exports.backend.facade.destinations.redshift import RedshiftClient, resolve_redshift_client_inputs
-from products.batch_exports.backend.facade.destinations.s3 import InvalidCredentialsError
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.writers.postgres import (
     PostgresDestinationWriter,
 )

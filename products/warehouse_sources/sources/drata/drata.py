@@ -13,6 +13,7 @@ from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
     find_values,
+    format_datetime,
     make_tracked_session,
     rest_api_resource,
     rest_api_resources,
@@ -79,6 +80,8 @@ def _build_incremental_params(
     if param is None:
         raise ValueError(f"Drata endpoint '{config.name}' has no server-side filter for field '{field}'")
 
+    if config.incremental_param_is_date:
+        return {param: format_datetime(db_incremental_field_last_value, "date")}
     return {param: _format_incremental_value(db_incremental_field_last_value)}
 
 
