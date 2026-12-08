@@ -2385,27 +2385,22 @@ class FeatureFlagSerializer(
         """
         # A v2 document cannot be walked as v1; enabling one validates the stored document
         # strictly under the lock instead, and that validator admits no flag or cohort reference.
-        if self.instance is None or self._checked_filter_cohorts or self._v2_write:
+        if self.instance is None or self._v2_write or not self._reactivates_flag(attrs, self.instance):
             return
-
-        if not self._reactivates_flag(attrs, self.instance):
-            return
-
+        turns_on = attrs.get("active", self.instance.active)
         try:
-            if attrs.get("active", self.instance.active):
+            if turns_on:
+                # Edits keep a stored reference that is not a flag ID. The flags service cannot evaluate it.
+                # The approval gate runs after validate(), so it never records a change that cannot apply.
+                filters = attrs["get_filters"] if "get_filters" in attrs else self.instance.filters
+                _reject_non_id_flag_references(filters)
+            if self._checked_filter_cohorts:
+                return
+            if turns_on:
                 self._validate_dependency_formats(self.instance.filters or {}, traverse=True)
             validate_stored_cohort_references(self.instance, self.context.get("request"))
         except serializers.ValidationError as exc:
             raise serializers.ValidationError({"filters": exc.detail}) from exc
-
-    def _reject_non_id_references_on_activation(self, attrs: Mapping[str, JsonValue]) -> None:
-        # Edits keep a stored reference that is not a flag ID. The flags service cannot evaluate such a reference.
-        # This runs in validate() so that the approval gate never records a change request that cannot apply.
-        instance = self.instance
-        if instance is None or self._v2_write or not self._reactivates_flag(attrs, instance):
-            return
-        if attrs.get("active", instance.active):
-            _reject_non_id_flag_references(attrs["get_filters"] if "get_filters" in attrs else instance.filters)
 
     def validate(self, attrs):
         """Validate feature flag creation/update including evaluation tag requirements."""
@@ -2434,7 +2429,6 @@ class FeatureFlagSerializer(
         self._validate_encrypted_payloads_require_remote_config(attrs)
         self._validate_archived_flags_are_disabled(attrs)
         self._validate_reactivated_references(attrs)
-        self._reject_non_id_references_on_activation(attrs)
         self._requested_bucketing = {
             field: attrs[field] for field in (*_BUCKETING_FIELDS, "active", "deleted") if field in attrs
         }

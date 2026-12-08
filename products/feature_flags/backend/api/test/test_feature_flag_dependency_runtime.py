@@ -400,29 +400,28 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("flag_key", "{key}", {"active": True}),
-            ("space", " {id}", {"active": True}),
-            ("empty", "", {"active": True}),
-            ("restoring_an_active_flag", "{key}", {"deleted": False}),
+            ("flag_key", "{key}", False),
+            ("space", " {id}", False),
+            ("empty", "", False),
+            ("restoring_an_active_flag", "{key}", True),
         ]
     )
     def test_turning_on_a_flag_with_a_stored_reference_that_is_not_a_flag_id_is_rejected(
-        self, _name: str, template: str, data: dict
+        self, _name: str, template: str, restoring: bool
     ) -> None:
         target = self._flag("target_key", "all")
         reference = template.format(key=target.key, id=target.id)
         filters = _depends_on(target.id)
         filters["groups"][0]["properties"][0]["key"] = reference
-        restoring = "deleted" in data
         dependent = self._flag("dependent", "all", filters=filters, active=restoring)
         if restoring:
             dependent.deleted = True
             dependent.save()
 
-        response = self._patch(dependent, data)
+        response = self._patch(dependent, {"deleted": False} if restoring else {"active": True})
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
-        assert f"Invalid reference: '{reference}'" in str(response.json())
+        assert f"Invalid reference: '{reference}'" in response.json()["detail"]
         dependent.refresh_from_db()
         assert (dependent.active, dependent.deleted) == (restoring, restoring)
 
