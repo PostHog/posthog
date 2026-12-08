@@ -46,6 +46,7 @@ _LAZY = {
     "unpause_external_data_schedule": "logic.data_load.service",
     "create_warehouse_templates_for_source": "logic.data_load.source_templates",
     "update_external_job_status": "logic.external_data_source.jobs",
+    "is_schema_stopped_by_user": "logic.external_data_source.notifications",
     "create_and_register_webhook": "logic.external_data_source.webhooks",
     "delete_webhook_and_hog_function": "logic.external_data_source.webhooks",
     "get_or_create_webhook_hog_function": "logic.external_data_source.webhooks",
