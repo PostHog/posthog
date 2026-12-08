@@ -2,7 +2,7 @@ import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
 import { SetupTaskId } from 'lib/components/ProductSetup'
-import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { ToastButton, lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -169,7 +169,6 @@ describe('productSetupLogic', () => {
             replayLogic.unmount()
         })
 
-        // The reported bug: most clicks came from replay home itself, so navigating there did nothing
         it('opens the newest recording', async () => {
             useMocks({
                 get: {
@@ -184,18 +183,20 @@ describe('productSetupLogic', () => {
             expect(router.values.searchParams.sessionRecordingId).toBe('newest')
         })
 
-        // With no recordings the list is empty, so the click needs a visible next step
         it('points to recording settings when there are no recordings', async () => {
-            const toastSpy = jest.spyOn(lemonToast, 'info')
+            const shownButtons: (ToastButton | undefined)[] = []
+            jest.spyOn(lemonToast, 'info').mockImplementation((_message, options) => {
+                shownButtons.push(options?.button)
+                return 'toast'
+            })
 
             await expectLogic(replayLogic, () =>
                 replayLogic.actions.runTask(SetupTaskId.WatchSessionRecording)
             ).toFinishAllListeners()
 
             expect(router.values.searchParams.sessionRecordingId).toBeUndefined()
-            expect(toastSpy).toHaveBeenCalledTimes(1)
-            const button = toastSpy.mock.calls[0][1]?.button
-            expect(button?.label).toBe('Check recording settings')
+            expect(shownButtons.map((b) => b?.label)).toEqual(['Check recording settings'])
+            const button = shownButtons[0]
 
             button?.action()
 

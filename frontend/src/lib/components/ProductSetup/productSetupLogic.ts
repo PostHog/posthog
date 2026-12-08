@@ -27,10 +27,6 @@ export interface ProductSetupLogicProps {
 
 const DISMISSED_STORAGE_KEY = 'posthog_product_setup_dismissed'
 
-/**
- * Opens the newest recording on replay home, where the task usually runs, so the click always
- * has a visible result. With no recordings yet, a toast points to the recording settings instead.
- */
 async function openNewestRecording(productKey: ProductKey, pathname: string): Promise<void> {
     let recordingId: string | undefined
     try {
@@ -41,7 +37,6 @@ async function openNewestRecording(productKey: ProductKey, pathname: string): Pr
         })
         recordingId = response.results[0]?.id
     } catch {
-        // Replay home shows its own load error, so the task stays a plain navigation
         return
     }
 
