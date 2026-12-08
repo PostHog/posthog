@@ -16,7 +16,7 @@ async-trait = { workspace = true }
 axum = { workspace = true }
 common-alloc = { path = "../common/alloc" }
 common-grpc = { path = "../common/grpc" }
-common-worker-routing = { path = "../common/worker-routing" }
+common-worker-routing = { path = "../ingestion/worker-routing" }
 dashmap = { workspace = true }
 envconfig = { workspace = true }
 futures = { workspace = true }

@@ -7,10 +7,6 @@ use common_worker_routing::worker_registry::{HealthConfig, RegistrySettings};
 
 use crate::config::Config;
 
-pub use common_worker_routing::worker_registry::{
-    MembershipChange, RegistryObserver, WorkerHealthSnapshot, WorkerId, WorkerRegistry, WorkerState,
-};
-
 /// Prefix of the registry and discovery metrics. Dashboards and alerts use
 /// these names, so don't change it.
 pub const METRIC_PREFIX: &str = "ingestion_consumer";

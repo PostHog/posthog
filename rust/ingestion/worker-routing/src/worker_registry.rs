@@ -218,32 +218,38 @@ pub struct HealthConfig {
     pub drain_timeout: Duration,
 }
 
+/// Half the probe interval, so a round of probes ends before the next starts.
+/// The floor keeps a very short interval from giving every probe a zero
+/// deadline, which would mark the whole pool unhealthy.
+fn probe_timeout(config: &HealthConfig) -> Duration {
+    (config.probe_interval / 2).max(Duration::from_millis(1))
+}
+
 /// Everything a [`WorkerRegistry`] needs from the service that owns it.
 pub struct RegistrySettings {
     pub health: HealthConfig,
     /// Names of the metrics the registry and discovery emit.
     pub metrics: MetricNames,
-    /// The active health check run every `probe_interval`.
-    pub probe: Arc<dyn HealthProbe>,
+    /// The active health check run every `probe_interval`. `None` uses
+    /// [`HttpReadyProbe`].
+    pub probe: Option<Arc<dyn HealthProbe>>,
 }
 
 impl RegistrySettings {
-    /// Settings with the HTTP `GET {worker}/_ready` probe, which times out
-    /// after half the probe interval so probes don't overlap. Every metric
-    /// name starts with `metric_prefix`, for example `ingestion_consumer`.
+    /// Settings with the HTTP `GET {worker}/_ready` probe. Every metric name
+    /// starts with `metric_prefix`, for example `ingestion_consumer`.
     pub fn new(health: HealthConfig, metric_prefix: &str) -> Self {
-        let probe = Arc::new(HttpReadyProbe::new(health.probe_interval / 2));
         Self {
             health,
             metrics: MetricNames::with_prefix(metric_prefix),
-            probe,
+            probe: None,
         }
     }
 
     /// Replace the active health check, for workers that don't serve
     /// `/_ready` over HTTP.
     pub fn with_probe(mut self, probe: Arc<dyn HealthProbe>) -> Self {
-        self.probe = probe;
+        self.probe = Some(probe);
         self
     }
 }
@@ -321,6 +327,7 @@ impl WorkerRegistry {
             metrics,
             probe,
         } = settings.into();
+        let probe = probe.unwrap_or_else(|| Arc::new(HttpReadyProbe::new(probe_timeout(&config))));
 
         let workers = DashMap::new();
         for url in worker_urls {
@@ -512,7 +519,8 @@ impl WorkerRegistry {
     /// in-flight work (per `has_in_flight`) completes its drain, since nothing
     /// is left to resolve it. Each worker whose reap deadline has passed is
     /// then removed, and `on_removed` runs right after its removal so the
-    /// caller can drop its transport. Call this periodically.
+    /// caller can drop its transport. `on_removed` runs outside every registry
+    /// lock, so it may call back into the registry. Call this periodically.
     pub fn reap_drained(
         &self,
         has_in_flight: impl Fn(&WorkerId) -> bool,
@@ -524,21 +532,35 @@ impl WorkerRegistry {
             }
         }
         for worker in self.reapable_workers() {
-            self.remove_worker(&worker);
-            on_removed(&worker);
+            // Check the deadline again under the entry lock: discovery can
+            // re-admit the worker (clearing its deadline) after the snapshot.
+            let now = Instant::now();
+            let reaped = self
+                .workers
+                .remove_if(&worker, |_, health| {
+                    health.drain_deadline.is_some_and(|d| now >= d)
+                })
+                .is_some();
+            if reaped {
+                self.record_removal(&worker);
+                on_removed(&worker);
+            }
         }
     }
 
     /// Remove a worker from the pool (e.g. it left the EndpointSlice).
     pub fn remove_worker(&self, worker: &str) {
         if self.workers.remove(worker).is_some() {
-            clear_state_gauge(&self.metrics, worker);
-            info!(worker = %worker, "Worker removed from pool");
-            counter!(self.metrics.worker_membership_total.clone(), "action" => "remove")
-                .increment(1);
-            if let Some(observer) = &self.observer {
-                observer.worker_membership_changed(worker, MembershipChange::Remove);
-            }
+            self.record_removal(worker);
+        }
+    }
+
+    fn record_removal(&self, worker: &str) {
+        clear_state_gauge(&self.metrics, worker);
+        info!(worker = %worker, "Worker removed from pool");
+        counter!(self.metrics.worker_membership_total.clone(), "action" => "remove").increment(1);
+        if let Some(observer) = &self.observer {
+            observer.worker_membership_changed(worker, MembershipChange::Remove);
         }
     }
 
@@ -596,14 +618,22 @@ impl WorkerRegistry {
                     let registry = Arc::clone(&self);
                     async move { registry.probe_once(&worker).await }
                 });
-                futures::future::join_all(probes).await;
+                tokio::select! {
+                    _ = token.cancelled() => break,
+                    _ = futures::future::join_all(probes) => {}
+                }
             }
         });
     }
 
     async fn probe_once(&self, worker: &str) {
         let start = Instant::now();
-        let is_success = self.probe.probe(worker).await;
+        // A probe that outlives the deadline counts as a failure, so one
+        // stuck worker cannot hold up the whole round.
+        let is_success =
+            tokio::time::timeout(probe_timeout(&self.config), self.probe.probe(worker))
+                .await
+                .unwrap_or(false);
         let elapsed = start.elapsed();
 
         histogram!(
@@ -1182,19 +1212,26 @@ mod tests {
         );
     }
 
+    /// Hangs until `ready` is set, then answers ready.
     struct FakeProbe {
         ready: std::sync::atomic::AtomicBool,
     }
 
     impl HealthProbe for FakeProbe {
         fn probe<'a>(&'a self, _worker: &'a str) -> futures::future::BoxFuture<'a, bool> {
-            let ready = self.ready.load(std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async move { ready })
+            if self.ready.load(std::sync::atomic::Ordering::SeqCst) {
+                Box::pin(async { true })
+            } else {
+                Box::pin(futures::future::pending())
+            }
         }
     }
 
     #[tokio::test(start_paused = true)]
-    async fn test_a_custom_probe_drives_health() {
+    async fn test_a_custom_probe_drives_health_and_a_hung_probe_counts_as_a_failure() {
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = metrics::set_default_local_recorder(&recorder);
         let probe = Arc::new(FakeProbe {
             ready: std::sync::atomic::AtomicBool::new(false),
         });
@@ -1205,14 +1242,86 @@ mod tests {
         let token = CancellationToken::new();
         Arc::clone(&registry).start_probing(token.clone());
 
-        // probe_interval 50ms, probe_failure_threshold 2.
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        // probe_interval 50ms (deadline 25ms), probe_failure_threshold 2.
+        tokio::time::sleep(Duration::from_millis(160)).await;
         assert_eq!(registry.state(W1), WorkerState::Unhealthy);
 
         probe.ready.store(true, std::sync::atomic::Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(registry.state(W1), WorkerState::Degraded);
         token.cancel();
+
+        assert!(snapshotter
+            .snapshot()
+            .into_vec()
+            .iter()
+            .any(|(key, ..)| key.key().name() == "test_worker_probe_duration_seconds"));
+    }
+
+    /// Never answers. Sets `started` when polled and `dropped` when the
+    /// registry drops the probe future.
+    #[derive(Default)]
+    struct StuckProbe {
+        started: Arc<std::sync::atomic::AtomicBool>,
+        dropped: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    struct SetOnDrop(Arc<std::sync::atomic::AtomicBool>);
+
+    impl Drop for SetOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl HealthProbe for StuckProbe {
+        fn probe<'a>(&'a self, _worker: &'a str) -> futures::future::BoxFuture<'a, bool> {
+            self.started
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let guard = SetOnDrop(Arc::clone(&self.dropped));
+            Box::pin(async move {
+                let _guard = guard;
+                futures::future::pending::<bool>().await
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_cancel_stops_a_probe_round_before_its_deadline() {
+        let probe = Arc::new(StuckProbe::default());
+        let registry = Arc::new(WorkerRegistry::new(
+            &one_worker(),
+            RegistrySettings::new(no_cooldown_config(), "test").with_probe(probe.clone()),
+        ));
+        let token = CancellationToken::new();
+        Arc::clone(&registry).start_probing(token.clone());
+
+        // The first round starts at 50ms; its probe deadline is at 75ms.
+        tokio::time::sleep(Duration::from_millis(55)).await;
+        assert!(probe.started.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!probe.dropped.load(std::sync::atomic::Ordering::SeqCst));
+
+        token.cancel();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(
+            probe.dropped.load(std::sync::atomic::Ordering::SeqCst),
+            "cancel must drop the in-flight probe without waiting for its deadline"
+        );
+    }
+
+    #[test]
+    fn test_probe_timeout_is_half_the_interval_and_never_zero() {
+        for (interval_ms, timeout_ms) in [(50, 25), (2, 1), (1, 1), (0, 1)] {
+            let config = HealthConfig {
+                probe_interval: Duration::from_millis(interval_ms),
+                ..no_cooldown_config()
+            };
+            assert_eq!(
+                probe_timeout(&config),
+                Duration::from_millis(timeout_ms),
+                "interval {interval_ms}ms"
+            );
+        }
     }
 
     #[test]
@@ -1236,6 +1345,37 @@ mod tests {
         left.sort();
         assert_eq!(left, vec![W2.to_string(), W3.to_string()]);
         assert!(registry.is_draining(W2), "a busy worker keeps draining");
+    }
+
+    #[test]
+    fn test_reap_drained_keeps_a_worker_that_rejoined_after_the_snapshot() {
+        let registry = new_registry(&three_workers(), no_cooldown_config());
+        registry.start_draining(W1);
+        registry.start_draining(W2);
+        registry.complete_drain(W1);
+        registry.complete_drain(W2);
+
+        // Both are reapable when the reaper takes its snapshot. Discovery
+        // re-admits the second one while the reaper removes the first.
+        let mut removed: Vec<WorkerId> = Vec::new();
+        registry.reap_drained(
+            |_| false,
+            |worker| {
+                if removed.is_empty() {
+                    let other = if worker.as_ref() == W1 { W2 } else { W1 };
+                    registry.add_worker(WorkerId::from(other));
+                }
+                removed.push(worker.clone());
+            },
+        );
+
+        assert_eq!(removed.len(), 1, "{removed:?}");
+        let rejoined = if removed[0].as_ref() == W1 { W2 } else { W1 };
+        assert!(registry
+            .healthy_workers()
+            .iter()
+            .any(|w| w.as_ref() == rejoined));
+        assert_eq!(registry.worker_count(), 2);
     }
 
     #[derive(Default)]
