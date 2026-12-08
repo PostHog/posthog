@@ -4,6 +4,7 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.db import connection
+from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -16,9 +17,18 @@ from posthog.constants import AvailableFeature
 from posthog.models import User
 from posthog.models.organization import OrganizationMembership
 
+from products.access_control.backend.facade.contracts import PropertyAccessLevel
+from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.models.access_control import AccessControl
 from products.approvals.backend.models import ApprovalPolicy, ChangeRequest, ChangeRequestState
+from products.cohorts.backend.models.cohort import Cohort
+from products.event_definitions.backend.models import PropertyDefinition
 from products.feature_flags.backend.api.scheduled_change import ScheduledChangeSerializer
+from products.feature_flags.backend.api.test.feature_flag_write_test_helpers import (
+    SALARY,
+    SALARY_CONDITION,
+    restrict_properties,
+)
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
 
@@ -791,6 +801,326 @@ class TestScheduledChange(APIBaseTest):
         assert scheduled_change.scheduled_at == original_scheduled_at, (
             f"scheduled_at changed to {scheduled_change.scheduled_at} (status={response.status_code})"
         )
+
+
+class TestScheduledChangeHiddenCohorts(APIBaseTest):
+    @override_settings(MAX_FEATURE_FLAG_FILTER_SIZE_BYTES=500)
+    def test_schedule_over_the_filter_size_limit_is_refused_before_its_cohorts_are_looked_up(self):
+        flag = FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="scheduled-flag", filters={"groups": []}
+        )
+        conditions = [{"key": "id", "type": "cohort", "value": cohort_id} for cohort_id in range(1, 51)]
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/scheduled_changes/",
+                {
+                    "record_id": str(flag.id),
+                    "model_name": "FeatureFlag",
+                    "scheduled_at": (timezone.now() + timedelta(days=1)).isoformat(),
+                    "payload": {
+                        "operation": "add_release_condition",
+                        "value": {"groups": [{"properties": conditions}]},
+                    },
+                },
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert "exceed maximum size" in response.json()["detail"]
+        assert not [query for query in queries.captured_queries if '"posthog_cohort"' in query["sql"]]
+
+    @parameterized.expand(
+        [
+            ("create_hidden", "create", "hidden", "cohort_access_denied"),
+            ("create_viewable", "create", "viewable", None),
+            ("replace_payload_hidden", "replace_payload", "hidden", "cohort_access_denied"),
+            ("create_missing", "create", "missing", "cohort_does_not_exist"),
+            ("create_deleted", "create", "deleted", "cohort_does_not_exist"),
+            ("create_hidden_and_missing", "create", "hidden_and_missing", "cohort_access_denied"),
+        ]
+    )
+    def test_member_schedules_a_condition_on_a_cohort(self, _name, action, cohort_state, expected_code):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        # The schedule's creator and the cohort's creator keep access, so other members create both.
+        other = User.objects.create_and_join(self.organization, "scheduler@example.com", "password123")
+        cohort = Cohort.objects.create(
+            team=self.team, name="Private cohort", created_by=other, deleted=cohort_state == "deleted"
+        )
+        # A later cohort could take an unused id, so the schedule must not treat it as already checked.
+        cohort_id = cohort.pk + 1000 if cohort_state == "missing" else cohort.pk
+        if cohort_state in ("hidden", "hidden_and_missing"):
+            create_access_control(
+                team_id=self.team.id,
+                resource="cohort",
+                resource_id=str(cohort.pk),
+                access_level="none",
+                organization_member_id=self.organization_membership.id,
+            )
+        flag = FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="scheduled-flag", filters={"groups": []}
+        )
+        properties = [{"key": "id", "type": "cohort", "value": cohort_id}]
+        if cohort_state == "hidden_and_missing":
+            # No cohort has id 0. The hidden cohort's error wins over the missing one's.
+            properties.insert(0, {"key": "id", "type": "cohort", "value": 0})
+        cohort_payload = {
+            "operation": "add_release_condition",
+            "value": {"groups": [{"properties": properties}]},
+        }
+        url = f"/api/projects/{self.team.id}/scheduled_changes/"
+        scheduled_at = timezone.now() + timedelta(days=1)
+
+        if action == "create":
+            response = self.client.post(
+                url,
+                {
+                    "record_id": str(flag.id),
+                    "model_name": "FeatureFlag",
+                    "scheduled_at": scheduled_at.isoformat(),
+                    "payload": cohort_payload,
+                },
+                format="json",
+            )
+        else:
+            schedule = ScheduledChange.objects.create(
+                team=self.team,
+                record_id=str(flag.id),
+                model_name="FeatureFlag",
+                payload={"operation": "update_status", "value": True},
+                scheduled_at=scheduled_at,
+                created_by=other,
+            )
+            response = self.client.patch(f"{url}{schedule.id}/", {"payload": cohort_payload}, format="json")
+
+        if expected_code is None:
+            assert response.status_code == status.HTTP_201_CREATED, response.json()
+        else:
+            assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+            assert response.json()["code"] == expected_code
+        stored_payloads = list(ScheduledChange.objects.filter(record_id=str(flag.id)).values_list("payload", flat=True))
+        assert (cohort_payload in stored_payloads) == (expected_code is None)
+
+
+class TestScheduledChangeRestrictedProperties(APIBaseTest):
+    RESTRICTED_PAYLOAD = {
+        "operation": "add_release_condition",
+        "value": {"groups": [{"properties": [SALARY_CONDITION], "rollout_percentage": 100}]},
+    }
+
+    @parameterized.expand(
+        [
+            ("create_without_access", "create", None, status.HTTP_400_BAD_REQUEST),
+            ("create_with_access", "create", PropertyAccessLevel.READ, status.HTTP_201_CREATED),
+            ("replace_payload_without_access", "replace_payload", None, status.HTTP_400_BAD_REQUEST),
+            ("replace_payload_with_access", "replace_payload", PropertyAccessLevel.READ, status.HTTP_200_OK),
+            ("retime_without_access", "retime", None, status.HTTP_200_OK),
+            ("retime_echoing_payload_without_access", "retime_echoing_payload", None, status.HTTP_200_OK),
+        ]
+    )
+    def test_member_schedules_a_condition_on_a_restricted_property(self, _name, action, member, expected_status):
+        restrict_properties(self, [SALARY], member=member)
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="scheduled-flag",
+            filters={"groups": [{"properties": [], "rollout_percentage": 100}]},
+        )
+        url = f"/api/projects/{self.team.id}/scheduled_changes/"
+        scheduled_at = timezone.now() + timedelta(days=1)
+
+        if action == "create":
+            response = self.client.post(
+                url,
+                {
+                    "record_id": str(flag.id),
+                    "model_name": "FeatureFlag",
+                    "scheduled_at": scheduled_at.isoformat(),
+                    "payload": self.RESTRICTED_PAYLOAD,
+                },
+                format="json",
+            )
+        else:
+            scheduler = User.objects.create_and_join(self.organization, "scheduler@example.com", "password123")
+            later = (scheduled_at + timedelta(days=1)).isoformat()
+            stored_payload, edit = {
+                "replace_payload": (
+                    {"operation": "update_status", "value": True},
+                    {"payload": self.RESTRICTED_PAYLOAD},
+                ),
+                "retime": (self.RESTRICTED_PAYLOAD, {"scheduled_at": later}),
+                "retime_echoing_payload": (
+                    self.RESTRICTED_PAYLOAD,
+                    {"scheduled_at": later, "payload": self.RESTRICTED_PAYLOAD},
+                ),
+            }[action]
+            schedule = ScheduledChange.objects.create(
+                team=self.team,
+                record_id=str(flag.id),
+                model_name="FeatureFlag",
+                payload=stored_payload,
+                scheduled_at=scheduled_at,
+                created_by=scheduler,
+            )
+            response = self.client.patch(f"{url}{schedule.id}/", edit, format="json")
+
+        assert response.status_code == expected_status, response.json()
+        if expected_status == status.HTTP_400_BAD_REQUEST:
+            assert response.json()["code"] == "restricted_property"
+        stored_payloads = list(ScheduledChange.objects.filter(record_id=str(flag.id)).values_list("payload", flat=True))
+        assert (self.RESTRICTED_PAYLOAD in stored_payloads) == (expected_status != status.HTTP_400_BAD_REQUEST)
+
+    def test_schedule_stores_a_float_property_key_as_the_name_the_access_check_reads(self):
+        flag = FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="scheduled-flag", filters={"groups": []}
+        )
+        condition = {"key": 1e20, "type": "person", "value": "x", "operator": "exact"}
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/scheduled_changes/",
+            {
+                "record_id": str(flag.id),
+                "model_name": "FeatureFlag",
+                "scheduled_at": (timezone.now() + timedelta(days=1)).isoformat(),
+                "payload": {"operation": "add_release_condition", "value": {"groups": [{"properties": [condition]}]}},
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        # Postgres would store the float 1e20 as 100000000000000000000, a name the access check never read.
+        stored = ScheduledChange.objects.get(id=response.json()["id"]).payload
+        assert stored["value"]["groups"][0]["properties"][0]["key"] == "1e+20"
+
+    def test_member_changes_a_number_key_to_a_restricted_property_name(self):
+        restrict_properties(self, [("2.0", PropertyDefinition.Type.PERSON, None)])
+        flag = FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="scheduled-flag", filters={"groups": []}
+        )
+        scheduler = User.objects.create_and_join(self.organization, "scheduler@example.com", "password123")
+
+        def payload(key: float) -> dict:
+            condition = {"key": key, "type": "person", "value": "x", "operator": "exact"}
+            return {"operation": "add_release_condition", "value": {"groups": [{"properties": [condition]}]}}
+
+        schedule = ScheduledChange.objects.create(
+            team=self.team,
+            record_id=str(flag.id),
+            model_name="FeatureFlag",
+            payload=payload(2),
+            scheduled_at=timezone.now() + timedelta(days=1),
+            created_by=scheduler,
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/scheduled_changes/{schedule.id}/", {"payload": payload(2.0)}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "restricted_property"
+
+    @parameterized.expand(
+        [
+            (
+                "keeps_the_stored_conditions",
+                {"operation": "update_variants", "value": {"variants": [], "payloads": {}}},
+                status.HTTP_400_BAD_REQUEST,
+            ),
+            (
+                "turns_it_on",
+                {"operation": "update_status", "value": True},
+                status.HTTP_400_BAD_REQUEST,
+            ),
+            (
+                "turns_it_on_with_a_number",
+                {"operation": "update_status", "value": 1},
+                status.HTTP_400_BAD_REQUEST,
+            ),
+            (
+                "turns_it_off",
+                {"operation": "update_status", "value": False},
+                status.HTTP_201_CREATED,
+            ),
+            (
+                "adds_a_condition_next_to_them",
+                {
+                    "operation": "add_release_condition",
+                    "value": {"groups": [{"properties": [{"key": "email", "value": "a@example.com"}]}]},
+                },
+                status.HTTP_400_BAD_REQUEST,
+            ),
+        ]
+    )
+    def test_member_schedules_a_change_to_a_flag_already_using_a_restricted_property(
+        self, _name, payload, expected_status
+    ):
+        restrict_properties(self, [SALARY])
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="restricted-flag",
+            filters={"groups": [{"properties": [SALARY_CONDITION], "rollout_percentage": 100}]},
+        )
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/scheduled_changes/",
+            {
+                "record_id": str(flag.id),
+                "model_name": "FeatureFlag",
+                "scheduled_at": (timezone.now() + timedelta(days=1)).isoformat(),
+                "payload": payload,
+            },
+            format="json",
+        )
+
+        assert response.status_code == expected_status, response.json()
+
+    @parameterized.expand(
+        [
+            ("turns_it_on", {"operation": "update_status", "value": True}, status.HTTP_400_BAD_REQUEST),
+            (
+                "adds_a_readable_condition",
+                {
+                    "operation": "add_release_condition",
+                    "value": {"groups": [{"properties": [{"key": "email", "value": "a@example.com"}]}]},
+                },
+                status.HTTP_400_BAD_REQUEST,
+            ),
+            ("turns_it_off", {"operation": "update_status", "value": False}, status.HTTP_201_CREATED),
+        ]
+    )
+    def test_member_schedules_a_change_to_a_flag_a_restricted_flag_depends_on(self, _name, payload, expected_status):
+        restrict_properties(self, [SALARY])
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="dependency",
+            active=False,
+            filters={"groups": [{"properties": [], "rollout_percentage": 100}]},
+        )
+        dependency_condition = {"key": str(flag.id), "type": "flag", "value": "true", "operator": "flag_evaluates_to"}
+        FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="restricted-dependent",
+            filters={"groups": [{"properties": [dependency_condition, SALARY_CONDITION], "rollout_percentage": 100}]},
+        )
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/scheduled_changes/",
+            {
+                "record_id": str(flag.id),
+                "model_name": "FeatureFlag",
+                "scheduled_at": (timezone.now() + timedelta(days=1)).isoformat(),
+                "payload": payload,
+            },
+            format="json",
+        )
+
+        assert response.status_code == expected_status, response.json()
 
 
 class TestScheduledChangeApprovalVisibility(APIBaseTest):

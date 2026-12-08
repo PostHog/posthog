@@ -26,6 +26,27 @@ _ACTION_REQUIRED_MESSAGES = {
 }
 _ACTION_REQUIRED_REASONS = frozenset({"credential_unavailable", *_ACTION_REQUIRED_MESSAGES})
 _TRANSIENT_REASONS = frozenset({"credential_service_unavailable", "session_held_by_background", "worktree_unverified"})
+_REPOSITORY_REASONS = frozenset({"sandbox_required_unavailable"})
+_PROVIDER_ACCOUNT_REASONS = frozenset(
+    {
+        "credential_unavailable",
+        "org_pin_api_key_conflict",
+        "org_pin_mismatch",
+        "managed_settings_invalid",
+        "gateway_signin_required",
+        "gateway_access_denied",
+        "provider_not_allowed",
+        "org_config_refused",
+    }
+)
+
+
+def startup_failure_needs_user_action(failure: AgentStartupFailure, *, claude_own_subscription: bool) -> bool:
+    if failure.retryability != "requires_action":
+        return False
+    if failure.reason in _REPOSITORY_REASONS:
+        return True
+    return failure.reason in _PROVIDER_ACCOUNT_REASONS and failure.provider == "claude" and claude_own_subscription
 
 
 def _validate_startup_failure(value: object) -> AgentStartupFailure | None:

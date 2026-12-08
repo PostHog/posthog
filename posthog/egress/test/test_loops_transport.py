@@ -9,8 +9,9 @@ from posthog.egress.limiter.policies import resolve_policy
 from posthog.egress.loops.limiter import loops_key_budget_key
 from posthog.egress.loops.transport import LoopsEgressBudgetExhausted, loops_request
 from posthog.egress.observability.observability import scope_fingerprint
+from posthog.egress.transport.transport import EgressRedirectRefused
 
-_BASE_URL = "https://loops.example.com/api"
+_API_URL = "https://app.loops.so/api"
 
 
 def _loops_label_values() -> list[str]:
@@ -28,13 +29,12 @@ def _get(api_key: str, path: str, *, key_check: bool = False) -> int:
     return loops_request("GET", path, api_key=api_key, source="test", timeout=5, key_check=key_check).status_code
 
 
-@override_settings(MESSAGING_LOOPS_API_URL=_BASE_URL)
 class TestLoopsTransport(SimpleTestCase):
     def test_two_messages_record_under_one_endpoint_and_the_key_only_as_a_fingerprint(self) -> None:
         api_key = f"fake-loops-{uuid.uuid4().hex}"
         with responses.RequestsMock() as loops:
-            loops.add(responses.GET, f"{_BASE_URL}/v1/email-messages/msg-a", json={})
-            loops.add(responses.GET, f"{_BASE_URL}/v1/email-messages/msg-b", json={})
+            loops.add(responses.GET, f"{_API_URL}/v1/email-messages/msg-a", json={})
+            loops.add(responses.GET, f"{_API_URL}/v1/email-messages/msg-b", json={})
 
             _get(api_key, "/v1/email-messages/msg-a")
             _get(api_key, "/v1/email-messages/msg-b")
@@ -56,7 +56,7 @@ class TestLoopsTransport(SimpleTestCase):
         api_key = f"fake-loops-{uuid.uuid4().hex}"
         other_key = f"fake-loops-{uuid.uuid4().hex}"
         with responses.RequestsMock() as loops:
-            loops.add(responses.GET, f"{_BASE_URL}/v1/lists", json=[])
+            loops.add(responses.GET, f"{_API_URL}/v1/lists", json=[])
 
             _get(api_key, "/v1/lists")
             with self.assertRaises(LoopsEgressBudgetExhausted):
@@ -69,7 +69,7 @@ class TestLoopsTransport(SimpleTestCase):
     def test_a_key_check_draws_on_no_budget_and_mints_no_scope(self) -> None:
         api_key = f"fake-loops-{uuid.uuid4().hex}"
         with responses.RequestsMock() as loops:
-            loops.add(responses.GET, f"{_BASE_URL}/v1/api-key", status=401, json={})
+            loops.add(responses.GET, f"{_API_URL}/v1/api-key", status=401, json={})
 
             for _ in range(3):
                 _get(api_key, "/v1/api-key", key_check=True)
@@ -77,12 +77,15 @@ class TestLoopsTransport(SimpleTestCase):
             assert len(loops.calls) == 3
         assert scope_fingerprint(api_key) not in _loops_label_values()
 
-    @override_settings(MESSAGING_LOOPS_API_URL="http://loops.example.com/api")
-    def test_a_key_is_never_sent_without_tls(self) -> None:
-        with responses.RequestsMock() as loops, self.assertRaises(ValueError):
+    def test_a_redirect_is_refused(self) -> None:
+        with responses.RequestsMock() as loops, self.assertRaises(EgressRedirectRefused):
+            loops.add(
+                responses.GET,
+                f"{_API_URL}/v1/api-key",
+                status=302,
+                headers={"Location": "https://example.com/elsewhere"},
+            )
             _get(f"fake-loops-{uuid.uuid4().hex}", "/v1/api-key", key_check=True)
-
-        assert len(loops.calls) == 0
 
     @override_settings(LOOPS_EGRESS_PER_MINUTE_BUDGET=7)
     def test_budget_comes_from_the_setting_it_is_named_after(self) -> None:

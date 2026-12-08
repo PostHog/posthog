@@ -120,7 +120,7 @@ jobs:
               with:
                   image-name: metrics-agent
                   github-token: ${{ secrets.GITHUB_TOKEN }}
-                  dockerhub-username: ${{ secrets.DOCKERHUB_USER }}
+                  dockerhub-username: ${{ vars.DOCKERHUB_USER }}
                   dockerhub-password: ${{ secrets.DOCKERHUB_TOKEN }}
                   # Docker Hub is the primary customer-facing registry for this image.
                   push-to-dockerhub: 'true'

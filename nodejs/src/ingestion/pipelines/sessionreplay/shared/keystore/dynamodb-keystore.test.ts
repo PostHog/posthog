@@ -1,6 +1,12 @@
-import { ConditionalCheckFailedException, DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { KMSClient } from '@aws-sdk/client-kms'
+import {
+    ConditionalCheckFailedException,
+    DynamoDBClient,
+    GetItemCommand,
+    PutItemCommand,
+} from '@aws-sdk/client-dynamodb'
+import { DecryptCommand, GenerateDataKeyCommand, KMSClient } from '@aws-sdk/client-kms'
 
+import { MemoryCachedKeyStore } from './cache'
 import { DynamoDBKeyStore } from './dynamodb-keystore'
 
 describe('DynamoDBKeyStore', () => {
@@ -266,6 +272,62 @@ describe('DynamoDBKeyStore', () => {
             await expect(keyStore.getKey('session-123', 1)).rejects.toThrow(
                 "Unknown session state 'corrupted' for session session-123 team 1"
             )
+        })
+    })
+
+    describe('another consumer right after key creation', () => {
+        const createTableHidingRecentWritesFromEventualReads = (): jest.Mocked<DynamoDBClient> => {
+            const items = new Map<string, Record<string, any>>()
+            const itemKey = (key: Record<string, any>): string => `${key.team_id.N}:${key.session_id.S}`
+            const send = jest.fn((command: unknown) => {
+                if (command instanceof PutItemCommand) {
+                    const key = itemKey(command.input.Item!)
+                    if (items.has(key)) {
+                        return Promise.reject(new ConditionalCheckFailedException({ message: 'exists', $metadata: {} }))
+                    }
+                    items.set(key, command.input.Item!)
+                    return Promise.resolve({})
+                }
+                if (command instanceof GetItemCommand) {
+                    const item = command.input.ConsistentRead ? items.get(itemKey(command.input.Key!)) : undefined
+                    return Promise.resolve({ Item: item })
+                }
+                return Promise.reject(new Error('unexpected command'))
+            })
+            return { send } as unknown as jest.Mocked<DynamoDBClient>
+        }
+
+        const createKms = (): jest.Mocked<KMSClient> => {
+            const send = jest.fn((command: unknown) => {
+                if (command instanceof GenerateDataKeyCommand) {
+                    return Promise.resolve({ Plaintext: mockPlaintextKey, CiphertextBlob: mockEncryptedKey })
+                }
+                if (command instanceof DecryptCommand) {
+                    return Promise.resolve({ Plaintext: mockPlaintextKey })
+                }
+                return Promise.reject(new Error('unexpected command'))
+            })
+            return { send } as unknown as jest.Mocked<KMSClient>
+        }
+
+        it.each([
+            ['reads the key of a session it has seen', (store: MemoryCachedKeyStore) => store.getKey('session-123', 1)],
+            [
+                'generates a key for a session another consumer just keyed',
+                (store: MemoryCachedKeyStore) => store.generateKey('session-123', 1, 30),
+            ],
+        ])('%s and gets the encrypted key', async (_name, resolve) => {
+            const table = createTableHidingRecentWritesFromEventualReads()
+            const kms = createKms()
+            const firstOwner = new DynamoDBKeyStore(table, kms)
+            const nextOwner = new MemoryCachedKeyStore(new DynamoDBKeyStore(table, kms))
+            await firstOwner.start()
+
+            await firstOwner.generateKey('session-123', 1, 30)
+            const key = await resolve(nextOwner)
+
+            expect(key.sessionState).toBe('ciphertext')
+            expect(key.plaintextKey).toEqual(Buffer.from(mockPlaintextKey))
         })
     })
 

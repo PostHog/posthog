@@ -177,7 +177,7 @@ class TestCreateObservationForBackfill:
                 backfill_id=backfill.id,
             )
         )
-        assert result.was_created
+        assert result.attempt_created_at is not None
         observation = backfill.observations.get()
         assert observation.scanner_snapshot["scanner_config"] == {"prompt": "frozen prompt"}
         assert observation.triggered_by == ObservationTrigger.BACKFILL
@@ -202,7 +202,7 @@ class TestCreateObservationForBackfill:
             )
         )
         assert result.observation_id is None
-        assert not result.was_created
+        assert result.attempt_created_at is None
         assert not backfill.observations.exists()
 
     def test_capped_retake_counts_as_in_flight_spend_for_the_next_admission(self) -> None:
@@ -233,7 +233,7 @@ class TestCreateObservationForBackfill:
                 backfill_id=backfill.id,
             )
         )
-        assert retake.was_created is True
+        assert retake.attempt_created_at is not None
         assert retake.observation_id == failed.id
         failed.refresh_from_db()
         assert failed.status == ObservationStatus.PENDING
@@ -250,7 +250,7 @@ class TestCreateObservationForBackfill:
                 backfill_id=backfill.id,
             )
         )
-        assert admission.was_created is False
+        assert admission.attempt_created_at is None
         assert not ReplayObservation.objects.filter(scanner=scanner, session_id="sess-b").exists()
 
     @pytest.mark.parametrize(
@@ -290,7 +290,7 @@ class TestCreateObservationForBackfill:
             )
         )
 
-        assert result.was_created is expect_retaken
+        assert (result.attempt_created_at is not None) is expect_retaken
         existing.refresh_from_db()
         assert existing.status == (ObservationStatus.PENDING if expect_retaken else seeded_status)
         assert existing.workflow_id == ("wf-new" if expect_retaken else "wf-old")
@@ -314,7 +314,7 @@ class TestCreateObservationForBackfill:
                 backfill_id=backfill.id,
             )
         )
-        assert not result.was_created
+        assert result.attempt_created_at is None
         assert not backfill.observations.exists()
 
 
