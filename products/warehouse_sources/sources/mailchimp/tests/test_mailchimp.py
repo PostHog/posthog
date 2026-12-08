@@ -735,6 +735,42 @@ class TestGenericEndpointIterator:
         assert result.params("offset") == ["0", "0", "1000"]
         assert [row["email_id"] for row in result.rows] == ["e1"]
 
+    def test_filtered_walk_stops_cleanly_when_mailchimp_400s_a_later_page(self) -> None:
+        first_page = {"members": [{"email_id": "e1", "opens": [{"timestamp": "2024-01-03T00:00:00+00:00"}]}]}
+        result = _driver().run(
+            "report_open_events",
+            route(
+                {
+                    "/reports": [ScriptedResponse(json={"reports": [{"id": "c1"}], "total_items": 1})],
+                    "/reports/c1/open-details": [
+                        ScriptedResponse(json={**first_page, "total_items": 5000}),
+                        ScriptedResponse(status=400),
+                    ],
+                }
+            ),
+            incremental_field="timestamp",
+            db_incremental_field_last_value=datetime(2024, 1, 2),
+        )
+
+        assert result.raised is None
+        assert result.params("offset") == ["0", "0", "1000"]
+        assert [row["email_id"] for row in result.rows] == ["e1"]
+
+    def test_filtered_walk_still_raises_on_a_400_at_the_very_first_page(self) -> None:
+        result = _driver().run(
+            "report_open_events",
+            route(
+                {
+                    "/reports": [ScriptedResponse(json={"reports": [{"id": "c1"}], "total_items": 1})],
+                    "/reports/c1/open-details": [ScriptedResponse(status=400)],
+                }
+            ),
+            incremental_field="timestamp",
+            db_incremental_field_last_value=datetime(2024, 1, 2),
+        )
+
+        assert isinstance(result.raised, HTTPError)
+
     def test_event_tables_refuse_append(self) -> None:
         source = MailchimpSource()
         inputs = dataclasses.replace(
