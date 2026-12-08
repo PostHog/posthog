@@ -75,9 +75,11 @@ const COOKIE_NAME = /^(?:set-)?cookie$/
 // A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
 // any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string.
 const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$))*`
-const COOKIE_VALUE = String.raw`(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\"|\\?"(?=[^\s;,"'\\]))?${COOKIE_UNQUOTED}`
+// A quoted value can hold spaces and Django's octal escapes, as in `"Acme\054 Inc."`.
+const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\[0-7]{3}[^"\\;,\r\n]*)*"|\\"[^"\\;,\r\n]*\\"|\\?"(?=[^\s;,"'\\]))`
+const COOKIE_VALUE = String.raw`${COOKIE_QUOTED}?${COOKIE_UNQUOTED}`
 const COOKIE_REST = new RegExp(
-    String.raw`(?:(?<==)(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\"|\\?"(?=[^\s;,"'\\])))?${COOKIE_UNQUOTED}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
+    String.raw`(?:(?<==)${COOKIE_QUOTED})?${COOKIE_UNQUOTED}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
     'y'
 )
 const URL_PARAMETER_START = /(?:[?&#;]|%3F|%26|%23)$/i
@@ -190,7 +192,8 @@ const openPairStart = (text: string, valueStart: number, end: number): number | 
     }
     const value = text.slice(equals + 1, end)
     const name = decodeOnce(text.slice(nameStart, equals)).toLowerCase()
-    if (value && !/^["'\\]/.test(value) && !SCHEME_WORD.test(value) && !SCHEMED_NAME.test(name)) {
+    const openQuote = /^["'\\]/.test(value) && !value.endsWith('"')
+    if (value && !openQuote && !SCHEME_WORD.test(value) && !SCHEMED_NAME.test(name)) {
         return null
     }
     if (separator < valueStart) {

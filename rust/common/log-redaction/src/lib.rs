@@ -351,7 +351,7 @@ fn open_pair_start(text: &str, value_start: usize, end: usize) -> Option<usize> 
         .split_once('=')?;
     let name = percent_decode(name).to_ascii_lowercase();
     if !value.is_empty()
-        && !value.starts_with(['"', '\'', '\\'])
+        && !(value.starts_with(['"', '\'', '\\']) && !value.ends_with('"'))
         && !AUTH_SCHEMES.contains(&value.to_ascii_lowercase().as_str())
         && !matches!(name.as_str(), "authorization" | "proxy-authorization")
     {
@@ -431,17 +431,20 @@ fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
     if !bytes[from..].starts_with(open) {
         return None;
     }
-    let inner = from + open.len();
-    let inner_end = inner
-        + bytes[inner..]
-            .iter()
-            .position(|&byte| {
-                matches!(byte, b'"' | b';' | b',' | b'\\') || byte.is_ascii_whitespace()
-            })
-            .unwrap_or(bytes.len() - inner);
-    bytes[inner_end..]
-        .starts_with(close)
-        .then_some(inner_end + close.len())
+    // A quoted value can hold spaces and Django's octal escapes, as in `"Acme\054 Inc."`.
+    let mut at = from + open.len();
+    loop {
+        match bytes.get(at)? {
+            b'\\'
+                if open.len() == 1 && bytes.get(at + 1..at + 4)?.iter().all(u8::is_ascii_digit) =>
+            {
+                at += 4
+            }
+            b'"' | b'\\' | b';' | b',' | b'\r' | b'\n' => break,
+            _ => at += 1,
+        }
+    }
+    bytes[at..].starts_with(close).then_some(at + close.len())
 }
 
 fn skip_while(text: &str, from: usize, keep: impl Fn(char) -> bool) -> usize {
