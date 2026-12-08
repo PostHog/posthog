@@ -39,8 +39,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.custom.oau
     use_custom_oauth2_snapshots,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.custom.source import (
-    _OAUTH2_TOKEN_ERROR_MESSAGES,
     OAUTH2_CREDENTIALS_GONE_MESSAGE,
+    OAUTH2_TOKEN_ERROR_MESSAGES,
     CustomSource,
 )
 
@@ -236,7 +236,7 @@ class TestResolveCustomOAuth2(BaseTest):
         assert refresh_error is not None
         assert "rejected *** and ***" in refresh_error.message
         outcome = self._call(resolved, self._validate())
-        assert outcome.result == (False, _OAUTH2_TOKEN_ERROR_MESSAGES["invalid_grant"])
+        assert outcome.result == (False, OAUTH2_TOKEN_ERROR_MESSAGES["invalid_grant"])
         assert outcome.network.requests_log == []
 
     @parameterized.expand(

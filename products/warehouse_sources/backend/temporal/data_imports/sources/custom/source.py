@@ -2107,7 +2107,7 @@ OAUTH2_CREDENTIALS_GONE_MESSAGE = (
 # error code, and a vendor description. None of that tells someone which field to change, so the
 # standard codes are mapped to the field they point at and everything else falls back to the whole
 # credential set. The raw text stays on the exception for the sync-time classifier.
-_OAUTH2_TOKEN_ERROR_MESSAGES: dict[str, str] = {
+OAUTH2_TOKEN_ERROR_MESSAGES: dict[str, str] = {
     "invalid_client": (
         "Your provider rejected the OAuth2 client ID or secret. "
         "Check both values in your provider's app settings, then try again."
@@ -2138,7 +2138,7 @@ _OAUTH2_TOKEN_ERROR_FALLBACK = (
 
 def _oauth2_token_error_message(exc: OAuth2AuthRequestError) -> str:
     """User-facing copy for a permanent token-endpoint rejection."""
-    return _OAUTH2_TOKEN_ERROR_MESSAGES.get(exc.error_code or "", _OAUTH2_TOKEN_ERROR_FALLBACK)
+    return OAUTH2_TOKEN_ERROR_MESSAGES.get(exc.error_code or "", _OAUTH2_TOKEN_ERROR_FALLBACK)
 
 
 def _oauth2_row_config(auth: dict[str, Any]) -> dict[str, Any]:

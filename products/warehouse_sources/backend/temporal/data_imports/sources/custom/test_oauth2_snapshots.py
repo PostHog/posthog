@@ -24,8 +24,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.custom.oau
     use_custom_oauth2_snapshots,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.custom.source import (
-    _OAUTH2_TOKEN_ERROR_MESSAGES,
     OAUTH2_CREDENTIALS_GONE_MESSAGE,
+    OAUTH2_TOKEN_ERROR_MESSAGES,
     CustomSource,
     ManifestValidationError,
 )
@@ -184,7 +184,7 @@ class TestCustomSourceReadsSnapshots(SimpleTestCase):
                 "validate_permanent",
                 _validate,
                 True,
-                (False, _OAUTH2_TOKEN_ERROR_MESSAGES["invalid_grant"]),
+                (False, OAUTH2_TOKEN_ERROR_MESSAGES["invalid_grant"]),
             ),
             ("validate_transient", _validate, False, (True, None)),
             ("preview_permanent", _preview, True, "Token request failed: invalid_grant"),
