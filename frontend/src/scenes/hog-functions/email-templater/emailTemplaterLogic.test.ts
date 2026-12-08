@@ -4,6 +4,8 @@ import { Editor as TiptapEditor } from '@tiptap/core'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
+import { emailDocumentFromValue } from '@posthog/email-document/emailDocument'
+
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -16,6 +18,7 @@ import { Realm } from '~/types'
 
 import { createEmailEditorAdapter } from 'products/workflows/frontend/EmailDocumentEditor/emailEditorAdapter'
 import { buildEmailExtensions } from 'products/workflows/frontend/EmailDocumentEditor/emailExtensions'
+import { withCheckedHogUrls } from 'products/workflows/frontend/EmailDocumentEditor/emailVariables'
 import { NEW_TEMPLATE } from 'products/workflows/frontend/TemplateLibrary/constants'
 import { MessageTemplate } from 'products/workflows/frontend/TemplateLibrary/types'
 
@@ -28,6 +31,7 @@ import {
     editorDesignForEmail,
     buildPersonPropertyMergeValue,
     emailTemplaterLogic,
+    htmlAsSent,
     latestEmailEditSaved,
     saveWithLatestEmailEdit,
 } from './emailTemplaterLogic'
@@ -387,13 +391,14 @@ describe('emailTemplaterLogic', () => {
         const mountDocumentEditor = async (
             value: Record<string, any>,
             onChange: jest.Mock,
-            layout: 'inline' | 'modal' = 'inline'
+            layout: 'inline' | 'modal' = 'inline',
+            type: EmailTemplaterLogicProps['type'] = 'native_email'
         ): Promise<{ editor: TiptapEditor }> => {
             featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WORKFLOWS_EMAIL_DOCUMENT_EDITOR], {
                 [FEATURE_FLAGS.WORKFLOWS_EMAIL_DOCUMENT_EDITOR]: true,
             })
             logic = emailTemplaterLogic({
-                ...makeProps({ value: { ...blankEmail, ...value } as any }),
+                ...makeProps({ value: { ...blankEmail, ...value } as any, type }),
                 layout,
                 onChange,
             })
@@ -406,11 +411,169 @@ describe('emailTemplaterLogic', () => {
                 extensions: buildEmailExtensions(''),
                 content: logic.values.documentEditorInitialDoc,
             })
-            logic.actions.setEmailEditorRef({ editor: createEmailEditorAdapter(editor) } as any)
+            logic.actions.setEmailEditorRef({
+                editor: createEmailEditorAdapter(editor, logic.values.emailVariableSyntax),
+            } as any)
             logic.actions.onEmailEditorReady()
             await expectLogic(logic).toFinishAllListeners()
             return { editor }
         }
+
+        it("escapes a destination email's css once when an email it can only keep as html is saved", async () => {
+            const onChange = jest.fn()
+            const stored =
+                '<html><head><style>p \\{ margin: 0; }</style></head><body><p>Hi {person.properties.name}</p></body></html>'
+            const { editor } = await mountDocumentEditor(
+                { html: stored, text: 'Hi', design: null },
+                onChange,
+                'inline',
+                'email'
+            )
+
+            editor.commands.setContent({
+                type: 'doc',
+                content: [
+                    { type: 'emailHtml', attrs: { html: editor.getJSON().content?.[0].attrs?.html + '<p>More</p>' } },
+                ],
+            })
+            await logic.asyncActions.flushPendingDesignEdit()
+
+            const saved = onChange.mock.lastCall[0].html
+            expect(saved).toContain('p \\{ margin: 0; }')
+            expect(saved).not.toContain('\\\\{')
+
+            const loadDesign = jest.spyOn(logic.values.emailEditorRef!.editor!, 'loadDesign')
+            emailTemplaterLogic({ ...logic.props, value: onChange.mock.lastCall[0] })
+            expect(loadDesign).not.toHaveBeenCalled()
+            editor.destroy()
+        })
+
+        it('opening a destination email unescapes braces only where its save escaped them', () => {
+            const stored =
+                '<html><head><style>p \\{ margin: 0; }</style></head><body><p title="<!--">a \\{ b</p><p title="-->">c</p></body></html>'
+
+            const opened = htmlAsSent('email', stored)
+
+            expect(opened).toContain('p { margin: 0; }')
+            expect(opened).toContain('a \\{ b')
+        })
+
+        it("saves a destination email's variables as Hog, which its template engine reads", async () => {
+            const onChange = jest.fn()
+            const { editor } = await mountDocumentEditor(
+                { html: '<p>Old</p>', text: 'Old' },
+                onChange,
+                'inline',
+                'email'
+            )
+            expect(logic.values.usesDocumentEditor).toBe(true)
+
+            editor.commands.setContent({
+                type: 'doc',
+                content: [
+                    {
+                        type: 'paragraph',
+                        content: [
+                            { type: 'text', text: 'Plan: ' },
+                            {
+                                type: 'variable',
+                                attrs: { expression: 'person.properties.plan', fallback: "it's free" },
+                            },
+                            { type: 'variable', attrs: { expression: "person.properties['{notes}']" } },
+                        ],
+                    },
+                    {
+                        type: 'paragraph',
+                        content: [
+                            {
+                                type: 'text',
+                                text: 'Your page',
+                                marks: [{ type: 'link', attrs: { href: '{person.properties.url}' } }],
+                            },
+                            { type: 'text', text: ' ' },
+                            {
+                                type: 'text',
+                                text: 'Our site',
+                                marks: [{ type: 'link', attrs: { href: 'https://example.com' } }],
+                            },
+                        ],
+                    },
+                    {
+                        type: 'emailHtml',
+                        attrs: {
+                            html:
+                                '<a href=\'{person.properties.url}\'>Profile</a><img src={person.properties.avatar} alt="">' +
+                                '<a href="&#32;{person.properties.url}">Padded</a>' +
+                                '<a href="https://example.com/{person.properties.slug}/\\{id}">Path</a>' +
+                                '<a title="Use href=" href="https://example.com/{person.properties.slug}">Help</a>' +
+                                '<p title="Hi {person.properties.name}">Hi</p>' +
+                                '<meta http-equiv="refresh" content="0;url={person.properties.url}">' +
+                                '<a href="mailto:help@example.com?subject={person.properties.order}">Mail</a>' +
+                                '<iframe srcdoc="{person.properties.order}"></iframe>' +
+                                '<a href="https://{person.properties.slug}.example.com/login">Workspace</a>' +
+                                '<img src="https://example.com/a.png" onerror="{person.properties.slug}" alt="">' +
+                                '<img src="https://example.com/b.png" srcset="https://example.com/{person.properties.slug}.png 2x" alt="">' +
+                                '<a href="https://example.com/c" ping="https://example.com/{person.properties.slug}">Ping</a>' +
+                                '<a href="{extractRegex(event.properties.text, \'(https://.*)\')}">Found</a>' +
+                                '<p style="color:{person.properties.color}" {person.properties.attrs}>Styled</p>' +
+                                `<p style="{extractRegex(f'color:{person.properties.color}', '^([^\\x22\\x26\\x3c\\x3e\\x28\\x29\\x5c]*)$')}">Old style</p>` +
+                                `<a href="{extractRegex(trim(f'https://{person.properties.slug}.example.com'), '^((?:(?i:https?:|tel:)|#|/)[^\\x22\\x3c\\x3e]*|(?i:mailto:)[^\\x22\\x26\\x3c\\x3e\\x3f]*)$')}">Old link</a>`,
+                        },
+                    },
+                ],
+            })
+            await logic.asyncActions.flushPendingDesignEdit()
+
+            const saved = onChange.mock.lastCall[0]
+            expect(saved.html).toContain("Plan: {person.properties.plan ?? 'it\\'s free'}")
+            const link = '^((?:(?i:https?:|tel:)|#|/)[^\\x22\\x3c\\x3e]*|(?i:mailto:)[^\\x22\\x26\\x3c\\x3e\\x3f]*)$'
+            const checked = (url: string, pattern = link): string => `{extractRegex(trim(f'${url}'), '${pattern}')}`
+            expect(saved.html).not.toContain('notes')
+            expect(saved.html).toContain(`href="${checked('{person.properties.url}')}"`)
+            expect(saved.html).toContain('href="https://example.com"')
+            expect(saved.html).toContain(`<a href="${checked('{person.properties.url}')}">Profile</a>`)
+            expect(saved.html).toContain(
+                `<img src="${checked('{person.properties.avatar}', '^((?:(?i:https?:)|/)[^\\x22\\x3c\\x3e]*)$')}"`
+            )
+            expect(saved.html).toContain(`<a href="${checked('{person.properties.url}')}">Padded</a>`)
+            expect(saved.html).toContain(
+                `<a href="${checked('https://example.com/{person.properties.slug}/\\{id}')}">Path</a>`
+            )
+            expect(saved.html).toContain(
+                `<a title="Use href=" href="${checked('https://example.com/{person.properties.slug}')}">Help</a>`
+            )
+            expect(saved.html).toContain(
+                `<p title="{extractRegex(f'Hi {person.properties.name}', '^([^\\x22\\x3c\\x3e]*)$')}">Hi</p>`
+            )
+            expect(saved.html).toContain('<meta http-equiv="refresh" content="" />')
+            expect(saved.html).toContain(
+                `<a href="${checked(
+                    "mailto:help@example.com?subject={encodeURLComponent(toString((person.properties.order) ?? ''))}",
+                    '^((?i:mailto:)[^\\x22\\x3c\\x3e]*)$'
+                )}">Mail</a>`
+            )
+            expect(saved.html).toContain(
+                `<a href="${checked("{extractRegex(event.properties.text, '(https://.*)')}")}">Found</a>`
+            )
+            expect(saved.html).toContain('<iframe srcdoc=""></iframe>')
+            expect(saved.html).toContain(
+                `<a href="${checked("https://{extractRegex(toString((person.properties.slug) ?? ''), '^([A-Za-z0-9-]*)$')}.example.com/login")}">Workspace</a>`
+            )
+            expect(saved.html).not.toContain('onerror')
+            expect(saved.html).not.toContain('srcset')
+            expect(saved.html).not.toContain('ping=')
+            const checkedStyle = `{extractRegex(f'color:{extractRegex(toString((person.properties.color) ?? ''), '^([A-Za-z0-9#%.,\\x20-]*)$')}', '^([^\\x22\\x26\\x3c\\x3e\\x28\\x29\\x5c]*)$')}`
+            expect(saved.html).toContain(`<p style="${checkedStyle}">Styled</p>`)
+            expect(saved.html).toContain(`<p style="${checkedStyle}">Old style</p>`)
+            expect(saved.html).toContain(
+                `<a href="${checked("https://{extractRegex(toString((person.properties.slug) ?? ''), '^([A-Za-z0-9-]*)$')}.example.com")}">Old link</a>`
+            )
+            expect(withCheckedHogUrls(saved.html)).toEqual(saved.html)
+            expect(saved.html).not.toContain('{{')
+            expect(saved.text).toContain("Plan: {person.properties.plan ?? 'it\\'s free'}")
+            expect(emailDocumentFromValue(saved).document?.doc.content?.[0].content?.[1].type).toEqual('variable')
+            editor.destroy()
+        })
 
         it('keeps the html when the plain text tab is edited, and keeps that text on later edits', async () => {
             const onChange = jest.fn()
@@ -594,16 +757,6 @@ describe('emailTemplaterLogic', () => {
             expect(converted).not.toBeNull()
             expect(logic.values.convertedEmailDocument).toBe(converted)
             expect(logic.values.activeContentTab).toBe('plaintext')
-        })
-
-        it('keeps the destination email type on the old editor', async () => {
-            featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WORKFLOWS_EMAIL_DOCUMENT_EDITOR], {
-                [FEATURE_FLAGS.WORKFLOWS_EMAIL_DOCUMENT_EDITOR]: true,
-            })
-            logic = emailTemplaterLogic(makeProps({ value: blankEmail, type: 'email' }))
-            logic.mount()
-
-            await expectLogic(logic).toMatchValues({ usesDocumentEditor: false })
         })
 
         it('refreshes the old-editor wrap of a document whose html changed elsewhere', () => {

@@ -9,6 +9,8 @@ from unittest.mock import MagicMock
 
 from django.db import OperationalError
 
+from posthog.temporal.common.posthog_client import is_expected_activity_failure
+
 from products.tasks.backend.constants import DEV_STACK_IMAGE_NAME
 from products.tasks.backend.exceptions import (
     OAuthTokenError,
@@ -638,12 +640,27 @@ async def test_await_agent_server_ready_relaunches_on_activity_retries(mocker, a
 @pytest.mark.parametrize("boot_path", ["classic", "combined", "overlap"])
 @pytest.mark.parametrize(
     "retryability",
-    ["requires_action", "transient", "unknown", "other_run", "claude_credential", "codex_credential", None],
+    [
+        "requires_action",
+        "image_requires_action",
+        "transient",
+        "unknown",
+        "other_run",
+        "claude_credential",
+        "codex_credential",
+        "gateway_credential",
+        None,
+    ],
 )
 async def test_startup_failure_controls_readiness_retries(mocker, task_run_state, boot_path, retryability) -> None:
-    context = _context()
-    credential = retryability in {"claude_credential", "codex_credential"}
-    requires_action = retryability == "requires_action" or credential
+    credential = retryability in {"claude_credential", "codex_credential", "gateway_credential"}
+    context = _context(
+        state={"runtime_adapter": "codex"} if retryability == "codex_credential" else None,
+        claude_model_access="own-subscription" if retryability == "claude_credential" else "posthog-gateway",
+        codex_model_access="own-subscription" if retryability == "codex_credential" else "posthog-gateway",
+    )
+    requires_action = retryability in {"requires_action", "image_requires_action"} or credential
+    reported = retryability in {"image_requires_action", "gateway_credential", "codex_credential"}
     task_run_state.return_value = {
         "startup_failure": {
             "provider": "claude",
@@ -659,8 +676,14 @@ async def test_startup_failure_controls_readiness_retries(mocker, task_run_state
             AgentStartupFailure(
                 provider="codex" if retryability == "codex_credential" else "claude",
                 phase="sdk_initialization",
-                reason="credential_unavailable" if credential else "proxy_invalid",
-                retryability="requires_action" if retryability == "other_run" or credential else retryability,
+                reason="credential_unavailable"
+                if credential
+                else "sandbox_required_unavailable"
+                if retryability == "requires_action"
+                else "proxy_invalid",
+                retryability="requires_action"
+                if retryability in {"other_run", "image_requires_action"} or credential
+                else retryability,
             ),
             "another-run" if retryability == "other_run" else context.run_id,
             sandbox.id,
@@ -691,12 +714,17 @@ async def test_startup_failure_controls_readiness_retries(mocker, task_run_state
         )
 
     assert error.value.non_retryable is requires_action
+    assert is_expected_activity_failure(error.value) is (requires_action and not reported)
     if credential:
         assert "Settings > Harness" in str(error.value)
-        assert ("credential_request" in str(error.value)) is (retryability == "claude_credential")
+        assert ("credential_request" in str(error.value)) is (retryability != "codex_credential")
+    elif retryability == "requires_action":
+        assert "Remove the sandbox requirement from the repository settings" in str(error.value)
     elif requires_action:
         assert "Check the sandbox proxy URL, then retry." in str(error.value)
-    if not requires_action:
+    if requires_action:
+        assert error.value.type == "ProcessTaskFatalError"
+    else:
         assert error.value is failure
 
 
