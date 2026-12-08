@@ -132,16 +132,15 @@ fn drive(context: &ExecutionContext, start: Instant, timeout_ms: f64) -> Result<
                 within_deadline(ops)?;
                 // No clock runs inside a native call, so the text it can read is bounded first.
                 assert_native_arguments_fit(&vm.heap, &args).map_err(|e| e.to_string())?;
-                if name == "print" {
+                let called = if name == "print" {
                     // The TypeScript filter path discards print output.
                     vm.push_stack(hogvm::HogLiteral::Null)
-                        .map_err(|e| e.to_string())?;
                 } else {
-                    context
-                        .execute_native_function_call(&mut vm, &name, args)
-                        .map_err(|e| e.to_string())?;
-                }
+                    context.execute_native_function_call(&mut vm, &name, args)
+                };
+                // A call that fails past the deadline is a timeout, so the budget counter sees it.
                 within_deadline(ops)?;
+                called.map_err(|e| e.to_string())?;
                 within_memory(&vm)?;
             }
             StepOutcome::Finished(value) => {

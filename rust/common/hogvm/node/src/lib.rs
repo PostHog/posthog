@@ -380,13 +380,13 @@ mod tests {
         let _guard = registry_guard();
         let one = register_program(program(1));
         let released = register_program(program(2));
-        let three = register_program(program(3));
+        let three = register_program(json!(["_H", 1, 32, "abc", 38]));
         release_program(released);
 
         let results =
             execute_filters(vec![three, released, one], json!({}), None).expect("no panic");
 
-        assert_eq!(results[0].result_type.as_deref(), Some("Number"));
+        assert_eq!(results[0].result_type.as_deref(), Some("String(3)"));
         assert!(results[1]
             .error
             .as_deref()

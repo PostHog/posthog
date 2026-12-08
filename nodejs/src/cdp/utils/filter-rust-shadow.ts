@@ -147,7 +147,7 @@ export class FilterRustShadow {
         }
         if ('error' in entry.node) {
             this.exclude('node_error')
-        } else if (NONDETERMINISTIC_FUNCTIONS.some((name) => entry.bytecode.includes(name))) {
+        } else if (callsAny(entry.bytecode, NONDETERMINISTIC_FUNCTIONS)) {
             this.exclude('nondeterministic')
         } else {
             this.entries.push(entry)
@@ -177,6 +177,7 @@ export class FilterRustShadow {
             return
         }
 
+        const start = performance.now()
         if (!withinDepth(filterGlobals, MAX_GLOBALS_DEPTH)) {
             this.exclude('too_deep', entries.length)
             return
@@ -186,7 +187,6 @@ export class FilterRustShadow {
         const compared = entries.slice(0, MAX_REGISTERED_FILTER_PROGRAMS)
         this.exclude('batch_cap', entries.length - compared.length)
 
-        const start = performance.now()
         const handleList = compared.map((entry) => handleFor(bindings, entry.bytecode))
         let results: RustFilterResult[]
         try {
@@ -298,6 +298,15 @@ function handleFor(bindings: FilterBindings, bytecode: unknown[]): number {
         handles.set(key, handle)
     }
     return handle
+}
+
+const CALL_GLOBAL_OPCODE = 2
+
+function callsAny(bytecode: unknown[], functionNames: string[]): boolean {
+    return bytecode.some(
+        (token, index) =>
+            typeof token === 'string' && bytecode[index - 1] === CALL_GLOBAL_OPCODE && functionNames.includes(token)
+    )
 }
 
 /** Walks iteratively, so a deep value cannot overflow the JS stack either. */

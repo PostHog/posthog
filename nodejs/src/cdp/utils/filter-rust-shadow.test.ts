@@ -93,6 +93,7 @@ describe('the Rust filter shadow', () => {
             outcomes: since(before.outcomes, after.outcomes),
             budgets: since(before.budgets, after.budgets),
             logged: logged?.[2],
+            warning: logged,
         }
     }
 
@@ -141,10 +142,10 @@ describe('the Rust filter shadow', () => {
         ['Invalid value of type Null, expected String and more', { error: 'other' }],
         ['a message nobody planned for', { error: 'other' }],
     ])('logs the Rust error %j as %j and nothing more', async (error, loggedRust) => {
-        const { logged } = await shadow({ matched: false, error })
+        const { logged, warning } = await shadow({ matched: false, error })
 
         expect(logged).toMatchObject({ rust: loggedRust, node: { match: true } })
-        expect(JSON.stringify(logged)).not.toMatch(/someone@example\.com|abc123|Europe\/Secret|and more|nobody/)
+        expect(JSON.stringify(warning)).not.toMatch(/someone@example\.com|abc123|Europe\/Secret|and more|nobody/)
     })
 
     it.each<[string, { bytecode?: unknown[]; filterGlobals?: HogFunctionFilterGlobals }, string]>([
@@ -167,5 +168,25 @@ describe('the Rust filter shadow', () => {
         const { outcomes } = await shadow({ matched: true }, options)
 
         expect(outcomes).toEqual({ [`excluded/${reason}`]: 1 })
+    })
+
+    it('compares a filter that only holds a nondeterministic function name as text', async () => {
+        const { outcomes } = await shadow(
+            { matched: false },
+            { bytecode: ['_H', 1, 32, 'now', 32, 'event', 1, 1, 11, 38] }
+        )
+
+        expect(outcomes).toEqual({ 'agree/none': 1 })
+    })
+
+    it('samples an event once, however many filters read its globals', async () => {
+        defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = 0.5
+        jest.spyOn(Math, 'random').mockReturnValueOnce(0.1).mockReturnValueOnce(0.9)
+        const filterGlobals = globals()
+
+        const first = await shadow({ matched: true }, { filterGlobals })
+        const second = await shadow({ matched: true }, { filterGlobals })
+
+        expect([first.outcomes, second.outcomes]).toEqual([{ 'agree/none': 1 }, { 'agree/none': 1 }])
     })
 })
