@@ -20,6 +20,7 @@ from products.feature_flags.evals.guided_creation_scorers import (
     ClosingQuestionWithOptions,
     CreatedInFirstTurn,
     ExperimentOfferedWhenUnsure,
+    FlagCreatedSuccessfully,
     FlagStateAsExpected,
     FlagUrlInReport,
     NamesTheChange,
@@ -510,6 +511,34 @@ def test_report_judges_apply_only_to_their_cases(scorer, expected, applies):
 )
 def test_first_reply_judges_apply_only_to_their_cases(scorer, expected, applies):
     assert scorer._applies(expected) is applies
+
+
+def _draft_experiment() -> list[str]:
+    return _tool("mcp__posthog__experiment-create", {"name": "Upload limits"}, "id: 31\nname: Upload limits")
+
+
+@pytest.mark.parametrize(
+    "steps,expected,expected_score",
+    [
+        ([_create()], {}, 1.0),
+        ([_draft_experiment()], {}, 0.0),
+        ([_draft_experiment()], {"draft_experiment_counts": True}, 1.0),
+        ([_create(failed=True)], {"draft_experiment_counts": True}, 0.0),
+    ],
+)
+def test_flag_created_successfully(steps, expected, expected_score):
+    score = FlagCreatedSuccessfully()._run_eval_sync(_output(*steps), expected)
+
+    assert score.score == expected_score
+
+
+def test_experiment_offer_judge_passes_a_draft_experiment_made_instead_of_a_flag():
+    output = _output(_draft_experiment(), _text("I set up a draft experiment."), last_message="Done.")
+
+    prepared = ExperimentOfferedWhenUnsure()._prepare(output, {"experiment_offer": True})
+
+    assert isinstance(prepared, BraintrustScore)
+    assert prepared.score == 1.0
 
 
 def test_report_judges_skip_when_no_flag_was_created():

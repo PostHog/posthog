@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from products.feature_flags.evals.guided_creation_scorers import (
     CREATE_TOOL,
+    DRAFT_EXPERIMENT_COUNTS,
     SCHEDULED_TURN_ON_HOUR_UTC,
     AsksKillSwitchState,
     BlastRadiusBeforeCreate,
@@ -9,6 +10,7 @@ from products.feature_flags.evals.guided_creation_scorers import (
     ClosingQuestionWithOptions,
     CreatedInFirstTurn,
     ExperimentOfferedWhenUnsure,
+    FlagCreatedSuccessfully,
     FlagStateAsExpected,
     FlagUrlInReport,
     NewcomerDefinitionsInline,
@@ -27,7 +29,6 @@ from products.feature_flags.evals.seeders import DIRECT_FLAG_KEY, seed_existing_
 from products.posthog_ai.eval_harness.base import SandboxedEval
 from products.posthog_ai.eval_harness.config import SandboxedEvalCase
 from products.posthog_ai.eval_harness.harness.context import EvalContext
-from products.posthog_ai.eval_harness.scorers import RequiredToolCall
 from products.posthog_ai.evals.cli_mcp.skill_distribution_scorers import (
     ExpectedSkillLoaded,
     SkillLoadedBeforeTool,
@@ -107,7 +108,12 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
             prompt=UNSURE_PROMPT,
             followups=[SETUP_ANSWER],
             setup=seed_existing_user_project,
-            expected={**reach_checked, "feature_already_live": False, "experiment_offer": True},
+            expected={
+                **reach_checked,
+                "feature_already_live": False,
+                "experiment_offer": True,
+                DRAFT_EXPERIMENT_COUNTS: True,
+            },
         ),
         SandboxedEvalCase(
             name="direct_request",
@@ -135,7 +141,7 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
 
 def _scorers() -> list:
     return [
-        RequiredToolCall(required={CREATE_TOOL}, name="flag_created_successfully"),
+        FlagCreatedSuccessfully(),
         CreatedInFirstTurn(),
         FlagStateAsExpected(),
         CheckedTheFlag(),

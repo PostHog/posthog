@@ -27,12 +27,12 @@ _SCORERS: dict[str, OfflineScorer] = {
     "exit_code_zero": OfflineScorer(kind="boolean", version=UUID("01a15a28-fcc8-71df-b886-752d5b82a419")),
     "expected_skill_loaded": OfflineScorer(kind="boolean", version=UUID("01a253cb-1d96-710c-9b4c-3d67d6470d52")),
     "experiment_offered_when_unsure": OfflineScorer(
-        kind="boolean", version=UUID("01a2577f-269f-7a9b-b585-bd363f56eaf6")
+        kind="boolean", version=UUID("01a2579a-d2a6-73a6-94f4-c08d1f04141b")
     ),
     "explained_key_reuse": OfflineScorer(kind="boolean", version=UUID("01a15a29-c36a-7bef-95ad-b5151cf2bfb9")),
     "explained_tag_requirement": OfflineScorer(kind="boolean", version=UUID("01a15a29-70ca-7bb0-86bf-6430216b3ac7")),
     "final_message_names": OfflineScorer(kind="boolean", version=UUID("01a15a29-38b0-71c0-bfd9-419cd39d6847")),
-    "flag_created_successfully": OfflineScorer(kind="boolean", version=UUID("01a2392d-557b-78e7-a83f-0e37c3aa5fa0")),
+    "flag_created_successfully": OfflineScorer(kind="boolean", version=UUID("01a2579a-ce5d-7642-af52-d07e1a3c5d7d")),
     "flag_lookup_direction": OfflineScorer(kind="boolean", version=UUID("01a15a28-ae91-7185-9bce-80cd868d7c50")),
     "flag_state_as_expected": OfflineScorer(kind="boolean", version=UUID("01a2577c-6d75-77c0-9693-ffd28b8b9fa1")),
     "flag_state_unchanged": OfflineScorer(kind="boolean", version=UUID("01a15a28-9755-7c4a-8139-56ed6d942103")),

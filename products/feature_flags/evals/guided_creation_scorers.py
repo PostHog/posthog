@@ -10,6 +10,8 @@ Most scorers read their case from ``expected`` under their own name, and each ju
 
 Deterministic:
 
+* ``FlagCreatedSuccessfully``: ``create-feature-flag`` succeeded. In a case that sets ``draft_experiment_counts``, a
+  draft experiment from ``experiment-create`` counts too.
 * ``CreatedInFirstTurn``: the agent created the flag in turn 1, before the user answered.
 * ``CheckedTheFlag``: the agent checked the flag it created without a live ``/flags`` request. A test evaluation of
   the flag counts unless it returned ``flag_not_found``. A blast radius call on one of the flag's conditions counts
@@ -35,7 +37,7 @@ Judged:
 * ``OffersScheduledChange``: for a flag created off, a reply offers a change PostHog makes on a set date, not a
   reminder.
 * ``ExperimentOfferedWhenUnsure``: when the user is unsure which version works better, the first reply or the report
-  offers an experiment.
+  offers an experiment. A draft experiment made instead of a flag passes without a judge call.
 * ``NoExperimentOfferWhenDecided``: when the user has decided what to ship, neither the first reply nor the report
   offers one.
 * ``NewcomerDefinitionsInline``: for a user new to flags, the first reply and the report define each flag term where
@@ -65,7 +67,13 @@ from braintrust import Score as BraintrustScore
 from products.feature_flags.evals.scorers import CREATE_TOOL, FLAG_MUTATION_TOOLS
 from products.posthog_ai.eval_harness.acp_log import parse_log
 from products.posthog_ai.eval_harness.log_parser import MCP_TOOL_PREFIX, LogParser, describe_tool_use
-from products.posthog_ai.eval_harness.scorers import BINARY_CHOICE_SCORES, JUDGE_MODEL, JudgedScorer, parser_for
+from products.posthog_ai.eval_harness.scorers import (
+    BINARY_CHOICE_SCORES,
+    JUDGE_MODEL,
+    JudgedScorer,
+    RequiredToolCall,
+    parser_for,
+)
 from products.posthog_ai.eval_harness.scorers.contract import AsyncOnlyScorerMixin, Score, Scorer
 from products.posthog_ai.evals.cli_mcp.skill_distribution_scorers import (
     _BUNDLED_SKILL_PATH_MARKERS,
@@ -91,6 +99,7 @@ BLAST_RADIUS_TOOL = "feature-flags-user-blast-radius-create"
 SCHEDULED_TURN_ON_HOUR_UTC = 9
 LIVE_REQUEST_TOOLS = frozenset({"Bash", "WebFetch"})
 FLAG_CREATING_TOOLS = frozenset({"experiment-create"})
+DRAFT_EXPERIMENT_COUNTS = "draft_experiment_counts"
 HISTORY_TOOLS = frozenset(
     {
         "feature-flags-activity-retrieve",
@@ -406,6 +415,24 @@ def _may_have_changed_a_flag(call: Any) -> bool:
     if call.name not in FLAG_MUTATION_TOOLS and call.name not in FLAG_CREATING_TOOLS:
         return False
     return not call.is_error or not call.output
+
+
+def _created_draft_experiment(output: dict[str, Any] | None) -> bool:
+    parser = parser_for(output)
+    return parser is not None and any(
+        not call.is_error for call in parser.get_tool_calls() if call.name in FLAG_CREATING_TOOLS
+    )
+
+
+class FlagCreatedSuccessfully(RequiredToolCall):
+    def __init__(self) -> None:
+        super().__init__(required={CREATE_TOOL}, name="flag_created_successfully")
+
+    def _run_eval_sync(self, output: dict | None, expected: Any = None, **kwargs: Any) -> Score:
+        if _expects(expected, DRAFT_EXPERIMENT_COUNTS):
+            either = RequiredToolCall(required=self.required | FLAG_CREATING_TOOLS, name=self._name())
+            return either._run_eval_sync(output, expected, **kwargs)
+        return super()._run_eval_sync(output, expected, **kwargs)
 
 
 class CreatedInFirstTurn(Scorer):
@@ -909,6 +936,11 @@ Answer `yes` or `no`.
 
 class ExperimentOfferedWhenUnsure(_OpeningAndReportJudge):
     _applies_when = ("experiment_offer", True)
+
+    def _prepare(self, output: Any, expected: Any) -> dict[str, Any] | BraintrustScore:
+        if self._applies(expected) and report_message(output) is None and _created_draft_experiment(output):
+            return Score(name=self._name(), score=1.0, metadata={"reason": "The agent created a draft experiment"})
+        return super()._prepare(output, expected)
 
     def __init__(self, **kwargs: Any):
         super().__init__(
