@@ -398,6 +398,23 @@ class TestLegalDocumentDownloadEndpoint(APIBaseTest):
             response = self.client.get(self.url)
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
 
+    @parameterized.expand(
+        [("unrelated_scope", ["event:read"]), ("legal_document_read", ["legal_document:read"]), ("all_scopes", ["*"])]
+    )
+    def test_staff_user_api_key_cannot_bypass_scopes_on_download(self, _name: str, scopes: list[str]) -> None:
+        self.organization_membership.delete()
+        self.user.is_staff = True
+        self.user.save()
+        key = self.create_personal_api_key_with_scopes(scopes)
+        self.client.logout()
+        with patch(
+            "products.legal_documents.backend.logic.object_storage.get_presigned_url",
+            return_value="https://s3.example/signed-url?token=abc",
+        ) as presign_mock:
+            response = self.client.get(self.url, HTTP_AUTHORIZATION=f"Bearer {key}")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
+        presign_mock.assert_not_called()
+
 
 @override_settings(CLOUD_DEPLOYMENT="US")
 class TestLegalDocumentDeleteEndpoint(APIBaseTest):
