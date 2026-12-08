@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 106 enabled ops
+ * PostHog API - MCP 107 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -1224,6 +1224,96 @@ export const AiObservabilityOfflineScorersHistoryListQueryParams = () => zod.obj
         .optional()
         .describe(
             'JSON array of tag names, for example [\"quality\",\"production\"]. Up to 20 tags. An empty array disables tag filtering.'
+        ),
+})
+
+/**
+ * The project's sessions that have a trace in a date range, newest activity first, a page at a time. Each
+ * session's facts cover all of it that the AI events retention holds, not only the traces in the range. Titles
+ * and people are the sessions' previews and people.
+ */
+export const AiObservabilitySessionsListParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const aiObservabilitySessionsListQueryGroupKeyMax = 65536
+
+export const aiObservabilitySessionsListQueryGroupTypeIndexMin = 0
+export const aiObservabilitySessionsListQueryGroupTypeIndexMax = 4
+
+export const aiObservabilitySessionsListQueryLimitDefault = 50
+export const aiObservabilitySessionsListQueryLimitMax = 100
+
+export const aiObservabilitySessionsListQuerySearchMax = 1000
+
+export const AiObservabilitySessionsListQueryParams = () => zod.object({
+    cursor: zod
+        .string()
+        .min(1)
+        .optional()
+        .describe('The nextCursor of the previous page, to read the page after it. Leave it out for the first page.'),
+    date_from: zod
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+            'Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.'
+        ),
+    date_to: zod
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+            'End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.'
+        ),
+    filter_test_accounts: zod
+        .boolean()
+        .nullish()
+        .describe(
+            "Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts."
+        ),
+    group_key: zod
+        .string()
+        .min(1)
+        .max(aiObservabilitySessionsListQueryGroupKeyMax)
+        .optional()
+        .describe(
+            'Lists only sessions with a trace whose events belong to the group with this key. Send it with group_type_index.'
+        ),
+    group_type_index: zod
+        .number()
+        .min(aiObservabilitySessionsListQueryGroupTypeIndexMin)
+        .max(aiObservabilitySessionsListQueryGroupTypeIndexMax)
+        .optional()
+        .describe('The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.'),
+    limit: zod
+        .number()
+        .min(1)
+        .max(aiObservabilitySessionsListQueryLimitMax)
+        .default(aiObservabilitySessionsListQueryLimitDefault)
+        .describe('How many sessions a page holds, from 1 to 100. Defaults to 50.'),
+    person_id: zod
+        .string()
+        .optional()
+        .describe(
+            'Lists only sessions with a trace where any event belongs to the person with this UUID. A listed trace keeps the events of other people.'
+        ),
+    properties: zod
+        .string()
+        .optional()
+        .describe(
+            'Up to 50 property filters as a JSON-encoded list. A session is listed when one of its traces has an event that matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.'
+        ),
+    search: zod
+        .string()
+        .max(aiObservabilitySessionsListQuerySearchMax)
+        .optional()
+        .describe(
+            "Text to look for in the inputs and outputs of the generations and embeddings of the session's traces, ignoring case. Leading and trailing spaces are ignored, and a blank value searches nothing."
         ),
 })
 

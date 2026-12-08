@@ -12380,6 +12380,21 @@
             "readOnlyHint": true
         }
     },
+    "llma-session-list": {
+        "description": "List the project's AI sessions that have a trace in a date range, newest activity first, 50 at a time. The range defaults to the past 7 days. Each session has its ID, its first and last activity, its duration and turn count, its cost and token totals, and how many turns had an error. Pass nextCursor back as cursor for the next page. A session's ID is its $ai_session_id. To read a session's turns, call llma-session-get with its id, and its firstSeen as timestamp_hint.",
+        "category": "AI observability",
+        "feature": "llm_analytics",
+        "summary": "List AI sessions",
+        "title": "List AI sessions",
+        "required_scopes": ["llm_analytics:read"],
+        "api_operations": ["GET /api/projects/{project_id}/ai_observability/sessions/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
     "llma-summarization-create": {
         "description": "Generate an AI-powered summary of an LLM trace or generation. Pass a trace_id or generation_id with a date_from — the backend fetches the data and returns a structured summary with title, flow diagram, summary bullets, and interesting notes. Results are cached. Use mode \"minimal\" (default) for 3-5 points or \"detailed\" for 5-10 points. Rate-limited; requires AI data processing approval for the organization.",
         "category": "AI observability",

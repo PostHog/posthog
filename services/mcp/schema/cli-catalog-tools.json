@@ -37103,6 +37103,89 @@
             "validators": []
         }
     },
+    "llma-session-list": {
+        "name": "llma-session-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/ai_observability/sessions/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "cursor",
+                    "key": "cursor",
+                    "csv": false
+                },
+                {
+                    "param": "date_from",
+                    "key": "date_from",
+                    "csv": false
+                },
+                {
+                    "param": "date_to",
+                    "key": "date_to",
+                    "csv": false
+                },
+                {
+                    "param": "filter_test_accounts",
+                    "key": "filter_test_accounts",
+                    "csv": false
+                },
+                {
+                    "param": "group_key",
+                    "key": "group_key",
+                    "csv": false
+                },
+                {
+                    "param": "group_type_index",
+                    "key": "group_type_index",
+                    "csv": false
+                },
+                {
+                    "param": "limit",
+                    "key": "limit",
+                    "csv": false
+                },
+                {
+                    "param": "person_id",
+                    "key": "person_id",
+                    "csv": false
+                },
+                {
+                    "param": "properties",
+                    "key": "properties",
+                    "csv": false
+                },
+                {
+                    "param": "search",
+                    "key": "search",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "llma-summarization-create": {
         "name": "llma-summarization-create",
         "kind": "http",

@@ -1943,6 +1943,22 @@ tools:
                     so sessions older than the AI events retention still load.
         ui_app: llm-session
         hooks: aiObservability/sessionGetHooks
+    llma-session-list:
+        operation: ai_observability_sessions_list
+        enabled: true
+        scopes:
+            - llm_analytics:read
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        title: List AI sessions
+        description: >
+            List the project's AI sessions that have a trace in a date range, newest activity first, 50 at a time. The
+            range defaults to the past 7 days. Each session has its ID, its first and last activity, its duration and
+            turn count, its cost and token totals, and how many turns had an error. Pass nextCursor back as cursor for
+            the next page. A session's ID is its $ai_session_id. To read a session's turns, call llma-session-get with
+            its id, and its firstSeen as timestamp_hint.
     llma-summarization-create:
         operation: llm_analytics_summarization_create
         enabled: true

@@ -3267,6 +3267,36 @@ const llmaSessionGet = (): ToolBase<ReturnType<typeof LlmaSessionGetSchema>, Sch
             "The person sees this session rendered as a conversation: each turn's messages and tool calls, its timing and errors, and a button that opens the turn's trace. Do not retell the conversation turn by turn. Keep your reply to what you found in the session and the turn to look at first.\n",
     })
 
+const LlmaSessionListSchema = () => {
+    const AiObservabilitySessionsListQueryParams = orvalSchemas.AiObservabilitySessionsListQueryParams()
+    return AiObservabilitySessionsListQueryParams
+}
+
+const llmaSessionList = (): ToolBase<ReturnType<typeof LlmaSessionListSchema>, Schemas.SessionList> => ({
+    name: 'llma-session-list',
+    schema: LlmaSessionListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof LlmaSessionListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.SessionList>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/ai_observability/sessions/`,
+            query: {
+                cursor: params.cursor,
+                date_from: params.date_from,
+                date_to: params.date_to,
+                filter_test_accounts: params.filter_test_accounts,
+                group_key: params.group_key,
+                group_type_index: params.group_type_index,
+                limit: params.limit,
+                person_id: params.person_id,
+                properties: params.properties,
+                search: params.search,
+            },
+        })
+        return result
+    },
+})
+
 const LlmaSummarizationCreateSchema = () => {
     const LlmAnalyticsSummarizationCreateBody = orvalSchemas.LlmAnalyticsSummarizationCreateBody()
     return LlmAnalyticsSummarizationCreateBody
@@ -4017,6 +4047,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'llma-score-definition-version-get': llmaScoreDefinitionVersionGet,
     'llma-score-definition-version-list': llmaScoreDefinitionVersionList,
     'llma-session-get': llmaSessionGet,
+    'llma-session-list': llmaSessionList,
     'llma-summarization-create': llmaSummarizationCreate,
     'llma-trace-get': llmaTraceGet,
     'llma-trace-node-get': llmaTraceNodeGet,
