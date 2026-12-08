@@ -10899,17 +10899,17 @@ Note: Endpoint inventory taken from api.fda.gov/download.json, which enumerates 
 
 ## OpenRouter — gaps
 
-Today (13): `activity`, `api_keys`, `batches`, `credits`, `end_users`, `model_endpoints`, `models`, `organization_members`, `providers`, `session_costs`, `task_classifications`, `workspace_members`, `workspaces`
+Today (16): `activity`, `api_keys`, `app_rankings`, `batches`, `benchmarks`, `credits`, `daily_model_rankings`, `end_users`, `model_endpoints`, `models`, `organization_members`, `providers`, `session_costs`, `task_classifications`, `workspace_members`, `workspaces`
 
 Diffed against: <https://openrouter.ai/docs/llms.txt>
 
 - [x] `model endpoints (list all endpoints for a model)` — per-provider pricing, context length and availability - the lookup that joins the models and providers tables we already sync (high)
-- [ ] `/api/v1/analytics/query (+ /analytics/meta)` — metric/dimension query over usage - richer breakdowns than the 30-day activity rollup we sync (high)
+- [ ] `/api/v1/analytics/query (+ /analytics/meta)` — metric/dimension query over usage - richer breakdowns than the 30-day activity rollup we sync (high) Skipped: a POST query engine whose metrics and dimensions the caller picks, not a listable resource; /analytics/meta is only its catalog.
 - [x] `workspace members` — membership table linking the workspaces and organization_members we already sync (high)
-- [ ] `benchmarks` — model benchmark scores, a lookup for model quality comparison (medium)
+- [x] `benchmarks` — model benchmark scores, a lookup for model quality comparison (medium)
 - [x] `task classifications (market share)` — per-task-category model market share, a breakdown dimension for usage analysis (medium)
-- [ ] `app rankings (top apps by token usage)` — token usage leaderboard by app (medium)
-- [ ] `daily rankings (daily token totals for top 50 models)` — daily model-level token time series (medium)
+- [x] `app rankings (top apps by token usage)` — token usage leaderboard by app (medium)
+- [x] `daily rankings (daily token totals for top 50 models)` — daily model-level token time series (medium)
 - [ ] `workspace budgets` — per-workspace spend limits, needed to compare spend against budget (low)
 - [x] `/end-users` — registered end-user tracking IDs, the lookup for the `user` field on inference requests and API keys (medium)
 - [x] `/batches` — asynchronous batch inference jobs with status, request counts, usage and cost (medium)
