@@ -59,12 +59,6 @@ export type CdpConfig = ClickhouseConfig & {
     // Keys for sealed job state only, kept apart from ENCRYPTION_SALT_KEYS. Comma-separated, newest first. Whenever a key
     // is set, transactional sends are sealed, and so is a webhook run with a sensitive step while it is on the intake topic.
     CDP_SEALED_STATE_KEYS: string
-    // What to do with Hog bytecode that has no valid signature from Django: 'off', 'metric' (count and run it)
-    // or 'enforce' (refuse to run it).
-    CDP_HOG_BYTECODE_SIGNATURE_MODE: string
-    // Comma-separated, newest first. Django signs with the first key, and every key verifies. Must match
-    // Django's HOG_BYTECODE_SIGNING_KEYS.
-    HOG_BYTECODE_SIGNING_KEYS: string
 
     CDP_LEGACY_EVENT_CONSUMER_GROUP_ID: string
     CDP_LEGACY_EVENT_CONSUMER_TOPIC: string
@@ -222,6 +216,12 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_RERUN_WORKER_BATCH_SIZE: number
     CDP_WAREHOUSE_SOURCE_WEBHOOKS_TOPIC: string
     CDP_WAREHOUSE_SOURCE_WEBHOOKS_PRODUCER: CdpProducerName
+    // What to do with Hog bytecode that has no valid signature from Django: 'off', 'metric' (count and run it)
+    // or 'enforce' (refuse to run it).
+    CDP_HOG_BYTECODE_SIGNATURE_MODE: string
+    // Comma-separated, newest first. Django signs with the first key, and every key verifies. Must match
+    // Django's HOG_BYTECODE_SIGNING_KEYS.
+    HOG_BYTECODE_SIGNING_KEYS: string
     // Dead-letter queue for events that matched a function but produced no invocation.
     // Off until the topics exist on the cluster — a missing topic would fail every batch.
     CDP_DLQ_ENABLED: boolean
@@ -425,9 +425,6 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_MODE: 'kafka',
         CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: '',
         CDP_SEALED_STATE_KEYS: isDevEnv() || isTestEnv() ? '00feed0000feed0000feed0000feed00' : '',
-        CDP_HOG_BYTECODE_SIGNATURE_MODE: 'metric',
-        // The dev/test value must match Django's default (posthog/settings/data_stores.py).
-        HOG_BYTECODE_SIGNING_KEYS: isDevEnv() || isTestEnv() ? 'local-dev-hog-bytecode-signing-key' : '',
 
         CDP_LEGACY_EVENT_CONSUMER_GROUP_ID: 'clickhouse-plugin-server-async-onevent',
         CDP_LEGACY_EVENT_CONSUMER_TOPIC: KAFKA_EVENTS_JSON,
@@ -556,6 +553,9 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_RERUN_WORKER_BATCH_SIZE: 1,
         CDP_WAREHOUSE_SOURCE_WEBHOOKS_TOPIC: KAFKA_WAREHOUSE_SOURCE_WEBHOOKS,
         CDP_WAREHOUSE_SOURCE_WEBHOOKS_PRODUCER: WAREHOUSE_PRODUCER,
+        CDP_HOG_BYTECODE_SIGNATURE_MODE: 'metric',
+        // The dev/test value must match Django's default (posthog/settings/data_stores.py).
+        HOG_BYTECODE_SIGNING_KEYS: isDevEnv() || isTestEnv() ? 'local-dev-hog-bytecode-signing-key' : '',
         CDP_DLQ_ENABLED: false,
         CDP_DLQ_BATCH_FAIL_RATIO: 0.1,
         CDP_EVENTS_DLQ_TOPIC: KAFKA_CDP_EVENTS_DLQ,
