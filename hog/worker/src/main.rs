@@ -853,7 +853,7 @@ impl Worker {
         }
         all.extend(&stylesheets);
 
-        let cleaned = cleanup::clean_up(&all).map_err(Failure::failed)?;
+        let cleaned = cleanup::clean_up(&all, &roots).map_err(Failure::failed)?;
         self.trace.mark("clean up");
 
         warnings.extend(cleaned.warnings);

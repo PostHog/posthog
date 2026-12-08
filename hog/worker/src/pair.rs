@@ -22,7 +22,7 @@ use crate::{
         CHUNKID_COMMENT_PREFIX, CHUNKID_PLACEHOLDER, CHUNK_ID_NAMESPACE, CODE_SNIPPET_TEMPLATE,
         CODE_SNIPPET_WITH_RELEASE_TEMPLATE, QUOTED_CHUNKID_PLACEHOLDER, RELEASE_ID_PLACEHOLDER,
     },
-    node,
+    node, sources,
 };
 
 // A release id longer than this between the snippet halves is not one hog or posthog-cli wrote.
@@ -265,14 +265,15 @@ pub fn read_map_only(path: &Path, roots: &[PathBuf]) -> Result<SourcePair, Unrea
     if !is_within_roots(roots, &map_path) {
         return Err(Unreadable::Outside(map_path));
     }
-    if !fs::metadata(&map_path).is_ok_and(|meta| meta.len() <= MAX_READ_BYTES) {
-        return Err(Unreadable::Skipped(
-            "it is larger than 1 GiB, so hog doesn't read it.".to_string(),
-        ));
-    }
-    let map: SourceMapContent = node::read(&map_path)
-        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()))
-        .map_err(|message| Unreadable::Skipped(format!("failed to read sourcemap: {message}")))?;
+    let bytes = sources::read_source_file(&map_path, MAX_READ_BYTES).map_err(|message| {
+        Unreadable::Skipped(if message == sources::REFUSED_TOO_LARGE {
+            "it is larger than 1 GiB, so hog doesn't read it.".to_string()
+        } else {
+            format!("failed to read sourcemap: {message}")
+        })
+    })?;
+    let map: SourceMapContent = serde_json::from_slice(&bytes)
+        .map_err(|error| Unreadable::Skipped(format!("failed to read sourcemap: {error}")))?;
 
     let composed = map.fields.contains_key(HERMES_FUNCTION_OFFSETS);
     let debug_id = match &map.debug_id {
@@ -364,7 +365,7 @@ fn open_regular_file(path: &Path) -> Option<fs::File> {
 }
 
 // By path component, as `isInside` in hog/src/core/paths.ts, so a folder named `..maps` is inside.
-fn is_within_roots(roots: &[PathBuf], path: &Path) -> bool {
+pub(crate) fn is_within_roots(roots: &[PathBuf], path: &Path) -> bool {
     roots.iter().any(|root| {
         path.strip_prefix(root)
             .is_ok_and(|within| !within.as_os_str().is_empty())
@@ -416,10 +417,8 @@ pub struct MapKind {
 }
 
 pub fn probe_map(path: &Path) -> MapKind {
-    let fits = fs::metadata(path).is_ok_and(|meta| meta.len() <= MAX_READ_BYTES);
-    let Some(probe) = fits
-        .then(|| fs::read(path).ok())
-        .flatten()
+    let Some(probe) = sources::read_source_file(path, MAX_READ_BYTES)
+        .ok()
         .and_then(|bytes| serde_json::from_slice::<MapProbe>(&bytes).ok())
     else {
         return MapKind::default();
@@ -771,16 +770,20 @@ mod tests {
     }
 
     // Opening a FIFO to read blocks until a writer opens it, and /dev/zero never ends, so a worker
-    // that opened either would never answer. The read runs on a thread to fail the test instead, and
+    // that opened either would never answer. The call runs on a thread to fail the test instead, and
     // None means it timed out.
-    fn read_bundle(bundle: &Path, roots: &[PathBuf]) -> Option<Result<SourcePair, Unreadable>> {
-        let (bundle, roots) = (bundle.to_path_buf(), roots.to_vec());
+    fn in_time<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> Option<T> {
         let (send, receive) = mpsc::channel();
         thread::spawn(move || {
-            let _ = send.send(read_pair(&bundle, None, &roots));
+            let _ = send.send(call());
         });
 
         receive.recv_timeout(READ_TIMEOUT).ok()
+    }
+
+    fn read_bundle(bundle: &Path, roots: &[PathBuf]) -> Option<Result<SourcePair, Unreadable>> {
+        let (bundle, roots) = (bundle.to_path_buf(), roots.to_vec());
+        in_time(move || read_pair(&bundle, None, &roots))
     }
 
     #[test]
@@ -823,12 +826,7 @@ mod tests {
     // None means the probe never answered.
     fn probe(map: &Path) -> Option<bool> {
         let map = map.to_path_buf();
-        let (send, receive) = mpsc::channel();
-        thread::spawn(move || {
-            let _ = send.send(probe_map(&map).map_only);
-        });
-
-        receive.recv_timeout(READ_TIMEOUT).ok()
+        in_time(move || probe_map(&map).map_only)
     }
 
     #[test]
@@ -968,7 +966,7 @@ mod tests {
     }
 
     #[test]
-    fn a_map_only_pair_is_read_only_inside_the_roots_and_only_when_it_is_a_sourcemap() {
+    fn a_map_only_pair_is_read_only_from_a_regular_sourcemap_inside_the_roots() {
         let folder = scratch();
         let (dist, outside) = (folder.join("dist"), folder.join("outside"));
         for build in [&dist, &outside] {
@@ -994,6 +992,17 @@ mod tests {
             read_map_only(&dist.join("app.map"), roots),
             Err(Unreadable::Skipped(reason)) if reason.contains("isn't a sourcemap")
         ));
+
+        // A FIFO can replace the map after discovery listed it.
+        fs::remove_file(dist.join("app.map")).unwrap();
+        make_fifo(&dist.join("app.map"));
+        let (fifo, fifo_roots) = (dist.join("app.map"), roots.to_vec());
+        assert!(matches!(
+            in_time(move || read_map_only(&fifo, &fifo_roots)),
+            Some(Err(Unreadable::Skipped(reason))) if reason.contains("not a regular file")
+        ));
+        assert_eq!(probe(&dist.join("app.map")), Some(false));
+        fs::remove_file(dist.join("app.map")).unwrap();
 
         fs::write(dist.join("app.map"), COMPILED_MAP).unwrap();
         assert!(read_map_only(&dist.join("app.map"), roots).is_ok_and(|pair| pair.map_only));

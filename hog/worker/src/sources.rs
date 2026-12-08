@@ -410,8 +410,9 @@ fn open_source(path: &Path) -> io::Result<fs::File> {
     fs::File::open(path)
 }
 
-// A path from DWARF can point anywhere, so symlinks, devices and files over the limit are refused,
-// and the checks run on the opened file, which nothing can swap between the check and the read.
+// A path from DWARF can point anywhere, and a file in a build can be replaced after discovery
+// listed it, so symlinks, devices and files over the limit are refused, and the checks run on the
+// opened file, which nothing can swap between the check and the read.
 pub(crate) fn read_source_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let failed =
         |syscall: &'static str| move |error: io::Error| node::message(&error, syscall, path);

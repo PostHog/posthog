@@ -295,22 +295,33 @@ pub struct Cleaned {
 // its deletion needs the outcome of each: a skipped source may still reference the map. Maps are
 // grouped by canonical path, because two spellings or a symlink can name one file, and each
 // sharing pair holds its own copy of the map, so the fingerprint of any of them marks it as ours.
-pub fn clean_up(targets: &[&Target]) -> Result<Cleaned, String> {
+// Only hog: every file was inside a selected path when hog read it, so a file that resolves outside
+// them now was replaced, such as by a link, and cleanup neither rewrites nor deletes it.
+pub fn clean_up(targets: &[&Target], roots: &[PathBuf]) -> Result<Cleaned, String> {
     let mut warnings = Vec::new();
     let mut maps: Vec<(PathBuf, HashSet<&str>)> = Vec::new();
     let mut places: HashMap<PathBuf, usize> = HashMap::new();
     let mut skipped: HashSet<usize> = HashSet::new();
 
     for target in targets {
+        let stripped = strip_verified_source(target, roots, &mut warnings)?;
         let canonical_map =
             dunce::canonicalize(&target.map_path).unwrap_or_else(|_| target.map_path.clone());
+        if !pair::is_within_roots(roots, &canonical_map) {
+            warnings.push(format!(
+                "Skipping sourcemap deletion for {}: it now resolves to {}, outside the selected paths.",
+                target.map_path.display(),
+                canonical_map.display()
+            ));
+            continue;
+        }
         let place = *places.entry(canonical_map.clone()).or_insert_with(|| {
             maps.push((canonical_map, HashSet::new()));
             maps.len() - 1
         });
         maps[place].1.insert(&target.map_hash);
 
-        if !strip_verified_source(target, &mut warnings)? {
+        if !stripped {
             skipped.insert(place);
         }
     }
@@ -365,13 +376,26 @@ fn verified(
 // A source that needs no change is only read, so it needs no write access. A bundler can replace
 // a file while hog cleans up (write new, rename over the path), so the write goes through a handle
 // that is verified again, and a replacement is never overwritten with old bytes.
-fn strip_verified_source(target: &Target, warnings: &mut Vec<String>) -> Result<bool, String> {
+fn strip_verified_source(
+    target: &Target,
+    roots: &[PathBuf],
+    warnings: &mut Vec<String>,
+) -> Result<bool, String> {
     let reference_range: fn(&str) -> Option<Range<usize>> = match target.kind {
         Kind::Js => js_reference_range,
         Kind::Css => css_removal_range,
         Kind::MapOnly => return Ok(true),
     };
     let path = &target.source_path;
+    let real_path = dunce::canonicalize(path).unwrap_or_else(|_| path.clone());
+    if !pair::is_within_roots(roots, &real_path) {
+        warnings.push(format!(
+            "Skipping cleanup for {}: it now resolves to {}, outside the selected paths.",
+            path.display(),
+            real_path.display()
+        ));
+        return Ok(false);
+    }
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if is_missing(&error) => {
@@ -460,4 +484,66 @@ fn delete_verified_map(
     }
     remove_staged()?;
     Ok(false)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::native;
+    use std::os::unix::fs::symlink;
+
+    const BUNDLE: &str = "main();\n//# sourceMappingURL=a.js.map\n";
+    const MAP: &str = r#"{"version":3,"sources":["src/index.ts"],"names":[],"mappings":"AAAA","debugId":"0DEC47A8FA89B47E64756E2164756E21"}"#;
+
+    // Each outside file holds the bytes hog read from the build, so its fingerprint matches, and
+    // only the roots check keeps cleanup away from it.
+    #[test]
+    fn cleanup_never_follows_a_link_that_replaced_a_file_after_the_read() {
+        let folder = dunce::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("hog-worker-cleanup-{}", uuid::Uuid::new_v4()));
+        let (dist, outside) = (folder.join("dist"), folder.join("outside"));
+        for place in [&dist, &outside] {
+            fs::create_dir_all(place).unwrap();
+        }
+        fs::write(dist.join("app"), native::test_support::compiled_bun_elf()).unwrap();
+        for (name, content) in [("app.map", MAP), ("a.js", BUNDLE), ("a.js.map", MAP)] {
+            fs::write(dist.join(name), content).unwrap();
+        }
+        let roots = vec![dist.clone()];
+        let map_only = pair::read_map_only(&dist.join("app.map"), &roots)
+            .ok()
+            .expect("the map reads alone");
+        let bundle = pair::read_pair(&dist.join("a.js"), None, &roots)
+            .ok()
+            .expect("the bundle reads");
+        let targets = [js_target(&map_only).unwrap(), js_target(&bundle).unwrap()];
+
+        for (name, content) in [("app.map", MAP), ("a.js", BUNDLE)] {
+            fs::write(outside.join(name), content).unwrap();
+            fs::remove_file(dist.join(name)).unwrap();
+            symlink(outside.join(name), dist.join(name)).unwrap();
+        }
+        let cleaned = clean_up(&[&targets[0], &targets[1]], &roots).unwrap();
+
+        assert_eq!(fs::read_to_string(outside.join("app.map")).unwrap(), MAP);
+        assert_eq!(fs::read_to_string(outside.join("a.js")).unwrap(), BUNDLE);
+        assert!(
+            cleaned.deleted_maps.is_empty(),
+            "{:?}",
+            cleaned.deleted_maps
+        );
+        for name in ["app.map", "a.js"] {
+            let target = outside.join(name).display().to_string();
+            assert!(
+                cleaned
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains(&target)),
+                "{name}: {:?}",
+                cleaned.warnings
+            );
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
 }
