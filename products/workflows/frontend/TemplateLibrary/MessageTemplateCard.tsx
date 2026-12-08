@@ -1,10 +1,7 @@
 import './MessageTemplatesGrid.scss'
 
-import { useMemo } from 'react'
-
 import { LemonTag } from '@posthog/lemon-ui'
 
-import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
 import { FallbackCoverImage } from 'lib/components/FallbackCoverImage/FallbackCoverImage'
 import { ObjectTags } from 'lib/components/ObjectTags/ObjectTags'
 import { TZLabel } from 'lib/components/TZLabel'
@@ -26,12 +23,6 @@ export function MessageTemplateCard({
     onTagClick?: (tag: string) => void
 }): JSX.Element {
     const emailHtml = template.content?.email?.html
-    // A library page renders every template at once, so loading their remote images would contact every image host
-    // the moment the page opens. The template's own preview can load them on request.
-    const previewDocument = useMemo(
-        () => (emailHtml ? emailPreviewDocument(emailHtml, { loadRemote: false }) : null),
-        [emailHtml]
-    )
 
     return (
         <div className="cursor-pointer MessageTemplateItem" onClick={onClick} data-attr="message-template-item">
@@ -42,11 +33,10 @@ export function MessageTemplateCard({
                     </div>
                 )}
                 <div className="MessageTemplateItem__preview w-full overflow-hidden grow">
-                    {previewDocument ? (
+                    {emailHtml ? (
                         <iframe
-                            srcDoc={previewDocument}
-                            sandbox=""
-                            referrerPolicy="no-referrer"
+                            srcDoc={emailHtml}
+                            sandbox="allow-same-origin"
                             title="Message template preview"
                             className="MessageTemplateItem__preview-frame border-0 bg-white pointer-events-none"
                         />

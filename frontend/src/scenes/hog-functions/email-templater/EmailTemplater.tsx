@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import { BindLogic, useActions, useAsyncActions, useValues } from 'kea'
 import { ChildFunctionProps, Form } from 'kea-forms'
-import { ReactNode, Suspense, useContext, useEffect, useMemo, useState } from 'react'
+import { ReactNode, Suspense, useContext, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import EmailEditor, { EditorRef } from 'react-email-editor'
 
@@ -25,8 +25,6 @@ import {
     templateReferenceForOption,
 } from 'lib/components/CyclotronJob/cyclotronJobTemplateSuggestionsLogic'
 import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
-import { RemoteImagesButton } from 'lib/components/EmailPreview/RemoteImagesButton'
-import { useRemoteImagesConsent } from 'lib/components/EmailPreview/useRemoteImagesConsent'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { LemonField } from 'lib/lemon-ui/LemonField'
@@ -857,11 +855,6 @@ function EmailContentPreview({ buttonsAt }: { buttonsAt: 'bottom' | 'center' }):
 }
 
 function EmailBodyPreview({ html, text }: { html: string | undefined; text: string | undefined }): JSX.Element {
-    const [loadRemote, setLoadRemote] = useRemoteImagesConsent(html ?? '')
-    const previewDocument = useMemo(
-        () => (html ? emailPreviewDocument(html, { loadRemote }) : html),
-        [html, loadRemote]
-    )
     if (!html && text) {
         return (
             <pre className="ph-no-capture flex-1 min-h-80 m-0 p-4 font-sans text-sm whitespace-pre-wrap wrap-anywhere bg-surface-primary">
@@ -870,25 +863,12 @@ function EmailBodyPreview({ html, text }: { html: string | undefined; text: stri
         )
     }
     return (
-        <>
-            {html ? (
-                // Above the hover overlay, so the button stays reachable while the overlay shows.
-                <div className="relative z-10 flex justify-end px-2 py-1 border-b bg-surface-secondary">
-                    <RemoteImagesButton
-                        loadRemote={loadRemote}
-                        onChange={setLoadRemote}
-                        dataAttr="email-template-preview-load-images"
-                    />
-                </div>
-            ) : null}
-            <iframe
-                srcDoc={previewDocument}
-                sandbox=""
-                referrerPolicy="no-referrer"
-                title="Email template preview"
-                className="flex-1 min-h-80"
-            />
-        </>
+        <iframe
+            srcDoc={html && emailPreviewDocument(html)}
+            sandbox=""
+            title="Email template preview"
+            className="flex-1 min-h-80"
+        />
     )
 }
 

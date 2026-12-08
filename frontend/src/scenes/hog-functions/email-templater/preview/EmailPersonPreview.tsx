@@ -5,8 +5,6 @@ import { IconPencil } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
 import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
-import { RemoteImagesButton } from 'lib/components/EmailPreview/RemoteImagesButton'
-import { useRemoteImagesConsent } from 'lib/components/EmailPreview/useRemoteImagesConsent'
 
 import { countUnresolved, renderEmailPreviewMarked, splitUnresolved, withUnresolvedChips } from './emailPreview'
 import { EmailPreviewPersonBar } from './EmailPreviewPersonBar'
@@ -27,7 +25,6 @@ export function EmailPersonPreview({
     const { previewPerson } = useValues(emailPreviewPersonLogic({ scope }))
     // A text-only email sends without html escaping, so it previews that way too.
     const rendered = renderEmailPreviewMarked(html || text || '', previewPerson, !html)
-    const [loadRemote, setLoadRemote] = useRemoteImagesConsent(rendered)
 
     return (
         <div className="flex flex-col flex-1">
@@ -35,31 +32,21 @@ export function EmailPersonPreview({
                 templates={[html ?? '', text ?? '']}
                 unresolvedCount={countUnresolved(rendered)}
                 actions={
-                    <div className="flex items-center gap-1">
-                        {html ? (
-                            <RemoteImagesButton
-                                loadRemote={loadRemote}
-                                onChange={setLoadRemote}
-                                dataAttr="email-preview-load-images"
-                            />
-                        ) : null}
-                        <LemonButton
-                            size="xsmall"
-                            type="secondary"
-                            icon={<IconPencil />}
-                            onClick={onEdit}
-                            data-attr="email-preview-edit-template"
-                        >
-                            Edit template
-                        </LemonButton>
-                    </div>
+                    <LemonButton
+                        size="xsmall"
+                        type="secondary"
+                        icon={<IconPencil />}
+                        onClick={onEdit}
+                        data-attr="email-preview-edit-template"
+                    >
+                        Edit template
+                    </LemonButton>
                 }
             />
             {html ? (
                 <iframe
-                    srcDoc={emailPreviewDocument(withUnresolvedChips(rendered), { loadRemote })}
+                    srcDoc={emailPreviewDocument(withUnresolvedChips(rendered))}
                     sandbox=""
-                    referrerPolicy="no-referrer"
                     title="Email preview"
                     // The recorder serializes `srcdoc`, and this one holds a real person's values.
                     className="ph-no-capture flex-1 min-h-80"

@@ -3,8 +3,6 @@ import { useMemo, useState } from 'react'
 import { LemonSegmentedButton } from '@posthog/lemon-ui'
 
 import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
-import { RemoteImagesButton } from 'lib/components/EmailPreview/RemoteImagesButton'
-import { useRemoteImagesConsent } from 'lib/components/EmailPreview/useRemoteImagesConsent'
 import { EmailPreviewPerson, renderEmailPreview } from 'scenes/hog-functions/email-templater/preview/emailPreview'
 import { PreviewPerson } from 'scenes/hog-functions/email-templater/preview/emailPreviewPersonLogic'
 
@@ -58,11 +56,7 @@ export function EmailDocumentPreview({
     const [width, setWidth] = useState<keyof typeof WIDTHS>('desktop')
     const person = liquid ? pickedPerson : null
     const preview = useMemo(() => previewHtml(html, liquid, person ?? PREVIEW_PERSON), [html, liquid, person])
-    const [loadRemote, setLoadRemote] = useRemoteImagesConsent(preview.html)
-    const srcDoc = useMemo(
-        () => emailPreviewDocument(withoutLiquidBetweenRows(preview.html), { loadRemote }),
-        [preview.html, loadRemote]
-    )
+    const srcDoc = useMemo(() => emailPreviewDocument(withoutLiquidBetweenRows(preview.html)), [preview.html])
     return (
         <div className="flex flex-col flex-1 min-h-0 gap-2 p-2 bg-surface-secondary">
             <div className="flex items-center gap-2 flex-wrap">
@@ -78,13 +72,6 @@ export function EmailDocumentPreview({
                     ]}
                 />
                 {liquid ? <EmailPreviewPersonPicker person={pickedPerson} onChange={onPersonChange} /> : null}
-                {html ? (
-                    <RemoteImagesButton
-                        loadRemote={loadRemote}
-                        onChange={setLoadRemote}
-                        dataAttr="email-editor-preview-load-images"
-                    />
-                ) : null}
                 <span className="text-xs text-secondary">
                     {!preview.rendered
                         ? 'Variables and conditions show as written. Send a test email to see them filled in.'
@@ -103,7 +90,6 @@ export function EmailDocumentPreview({
                     <iframe
                         title="Email preview"
                         sandbox=""
-                        referrerPolicy="no-referrer"
                         srcDoc={srcDoc}
                         // The recorder serializes `srcdoc`, and with a person picked it holds their values.
                         className="ph-no-capture h-full border bg-white"

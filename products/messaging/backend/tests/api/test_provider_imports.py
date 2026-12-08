@@ -403,7 +403,7 @@ class TestProviderImportsAPI(APIBaseTest):
         ).exists()
 
     @patch.object(provider_key_budget, "PERSON_START_BUDGET", Budget(burst=1, per_hour=1))
-    def test_a_token_has_its_own_budget_apart_from_its_owner_in_the_app(
+    def test_tokens_share_one_budget_apart_from_their_owner_in_the_app(
         self, _mock_client_class: MagicMock, _start_workflow: MagicMock
     ) -> None:
         Integration.objects.create(
@@ -412,12 +412,13 @@ class TestProviderImportsAPI(APIBaseTest):
         ProviderImportRun.objects.for_team(self.team.id).create(
             team=self.team, provider="customerio", steps=["suppressions"], status="queued"
         )
-        token = {
-            "Authorization": f"Bearer {self.create_personal_api_key_with_scopes(['hog_flow:write', 'person:read'])}"
-        }
+        tokens = [
+            {"Authorization": f"Bearer {self.create_personal_api_key_with_scopes(['hog_flow:write', 'person:read'])}"}
+            for _ in range(2)
+        ]
         start = {"provider": "customerio", "steps": ["suppressions"]}
 
-        by_token = [self.client.post(self._url(), start, headers=token).status_code for _ in range(2)]
+        by_token = [self.client.post(self._url(), start, headers=token).status_code for token in tokens]
         in_the_app = self.client.post(self._url(), start)
 
         assert by_token == [409, 429]

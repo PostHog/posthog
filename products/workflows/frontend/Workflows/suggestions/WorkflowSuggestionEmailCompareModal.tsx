@@ -1,9 +1,8 @@
 import { useState } from 'react'
 
-import { LemonModal } from '@posthog/lemon-ui'
+import { LemonButton, LemonModal } from '@posthog/lemon-ui'
 
-import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
-import { RemoteImagesButton } from 'lib/components/EmailPreview/RemoteImagesButton'
+import { emailPreviewDocument } from './suggestionEmailPreview'
 
 function RenderedEmail({
     label,
@@ -67,12 +66,20 @@ export function WorkflowSuggestionEmailCompareModal({
                     : 'The email as it sends now, next to the email with this suggestion applied.'
             }
         >
-            <div className="flex justify-end mb-2">
-                <RemoteImagesButton
-                    loadRemote={loadRemote}
-                    onChange={setLoadRemote}
-                    dataAttr="workflow-suggestion-load-remote-images"
-                />
+            <div className="flex items-center justify-between gap-2 flex-wrap mb-2">
+                <span className="text-secondary">
+                    {loadRemote
+                        ? 'Remote images are loaded.'
+                        : 'Remote images are blocked, so opening this preview does not contact the servers they come from.'}
+                </span>
+                <LemonButton
+                    type="secondary"
+                    size="small"
+                    data-attr="workflow-suggestion-load-remote-images"
+                    onClick={() => setLoadRemote(!loadRemote)}
+                >
+                    {loadRemote ? 'Block remote images' : 'Load remote images'}
+                </LemonButton>
             </div>
             <div className="flex flex-wrap gap-4">
                 {isNewEmail ? (

@@ -51,7 +51,6 @@ export function EmailViewerModal({
                     invocationId={invocationId}
                     actionId={actionId}
                     className="rounded border"
-                    dataAttr="workflow-email-viewer-load-images"
                 />
             )}
         </div>

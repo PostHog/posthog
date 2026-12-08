@@ -19,7 +19,6 @@ from posthog.auth import SessionAuthentication
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
 from posthog.permissions import REQUIRED_LEVEL_ACTIONS, TeamMemberStrictManagementPermission, get_authenticator_scopes
-from posthog.rate_limit import hashed_personal_api_key_for_throttling
 from posthog.scopes.checks import scopes_not_covered
 
 from products.authorization.backend.facade import api as authorization
@@ -271,11 +270,10 @@ _LOCAL_REJECTIONS = frozenset({"unknown_provider", "invalid_steps", "invalid_set
 
 
 def _credential(request: Request) -> str:
-    """Which credential made the request, so a token and its owner signed in to the app spend separate budgets."""
-    authenticator = getattr(request, "successful_authenticator", None)
-    if isinstance(authenticator, SessionAuthentication):
+    """A person in the app and their tokens spend separate budgets. Every token shares one, so a new key buys no more."""
+    if isinstance(getattr(request, "successful_authenticator", None), SessionAuthentication):
         return "session"
-    return f"token:{hashed_personal_api_key_for_throttling(request) or type(authenticator).__name__}"
+    return "token"
 
 
 def _provider_not_reached(error: Exception) -> bool:

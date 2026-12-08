@@ -2,8 +2,8 @@ import { emailPreviewDocument } from './emailPreviewDocument'
 
 const PIXEL = '<img src="https://attacker.example/pixel.gif">'
 
-function preview(html: string, loadRemote = false): Document {
-    return new DOMParser().parseFromString(emailPreviewDocument(html, { loadRemote }), 'text/html')
+function preview(html: string): Document {
+    return new DOMParser().parseFromString(emailPreviewDocument(html), 'text/html')
 }
 
 function policyOf(doc: Document): string | null | undefined {
@@ -25,10 +25,10 @@ describe('emailPreviewDocument', () => {
         ['svg and math markup', `<svg><style>${PIXEL}</style></svg><math><mtext><table><mglyph><style>${PIXEL}`],
         ['a declarative shadow root', `<div><template shadowrootmode="open">${PIXEL}</template></div>`],
         ['a looser policy of its own', `<meta http-equiv="Content-Security-Policy" content="img-src *">${PIXEL}`],
-    ])('puts the blocking policy first in the real head for %s', (_name, html) => {
+    ])('puts the policy first in the real head, with images loading, for %s', (_name, html) => {
         const doc = preview(html)
 
-        expect(policyOf(doc)).toContain('img-src data:;')
+        expect(policyOf(doc)).toContain('img-src data: https:;')
         expect(doc.head.querySelector('base')?.getAttribute('target')).toBe('_blank')
     })
 
@@ -51,9 +51,7 @@ describe('emailPreviewDocument', () => {
             '<div><template shadowrootmode="open"><meta http-equiv="refresh" content="0;url=https://attacker.example/"></template></div>',
         ],
     ])('drops %s, which no policy directive covers', (_name, tag) => {
-        const output = emailPreviewDocument(`<html><head>${tag}</head><body><p>Hi</p>${tag}</body></html>`, {
-            loadRemote: true,
-        })
+        const output = emailPreviewDocument(`<html><head>${tag}</head><body><p>Hi</p>${tag}</body></html>`)
 
         expect(output.match(/attacker\.example/g) ?? []).toHaveLength(tag.includes('<a ') ? 2 : 0)
         expect(preview(tag).querySelectorAll('meta[name="referrer" i]')).toHaveLength(1)
@@ -72,14 +70,6 @@ describe('emailPreviewDocument', () => {
             ])
         }
     )
-
-    it('loads only images once a person asks', () => {
-        const policy = policyOf(preview(PIXEL, true)) ?? ''
-
-        expect(policy).toContain('img-src data: https:;')
-        expect(policy).toContain("style-src 'unsafe-inline';")
-        expect(policy).toContain('font-src data:;')
-    })
 
     it.each([
         [

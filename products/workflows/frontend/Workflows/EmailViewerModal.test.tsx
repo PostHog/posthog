@@ -38,7 +38,7 @@ describe('EmailViewerModal', () => {
 
     afterEach(() => cleanup())
 
-    it('frames the sent email with remote images blocked, and keeps it loaded across tabs', async () => {
+    it('frames the fetched email with its images, and keeps it loaded across tabs', async () => {
         render(
             <Provider>
                 <EmailViewerModal
@@ -58,7 +58,7 @@ describe('EmailViewerModal', () => {
 
         expect(screen.getByTitle('Rendered email')).toBe(email)
         expect(email.getAttribute('src')).toBeNull()
-        expect(email.getAttribute('srcdoc')).toContain('img-src data:;')
+        expect(email.getAttribute('srcdoc')).toContain('img-src data: https:;')
     })
 
     it.each([

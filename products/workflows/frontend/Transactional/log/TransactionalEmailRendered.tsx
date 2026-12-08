@@ -32,12 +32,12 @@ export function TransactionalEmailRendered({ email }: { email: TransactionalEmai
                 <dt className="text-secondary">Subject</dt>
                 <dd className="m-0 font-semibold truncate">{email.subject || '(no subject)'}</dd>
             </dl>
-            <div className="h-[70vh] p-2">
+            <div className="h-[70vh]">
                 <SentEmailFrame
                     workflowId={email.workflow_id}
                     invocationId={email.message_id}
                     actionId={email.action_id}
-                    dataAttr="transactional-email-load-images"
+                    className="block"
                 />
             </div>
         </section>

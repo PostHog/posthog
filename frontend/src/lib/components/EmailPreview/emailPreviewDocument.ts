@@ -1,10 +1,7 @@
-// The policy is the boundary, together with a sandbox that allows nothing. Remote images, stylesheets and fonts stay
-// blocked, so opening a preview can't tell a remote host who looked or whose values the email holds.
-const BLOCKED_POLICY =
-    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"
-// Only after a person asks, and only images: remote stylesheets and fonts stay blocked.
-const IMAGES_POLICY =
-    "default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; base-uri 'none'; form-action 'none'"
+// The policy is the boundary, together with a sandbox that allows nothing. Images, stylesheets and fonts load the way a
+// mail client loads them, and anything an email has no use for, such as a frame, a plugin or a form, stays blocked.
+const PREVIEW_POLICY =
+    "default-src 'none'; style-src 'unsafe-inline' https:; img-src data: https:; font-src data: https:; base-uri 'none'; form-action 'none'"
 
 // No policy directive covers these. A refresh navigates the frame, which a sandbox without allow-scripts already
 // refuses, a connection hint can open a connection to its host, and the email's own referrer policy would replace
@@ -55,7 +52,7 @@ function cleanedEmail(html: string): string {
 }
 
 /**
- * Builds the document a sandboxed email preview frame renders, with remote resources blocked until `loadRemote`.
+ * Builds the document a sandboxed email preview frame renders.
  *
  * The policy is written as the first tag of the final document rather than placed inside the parsed email. The
  * frame's own parser reads it before any of the email's markup, so it lands in the head however that markup is
@@ -63,11 +60,10 @@ function cleanedEmail(html: string): string {
  * The base target opens links in a new tab, which a sandbox without allow-popups refuses, so a click can't navigate
  * the preview.
  */
-export function emailPreviewDocument(html: string, { loadRemote }: { loadRemote: boolean }): string {
+export function emailPreviewDocument(html: string): string {
     const email = cleanedEmail(html)
 
-    const policy = loadRemote ? IMAGES_POLICY : BLOCKED_POLICY
-    const head = `<meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer"><base target="_blank">`
+    const head = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_POLICY}"><meta name="referrer" content="no-referrer"><base target="_blank">`
     const doctype = LEADING_DOCTYPE.exec(email)?.[0] ?? ''
     return doctype + head + email.slice(doctype.length)
 }

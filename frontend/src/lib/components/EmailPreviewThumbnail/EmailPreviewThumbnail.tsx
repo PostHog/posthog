@@ -1,6 +1,3 @@
-import { useMemo } from 'react'
-
-import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
 import { cn } from 'lib/utils/css-classes'
 
 // Email designs are laid out for a 600px canvas. Each size renders that canvas and scales it to its width,
@@ -20,15 +17,11 @@ export interface EmailPreviewThumbnailProps {
 
 /** A scaled-down, non-interactive render of an email, for composer attachments and picker cards. */
 export function EmailPreviewThumbnail({ html, title, size, className }: EmailPreviewThumbnailProps): JSX.Element {
-    // A canvas or picker renders many thumbnails at once, some filled in with a person's values, so loading their
-    // remote images would contact every image host the moment the page opens.
-    const previewDocument = useMemo(() => emailPreviewDocument(html, { loadRemote: false }), [html])
     return (
         <span className={cn('block shrink-0 overflow-hidden bg-white', SIZE_CLASSES[size], className)}>
             <iframe
-                srcDoc={previewDocument}
+                srcDoc={html}
                 sandbox=""
-                referrerPolicy="no-referrer"
                 title={title}
                 // The framed email is decorative: its own links would otherwise be tab stops with no
                 // visible focus at this scale, and `pointer-events-none` covers the mouse only.
