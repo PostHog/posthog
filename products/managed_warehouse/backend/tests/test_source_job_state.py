@@ -178,3 +178,37 @@ class TestManagedWarehouseSourceJobState(TestCase):
         )
 
         assert counts == []
+
+    def test_shadow_registration_rows_reach_no_reader(self) -> None:
+        finished_at = datetime(2026, 7, 14, 9, tzinfo=UTC)
+        record_source_job_state(
+            self._update(
+                workflow_type=ManagedWarehouseSourceJobWorkflow.REGISTER,
+                status=ManagedWarehouseSourceJobStatus.COMPLETED,
+                attempt_id="primary",
+                started_at=finished_at - timedelta(hours=1),
+                finished_at=finished_at - timedelta(minutes=30),
+            )
+        )
+        for status in (ManagedWarehouseSourceJobStatus.RUNNING, ManagedWarehouseSourceJobStatus.FAILED):
+            record_source_job_state(
+                self._update(
+                    workflow_type=ManagedWarehouseSourceJobWorkflow.REGISTER_GIGAHOG,
+                    status=status,
+                    attempt_id=f"shadow-{status.value}",
+                    started_at=finished_at,
+                    finished_at=finished_at if status == ManagedWarehouseSourceJobStatus.FAILED else None,
+                )
+            )
+
+        [state] = list_latest_source_jobs(team_id=self.team.id, schema_ids=[self.schema_id])
+        counts = count_finished_source_jobs_by_day(
+            team_id=self.team.id,
+            schema_ids=[self.schema_id],
+            start=datetime(2026, 7, 14, tzinfo=UTC),
+            end=datetime(2026, 7, 15, tzinfo=UTC),
+            tz=UTC,
+        )
+
+        assert state.workflow_type == ManagedWarehouseSourceJobWorkflow.REGISTER
+        assert [(c.completed, c.failed) for c in counts] == [(1, 0)]

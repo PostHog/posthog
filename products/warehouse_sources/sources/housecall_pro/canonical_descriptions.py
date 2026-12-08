@@ -113,6 +113,15 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "name": "Display name of the job type.",
         },
     },
+    "lead_sources": {
+        "description": "Lead sources available in the account, used to record how customers, leads, jobs, and estimates were acquired.",
+        "docs_url": "https://docs.housecallpro.com/docs/housecall-public-api",
+        "columns": {
+            "id": "Unique identifier for the lead source.",
+            "name": "Name of the lead source.",
+            "editable": "Whether the lead source can be updated. Only editable lead sources can be renamed.",
+        },
+    },
     "pipeline_statuses": {
         "description": "Pipeline statuses configured for leads, jobs, and estimates. Empty when the account has no pipeline enabled.",
         "docs_url": "https://docs.housecallpro.com/docs/housecall-public-api",
@@ -155,6 +164,19 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "order_index": "Position of the line item on the job.",
             "service_item_id": "Identifier of the price book or marketplace item the line item comes from.",
             "service_item_type": "Source of the service item: market_place, organizational, or pricebook_material.",
+        },
+    },
+    "job_input_materials": {
+        "description": "Materials recorded as used on each job, with part numbers, quantities, and unit costs.",
+        "docs_url": "https://docs.housecallpro.com/docs/housecall-public-api",
+        "columns": {
+            "uuid": "Unique identifier for the job input material.",
+            "job_id": "Identifier of the job the material was used on.",
+            "name": "Name of the material.",
+            "description": "Description of the material.",
+            "part_number": "Part number of the material.",
+            "unit_cost": "Cost per unit, in cents.",
+            "quantity": "Quantity of the material used on the job.",
         },
     },
 }

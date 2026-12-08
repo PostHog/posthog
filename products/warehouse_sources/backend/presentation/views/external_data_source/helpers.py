@@ -39,6 +39,7 @@ from products.warehouse_sources.backend.facade.source_config import (
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore, UnreadableSourceInputsError
 from products.warehouse_sources.backend.facade.source_management import (
     DATABASE_HOST_NOT_ALLOWED_GUIDANCE,
+    NEW_SOURCE_TYPE_PAUSED_MESSAGE,
     SOURCE_TYPE_PAUSED_MESSAGE,
     AnySource,
     Config,
@@ -157,11 +158,12 @@ class SourceTypePausedAPIError(APIException):
     default_code = "source_type_paused"
 
 
-def refuse_if_source_type_paused(team_id: int, source_type: object) -> None:
+def refuse_if_source_type_paused(team_id: int, source_type: object, *, new_source: bool = False) -> None:
     """Refuse a request that would connect to a source of a type `warehouse-sources-paused` pauses.
 
     The submitted name is resolved to its registry key first, because the endpoints accept other
-    spellings of a type and the flag matches the registry key.
+    spellings of a type and the flag matches the registry key. With `new_source`, the message says
+    that setup is paused, because a source that does not exist yet has no syncs or data to keep.
     """
     if not isinstance(source_type, str) or not source_type:
         return
@@ -170,7 +172,7 @@ def refuse_if_source_type_paused(team_id: int, source_type: object) -> None:
     except ValueError:
         return
     if is_source_type_paused(team_id, str(source_key)):
-        raise SourceTypePausedAPIError()
+        raise SourceTypePausedAPIError(NEW_SOURCE_TYPE_PAUSED_MESSAGE if new_source else None)
 
 
 def _exception_text(error: Exception) -> str:

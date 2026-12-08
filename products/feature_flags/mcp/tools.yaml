@@ -41,6 +41,11 @@ tools:
             Use `update-feature-flag` to change an existing flag. Check the key first:
             `feature-flag-get-definition-by-key` when you already have the exact key it will use, `feature-flag-get-all`
             when you only know part of the key or the name.
+
+
+            A new flag needs at least one release condition, so `filters.groups` cannot be empty. To create a flag that
+            serves nobody yet, send one condition with no properties and a 0% rollout: `{"groups": [{"properties": [],
+            "rollout_percentage": 0}]}`.
         include_params:
             - key
             - name
@@ -389,6 +394,11 @@ tools:
             Use it to compare a past version with the current flag before restoring it with
             `feature-flag-restore-version`. Returns 400 for a flag with encrypted payloads, 404 for a version above the
             current one, and 422 when the activity log is missing entries needed to rebuild that version.
+
+
+            `version_number` is required. To read the current version, or to check that nobody changed the flag since
+            you read it, call `feature-flag-get-definition` and compare its `version`. To find out when a change was
+            made, use `feature-flags-activity-retrieve`.
         param_overrides:
             id:
                 cast: string-int
@@ -397,6 +407,10 @@ tools:
                     - flag_id
                     - feature_flag_id
                     - featureFlagId
+            version_number:
+                cast: string-int
+                aliases:
+                    - version
     feature-flag-restore:
         operation: feature_flags_partial_update
         enabled: true

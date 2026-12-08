@@ -154,8 +154,15 @@ class TestPagination:
             ("feedback_records", "2026-03-04T00:00:00Z"),
             ("external_users", "2026-03-04T00:00:00Z"),
             ("external_accounts", "2026-03-04T00:00:00Z"),
+            ("segments", "2026-03-04T00:00:00Z"),
+            ("segmented_values", "2026-03-04T00:00:00Z"),
+            ("internal_statuses", "2026-03-04T00:00:00Z"),
+            ("product_areas", "2026-03-04T00:00:00Z"),
             ("categories", None),
             ("teams", None),
+            ("importance_scores", None),
+            ("importance_responses", None),
+            ("internal_status_updates", None),
         ]
     )
     def test_endpoint_reads_its_own_path_and_response_key(self, endpoint: str, expected_filter: str | None) -> None:
