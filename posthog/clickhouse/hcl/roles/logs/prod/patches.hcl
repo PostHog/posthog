@@ -55,4 +55,11 @@ SQL
       remote_table    = "trace_attributes"
     }
   }
+  patch_table "trace_attributes2_distributed" {
+    engine "distributed" {
+      cluster_name    = "logs"
+      remote_database = "posthog"
+      remote_table    = "trace_attributes2"
+    }
+  }
 }

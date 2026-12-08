@@ -10191,6 +10191,13 @@
   
   '''
 # ---
+# name: test_create_table_query[trace_attributes2_distributed]
+  '''
+  
+  CREATE TABLE IF NOT EXISTS posthog_test.trace_attributes2_distributed AS posthog_test.trace_attributes2 ENGINE = Distributed('posthog_single_shard', 'posthog_test', 'trace_attributes2')
+  
+  '''
+# ---
 # name: test_create_table_query[trace_attributes]
   '''
   
