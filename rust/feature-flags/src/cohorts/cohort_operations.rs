@@ -313,6 +313,9 @@ impl Cohort {
                     } else {
                         return Err(FlagError::CohortFiltersParsingError);
                     }
+                } else if filter.prop_type == PropertyType::AccountCustomProperty {
+                    // Evaluation treats an account leaf as an unsupported leaf, so count it as one.
+                    common_metrics::inc(COHORT_UNSUPPORTED_FILTER_COUNTER, &[], 1);
                 }
             }
             // A known filter type (e.g. `cohort`) that's otherwise malformed, such as a
