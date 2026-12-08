@@ -192,27 +192,48 @@ class TestEvaluateSessionRisk(BaseTest):
                 "customer_network_only",
                 IMPOSSIBLE_TRAVEL_CTX,
                 False,
+                True,
                 RiskFlags(True, True, True),
                 RiskTier.NONE,
                 "step_up",
             ),
-            # A staff session ends on any single anomaly, with every rollout flag off.
+            # A staff session on Cloud ends on any single anomaly, with every rollout flag off.
             (
                 "staff_network_only",
                 IMPOSSIBLE_TRAVEL_CTX,
+                True,
                 True,
                 RiskFlags(False, False, False),
                 RiskTier.HIGH,
                 "session_ended",
             ),
-            ("staff_device_only", UA_CHANGE_CTX, True, RiskFlags(False, False, False), RiskTier.HIGH, "session_ended"),
+            (
+                "staff_device_only",
+                UA_CHANGE_CTX,
+                True,
+                True,
+                RiskFlags(False, False, False),
+                RiskTier.HIGH,
+                "session_ended",
+            ),
+            # A self-hosted install sends this telemetry to PostHog's project, so its staff follow the flags.
+            (
+                "staff_self_hosted",
+                IMPOSSIBLE_TRAVEL_CTX,
+                True,
+                False,
+                RiskFlags(True, True, True),
+                RiskTier.NONE,
+                "step_up",
+            ),
         ]
     )
     def test_single_axis_anomaly_ends_only_a_staff_session(
-        self, _name, ctx, is_staff, flags, expected_tier, expected_action
+        self, _name, ctx, is_staff, cloud, flags, expected_tier, expected_action
     ):
         request = self._authed_request_with_baseline(self._make_user(is_staff=is_staff))
         with (
+            self.is_cloud(cloud),
             patch("posthog.session.risk.current_request_context", return_value=ctx),
             patch("posthog.session.risk.risk_flags", return_value=flags),
             patch("posthog.session.risk.posthoganalytics.capture") as mock_capture,
@@ -220,7 +241,7 @@ class TestEvaluateSessionRisk(BaseTest):
             tier = evaluate_session_risk(request)
 
         self.assertEqual(tier, expected_tier)
-        self.assertEqual(request.session.get("step_up_required", False), not is_staff)
+        self.assertEqual(request.session.get("step_up_required", False), expected_action == "step_up")
         props = mock_capture.call_args.kwargs["properties"]
         self.assertEqual(props["tier"], RiskTier.MEDIUM.name)
         self.assertTrue(props["enforced"])
@@ -280,7 +301,7 @@ class TestEvaluateSessionRisk(BaseTest):
     def test_concurrent_requests_emit_once(self, _flags, mock_capture, _ctx):
         # Parallel requests each hold their own copy of the session, so dedup state kept there is read
         # before any of them writes and every one emits. The marker has to be shared for a burst of
-        # requests to count as one detection.
+        # requests to count as one detection and one enforcement.
         user = self._make_user()
         key = self._login_session(user)
         self._seed_baseline(key)
@@ -289,10 +310,12 @@ class TestEvaluateSessionRisk(BaseTest):
         # rather than sequential.
         first.session.get(SESSION_KEY), second.session.get(SESSION_KEY)
 
-        evaluate_session_risk(first)
-        evaluate_session_risk(second)
+        with patch("posthog.session.risk.posthoganalytics.default_client") as mock_client:
+            evaluate_session_risk(first)
+            evaluate_session_risk(second)
 
         mock_capture.assert_called_once()
+        mock_client.metrics.count.assert_called_once()
 
     @patch("posthog.session.risk.posthoganalytics.capture")
     @patch("posthog.session.risk.risk_flags", return_value=RiskFlags(True, True, True))
@@ -322,17 +345,19 @@ class TestEvaluateSessionRisk(BaseTest):
     @patch("posthog.session.risk.current_request_context", return_value=UA_CHANGE_CTX)
     @patch("posthog.session.risk.posthoganalytics.capture")
     def test_step_up_applied_when_enabled_after_report_only(self, mock_capture, _ctx):
-        # Enabling step-up mid-session must enforce an already-flagged session even though the
-        # identical anomaly's telemetry is deduped within the cooldown: enforcement is independent
-        # of the emit gate, otherwise a rollout flip leaves flagged sessions unenforced for an hour.
+        # Enabling step-up mid-session must enforce an already-flagged session inside the cooldown,
+        # otherwise a rollout flip leaves flagged sessions unenforced for an hour. The new action
+        # re-emits once, so alerting sees the change instead of the earlier report-only event.
         request = self._authed_request_with_baseline(self._make_user())
         with patch("posthog.session.risk.risk_flags", return_value=RiskFlags(True, False, False)):
             evaluate_session_risk(request)  # report-only: emits telemetry, sets no step-up
         self.assertNotIn("step_up_required", request.session)
         with patch("posthog.session.risk.risk_flags", return_value=RiskFlags(True, True, False)):
             evaluate_session_risk(request)  # step-up now enabled, same anomaly within cooldown
+            evaluate_session_risk(request)  # same anomaly and action again: deduped
         self.assertTrue(request.session.get("step_up_required"))
-        mock_capture.assert_called_once()  # telemetry stays deduped
+        actions = [call.kwargs["properties"]["action"] for call in mock_capture.call_args_list]
+        self.assertEqual(actions, ["none", "step_up"])
 
     @patch("posthog.session.risk.current_request_context", return_value=IMPOSSIBLE_TRAVEL_CTX)
     @patch("posthog.session.risk.posthoganalytics.capture")
