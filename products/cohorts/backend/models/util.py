@@ -660,14 +660,23 @@ def _selects_distinct_id_only(select_query: ast.SelectQuery) -> bool:
     return "distinct_id" in columns and not any(name in columns for name in ("person_id", "actor_id", "id"))
 
 
-def _cohort_actor_query(cohort_query: dict, *, team: Team) -> tuple[ast.SelectQuery | ast.SelectSetQuery, bool]:
-    """The cohort's source query rewritten to select one actor column, and whether that column is a distinct ID."""
+def _cohort_actor_query(
+    cohort_query: dict, context: HogQLContext, *, team: Team, user: User | None = None
+) -> tuple[ast.SelectQuery | ast.SelectSetQuery, bool]:
+    """The cohort's source query rewritten to select one actor column, and whether that column is a distinct ID.
+
+    The runner builds the query as `user`. Some sources, such as account users, need a user to build at all.
+    `context` gets the runner's cohort modifiers, so that its compile reads cohorts as the runner would.
+    """
     from posthog.hogql_queries.query_runner import get_query_runner
 
     # The stored query (and any insight query nested in its source) may predate the current schema
     query_dict = upgrade(_sanitize_query_for_cohort(cohort_query))
 
-    query = get_query_runner(query_dict, team=team, limit_context=LimitContext.COHORT_CALCULATION).to_query()
+    runner = get_query_runner(query_dict, team=team, limit_context=LimitContext.COHORT_CALCULATION, user=user)
+    query = runner.to_query()
+    context.modifiers.inCohortVia = runner.modifiers.inCohortVia
+    context.modifiers.inlineCohortCalculation = runner.modifiers.inlineCohortCalculation
 
     uses_distinct_id = False
     uses_actor_id = False
@@ -740,7 +749,7 @@ def _cohort_actor_query(cohort_query: dict, *, team: Team) -> tuple[ast.SelectQu
 def print_cohort_hogql_query(cohort: Cohort, hogql_context: HogQLContext, *, team: Team) -> str:
     if not cohort.query:
         raise ValueError("Cohort has no query")
-    query, uses_distinct_id = _cohort_actor_query(cast(dict, cohort.query), team=team)
+    query, uses_distinct_id = _cohort_actor_query(cast(dict, cohort.query), hogql_context, team=team)
 
     hogql_context.enable_select_queries = True
     hogql_context.limit_top_select = False
@@ -1426,9 +1435,8 @@ def hidden_reads_in_cohort_query(query: dict, *, team: Team, user: User) -> set[
     from products.access_control.backend.facade.user_access_control import UserAccessControlError  # noqa: PLC0415
 
     context = HogQLContext(team_id=team.pk, team=team, user=user, enable_select_queries=True)
-    create_default_modifiers_for_team(team, context.modifiers)
     try:
-        query_node, _ = _cohort_actor_query(query, team=team)
+        query_node, _ = _cohort_actor_query(query, context, team=team, user=user)
         _, prepared = prepare_and_print_ast(query_node, context=context, dialect="clickhouse")
     except TableAccessDeniedError as e:
         return {e.table_name}

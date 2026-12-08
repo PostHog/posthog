@@ -501,6 +501,38 @@ class TestCohortUtils(BaseTest):
             },
         )
 
+    def test_print_cohort_hogql_query_applies_team_modifiers(self):
+        self.team.modifiers = {"inCohortVia": "leftjoin_conjoined", "inlineCohortCalculation": "always"}
+        self.team.save()
+        source = Cohort.objects.create(
+            team=self.team,
+            name="Source",
+            filters={
+                "properties": {
+                    "type": "OR",
+                    "values": [{"type": "person", "key": "email", "operator": "is_set", "value": "is_set"}],
+                }
+            },
+        )
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Actors",
+            is_static=True,
+            query={
+                "kind": "ActorsQuery",
+                "source": {
+                    "kind": "HogQLQuery",
+                    "query": f"SELECT id AS actor_id FROM persons WHERE id IN COHORT {source.pk}",
+                },
+            },
+        )
+
+        sql = print_cohort_hogql_query(
+            cohort, HogQLContext(team_id=self.team.id, enable_select_queries=True), team=self.team
+        )
+
+        self.assertNotIn("cohortpeople", sql)
+
     def test_print_cohort_hogql_query_includes_settings(self):
         """Test that cohort queries include HogQL global settings"""
         # The settings come from the printer, so any actors-shaped cohort query reaches them.
@@ -733,7 +765,7 @@ class TestCohortUtils(BaseTest):
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True)
 
         # Mock get_query_runner to return a mock runner with our UNION query
-        def mock_get_query_runner(query, team, limit_context=None):
+        def mock_get_query_runner(query, team, limit_context=None, user=None):
             mock_runner = MagicMock()
             # Create a UNION with mixed ID types
             # First SELECT returns person_id, second SELECT returns distinct_id
@@ -788,7 +820,7 @@ class TestCohortUtils(BaseTest):
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True)
 
         # Mock get_query_runner to return a query with no recognizable ID columns
-        def mock_get_query_runner(query, team, limit_context=None):
+        def mock_get_query_runner(query, team, limit_context=None, user=None):
             mock_runner = MagicMock()
             # SELECT with only non-ID columns
             select_query = ast.SelectQuery(
@@ -833,7 +865,7 @@ class TestCohortUtils(BaseTest):
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True)
 
         # Mock get_query_runner to return a query with explicit distinct_id column
-        def mock_get_query_runner(query, team, limit_context=None):
+        def mock_get_query_runner(query, team, limit_context=None, user=None):
             mock_runner = MagicMock()
             # Query with explicit distinct_id column (not SELECT *)
             select_query = ast.SelectQuery(
@@ -993,7 +1025,7 @@ class TestCohortUtils(BaseTest):
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True)
 
         # Mock get_query_runner to return a query with SELECT * from a table without known ID handling
-        def mock_get_query_runner(query, team, limit_context=None):
+        def mock_get_query_runner(query, team, limit_context=None, user=None):
             mock_runner = MagicMock()
             # SELECT * from a table that's not events or persons should raise an error
             select_query = ast.SelectQuery(
@@ -1349,7 +1381,7 @@ class TestCohortUtils(BaseTest):
         )
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True)
 
-        def mock_get_query_runner(query, team, limit_context=None):
+        def mock_get_query_runner(query, team, limit_context=None, user=None):
             mock_runner = MagicMock()
             mock_runner.to_query.return_value = cast(
                 ast.SelectQuery,
