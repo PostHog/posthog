@@ -801,6 +801,8 @@ class PropertyType(Type):
     joined_subquery_field_name: Optional[str] = field(default=None, init=False)
     # That field holds the property's JSON text, serialized inside the subquery, so the printer must not serialize it again.
     joined_subquery_json_text: bool = field(default=False, init=False)
+    # `exported_properties` narrowed the column to a map from each key read to that key's JSON text.
+    from_map: bool = field(default=False, init=False)
 
     def get_child(self, name: str | int, context: HogQLContext) -> Type:
         return PropertyType(chain=[*self.chain, name], field_type=self.field_type)
@@ -1056,6 +1058,8 @@ class PropertyAccess(Expr):
     keys: list[str | int]
     # Carried over from `PropertyType.as_json`: a JSON function rewrite asked for the key's JSON text.
     as_json: bool = False
+    # Carried over from `PropertyType.from_map`: `expr` is a map from each key read to that key's JSON text.
+    from_map: bool = False
 
 
 @dataclass(frozen=False, kw_only=True, slots=True)

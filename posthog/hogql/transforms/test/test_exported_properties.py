@@ -119,6 +119,24 @@ class TestExportedProperties(BaseTest):
                 "count()",
             ),
             (
+                "bracket_key_as_a_select_column",
+                f"WITH e AS {STAR_EVENTS} SELECT properties['email'] FROM e",
+                f"WITH e AS (SELECT {EMAIL_MAP} AS properties",
+                "JSONExtractRaw(e.properties['email'])",
+            ),
+            (
+                "function_column_read_through_a_star",
+                f"WITH e AS {STAR_EVENTS}, agg AS (SELECT uniq(properties['email']) FROM e) SELECT * FROM agg",
+                f"WITH e AS (SELECT {EMAIL_MAP} AS properties",
+                "JSONExtractRaw(e.properties['email']), ''), 'null'), '^\"|\"$', '')) AS `uniq(properties.email)`",
+            ),
+            (
+                "position_under_a_key",
+                f"SELECT properties.arr[1] FROM {STAR_EVENTS}",
+                "map('arr', JSONExtractRaw(events.properties, 'arr')) AS properties",
+                "JSONExtractRaw(properties['arr'], 1)",
+            ),
+            (
                 "eight_chained_ctes",
                 f"WITH c1 AS {STAR_EVENTS}, "
                 + ", ".join(f"c{n} AS (SELECT * FROM c{n - 1})" for n in range(2, 9))
@@ -174,7 +192,7 @@ class TestExportedProperties(BaseTest):
                 "SELECT a.email FROM (SELECT properties AS a, properties AS b FROM events UNION ALL SELECT properties AS b, properties AS a FROM events)",
             ),
             ("query_output", "SELECT properties FROM (SELECT properties FROM events)"),
-            ("read_by_position", f"SELECT properties.arr[1] FROM {STAR_EVENTS}"),
+            ("read_by_position", f"WITH e AS {STAR_EVENTS} SELECT properties[1] FROM e"),
             ("native_flag_map", "SELECT properties.$feature_flags FROM (SELECT properties FROM events)", True),
         ]
     )
@@ -218,10 +236,25 @@ class TestExportedProperties(BaseTest):
         with override_instance_config("HOGQL_PROPERTIES_NARROWING_ENABLED", True):
             assert "map('email', " in self._print(select, native=native)
 
-    def test_native_export_reads_one_subcolumn(self) -> None:
-        printed = self._print(f"SELECT properties.utm_source FROM {STAR_EVENTS}", native=True)
-        assert "map('utm_source', " in printed, printed
-        assert "toJSONString(events.properties.utm_source)" in printed, printed
+    @parameterized.expand(
+        [
+            ("dot_key", f"SELECT properties.utm_source FROM {STAR_EVENTS}", ["utm_source"]),
+            (
+                "bracket_keys_in_aggregates_over_a_windowed_cte",
+                "WITH ranked AS (SELECT *, row_number() OVER (PARTITION BY properties.email ORDER BY timestamp) AS rn "
+                "FROM events WHERE properties.utm_source = 'google'), "
+                "first_rows AS (SELECT * FROM ranked WHERE rn = 1) "
+                "SELECT uniq(properties['email']), countIf(properties['plan'] = 'paid'), "
+                "max(lower(toString(properties['amount']))) FROM first_rows",
+                ["amount", "email", "plan"],
+            ),
+        ]
+    )
+    def test_native_export_reads_only_the_subcolumns(self, _name: str, select: str, keys: list[str]) -> None:
+        printed = self._print(select, native=True)
+        assert f"map('{keys[0]}', " in printed, printed
+        for key in keys:
+            assert f"toJSONString(events.properties.{key})" in printed, printed
         assert "JSONExtractKeysAndValuesRaw" not in printed, printed
 
     @parameterized.expand(
@@ -250,7 +283,9 @@ class TestExportedProperties(BaseTest):
             team=self.team, name="amount", property_type=PropertyType.Numeric, type=PropertyDefinition.Type.EVENT
         )
         printed = self._print(f"SELECT sum(toFloatOrZero(properties.amount)) FROM {STAR_EVENTS}")
-        assert "toFloat64OrZero(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(properties['amount'])" in printed, printed
+        assert (
+            "toFloat64OrZero(toString(replaceRegexpAll(nullIf(nullIf(JSONExtractRaw(properties['amount'])" in printed
+        ), printed
         assert "'Float64'" not in printed, printed
 
     def test_hogql_dialect_keeps_the_blob(self) -> None:
@@ -268,7 +303,11 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
             ("2024-01-02T10:00:00", "$pageview", {"utm_source": "google", "amount": 2, "email": "a@example.com"}),
             ("2024-01-02T11:00:00", "$pageview", {"utm_source": "", "amount": "7.5", "email": None}),
             ("2024-01-03T10:00:00", "$pageview", {"amount": None, "nested": {"a": {"b": "deep"}}}),
-            ("2024-01-03T11:00:00", "signup", {"utm_source": "bing", "n": 1.50, "t": True}),
+            (
+                "2024-01-03T11:00:00",
+                "signup",
+                {"utm_source": "bing", "n": 1.50, "t": True, "tags": ["a", "b"], "": "x"},
+            ),
             ("2024-01-03T12:00:00", "signup", {"utm_source": 'say "hi"\\now', "email": "b@example.com"}),
             (
                 "2024-01-03T13:00:00",
@@ -334,6 +373,32 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
                 f"WITH e AS {STAR_EVENTS} SELECT properties.email FROM e ORDER BY 1",
             ),
             (
+                "bracket_keys_in_aggregates_over_a_windowed_cte",
+                "WITH ranked AS (SELECT *, row_number() OVER (PARTITION BY properties.utm_source ORDER BY timestamp DESC) AS rn "
+                "FROM events WHERE properties.amount IS NOT NULL), "
+                "latest AS (SELECT * FROM ranked WHERE rn = 1) "
+                "SELECT uniq(properties['email']), countIf(properties['utm_source'] = 'google'), "
+                "max(lower(toString(properties['amount']))) FROM latest",
+            ),
+            (
+                "star_over_unnamed_function_columns",
+                f"WITH e AS {STAR_EVENTS}, agg AS (SELECT uniq(properties.email), max(lower(properties['utm_source'])) FROM e) "
+                "SELECT * FROM agg",
+            ),
+            (
+                "function_column_around_a_subquery_export",
+                "SELECT * FROM (SELECT toString((SELECT count() FROM (SELECT properties FROM events))))",
+            ),
+            (
+                "tuple_element_named_after_a_function_column",
+                "WITH e AS (SELECT properties FROM events) "
+                "SELECT tupleElement((SELECT uniq(properties.email), 1 AS n FROM e), 'uniq(properties.email)', 0)",
+            ),
+            (
+                "position_under_a_key",
+                f"WITH e AS {STAR_EVENTS} SELECT properties.tags[1], properties['tags'][2] FROM e WHERE event = 'signup' ORDER BY 1, 2",
+            ),
+            (
                 "union_branches",
                 "SELECT properties.email FROM (SELECT properties FROM events UNION ALL SELECT properties FROM events) ORDER BY 1",
             ),
@@ -352,6 +417,19 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
             (
                 "flag_map_read",
                 f"SELECT count() FROM {STAR_EVENTS} WHERE properties.$feature_flags IS NULL",
+            ),
+            (
+                "bracket_key_as_a_select_column",
+                "WITH e AS (SELECT * FROM events) SELECT properties['email'] FROM e ORDER BY 1",
+            ),
+            (
+                "bracket_read_of_the_empty_key",
+                "WITH e AS (SELECT * FROM events) SELECT properties[''] FROM e WHERE event = 'signup' ORDER BY 1",
+            ),
+            (
+                "bracket_key_named_like_the_column_beside_a_star",
+                "WITH e AS (SELECT * FROM events), b AS (SELECT properties['properties'], * FROM e) "
+                "SELECT properties.email FROM b ORDER BY 1",
             ),
             (
                 "enclosing_query_over_the_narrowed_one",

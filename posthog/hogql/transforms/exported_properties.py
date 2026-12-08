@@ -11,7 +11,8 @@ instead, under the same name:
 On the native JSON events table the exported blob is a document rebuilt per row from every stored property, and the
 reader parses that text again; the map reads one subcolumn per key instead. The column keeps its name, so a select that
 passes it through to its own reader needs no change, and a reader looks a key up in the map where it extracted it from
-the blob before.
+the blob before. The read itself stays in place with its property type marked `from_map`, which the ClickHouse printer
+renders as the lookup, so the passes in between and the HogQL text of the read are the ones of a blob read.
 
 The map holds each key's JSON text as `JSONExtractRaw(blob, key)` returned it. On the native table the property
 resolution pass supplies that text from the key's own stored column (`stored_key_json_text`), or declines when no single
@@ -21,12 +22,14 @@ NULL and decodes escapes. The reader's own extract stays around the lookup, so a
 then NULL.
 
 A blob stays a blob when any reader reads it whole (`SELECT properties`, `JSONHas(properties, k)`, a DISTINCT, GROUP BY
-or ORDER BY on the column, a bare alias reference), when the resolution pass declines a key a native reader asks for, or
-when any column that carries the same value cannot be narrowed: the columns a blob passes through and the branches of a
-UNION ALL form one group, decided together. The decision runs on the reads `ProjectionPushdownOptimizer` collected,
-after it pruned.
+or ORDER BY on the column, a bare alias reference), when the resolution pass declines a key a native reader asks for,
+or when any column that carries the same value cannot be narrowed: the columns a blob passes through and the branches
+of a UNION ALL form one group, decided together. An export inside an unaliased function column keeps the blob too,
+because the narrowed export would change the text that names the column. The decision runs on the reads
+`ProjectionPushdownOptimizer` collected, after it pruned.
 """
 
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 from posthog.hogql import ast
@@ -34,8 +37,7 @@ from posthog.hogql.compilation import compilation_budget
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.models import StringJSONDatabaseField
 from posthog.hogql.database.schema.events import EventsTable
-from posthog.hogql.database.schema.util.null_sentinels import null_if_sentinels
-from posthog.hogql.visitor import clone_expr
+from posthog.hogql.visitor import TraversingVisitor, clone_expr
 
 if TYPE_CHECKING:
     from posthog.hogql.transforms.projection_pushdown import ProjectionPushdownOptimizer, SubqueryNode
@@ -43,23 +45,11 @@ if TYPE_CHECKING:
 _MAP_TYPE_NAME = "Map(String, Nullable(String))"
 
 
-def narrow_exported_properties(optimizer: "ProjectionPushdownOptimizer", context: HogQLContext) -> None:
+def narrow_exported_properties(
+    optimizer: "ProjectionPushdownOptimizer", context: HogQLContext, root: "SubqueryNode"
+) -> None:
     """Mutates the optimized query in place."""
-    _ExportedPropertiesNarrower(optimizer, context).run()
-
-
-def document_key_extract(document: ast.Expr, chain: list[str | int]) -> ast.Expr:
-    """The key's raw JSON text with the quotes trimmed, as the printer renders a property read of a text document."""
-    extract = ast.Call(
-        name="JSONExtractRaw",
-        args=[document, *(ast.Constant(value=key) for key in chain)],
-        type=ast.StringType(nullable=False),
-    )
-    return ast.Call(
-        name="replaceRegexpAll",
-        args=[null_if_sentinels(extract), ast.Constant(value='^"|"$'), ast.Constant(value="")],
-        type=ast.StringType(nullable=True),
-    )
+    _ExportedPropertiesNarrower(optimizer, context, root).run()
 
 
 def _map_type() -> ast.MapType:
@@ -86,7 +76,7 @@ def _key_json_text(source: ast.Field, key: str, context: HogQLContext) -> ast.Ex
 def _column_name(expr: ast.Expr) -> str | None:
     if isinstance(expr, ast.Alias):
         return expr.alias
-    if isinstance(expr, ast.Field) and expr.chain:
+    if isinstance(expr, ast.Field) and expr.chain and not isinstance(expr.type, ast.PropertyType):
         return str(expr.chain[-1])
     return None
 
@@ -97,10 +87,37 @@ def _unwrap_aliases(expr: ast.Expr) -> ast.Expr:
     return expr
 
 
+class _FunctionColumnSelects(TraversingVisitor):
+    """Collects the selects inside an unaliased function column. The resolver names such a column after its HogQL
+    text, and the ClickHouse printer derives the name again from the text when it prints, so the text must not change
+    in between."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.found: set[int] = set()
+        self._function_columns: set[int] = set()
+        self._depth = 0
+
+    def visit_select_query(self, node: ast.SelectQuery) -> None:
+        if self._depth:
+            self.found.add(id(node))
+        self._function_columns.update(id(column) for column in node.select if isinstance(column, ast.Call))
+        super().visit_select_query(node)
+
+    def visit_call(self, node: ast.Call) -> None:
+        if id(node) not in self._function_columns:
+            super().visit_call(node)
+            return
+        self._depth += 1
+        super().visit_call(node)
+        self._depth -= 1
+
+
 class _ExportedPropertiesNarrower:
-    def __init__(self, optimizer: "ProjectionPushdownOptimizer", context: HogQLContext):
+    def __init__(self, optimizer: "ProjectionPushdownOptimizer", context: HogQLContext, root: "SubqueryNode") -> None:
         self.optimizer = optimizer
         self.context = context
+        self.root = root
         self._registered = {id(node) for node in optimizer.subquery_map.values()}
         self._exprs_by_name: dict[int, dict[str, ast.Expr]] = {}
 
@@ -109,9 +126,18 @@ class _ExportedPropertiesNarrower:
             if not all(self._allows_map(node, name) for node, name in group):
                 continue
             for node, name in group:
-                self._rewrite_reads(node, name)
+                reads = self.optimizer.reads.get((id(node), name))
+                if reads is not None:
+                    for property_type in reads.sites.values():
+                        property_type.from_map = True
                 if isinstance(node, ast.SelectQuery) and self._events_source(node, name) is not None:
                     self._rewrite_export(node, name)
+
+    @cached_property
+    def _selects_in_function_columns(self) -> set[int]:
+        walk = _FunctionColumnSelects()
+        walk.visit(self.root)
+        return walk.found
 
     def _column_groups(self) -> list[list[tuple["SubqueryNode", str]]]:
         """The columns that carry one value between them, so one decision covers them all: a column and the child
@@ -233,7 +259,7 @@ class _ExportedPropertiesNarrower:
         if self._passthrough(node, name) is not None:
             return True
         source = self._events_source(node, name)
-        if source is None:
+        if source is None or id(node) in self._selects_in_function_columns:
             return False
         keys = reads.keys if reads is not None else set()
         return all(_key_json_text(source, key, self.context) is not None for key in keys)
@@ -255,26 +281,6 @@ class _ExportedPropertiesNarrower:
             return False
         database_field = field_type.resolve_database_field(self.context)
         return isinstance(database_field, StringJSONDatabaseField) and database_field.name == "properties"
-
-    def _rewrite_reads(self, node: "SubqueryNode", name: str) -> None:
-        reads = self.optimizer.reads.get((id(node), name))
-        if reads is not None:
-            for alias_node, field_node in reads.sites.values():
-                self._rewrite_read(alias_node, field_node)
-
-    def _rewrite_read(self, alias_node: ast.Alias, field_node: ast.Field) -> None:
-        property_type = field_node.type
-        assert isinstance(property_type, ast.PropertyType)
-        base_chain = field_node.chain[: len(field_node.chain) - len(property_type.chain)]
-        base = ast.Field(chain=list(base_chain) or [property_type.field_type.name], type=property_type.field_type)
-        lookup = ast.ArrayAccess(
-            array=base, property=ast.Constant(value=property_type.chain[0]), type=ast.StringType(nullable=True)
-        )
-        new_expr = document_key_extract(lookup, list(property_type.chain[1:]))
-        alias_node.expr = new_expr
-        if isinstance(alias_node.type, ast.FieldAliasType):
-            # The resolver shares this type object with the select scope's column and alias maps
-            alias_node.type.type = new_expr.type or ast.UnknownType()
 
     def _rewrite_export(self, node: ast.SelectQuery, name: str) -> None:
         expr = self._select_expr(node, name)
