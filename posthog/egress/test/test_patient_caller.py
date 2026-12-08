@@ -1,10 +1,12 @@
 import traceback
+from collections.abc import Callable
 
 from django.test import SimpleTestCase
 
 import requests
 import responses
 from parameterized import parameterized
+from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError, ReadTimeoutError
 
 from posthog.egress.transport.patient import (
     BudgetWaits,
@@ -24,6 +26,10 @@ _SECRET = "sk_live_secret_value"
 _URL = f"https://api.example.com/v1/items?token={_SECRET}"
 # 2026-03-06T12:00:00Z
 _NOW = 1_772_798_400.0
+# requests wraps these urllib3 errors the way it does on a real send.
+_NEVER_OPENED = requests.ConnectionError(MaxRetryError(None, _URL, NewConnectionError(None, "connection refused")))  # type: ignore[arg-type]
+_DROPPED_AFTER_SEND = requests.ConnectionError(ProtocolError("Connection aborted.", ConnectionResetError()))
+_BODY_READ_TIMEOUT = requests.ConnectionError(ReadTimeoutError(None, _URL, "Read timed out."))  # type: ignore[arg-type]
 # A backoff is scaled by a random fraction. A fixed one keeps the waits exact, and one under 1 shows
 # which waits are jittered.
 _JITTER = 0.5
@@ -69,12 +75,17 @@ class TestPatientCaller(SimpleTestCase):
     @parameterized.expand(
         [
             ("server_error", {"status": 503}, TransientRetries()),
-            ("connection_error", {"body": requests.ConnectionError(_URL)}, TransientRetries()),
+            ("connection_never_opened", {"body": _NEVER_OPENED}, TransientRetries()),
             ("connect_timeout", {"body": requests.ConnectTimeout(_URL)}, TransientRetries()),
             (
                 "read_timeout_when_opted_in",
                 {"body": requests.ReadTimeout(_URL)},
-                TransientRetries(retry_read_timeouts=True),
+                TransientRetries(retry_ambiguous_failures=True),
+            ),
+            (
+                "dropped_after_send_when_opted_in",
+                {"body": _DROPPED_AFTER_SEND},
+                TransientRetries(retry_ambiguous_failures=True),
             ),
         ]
     )
@@ -94,7 +105,7 @@ class TestPatientCaller(SimpleTestCase):
     @parameterized.expand(
         [
             ("server_error", {"status": 502}, 502, None),
-            ("connection_error", {"body": requests.ConnectionError(f"failed for {_URL}")}, None, "ConnectionError"),
+            ("connection_never_opened", {"body": _NEVER_OPENED}, None, "ConnectionError"),
         ]
     )
     @responses.activate
@@ -170,7 +181,7 @@ class TestPatientCaller(SimpleTestCase):
     @parameterized.expand(
         [
             ("backoff", {"status": 503}, 0.4, 0.5, 503, None),
-            ("connection_error_backoff", {"body": requests.ConnectionError(_URL)}, 0.4, 0.5, None, "ConnectionError"),
+            ("connection_error_backoff", {"body": _NEVER_OPENED}, 0.4, 0.5, None, "ConnectionError"),
             ("vendor_wait", {"status": 429, "headers": {"Retry-After": "30"}}, 20.0, 30.0, 429, None),
         ]
     )
@@ -224,8 +235,9 @@ class TestPatientCaller(SimpleTestCase):
         assert caller.send(_get).status_code == 200
         assert self.sleeps == [0.5, 0.5]
 
-    def test_shed_wait_past_the_deadline_fails_at_once(self) -> None:
-        def shed() -> str:
+    @parameterized.expand([("admit", PatientCaller.admit), ("send", PatientCaller.send)])
+    def test_shed_wait_past_the_deadline_fails_at_once(self, _name: str, run: Callable[..., object]) -> None:
+        def shed() -> requests.Response:
             raise EgressBudgetExhausted("budget spent")
 
         caller = self._caller(
@@ -233,7 +245,7 @@ class TestPatientCaller(SimpleTestCase):
         )
 
         with self.assertRaises(WaitPastDeadline) as raised:
-            caller.admit(shed)
+            run(caller, shed)
 
         assert raised.exception.wait_seconds == 3.5
         assert raised.exception.status_code is None
@@ -325,6 +337,8 @@ class TestPatientCaller(SimpleTestCase):
         [
             ("refused_redirect", {"body": EgressRedirectRefused("example answered with a redirect")}, None),
             ("read_timeout_by_default", {"body": requests.ReadTimeout(_URL)}, None),
+            ("dropped_after_send_by_default", {"body": _DROPPED_AFTER_SEND}, None),
+            ("body_read_timeout_by_default", {"body": _BODY_READ_TIMEOUT}, None),
             ("not_found", {"status": 404}, 404),
             ("bad_request", {"status": 400}, 400),
         ]

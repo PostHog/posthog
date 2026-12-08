@@ -179,7 +179,7 @@ A `PatiencePolicy` sets every count and cap, and the caller passes the `sleep` i
 A policy with `deadline_seconds` stops with `WaitPastDeadline` when a wait would end past that many seconds from the start of the call.
 A caller whose deadline spans many calls, or covers waits that the caller owns, passes a `sleep` that stops at it instead.
 A redirect and any other 4xx go back to the caller at once.
-A read timeout is not retried either, because the vendor may have run the call, and a retry could repeat a write or spend a paid call twice. A policy for a caller whose calls are all reads sets `retry_read_timeouts`.
+A read timeout or a connection dropped after the request went out is not retried either, because the vendor may have run the call, and a retry could repeat a write or spend a paid call twice. A policy for a caller whose calls are all reads sets `retry_ambiguous_failures`.
 An error that leaves the loop names only the error type and the HTTP status, never the URL, a header or the body.
 `PatientCaller.admit` runs only the budget waits, for a caller that wraps a typed client such as Firecrawl's `scrape`.
 `read_capped_body` reads a streamed body up to a byte cap.

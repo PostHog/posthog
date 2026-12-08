@@ -346,8 +346,8 @@ class NotionClient:
                 max_retries=max_attempts - 1,
                 backoff_base_seconds=2.0,
                 backoff_cap_seconds=NOTION_MAX_BACKOFF_SECONDS,
-                # Every call here reads, so a send after a read timeout cannot repeat a write.
-                retry_read_timeouts=True,
+                # Every call here reads, so a send that may have reached Notion cannot repeat a write.
+                retry_ambiguous_failures=True,
             ),
             rate_limit=RateLimitWaits(
                 max_waits=max_attempts - 1,
