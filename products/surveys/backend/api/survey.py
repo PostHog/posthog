@@ -168,7 +168,9 @@ SURVEY_APPEARANCE_HTML_FIELDS = (
     "introScreenHeader",
     "introScreenDescription",
     "introScreenButtonText",
+    "submitButtonText",
     "backButtonText",
+    "skipButtonText",
 )
 SURVEY_QUESTION_HTML_FIELDS = (
     "question",
@@ -385,7 +387,13 @@ class GeneratedSurveyRootTranslationSerializer(serializers.Serializer):
     introScreenButtonText = serializers.CharField(
         required=False, allow_blank=True, help_text="Translated intro screen button text."
     )
+    submitButtonText = serializers.CharField(
+        required=False, allow_blank=True, help_text="Translated default submit button text."
+    )
     backButtonText = serializers.CharField(required=False, allow_blank=True, help_text="Translated back button text.")
+    skipButtonText = serializers.CharField(
+        required=False, allow_blank=True, help_text="Translated skip button text for optional questions."
+    )
 
 
 class GeneratedSurveyQuestionTranslationSerializer(serializers.Serializer):
@@ -917,6 +925,10 @@ class SurveyAppearanceSchemaSerializer(serializers.Serializer):
     backButtonText = serializers.CharField(
         required=False,
         help_text="Optional override for the back button label. Defaults to 'Back'.",
+    )
+    skipButtonText = serializers.CharField(
+        required=False,
+        help_text="Optional override for the label of the button that skips an optional question. Defaults to 'Skip'.",
     )
     widgetType = serializers.ChoiceField(choices=["button", "tab", "selector"], required=False)
     widgetSelector = serializers.CharField(required=False)

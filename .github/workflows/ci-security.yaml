@@ -204,7 +204,7 @@ jobs:
 
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
         steps:
             # The login only lifts the Docker Hub pull rate limit, and anonymous pulls still
@@ -216,7 +216,7 @@ jobs:
               uses: docker/login-action@v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -286,7 +286,7 @@ jobs:
 
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
         steps:
             - name: Log in to Docker Hub
@@ -296,7 +296,7 @@ jobs:
               uses: docker/login-action@v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -325,7 +325,7 @@ jobs:
 
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
         steps:
             - name: Log in to Docker Hub
@@ -335,7 +335,7 @@ jobs:
               uses: docker/login-action@v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -367,7 +367,7 @@ jobs:
 
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
         steps:
             - name: Log in to Docker Hub
@@ -377,7 +377,7 @@ jobs:
               uses: docker/login-action@v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -413,7 +413,7 @@ jobs:
 
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
         steps:
             - name: Log in to Docker Hub
@@ -423,7 +423,7 @@ jobs:
               uses: docker/login-action@v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -455,7 +455,7 @@ jobs:
 
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
         steps:
             - name: Log in to Docker Hub
@@ -465,7 +465,7 @@ jobs:
               uses: docker/login-action@v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -564,7 +564,7 @@ jobs:
 
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
         steps:
             - name: Log in to Docker Hub
@@ -574,7 +574,7 @@ jobs:
               uses: docker/login-action@v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -791,7 +791,7 @@ jobs:
 
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
         steps:
             - name: Log in to Docker Hub
@@ -801,7 +801,7 @@ jobs:
               uses: docker/login-action@v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -826,7 +826,7 @@ jobs:
 
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
         steps:
             - name: Log in to Docker Hub
@@ -836,7 +836,7 @@ jobs:
               uses: docker/login-action@v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -881,7 +881,7 @@ jobs:
 
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
         steps:
             - name: Log in to Docker Hub
@@ -891,7 +891,7 @@ jobs:
               uses: docker/login-action@v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag

@@ -142,6 +142,10 @@ The API key (or user) needs read access to the data you want to sync.""",
             # private address (SSRF guard). Deterministic and permanent until the customer
             # points the source at a publicly reachable host, so stop retrying.
             "internal or private IP address": "The Metabase Instance URL resolves to an internal or private IP address. Use your instance's public URL, then reconnect.",
+            # The REST client refuses any 3xx. On a Metabase API path that means the Instance URL
+            # sits behind a sign-in wall (e.g. an access proxy) or isn't the canonical host, which
+            # every retry hits again. Match the stable prefix, not the per-request URLs.
+            "Unexpected redirect (": "Your Metabase instance redirected PostHog's request, often to a sign-in page from an access proxy in front of Metabase. PostHog doesn't follow redirects. Use a URL that reaches the Metabase API directly, or let PostHog's requests through the proxy, then reconnect.",
         }
 
     def _build_auth(self, config: MetabaseSourceConfig) -> MetabaseAuth:

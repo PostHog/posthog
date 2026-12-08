@@ -1,4 +1,6 @@
 import json
+import uuid
+import datetime as dt
 from typing import Any
 
 import pytest
@@ -16,11 +18,12 @@ from posthog.usage_ingestion.client import UsageRecord
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.core.scanners.monitor import MonitorOutput
 from products.replay_vision.backend.core.scanners.scorer import ScorerOutput
-from products.replay_vision.backend.models.replay_observation import ObservationStatus
+from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.temporal.activities.emit_observation_event import _emit_event
 from products.replay_vision.backend.temporal.activities.observation_state import (
+    attempt_can_publish,
     mark_observation_failed_activity,
     mark_observation_ineligible_activity,
     mark_observation_running,
@@ -206,7 +209,8 @@ class TestObservationStateActivities:
         )
         result = ScannerResult(model_output=MonitorOutput(verdict="yes", reasoning="late", confidence=0.9))
 
-        mark_observation_succeeded(
+        # A finalize its workflow abandoned must not go on to publish under keys the retry shares.
+        assert not mark_observation_succeeded(
             MarkObservationSucceededInputs(
                 observation_id=observation.id, scanner_result=result, scanner_type=ScannerType.MONITOR
             )
@@ -216,6 +220,49 @@ class TestObservationStateActivities:
         assert observation.status == ObservationStatus.FAILED
         assert observation.completed_at is not None
         assert observation.scanner_result == {}  # not overwritten
+        # Its finalize must not emit signals either, which run before the result write.
+        assert not attempt_can_publish(observation.id, None)
+
+    def test_a_late_write_from_an_earlier_attempt_cannot_settle_the_retry(self) -> None:
+        # A retry reuses the row, so an earlier attempt's activity that outlived its workflow would
+        # otherwise publish the old result on the re-run.
+        scanner = make_scanner()
+        observation = _make_observation(scanner, status=ObservationStatus.RUNNING, started_at=timezone.now())
+        earlier_attempt = observation.created_at - dt.timedelta(minutes=5)
+        result = ScannerResult(model_output=MonitorOutput(verdict="yes", reasoning="stale", confidence=0.9))
+
+        mark_observation_succeeded(
+            MarkObservationSucceededInputs(
+                observation_id=observation.id,
+                scanner_result=result,
+                scanner_type=ScannerType.MONITOR,
+                attempt_created_at=earlier_attempt,
+            )
+        )
+        mark_observation_failed_activity(
+            MarkObservationFailedInputs(
+                observation_id=observation.id,
+                error_reason="provider_transient:stale",
+                scanner_type=ScannerType.MONITOR,
+                attempt_created_at=earlier_attempt,
+            )
+        )
+        observation.refresh_from_db()
+        assert observation.status == ObservationStatus.RUNNING
+        assert observation.scanner_result == {}
+        assert not attempt_can_publish(observation.id, earlier_attempt)
+        assert attempt_can_publish(observation.id, observation.created_at)
+
+        mark_observation_succeeded(
+            MarkObservationSucceededInputs(
+                observation_id=observation.id,
+                scanner_result=result,
+                scanner_type=ScannerType.MONITOR,
+                attempt_created_at=observation.created_at,
+            )
+        )
+        observation.refresh_from_db()
+        assert observation.status == ObservationStatus.SUCCEEDED
 
     def test_mark_succeeded_writes_usage_receipt(self) -> None:
         scanner = make_scanner()
@@ -330,7 +377,7 @@ class TestObservationStateActivities:
         [event] = payload["batch"]
         assert event["event"] == "replay_vision_scan_completed"
         assert event["distinct_id"] == f"replay-vision:{observation.team_id}"
-        assert event["uuid"] == str(observation.id)
+        assert event["uuid"] == str(uuid.uuid5(observation.id, observation.created_at.isoformat()))
         properties = event["properties"]
         assert properties["scanner_id"] == str(scanner.id)
         assert properties["scanner_type"] == model_output.scanner_type.value
@@ -381,13 +428,20 @@ class TestObservationStateActivities:
         ) as capture:
             activity_fn(inputs)
             activity_fn(inputs)  # retry: the transition is sticky, so no second event
+            first_attempt_call = capture.call_args
+            # A person's retry re-runs the same row, and its terminal event must not dedup into the first one.
+            ReplayObservation.objects.filter(pk=observation.id).update(
+                status=ObservationStatus.RUNNING, completed_at=None, created_at=timezone.now() + dt.timedelta(seconds=1)
+            )
+            activity_fn(inputs)
 
-        capture.assert_called_once()
-        kwargs = capture.call_args.kwargs
+        assert capture.call_count == 2
+        kwargs = first_attempt_call.kwargs
         assert kwargs["event"] == expected_event
         assert kwargs["distinct_id"] == f"replay-vision:{observation.team_id}"
-        # Shared with the success event, so one scan can never count as both.
-        assert kwargs["uuid"] == str(observation.id)
+        # Shared with the success event, so one attempt can never count as both.
+        assert kwargs["uuid"] == str(uuid.uuid5(observation.id, observation.created_at.isoformat()))
+        assert capture.call_args.kwargs["uuid"] != kwargs["uuid"]
         properties = kwargs["properties"]
         assert properties["kind"] == expected_kind
         assert properties["scanner_type"] == "monitor"

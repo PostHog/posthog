@@ -31,7 +31,7 @@ class SharingConfiguration(models.Model):
     insight = models.ForeignKey("product_analytics.Insight", on_delete=models.CASCADE, null=True)
     recording = models.ForeignKey(
         "replay.SessionRecording",
-        related_name="sharing_configurations",
+        related_name="+",
         on_delete=models.CASCADE,
         to_field="session_id",
         null=True,

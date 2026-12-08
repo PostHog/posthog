@@ -18,6 +18,7 @@ from posthog.dataclasses import frozen
 from posthog.event_usage import groups
 from posthog.models.team.team import Team
 from posthog.sync import database_sync_to_async
+from posthog.temporal.common.errors import NonReportableApplicationError
 from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
@@ -91,6 +92,8 @@ from products.signals.backend.report_prompts import normalize_suggested_prompts,
 from products.signals.backend.report_steering import ReportSteering, load_research_steering
 from products.signals.backend.report_tags import team_tag_vocabulary
 from products.signals.backend.reviewer_rules import ReviewerProposal, ReviewerRules, StaleReviewerProposal
+from products.signals.backend.scout_experiments import resolve_scout_experiments
+from products.signals.backend.scout_harness.note_targets import PIPELINE_AUDIENCE_REPORT_RESEARCH
 from products.signals.backend.source_issues import source_issues_by_report
 from products.signals.backend.source_suggestions import unused_suggestable_products
 from products.signals.backend.startup_failure import (
@@ -122,6 +125,7 @@ from products.tasks.backend.facade.agents import (
     CustomPromptSandboxContext,
     RepositoryContextUnavailable,
     SandboxRunFailed,
+    startup_failure_needs_user_action,
     turn_failure_error_type,
 )
 from products.tasks.backend.facade.repo_selection import filter_repository_candidates_for_sources
@@ -1496,6 +1500,11 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
                         type="MonitoringEvidenceUnsafe",
                         non_retryable=True,
                     )
+            # Scout experiments assign by project, so research takes the arm the project's scout runs take.
+            # The pipeline audience stands in for a skill name, so an experiment that names scouts skips research.
+            scout_experiments = await database_sync_to_async(resolve_scout_experiments, thread_sensitive=False)(
+                await Team.objects.aget(id=input.team_id), skill_name=PIPELINE_AUDIENCE_REPORT_RESEARCH
+            )
             result = await run_multi_turn_research(
                 research_signals,
                 context,
@@ -1519,6 +1528,7 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
                 team_tags=presentation_context.team_tags,
                 current_suggested_prompts=presentation_context.current_suggested_prompts,
                 source_issues=source_issues,
+                scout_experiments=scout_experiments,
             )
             # 4. Persist artefacts, avoid partial data from failed runs
             await _persist_agentic_report_artefacts(
@@ -1596,7 +1606,12 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
             unsafe_prose_explanation=research_verdict.unsafe_prose_explanation,
         )
     except AgentStartupFailed as error:
-        raise ApplicationError(
+        error_class = (
+            NonReportableApplicationError
+            if startup_failure_needs_user_action(error.failure, claude_own_subscription=False)
+            else ApplicationError
+        )
+        raise error_class(
             startup_failure_message(error.failure),
             {
                 "failure": asdict(error.failure),

@@ -594,10 +594,26 @@ class TestQueryBatchRuns(_QueryBatchMixin, NonAtomicAPIBaseTest):
 
         self.assertEqual(line["result"]["result"]["results"], [["api'; drop table events --", 1, 1]])
 
+    def test_a_sql_tile_binds_a_typed_variable_as_a_number_or_a_boolean(self) -> None:
+        query = {
+            "target": {"refId": "sql", "language": "hogql", "query": "select {variables.n} + 1, {variables.b} + 1"},
+            "variables": {
+                "n": {"values": ["10"], "valueType": "number"},
+                "b": {"values": ["True"], "valueType": "boolean"},
+            },
+        }
+
+        [line] = self._lines([query])
+
+        self.assertEqual(line["result"]["result"]["results"], [[11, 2]])
+
     @parameterized.expand(
         [
             ("all_with_no_options", {"values": [], "all": True}, "All isn't supported for the SQL variable service"),
             ("too_many_values", {"values": [str(i) for i in range(21)]}, "has more than 20 values"),
+            ("not_a_number", {"values": ["ten"], "valueType": "number"}, "needs a number"),
+            ("leading_zero", {"values": ["007"], "valueType": "number"}, "needs a number"),
+            ("not_a_boolean", {"values": ["yes"], "valueType": "boolean"}, "needs true or false"),
         ]
     )
     def test_an_unusable_sql_variable_fails_the_tile_with_a_reason(self, _name, picked, reason) -> None:
@@ -1426,6 +1442,33 @@ class TestQueryBatchTelemetryTargets(_QueryBatchMixin, NonAtomicAPIBaseTest):
 
         self.assertEqual(lines, [{"i": 0, "refId": "promql", "error": "Unsupported time expression: 'now-99999999y'."}])
 
+    @parameterized.expand([("success", 200, False), ("rejected", 400, True)])
+    def test_a_logql_item_reports_query_executed(self, _name: str, status_code: int, has_error: bool) -> None:
+        payload = _matrix(0) if status_code == 200 else {"status": "error", "error": "parse error"}
+        with (
+            _snuffle_requests(status_code, payload),
+            patch("products.dashboards.backend.v2.query_batch.report_user_or_team_action") as report,
+        ):
+            self._lines([_telemetry("logql", 'sum(rate({service_name="api"}[1m]))')])
+
+        (properties,) = [call.args[1] for call in report.call_args_list if call.args[0] == "query executed"]
+        self.assertEqual(properties["query_type"], "LogQLQuery")
+        self.assertEqual(properties["has_error"], has_error)
+        self.assertTrue(properties["query_id"].startswith("dashboard-v2-batch-"))
+
+    def test_a_logql_item_still_answers_when_reporting_fails(self) -> None:
+        with (
+            _snuffle_requests(200, _matrix(0)),
+            patch(
+                "products.dashboards.backend.v2.query_batch.report_user_or_team_action",
+                side_effect=RuntimeError("capture down"),
+            ),
+        ):
+            lines = self._lines([_telemetry("logql", 'sum(rate({service_name="api"}[1m]))')])
+
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn("error", lines[0])
+
     @parameterized.expand([("no_access", "none", False), ("viewer", "viewer", True)])
     def test_a_member_runs_logql_only_with_logs_access(self, _name: str, access_level: str, runs: bool) -> None:
         self.organization.available_product_features = [
@@ -1536,11 +1579,16 @@ class TestResolveQuery(SimpleTestCase):
             self.assertEqual(dict(serializer.validated_data), {"type": "cohort", "key": "id", **applied})
 
     def test_dashboard_variables_reach_promql_and_the_sql_variables_a_query_declares(self) -> None:
-        picked = {"service": {"values": ["api"]}, "region": {"values": ["eu", "us"], "all": True}}
+        picked = {
+            "service": {"values": ["api"]},
+            "region": {"values": ["eu", "us"], "all": True},
+            "count": {"values": [" 2.5"], "valueType": "number"},
+        }
         promql = QueryBatchTarget(ref_id="a", language=QueryBatchLanguage.PROMQL, query='up{service="$service"}')
         declared = {
             "var-1": {"variableId": "var-1", "code_name": "service"},
             "var-3": {"variableId": "var-3", "code_name": "region"},
+            "var-4": {"variableId": "var-4", "code_name": "count"},
         }
         node = QueryBatchTarget(
             ref_id="b",
@@ -1552,13 +1600,14 @@ class TestResolveQuery(SimpleTestCase):
         resolved_promql = resolve_query(QueryBatchInput(target=promql, variables=picked))
         resolved_node = resolve_query(QueryBatchInput(target=node, variables={**picked, **v1_override}))
 
-        self.assertEqual(resolved_promql.query["variables"], picked)
+        self.assertEqual(resolved_promql.query["variables"], {**picked, "count": {"values": [" 2.5"]}})
         self.assertEqual(
             resolved_node.variables,
             {
                 **v1_override,
                 "var-1": {"variableId": "var-1", "code_name": "service", "value": "api"},
                 "var-3": {"variableId": "var-3", "code_name": "region", "value": ["eu", "us"]},
+                "var-4": {"variableId": "var-4", "code_name": "count", "value": 2.5},
             },
         )
 
