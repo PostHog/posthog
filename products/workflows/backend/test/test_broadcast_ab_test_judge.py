@@ -6,10 +6,16 @@ from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
 
+from posthog.schema import CachedExperimentQueryResponse
+
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.services.batch_run_outcome import BatchRunSendCounts
-from products.workflows.backend.services.broadcast_ab_test_judge import ABTestRead, sweep_broadcast_ab_tests
+from products.workflows.backend.services.broadcast_ab_test_judge import (
+    ABTestRead,
+    read_ab_test,
+    sweep_broadcast_ab_tests,
+)
 
 NOW = datetime(2026, 12, 7, 12, tzinfo=UTC)
 JUDGE = "products.workflows.backend.services.broadcast_ab_test_judge"
@@ -152,3 +158,28 @@ class TestBroadcastABTestSweep(BaseTest):
         assert [call.kwargs["release_arm"] for call in resume.call_args_list] == (
             [released_arm] if released_arm else []
         )
+
+
+class TestReadABTest(BaseTest):
+    @parameterized.expand([("guardrail_holds", 0.5, "test"), ("guardrail_worse", 0.05, "control")])
+    @patch("products.experiments.backend.facade.queries.ExperimentQueryRunner")
+    @patch("products.experiments.backend.facade.experiments.get_experiment")
+    def test_judges_the_cached_result_the_runner_returns(
+        self, _name: str, guardrail_chance: float, leader: str, get_experiment: MagicMock, runner: MagicMock
+    ) -> None:
+        metric = {"kind": "ExperimentMetric", "metric_type": "funnel", "series": [{"kind": "EventsNode", "event": "x"}]}
+        get_experiment.return_value = MagicMock(metrics=[metric], metrics_secondary=[metric])
+
+        def response(chance: float) -> CachedExperimentQueryResponse:
+            arm = lambda key, total, chance=None: MagicMock(
+                key=key, number_of_samples=100, sum=total, chance_to_win=chance
+            )
+            return CachedExperimentQueryResponse.model_construct(
+                baseline=arm("control", 5), variant_results=[arm("test", 30, chance)]
+            )
+
+        runner.return_value.run.side_effect = [response(0.95), response(guardrail_chance)]
+
+        read = read_ab_test(self.team, 1)
+
+        assert (read.leader, read.control_rate, read.test_rate) == (leader, 0.05, 0.3)
