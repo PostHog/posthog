@@ -46,8 +46,8 @@ _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 # string, as does one between a `"` or `[REDACTED]` and a `name:`. In a `'`-quoted header, so does one before `|name:`.
 # A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
 _COOKIE_QUOTED = r"(?:\"[^\"\\;,\r\n]*+(?:\\(?:[0-7]{3}|[\"\\])[^\"\\;,\r\n]*+)*+\"(?![^\s;,\"'\\])|\\\"[^\"\\;,\r\n]*+\\\"(?![^\s;,\"'\\])|(?:\"[^\"\s;,\\]*+\"|\\\"[^\"\s;,\\]*+\\\")(?=[A-Za-z0-9_.-]*+(?:[;,]|\Z|\s(?!\s*+[:=])))|\\?\"(?=[^\s;,\"'\\]))"
-_COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?!(?:(?<=\"')|(?<=\[REDACTED\]'))[^\s\w;,\"']{0,8}+[A-Za-z][\w.-]{0,47}+:|[\s,;:)\]}]|\Z|[^\s\w;,\"']{0,8}+[A-Za-z][\w.-]{0,47}+:\s))*+"
-_QUOTED_COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?!(?:(?<=\"')|(?<=\[REDACTED\]'))[^\s\w;,\"']{0,8}+[A-Za-z][\w.-]{0,47}+:|[\s,;:)\]}]|\Z|[^\s\w;,\"']{1,8}+[A-Za-z][\w.-]{0,47}+:|[A-Za-z][\w.-]{0,47}+:\s))*+"
+_COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?!(?:(?<=\"')|(?<=\[REDACTED\]'))[^\s\w;,\"']{0,8}+[A-Za-z][\w.-]{0,47}+[ \t]*+:|[\s,;:)\]}]|\Z|[^\s\w;,\"']{0,8}+[A-Za-z][\w.-]{0,47}+:\s))*+"
+_QUOTED_COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?!(?:(?<=\"')|(?<=\[REDACTED\]'))[^\s\w;,\"']{0,8}+[A-Za-z][\w.-]{0,47}+[ \t]*+:|[\s,;:)\]}]|\Z|[^\s\w;,\"']{1,8}+[A-Za-z][\w.-]{0,47}+:|[A-Za-z][\w.-]{0,47}+:\s))*+"
 _COOKIE_REST, _QUOTED_COOKIE_REST = (
     re.compile(rf"(?:(?<==){_COOKIE_QUOTED})?+{u}(?:(?:;[ \t]*+)++[^\s;=,\"'<>\\]++={_COOKIE_QUOTED}?+{u})*+")
     for u in (_COOKIE_UNQUOTED, _QUOTED_COOKIE_UNQUOTED)

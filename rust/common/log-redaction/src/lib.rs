@@ -460,13 +460,14 @@ fn cookie_value_end(text: &str, from: usize, quoted: bool) -> usize {
         let closes_quote = ch == '\''
             && ((text[..from + offset].ends_with('"')
                 || text[..from + offset].ends_with(REDACTED))
-                && starts_field_name(&text.as_bytes()[from + offset + 1..], 0)
+                && starts_field_name(&text.as_bytes()[from + offset + 1..], 0, true)
                 || chars.peek().is_none_or(|&(_, after)| {
                     after.is_whitespace() || matches!(after, ',' | ';' | ':' | ')' | ']' | '}')
                 })
                 || starts_field_name(
                     &text.as_bytes()[from + offset + 1..],
                     if quoted { 1 } else { 9 },
+                    false,
                 ));
         if closes_quote || ch.is_whitespace() || matches!(ch, ';' | ',' | '"' | '\\') {
             return from + offset;
@@ -475,7 +476,7 @@ fn cookie_value_end(text: &str, from: usize, quoted: bool) -> usize {
     text.len()
 }
 
-fn starts_field_name(rest: &[u8], unspaced_lead: usize) -> bool {
+fn starts_field_name(rest: &[u8], unspaced_lead: usize, spaced_colon: bool) -> bool {
     let lead = rest
         .iter()
         .take(9)
@@ -494,12 +495,18 @@ fn starts_field_name(rest: &[u8], unspaced_lead: usize) -> bool {
         .take(49)
         .take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
         .count();
+    let gap = if spaced_colon {
+        rest[lead + name..]
+            .iter()
+            .take_while(|&&b| matches!(b, b' ' | b'\t'))
+            .count()
+    } else {
+        0
+    };
+    let colon = lead + name + gap;
     name < 49
-        && rest.get(lead + name) == Some(&b':')
-        && (lead >= unspaced_lead
-            || rest
-                .get(lead + name + 1)
-                .is_some_and(u8::is_ascii_whitespace))
+        && rest.get(colon) == Some(&b':')
+        && (lead >= unspaced_lead || rest.get(colon + 1).is_some_and(u8::is_ascii_whitespace))
 }
 
 // A quote that never closes, as in a cut header, counts as part of the value.
