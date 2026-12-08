@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
+import responses
 from celery.exceptions import Retry, SoftTimeLimitExceeded
 from parameterized import parameterized
 from prometheus_client import REGISTRY
@@ -333,19 +334,18 @@ class TestHeatmapScreenshotTask(APIBaseTest):
 
     @parameterized.expand([("no_fleet", ""), ("legacy_fleet", "https://browserless.example.com")])
     @override_settings(HEATMAP_BROWSERLESS_ISOLATED_URL="")
-    @patch("products.web_analytics.backend.tasks.heatmap_screenshot.browserless_request")
-    def test_requires_an_isolated_fleet(self, _name: str, legacy_url: str, mock_browserless: MagicMock) -> None:
+    def test_requires_an_isolated_fleet(self, _name: str, legacy_url: str) -> None:
         heatmap = self._make_heatmap()
-        mock_browserless.return_value = _make_response()
 
-        with self.settings(HEATMAP_BROWSERLESS_URL=legacy_url), self.assertRaises(BrowserlessPermanentError):
-            generate_heatmap_screenshot(heatmap.id)
+        with responses.RequestsMock() as renderer, self.settings(HEATMAP_BROWSERLESS_URL=legacy_url):
+            with self.assertRaises(BrowserlessPermanentError):
+                generate_heatmap_screenshot(heatmap.id)
+            assert len(renderer.calls) == 0
 
         heatmap.refresh_from_db()
         assert heatmap.status == SavedHeatmap.Status.FAILED
         assert "not configured" in (heatmap.exception or "")
         assert not HeatmapSnapshot.objects.filter(heatmap=heatmap).exists()
-        mock_browserless.assert_not_called()
 
     def test_resolve_widths_caps_render_fan_out(self) -> None:
         # A heatmap created before the serializer cap (or via regenerate) can carry an unbounded
@@ -414,9 +414,21 @@ class TestBrowserlessScreenshotRequest(SimpleTestCase):
         assert body["blockConsentModals"] is True
         assert "cookies" not in body
         assert "blockAds" not in body
-        assert mock_browserless.call_args.kwargs["allow_redirects"] is False
         # (connect, read) timeout tuple wired from settings
         assert mock_browserless.call_args.kwargs["timeout"] == (30.0, 210.0)
+
+    @patch("posthog.egress.browserless.transport.consume_browserless_sync", return_value=True)
+    def test_does_not_follow_renderer_endpoint_redirects(self, _consume_budget: MagicMock) -> None:
+        endpoint = "https://renderer.example.com/screenshot"
+        redirected_endpoint = "https://alternate.example.com/screenshot"
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as renderer:
+            renderer.post(endpoint, status=307, headers={"Location": redirected_endpoint})
+            renderer.post(redirected_endpoint, body=_jpeg(), content_type="image/jpeg")
+
+            with self.assertRaises(BrowserlessTransientError):
+                _browserless_screenshot(endpoint, "https://example.com", 1024, block_consent_modals=False)
+
+            assert [call.request.url for call in renderer.calls] == [endpoint]
 
     @override_settings(
         HEATMAP_BROWSERLESS_TIMEOUT_MS=180000,
