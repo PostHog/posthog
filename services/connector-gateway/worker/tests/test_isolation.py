@@ -123,9 +123,12 @@ def _run(dispatcher: Any, behaviour: str, *, seconds: float = 10, **inputs: Any)
 def _call_in_flight(dispatcher: ForkserverDispatcher, tmp_path: Path) -> Iterator[int]:
     """A call whose child waits until the block ends. Yields the child's pid."""
     pid_file, release_file = tmp_path / "in-flight.pid", tmp_path / "in-flight.release"
-    args = {"pid_file": str(pid_file), "release_file": str(release_file)}
     responses: list[ActionResponse] = []
-    caller = threading.Thread(target=lambda: responses.append(_run(dispatcher, "wait", **args)))
+    caller = threading.Thread(
+        target=lambda: responses.append(
+            _run(dispatcher, "wait", pid_file=str(pid_file), release_file=str(release_file))
+        )
+    )
     caller.start()
     try:
         wait_until(pid_file.exists, message="the call in flight never started")
@@ -414,7 +417,9 @@ def _call(client: flight.FlightClient, behaviour: str, **inputs: Any) -> ActionR
     request = _request(behaviour, **inputs)
     body = encode_request(request)
     headers = call_headers(request, body)
-    options = flight.FlightCallOptions(headers=[(name.encode(), value.encode()) for name, value in headers.items()])
+    # pyarrow-stubs types headers as str pairs, but pyarrow requires bytes.
+    encoded = [(name.encode(), value.encode()) for name, value in headers.items()]
+    options = flight.FlightCallOptions(headers=encoded)  # type: ignore[arg-type]
     results = list(client.do_action(flight.Action(str(request.action), body), options=options))
     return decode_response(results[0].body.to_pybytes())
 

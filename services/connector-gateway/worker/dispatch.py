@@ -413,9 +413,9 @@ def _child_response(request: ActionRequest, body: bytes, duration_ms: int) -> Ac
     # The child runs connector code, so its response is checked like any other input.
     try:
         response = decode_response(body)
-    except ContractError as error:
+    except ContractError as decode_error:
         response = None
-        reason = f"the child sent a response that does not decode: {type(error).__name__}"
+        reason = f"the child sent a response that does not decode: {type(decode_error).__name__}"
     else:
         reason = "the child answered for another call"
     if response is None or response.request_id != request.request_id or response.action != request.action.value:
