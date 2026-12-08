@@ -455,7 +455,7 @@ fn cookie_value_end(text: &str, from: usize) -> usize {
         let closes_quote = ch == '\''
             && (chars.peek().is_none_or(|&(_, after)| {
                 after.is_whitespace() || matches!(after, ',' | ';' | ':' | ')' | ']' | '}')
-            }) || starts_field_name(&text.as_bytes()[from + offset + 1..]));
+            }) || starts_field_name(&text.as_bytes()[from + offset + 1..], 1));
         if closes_quote || ch.is_whitespace() || matches!(ch, ';' | ',' | '"' | '\\') {
             return from + offset;
         }
@@ -463,7 +463,7 @@ fn cookie_value_end(text: &str, from: usize) -> usize {
     text.len()
 }
 
-fn starts_field_name(rest: &[u8]) -> bool {
+fn starts_field_name(rest: &[u8], min_lead: usize) -> bool {
     let lead = rest
         .iter()
         .take(9)
@@ -474,7 +474,7 @@ fn starts_field_name(rest: &[u8]) -> bool {
                 || matches!(b, b';' | b',' | b'"' | b'\'')
         })
         .unwrap_or(9);
-    if lead > 8 || !rest.get(lead).is_some_and(u8::is_ascii_alphabetic) {
+    if lead < min_lead || lead > 8 || !rest.get(lead).is_some_and(u8::is_ascii_alphabetic) {
         return false;
     }
     let name = rest[lead..]
@@ -531,7 +531,7 @@ fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
         after.is_ascii_whitespace() || matches!(after, b';' | b',' | b'"' | b'\'' | b'\\')
     });
     let unspaced = !bytes[from..at].iter().any(u8::is_ascii_whitespace)
-        && !starts_field_name(&bytes[end..])
+        && !starts_field_name(&bytes[end..], 0)
         && bytes[end..]
             .iter()
             .find(|&&b| b.is_ascii_whitespace() || matches!(b, b';' | b',' | b'"' | b'\\'))
