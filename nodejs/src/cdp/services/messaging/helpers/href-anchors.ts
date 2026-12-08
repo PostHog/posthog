@@ -13,6 +13,8 @@ const TAG_NAME = /<(\/?)([A-Za-z][^\t\n\f\r />]*)/y
 const JAVASCRIPT_SCHEME = /^javascript:/i
 const RAW_TEXT_ELEMENTS = ['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes']
 const FOREIGN_ELEMENTS = ['svg', 'math']
+// SVG and MathML elements whose content HTML parses as HTML again, so raw text and CDATA rules switch back with them.
+const HTML_INTEGRATION_POINTS = ['foreignobject', 'desc', 'title', 'mi', 'mo', 'mn', 'ms', 'mtext', 'annotation-xml']
 const CDATA_START = /<!\[CDATA\[/y
 const DECLARATION_START = /<(?:[!?]|\/(?![A-Za-z]))/y
 
@@ -40,7 +42,7 @@ export type ScannedTag = {
     position: number
     attributesStart: number
     tag: OpeningTag
-    foreignDepth: number
+    inForeignContent: boolean
 }
 
 /**
@@ -53,7 +55,9 @@ export function* scanTags(html: string, collect: (name: string) => boolean): Gen
     let quotesCanClose = true
     let cdataCanClose = true
     let declarationsCanClose = true
-    let foreignDepth = 0
+    // Each entry switches the namespace: true opens SVG or MathML, false returns to HTML inside one of them.
+    const namespaces: { name: string; foreign: boolean }[] = []
+    const inForeign = (): boolean => namespaces[namespaces.length - 1]?.foreign ?? false
     const rawTextEnd = rawTextEndFinder(html)
 
     for (let position = html.indexOf('<'); position !== -1; position = html.indexOf('<', position)) {
@@ -65,7 +69,7 @@ export function* scanTags(html: string, collect: (name: string) => boolean): Gen
             continue
         }
         CDATA_START.lastIndex = position
-        if (foreignDepth > 0 && CDATA_START.test(html)) {
+        if (inForeign() && CDATA_START.test(html)) {
             const end: number = cdataCanClose ? html.indexOf(']]>', CDATA_START.lastIndex) : -1
             cdataCanClose = end !== -1
             position = cdataCanClose ? end + ']]>'.length : position + 1
@@ -112,11 +116,21 @@ export function* scanTags(html: string, collect: (name: string) => boolean): Gen
                 end: cut,
             }
         }
-        if (FOREIGN_ELEMENTS.includes(name) && !tag.selfClosing) {
-            foreignDepth = isEndTag ? Math.max(0, foreignDepth - 1) : foreignDepth + 1
+        const inForeignContent = inForeign()
+        if (isEndTag) {
+            const open = namespaces.findLastIndex((namespace) => namespace.name === name)
+            if (open !== -1) {
+                namespaces.length = open
+            }
+        } else if (!tag.selfClosing) {
+            if (!inForeignContent && FOREIGN_ELEMENTS.includes(name)) {
+                namespaces.push({ name, foreign: true })
+            } else if (inForeignContent && HTML_INTEGRATION_POINTS.includes(name)) {
+                namespaces.push({ name, foreign: false })
+            }
         }
-        yield { name, isEndTag, position, attributesStart, tag, foreignDepth }
-        if (!isEndTag && foreignDepth === 0 && RAW_TEXT_ELEMENTS.includes(name)) {
+        yield { name, isEndTag, position, attributesStart, tag, inForeignContent }
+        if (!isEndTag && !inForeignContent && RAW_TEXT_ELEMENTS.includes(name)) {
             const end = rawTextEnd(name, tag.end + 1)
             position = end === -1 ? tag.end + 1 : end
             continue
@@ -130,8 +144,8 @@ export const replaceHrefAnchors = (html: string, replace: (anchor: HrefAnchor) =
     let copiedUpTo = 0
     let open: { start: number; href: string | null } | null = null
 
-    for (const { name, isEndTag, position, tag, foreignDepth } of scanTags(html, (name) => name === 'a')) {
-        if (name !== 'a' || (foreignDepth > 0 && tag.selfClosing)) {
+    for (const { name, isEndTag, position, tag, inForeignContent } of scanTags(html, (name) => name === 'a')) {
+        if (name !== 'a' || (inForeignContent && tag.selfClosing)) {
             continue
         }
         if (open) {
