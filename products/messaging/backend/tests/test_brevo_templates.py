@@ -108,9 +108,15 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
         assert converted.params == ()
 
     def test_without_person_data_a_contact_condition_hides_its_section(self) -> None:
-        converted = convert_text("{% if not contact.REVOKED %}link{% endif %}", person_data=False)
+        converted = convert_text("{% if not contact.REVOKED %}link{% endif %}", transactional=True)
 
         assert converted.text == "{% if false %}link{% endif %}"
+
+    def test_a_transactional_email_drops_the_unsubscribe_link_with_a_note(self) -> None:
+        converted = convert_email("Subject", '<a href="{{ unsubscribe }}">Unsubscribe</a>', transactional=True)
+
+        assert converted.html == '<a href="">Unsubscribe</a>'
+        assert "PostHog removed Brevo's unsubscribe link" in " ".join(converted.notes)
 
     def test_text_the_send_puts_into_html_as_it_is_keeps_safe_values_escaped(self) -> None:
         assert convert_text("{{ params.B | safe }}", allows_raw=False).text == "{{ variables.B }}"

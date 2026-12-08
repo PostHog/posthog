@@ -70,6 +70,7 @@ class ConvertedText:
     has_conditions: bool = False
     hidden_conditions: tuple[str, ...] = ()
     preferences_link: bool = False
+    dropped_unsubscribe: bool = False
     unconvertible: bool = False
 
 
@@ -131,20 +132,22 @@ class _Value:
 
 
 def convert_text(
-    text: str | None, *, is_html: bool = False, allows_raw: bool = True, person_data: bool = True
+    text: str | None, *, is_html: bool = False, allows_raw: bool = True, transactional: bool = False
 ) -> ConvertedText:
     """`allows_raw` False keeps `safe` values escaped, for text the send puts into HTML as it is, like a preheader.
-    `person_data` False is for an email sent without the recipient's person properties, such as a transactional one."""
+    `transactional` is for an email sent without the recipient's person properties or marketing preferences."""
     if not text:
         return ConvertedText(text="")
-    converter = _Converter(text.replace("\x00", ""), is_html=is_html, allows_raw=allows_raw, person_data=person_data)
+    converter = _Converter(
+        text.replace("\x00", ""), is_html=is_html, allows_raw=allows_raw, transactional=transactional
+    )
     return converter.convert()
 
 
-def convert_email(subject: str | None, html: str | None, *, person_data: bool = True) -> ConvertedEmail:
+def convert_email(subject: str | None, html: str | None, *, transactional: bool = False) -> ConvertedEmail:
     parts = (
-        convert_text(subject, person_data=person_data),
-        convert_text(html, is_html=True, person_data=person_data),
+        convert_text(subject, transactional=transactional),
+        convert_text(html, is_html=True, transactional=transactional),
     )
     notes: list[str] = []
     send_notes: list[str] = []
@@ -170,6 +173,11 @@ def convert_email(subject: str | None, html: str | None, *, person_data: bool = 
         )
     if any(part.has_conditions for part in parts):
         notes.append("PostHog converted the if conditions to Liquid. Send yourself a test to check each one.")
+    if any(part.dropped_unsubscribe for part in parts):
+        notes.append(
+            "PostHog removed Brevo's unsubscribe link, because PostHog's link manages marketing email and this email "
+            "is transactional. Add your own link if it needs one."
+        )
     if any(part.preferences_link for part in parts):
         notes.append("{{ update_profile }} now opens the PostHog preferences page.")
     if not (subject or "").strip():
@@ -205,9 +213,10 @@ def _shown(items: list[str]) -> str:
 
 
 class _Converter:
-    def __init__(self, text: str, *, is_html: bool, allows_raw: bool = True, person_data: bool = True) -> None:
+    def __init__(self, text: str, *, is_html: bool, allows_raw: bool = True, transactional: bool = False) -> None:
         self.allows_raw = allows_raw
-        self.person_data = person_data
+        self.transactional = transactional
+        self.dropped_unsubscribe = False
         self.text = text
         self.html = HtmlContext() if is_html else None
         self._fed = 0
@@ -273,6 +282,7 @@ class _Converter:
             has_conditions=self.has_conditions,
             hidden_conditions=tuple(dict.fromkeys(self.hidden_conditions)),
             preferences_link=self.preferences_link,
+            dropped_unsubscribe=self.dropped_unsubscribe,
         )
 
     def _follow_branch(
@@ -341,6 +351,10 @@ class _Converter:
             return None
         head, *filters = _split_filters(body)
         head = head.strip()
+        if head in (_UNSUBSCRIBE, _PREFERENCES) and not filters and self.transactional:
+            # A transactional send ignores marketing preferences, so a link to them would unsubscribe no one.
+            self.dropped_unsubscribe = True
+            return ""
         if head == _UNSUBSCRIBE and not filters:
             return "{{ unsubscribe_url }}"
         if head == _PREFERENCES and not filters:
@@ -440,7 +454,7 @@ class _Converter:
         value = self._value(comparison.path)
         if value is None or (comparison.operator and negate):
             return None
-        if value.contact_attribute and not self.person_data:
+        if value.contact_attribute and self.transactional:
             # The send has no person properties, so every contact attribute reads as missing, and a test that passes on
             # a missing value would show the section to everyone.
             return None

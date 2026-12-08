@@ -2,8 +2,9 @@
 
 Requests go through the recorded `posthog/egress/brevo` domain. The customer owns the key, so the domain doesn't gate
 calls, and this client honors Brevo's limits itself: it waits out a 429, and it waits for the window to reset when a
-response says none of the limit is left. Brevo limits each group of endpoints separately and some to 100 requests an
-hour, so a long wait is normal. See https://developers.brevo.com/docs/api-limits.
+response says none of the limit is left. Brevo limits some endpoints to 100 requests an hour, so a reset can be an hour
+away. A wait longer than MAX_RATE_LIMIT_WAIT_SECONDS raises BrevoRateLimited instead, so the step stops and retries
+from its saved page rather than holding a worker. See https://developers.brevo.com/docs/api-limits.
 """
 
 import re
@@ -21,8 +22,7 @@ from posthog.egress.brevo import brevo_request
 # The fastest Brevo allows on any endpoint an import reads is 10 requests a second, on the contacts endpoints.
 REQUESTS_PER_SECOND = 5
 MAX_RATE_LIMIT_WAITS = 5
-# Brevo's hourly limits reset up to an hour later. The step keeps heartbeating while it waits.
-MAX_RATE_LIMIT_WAIT_SECONDS = 60 * 60
+MAX_RATE_LIMIT_WAIT_SECONDS = 60
 # A long import sees the odd timeout or 5xx. Retrying here keeps them from using up the whole step's retries.
 MAX_TRANSIENT_RETRIES = 3
 TRANSIENT_RETRY_BASE_SECONDS = 2
@@ -57,7 +57,12 @@ class BrevoFeatureOff(BrevoAPIError):
 
 
 class BrevoRateLimited(BrevoAPIError):
-    """Brevo kept answering 429 after the client waited."""
+    """Brevo kept answering 429, or its limit resets later than the client waits."""
+
+    def __init__(self, message: str, status_code: int | None = None, retry_after: float | None = None) -> None:
+        super().__init__(message, status_code=status_code)
+        # Seconds until Brevo's limit resets, when Brevo said.
+        self.retry_after = retry_after
 
 
 class BrevoResponseTooLarge(BrevoAPIError):
@@ -149,9 +154,10 @@ class BrevoClient:
                 # A response that is retried is never read, so its connection goes back now.
                 response.close()
             if response.status_code == 429:
-                if waits >= self._max_rate_limit_waits:
-                    raise BrevoRateLimited("Brevo asked PostHog to slow down.", status_code=429)
-                time.sleep(_reset_seconds(response, waits))
+                reset = _reset_seconds(response, waits)
+                if waits >= self._max_rate_limit_waits or reset > MAX_RATE_LIMIT_WAIT_SECONDS:
+                    raise BrevoRateLimited("Brevo asked PostHog to slow down.", status_code=429, retry_after=reset)
+                time.sleep(reset)
                 waits += 1
                 continue
             if response.status_code >= 500 and retries_left:
@@ -166,6 +172,8 @@ class BrevoClient:
 
     def _pace(self) -> None:
         now = time.monotonic()
+        if self._next_request_at - now > MAX_RATE_LIMIT_WAIT_SECONDS:
+            raise BrevoRateLimited("Brevo's limit is used up.", retry_after=self._next_request_at - now)
         if now < self._next_request_at:
             time.sleep(self._next_request_at - now)
         self._next_request_at = max(now, self._next_request_at) + 1 / REQUESTS_PER_SECOND
@@ -186,7 +194,8 @@ def _reset_seconds(response: requests.Response, waits: int) -> float:
         seconds = _header_number(response, "retry-after")
     if seconds is None:
         seconds = float(2**waits)
-    return min(max(seconds, 1.0), MAX_RATE_LIMIT_WAIT_SECONDS)
+    # A day is past any window Brevo has, so a larger number is a mistake.
+    return min(max(seconds, 1.0), 24 * 60 * 60.0)
 
 
 def _read(response: requests.Response, path: str) -> bytes:
