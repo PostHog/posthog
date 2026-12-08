@@ -1219,7 +1219,8 @@ def claim_cohort_for_calculation(cohort_id: int, pending_version: Optional[int])
     or it became static.
 
     The check and the write are one conditional UPDATE, so of two concurrent callers only one gets True.
-    A successful claim pins the pending_version, so the caller can later tell its own claim from a newer one.
+    A successful claim leaves pending_version unchanged, so the caller can later compare it with the version
+    it claimed at and tell its own claim from a newer one.
     The stuck static cohort sweep re-runs a population for a static cohort left calculating, so a claim must
     never set the flag on a static cohort.
     """
@@ -1242,7 +1243,7 @@ def release_cohort_claim(cohort_id: int, claimed_version: Optional[int], *, fail
     }
     if failed:
         updates |= {"errors_calculating": F("errors_calculating") + 1, "last_error_at": timezone.now()}
-    Cohort.objects.filter(pk=cohort_id).update(**updates)
+    save_recovery_bookkeeping(lambda: Cohort.objects.filter(pk=cohort_id).update(**updates), cohort_id=cohort_id)
 
 
 def get_all_cohort_dependencies(

@@ -1085,18 +1085,25 @@ class TestCohortCalculationTasks(APIBaseTest):
         self.assertEqual(REGISTRY.get_sample_value("cohorts_total"), 2)
         self.assertEqual(REGISTRY.get_sample_value("cohorts_stale", {"hours": "48"}), 2)
 
-    @patch("posthog.tasks.calculate_cohort.increment_version_and_enqueue_calculate_cohort")
-    def test_overlapping_run_does_not_enqueue_a_claimed_cohort(self, mock_increment: MagicMock) -> None:
+    @parameterized.expand(
+        [
+            ("other_run_claims_it", {"is_calculating": True}),
+            ("other_run_moves_its_version", {"pending_version": 1}),
+        ]
+    )
+    def test_overlapping_run_does_not_enqueue_a_claimed_cohort(self, _name: str, other_run_update: dict) -> None:
         stale = timezone.now() - relativedelta(minutes=MAX_AGE_MINUTES + 1)
         first = Cohort.objects.create(team_id=self.team.pk, last_calculation=stale - relativedelta(minutes=1))
         second = Cohort.objects.create(team_id=self.team.pk, last_calculation=stale)
 
-        def other_run_claims_second(cohort: Cohort, *, initiating_user: None) -> None:
-            Cohort.objects.filter(pk=second.pk).update(is_calculating=True)
+        def other_run_takes_second(cohort: Cohort, *, initiating_user: None) -> None:
+            Cohort.objects.filter(pk=second.pk).update(**other_run_update)
 
-        mock_increment.side_effect = other_run_claims_second
-
-        enqueue_cohorts_to_calculate(2)
+        with patch(
+            "posthog.tasks.calculate_cohort.increment_version_and_enqueue_calculate_cohort",
+            side_effect=other_run_takes_second,
+        ) as mock_increment:
+            enqueue_cohorts_to_calculate(2)
 
         self.assertEqual([call.args[0].pk for call in mock_increment.call_args_list], [first.pk])
 
@@ -1165,6 +1172,7 @@ class TestCohortCalculationTasks(APIBaseTest):
 
         cohort.refresh_from_db()
         self.assertEqual((cohort.is_calculating, cohort.errors_calculating), (expected_is_calculating, 1))
+        self.assertIsNotNone(cohort.last_error_at)
 
     def _backfillable_cohort(self) -> Cohort:
         return Cohort.objects.create(
