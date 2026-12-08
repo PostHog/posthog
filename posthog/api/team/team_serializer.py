@@ -58,8 +58,6 @@ from products.feature_flags.backend.facade.flags import (
 )
 from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
 from products.feature_flags.backend.session_recording_links import locked_replay_gate_write
-from products.session_replay.backend.facade.api import check_retention_period
-from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
 from . import (
     conversations_settings,
@@ -726,7 +724,7 @@ class TeamSerializer(serializers.ModelSerializer, UserPermissionsSerializerMixin
             dashboards_api.set_home_tab_dashboard(team_id=instance.id, dashboard_id=home_tab_dashboard_id)
 
         if "session_recording_retention_period" in validated_data:
-            self._verify_update_session_recording_retention_period(
+            session_recording_settings.verify_session_recording_retention_period(
                 instance, validated_data["session_recording_retention_period"]
             )
 
@@ -1025,23 +1023,6 @@ class TeamSerializer(serializers.ModelSerializer, UserPermissionsSerializerMixin
         }
         self._capture_diff(instance, "feature_flag_policy_config", old_config, new_config)
         return instance
-
-    def _verify_update_session_recording_retention_period(self, instance: Team, new_retention_period: str) -> None:
-        retention_feature = instance.organization.get_available_feature(AvailableFeature.SESSION_REPLAY_DATA_RETENTION)
-        check = check_retention_period(new_retention_period, retention_feature)
-
-        if check.verdict == "no_entitlement":
-            raise exceptions.APIException(detail="Invalid retention entitlement.")  # HTTP 500
-
-        if check.verdict == "invalid_period":
-            raise exceptions.ValidationError(  # HTTP 400
-                f"Must provide a valid retention period. Options are: {VALID_RETENTION_PERIODS}."
-            )
-
-        if check.verdict == "exceeds_entitlement":
-            raise exceptions.PermissionDenied(  # HTTP 403
-                f"This organization does not have permission to set retention period of length '{new_retention_period}' - longest allowable retention period is '{check.longest_allowed}'."
-            )
 
     def _capture_diff(self, instance: Team, key: str, before: dict, after: dict):
         changes = dict_changes_between(

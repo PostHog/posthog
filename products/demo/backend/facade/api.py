@@ -1,22 +1,16 @@
 """Public facade for the demo product.
 
 Core (`posthog/`, `ee/`) generates demo/simulation data only through the surface exposed
-here — signup, the demo celery tasks, and the `generate_demo_data`/`setup_dev`/eval
-tooling. The matrix scenario classes cross the boundary as objects core instantiates; the
-data-generation helpers are thin functions over the product's logic.
+here — signup, the demo celery tasks, and the `generate_demo_data`/eval tooling. The legacy
+generator that only `setup_dev` runs is in `testing.py`. The matrix scenario classes cross the
+boundary as objects core instantiates; the data-generation helpers are thin functions over the
+product's logic.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from products.demo.backend.logic.dashboard_template_seeds import (
     seed_dev_dashboard_templates as _seed_dev_dashboard_templates,
-)
-from products.demo.backend.logic.legacy import (
-    ORGANIZATION_NAME,
-    TEAM_NAME,
-    create_demo_data as _create_demo_data,
 )
 from products.demo.backend.logic.matrix import Matrix, MatrixManager
 from products.demo.backend.logic.matrix.persons_db_sync import (
@@ -35,13 +29,6 @@ from products.demo.backend.logic.products.hedgebox.taxonomy import (
 )
 from products.demo.backend.logic.products.spikegpt import SpikeGPTMatrix
 
-if TYPE_CHECKING:
-    from posthog.models.team import Team
-
-
-def create_demo_data(team: Team, dashboards: bool = True) -> None:
-    _create_demo_data(team, dashboards=dashboards)
-
 
 def seed_dev_dashboard_templates() -> list[str]:
     return _seed_dev_dashboard_templates()
@@ -56,9 +43,7 @@ def get_group_type_mapping_count(project_id: int) -> int:
 
 
 __all__ = [
-    "ORGANIZATION_NAME",
     "SITE_URL",
-    "TEAM_NAME",
     "URL_FILES",
     "URL_HOME",
     "URL_LOGIN",
@@ -69,7 +54,6 @@ __all__ = [
     "Matrix",
     "MatrixManager",
     "SpikeGPTMatrix",
-    "create_demo_data",
     "get_group_type_mapping_count",
     "infer_taxonomy_for_team",
     "seed_dev_dashboard_templates",

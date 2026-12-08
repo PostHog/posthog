@@ -6,15 +6,19 @@ from typing import TYPE_CHECKING, Any, Literal
 from rest_framework import exceptions
 from rest_framework.request import Request
 
+from posthog.constants import AvailableFeature
 from posthog.permissions import get_authenticator_scopes
 from posthog.scopes.checks import scopes_not_covered
 
 from products.feature_flags.backend.session_recording_links import flag_exists_in_project
+from products.session_replay.backend.facade.api import check_retention_period
 from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
 from . import settings_validation
 
 if TYPE_CHECKING:
+    from posthog.models.team import Team
+
     from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 
@@ -258,6 +262,24 @@ def validate_session_recording_retention_period(value: Any) -> Literal["30d", "9
         )
 
     return value
+
+
+def verify_session_recording_retention_period(team: "Team", new_retention_period: str) -> None:
+    retention_feature = team.organization.get_available_feature(AvailableFeature.SESSION_REPLAY_DATA_RETENTION)
+    check = check_retention_period(new_retention_period, retention_feature)
+
+    if check.verdict == "no_entitlement":
+        raise exceptions.APIException(detail="Invalid retention entitlement.")  # HTTP 500
+
+    if check.verdict == "invalid_period":
+        raise exceptions.ValidationError(  # HTTP 400
+            f"Must provide a valid retention period. Options are: {VALID_RETENTION_PERIODS}."
+        )
+
+    if check.verdict == "exceeds_entitlement":
+        raise exceptions.PermissionDenied(  # HTTP 403
+            f"This organization does not have permission to set retention period of length '{new_retention_period}' - longest allowable retention period is '{check.longest_allowed}'."
+        )
 
 
 def validate_session_recording_network_payload_capture_config(value) -> dict | None:

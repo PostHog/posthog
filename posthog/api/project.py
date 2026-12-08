@@ -170,8 +170,6 @@ from products.notifications.backend.facade.api import (
     TargetType,
     create_notification,
 )
-from products.session_replay.backend.facade.api import check_retention_period
-from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
 logger = structlog.get_logger(__name__)
 
@@ -342,24 +340,6 @@ def update_team_feature_flag_policy_config(team: Team, validated_data: dict[str,
         for field in TeamFeatureFlagPolicyConfigSerializer.Meta.fields
     }
     capture_team_config_diff(team, "feature_flag_policy_config", old_config, new_config, context=context)
-
-
-def verify_team_session_recording_retention_period(team: Team, new_retention_period: str) -> None:
-    retention_feature = team.organization.get_available_feature(AvailableFeature.SESSION_REPLAY_DATA_RETENTION)
-    check = check_retention_period(new_retention_period, retention_feature)
-
-    if check.verdict == "no_entitlement":
-        raise exceptions.APIException(detail="Invalid retention entitlement.")  # HTTP 500
-
-    if check.verdict == "invalid_period":
-        raise exceptions.ValidationError(  # HTTP 400
-            f"Must provide a valid retention period. Options are: {VALID_RETENTION_PERIODS}."
-        )
-
-    if check.verdict == "exceeds_entitlement":
-        raise exceptions.PermissionDenied(  # HTTP 403
-            f"This organization does not have permission to set retention period of length '{new_retention_period}' - longest allowable retention period is '{check.longest_allowed}'."
-        )
 
 
 def team_default_release_conditions_view(team: Team, request: request.Request) -> response.Response:
@@ -1349,7 +1329,9 @@ class ProjectBackwardCompatSerializer(
             dashboards_api.set_home_tab_dashboard(team_id=team.id, dashboard_id=home_tab_dashboard_id)
 
         if "session_recording_retention_period" in validated_data:
-            verify_team_session_recording_retention_period(team, validated_data["session_recording_retention_period"])
+            session_recording_settings.verify_session_recording_retention_period(
+                team, validated_data["session_recording_retention_period"]
+            )
 
         if "survey_config" in validated_data:
             if team.survey_config is not None and validated_data.get("survey_config") is not None:

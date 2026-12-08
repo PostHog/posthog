@@ -639,26 +639,6 @@ def _require_pin_target(playlist: Playlist) -> None:
         raise PlaylistWriteRejectedError("Cannot add recordings to a playlist that is type 'filters'.")
 
 
-def add_recording(*, team_id: int, playlist: Playlist, session_id: str) -> None:
-    _require_project(playlist, team_id)
-    _require_pin_target(playlist)
-    recording, _ = SessionRecording.objects.get_or_create(
-        session_id=session_id,
-        team_id=team_id,
-        defaults={"deleted": False},
-    )
-    # nosemgrep: idor-lookup-without-team (the playlist came from a team-scoped read)
-    _, created = SessionRecordingPlaylistItem.objects.get_or_create(playlist_id=playlist.id, recording=recording)
-    if created:
-        queue_pinned_recording_metadata([recording], team_id)
-
-
-def remove_recording(*, team_id: int, playlist: Playlist, session_id: str) -> None:
-    _require_project(playlist, team_id)
-    playlist_item = SessionRecordingPlaylistItem.objects.get(playlist_id=playlist.id, recording=session_id)
-    playlist_item.delete()
-
-
 def add_recordings(*, team_id: int, playlist: Playlist, session_ids: list[str]) -> int:
     _require_project(playlist, team_id)
     _require_pin_target(playlist)
