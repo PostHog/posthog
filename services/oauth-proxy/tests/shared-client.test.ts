@@ -339,13 +339,32 @@ describe('a client shared by users in both regions', () => {
         expect(response.headers.get('Retry-After')).toBe('30')
     })
 
-    it('does not send a revoke to EU for a client that US rejects', async () => {
+    it.each([
+        ['with a secret stops at the US 401', { client_secret: 'us_secret' }, 401, ['us']],
+        ['without a secret still revokes in EU', {}, 200, ['us', 'eu']],
+    ])('a mapped client %s', async (_, credentials, expected, called) => {
         const regions = stubRevokeRegions({ us: 401 })
 
-        const response = await revoke({ client_id: PROXY_CLIENT_ID, client_secret: 'us_secret', token: 'rt_eu' })
+        const response = await revoke({ client_id: PROXY_CLIENT_ID, token: 'rt_eu', ...credentials })
 
-        expect(response.status).toBe(401)
-        expect(regions.called).toEqual(['us'])
+        expect(response.status).toBe(expected)
+        expect(regions.called).toEqual(called)
+    })
+
+    it('rejects a repeated token before sending it to either region', async () => {
+        const regions = stubRevokeRegions()
+
+        const response = await handleRevoke(
+            new Request('https://oauth.posthog.com/oauth/revoke/', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: `client_id=${PROXY_CLIENT_ID}&token=rt_us&token=rt_eu`,
+            }),
+            kv
+        )
+
+        expect(response.status).toBe(400)
+        expect(regions.called).toEqual([])
     })
 
     it.each([

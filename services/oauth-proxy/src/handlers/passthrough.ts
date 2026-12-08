@@ -2,7 +2,7 @@ import { POSTHOG_EU_BASE_URL, POSTHOG_US_BASE_URL, type Region } from '@/lib/con
 import { type SigningKeyEnv, proxyJwks } from '@/lib/idtoken'
 import { getClientMapping, getRefreshRoute, resolveMappingRewrite } from '@/lib/kv'
 import { preferClientError, proxyPostWithClientId, proxyToRegion, tryBothRegions } from '@/lib/proxy'
-import { errorResponse } from '@/lib/validation'
+import { duplicateParamError, errorResponse, findDuplicateParam } from '@/lib/validation'
 
 /**
  * Passthrough handlers for OAuth endpoints that simply need to reach the correct region.
@@ -155,17 +155,24 @@ async function revokeInBothRegions(request: Request, kv: KVNamespace, path: stri
     const contentType = request.headers.get('content-type') || ''
     let clientId: string | null = null
     let token: string | null = null
+    let hasSecret = false
 
     if (contentType.includes('application/json')) {
         try {
             const json = JSON.parse(body) as Record<string, unknown>
             clientId = (json.client_id as string) || null
             token = typeof json.token === 'string' ? json.token : null
+            hasSecret = typeof json.client_secret === 'string'
         } catch {
             return errorResponse({ error: 'invalid_request', error_description: 'Malformed JSON body' })
         }
     } else {
         const params = new URLSearchParams(body)
+        // The proxy routes on the first value and a region reads the last, so a repeat could split them.
+        const duplicate = findDuplicateParam(params, ['token', 'client_id', 'client_secret'])
+        if (duplicate) {
+            return errorResponse(duplicateParamError(duplicate))
+        }
         token = params.get('token')
         const basic = params.get('client_id') ? null : basicCredentials(headers.get('authorization'))
         clientId = params.get('client_id') ?? basic?.clientId ?? null
@@ -177,6 +184,7 @@ async function revokeInBothRegions(request: Request, kv: KVNamespace, path: stri
             headers.delete('authorization')
             headers.delete('content-length')
         }
+        hasSecret = Boolean(params.get('client_secret'))
     }
 
     const rebuild = (): Request =>
@@ -209,9 +217,8 @@ async function revokeInBothRegions(request: Request, kv: KVNamespace, path: stri
         if (recorded) {
             return revokeIn(recorded)
         }
-    } else {
-        // US holds the credentials the client was given, so a client US rejects never reaches EU,
-        // where the proxy would substitute the EU secret for a retired one.
+    } else if (hasSecret) {
+        // The proxy swaps in the EU secret for the US one, so only a client US accepts may reach EU.
         const us = await revokeIn('us')
         return us.status === 401 ? us : pickRevokeResponse(us, await revokeIn('eu'), true)
     }
@@ -242,14 +249,14 @@ function basicCredentials(header: string | null): { clientId: string; clientSecr
 }
 
 // A region that answers 429 or 5xx may still hold the token, so its error wins over a 200 and the client retries.
-// Both regions know a mapped client, so any rejection means its token may still be live there. For any other
-// client, only 401 says the client is not registered in that region.
-function pickRevokeResponse(us: Response, eu: Response, mapped: boolean): Response {
+// A region deletes a registration only once it holds no live token, so a 401 there is safe to ignore, unless
+// the proxy substituted a secret that region may reject while the token is still live.
+function pickRevokeResponse(us: Response, eu: Response, substitutedSecret: boolean): Response {
     const unavailable = [us, eu].find((response) => response.status === 429 || response.status >= 500)
     if (unavailable) {
         return unavailable
     }
-    const rejected = [us, eu].find((response) => !response.ok && (mapped || response.status !== 401))
+    const rejected = [us, eu].find((response) => !response.ok && (substitutedSecret || response.status !== 401))
     if (rejected) {
         return rejected
     }
