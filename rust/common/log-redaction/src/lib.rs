@@ -424,8 +424,7 @@ fn starts_field(rest: &str) -> bool {
 }
 
 // A cookie header holds several cookies, so the pairs after the first value go too. A `'` before
-// a space, punctuation, a `name: ` field or the end closes a quoted log string, as does one
-// between a `"` or `[REDACTED]` and a `name:`. In a `'`-quoted header, so does one before `|name:`.
+// a space, punctuation, a field name or the end closes a quoted log string.
 fn cookie_pairs_end(text: &str, from: usize, quoted: bool) -> usize {
     let bytes = text.as_bytes();
     let mut at = from;

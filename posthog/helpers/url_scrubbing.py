@@ -42,8 +42,7 @@ _PUBLIC_TOKEN_FORMS = re.compile(r"phc_[A-Za-z0-9]+|[A-Za-z0-9_-]{4}\.\.\.[A-Za-
 _REPLAY_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 # A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
-# any character RFC 6265 allows. A `'` before a space, punctuation, a `name: ` field or the end closes a quoted log
-# string, as does one between a `"` or `[REDACTED]` and a `name:`. In a `'`-quoted header, so does one before `|name:`.
+# any character RFC 6265 allows. A `'` before a space, punctuation, a field name or the end closes a quoted log string.
 # A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
 _COOKIE_QUOTED = r"(?:\"[^\"\\;,\r\n]*+(?:\\(?:[0-7]{3}|[\"\\])[^\"\\;,\r\n]*+)*+\"(?![^\s;,\"'\\])|\\\"[^\"\\;,\r\n]*+\\\"(?![^\s;,\"'\\])|(?:\"[^\"\s;,\\]*+\"|\\\"[^\"\s;,\\]*+\\\")(?=[A-Za-z0-9_.-]*+(?:[;,]|\Z|\s(?!\s*+[:=])))|\\?\"(?=[^\s;,\"'\\]))"
 _COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?!(?:(?<=\"')|(?<=[\s=:]\[REDACTED\]'))[^\s\w;,\"']{0,8}+[A-Za-z][\w.-]{0,47}+[ \t]*+:|[\s,;:)\]}]|\Z|[^\s\w;,\"']{0,8}+[A-Za-z][\w.-]{0,47}+:\s))*+"
