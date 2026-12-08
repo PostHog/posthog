@@ -171,6 +171,17 @@ It also terminates each case's task-tagged sandbox and sweeps leftovers belongin
 Funnel config lives in `tailscaled` and outlives the harness process, so a run killed with `SIGKILL` can leave the three ports public — check with `tailscale serve status` and turn them off by hand.
 The Funnel URLs are reachable by anyone on the internet who learns them while the run is active, so do not share them or leave a run unattended after an interruption.
 
+## Long and scripted runs
+
+The harness, the AI gateway and the other local services keep running on your machine with both providers, because Modal sandboxes call back into them.
+If the machine sleeps, the run stalls. After it wakes, the remaining cases can fail with `Couldn't get a PostHog AI token for this run (reason: mint_failed)`.
+On macOS, `caffeinate -i` doesn't stop the sleep that closing the lid causes. Keep the machine on power with the lid open, or run on a devbox.
+
+A script that calls `hogli evals` more than once can share one secrets prompt.
+Start the whole script under the wrapper, for example `op run --env-file .env.local -- bash run-evals.sh`, and export `HOGLI_SECRETS_WRAPPED=1` inside it, so each `hogli` call skips its own wrap.
+That variable tells hogli the secrets are already resolved, so without the outer wrapper every key stored as a secret reference is missing and preflight stops.
+The [hogli README](../../../../tools/hogli/README.md) describes the wrap.
+
 ## Running on a devbox
 
 A devbox is a remote workspace that can host the whole harness.
@@ -270,6 +281,7 @@ Frequent causes are:
 - A Linux user that is not the Tailscale operator, which makes the harness's Funnel commands fail with an access error.
 - A missing `PostHog/ai-gateway` clone, or one that is far behind `main`.
 - A full disk, which makes ClickHouse refuse writes during case setup.
+- A database-backed pytest run in another worktree that migrated the shared test database past this checkout's schema. Demo data setup then fails with an `UndefinedColumn` error. Rerun with `--create-db` to rebuild the database from this checkout's migrations.
 - Passing provider flags to a one-shot-only selection.
 - Omitting `LLM_GATEWAY_OPENAI_API_KEY` when selecting `--agent-runtime codex`.
 

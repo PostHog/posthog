@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Literal, Optional
 
 from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType
@@ -6,6 +7,9 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 # The /activity rollups only cover the last 30 completed UTC days; older data isn't retrievable
 # through this endpoint, so both the first sync and every incremental sync are bounded to this window.
 ACTIVITY_RETENTION_DAYS = 30
+
+# The public rankings datasets begin on this day; the API clamps earlier start dates forward to it.
+RANKINGS_DATASET_START = date(2025, 1, 1)
 
 PaginationMode = Literal["offset", "offset_limit", "cursor"]
 
@@ -52,12 +56,17 @@ class OpenRouterEndpointConfig:
     snapshot_key: Optional[str] = None
     # Largest `offset` the endpoint accepts. A full page at this offset fails the sync, since rows past it can't be read.
     max_offset: Optional[int] = None
+    # Leaderboards serve only their top N rows by design, so pagination stops there instead of failing.
+    max_rows: Optional[int] = None
+    # Pulled in consecutive windows of this many days through `start_date`/`end_date`. See openrouter.py.
+    date_window_days: Optional[int] = None
     should_sync_default: bool = True
 
 
-# /activity is the only endpoint with a genuine server-side time filter (?date=<single UTC day>), so
-# it's the only incremental table. Everything else is a small full-refresh table.
-_ACTIVITY_DATE_FIELD: IncrementalField = {
+# /activity (?date=<single UTC day>) and /datasets/rankings-daily (?start_date=&end_date=) are the only
+# endpoints with a server-side time filter, so they're the only incremental tables. Everything else is
+# a small full-refresh table.
+_DATE_FIELD: IncrementalField = {
     "label": "date",
     "type": IncrementalFieldType.Date,
     "field": "date",
@@ -86,7 +95,7 @@ OPENROUTER_ENDPOINTS: dict[str, OpenRouterEndpointConfig] = {
         # per day, but the model/provider are included defensively so the key can't collide.
         primary_keys=["date", "endpoint_id", "model_permaslug", "provider_name"],
         partition_key="date",
-        incremental_fields=[_ACTIVITY_DATE_FIELD],
+        incremental_fields=[_DATE_FIELD],
         daily_activity=True,
     ),
     "api_keys": OpenRouterEndpointConfig(
@@ -169,6 +178,38 @@ OPENROUTER_ENDPOINTS: dict[str, OpenRouterEndpointConfig] = {
         page_size=500,
         snapshot_key="meta",
         max_offset=5000,
+    ),
+    "benchmarks": OpenRouterEndpointConfig(
+        name="benchmarks",
+        path="/benchmarks",
+        requires_management_key=False,
+        # Each benchmark source returns its own row shape (one row per model, per model and benchmark, or
+        # per model, arena and category), so no column set keys every row. Full-refresh replace.
+        primary_keys=None,
+    ),
+    "app_rankings": OpenRouterEndpointConfig(
+        name="app_rankings",
+        path="/datasets/app-rankings",
+        requires_management_key=False,
+        primary_keys=["app_id"],
+        pagination="offset_limit",
+        # Token volume over the API's default window, the trailing 30 completed UTC days.
+        params={"sort": "popular"},
+        snapshot_key="meta",
+        # The API accepts an offset of at most 100 and a limit of at most 100.
+        max_rows=200,
+    ),
+    "daily_model_rankings": OpenRouterEndpointConfig(
+        name="daily_model_rankings",
+        path="/datasets/rankings-daily",
+        requires_management_key=False,
+        # The top 50 models per day plus one `other` row that sums the rest of that day.
+        primary_keys=["date", "model_permaslug"],
+        partition_key="date",
+        incremental_fields=[_DATE_FIELD],
+        params={"period": "day"},
+        # The API's default window is 30 days; the docs give no maximum, so stay at that size.
+        date_window_days=30,
     ),
     "batches": OpenRouterEndpointConfig(
         name="batches",

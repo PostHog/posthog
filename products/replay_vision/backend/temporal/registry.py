@@ -61,6 +61,7 @@ from products.replay_vision.backend.temporal.activities.reconciler_activities im
     delete_scanner_schedule_activity,
     list_enabled_scanners_activity,
     list_scanner_schedules_activity,
+    plan_scanner_schedule_ops_activity,
     upsert_scanner_schedule_activity,
 )
 from products.replay_vision.backend.temporal.activities.refresh_learned_rules import (
@@ -145,6 +146,7 @@ ACTIVITIES: list[ActivityDefinition] = [
     reap_backfill_schedules_activity,
     list_enabled_scanners_activity,
     list_scanner_schedules_activity,
+    plan_scanner_schedule_ops_activity,
     upsert_scanner_schedule_activity,
     delete_scanner_schedule_activity,
     list_stale_scanner_estimates_activity,
