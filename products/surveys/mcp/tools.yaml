@@ -367,6 +367,7 @@ tools:
 
             Each row leaves out the survey's full feature flag objects, appearance, hosted-form content and
             iteration_start_dates, and keeps linked_flag_id. Call survey-get for the rest.
+        ui_app: survey-list
         response:
             exclude:
                 - internal_targeting_flag
@@ -376,7 +377,6 @@ tools:
                 - appearance
                 - form_content
                 - iteration_start_dates
-        ui_app: survey-list
     surveys-global-stats:
         operation: surveys_global_stats_retrieve
         enabled: true
