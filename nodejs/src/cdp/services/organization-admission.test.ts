@@ -6,9 +6,15 @@ import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 
-import { Hub } from '../../types'
-import { startPostgresProxy } from '../_tests/postgres-proxy'
-import { OrganizationAdmission, createOrganizationAdmission, parseLookupTimeoutMs } from './organization-admission'
+import { Hub, Team } from '../../types'
+import { PostgresProxy, startPostgresProxy } from '../_tests/postgres-proxy'
+import {
+    DEACTIVATED_ANSWER_FRESH_MS,
+    LOOKUP_COOLDOWN_MS,
+    OrganizationAdmission,
+    createOrganizationAdmission,
+    parseLookupTimeoutMs,
+} from './organization-admission'
 
 describe('OrganizationAdmission', () => {
     let hub: Hub
@@ -124,43 +130,148 @@ describe('OrganizationAdmission', () => {
         expect(countWhileStalled).toEqual(1)
         expect((await deactivatedWorkCount()) - countBefore).toEqual(2)
     })
-    it('in enforce mode, keeps skipping a team known to be deactivated when its lookup fails, and runs the others', async () => {
-        const deactivatedTeam = (await createTestTeamFixture(hub.postgres)).team
-        const unseenTeam = (await createTestTeamFixture(hub.postgres)).team
-        await hub.postgres.query(
-            PostgresUse.COMMON_WRITE,
-            'UPDATE posthog_organization SET is_active = false WHERE id = $1',
-            [deactivatedTeam.organization_id],
-            'setOrganizationActive'
-        )
+
+    describe('in enforce mode', () => {
+        const STAGE = 'hog_flow_trigger'
+        let proxy: PostgresProxy
+        let router: PostgresRouter
+        let clock: number
+
         const metricOf = async (name: string): Promise<number> => {
             const values = (await register.getSingleMetric(name)?.get())?.values
-            return values?.find((v) => v.labels.stage === 'hog_flow_trigger')?.value ?? 0
+            return values?.find((v) => v.labels.stage === STAGE)?.value ?? 0
         }
-        const counts = async (): Promise<number[]> => [
+        const skippedAndUnchecked = async (): Promise<number[]> => [
             await metricOf('cdp_deactivated_organization_work_total'),
             await metricOf('cdp_deactivated_organization_count_skipped_total'),
         ]
-        const proxy = await startPostgresProxy(hub.DATABASE_URL)
-        const router = new PostgresRouter({ DATABASE_URL: proxy.url, POSTGRES_CONNECTION_POOL_SIZE: 1 })
-        const admission = createOrganizationAdmission('enforce', router)
-        const [skippedBefore, uncheckedBefore] = await counts()
-        const admit = (teamIds: number[]): Promise<number[]> =>
-            admission.admitted(teamIds, (teamId) => teamId, 'hog_flow_trigger')
-
-        let admittedWhileUp: number[]
-        let admittedWhileDown: number[]
-        try {
-            admittedWhileUp = await admit([deactivatedTeam.id])
-            await proxy.close()
-            admittedWhileDown = await admit([deactivatedTeam.id, unseenTeam.id, unseenTeam.id])
-        } finally {
-            await router.end()
+        const setOrganizationActive = async (team: Team, isActive: boolean | null): Promise<void> => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = $1 WHERE id = $2',
+                [isActive, team.organization_id],
+                'setOrganizationActive'
+            )
         }
+        const teamWithOrganization = async (isActive: boolean | null): Promise<Team> => {
+            const { team } = await createTestTeamFixture(hub.postgres)
+            await setOrganizationActive(team, isActive)
+            return team
+        }
+        const admit = (admission: OrganizationAdmission, teamIds: number[]): Promise<number[]> =>
+            admission.admitted(teamIds, (teamId) => teamId, STAGE)
 
-        const [skippedAfter, uncheckedAfter] = await counts()
-        expect(admittedWhileUp).toEqual([])
-        expect(admittedWhileDown).toEqual([unseenTeam.id, unseenTeam.id])
-        expect([skippedAfter - skippedBefore, uncheckedAfter - uncheckedBefore]).toEqual([2, 2])
+        beforeEach(async () => {
+            proxy = await startPostgresProxy(hub.DATABASE_URL)
+            router = new PostgresRouter({ DATABASE_URL: proxy.url, POSTGRES_CONNECTION_POOL_SIZE: 1 })
+            clock = Date.now()
+            jest.spyOn(Date, 'now').mockImplementation(() => clock)
+        })
+
+        afterEach(async () => {
+            await router.end()
+            await proxy.close()
+        })
+
+        it('skips a deactivated team and admits active, NULL and missing teams', async () => {
+            const deactivated = await teamWithOrganization(false)
+            const active = await teamWithOrganization(true)
+            const withNull = await teamWithOrganization(null)
+            const admission = createOrganizationAdmission('enforce', router)
+
+            const admitted = await admit(admission, [deactivated.id, active.id, withNull.id, 2_000_000_000])
+
+            expect(admitted).toEqual([active.id, withNull.id, 2_000_000_000])
+        })
+
+        it.each<[boolean | null, string]>([
+            [true, 'answers'],
+            [null, 'answers'],
+            [true, 'fails'],
+            [null, 'fails'],
+        ])(
+            'admits a reactivated team (is_active %s) once its deactivated answer is no longer fresh, when the refresh %s',
+            async (reactivatedAs, refresh) => {
+                const team = await teamWithOrganization(false)
+                const admission = createOrganizationAdmission('enforce', router)
+                const skippedWhileDeactivated = await admit(admission, [team.id])
+
+                await setOrganizationActive(team, reactivatedAs)
+                clock += DEACTIVATED_ANSWER_FRESH_MS + 1
+                if (refresh === 'fails') {
+                    await proxy.close()
+                }
+                const admittedAfterReactivation = await admit(admission, [team.id])
+
+                expect(skippedWhileDeactivated).toEqual([])
+                expect(admittedAfterReactivation).toEqual([team.id])
+            }
+        )
+
+        it('keeps skipping a team while its deactivated answer is fresh, without a new lookup', async () => {
+            const team = await teamWithOrganization(false)
+            const admission = createOrganizationAdmission('enforce', router)
+            await admit(admission, [team.id])
+
+            await proxy.close()
+            clock += DEACTIVATED_ANSWER_FRESH_MS
+            const admitted = await admit(admission, [team.id])
+
+            expect(admitted).toEqual([])
+        })
+
+        it('admits every team of a batch once the budget runs out while the lookup stalls, and counts them unchecked', async () => {
+            const deactivated = await teamWithOrganization(false)
+            const active = await teamWithOrganization(true)
+            const withNull = await teamWithOrganization(null)
+            const admission = createOrganizationAdmission('enforce', router, 60_000, 100)
+            const [skippedBefore, uncheckedBefore] = await skippedAndUnchecked()
+            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask', 'Date'] })
+            const stalled = proxy.stall()
+
+            let admitted: number[] | undefined
+            void admit(admission, [deactivated.id, active.id, withNull.id]).then((ids) => {
+                admitted = ids
+            })
+            await stalled
+            await jest.advanceTimersByTimeAsync(99)
+            const admittedBeforeBudget = admitted
+            await jest.advanceTimersByTimeAsync(1)
+
+            const [skippedAfter, uncheckedAfter] = await skippedAndUnchecked()
+            expect(admittedBeforeBudget).toBeUndefined()
+            expect(admitted).toEqual([deactivated.id, active.id, withNull.id])
+            expect([skippedAfter - skippedBefore, uncheckedAfter - uncheckedBefore]).toEqual([0, 3])
+            jest.useRealTimers()
+            proxy.resume()
+        })
+
+        it('admits without a lookup during the cooldown after a failed lookup, then looks up again', async () => {
+            const deactivated = await teamWithOrganization(false)
+            const admission = createOrganizationAdmission('enforce', router, 100, 100)
+            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask', 'Date'] })
+            const stalled = proxy.stall()
+
+            let admittedWhileStalled: number[] | undefined
+            void admit(admission, [deactivated.id]).then((ids) => {
+                admittedWhileStalled = ids
+            })
+            await stalled
+            await jest.advanceTimersByTimeAsync(10_000)
+            await admission.settled()
+            proxy.resume()
+            let admittedDuringCooldown: number[] | undefined
+            void admit(admission, [deactivated.id]).then((ids) => {
+                admittedDuringCooldown = ids
+            })
+            await jest.advanceTimersByTimeAsync(0)
+            jest.useRealTimers()
+            clock += LOOKUP_COOLDOWN_MS
+            const admittedAfterCooldown = await admit(admission, [deactivated.id])
+
+            expect(admittedWhileStalled).toEqual([deactivated.id])
+            expect(admittedDuringCooldown).toEqual([deactivated.id])
+            expect(admittedAfterCooldown).toEqual([])
+        })
     })
 })

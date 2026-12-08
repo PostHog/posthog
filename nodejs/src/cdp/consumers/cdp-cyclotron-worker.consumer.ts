@@ -100,7 +100,7 @@ export class CdpCyclotronWorker<
             errorKind: string
             error: string
         }[] = []
-        const organizationActive = await this.organizationAdmission.organizationActiveOf(
+        const deactivatedTeams = await this.organizationAdmission.deactivatedTeams(
             invocations.map((x) => x.teamId),
             'hog_function_dispatch'
         )
@@ -138,9 +138,7 @@ export class CdpCyclotronWorker<
                     return
                 }
 
-                if (
-                    this.organizationAdmission.skips(organizationActive[String(item.teamId)], 'hog_function_dispatch')
-                ) {
+                if (this.organizationAdmission.skips(deactivatedTeams.has(item.teamId), 'hog_function_dispatch')) {
                     failedInvocations.push({
                         invocation: withLoadedFunction(item, hogFunction),
                         errorKind: 'organization_deactivated',

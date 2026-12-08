@@ -28,6 +28,7 @@ import { template as webhookTemplate } from '~/cdp/templates/_destinations/webho
 import { setupExpressApp } from '~/common/api/router'
 import {
     KAFKA_APP_METRICS_2,
+    KAFKA_EMAIL_STATUS,
     KAFKA_HOG_INVOCATION_RESULTS,
     KAFKA_LOG_ENTRIES,
     KAFKA_MESSAGE_ASSETS,
@@ -45,7 +46,13 @@ import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
 import { waitForExpect } from '~/tests/helpers/expectations'
 import { TEST_KAFKA_TOPICS, ensureKafkaTopics } from '~/tests/helpers/kafka'
 import { setTeamQuotaLimited } from '~/tests/helpers/quota-limits'
-import { createTeam, getFirstTeam, resetBehavioralCohortsDatabase, resetTestDatabase } from '~/tests/helpers/sql'
+import {
+    createTeam,
+    createTestTeamFixture,
+    getFirstTeam,
+    resetBehavioralCohortsDatabase,
+    resetTestDatabase,
+} from '~/tests/helpers/sql'
 
 import { Hub, Team } from '../../src/types'
 import { createRedisV2PoolFromConfig } from '../common/redis/redis-v2'
@@ -80,6 +87,7 @@ import {
     serializeResolverState,
 } from './services/hogflows/batch-resolver.types'
 import { HogFlowBatchPersonQueryService } from './services/hogflows/hogflow-batch-person-query.service'
+import { createHogFlowInvocation } from './services/hogflows/hogflow-executor.service'
 import { CyclotronJobQueueKafka } from './services/job-queue/job-queue-kafka'
 import { CyclotronJobQueuePostgresV2 } from './services/job-queue/job-queue-postgres-v2'
 import { CyclotronJobQueueRateLimitedPostgresV2 } from './services/job-queue/job-queue-rate-limited-postgres-v2'
@@ -1087,6 +1095,90 @@ describe('Workflows E2E (postgres-v2)', () => {
                 expect(metricNames).toContain('canceled')
                 expect(metricNames).not.toContain('succeeded')
             }, 5000)
+        })
+    })
+
+    describe('transactional email run of a deactivated organization in enforce mode', () => {
+        const workflow = (url: string) => ({
+            actions: { trigger: trigger(), function_1: fetchAction(url), exit: exitAction() },
+            edges: [
+                { from: 'trigger', to: 'function_1', type: 'continue' as const },
+                { from: 'function_1', to: 'exit', type: 'continue' as const },
+            ],
+        })
+
+        const queueTransactionalRun = async (hogFlow: HogFlow, runTeam: Team): Promise<string> => {
+            const event = {
+                uuid: new UUIDT().toString(),
+                event: '$transactional_email',
+                distinct_id: 'recipient',
+                timestamp: DateTime.now().toISO()!,
+                url: '',
+                properties: { to: 'recipient@example.com' },
+                elements_chain: '',
+            }
+            const invocation = createHogFlowInvocation(
+                { event, project: { id: runTeam.id, name: runTeam.name, url: '' } },
+                hogFlow,
+                convertToHogFunctionFilterGlobal({ event, person: undefined, groups: {} })
+            )
+            await hogflowQueue.queueInvocations([invocation])
+            return invocation.id
+        }
+
+        beforeEach(async () => {
+            hub.HOG_INVOCATION_RESULTS_ENABLED = true
+            hub.CDP_DEACTIVATED_ORGANIZATIONS_MODE = 'enforce'
+            await hogflowWorker.stop()
+            await hogflowQueue.startAsProducer()
+            hogflowWorker = new CdpCyclotronWorkerHogFlow(
+                hub,
+                deps,
+                new CyclotronJobQueuePostgresV2(hub.CONSUMER_BATCH_SIZE, hub)
+            )
+            await hogflowWorker.start()
+        })
+
+        it('ends the run as failed with its run and email status rows, and runs an active organization', async () => {
+            const deactivatedFlow = await createWorkflowFlow(workflow('https://example.com/deactivated'))
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            const { team: activeTeam } = await createTestTeamFixture(hub.postgres)
+            const activeFlow = new FixtureHogFlowBuilder()
+                .withTeamId(activeTeam.id)
+                .withStatus('active')
+                .withWorkflow(workflow('https://example.com/active'))
+                .build()
+            await insertHogFlow(hub.postgres, activeFlow)
+
+            const skippedId = await queueTransactionalRun(deactivatedFlow, team)
+            const ranId = await queueTransactionalRun(activeFlow, activeTeam)
+
+            await waitForExpect(async () => {
+                const statusById = Object.fromEntries((await queryCyclotronJobs()).map((j: any) => [j.id, j.status]))
+                expect(statusById).toEqual({ [skippedId]: 'failed', [ranId]: 'completed' })
+            }, 10000)
+            await waitForExpect(() => {
+                expect(
+                    mockProducerObserver
+                        .getProducedKafkaMessagesForTopic(KAFKA_HOG_INVOCATION_RESULTS)
+                        .map((m: any) => m.value)
+                        .filter((row: any) => row.invocation_id === skippedId)
+                        .map((row: any) => [row.status, row.error_kind])
+                ).toEqual([['failed', 'organization_deactivated']])
+                expect(
+                    mockProducerObserver
+                        .getProducedKafkaMessagesForTopic(KAFKA_EMAIL_STATUS)
+                        .map((m: any) => m.value)
+                        .filter((row: any) => row.message_id === skippedId)
+                        .map((row: any) => [row.status, row.reason])
+                ).toEqual([['failed', 'workflow_unavailable']])
+            }, 5000)
+            expect(mockFetch.mock.calls.map(([url]) => url)).toEqual(['https://example.com/active'])
         })
     })
 

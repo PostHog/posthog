@@ -1,9 +1,11 @@
 import { createMockJobQueue } from '~/tests/helpers/mocks/job-queue.mock'
+import { mockProducerObserver } from '~/tests/helpers/mocks/producer.mock'
 
 import { DateTime } from 'luxon'
 import { register } from 'prom-client'
 
 import { HogFlow } from '~/cdp/schema/hogflow'
+import { KAFKA_HOG_INVOCATION_RESULTS } from '~/common/config/kafka-topics'
 import { InternalPersonWithDistinctId, PersonReadRepository } from '~/common/persons/repositories/person-repository'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
@@ -834,24 +836,70 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 }),
             ])
 
-            expect(results).toMatchObject([{ finished: true }])
-            expect(results[0].error).toBeUndefined()
+            expect(results.map((x) => [x.finished, x.canceled ?? false, x.error])).toEqual([[true, false, undefined]])
+            expect(results[0].metrics.map((x) => x.metric_name)).toContain('succeeded')
             expect((await deactivatedWorkCount()) - countBefore).toEqual(counted)
         })
 
-        it('cancels the run in enforce mode when the organization is deactivated', async () => {
+        it('ends the run in enforce mode as failed when the organization is deactivated, and runs the rest of its batch', async () => {
             await hub.postgres.query(
                 PostgresUse.COMMON_WRITE,
                 'UPDATE posthog_organization SET is_active = false WHERE id = $1',
                 [team.organization_id],
                 'setOrganizationActive'
             )
+            const { team: activeTeam } = await createTestTeamFixture(hub.postgres)
+            const activeFlow = await insertHogFlow(
+                hub.postgres,
+                new FixtureHogFlowBuilder().withTeamId(activeTeam.id).withStatus('active').withSimpleWorkflow().build()
+            )
             const countBefore = await deactivatedWorkCount()
             const worker = new CdpCyclotronWorkerHogFlow(
-                { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'enforce' },
+                { ...hub, HOG_INVOCATION_RESULTS_ENABLED: true, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'enforce' },
                 createCdpConsumerDeps(hub),
                 jobQueue
             )
+            const skipped = createSerializedHogFlowInvocation(hogFlows[0], {
+                event: { distinct_id: 'distinct_A_1', properties: { foo: 'bar' } } as any,
+            })
+            const active = createSerializedHogFlowInvocation(activeFlow, {
+                event: { distinct_id: 'distinct_A_1', properties: { foo: 'bar' } } as any,
+            })
+
+            const results = await worker.processInvocations([skipped, active])
+
+            expect(results.map((x) => [x.invocation.id, x.finished, x.canceled ?? false, x.error])).toEqual([
+                [active.id, true, false, undefined],
+            ])
+            expect(
+                mockProducerObserver
+                    .getProducedKafkaMessagesForTopic(KAFKA_HOG_INVOCATION_RESULTS)
+                    .map((x) => x.value)
+                    .filter((row) => row.invocation_id === skipped.id)
+                    .map((row) => [row.function_kind, row.status, row.error_kind])
+            ).toEqual([['hog_flow', 'failed', 'organization_deactivated']])
+            expect(
+                jest.mocked(jobQueue.dequeueInvocations).mock.calls.flatMap(([dequeued]) => dequeued.map((x) => x.id))
+            ).toEqual([skipped.id])
+            expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
+        })
+
+        it('keeps the run of a deactivated organization queued in enforce mode when its failed row cannot be written', async () => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            const worker = new CdpCyclotronWorkerHogFlow(
+                { ...hub, HOG_INVOCATION_RESULTS_ENABLED: true, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'enforce' },
+                createCdpConsumerDeps(hub),
+                jobQueue
+            )
+            jest.spyOn(
+                worker['invocationResultsService'].invocationResultsRowsService,
+                'recordTerminalFailureDurably'
+            ).mockResolvedValue(false)
 
             const results = await worker.processInvocations([
                 createSerializedHogFlowInvocation(hogFlows[0], {
@@ -859,9 +907,10 @@ describe('CdpCyclotronWorkerHogFlow', () => {
                 }),
             ])
 
-            expect(results).toMatchObject([{ finished: true, canceled: true }])
-            expect(results[0].logs.map((log) => log.message)).toEqual(['Run canceled: the organization is deactivated'])
-            expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
+            expect(results).toEqual([])
+            expect(
+                jest.mocked(jobQueue.dequeueInvocations).mock.calls.flatMap(([dequeued]) => dequeued.map((x) => x.id))
+            ).toEqual([])
         })
 
         it('cancels a run of an archived workflow in shadow mode as before, and does not count it', async () => {

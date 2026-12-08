@@ -50,6 +50,7 @@ import { NativeDestinationExecutorService } from '../services/native-destination
 import {
     OrganizationAdmission,
     createOrganizationAdmission,
+    parseAdmissionBudgetMs,
     parseLookupTimeoutMs,
 } from '../services/organization-admission'
 import { SegmentDestinationExecutorService } from '../services/segment-destination-executor.service'
@@ -66,6 +67,7 @@ export type CdpConsumerBaseConfig = CdpCoreServicesConfig &
         | 'CDP_OVERFLOW_QUEUE_ENABLED'
         | 'CDP_DEACTIVATED_ORGANIZATIONS_MODE'
         | 'CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS'
+        | 'CDP_DEACTIVATED_ORGANIZATIONS_ADMISSION_BUDGET_MS'
     >
 
 export interface CdpConsumerBaseDeps extends CdpCoreServicesDeps {
@@ -155,7 +157,8 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         this.organizationAdmission = createOrganizationAdmission(
             config.CDP_DEACTIVATED_ORGANIZATIONS_MODE,
             deps.postgres,
-            parseLookupTimeoutMs(config.CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS)
+            parseLookupTimeoutMs(config.CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS),
+            parseAdmissionBudgetMs(config.CDP_DEACTIVATED_ORGANIZATIONS_ADMISSION_BUDGET_MS)
         )
     }
 
