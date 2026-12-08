@@ -1384,6 +1384,7 @@ describe('Hog Executor', () => {
                 expect((options.headers as Record<string, string>)['X-PostHog-Hog-Flow-Id']).toEqual('flow-123')
                 const claims = verifyAccountClaims(options.headers as Record<string, string>)
                 expect(claims.external_id).toEqual('acme-1')
+                expect(claims.hog_flow_id).toEqual('flow-123')
             })
 
             it('postHogSetAccountProperties sends an explicit property clear as API null', async () => {
@@ -1421,6 +1422,7 @@ describe('Hog Executor', () => {
                 expect((options.headers as Record<string, string>)['X-PostHog-Hog-Flow-Id']).toEqual('flow-123')
                 const claims = verifyAccountClaims(options.headers as Record<string, string>)
                 expect(claims.external_id).toEqual('acme-new')
+                expect(claims.hog_flow_id).toEqual('flow-123')
                 expect(result.invocation.state.vmState!.stack).toEqual([
                     { status: 201, body: { external_id: 'acme-new' } },
                 ])

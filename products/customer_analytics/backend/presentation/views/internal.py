@@ -9,6 +9,7 @@ ingress does not expose, so the routes are unreachable from the public internet.
 """
 
 from typing import Any, cast
+from uuid import UUID
 
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
@@ -21,6 +22,9 @@ from posthog.jwt import PosthogJwtAudience
 from posthog.models import Team
 from posthog.scoped_service_jwt import ScopedServiceJwtPurpose
 
+from products.authorization.backend.facade.enums import Action
+from products.customer_analytics.backend.facade.api import ResourceForbiddenError
+from products.customer_analytics.backend.facade.workflow_accounts import authorize_workflow_account_operation
 from products.customer_analytics.backend.presentation.views.account_actions import (
     ACCOUNT_ACTION_AUTH_COUNTER,
     handle_account_create,
@@ -29,6 +33,7 @@ from products.customer_analytics.backend.presentation.views.account_actions impo
     handle_account_update,
 )
 from products.customer_analytics.backend.presentation.views.external import _customer_analytics_enabled
+from products.workflows.backend.facade.api import WorkflowNotFound
 
 CUSTOMER_ANALYTICS_ACCOUNTS_PURPOSE = ScopedServiceJwtPurpose(
     audience=PosthogJwtAudience.CUSTOMER_ANALYTICS_ACCOUNTS,
@@ -56,7 +61,7 @@ class InternalAccountView(APIView):
 
     def get(self, request: Request, team_id: str) -> Response:
         external_id = request.query_params.get("external_id", "").strip()
-        team, error = _check_account_access(request, external_id)
+        team, error = _check_account_access(request, external_id, Action.VIEW)
         if error:
             return error
         assert team is not None
@@ -64,17 +69,23 @@ class InternalAccountView(APIView):
         return handle_account_get(team, external_id)
 
     def post(self, request: Request, team_id: str) -> Response:
-        team, error = _check_account_access(request, _external_id_from_body(request))
+        team, error = _check_account_access(request, _external_id_from_body(request), Action.CREATE)
         if error:
             return error
         assert team is not None
         ACCOUNT_ACTION_AUTH_COUNTER.labels(auth_method="scoped_jwt", http_method="post").inc()
         # A project member writes the workflow that sends this request, and email matching needs a
         # project admin, so this route never sets it.
-        return handle_account_create(request, team, allow_matching_properties=False)
+        response = handle_account_create(request, team, allow_matching_properties=False)
+        if response.status_code == status.HTTP_200_OK:
+            # A concurrent create can return an account with different object permissions.
+            _, error = _check_account_access(request, _external_id_from_body(request), Action.VIEW)
+            if error:
+                return error
+        return response
 
     def patch(self, request: Request, team_id: str) -> Response:
-        team, error = _check_account_access(request, _external_id_from_body(request))
+        team, error = _check_account_access(request, _external_id_from_body(request), Action.EDIT)
         if error:
             return error
         assert team is not None
@@ -92,7 +103,7 @@ class InternalAccountCustomPropertiesView(APIView):
     permission_classes = [IsAuthenticated]
 
     def patch(self, request: Request, team_id: str) -> Response:
-        team, error = _check_account_access(request, _external_id_from_body(request))
+        team, error = _check_account_access(request, _external_id_from_body(request), Action.EDIT)
         if error:
             return error
         assert team is not None
@@ -105,8 +116,10 @@ def _external_id_from_body(request: Request) -> str:
     return external_id.strip() if isinstance(external_id, str) else ""
 
 
-def _check_account_access(request: Request, external_id: str) -> tuple[Team, None] | tuple[None, Response]:
-    """Enforce the per-entity claim and the product gate after JWT authentication.
+def _check_account_access(
+    request: Request, external_id: str, action: Action
+) -> tuple[Team, None] | tuple[None, Response]:
+    """Enforce the entity claim, workflow-owner permissions, and product gate after JWT authentication.
 
     The worker mints each token for one specific account external_id (create pins the id
     being created), so a token replayed with a different external_id is refused even within
@@ -137,4 +150,12 @@ def _check_account_access(request: Request, external_id: str) -> tuple[Team, Non
             {"error": "Customer analytics is not enabled for this team"}, status=status.HTTP_403_FORBIDDEN
         )
 
+    try:
+        workflow_id = UUID(str(claims.get("hog_flow_id")))
+        authorize_workflow_account_operation(team=team, workflow_id=workflow_id, external_id=external_id, action=action)
+    except (ValueError, WorkflowNotFound, ResourceForbiddenError):
+        return None, Response(
+            {"error": "The workflow owner does not have access to this account operation."},
+            status=status.HTTP_403_FORBIDDEN,
+        )
     return team, None

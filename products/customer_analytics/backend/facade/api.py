@@ -136,6 +136,7 @@ from products.customer_analytics.backend.logic import (
     relationships as _relationships_logic,
     user_customer_analytics_config as _user_customer_analytics_config_logic,
 )
+from products.customer_analytics.backend.logic.account_access import can_create_account
 from products.customer_analytics.backend.logic.account_activity_access import get_account_activity_account
 from products.customer_analytics.backend.logic.account_filters import (
     InvalidAccountFilter,
@@ -4353,6 +4354,8 @@ def create_account(
     account, so a caller sets them only with ``allow_matching_properties``, as ``update_account``
     requires ``allow_matching_updates``.
     Raises ``AccountPropertiesValidationError`` / ``AccountConflictError`` / ``ResourceForbiddenError``."""
+    if created_by is not None and not can_create_account(team=team, user=created_by):
+        raise ResourceForbiddenError
     try:
         with transaction.atomic():
             validated = _ModelAccountProperties.from_input(properties or {})

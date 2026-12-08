@@ -59,6 +59,7 @@ async function callInternalAccountApi(
         )
     }
     const { method, subpath = '', body, extraHeaders } = options
+    const hogFlow = (context.invocation as { hogFlow?: HogFlow }).hogFlow
     // The external_id is Hog-controlled free text. It travels in the query string (GET) or
     // the JSON body, never a URL path segment, so no format constraint applies — the claim
     // just has to carry the same raw value Django reads from the request.
@@ -67,7 +68,10 @@ async function callInternalAccountApi(
     await callInternalApi(context, result, {
         jwt: context.customerAnalyticsAccountsJwt,
         path: path as `/${string}`,
-        entityClaims: { external_id: externalId },
+        entityClaims: {
+            external_id: externalId,
+            ...(hogFlow ? { hog_flow_id: hogFlow.id } : {}),
+        },
         method,
         body,
         extraHeaders,

@@ -7,9 +7,13 @@ from posthog.test.base import BaseTest
 
 from asgiref.sync import sync_to_async
 from langchain_core.runnables import RunnableConfig
+from parameterized import parameterized
 
+from posthog.constants import AvailableFeature
 from posthog.models import TaggedItem, Team, User
+from posthog.models.organization import OrganizationMembership
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.customer_analytics.backend.max_tools import (
     AccountPropertiesInput,
     CreateAccountAction,
@@ -27,6 +31,21 @@ class TestUpsertAccountTool(BaseTest):
 
     def _tool(self) -> UpsertAccountTool:
         return UpsertAccountTool(team=self.team, user=self.user, config=self._config)
+
+    @sync_to_async
+    def _create_environment(self, project_access: str, account_access: str) -> Team:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        membership = self.user.organization_memberships.get(organization=self.organization)
+        membership.level = OrganizationMembership.Level.MEMBER
+        membership.save(update_fields=["level"])
+        AccessControl.objects.create(
+            team=self.team, resource="project", resource_id=str(self.team.id), access_level=project_access
+        )
+        AccessControl.objects.create(team=self.team, resource="customer_analytics", access_level=account_access)
+        return Team.objects.create(organization=self.organization, parent_team=self.team, name="Environment")
 
     async def _tags_for(self, account: Account) -> list[str]:
         return await sync_to_async(
@@ -61,6 +80,33 @@ class TestUpsertAccountTool(BaseTest):
         assert account.external_id == "acme-1"
         assert account.team_id == self.team.id
         assert account.created_by_id == self.user.id
+
+    @parameterized.expand(
+        [
+            ("parent_hidden", "none", "editor", False),
+            ("parent_viewer", "member", "viewer", False),
+            ("parent_editor", "member", "editor", True),
+        ]
+    )
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_create_through_environment_checks_parent_permissions(
+        self, _name: str, project_access: str, account_access: str, allowed: bool
+    ) -> None:
+        environment = await self._create_environment(project_access, account_access)
+        tool = UpsertAccountTool(team=environment, user=self.user, config=self._config)
+
+        _, artifact = await tool._arun_impl(action=CreateAccountAction(name="Environment account"))
+
+        assert ("account_id" in artifact) == allowed
+        if not allowed:
+            assert artifact["error"] == "access_denied"
+        assert (
+            await sync_to_async(
+                lambda: Account.objects.for_team(self.team.id).filter(name="Environment account").exists()
+            )()
+            == allowed
+        )
 
     @pytest.mark.django_db
     @pytest.mark.asyncio

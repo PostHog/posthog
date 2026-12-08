@@ -15,6 +15,7 @@ from posthog.scopes.catalog import APIScopeObject
 from products.access_control.backend.facade.user_access_control import AccessControlLevel
 from products.customer_analytics.backend.facade.api import (
     AccountConflictError,
+    ResourceForbiddenError,
     _set_tags,
     create_account,
     update_account,
@@ -229,6 +230,8 @@ class UpsertAccountTool(MaxTool):
             }
         except RelationshipAssignmentError as e:
             return str(e), {"error": "invalid_relationship_assignment"}
+        except ResourceForbiddenError:
+            return "You do not have permission to create accounts in this project.", {"error": "access_denied"}
         except Exception as e:
             capture_exception(e, {"team_id": self._team.id, "user_id": self._user.id})
             return f"Failed to create account: {str(e)}", {"error": "creation_failed", "details": str(e)}
