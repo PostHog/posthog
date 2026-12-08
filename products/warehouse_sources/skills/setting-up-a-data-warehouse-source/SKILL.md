@@ -108,13 +108,14 @@ missing required fields).
 3. **Create in one call**: `data-warehouse-source-setup({source_type, payload, prefix})`. The server validates
    credentials, discovers all tables, enables them with sync defaults (incremental where a tracking column exists,
    else append, else full_refresh — never CDC), sets `created_via=mcp`, and creates the source. The `payload` carries
-   a credential reference (`{"credential_id": ...}` or the OAuth integration id key) — or inline credentials for
-   headless automation; no `schemas` array is needed. On success you get the new source `id`; call
-   `external-data-schemas-list` to show the user what was enabled and how each table will sync.
+   a stored credential reference (`{"credential_id": ...}`), the full configuration for an existing OAuth integration,
+   or inline credentials for headless automation. The server builds the `schemas` array. On success, use the new
+   source `id` with `external-data-schemas-list` to show the user what was enabled and how each table will sync.
 
-   The OAuth integration id key is different for every source.
-   Do not guess it: call `external-data-sources-wizard` with the `source_type` and use the name of the field whose type is `oauth`
-   (for example `google_ads_integration_id` for GoogleAds).
+   To reuse an OAuth integration directly, call `external-data-sources-wizard` with the `source_type`.
+   Use the source's OAuth field name, select the OAuth option if there is an authentication selector, and include any other required fields.
+   For Stripe, send `{"auth_method": "oauth", "stripe_integration_id": 123}` in `payload`.
+   For RedditAds, send `{"reddit_integration_id": 123, "account_id": "t2_example"}` with the account the user wants to sync.
    A failed call returns a 400 with a `message` that says how to fix it and, for most causes, a stable `code`
    such as `credential_expired`, `credential_not_found`, `credential_source_type_mismatch`, `invalid_config`,
    `credential_validation_failed`, `duplicate_source` or `no_tables_found`.
