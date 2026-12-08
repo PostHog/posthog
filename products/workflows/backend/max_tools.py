@@ -136,7 +136,10 @@ Now, create a template for these instructions: {instructions}
                 final_error = e
         else:
             if final_error is not None:
-                raise final_error
+                # The failed draft is in the error's message, and a raised tool error goes to logs and error tracking.
+                raise PydanticOutputParserException(
+                    llm_output="", validation_message="The model did not return a valid template."
+                ) from None
 
         if parsed_result is None:
             raise PydanticOutputParserException(
@@ -161,7 +164,7 @@ Now, create a template for these instructions: {instructions}
     def _parse_output(self, output: str) -> TemplateOutput:
         draft = self._parse_draft(output)
         try:
-            rendered = render_email_document(draft.content.email.doc)
+            rendered = render_email_document(draft.content.email.doc, team_id=self._team.id)
         except InvalidEmailDocument as e:
             raise PydanticOutputParserException(
                 llm_output=output, validation_message=f"The email document is invalid: {e}"

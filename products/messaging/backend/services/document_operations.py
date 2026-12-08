@@ -38,7 +38,7 @@ def _parent_and_index(doc: dict, path: list[int], op: str, *, inserting: bool = 
 def apply_document_operations(doc: dict, operations: list[dict]) -> dict:
     """Apply the ordered operations to a copy of `doc`. Raises ValidationError when one doesn't apply. Whether the
     result is a document the editor can open is checked when it's rendered."""
-    for value in [doc, *(op.get("node") or op.get("patch") for op in operations)]:
+    for value in [doc, *(op[field] for op in operations for field in ("node", "patch") if field in op)]:
         problem = document_size_problem(value)
         if problem:
             _fail(problem)

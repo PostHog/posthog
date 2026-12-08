@@ -5,6 +5,7 @@ from uuid import UUID
 from products.messaging.backend import email_document
 from products.messaging.backend.facade.contracts import (
     EmailDocumentError,
+    EmailDocumentRenderBusy,
     EmailDocumentRenderError,
     EmailTemplateContent,
     EmailTemplateSummary,
@@ -22,6 +23,7 @@ from products.messaging.backend.unlayer import render_design_html as render_unla
 
 __all__ = [
     "EmailDocumentError",
+    "EmailDocumentRenderBusy",
     "EmailDocumentRenderError",
     "EmailTemplateContent",
     "EmailTemplateSummary",
@@ -80,25 +82,35 @@ def email_document_size_problem(value: dict[str, Any], *, check_size: bool = Tru
     return email_document.document_size_problem(value, check_size=check_size)
 
 
-def render_email_document(doc: dict[str, Any]) -> RenderedEmailDocument:
-    """Render an email editor document as the editor saves it. Raises InvalidEmailDocument or EmailDocumentRenderError."""
-    return email_document.render_email_document(doc)
+def render_email_document(doc: dict[str, Any], *, team_id: int) -> RenderedEmailDocument:
+    """Render an email editor document as the editor saves it.
+
+    Raises InvalidEmailDocument, EmailDocumentRenderBusy when the project or the server runs too many renders already,
+    or EmailDocumentRenderError.
+    """
+    return email_document.render_email_document(doc, team_id=team_id)
 
 
-def render_document_email(email: dict[str, Any], previous_email: dict[str, Any] | None, *, error_key: str) -> bool:
+def render_document_email(
+    email: dict[str, Any], previous_email: dict[str, Any] | None, *, error_key: str, team_id: int
+) -> bool:
     """Fill in an email's html, text and design from its editor document when it was saved without html.
 
-    Updates `email` in place and returns whether it did. Raises a DRF ValidationError keyed on `error_key`.
+    Updates `email` in place and returns whether it did. Raises a DRF ValidationError keyed on `error_key`, or a DRF
+    Throttled when too many renders run already.
     """
-    return email_documents.render_document_email(email, previous_email, error_key=error_key)
+    return email_documents.render_document_email(email, previous_email, error_key=error_key, team_id=team_id)
 
 
-def edit_document_email(email: dict[str, Any], operations: list[dict[str, Any]]) -> RenderedEmailDocument | None:
+def edit_document_email(
+    email: dict[str, Any], operations: list[dict[str, Any]], *, team_id: int
+) -> RenderedEmailDocument | None:
     """The email after document operations on its current editor document, or None for old-editor operations.
 
-    Raises a DRF ValidationError keyed on `operations`, or EmailDocumentRenderError when the renderer itself fails.
+    Raises a DRF ValidationError keyed on `operations`, a DRF Throttled when too many renders run already, or
+    EmailDocumentRenderError when the renderer itself fails.
     """
-    return email_documents.edit_document_email(email, operations)
+    return email_documents.edit_document_email(email, operations, team_id=team_id)
 
 
 def get_template_email_content(team_id: int, template_id: UUID) -> dict | None:

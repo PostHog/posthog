@@ -33,6 +33,12 @@ class EmailDocumentRenderError(EmailDocumentError):
     pass
 
 
+class EmailDocumentRenderBusy(EmailDocumentError):
+    def __init__(self, retry_after: int) -> None:
+        super().__init__("Too many emails are rendering right now.")
+        self.retry_after = retry_after
+
+
 @frozen
 class RenderedEmailDocument:
     """What the email editor stores for a document: the sent html and text, and the design that opens it again."""

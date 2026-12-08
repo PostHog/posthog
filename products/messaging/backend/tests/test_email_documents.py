@@ -85,6 +85,13 @@ class TestEmailDocuments(SimpleTestCase):
                 ],
             ),
             ("too_large_node", [{"op": "insert_node", "path": [0], "node": _paragraph("x" * 250_000)}]),
+            (
+                "too_large_patch_beside_a_small_node",
+                [
+                    {"op": "update_page", "node": {"type": "paragraph"}, "patch": {"fontFamily": "x" * 250_000}},
+                    {"op": "update_page", "patch": {"fontFamily": "Arial"}},
+                ],
+            ),
         ]
     )
     def test_operation_that_does_not_apply_is_refused(self, _renderer, _name, operations) -> None:
@@ -94,7 +101,7 @@ class TestEmailDocuments(SimpleTestCase):
     def test_document_without_html_is_rendered(self, _renderer) -> None:
         email: dict[str, Any] = {"subject": "Hi", "design": {"emailDocument": {"doc": DOC}}}
 
-        assert render_document_email(email, None, error_key="design")
+        assert render_document_email(email, None, error_key="design", team_id=1)
 
         rendered = fake_render_email_document(DOC)
         assert (email["html"], email["text"], email["design"]) == (rendered.html, rendered.text, rendered.design)
@@ -108,13 +115,13 @@ class TestEmailDocuments(SimpleTestCase):
         email = {"html": "<p>saved by the editor</p>", "design": {"emailDocument": {"doc": doc}}}
 
         with self.assertRaises(serializers.ValidationError):
-            render_document_email(email, None, error_key="design")
+            render_document_email(email, None, error_key="design", team_id=1)
 
     def test_own_plain_text_is_kept(self, _renderer) -> None:
         doc = {**DOC, "attrs": {**DOC["attrs"], "ownPlainText": True}}
         email: dict[str, Any] = {"text": "Mine", "design": {"emailDocument": {"doc": doc}}}
 
-        render_document_email(email, None, error_key="design")
+        render_document_email(email, None, error_key="design", team_id=1)
 
         assert email["text"] == "Mine"
 
@@ -128,7 +135,7 @@ class TestEmailDocuments(SimpleTestCase):
         stored = {**_stored_email(DOC), "text": "stored text"}
         email: dict[str, Any] = {"subject": "New subject", "design": sent_design(stored)}
 
-        assert render_document_email(email, stored, error_key="design")
+        assert render_document_email(email, stored, error_key="design", team_id=1)
 
         assert (email["html"], email["text"], email["design"]) == (stored["html"], "stored text", stored["design"])
 
@@ -136,7 +143,7 @@ class TestEmailDocuments(SimpleTestCase):
         stored = {**_stored_email(DOC), "text": "stored text"}
         email: dict[str, Any] = {"text": "new text", "design": {"emailDocument": {"doc": DOC}}}
 
-        render_document_email(email, stored, error_key="design")
+        render_document_email(email, stored, error_key="design", team_id=1)
 
         assert email["text"] == "stored text"
 
@@ -144,7 +151,7 @@ class TestEmailDocuments(SimpleTestCase):
         stored = {**_stored_email(DOC), "html": "", "text": "Mine"}
         email: dict[str, Any] = {"design": {"emailDocument": {"doc": DOC}}}
 
-        render_document_email(email, stored, error_key="design")
+        render_document_email(email, stored, error_key="design", team_id=1)
 
         assert (email["html"], email["text"]) == ("", "Mine")
 
@@ -171,16 +178,16 @@ class TestEmailDocuments(SimpleTestCase):
     )
     def test_left_to_the_other_save_paths(self, _renderer, _name, email, stored) -> None:
         before = dict(email)
-        assert not render_document_email(email, stored, error_key="design")
+        assert not render_document_email(email, stored, error_key="design", team_id=1)
         assert email == before
 
     def test_old_editor_operations_are_left_to_the_old_editor(self, _renderer) -> None:
-        assert edit_document_email(_stored_email(DOC), [{"op": "remove_row", "id": "r"}]) is None
+        assert edit_document_email(_stored_email(DOC), [{"op": "remove_row", "id": "r"}], team_id=1) is None
 
     def test_mixed_operations_are_refused(self, _renderer) -> None:
         operations: list[dict[str, Any]] = [{"op": "remove_node", "path": [0]}, {"op": "remove_row", "id": "r"}]
         with self.assertRaises(serializers.ValidationError):
-            edit_document_email(_stored_email(DOC), operations)
+            edit_document_email(_stored_email(DOC), operations, team_id=1)
 
     @parameterized.expand([("stale", "<p>changed by the old editor</p>"), ("plain_text_only", "")])
     def test_editing_a_document_that_is_not_sent_is_refused(self, _renderer, _name, html) -> None:
@@ -188,10 +195,10 @@ class TestEmailDocuments(SimpleTestCase):
         email = {"html": html, "design": rendered.design}
 
         with self.assertRaises(serializers.ValidationError):
-            edit_document_email(email, [{"op": "remove_node", "path": [0]}])
+            edit_document_email(email, [{"op": "remove_node", "path": [0]}], team_id=1)
 
     def test_document_edit_renders_the_edited_document(self, _renderer) -> None:
-        edited = edit_document_email(_stored_email(DOC), [{"op": "remove_node", "path": [0]}])
+        edited = edit_document_email(_stored_email(DOC), [{"op": "remove_node", "path": [0]}], team_id=1)
 
         assert edited is not None
         assert edited.design["emailDocument"]["doc"]["content"] == DOC["content"][1:]

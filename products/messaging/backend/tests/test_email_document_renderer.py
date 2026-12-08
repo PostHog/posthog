@@ -9,8 +9,19 @@ from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 
-from products.messaging.backend.email_document import document_size_problem, render_email_document
-from products.messaging.backend.facade.contracts import EmailDocumentRenderError, InvalidEmailDocument
+from products.messaging.backend.email_document import (
+    _GLOBAL_RENDER_LIMIT,
+    _PROJECT_RENDER_LIMIT,
+    MAX_CONCURRENT_RENDERS,
+    MAX_CONCURRENT_RENDERS_PER_PROJECT,
+    document_size_problem,
+    render_email_document,
+)
+from products.messaging.backend.facade.contracts import (
+    EmailDocumentRenderBusy,
+    EmailDocumentRenderError,
+    InvalidEmailDocument,
+)
 
 DOC = {"type": "doc", "content": [{"type": "paragraph"}]}
 
@@ -31,7 +42,7 @@ class TestEmailDocumentRenderer(SimpleTestCase):
             "products.messaging.backend.email_document.RENDERER_COMMAND",
             [sys.executable, "-I", "-c", f"import sys, json; {code}"],
         ):
-            rendered = render_email_document(DOC)
+            rendered = render_email_document(DOC, team_id=1)
 
         assert (rendered.html, rendered.text, rendered.design) == (
             "https://posthog.example.com",
@@ -60,7 +71,7 @@ class TestEmailDocumentRenderer(SimpleTestCase):
     def test_failures(self, _name, code, error) -> None:
         with patch("products.messaging.backend.email_document.RENDERER_COMMAND", _renderer_printing(code)):
             with self.assertRaises(error):
-                render_email_document(DOC)
+                render_email_document(DOC, team_id=1)
 
     @parameterized.expand(
         [
@@ -76,13 +87,13 @@ class TestEmailDocumentRenderer(SimpleTestCase):
         doc = {"type": "doc", "content": [None, node] if after_null else [node]}
         with patch("products.messaging.backend.email_document.RENDERER_COMMAND", _renderer_printing("sys.exit(1)")):
             with self.assertRaises(InvalidEmailDocument):
-                render_email_document(doc)
+                render_email_document(doc, team_id=1)
 
     def test_a_long_page_style_is_refused_without_rendering(self) -> None:
         doc = {"type": "doc", "attrs": {"page": {"fontFamily": "a" * 600}}, "content": [{"type": "paragraph"}]}
         with patch("products.messaging.backend.email_document.RENDERER_COMMAND", _renderer_printing("sys.exit(1)")):
             with self.assertRaises(InvalidEmailDocument):
-                render_email_document(doc)
+                render_email_document(doc, team_id=1)
 
     def test_a_document_with_too_many_parts_is_refused(self) -> None:
         doc = {"type": "doc", "content": [{} for _ in range(25_000)]}
@@ -99,7 +110,7 @@ class TestEmailDocumentRenderer(SimpleTestCase):
         ):
             started = time.monotonic()
             with self.assertRaises(EmailDocumentRenderError):
-                render_email_document({"type": "doc", "content": [{"type": "text", "text": "x" * 90_000}]})
+                render_email_document({"type": "doc", "content": [{"type": "text", "text": "x" * 90_000}]}, team_id=1)
 
         assert time.monotonic() - started < 10
 
@@ -112,7 +123,7 @@ class TestEmailDocumentRenderer(SimpleTestCase):
                 _renderer_printing(f"import os; {code}"),
             ),
         ):
-            rendered = render_email_document(DOC)
+            rendered = render_email_document(DOC, team_id=1)
 
         assert "EMAIL_DOCUMENT_TEST_SECRET" not in rendered.html.split(",")
 
@@ -120,11 +131,44 @@ class TestEmailDocumentRenderer(SimpleTestCase):
         code = 'sys.stderr.write("draft text from the document"); sys.exit(3)'
         with patch("products.messaging.backend.email_document.RENDERER_COMMAND", _renderer_printing(code)):
             with self.assertRaises(EmailDocumentRenderError) as raised:
-                render_email_document(DOC)
+                render_email_document(DOC, team_id=1)
 
         assert "draft text" not in str(raised.exception) and "3" in str(raised.exception)
+
+    @parameterized.expand(
+        [
+            ("this_project_is_full", "email_document:render:per-project:1", MAX_CONCURRENT_RENDERS_PER_PROJECT, True),
+            (
+                "another_project_is_full",
+                "email_document:render:per-project:2",
+                MAX_CONCURRENT_RENDERS_PER_PROJECT,
+                False,
+            ),
+            ("every_project_together_is_full", "email_document:render:all", MAX_CONCURRENT_RENDERS, True),
+        ]
+    )
+    def test_renders_past_the_concurrency_limit_are_refused_without_starting_the_renderer(
+        self, _name, key, running, refused
+    ) -> None:
+        redis = _PROJECT_RENDER_LIMIT.redis_client
+        redis.zadd(key, {f"running-{i}": time.time() + 60 for i in range(running)})
+        self.addCleanup(redis.delete, key)
+        code = 'print(json.dumps({"html": "<p>a</p>", "text": "a", "design": {"emailDocument": {}}}))'
+        with (
+            patch.object(_PROJECT_RENDER_LIMIT, "retry_timeout", 0),
+            patch.object(_GLOBAL_RENDER_LIMIT, "retry_timeout", 0),
+            patch("products.messaging.backend.email_document.RENDERER_COMMAND", _renderer_printing(code)),
+        ):
+            if refused:
+                with self.assertRaises(EmailDocumentRenderBusy):
+                    render_email_document(DOC, team_id=1)
+            else:
+                assert render_email_document(DOC, team_id=1).html == "<p>a</p>"
+
+        assert redis.zcard(key) == running
+        assert redis.zcard("email_document:render:per-project:1") == (running if key.endswith(":1") else 0)
 
     def test_a_missing_renderer_is_a_render_error(self) -> None:
         with patch("products.messaging.backend.email_document.RENDERER_COMMAND", ["/nonexistent/node"]):
             with self.assertRaises(EmailDocumentRenderError):
-                render_email_document(DOC)
+                render_email_document(DOC, team_id=1)

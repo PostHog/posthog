@@ -1,9 +1,13 @@
 from typing import Any
 
-from rest_framework import serializers
+from rest_framework import exceptions, serializers
 
 from products.messaging.backend.email_document import document_of, document_size_problem, render_email_document
-from products.messaging.backend.facade.contracts import InvalidEmailDocument, RenderedEmailDocument
+from products.messaging.backend.facade.contracts import (
+    EmailDocumentRenderBusy,
+    InvalidEmailDocument,
+    RenderedEmailDocument,
+)
 from products.messaging.backend.services.design_operations import EMAIL_DOCUMENT_DESIGN_KEY
 from products.messaging.backend.services.document_operations import DOCUMENT_OPERATION_TYPES, apply_document_operations
 
@@ -38,19 +42,25 @@ def current_document(email: dict[str, Any]) -> dict[str, Any] | None:
     return doc
 
 
-def _rendered(email: dict[str, Any], doc: dict[str, Any], error_key: str) -> RenderedEmailDocument:
+def _rendered(email: dict[str, Any], doc: dict[str, Any], error_key: str, team_id: int) -> RenderedEmailDocument:
     """The document as the editor saves it. A renderer fault raises EmailDocumentRenderError, a server error."""
     try:
-        rendered = render_email_document(doc)
+        rendered = render_email_document(doc, team_id=team_id)
     except InvalidEmailDocument as e:
         raise serializers.ValidationError({error_key: f"The email document can't open in the editor: {e}"})
+    except EmailDocumentRenderBusy as e:
+        raise exceptions.Throttled(
+            wait=e.retry_after, detail="Too many emails are being saved in this project right now. Try again shortly."
+        )
     own_text = email.get("text") if _keeps_own_plain_text(doc) else None
     if isinstance(own_text, str) and own_text:
         return RenderedEmailDocument(html=rendered.html, text=own_text, design=rendered.design)
     return rendered
 
 
-def render_document_email(email: dict[str, Any], previous_email: dict[str, Any] | None, *, error_key: str) -> bool:
+def render_document_email(
+    email: dict[str, Any], previous_email: dict[str, Any] | None, *, error_key: str, team_id: int
+) -> bool:
     """Fills in html, text and design from the email's document when the save carries a document and leaves html out,
     as an agent writing in the editor's format does. Returns whether it did. The editor always sends html, and an
     empty one is a plain-text email, so that stays as it is.
@@ -79,12 +89,14 @@ def render_document_email(email: dict[str, Any], previous_email: dict[str, Any] 
         if not keeps_own_text:
             email["text"] = (previous_email or {}).get("text") or ""
         return True
-    rendered = _rendered(email, doc, error_key)
+    rendered = _rendered(email, doc, error_key, team_id)
     email.update(html=rendered.html, text=rendered.text, design=rendered.design)
     return True
 
 
-def edit_document_email(email: dict[str, Any], operations: list[dict[str, Any]]) -> RenderedEmailDocument | None:
+def edit_document_email(
+    email: dict[str, Any], operations: list[dict[str, Any]], *, team_id: int
+) -> RenderedEmailDocument | None:
     """The email after document operations, rendered as the editor would save it, or None when the operations are
     old-editor ones. Raises a ValidationError keyed on `operations` when the two kinds are mixed, or when the email has
     no current document to edit."""
@@ -110,4 +122,4 @@ def edit_document_email(email: dict[str, Any], operations: list[dict[str, Any]])
                 "old-editor operations, or replaced as a whole with a new document."
             }
         )
-    return _rendered(email, apply_document_operations(doc, operations), "operations")
+    return _rendered(email, apply_document_operations(doc, operations), "operations", team_id)

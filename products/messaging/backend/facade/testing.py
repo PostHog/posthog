@@ -26,7 +26,7 @@ __all__ = [
 EMAIL_DOCUMENT_RENDERER = "products.messaging.backend.services.email_documents.render_email_document"
 
 
-def fake_render_email_document(doc: dict[str, Any]) -> RenderedEmailDocument:
+def fake_render_email_document(doc: dict[str, Any], *, team_id: int | None = None) -> RenderedEmailDocument:
     """Answers in the shape the email editor's renderer does, with html that names the document it came from."""
     if doc.get("type") != "doc" or not doc.get("content"):
         raise InvalidEmailDocument(["The document needs at least one block in content."])
