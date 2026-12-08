@@ -2185,6 +2185,7 @@ IMPERSONATION_BLOCKED_PATHS: list[str] = [
     "/api/ai_gateway/dev_tokens/",
     "/api/webauthn/register/",
     "/api/webauthn/credentials/",
+    "/disconnect/",
 ]
 
 
@@ -2206,7 +2207,8 @@ class ImpersonationBlockedPathsMiddleware:
         if request.method in IMPERSONATION_SAFE_METHODS:
             return self.get_response(request)
 
-        blocked_path = self._blocked_path(request.path)
+        # Django routes on path_info, which leaves out the mount prefix that request.path carries.
+        blocked_path = self._blocked_path(request.path_info)
         if blocked_path is None:
             return self.get_response(request)
 
@@ -2241,7 +2243,7 @@ class ImpersonationBlockedPathsMiddleware:
         if request.method != "PATCH":
             return False
 
-        if request.path not in ("/api/users/@me/", "/api/users/@me"):
+        if request.path_info not in ("/api/users/@me/", "/api/users/@me"):
             return False
 
         try:

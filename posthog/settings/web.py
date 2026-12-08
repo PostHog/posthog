@@ -365,6 +365,8 @@ SOCIAL_AUTH_PIPELINE = (
     # Must stay ahead of the end of the pipeline, where the session starts, and after the steps
     # that resolve the existing account
     "posthog.api.authentication.social_access_rules_allow",
+    # A paused signup resumes at social_create_user and skips every step above it, so the check runs here again
+    "posthog.api.authentication.social_auth_refused_during_impersonation",
     "posthog.api.signup.social_create_user",
     "social_core.pipeline.social_auth.associate_user",
     "social_core.pipeline.social_auth.load_extra_data",

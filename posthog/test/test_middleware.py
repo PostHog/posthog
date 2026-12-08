@@ -2253,19 +2253,23 @@ class TestImpersonationBlockedPathsMiddleware(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("register_begin", "/api/webauthn/register/begin/", "/api/webauthn/register/"),
-            ("register_complete", "/api/webauthn/register/complete/", "/api/webauthn/register/"),
-            ("credential_verify", "/api/webauthn/credentials/1/verify/", "/api/webauthn/credentials/"),
+            ("register_begin", "/api/webauthn/register/begin/", "/api/webauthn/register/", ""),
+            ("register_complete", "/api/webauthn/register/complete/", "/api/webauthn/register/", ""),
+            ("credential_verify", "/api/webauthn/credentials/1/verify/", "/api/webauthn/credentials/", ""),
+            ("register_under_mount_prefix", "/api/webauthn/register/begin/", "/api/webauthn/register/", "/posthog"),
+            ("social_disconnect", "/disconnect/github/", "/disconnect/", ""),
         ]
     )
-    def test_impersonation_blocks_passkey_registration(self, _name: str, path: str, blocked_path: str):
+    def test_impersonation_blocks_sign_in_method_changes(
+        self, _name: str, path: str, blocked_path: str, script_name: str
+    ):
         self.login_as_other_user()
 
         assert self.client.get("/api/users/@me/").json()["email"] == "other-user@posthog.com"
 
         metrics_client = MagicMock()
         with patch("posthog.helpers.impersonation.posthoganalytics.default_client", metrics_client):
-            response = self.client.post(path, data={}, content_type="application/json")
+            response = self.client.post(path, data={}, content_type="application/json", SCRIPT_NAME=script_name)
 
         assert response.status_code == 403, (
             f"expected 403 (impersonation block), got {response.status_code}: {response.content[:200]!r}"

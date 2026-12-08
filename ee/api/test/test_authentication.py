@@ -2203,9 +2203,9 @@ class TestEEAuthenticationAPI(APILicensedTest):
             IMPERSONATION_BLOCKED_METRIC, 1, attributes={"target": "social_link"}
         )
         pipeline = list(settings.SOCIAL_AUTH_PIPELINE)
-        assert pipeline.index("posthog.api.authentication.social_auth_refused_during_impersonation") < pipeline.index(
-            "social_core.pipeline.social_auth.social_uid"
-        )
+        check = "posthog.api.authentication.social_auth_refused_during_impersonation"
+        assert pipeline.index(check) < pipeline.index("social_core.pipeline.social_auth.social_uid")
+        assert pipeline[pipeline.index("posthog.api.signup.social_create_user") - 1] == check
 
     @parameterized.expand(
         [
