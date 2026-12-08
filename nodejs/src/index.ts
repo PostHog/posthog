@@ -2,6 +2,8 @@
 // .prettierrc keeps it first.
 import '~/common/utils/seal-intrinsics'
 
+import '~/common/utils/runtime-audit'
+
 // NOTE: Keep these as ~ imports as we can validate the build output this way
 import { PluginServerMode } from '~/common/config'
 import { defaultConfig, overrideConfigWithEnv } from '~/common/config/config'
