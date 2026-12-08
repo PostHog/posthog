@@ -96,7 +96,7 @@ def _checked(value: int, int_type: _IntType) -> _Int:
     return _Int(value, int_type)
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class _Scope:
     query: ast.SelectQuery
     aliases: dict[str, ast.Expr]
@@ -119,21 +119,19 @@ class _ScopeCollector(TraversingVisitor):
         aliases: dict[str, ast.Expr] = {}
         for expr in node.select:
             _collect_aliases(expr, aliases)
-        self.scopes[id(node)] = _Scope(query=node, aliases=aliases, child=None)
-        table = node.select_from.table if node.select_from is not None else None
-        passes_columns_through = (
-            any(isinstance(expr, ast.Field) and expr.chain == ["*"] for expr in node.select)
-            and isinstance(table, ast.SelectQuery)
-            and node.select_from is not None
-            and node.select_from.next_join is None
-            and not table.group_by
-            and not table.array_join_op
-            and not table.window_exprs
-            and not table.ctes
-        )
-        if passes_columns_through:
-            assert isinstance(table, ast.SelectQuery)
-            self.scopes[id(node)].child = self.scopes[id(table)]
+        self.scopes[id(node)] = _Scope(query=node, aliases=aliases, child=self._passed_through_scope(node))
+
+    def _passed_through_scope(self, node: ast.SelectQuery) -> "_Scope | None":
+        if node.select_from is None or node.select_from.next_join is not None:
+            return None
+        table = node.select_from.table
+        if not isinstance(table, ast.SelectQuery) or not any(
+            isinstance(expr, ast.Field) and expr.chain == ["*"] for expr in node.select
+        ):
+            return None
+        if table.group_by or table.array_join_op or table.window_exprs or table.ctes:
+            return None
+        return self.scopes[id(table)]
 
 
 def _collect_aliases(expr: ast.Expr, aliases: dict[str, ast.Expr]) -> None:
@@ -616,7 +614,7 @@ def _native_sha1_words(input_name: str) -> ast.Expr:
     )
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class _Candidate:
     node: ast.Call
     scope: _Scope
