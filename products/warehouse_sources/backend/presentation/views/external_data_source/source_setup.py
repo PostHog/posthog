@@ -46,7 +46,7 @@ from products.warehouse_sources.backend.facade.api import (
     validate_source_prefix,
     webhook_issues,
 )
-from products.warehouse_sources.backend.facade.connector_executor import get_executor
+from products.warehouse_sources.backend.facade.connector_cdc import cleanup_cdc_resources
 from products.warehouse_sources.backend.facade.contracts import (
     CREDENTIALS_REFERENCE_INPUT_KEY,
     SharedCredentialsEdit,
@@ -1609,7 +1609,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         # A hard delete leaves no source row for the orphan-slot sweeper to find, so drop the slot
         # and publication created for this source first.
         if cdc_adapter is not None:
-            cdc_adapter.cleanup_resources(source)
+            cleanup_cdc_resources(source)
         SourceInputsStore.discard_created(source)
 
     def _create_external_data_source(
@@ -2845,8 +2845,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         try:
             # preview_resource runs its own SSRF host check and bounded live read, so no
             # separate validate_credentials probe — the read is the credential check.
-            result = get_executor(self.team_id).preview_resource(
-                source_type,
+            result = source.preview_resource(
                 cast(CustomSourceConfig, source_config),
                 self.team_id,
                 serializer.validated_data["resource_name"],
