@@ -16,8 +16,14 @@ class FintocEndpoint:
     partition_key: str | None = "created_at"
     link_token: LinkTokenKind | None = None
     incremental_field: str | None = None
-    # Name of the account endpoint whose IDs fill `{account_id}` in the path.
+    # Name of the endpoint whose IDs fill `{<parent_key>}` in the path and the `parent_key` column.
     parent: str | None = None
+    parent_key: str = "account_id"
+    params: tuple[tuple[str, str], ...] = ()
+    data_selector: str = "$"
+    # One request series per value, sent as `resource_type` and stored as `payout_resource_type`,
+    # because refund rows already have their own `resource_type` field.
+    resource_types: tuple[str, ...] = ()
     webhook_object: str | None = None
     webhook_events: tuple[str, ...] = ()
 
@@ -65,6 +71,14 @@ ENDPOINTS: dict[str, FintocEndpoint] = {
         webhook_object="checkout_session",
         webhook_events=("checkout_session.finished", "checkout_session.expired"),
     ),
+    "payout_resources": FintocEndpoint(
+        path="/v1/payouts/{payout_id}/resources",
+        page_size_param="per_page",
+        primary_keys=("payout_id", "payout_resource_type", "id"),
+        parent="payouts",
+        parent_key="payout_id",
+        resource_types=("payment_intent", "charge", "refund", "refund_adjustment"),
+    ),
     "subscriptions": FintocEndpoint(path="/v2/subscriptions"),
     "invoices": FintocEndpoint(
         path="/v2/invoices",
@@ -108,6 +122,7 @@ ENDPOINTS: dict[str, FintocEndpoint] = {
         partition_key="transaction_date",
         parent="business_accounts",
     ),
+    "account_numbers": FintocEndpoint(path="/v2/account_numbers"),
     "fiscal_invoices": FintocEndpoint(
         path="/v1/invoices",
         page_size_param="per_page",
@@ -130,6 +145,16 @@ ENDPOINTS: dict[str, FintocEndpoint] = {
     # Events never change after creation, so the `since` creation filter is a safe incremental cursor.
     "events": FintocEndpoint(path="/v2/events", incremental_field="created_at"),
     "entities": FintocEndpoint(path="/v2/entities", partition_key=None),
+}
+
+# Fintoc has no endpoint that lists payouts, so payout IDs come from the `payout.created` events.
+PARENT_ENDPOINTS: dict[str, FintocEndpoint] = {
+    "payouts": FintocEndpoint(
+        path="/v2/events",
+        partition_key=None,
+        params=(("type", "payout.created"),),
+        data_selector="[*].data",
+    ),
 }
 
 AUTH_ERROR = "Your Fintoc API key or link token is invalid or expired. Check your credentials and reconnect."
