@@ -63,6 +63,19 @@ export class AccountAlreadyAddedError extends Error {
     }
 }
 
+/** A sign-in again to one account, where the browser returned another one. Nothing on the phone changed. */
+export class ReauthAccountMismatchError extends Error {
+    constructor(signedInEmail: string, expectedEmail: string | null, { privateSession = false } = {}) {
+        const expected = expectedEmail ?? 'the account you chose'
+        super(
+            privateSession
+                ? `You signed in as ${signedInEmail}. Try again and sign in as ${expected}.`
+                : `Your browser is signed in to PostHog as ${signedInEmail}. To sign in again as ${expected}, sign out of PostHog in the browser, then try again.`
+        )
+        this.name = 'ReauthAccountMismatchError'
+    }
+}
+
 /** The account's credentials are gone or the server refused them, so it needs a new sign-in. */
 export class AccountNeedsSignInError extends Error {
     readonly key: string
@@ -107,6 +120,7 @@ export type SignInFailureReason =
     | 'account_forbidden'
     | 'account_load'
     | 'account_already_added'
+    | 'account_mismatch'
     | 'unknown'
 
 const ACCOUNT_REASONS: Record<AccountLoadKind, SignInFailureReason> = {
@@ -127,6 +141,9 @@ export function signInFailureReason(error: unknown, method: AuthMethod): SignInF
     }
     if (error instanceof AccountAlreadyAddedError) {
         return 'account_already_added'
+    }
+    if (error instanceof ReauthAccountMismatchError) {
+        return 'account_mismatch'
     }
     if (error instanceof AccountLoadError) {
         return error.kind === 'rejected' && method === 'personal_api_key' ? 'invalid_key' : ACCOUNT_REASONS[error.kind]

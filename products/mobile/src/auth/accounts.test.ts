@@ -17,6 +17,7 @@ import {
     refreshAccessToken,
     useAuthStore,
 } from './authStore'
+import { ReauthAccountMismatchError } from './signInErrors'
 import {
     getSessionTokens,
     onSessionTokensChanged,
@@ -765,6 +766,23 @@ describe('several accounts on one device', () => {
         expect(slot(ada)).toEqual(adaSlot)
         expect(switched).toEqual([])
         expect(removed).toEqual([])
+    })
+
+    test('signing an account in again refuses another account from the browser and changes nothing', async () => {
+        await signIn(US, 'ada')
+        const bob = await signIn(EU, 'bob')
+        const bobSlot = slot(bob)
+        const generation = sessionGeneration()
+        const before = useAuthStore.getState().accounts
+
+        const signingIn = signIn(EU, 'carol', { reauth: bob })
+
+        await expect(signingIn).rejects.toBeInstanceOf(ReauthAccountMismatchError)
+        await expect(signingIn).rejects.toThrow('carol@example.com')
+        expect(revoked()).toEqual([lastIssued('carol-refresh-')])
+        expect(sessionGeneration()).toBe(generation)
+        expect(slot(bob)).toEqual(bobSlot)
+        expect(useAuthStore.getState()).toMatchObject({ activeAccountKey: bob, accounts: before })
     })
 
     test('signing out of the active account removes only it and switches to the other', async () => {

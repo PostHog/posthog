@@ -6,6 +6,7 @@ import { OAuthError } from './oauth'
 import {
     AccountLoadError,
     accountLoadKind,
+    ReauthAccountMismatchError,
     type SignInFailureReason,
     SignInInputError,
     signInFailureReason,
@@ -28,6 +29,12 @@ describe('signInFailureReason', () => {
         ['a 500 on the account', accountError(new ApiError(500, {})), 'oauth', 'account_load'],
         ['no connection for the account', accountError(new TransportError()), 'oauth', 'network'],
         ['an account programming error', accountError(new TypeError('Network state is undefined')), 'oauth', 'unknown'],
+        [
+            'another account on a sign-in again',
+            new ReauthAccountMismatchError('ada@example.com', 'bob@example.com'),
+            'oauth',
+            'account_mismatch',
+        ],
         ['anything else', new Error('boom'), 'oauth', 'unknown'],
     ])('%s', (_name, error, method, expected) => {
         expect(signInFailureReason(error, method)).toBe(expected)

@@ -29,6 +29,7 @@ import {
     AccountNeedsSignInError,
     AccountUnavailableError,
     accountLoadKind,
+    ReauthAccountMismatchError,
     SignInInputError,
 } from './signInErrors'
 import {
@@ -880,6 +881,12 @@ export const useAuthStore = create<AuthState>()(
                     throw new AccountLoadError(accountLoadKind(error), accountLoadMessage(error, method))
                 }
                 const key = await accountKey(host, account.user.uuid)
+                // OAuth state and PKCE prove that the browser signed someone in, not that it is the account the person
+                // chose to sign in again. A shared browser session can return another user without asking.
+                if (reauth !== undefined && reauth !== key) {
+                    const expected = get().accounts.find((candidate) => candidate.key === reauth)
+                    throw new ReauthAccountMismatchError(account.user.email, expected?.user?.email ?? null, browser)
+                }
                 await serializeSessionTransition(async () => {
                     if (intent !== signInIntent) {
                         throw new OAuthError('cancelled')
