@@ -1,3 +1,4 @@
+// @hierarchy batcher-machine
 //! When each kind of retry fires.
 
 use std::time::{Duration, Instant};

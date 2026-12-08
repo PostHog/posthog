@@ -1,3 +1,4 @@
+// @hierarchy transport
 //! Worker readiness probing, shared by both transports: workers always
 //! serve `/_ready` over HTTP, whichever transport carries the batches.
 

@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use tracing::{error, info, warn};
 
 use super::state::{Drain, Event, RebalanceState, Unassign};
-use crate::batcher::RevokeId;
+use crate::types::RevokeId;
 
 #[derive(Default)]
 pub struct RebalanceContext {

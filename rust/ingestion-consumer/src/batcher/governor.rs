@@ -1,3 +1,4 @@
+// @hierarchy batcher-machine
 //! Governs how many requests the batcher keeps in flight from request
 //! round-trip time.
 //!

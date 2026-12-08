@@ -1,3 +1,4 @@
+// @hierarchy batcher-machine
 //! Picks each request's worker when it is sent, against the load in flight.
 
 use std::collections::HashMap;

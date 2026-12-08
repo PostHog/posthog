@@ -1,3 +1,4 @@
+// @hierarchy transport
 //! Types shared by the worker transport: the send failure contract and the
 //! size-bounded chunking that keeps one frame under the worker's message
 //! limit.

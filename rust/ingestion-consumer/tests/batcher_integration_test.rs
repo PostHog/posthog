@@ -8,9 +8,9 @@ use common_kafka_consumer::Partition;
 
 use common::one_message_batcher;
 use ingestion_consumer::batcher::worker_pool::WorkerPoolSource;
-use ingestion_consumer::batcher::RevokeId;
 use ingestion_consumer::grpc_transport::{GrpcPort, GrpcTransport};
 use ingestion_consumer::routing::RoutingStrategy;
+use ingestion_consumer::types::RevokeId;
 use ingestion_consumer::types::{Accumulator, SerializedKafkaMessage};
 use ingestion_consumer::worker_registry::{WorkerRegistry, WorkerRegistryConfig};
 

@@ -4,6 +4,8 @@ Rust Kafka consumer that routes analytics events to Node.js ingestion workers ov
 It reads batches from Kafka, groups messages by Kafka message key, packs each key's messages into requests (preserving per-key ordering; unkeyed messages can go to any worker), sends each request on its worker's `WorkerIngest` stream, and commits each partition's frontier: one past the prefix every worker accepted.
 Worker health combines active `/_ready` probes with passive send outcomes; workers that leave the pool drain gracefully: in-flight work finishes, and new work for their keys waits and goes to survivors in order.
 
+The crate's units, which files belong to each, and what each may use: [`structure/`](structure/README.md).
+
 ## Ordering sentinels
 
 `order_sentinel.rs` and the offset ledger turn the consumer's core guarantees into always-on, alertable metrics (see the module docs for semantics).

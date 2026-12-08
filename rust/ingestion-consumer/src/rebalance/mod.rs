@@ -1,3 +1,5 @@
+// @hierarchy consumer
+
 mod context;
 mod state;
 

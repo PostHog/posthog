@@ -1,3 +1,4 @@
+// @hierarchy workers
 //! Worker pool discovery.
 //!
 //! The [`WorkerRegistry`] owns worker membership and health; this module is the

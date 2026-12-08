@@ -1,3 +1,4 @@
+// @hierarchy workers
 //! Worker selection strategies for the batcher's requests.
 //!
 //! The batcher's worker assigner owns the stateful concerns (per-worker

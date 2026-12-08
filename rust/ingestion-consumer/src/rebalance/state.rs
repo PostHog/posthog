@@ -6,7 +6,7 @@ use rdkafka::TopicPartitionList;
 use tokio::time::Instant;
 use tracing::error;
 
-use crate::batcher::RevokeId;
+use crate::types::RevokeId;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Event {

@@ -1,3 +1,5 @@
+// @hierarchy settlement
+
 use std::num::NonZeroU64;
 
 use common_kafka_consumer::Charge;

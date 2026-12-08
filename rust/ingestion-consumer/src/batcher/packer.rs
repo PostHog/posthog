@@ -1,3 +1,4 @@
+// @hierarchy batcher-machine
 //! Packs ready key runs into requests near a target size, one request per
 //! free worker slot.
 //!
@@ -9,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use metrics::counter;
 
-use super::key_queues::{KeyQueues, ReadySize, RunCap};
-use super::request::{Request, RequestClass};
+use super::key_queues::{KeyQueues, ReadySize, RequestClass, RunCap};
+use super::request::Request;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PackTargets {

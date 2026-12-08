@@ -1,3 +1,4 @@
+// @hierarchy app
 //! The consumer's `/_readiness` answer: lifecycle's drain check, AND the
 //! startup gate that opens right before the Kafka subscribe.
 //!

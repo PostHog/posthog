@@ -1,3 +1,4 @@
+// @hierarchy settlement
 //! Commit pacing for the ingestion consumer. A settlement hands over each
 //! partition's frontier as it takes it from the ledger; the consumer asks the
 //! pacer what is due and commits that in one call. The pacer holds no I/O.

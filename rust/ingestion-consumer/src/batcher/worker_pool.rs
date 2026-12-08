@@ -1,3 +1,5 @@
+// @hierarchy batcher-api
+
 use std::sync::Arc;
 
 use k8s_awareness::PeerTracker;

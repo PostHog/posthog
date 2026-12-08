@@ -1,3 +1,4 @@
+// @hierarchy settlement
 //! librdkafka reports the result of a manual commit only when the commit is
 //! synchronous, and it does not retry a rejected one. So every commit here is
 //! synchronous, and a rejected offset goes out again in the next round.
@@ -8,31 +9,13 @@ use std::time::Duration;
 
 use common_kafka_consumer::{Offset, TopicPartition};
 use metrics::{counter, gauge};
-use rdkafka::consumer::{CommitMode, Consumer, StreamConsumer};
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
-use rdkafka::TopicPartitionList;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tracing::warn;
 
-use crate::rebalance::RebalanceContext;
-
 pub(crate) trait CommitClient: Send + Sync + 'static {
     fn commit_sync(&self, offsets: &HashMap<TopicPartition, Offset>) -> Result<(), KafkaError>;
-}
-
-impl CommitClient for StreamConsumer<RebalanceContext> {
-    fn commit_sync(&self, offsets: &HashMap<TopicPartition, Offset>) -> Result<(), KafkaError> {
-        let mut tpl = TopicPartitionList::new();
-        for (topic_partition, next_to_read) in offsets {
-            tpl.add_partition_offset(
-                &topic_partition.topic,
-                topic_partition.partition,
-                rdkafka::Offset::Offset(next_to_read.0),
-            )?;
-        }
-        self.commit(&tpl, CommitMode::Sync)
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
