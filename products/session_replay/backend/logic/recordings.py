@@ -22,7 +22,7 @@ from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.resources import resource_for_object
-from products.event_definitions.backend.models import PropertyDefinition
+from products.event_definitions.backend.facade.enums import PropertyDefinitionType
 from products.session_replay.backend.facade.contracts import (
     REPLAY_COLLECTION_QUERY_STATUS_LABEL_PREFIX,
     REPLAY_EXPERIMENT_QUERY_STATUS_LABEL_PREFIX,
@@ -349,5 +349,5 @@ def email_restricted(team: Team, user: User | None) -> bool:
     return (
         user is None
         or user.is_anonymous
-        or "email" in restricted_property_names(team, user, PropertyDefinition.Type.PERSON)
+        or "email" in restricted_property_names(team, user, PropertyDefinitionType.PERSON)
     )
