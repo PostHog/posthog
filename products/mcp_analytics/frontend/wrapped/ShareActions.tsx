@@ -40,8 +40,9 @@ export function ShareActions(): JSX.Element | null {
 
     return (
         <div className="mt-3 flex justify-center">
-            {/* The square is laid out off screen: the capture needs it rendered, and people only see the story. */}
-            <div className="fixed left-[-10000px] top-0" aria-hidden>
+            {/* The square is laid out off screen: the capture needs it rendered, and people only see the story.
+                `inert` keeps its footer link out of the tab order. React 18 types lack the attribute. */}
+            <div className="fixed left-[-10000px] top-0" aria-hidden {...{ inert: '' }}>
                 <ShareSquare
                     ref={squareRef}
                     cards={wrapped.cards}
