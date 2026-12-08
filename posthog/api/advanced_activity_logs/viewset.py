@@ -121,7 +121,7 @@ def restrict_dashboard_v2_activity(queryset: QuerySet[ActivityLog], team_id: int
     return queryset.exclude(Q(scope="Dashboard") & Q(detail__type="dashboard_v2") & Q(item_id__in=hidden_ids))
 
 
-def restrict_feature_flag_activity(queryset: QuerySet[ActivityLog], team_id: int, user) -> QuerySet[ActivityLog]:
+def restrict_feature_flag_activity(queryset: QuerySet[ActivityLog], team_id: int, user: User) -> QuerySet[ActivityLog]:
     """Hide activity of flags that the viewer's `feature_flag` object rules keep out of their flag list.
 
     A lazy import keeps the feature flags product off this module's path.
@@ -132,7 +132,7 @@ def restrict_feature_flag_activity(queryset: QuerySet[ActivityLog], team_id: int
     return queryset if unreadable is None else queryset.exclude(unreadable)
 
 
-def restrict_project_activity(queryset: QuerySet[ActivityLog], team_id: int, user) -> QuerySet[ActivityLog]:
+def restrict_project_activity(queryset: QuerySet[ActivityLog], team_id: int, user: User) -> QuerySet[ActivityLog]:
     """Hide the rows of objects that a project feed's viewer may not see, for every scope with per-object rules."""
     queryset = exclude_loop_activity(queryset)
     queryset = restrict_canvas_activity(queryset, team_id, user)
@@ -497,7 +497,7 @@ class ActivityLogViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet, mixins
             queryset = queryset.filter(created_at__gte=lookback_date)
 
         queryset = apply_activity_visibility_restrictions(queryset, self.request.user)
-        queryset = restrict_project_activity(queryset, self.team_id, self.request.user)
+        queryset = restrict_project_activity(queryset, self.team_id, cast(User, self.request.user))
 
         return queryset
 
@@ -798,7 +798,7 @@ class AdvancedActivityLogsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
             queryset = queryset.filter(created_at__gte=lookback_date)
 
         queryset = apply_activity_visibility_restrictions(queryset, self.request.user)
-        queryset = restrict_project_activity(queryset, self.team_id, self.request.user)
+        queryset = restrict_project_activity(queryset, self.team_id, cast(User, self.request.user))
 
         return queryset.order_by(*activity_log_ordering(self.request))
 
