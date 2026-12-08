@@ -14,6 +14,7 @@ from django.utils.timezone import now
 from pydantic import JsonValue
 
 from posthog.ingress.dispatch.database import bounded_statement_timeout
+from posthog.resource_references.contracts import ReferencingResource
 
 from products.actions.backend.facade.enums import ACTION_REFERENCE_JSONPATH, ACTIONS_ARRAY_JSONPATH
 from products.product_analytics.backend.facade.contracts import (
@@ -419,6 +420,32 @@ def insights_referencing_action(*, team_id: int, action_id: int, limit: int) -> 
         .values("id", "short_id", "name", "derived_name", "created_at", "created_by_id")
     )
     return [InsightActionReference(**row) for row in rows[:limit]]
+
+
+def insights_referencing_event(*, project_id: int, event: str, limit: int) -> list[ReferencingResource]:
+    # The dashboards facade imports posthog.hogql.query, which imports this module through the product facade.
+    from products.dashboards.backend.facade.api import insight_has_listed_tile  # noqa: PLC0415
+
+    # `query_metadata.events` holds the events of the insight's query, the events behind its actions included,
+    # as of its last save. Containment on the whole column, so the GIN index on query_metadata applies.
+    rows = (
+        Insight.objects.filter(team__project_id=project_id, deleted=False)
+        .filter(Q(saved=True) | insight_has_listed_tile())
+        .filter(query_metadata__contains={"events": [event]})
+        .order_by("-last_modified_at", "id")
+        .values("id", "short_id", "team_id", "name", "derived_name", "created_at", "created_by_id")
+    )
+    return [
+        ReferencingResource(
+            id=str(row["id"]),
+            url_id=row["short_id"],
+            team_id=row["team_id"],
+            name=row["name"] or row["derived_name"],
+            created_at=row["created_at"],
+            created_by_id=row["created_by_id"],
+        )
+        for row in rows[:limit]
+    ]
 
 
 def count_insights_referencing_actions(*, team_id: int, action_ids: Sequence[int]) -> dict[int, int]:

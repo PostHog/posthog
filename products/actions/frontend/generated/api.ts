@@ -11,7 +11,6 @@ import { apiMutator } from '../../../../frontend/src/lib/api-orval-mutator'
 import type {
     ActionApi,
     ActionListResponseApi,
-    ActionReferenceApi,
     ActionsBulkUpdateTagsCreateParams,
     ActionsCreateParams,
     ActionsDestroyParams,
@@ -23,6 +22,7 @@ import type {
     BulkUpdateTagsRequestApi,
     BulkUpdateTagsResponseApi,
     PatchedActionApi,
+    ResourceReferenceApi,
 } from './api.schemas'
 
 // https://stackoverflow.com/questions/49579094/typescript-conditional-types-filter-out-readonly-properties-pick-only-requir/49579497#49579497
@@ -241,8 +241,8 @@ export const actionsReferencesList = async (
     id: number,
     params?: ActionsReferencesListParams,
     options?: RequestInit
-): Promise<ActionReferenceApi[]> => {
-    return apiMutator<ActionReferenceApi[]>(getActionsReferencesListUrl(projectId, id, params), {
+): Promise<ResourceReferenceApi[]> => {
+    return apiMutator<ResourceReferenceApi[]>(getActionsReferencesListUrl(projectId, id, params), {
         ...options,
         method: 'GET',
     })

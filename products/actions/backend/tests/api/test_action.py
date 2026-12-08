@@ -18,7 +18,7 @@ from rest_framework.exceptions import ValidationError
 
 from posthog.api.shared import UserBasicSerializer
 from posthog.constants import AvailableFeature
-from posthog.models import Tag, User
+from posthog.models import Tag, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.event import MAX_SELECTOR_LENGTH
 from posthog.models.organization import OrganizationMembership
@@ -928,9 +928,48 @@ class TestActionApi(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         assert data[0]["type"] == "hog_function"
         assert data[0]["id"] == str(hf.id)
 
-    def test_references_does_not_return_other_team_resources(self):
-        from posthog.models import Team
+    def test_references_leaves_out_resources_the_viewer_cannot_see(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
+        ]
+        self.organization.save()
+        action = Action.objects.create(team=self.team, name="test action", steps_json=[{"event": "$pageview"}])
+        filters = {"actions": [{"id": action.id, "type": "actions"}]}
+        visible = Insight.objects.create(team=self.team, name="Visible insight", filters=filters)
+        hidden = Insight.objects.create(team=self.team, name="Hidden insight", filters=filters)
+        create_access_control(team_id=self.team.id, resource="insight", resource_id=str(hidden.id), access_level="none")
+        denied_environment = Team.objects.create(organization=self.organization, project=self.team.project)
+        Cohort.objects.create(
+            team=denied_environment,
+            name="Cohort in a denied environment",
+            filters={
+                "properties": {
+                    "type": "AND",
+                    "values": [
+                        {
+                            "type": "AND",
+                            "values": [{"type": "behavioral", "event_type": "actions", "key": action.id}],
+                        }
+                    ],
+                }
+            },
+        )
+        create_access_control(
+            team_id=denied_environment.id,
+            resource="project",
+            resource_id=str(denied_environment.id),
+            access_level="none",
+        )
+        member = self._create_user("member@posthog.com", level=OrganizationMembership.Level.MEMBER)
+        self.client.force_login(member)
 
+        response = self.client.get(f"/api/projects/{self.team.id}/actions/{action.id}/references/")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [(ref["type"], ref["id"]) for ref in response.json()] == [("insight", visible.short_id)]
+
+    def test_references_does_not_return_other_team_resources(self):
         action = Action.objects.create(team=self.team, name="test action", steps_json=[{"event": "$pageview"}])
         other_team = Team.objects.create(organization=self.organization)
         Insight.objects.create(

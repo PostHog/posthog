@@ -22,7 +22,7 @@ import { ActionStepType, ActionType } from '~/types'
 import type { ProjectType } from '~/types'
 
 import { actionsReferencesList } from '../generated/api'
-import type { ActionReferenceApi } from '../generated/api.schemas'
+import type { ResourceReferenceApi } from '../generated/api.schemas'
 import { ConfirmReferencedActionDelete, deleteActionWithWarning } from '../utils/deleteAction'
 import { actionLogic } from './actionLogic'
 
@@ -61,16 +61,16 @@ export interface actionEditLogicValues {
     actionTouched: boolean
     actionTouches: Record<string, boolean>
     actionValidationErrors: DeepPartialMap<ActionType, ValidationErrorType>
-    analyticsReferences: ActionReferenceApi[]
+    analyticsReferences: ResourceReferenceApi[]
     createNew: boolean
-    filteredReferences: ActionReferenceApi[]
+    filteredReferences: ResourceReferenceApi[]
     hasCohortFilters: boolean
     isActionSubmitting: boolean
     isActionValid: boolean
     originalAction: ActionType | null
     originalActionHasCohortFilters: boolean
     referencedDeleteCount: number | null
-    references: ActionReferenceApi[]
+    references: ResourceReferenceApi[]
     referencesLoading: boolean
     referencesSearch: string
     saveDisabledReason: string | undefined
@@ -108,10 +108,10 @@ export interface actionEditLogicActions {
         errorObject?: any
     }
     loadReferencesSuccess: (
-        references: ActionReferenceApi[],
+        references: ResourceReferenceApi[],
         payload?: any
     ) => {
-        references: ActionReferenceApi[]
+        references: ResourceReferenceApi[]
         payload?: any
     }
     migrateToHogFunction: () => {
@@ -204,11 +204,11 @@ export interface actionEditLogicMeta {
             originalActionHasCohortFilters: boolean
         ) => boolean
         saveDisabledReason: (isActionSubmitting: boolean, actionChanged: boolean) => string | undefined
-        analyticsReferences: (references: ActionReferenceApi[]) => ActionReferenceApi[]
+        analyticsReferences: (references: ResourceReferenceApi[]) => ResourceReferenceApi[]
         filteredReferences: (
-            analyticsReferences: ActionReferenceApi[],
+            analyticsReferences: ResourceReferenceApi[],
             referencesSearch: string
-        ) => ActionReferenceApi[]
+        ) => ResourceReferenceApi[]
     }
 }
 
@@ -390,7 +390,7 @@ export const actionEditLogic = kea<actionEditLogicType>([
             },
         ],
         references: [
-            [] as ActionReferenceApi[],
+            [] as ResourceReferenceApi[],
             {
                 loadReferences: async () => {
                     if (!props.id || values.currentProjectId === null) {
@@ -405,12 +405,12 @@ export const actionEditLogic = kea<actionEditLogicType>([
     selectors({
         analyticsReferences: [
             (s) => [s.references],
-            (references: ActionReferenceApi[]): ActionReferenceApi[] =>
+            (references: ResourceReferenceApi[]): ResourceReferenceApi[] =>
                 references.filter((ref) => ref.type !== 'hog_function'),
         ],
         filteredReferences: [
             (s) => [s.analyticsReferences, s.referencesSearch],
-            (references: ActionReferenceApi[], search: string): ActionReferenceApi[] => {
+            (references: ResourceReferenceApi[], search: string): ResourceReferenceApi[] => {
                 if (!search) {
                     return references
                 }

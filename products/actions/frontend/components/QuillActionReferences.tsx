@@ -8,7 +8,7 @@ import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { AnalyticsOwner } from 'scenes/analytics/AnalyticsOwner'
 import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
 
-import type { ActionReferenceApi } from '../generated/api.schemas'
+import type { ResourceReferenceApi } from '../generated/api.schemas'
 import { ActionEditLogicProps, REFERENCE_TYPE_LABELS, actionEditLogic } from '../logics/actionEditLogic'
 import { QuillActionSection } from './QuillActionSection'
 
@@ -18,7 +18,7 @@ export function QuillActionReferences({ logicProps }: { logicProps: ActionEditLo
     const { filteredReferences, referencesSearch, referencesLoading } = useValues(actionEditLogic(logicProps))
     const { setReferencesSearch } = useActions(actionEditLogic(logicProps))
 
-    const columns = useMemo<DataTableProps<ActionReferenceApi, unknown>['columns']>(
+    const columns = useMemo<DataTableProps<ResourceReferenceApi, unknown>['columns']>(
         () => [
             {
                 id: 'name',

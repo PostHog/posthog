@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
-from datetime import datetime
+from collections.abc import Callable, Sequence
 
-from posthog.constants import UserType
 from posthog.dataclasses import frozen
-from posthog.models import User
+from posthog.resource_references.contracts import ReferencingResource, ResourceReference, ResourceReferenceType
+from posthog.resource_references.creators import references_with_creators
+from posthog.resource_references.visibility import visible_to_viewer
 
-from products.actions.backend.facade.contracts import ActionCreator, ActionReference, ActionReferenceType
+from products.authorization.backend.facade.enums import ResourceType
 from products.cdp.backend.facade import api as cdp_api
 from products.cohorts.backend.facade import api as cohorts_api
 from products.experiments.backend.facade.actions import (
@@ -24,43 +24,34 @@ REFERENCE_CAP = 50
 
 
 @frozen
-class _Found:
-    type: ActionReferenceType
-    id: str
-    name: str
-    url: str
-    created_at: datetime | None
-    created_by_id: int | None
+class _ReferenceKind:
+    type: ResourceReferenceType
+    access_type: ResourceType
+    url: Callable[[str], str]
 
 
-def _creators(user_ids: set[int]) -> dict[int, ActionCreator]:
-    if not user_ids:
-        return {}
-    return {
-        user.id: ActionCreator(
-            type=UserType(user.type),
-            id=user.id,
-            uuid=user.uuid,
-            distinct_id=user.distinct_id,
-            first_name=user.first_name,
-            last_name=user.last_name,
-            email=user.email,
-            is_email_verified=user.is_email_verified,
-            hedgehog_config=user.hedgehog_config,
-            role_at_organization=user.role_at_organization,
-        )
-        for user in User.objects.filter(id__in=user_ids)
-    }
+_INSIGHT = _ReferenceKind(
+    type=ResourceReferenceType.INSIGHT, access_type=ResourceType.INSIGHT, url=lambda id: f"/insights/{id}"
+)
+_EXPERIMENT = _ReferenceKind(
+    type=ResourceReferenceType.EXPERIMENT, access_type=ResourceType.EXPERIMENT, url=lambda id: f"/experiments/{id}"
+)
+_COHORT = _ReferenceKind(
+    type=ResourceReferenceType.COHORT, access_type=ResourceType.COHORT, url=lambda id: f"/cohorts/{id}"
+)
+_HOG_FUNCTION = _ReferenceKind(
+    type=ResourceReferenceType.HOG_FUNCTION, access_type=ResourceType.HOG_FUNCTION, url=lambda id: f"/functions/{id}"
+)
 
 
-def _search(*, team_id: int, project_id: int, action_id: int) -> list[_Found]:
-    """Insights first, then experiments, cohorts and hog functions, until the cap is reached."""
-    found = [
-        _Found(
-            type="insight",
-            id=str(insight.short_id),
-            name=insight.name or insight.derived_name or "Unnamed",
-            url=f"/insights/{insight.short_id}",
+def _search(*, team_id: int, project_id: int, action_id: int) -> list[tuple[_ReferenceKind, list[ReferencingResource]]]:
+    """Insights, experiments, cohorts and hog functions that use the action, in that order, up to the cap of each."""
+    insights = [
+        ReferencingResource(
+            id=str(insight.id),
+            url_id=insight.short_id,
+            team_id=team_id,
+            name=insight.name or insight.derived_name,
             created_at=insight.created_at,
             created_by_id=insight.created_by_id,
         )
@@ -68,69 +59,55 @@ def _search(*, team_id: int, project_id: int, action_id: int) -> list[_Found]:
             team_id=team_id, action_id=action_id, limit=REFERENCE_CAP
         )
     ]
-    if len(found) >= REFERENCE_CAP:
-        return found
-
-    found += [
-        _Found(
-            type="experiment",
+    experiments = [
+        ReferencingResource(
             id=str(experiment.id),
-            name=experiment.name or "Unnamed",
-            url=f"/experiments/{experiment.id}",
+            url_id=str(experiment.id),
+            team_id=team_id,
+            name=experiment.name,
             created_at=experiment.created_at,
             created_by_id=experiment.created_by.id if experiment.created_by is not None else None,
         )
-        for experiment in experiments_referencing_action(team_id, action_id, limit=REFERENCE_CAP - len(found))
+        for experiment in experiments_referencing_action(team_id, action_id, limit=REFERENCE_CAP)
     ]
-    if len(found) >= REFERENCE_CAP:
-        return found
-
-    found += [
-        _Found(
-            type="cohort",
+    cohorts = [
+        ReferencingResource(
             id=str(cohort.id),
-            name=cohort.name or "Unnamed",
-            url=f"/cohorts/{cohort.id}",
+            url_id=str(cohort.id),
+            team_id=cohort.team_id,
+            name=cohort.name,
             created_at=cohort.created_at,
             created_by_id=cohort.created_by_id,
         )
         for cohort in cohorts_api.cohorts_referencing_action(
-            project_id=project_id, action_id=action_id, limit=REFERENCE_CAP - len(found)
+            project_id=project_id, action_id=action_id, limit=REFERENCE_CAP
         )
     ]
-    if len(found) >= REFERENCE_CAP:
-        return found
-
-    found += [
-        _Found(
-            type="hog_function",
+    hog_functions = [
+        ReferencingResource(
             id=str(hog_function.id),
-            name=hog_function.name or "Unnamed",
-            url=f"/functions/{hog_function.id}",
+            url_id=str(hog_function.id),
+            team_id=team_id,
+            name=hog_function.name,
             created_at=hog_function.created_at,
             created_by_id=hog_function.created_by_id,
         )
         for hog_function in cdp_api.hog_functions_referencing_action(
-            team_id=team_id, action_id=action_id, limit=REFERENCE_CAP - len(found)
+            team_id=team_id, action_id=action_id, limit=REFERENCE_CAP
         )
     ]
-    return found
+    return [(_INSIGHT, insights), (_EXPERIMENT, experiments), (_COHORT, cohorts), (_HOG_FUNCTION, hog_functions)]
 
 
-def find(*, team_id: int, project_id: int, action_id: int) -> list[ActionReference]:
+def find(*, team_id: int, project_id: int, action_id: int) -> list[ResourceReference]:
+    """The resources that use the action and that the request's user may view, insights first, 50 at most."""
     found = _search(team_id=team_id, project_id=project_id, action_id=action_id)
-    creators = _creators({item.created_by_id for item in found if item.created_by_id is not None})
-    return [
-        ActionReference(
-            type=item.type,
-            id=item.id,
-            name=item.name,
-            url=item.url,
-            created_at=item.created_at,
-            created_by=creators.get(item.created_by_id) if item.created_by_id is not None else None,
-        )
-        for item in found
+    visible = visible_to_viewer([(kind.access_type, resources) for kind, resources in found])
+    # The cap applies after the access check, so resources the user cannot view do not take its places.
+    picked = [(kind, resource) for (kind, _), resources in zip(found, visible) for resource in resources][
+        :REFERENCE_CAP
     ]
+    return references_with_creators((kind.type, kind.url, resource) for kind, resource in picked)
 
 
 def count(*, team_id: int, project_id: int, action_ids: Sequence[int]) -> dict[int, int]:

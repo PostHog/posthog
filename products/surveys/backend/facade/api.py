@@ -5,6 +5,9 @@ from uuid import UUID
 
 from django.db.models import QuerySet
 
+from posthog.models.jsonb_path import jsonb_path_exists
+from posthog.resource_references.contracts import REFERENCING_RESOURCE_FIELDS, EventMatch, ReferencingResource
+
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.surveys.backend.desktop_feedback import (
     DesktopFeedbackUnavailable,
@@ -26,6 +29,7 @@ from products.surveys.backend.responses.linked import (
 __all__ = [
     "DesktopFeedbackUnavailable",
     "existing_survey_ids",
+    "surveys_referencing_event",
     "survey_summaries",
     "SurveySummary",
     "LinkedResponseUnavailable",
@@ -70,6 +74,28 @@ def survey_summaries(
         "id", "name", "created_at", "start_date", "end_date", "linked_flag_id", "archived"
     )
     return [SurveySummary(**row) for row in rows]
+
+
+# Cancel events count too: they stop a survey that is waiting to show.
+_CONDITIONS_EVENT_JSONPATH = (
+    "$ ? (exists(@.events.values[*] ? (@.name == $event))"
+    " || exists(@.cancelEvents.values[*] ? (@.name == $event))"
+    " || exists(@.actions.values[*] ? (@.id == $action_ids[*] || @.id == $action_id_strs[*])))"
+)
+
+
+def surveys_referencing_event(*, project_id: int, match: EventMatch, limit: int) -> list[ReferencingResource]:
+    """Up to `limit` surveys of the project, not archived, that the event or one of its actions shows or cancels.
+
+    Newest first.
+    """
+    rows = (
+        Survey.objects.filter(team__project_id=project_id, archived=False)
+        .filter(jsonb_path_exists("conditions", _CONDITIONS_EVENT_JSONPATH, match.jsonpath_vars()))
+        .order_by("-created_at", "id")
+        .values(*REFERENCING_RESOURCE_FIELDS)
+    )
+    return [ReferencingResource.from_row(row) for row in rows[:limit]]
 
 
 def _linkable_surveys(
