@@ -125,6 +125,12 @@ class _QueryTagFinder(TraversingVisitor):
             self.found = True
         super().visit_hogqlx_tag(node)
 
+    def visit_call(self, node: ast.Call) -> None:
+        # The resolver also builds a query runner for an insight selection.
+        if node.name == "matchesInsight":
+            self.found = True
+        super().visit_call(node)
+
     def visit_join_expr(self, node: ast.JoinExpr) -> None:
         if isinstance(node.table, ast.Field):
             self.tables.add(".".join(str(part) for part in node.table.chain))

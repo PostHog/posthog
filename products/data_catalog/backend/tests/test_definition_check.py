@@ -1,3 +1,4 @@
+import json
 from typing import Any
 
 from posthog.test.base import BaseTest
@@ -141,6 +142,15 @@ class TestCheckDefinitions(BaseTest):
 
     def test_a_definition_with_a_query_tag_fails_before_any_runner_builds_a_query(self) -> None:
         tag = "<HogQLQuery query='select distinct person_id from events' />"
+        selection = json.dumps(
+            {
+                "kind": "ActorsQuery",
+                "source": {
+                    "kind": "InsightActorsQuery",
+                    "source": {"kind": "LifecycleQuery", "series": [{"kind": "EventsNode", "event": "$pageview"}]},
+                },
+            }
+        )
         DataWarehouseSavedQuery.objects.create(
             team=self.team,
             name="tagged_people",
@@ -170,6 +180,7 @@ class TestCheckDefinitions(BaseTest):
             "in_a_nested_saved_expression": "SELECT sum(tagged_twice) FROM events",
             "in_a_view_that_a_saved_expression_reads": "SELECT sum(tagged_view_size) FROM events",
             "in_a_view_that_a_view_link_joins": "SELECT count(tagged_link.person_id) FROM events",
+            "an_insight_selection": f"SELECT count() FROM events WHERE matchesInsight('{selection}')",
         }
 
         with patch("posthog.hogql_queries.query_runner.get_query_runner") as get_query_runner:
