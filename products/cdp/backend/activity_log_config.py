@@ -11,6 +11,8 @@ FIELD_EXCLUSIONS = {
         "version",
         "draft_updated_at",
         "revisions",
+        # Moves with `allowed_hidden_properties`, which the diff records.
+        "hidden_properties_changed_at",
     ],
 }
 

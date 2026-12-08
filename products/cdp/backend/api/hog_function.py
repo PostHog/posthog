@@ -2,7 +2,7 @@ import json
 from collections import defaultdict
 from collections.abc import Sequence
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Optional, cast
 from uuid import UUID
 
@@ -21,6 +21,7 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema
 from opentelemetry import trace
 from rest_framework import exceptions, serializers, status, viewsets
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.permissions import SAFE_METHODS
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.serializers import BaseSerializer
@@ -46,7 +47,9 @@ from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.permissions import get_authenticator_scopes
 from posthog.plugins.plugin_server_api import create_hog_invocation_test, rerun_hog_invocations
+from posthog.taxonomy.property_definition_api import PropertyDefinitionTypeName
 
+from products.access_control.backend.facade import api as access_control_api
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -55,6 +58,16 @@ from products.batch_exports.backend.facade import api as batch_exports_api
 from products.batch_exports.backend.facade.contracts import InvalidBatchExportFilters
 from products.cdp.backend.api.hog_function_template import HogFunctionTemplateSerializer
 from products.cdp.backend.filters import DATA_WAREHOUSE_SOURCES
+from products.cdp.backend.hidden_properties import (
+    STRIPPED_TYPES,
+    WORKER_RELOAD_MARGIN,
+    default_allowed,
+    hidden_from_user,
+    normalize_allowed,
+    receives_hidden_properties,
+    stripping_enabled,
+    to_allowed_entry,
+)
 from products.cdp.backend.internal_events import (
     INTERNAL_EVENT_READ_SCOPES,
     alert_destination_edit_gate,
@@ -420,8 +433,31 @@ def _managed_alert_markers(filters: Optional[dict]) -> Optional[_AlertMarkers]:
     return events, alert_ids
 
 
+class HogFunctionAllowedHiddenPropertySerializer(serializers.Serializer):
+    name = serializers.CharField(help_text="The property's name.")
+    type = serializers.ChoiceField(
+        choices=PropertyDefinitionTypeName.choices,
+        help_text="Whether it is an event, person, group or session property.",
+    )
+    group_type_index = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        help_text="For a group property, the group type it belongs to.",
+    )
+
+
 class HogFunctionSerializer(HogFunctionMinimalSerializer):
     template = HogFunctionTemplateSerializer(read_only=True)
+    allowed_hidden_properties = serializers.ListField(
+        child=HogFunctionAllowedHiddenPropertySerializer(),
+        required=False,
+        allow_null=True,
+        help_text=(
+            "The properties hidden by property access rules that this destination still receives. Null receives "
+            "every property. A member who can't see some properties can only use destinations that don't receive "
+            "them. Their new destinations default to the hidden properties they can see themselves."
+        ),
+    )
     base_updated_at = serializers.DateTimeField(
         write_only=True,
         required=False,
@@ -491,6 +527,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             "draft",
             "draft_updated_at",
             "base_updated_at",
+            "allowed_hidden_properties",
         ]
         read_only_fields = [
             "id",
@@ -730,6 +767,8 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         )
 
         instance = cast(Optional[HogFunction], self.context.get("instance", self.instance))
+        # First, so a member who can't use this destination is refused before any other check answers them.
+        self._validate_allowed_hidden_properties(attrs, team, hog_type, instance)
         current_filters = instance.filters if isinstance(instance, HogFunction) else {}
         proposed_filters = attrs.get("filters", current_filters)
         require_viewer_access_to_added_actions(
@@ -916,6 +955,60 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                 raise serializers.ValidationError({"hog": "Required."})
 
         return attrs
+
+    def _validate_allowed_hidden_properties(
+        self, attrs: dict, team: Team, hog_type: str, instance: Optional[HogFunction]
+    ) -> None:
+        is_new = not isinstance(instance, HogFunction)
+        stored = None if is_new else normalize_allowed(cast(HogFunction, instance).allowed_hidden_properties)
+        if not is_new:
+            # A rule change can move the cutoff after this request loaded the row, and the save writes every field.
+            attrs["hidden_properties_changed_at"] = (
+                HogFunction.objects.filter(pk=cast(HogFunction, instance).pk)
+                .values_list("hidden_properties_changed_at", flat=True)
+                .first()
+            )
+        user = getattr(self.context.get("request"), "user", None)
+        # Only the destinations API lets a member who can't see some properties change a destination. A
+        # function another product saves, such as a customer analytics event stream, keeps that product's checks
+        # and receives every property.
+        from_destinations_api = isinstance(self.context.get("view"), HogFunctionViewSet)
+        hidden_from_member = (
+            hidden_from_user(team.id, user)
+            if from_destinations_api and isinstance(user, User) and user.is_authenticated
+            else set()
+        )
+        # Without either, the result is the same with the flag on or off, so the flag isn't checked.
+        if ("allowed_hidden_properties" in attrs or hidden_from_member) and not stripping_enabled(team):
+            if hidden_from_member:
+                raise PermissionDenied(CDPPropertyAccessPermission.message)
+            # Workers that don't strip yet would ignore a new setting, so it can't change until the flag is on.
+            attrs["allowed_hidden_properties"] = stored
+            return
+
+        if "allowed_hidden_properties" in attrs and not (
+            is_new and hidden_from_member and attrs["allowed_hidden_properties"] is None
+        ):
+            allowed = normalize_allowed(attrs["allowed_hidden_properties"])
+        elif is_new:
+            allowed = default_allowed(team.id, hidden_from_member)
+        else:
+            allowed = stored
+
+        if hidden_from_member:
+            if hog_type not in STRIPPED_TYPES:
+                raise PermissionDenied(CDPPropertyAccessPermission.message)
+            if receives_hidden_properties(allowed, hidden_from_member):
+                raise serializers.ValidationError(
+                    {"allowed_hidden_properties": "This destination can't receive properties that are hidden from you."}
+                )
+
+        # Kept even when unchanged, so a test run strips by the same allow list the saved function uses.
+        attrs["allowed_hidden_properties"] = allowed
+        if is_new:
+            attrs["hidden_properties_changed_at"] = timezone.now()
+        elif allowed != stored:
+            attrs["hidden_properties_changed_at"] = timezone.now() + WORKER_RELOAD_MARGIN
 
     def to_representation(self, data):
         is_instance = isinstance(data, HogFunction)
@@ -1225,6 +1318,53 @@ class HogFunctionMaskedSecretSerializer(serializers.Serializer):
     )
 
 
+class HogFunctionHiddenPropertiesSerializer(serializers.Serializer):
+    hidden_properties = HogFunctionAllowedHiddenPropertySerializer(
+        many=True,
+        help_text="Every property that a property access rule hides from at least one member. Empty for members who see everything while destinations don't strip hidden properties in this project.",
+    )
+    hidden_from_you = HogFunctionAllowedHiddenPropertySerializer(
+        many=True, help_text="The properties hidden from you. Destinations you use can't receive them."
+    )
+    can_use_destinations = serializers.BooleanField(
+        help_text="Whether you can create destinations and change the ones that don't receive properties hidden from you."
+    )
+
+
+class HogFunctionPropertyAccessPermission(CDPPropertyAccessPermission):
+    """A member who can't see some properties may use the destinations that don't receive them.
+
+    The workers strip what a destination may not receive, so its config, test runs and logs hold none of it.
+    """
+
+    # Act on more than one destination, or send data the workers don't strip: a backfill selects its events
+    # with the destination's filters, read on every property.
+    team_wide_actions = frozenset({"rearrange", "enable_backfills"})
+
+    def _is_unrestricted_request(self, request: Request, view: "HogFunctionViewSet") -> bool:
+        return request.method in SAFE_METHODS and view.action not in self.sensitive_read_actions
+
+    def has_permission(self, request: Request, view: Any) -> bool:
+        if self._is_unrestricted_request(request, view):
+            return True
+        if not hidden_from_user(view.team_id, cast(User, request.user)):
+            return True
+        if view.action in self.team_wide_actions or not stripping_enabled(view.team):
+            return False
+        # A new destination is checked by the serializer, an existing one by has_object_permission.
+        return True
+
+    def has_object_permission(self, request: Request, view: Any, obj: HogFunction) -> bool:
+        if self._is_unrestricted_request(request, view):
+            return True
+        hidden_from_member = hidden_from_user(view.team_id, cast(User, request.user))
+        if not hidden_from_member:
+            return True
+        return obj.type in STRIPPED_TYPES and not receives_hidden_properties(
+            normalize_allowed(obj.allowed_hidden_properties), hidden_from_member
+        )
+
+
 class CommaSeparatedListFilter(BaseInFilter, CharFilter):
     pass
 
@@ -1246,7 +1386,7 @@ class HogFunctionViewSet(
     viewsets.ModelViewSet,
 ):
     scope_object = "hog_function"
-    permission_classes = [CDPPropertyAccessPermission]
+    permission_classes = [HogFunctionPropertyAccessPermission]
     scope_object_read_actions = [
         "list",
         "retrieve",
@@ -1256,6 +1396,7 @@ class HogFunctionViewSet(
         "revisions",
         "revision_detail",
         "masked_secrets",
+        "hidden_properties",
     ]
     scope_object_write_actions = [
         "create",
@@ -1563,6 +1704,40 @@ class HogFunctionViewSet(
 
         return icon_service.get_icon_http_response(id, team_id=self.team_id)
 
+    def get_log_entries_not_before(self, obj: HogFunction) -> Optional[datetime]:
+        # Older logs were written under another allow list, so they can hold values hidden from this member.
+        if hidden_from_user(self.team_id, cast(User, self.request.user)):
+            return obj.hidden_properties_changed_at
+        return None
+
+    @extend_schema(
+        operation_id="hog_functions_hidden_properties_retrieve",
+        responses=HogFunctionHiddenPropertiesSerializer,
+    )
+    @action(detail=False, methods=["GET"], pagination_class=None, filter_backends=[])
+    def hidden_properties(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """The properties hidden in this project, and which of them are hidden from you."""
+        hidden_from_member = hidden_from_user(self.team_id, cast(User, request.user))
+        enabled = stripping_enabled(self.team)
+        return Response(
+            HogFunctionHiddenPropertiesSerializer(
+                {
+                    "hidden_properties": normalize_allowed(
+                        [
+                            to_allowed_entry(restriction)
+                            for restriction in access_control_api.get_hidden_properties_for_team(team_id=self.team_id)
+                        ]
+                    )
+                    if enabled or hidden_from_member
+                    else [],
+                    "hidden_from_you": normalize_allowed(
+                        [to_allowed_entry(restriction) for restriction in hidden_from_member]
+                    ),
+                    "can_use_destinations": not hidden_from_member or enabled,
+                }
+            ).data
+        )
+
     @extend_schema(
         operation_id="hog_functions_masked_secrets_retrieve",
         responses=HogFunctionMaskedSecretSerializer(many=True),
@@ -1628,6 +1803,8 @@ class HogFunctionViewSet(
     def invocations(self, request: Request, *args, **kwargs) -> Response:
         try:
             hog_function = self.get_object()
+        except PermissionDenied:
+            raise
         except Exception:
             hog_function = None
 
@@ -1649,6 +1826,7 @@ class HogFunctionViewSet(
         configuration = serializer.validated_data["configuration"]
         # Remove the team from the config
         configuration.pop("team")
+        configuration.pop("hidden_properties_changed_at", None)
         _require_testable_function_type(configuration.get("type"))
 
         mock_async_functions = serializer.validated_data["mock_async_functions"]

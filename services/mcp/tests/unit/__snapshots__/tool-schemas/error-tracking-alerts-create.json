@@ -1,6 +1,43 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "properties": {
+        "allowed_hidden_properties": {
+            "anyOf": [
+                {
+                    "items": {
+                        "properties": {
+                            "group_type_index": {
+                                "anyOf": [
+                                    {
+                                        "type": "number"
+                                    },
+                                    {
+                                        "type": "null"
+                                    }
+                                ],
+                                "description": "For a group property, the group type it belongs to."
+                            },
+                            "name": {
+                                "description": "The property's name.",
+                                "type": "string"
+                            },
+                            "type": {
+                                "description": "Whether it is an event, person, group or session property.\n\n* `event` - Event\n* `person` - Person\n* `group` - Group\n* `session` - Session",
+                                "enum": ["event", "person", "group", "session"],
+                                "type": "string"
+                            }
+                        },
+                        "required": ["name", "type"],
+                        "type": "object"
+                    },
+                    "type": "array"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "The properties hidden by property access rules that this destination still receives. Null receives every property. A member who can't see some properties can only use destinations that don't receive them. Their new destinations default to the hidden properties they can see themselves."
+        },
         "description": {
             "description": "Human-readable description of what this function does.",
             "type": "string"

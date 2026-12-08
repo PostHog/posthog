@@ -361,6 +361,25 @@ class TestEventStreamViewSet(APIBaseTest):
         self.assertFalse(function.enabled)
         self.assertEqual(self._group_filter(function)["value"], [_NO_MEMBERS_SENTINEL])
 
+    def test_property_restricted_member_editing_an_account_still_resyncs_its_streams(self) -> None:
+        stream = self._create_stream()
+        account = create_account(team_id=self.team.id, name="Acme", external_id="org-acme")
+        self.client.post(f"{self.base_url}{stream['id']}/add_account/", {"account_id": str(account.id)}, format="json")
+        set_member_property_access(team=self.team, membership=self.organization_membership, access="restricted")
+
+        with patch(
+            "products.cdp.backend.hidden_properties.posthoganalytics.feature_enabled",
+            side_effect=lambda key, *_args, **_kwargs: key == "cdp-hidden-property-stripping",
+        ):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/accounts/{account.id}/", {"external_id": "org-acme-2"}, format="json"
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        function = self._destination(stream)
+        self.assertEqual(self._group_filter(function)["value"], ["org-acme-2"])
+        self.assertIsNone(function.allowed_hidden_properties)
+
     def test_account_external_id_change_resyncs_destination_filters(self):
         stream = self._create_stream()
         account = create_account(team_id=self.team.id, name="Acme", external_id="org-acme")

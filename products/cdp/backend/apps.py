@@ -19,3 +19,17 @@ class CdpConfig(AppConfig):
 
         # Compiled filters embed each action's matcher, so they must be rebuilt when an action is saved.
         on_action_saved(action_saved, dispatch_uid="cdp.hog_functions.action_saved")
+
+        from products.access_control.backend.facade.api import on_hidden_properties_changed  # noqa: PLC0415
+
+        def hidden_properties_rules_changed(team_id: int) -> None:
+            # Imported on the first rule change: the module pulls the HogQL schema into every process's startup.
+            from products.cdp.backend.hidden_properties import (  # noqa: PLC0415
+                hidden_properties_rules_changed as handle,
+            )
+
+            handle(team_id)
+
+        on_hidden_properties_changed(
+            hidden_properties_rules_changed, dispatch_uid="cdp.hog_functions.hidden_properties_rules_changed"
+        )

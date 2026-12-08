@@ -98,6 +98,7 @@ def _log_entries_conditions(
     before: Optional[datetime],
     search: Optional[str],
     level: Optional[list[str]],
+    not_before: Optional[datetime] = None,
 ) -> tuple[str, dict[str, Any]]:
     if level is None:
         level = []
@@ -117,6 +118,8 @@ def _log_entries_conditions(
         # historical `before` doesn't produce an impossible interval.
         # See LOG_ENTRIES_DEFAULT_LOOKBACK_DAYS.
         after = (before or datetime.now(UTC)) - timedelta(days=LOG_ENTRIES_DEFAULT_LOOKBACK_DAYS)
+    if not_before and not_before > after:
+        after = not_before
 
     if instance_id:
         clickhouse_where_parts.append("instance_id = %(instance_id)s")
@@ -148,6 +151,7 @@ def fetch_log_entries(
     before: Optional[datetime] = None,
     search: Optional[str] = None,
     level: Optional[list[str]] = None,
+    not_before: Optional[datetime] = None,
 ) -> list[Any]:
     """Fetch a list of batch export log entries from ClickHouse."""
     where, clickhouse_kwargs = _log_entries_conditions(
@@ -159,6 +163,7 @@ def fetch_log_entries(
         before=before,
         search=search,
         level=level,
+        not_before=not_before,
     )
     clickhouse_kwargs = {**clickhouse_kwargs, "limit": limit, "offset": offset}
     # Entries can share a timestamp. The extra sort terms give them the same order in every query,
@@ -180,6 +185,7 @@ def count_log_entries(
     before: Optional[datetime] = None,
     search: Optional[str] = None,
     level: Optional[list[str]] = None,
+    not_before: Optional[datetime] = None,
 ) -> int:
     where, clickhouse_kwargs = _log_entries_conditions(
         team_id=team_id,
@@ -190,6 +196,7 @@ def count_log_entries(
         before=before,
         search=search,
         level=level,
+        not_before=not_before,
     )
     clickhouse_query = f"SELECT count() FROM log_entries WHERE {where}"
     rows = cast(list, sync_execute(clickhouse_query, clickhouse_kwargs))
@@ -203,8 +210,12 @@ def log_entries_response(
     log_source: str,
     log_source_id: str,
     instance_id: Optional[str] = None,
+    not_before: Optional[datetime] = None,
 ) -> Response:
-    """Return one limit/offset page of an object's log entries. The view must page with `LogEntryPagination`."""
+    """Return one limit/offset page of an object's log entries. The view must page with `LogEntryPagination`.
+
+    `not_before` hides older entries whatever `after` the request asks for.
+    """
     param_serializer = LogEntryRequestSerializer(data=request.query_params)
     if not param_serializer.is_valid():
         raise ValidationError(param_serializer.errors)
@@ -216,6 +227,7 @@ def log_entries_response(
         "log_source_id": log_source_id,
         "instance_id": instance_id or params.get("instance_id"),
         "after": params.get("after"),
+        "not_before": not_before,
         "before": params.get("before"),
         "search": params.get("search"),
         "level": params["level"].split(",") if params.get("level") else None,
@@ -234,6 +246,10 @@ def log_entries_response(
 
 class LogEntryMixin(viewsets.GenericViewSet):
     log_source: str  # Should be set by the inheriting class
+
+    def get_log_entries_not_before(self, obj: Any) -> Optional[datetime]:
+        """Entries older than this are hidden from the requesting user."""
+        return None
 
     def get_log_entry_instance_id(self) -> Optional[str]:
         """
@@ -259,5 +275,10 @@ class LogEntryMixin(viewsets.GenericViewSet):
             instance_id = None
 
         return log_entries_response(
-            self, request, log_source=self.log_source, log_source_id=str(obj.id), instance_id=instance_id
+            self,
+            request,
+            log_source=self.log_source,
+            log_source_id=str(obj.id),
+            instance_id=instance_id,
+            not_before=self.get_log_entries_not_before(obj),
         )

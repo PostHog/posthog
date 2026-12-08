@@ -12,6 +12,7 @@ import type {
     AppMetricsResponseApi,
     AppMetricsTotalsResponseApi,
     HogFunctionApi,
+    HogFunctionHiddenPropertiesApi,
     HogFunctionInvocationApi,
     HogFunctionMaskedSecretApi,
     HogFunctionPublishRequestApi,
@@ -476,6 +477,23 @@ export const hogFunctionsRevisionsRestoreCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(hogFunctionRevisionRestoreRequestApi),
+    })
+}
+
+export const getHogFunctionsHiddenPropertiesRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/hog_functions/hidden_properties/`
+}
+
+/**
+ * The properties hidden in this project, and which of them are hidden from you.
+ */
+export const hogFunctionsHiddenPropertiesRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<HogFunctionHiddenPropertiesApi> => {
+    return apiMutator<HogFunctionHiddenPropertiesApi>(getHogFunctionsHiddenPropertiesRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
     })
 }
 

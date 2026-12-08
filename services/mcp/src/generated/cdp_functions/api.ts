@@ -301,6 +301,25 @@ export const HogFunctionsCreateBody = () => zod.object({
         .max(hogFunctionsCreateBodyExecutionOrderMax)
         .nullish()
         .describe('Execution priority for transformations. Lower values run first.'),
+    allowed_hidden_properties: zod
+        .array(
+            zod.object({
+                name: zod.string().describe("The property's name."),
+                type: zod
+                    .enum(['event', 'person', 'group', 'session'])
+                    .describe(
+                        'Whether it is an event, person, group or session property.\n\n\* `event` - Event\n\* `person` - Person\n\* `group` - Group\n\* `session` - Session'
+                    ),
+                group_type_index: zod
+                    .number()
+                    .nullish()
+                    .describe('For a group property, the group type it belongs to.'),
+            })
+        )
+        .nullish()
+        .describe(
+            "The properties hidden by property access rules that this destination still receives. Null receives every property. A member who can't see some properties can only use destinations that don't receive them. Their new destinations default to the hidden properties they can see themselves."
+        ),
 })
 
 export const HogFunctionsRetrieveParams = () => zod.object({
@@ -592,6 +611,25 @@ export const HogFunctionsPartialUpdateBody = () => zod.object({
         .optional()
         .describe(
             'Optimistic concurrency: the updated_at (or draft_updated_at when editing a staged draft) you last read. If the stored side is newer, the write fails with 409 instead of overwriting the concurrent edit. Omit to overwrite unconditionally.'
+        ),
+    allowed_hidden_properties: zod
+        .array(
+            zod.object({
+                name: zod.string().describe("The property's name."),
+                type: zod
+                    .enum(['event', 'person', 'group', 'session'])
+                    .describe(
+                        'Whether it is an event, person, group or session property.\n\n\* `event` - Event\n\* `person` - Person\n\* `group` - Group\n\* `session` - Session'
+                    ),
+                group_type_index: zod
+                    .number()
+                    .nullish()
+                    .describe('For a group property, the group type it belongs to.'),
+            })
+        )
+        .nullish()
+        .describe(
+            "The properties hidden by property access rules that this destination still receives. Null receives every property. A member who can't see some properties can only use destinations that don't receive them. Their new destinations default to the hidden properties they can see themselves."
         ),
 })
 
@@ -1116,6 +1154,25 @@ export const HogFunctionsInvocationsCreateBody = () => zod.object({
                 .optional()
                 .describe(
                     'Optimistic concurrency: the updated_at (or draft_updated_at when editing a staged draft) you last read. If the stored side is newer, the write fails with 409 instead of overwriting the concurrent edit. Omit to overwrite unconditionally.'
+                ),
+            allowed_hidden_properties: zod
+                .array(
+                    zod.object({
+                        name: zod.string().describe("The property's name."),
+                        type: zod
+                            .enum(['event', 'person', 'group', 'session'])
+                            .describe(
+                                'Whether it is an event, person, group or session property.\n\n\* `event` - Event\n\* `person` - Person\n\* `group` - Group\n\* `session` - Session'
+                            ),
+                        group_type_index: zod
+                            .number()
+                            .nullish()
+                            .describe('For a group property, the group type it belongs to.'),
+                    })
+                )
+                .nullish()
+                .describe(
+                    "The properties hidden by property access rules that this destination still receives. Null receives every property. A member who can't see some properties can only use destinations that don't receive them. Their new destinations default to the hidden properties they can see themselves."
                 ),
         })
         .optional()

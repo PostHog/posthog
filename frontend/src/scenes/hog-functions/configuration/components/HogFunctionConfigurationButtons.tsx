@@ -14,6 +14,7 @@ export function HogFunctionConfigurationSaveButton(): JSX.Element {
         willChangeEnabledOnSave,
         hogFunction,
         inputsDiff,
+        hiddenPropertiesDisabledReason,
     } = useValues(hogFunctionConfigurationLogic)
     const { submitConfiguration } = useActions(hogFunctionConfigurationLogic)
     return (
@@ -23,11 +24,12 @@ export function HogFunctionConfigurationSaveButton(): JSX.Element {
             onClick={submitConfiguration}
             loading={isConfigurationSubmitting}
             disabledReason={
-                inputsDiff
+                hiddenPropertiesDisabledReason ??
+                (inputsDiff
                     ? 'Accept or reject the suggested inputs first'
                     : !configurationChanged && hogFunction
                       ? 'No changes'
-                      : undefined
+                      : undefined)
             }
             size="small"
         >

@@ -1643,6 +1643,7 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             "hog": "fetch(inputs.url);",
             "bytecode": ["_H", HOGQL_BYTECODE_VERSION, 32, "url", 32, "inputs", 1, 2, 2, "fetch", 1, 35],
             "transpiled": None,
+            "allowed_hidden_properties": None,
             "inputs_schema": [],
             "inputs": {},
             "filters": {

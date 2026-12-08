@@ -8,9 +8,10 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from django.core.signals import request_finished, request_started
+from django.db import transaction
 from django.db.models import Q
 from django.db.models.signals import post_delete, post_save
-from django.dispatch import receiver
+from django.dispatch import Signal, receiver
 
 from celery.signals import task_postrun, task_prerun
 
@@ -19,6 +20,7 @@ from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership
 from posthog.models.team import Team
+from posthog.plugins.plugin_server_api import reload_hidden_properties_on_workers
 from posthog.shared_link_user import SharedLinkUser
 from posthog.synthetic_user import SyntheticUser
 
@@ -87,6 +89,40 @@ def _invalidate_restriction_cache_on_change(**_kwargs: object) -> None:
         cache.clear()
 
 
+# Sent with `team_id` inside the transaction of a rule save that hides a property no rule hid before. See
+# `on_hidden_properties_changed`.
+hidden_properties_changed = Signal()
+
+
+def _hides_a_new_property(rule: PropertyAccessControl) -> bool:
+    """Whether saving `rule` adds a property to `get_hidden_properties_for_team`.
+
+    Deleting a rule, or saving one that grants access, can only take properties out of it.
+    """
+    if rule.property_definition_id is None or PropertyAccessLevel(rule.access_level).grants_access():
+        return False
+    granting_levels = [level.value for level in PropertyAccessLevel if level.grants_access()]
+    return (
+        not PropertyAccessControl.objects.filter(
+            team_id=rule.team_id, property_definition_id=rule.property_definition_id
+        )
+        .exclude(pk=rule.pk)
+        .exclude(access_level__in=granting_levels)
+        .exists()
+    )
+
+
+@receiver(post_save, sender=PropertyAccessControl)
+@receiver(post_delete, sender=PropertyAccessControl)
+def _reload_hidden_properties_on_workers(instance: PropertyAccessControl, signal: Signal, **_kwargs: object) -> None:
+    # Destinations strip the hidden properties in the CDP workers, which otherwise see a new rule only
+    # when their cache expires.
+    team_id = instance.team_id
+    if signal is post_save and _hides_a_new_property(instance):
+        hidden_properties_changed.send(sender=PropertyAccessControl, team_id=team_id)
+    transaction.on_commit(lambda: reload_hidden_properties_on_workers(team_id), robust=True)
+
+
 if TYPE_CHECKING:
     from posthog.models import User
 
@@ -97,6 +133,7 @@ if TYPE_CHECKING:
 __all__ = [
     "PropertyAccessLevel",
     "get_default_access_level",
+    "get_hidden_properties_for_team",
     "get_non_writable_property_names",
     "get_property_access_level",
     "get_restricted_properties_for_team",
@@ -429,6 +466,28 @@ def get_restricted_properties_for_team(
     """Return restricted property names and types for callers that do not need group index scope."""
     restrictions = get_restricted_properties_with_group_type_index_for_team(user=user, team=team, team_id=team_id)
     return {(restriction.name, restriction.property_type) for restriction in restrictions}
+
+
+def get_hidden_properties_for_team(*, team_id: int) -> set[RestrictedProperty]:
+    """Properties that at least one rule in the project hides from someone, whoever that is.
+
+    The CDP workers in `nodejs/` read the same rules with their own query, so a change here must change
+    `HiddenPropertiesManagerService` too.
+    """
+    if not is_property_access_control_enabled(team_id=team_id):
+        return set()
+
+    granting_levels = [level.value for level in PropertyAccessLevel if level.grants_access()]
+    rows = (
+        PropertyAccessControl.objects.filter(team_id=team_id, property_definition__isnull=False)
+        .exclude(access_level__in=granting_levels)
+        .values_list("property_definition__name", "property_definition__type", "property_definition__group_type_index")
+        .distinct()
+    )
+    return {
+        RestrictedProperty(name=name, property_type=property_type, group_type_index=group_type_index)
+        for name, property_type, group_type_index in rows
+    }
 
 
 def has_restricted_properties_in_organization(*, user: User | None, organization_id: UUID) -> bool:
