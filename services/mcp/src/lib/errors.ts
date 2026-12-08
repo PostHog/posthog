@@ -561,8 +561,6 @@ export function formatPermissionErrorMessage(error: PostHogPermissionError): str
             '',
             `${billingStopInstruction} These tools read that organization, not the one the MCP has selected, so switch-organization does not change the result. Call them again only if the user says that their access changed or that they changed their current project in the PostHog app.`,
             '',
-            'The organization billing tools, such as billing-spend-summary-get, read the organization the MCP has selected. If that is a different organization, they can still work.',
-            '',
             'Tell the user that someone with billing access in the organization of their current project, such as an owner, can run this request or change their role.',
         ].join('\n')
     }

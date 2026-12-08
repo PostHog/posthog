@@ -129,7 +129,6 @@ describe('formatPermissionErrorMessage', () => {
         expect(text).toContain(stopInstruction)
         expect(text).toContain('someone with billing access in the organization of their current project')
         expect(text).toContain('switch-organization does not change the result')
-        expect(text).toContain('read the organization the MCP has selected')
         expect(text).not.toContain('again for this organization')
         expect(text).not.toContain('have access to this project')
     })
