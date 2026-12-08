@@ -9,7 +9,7 @@ import pytest
 
 from pytest_mock import MockerFixture
 
-from products.session_replay.backend.session_recording_helpers import (
+from products.session_replay.backend.recordings.rrweb_events import (
     RRWEB_MAP_EVENT_TYPE,
     SessionRecordingEventSummary,
     is_active_event,
