@@ -7,12 +7,15 @@ a schema default was never typed in the request, and must leave the binding as i
 """
 
 import hmac
+import json
 import hashlib
 from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
-from django.utils import timezone
+from django.db import connections, router
+
+from posthoganalytics import feature_flag_definitions
 
 from posthog.models.scoping import team_scope
 from posthog.ph_client import get_feature_flag_or_none
@@ -25,6 +28,8 @@ if TYPE_CHECKING:
 
 SECRET_ORIGIN_BINDING_FLAG = "cdp-secret-origin-binding"
 SECRET_ORIGIN_BINDING_VARIANTS = frozenset({"shadow", "enforce"})
+# Written beside an input's value when it is validated, so a recompile changes them while the config stays the same.
+_DERIVED_INPUT_FIELDS = ("bytecode", "bytecode_contract", "transpiled", "order")
 
 
 class SecretFingerprintKeysUnset(Exception):
@@ -43,7 +48,11 @@ def config_version(kind: str, object_id: object, version: int) -> str:
 
 def binds_secret_origins(team: "Team") -> bool:
     # Local evaluation only: every save of a function or workflow asks, and a remote /flags call
-    # would put the flags service on that path for teams outside the rollout.
+    # would put the flags service on that path for teams outside the rollout. Without loaded
+    # definitions the SDK fetches them inside the call, so the flag reads as off until the poller
+    # has loaded them.
+    if feature_flag_definitions() is None:
+        return False
     variant = get_feature_flag_or_none(
         SECRET_ORIGIN_BINDING_FLAG,
         str(team.uuid),
@@ -56,6 +65,32 @@ def binds_secret_origins(team: "Team") -> bool:
         send_feature_flag_events=False,
     )
     return variant in SECRET_ORIGIN_BINDING_VARIANTS
+
+
+def _authored_entries(inputs: Any) -> Any:
+    if not isinstance(inputs, dict):
+        return inputs
+    return {
+        key: {field: value for field, value in entry.items() if field not in _DERIVED_INPUT_FIELDS}
+        if isinstance(entry, dict)
+        else entry
+        for key, entry in inputs.items()
+    }
+
+
+def secret_inputs_changed(before: Any, after: Any, *, by_step: bool = False) -> bool:
+    """Whether a save changed what a person set in the secret inputs. A function stores one map of
+    inputs, and a workflow stores one map per step (`by_step`). Compared as JSON, because Python
+    equality reads `True` and `1` as the same value."""
+
+    def authored(inputs: Any) -> str:
+        if by_step and isinstance(inputs, dict):
+            normalized = {step: _authored_entries(step_inputs) for step, step_inputs in inputs.items()}
+        else:
+            normalized = _authored_entries(inputs or {})
+        return json.dumps(normalized, sort_keys=True, default=str)
+
+    return authored(before) != authored(after)
 
 
 def typed_secret_values(submitted_inputs: Any, stored_secret_inputs: Any) -> Iterator[str]:
@@ -95,12 +130,18 @@ def authorize_typed_secrets(team_id: int, values: Iterable[str], learn_version: 
         # already holds, and saving without the reset would keep them.
         raise SecretFingerprintKeysUnset()
     primary, *retired = keys
-    now = timezone.now()
     # canonical=True keeps the literal team id, which bulk_create writes and the plugin server
     # fingerprints with. The default resolves a child environment to its parent, and the delete
     # would then miss the child's rows.
     with team_scope(team_id, canonical=True):
         if retired:
+            fingerprints = [secret_fingerprint(team_id, value, key) for value in unique_values for key in keys]
+            # While a key is promoted, writers rank the same keys differently, and two saves of one
+            # value could each delete the other's row before either inserts. Every writer locks the
+            # value's fingerprint under every key, in one order, so those saves run one after the other.
+            with connections[router.db_for_write(SecretOriginBinding)].cursor() as cursor:
+                for lock_id in sorted({int(fingerprint[:15], 16) for fingerprint in fingerprints}):
+                    cursor.execute("SELECT pg_advisory_xact_lock(%s)", [lock_id])
             # A row under a retired key would still hold origins the reset is meant to drop.
             SecretOriginBinding.objects.filter(
                 fingerprint__in=[secret_fingerprint(team_id, value, key) for value in unique_values for key in retired]
@@ -112,8 +153,6 @@ def authorize_typed_secrets(team_id: int, values: Iterable[str], learn_version: 
                     fingerprint=secret_fingerprint(team_id, value, primary),
                     origins=[],
                     learn_version=learn_version,
-                    created_at=now,
-                    updated_at=now,
                 )
                 # Sorted, so two saves that share values lock the rows in the same order and never deadlock.
                 for value in sorted(unique_values)

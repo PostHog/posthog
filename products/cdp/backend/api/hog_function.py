@@ -93,6 +93,7 @@ from products.cdp.backend.services.secret_origin_bindings import (
     authorize_typed_secrets,
     binds_secret_origins,
     config_version,
+    secret_inputs_changed,
     typed_secret_values,
 )
 from products.cdp.backend.site_functions import get_transpiled_function
@@ -1386,6 +1387,14 @@ class HogFunctionViewSet(
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
+        # Read once, before any write transaction, so binding and versioning agree for the whole save
+        # and the flag lookup never holds the row lock.
+        self._binds_secret_origins = self.action in (
+            "create",
+            "update",
+            "partial_update",
+            "publish",
+        ) and binds_secret_origins(self.team)
         self._typed_secret_inputs = self._submitted_secret_inputs(request)
         for alert_scope in sorted({scope for scopes in self._editable_alert_scopes() for scope in scopes}):
             if not authorization.check(
@@ -1823,10 +1832,9 @@ class HogFunctionViewSet(
         return get_event_source(request) in AGENT_EVENT_SOURCES
 
     def _submitted_secret_inputs(self, request: Request) -> Optional[dict]:
-        # A copy taken before validation, which can write into the request's own input dicts. Also
-        # read before the write transaction, so a flag lookup never holds the row lock.
+        # A copy taken before validation, which can write into the request's own input dicts.
         inputs = request.data.get("inputs") if self.action in ("create", "update", "partial_update") else None
-        if not isinstance(inputs, dict) or not binds_secret_origins(self.team):
+        if not isinstance(inputs, dict) or not self._binds_secret_origins:
             return None
         return deepcopy(inputs)
 
@@ -1836,11 +1844,10 @@ class HogFunctionViewSet(
     def _authorize_typed_secrets(self, instance: HogFunction) -> None:
         # Only the live write path calls this: a staged draft, its publish and a restore carry no
         # value the person typed into the config they put live.
-        authorize_typed_secrets(
-            instance.team_id,
-            typed_secret_values(self._typed_secret_inputs, instance.encrypted_inputs),
-            config_version("hog_function", instance.id, instance.version),
-        )
+        values = list(typed_secret_values(self._typed_secret_inputs, instance.encrypted_inputs))
+        if not values:
+            return
+        authorize_typed_secrets(instance.team_id, values, config_version("hog_function", instance.id, instance.version))
         # The post_save reload already went out before commit, so a worker may have loaded the old
         # version and would refuse its sends against the reset binding. robust: the save has
         # committed, so a failed publish must not turn into an error response.
@@ -1850,7 +1857,7 @@ class HogFunctionViewSet(
         # The plugin server learns a secret's origins only from sends of the version its binding
         # names, so a change to the secret inputs alone must advance the version too. Behind the
         # binding flag, so the version history is unchanged while it is off.
-        return (before.encrypted_inputs or {}) != (after.encrypted_inputs or {}) and binds_secret_origins(self.team)
+        return self._binds_secret_origins and secret_inputs_changed(before.encrypted_inputs, after.encrypted_inputs)
 
     def _sent_content_fields(self) -> set[str]:
         # The config fields the caller actually asked to change. `to_internal_value` re-injects

@@ -7,6 +7,7 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.conf import settings
+from django.test import override_settings
 
 from parameterized import parameterized
 from rest_framework import status
@@ -845,6 +846,7 @@ class TestHogFunctionRevisions(DraftTestCase):
 
 
 FLAG_PATH = "products.cdp.backend.services.secret_origin_bindings.get_feature_flag_or_none"
+DEFINITIONS_PATH = "products.cdp.backend.services.secret_origin_bindings.feature_flag_definitions"
 LEARNED = {"origins": ["https://learned.example.com"], "learn_version": "hog_function:learned:1"}
 
 
@@ -854,6 +856,9 @@ class TestSecretOriginBindingsOnSave(DraftTestCase):
         flag = patch(FLAG_PATH, return_value="shadow")
         self.flag = flag.start()
         self.addCleanup(flag.stop)
+        definitions = patch(DEFINITIONS_PATH, return_value={"flags": []})
+        definitions.start()
+        self.addCleanup(definitions.stop)
 
     def _fingerprint(self, value: str) -> str:
         return secret_fingerprint(self.team.id, value, settings.CDP_SECRET_FINGERPRINT_KEYS[0])
@@ -978,6 +983,39 @@ class TestSecretOriginBindingsOnSave(DraftTestCase):
         assert HogFunction.objects.get(id=function_id).version == version
         expected = {"origins": [], "learn_version": self._version_name(function_id)} if variant else None
         assert self._binding("rotated-token") == expected
+
+    def test_a_resave_that_only_rederives_a_secret_keeps_the_version(self):
+        function_id = self._create()
+        stored = HogFunction.objects.get(id=function_id).encrypted_inputs
+        stale = {**stored, "token": {**stored["token"], "bytecode_contract": "older-runtime", "order": 7}}
+        HogFunction.objects.filter(id=function_id).update(encrypted_inputs=stale)
+
+        self._live_edit(
+            function_id,
+            {"name": "Renamed", "inputs": {"url": {"value": "https://example.com/live"}, "token": {"secret": True}}},
+        )
+
+        assert HogFunction.objects.get(id=function_id).version == 1
+
+    def test_a_typed_secret_without_a_fingerprint_key_saves_nothing(self):
+        function_id = self._create()
+
+        with override_settings(CDP_SECRET_FINGERPRINT_KEYS=[]):
+            response = self.client.patch(
+                self._url(function_id),
+                {
+                    "hog": EDITED_HOG,
+                    "inputs": {"url": {"value": "https://example.com/live"}, "token": {"value": "rotated-token"}},
+                },
+            )
+
+        assert response.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
+        function = HogFunction.objects.get(id=function_id)
+        assert (function.hog, function.version, function.encrypted_inputs["token"]["value"]) == (
+            LIVE_HOG,
+            1,
+            "live-token",
+        )
 
     def test_a_save_that_raced_an_equal_edit_keeps_the_newer_version(self):
         function_id = self._create()

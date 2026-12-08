@@ -36,6 +36,7 @@ __all__ = [
     *sorted(_LAZY),
     "authorize_typed_secret_inputs",
     "binds_secret_origins",
+    "secret_inputs_changed",
     "HogFunctionActionReference",
     "count_hog_functions_referencing_actions",
     "create_hog_functions",
@@ -145,6 +146,16 @@ def binds_secret_origins(team: Team) -> bool:
     from products.cdp.backend.services import secret_origin_bindings  # noqa: PLC0415
 
     return secret_origin_bindings.binds_secret_origins(team)
+
+
+def secret_inputs_changed(
+    before: Mapping[str, Any] | None, after: Mapping[str, Any] | None, *, by_step: bool = False
+) -> bool:
+    """Whether a save changed what a person set in the secret inputs, ignoring what validation derives.
+    `by_step` reads a workflow's map of step input maps."""
+    from products.cdp.backend.services import secret_origin_bindings  # noqa: PLC0415
+
+    return secret_origin_bindings.secret_inputs_changed(before, after, by_step=by_step)
 
 
 def authorize_typed_secret_inputs(

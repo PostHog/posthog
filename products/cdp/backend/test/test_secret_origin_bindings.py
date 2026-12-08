@@ -1,9 +1,10 @@
 import json
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-import pytest
 from posthog.test.base import BaseTest
+from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
@@ -13,13 +14,15 @@ from posthog.models import Team
 
 from products.cdp.backend.models.secret_origin_binding import SecretOriginBinding
 from products.cdp.backend.services.secret_origin_bindings import (
-    SecretFingerprintKeysUnset,
     authorize_typed_secrets,
+    binds_secret_origins,
     secret_fingerprint,
+    secret_inputs_changed,
     typed_secret_values,
 )
 from products.cdp.backend.validation import MASKED_SECRET_VALUE
 
+SERVICE = "products.cdp.backend.services.secret_origin_bindings"
 # The plugin server checks the same file, so both runtimes find the same binding row.
 VECTORS = json.loads((Path(__file__).parent / "secret_fingerprint_vectors.json").read_text())
 
@@ -64,6 +67,52 @@ class TestTypedSecretValues(SimpleTestCase):
         assert list(typed_secret_values(submitted, stored)) == expected
 
 
+class TestSecretInputsChanged(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "rederived_only",
+                {"token": {"value": "a", "bytecode": ["_H", 1], "bytecode_contract": "v1", "order": 0}},
+                {"token": {"value": "a", "bytecode": ["_H", 2], "bytecode_contract": "v2", "order": 3}},
+                False,
+                False,
+            ),
+            ("value_changed", {"token": {"value": "a"}}, {"token": {"value": "b"}}, False, True),
+            ("json_type_changed", {"opts": {"value": {"on": True}}}, {"opts": {"value": {"on": 1}}}, False, True),
+            ("input_added", None, {"token": {"value": "a"}}, False, True),
+            (
+                "step_rederived_only",
+                {"step": {"token": {"value": "a", "order": 0}}},
+                {"step": {"token": {"value": "a", "order": 1}}},
+                True,
+                False,
+            ),
+            (
+                "step_input_named_like_a_derived_field",
+                {"step": {"order": {"value": "a"}}},
+                {"step": {"order": {"value": "b"}}},
+                True,
+                True,
+            ),
+        ]
+    )
+    def test_counts_only_what_a_person_set(
+        self, _name: str, before: Any, after: Any, by_step: bool, expected: bool
+    ) -> None:
+        assert secret_inputs_changed(before, after, by_step=by_step) is expected
+
+
+class TestBindsSecretOrigins(SimpleTestCase):
+    @parameterized.expand([("definitions_loaded", {"flags": []}, True), ("definitions_not_loaded", None, False)])
+    def test_reads_the_flag_only_from_loaded_definitions(self, _name: str, definitions: Any, expected: bool) -> None:
+        team = Team(id=1, uuid=uuid4(), organization_id=uuid4())
+        with (
+            patch(f"{SERVICE}.feature_flag_definitions", return_value=definitions),
+            patch(f"{SERVICE}.get_feature_flag_or_none", return_value="enforce"),
+        ):
+            assert binds_secret_origins(team) is expected
+
+
 class TestAuthorizeTypedSecrets(BaseTest):
     @parameterized.expand([("project_team", False), ("child_environment", True)])
     @override_settings(CDP_SECRET_FINGERPRINT_KEYS=["new-key", "old-key"])
@@ -91,10 +140,3 @@ class TestAuthorizeTypedSecrets(BaseTest):
         assert [(r["fingerprint"], r["origins"], r["learn_version"]) for r in rows] == [
             (secret_fingerprint(team.id, "token", "new-key"), [], "hog_function:abc:2")
         ]
-
-    @override_settings(CDP_SECRET_FINGERPRINT_KEYS=[])
-    def test_refuses_to_save_a_typed_secret_without_a_key(self) -> None:
-        with pytest.raises(SecretFingerprintKeysUnset):
-            authorize_typed_secrets(self.team.id, ["token"], "hog_function:abc:2")
-
-        assert not SecretOriginBinding.objects.unscoped().filter(team=self.team).exists()

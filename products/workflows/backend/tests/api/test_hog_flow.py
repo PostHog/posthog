@@ -9541,6 +9541,7 @@ _CLASSIFY_INPUTS = {"question": {"value": "Which team?"}, "categories": {"value"
 
 
 _BINDING_FLAG_PATH = "products.cdp.backend.services.secret_origin_bindings.get_feature_flag_or_none"
+_BINDING_DEFINITIONS_PATH = "products.cdp.backend.services.secret_origin_bindings.feature_flag_definitions"
 _LEARNED_BINDING = {"origins": ["https://learned.example.com"], "learn_version": "hog_flow:learned:1"}
 
 
@@ -9550,6 +9551,9 @@ class TestHogFlowSecretOriginBindings(SecretFlowTestCase):
         flag = patch(_BINDING_FLAG_PATH, return_value="enforce")
         self.flag = flag.start()
         self.addCleanup(flag.stop)
+        definitions = patch(_BINDING_DEFINITIONS_PATH, return_value={"flags": []})
+        definitions.start()
+        self.addCleanup(definitions.stop)
 
     def _fingerprint(self, value: str) -> str:
         return secret_fingerprint(self.team.id, value, settings.CDP_SECRET_FINGERPRINT_KEYS[0])
@@ -9642,6 +9646,20 @@ class TestHogFlowSecretOriginBindings(SecretFlowTestCase):
         assert HogFlow.objects.get(id=flow_id).version == before + bump
         expected = {"origins": [], "learn_version": self._version_name(flow_id)} if variant else None
         assert self._binding("ROTATED-SECRET") == expected
+
+    def test_a_resave_that_only_rederives_a_secret_keeps_the_version(self):
+        flow_id = self._create()
+        url = f"/api/projects/{self.team.id}/hog_flows/{flow_id}"
+        assert self.client.patch(url, self._flow_payload()).status_code == 200
+        flow = HogFlow.objects.get(id=flow_id)
+        stored = flow.encrypted_inputs["action_1"]
+        stale = {**stored, "api_key": {**stored["api_key"], "bytecode_contract": "older-runtime", "order": 7}}
+        HogFlow.objects.filter(id=flow_id).update(encrypted_inputs={**flow.encrypted_inputs, "action_1": stale})
+
+        response = self.client.patch(url, self._flow_payload())
+
+        assert response.status_code == 200, response.json()
+        assert HogFlow.objects.get(id=flow_id).version == flow.version
 
     def test_a_step_id_with_surrounding_spaces_still_binds_its_typed_secret(self):
         payload = self._flow_payload()
