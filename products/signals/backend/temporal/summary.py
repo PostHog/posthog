@@ -1931,9 +1931,11 @@ class DispatchInboxSlackNotificationsInput:
 async def dispatch_inbox_slack_notifications_activity(input: DispatchInboxSlackNotificationsInput) -> int:
     from products.signals.backend.slack_inbox_notifications import dispatch_inbox_item_notifications
 
+    # No charts: rendering them can outlast this activity's timeout, and a retry would post twice.
     return await database_sync_to_async(dispatch_inbox_item_notifications, thread_sensitive=False)(
         report_id=input.report_id,
         team_id=input.team_id,
+        include_charts=False,
     )
 
 

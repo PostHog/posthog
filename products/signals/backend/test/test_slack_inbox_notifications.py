@@ -606,6 +606,48 @@ def test_dispatch_posts_to_team_channel_without_per_user_config(org_and_team, ai
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("slack_rejects_charts", [False, True])
+def test_dispatch_posts_report_charts_and_drops_them_when_slack_rejects(org_and_team, slack_rejects_charts):
+    org, team = org_and_team
+    member = _make_reviewer_user(org, "chart-member@example.com", "chart-bot")
+    _make_slack_integration(team, member)
+    _set_team_channel(team, "CTEAM|#posthog-signals")
+    report = _make_ready_report(team, priority=AutonomyPriority.P2)
+    report.charts = [
+        {
+            "chart_id": "signups",
+            "title": "Daily signups",
+            "query": {"kind": "InsightVizNode", "source": {"kind": "TrendsQuery", "series": [{"event": "signup"}]}},
+        }
+    ]
+    report.save(update_fields=["charts"])
+
+    fake_client = MagicMock()
+    if slack_rejects_charts:
+        fake_client.chat_postMessage.side_effect = [
+            SlackApiError("invalid_blocks", response={"ok": False, "error": "invalid_blocks"}),
+            {"ok": True},
+        ]
+    with (
+        patch("products.signals.backend.slack_inbox_notifications.SlackIntegration") as slack_cls,
+        patch(
+            "products.exports.backend.facade.api.render_png_export", return_value=(MagicMock(id=7), b"png")
+        ) as render,
+        patch("products.exports.backend.facade.api.get_delivery_image_url", return_value="https://img/7"),
+    ):
+        slack_cls.return_value.client = fake_client
+        sent = dispatch_inbox_item_notifications(str(report.id), team.id)
+
+    assert sent == 1
+    # A pipeline report has no scout run, so the render runs as the member report research acts as.
+    assert render.call_args.kwargs["created_by"] == member
+    posts = [call.kwargs["blocks"] for call in fake_client.chat_postMessage.call_args_list]
+    image_urls = [[block.get("image_url") for block in blocks if block["type"] == "image"] for blocks in posts]
+    assert image_urls == ([["https://img/7"], []] if slack_rejects_charts else [["https://img/7"]])
+    assert posts[-1][0]["text"]["text"] == "Test report"
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("binding", ["bound", "unbound", "removed"])
 def test_dispatch_posts_team_channel_through_the_workspace_that_owns_it(org_and_team, binding):
     org, team = org_and_team

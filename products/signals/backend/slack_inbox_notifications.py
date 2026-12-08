@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 import json
 import logging
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 
 from django.conf import settings
 
@@ -24,6 +24,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from markdown_to_mrkdwn import SlackMarkdownConverter
 from rest_framework import serializers
 from slack_sdk.errors import SlackApiError
+from slack_sdk.web import SlackResponse
 
 from posthog.dataclasses import frozen
 from posthog.event_usage import groups
@@ -63,6 +64,12 @@ from products.signals.backend.report_generation.resolve_reviewers import (
 )
 from products.signals.backend.report_urls import ReportLinkSource, build_report_url
 from products.signals.backend.scout_authorship import report_is_hidden_from_inbox
+from products.signals.backend.scout_harness.slack_charts import (
+    CHART_REJECTION_ERROR_CODES,
+    build_report_chart_blocks,
+    has_chart_blocks,
+    strip_chart_blocks,
+)
 from products.signals.backend.slack_formatting import (
     first_sentence as _first_sentence,
     is_safe_slack_http_url,
@@ -465,6 +472,7 @@ def _build_message_blocks(
     priority: str | None = None,
     offer_implementation: bool = False,
     slack_integration_id: int | None = None,
+    chart_blocks: Sequence[dict] = (),
 ) -> tuple[list[dict], str]:
     title_line = _display_title(report.title)
     header_text = (
@@ -497,6 +505,7 @@ def _build_message_blocks(
     blocks: list[dict] = [
         {"type": "header", "text": {"type": "plain_text", "text": header_text}},
         body_block,
+        *chart_blocks,
     ]
 
     context_parts: list[str] = []
@@ -682,6 +691,7 @@ def _deliver_route_notification(
     trigger: str,
     priority: str | None,
     offer_implementation: bool,
+    chart_blocks: Sequence[dict],
 ) -> bool:
     """Post one report notification to a route's destination.
 
@@ -721,6 +731,7 @@ def _deliver_route_notification(
             priority=priority,
             offer_implementation=offer_implementation,
             slack_integration_id=route.integration.id,
+            chart_blocks=chart_blocks,
         )
         # Added here rather than inside the block builder, which stays free of the integration so it
         # can be tested without one. Approval is read now, not assumed from generation time: a
@@ -730,7 +741,7 @@ def _deliver_route_notification(
             blocks.append(invite)
         if not assignment_side_effects_allowed(team_id=report.team_id, report_id=str(report.id)):
             return False
-        response = slack.client.chat_postMessage(channel=channel_id, blocks=blocks, text=text)
+        response = _post_notification(slack, channel_id=channel_id, blocks=blocks, text=text, log_context=log_context)
         delivered = True
         thread_ts = response.get("ts") if hasattr(response, "get") else None
         # A member target opens a direct message, so the conversation Slack posted into is not the
@@ -764,15 +775,66 @@ def _deliver_to_routes(
     trigger: str,
     priority: str | None,
     offer_implementation: bool,
+    chart_blocks: Sequence[dict] = (),
 ) -> int:
     """Post the report to every route, returning how many top-level messages were sent."""
     sent = 0
     for route in routes:
         if _deliver_route_notification(
-            report, route, trigger=trigger, priority=priority, offer_implementation=offer_implementation
+            report,
+            route,
+            trigger=trigger,
+            priority=priority,
+            offer_implementation=offer_implementation,
+            chart_blocks=chart_blocks,
         ):
             sent += 1
     return sent
+
+
+def _post_notification(
+    slack: SlackIntegration, *, channel_id: str, blocks: list[dict], text: str, log_context: dict
+) -> SlackResponse:
+    """Post the notification, and post it again without the charts if Slack refuses them.
+
+    Slack fetches each chart image itself and rejects the whole message when it cannot reach one.
+    The summary and the report link are the notification, so a deployment Slack cannot reach still
+    gets them, and the inbox still draws every chart.
+    """
+    try:
+        return slack.client.chat_postMessage(channel=channel_id, blocks=blocks, text=text)
+    except SlackApiError as exc:
+        error_code = exc.response.get("error") if exc.response else None
+        if error_code not in CHART_REJECTION_ERROR_CODES or not has_chart_blocks(blocks):
+            raise
+        logger.warning(
+            "Slack rejected the charts on a signals inbox-item notification, posting without them",
+            extra={**log_context, "error_code": error_code},
+        )
+        return slack.client.chat_postMessage(channel=channel_id, blocks=strip_chart_blocks(blocks), text=text)
+
+
+def _inbox_chart_acting_user(report: SignalReport) -> User | None:
+    # Deferred: the agentic package pulls in the Temporal and sandbox stack, and `tasks.py` imports this
+    # module at load time.
+    from products.signals.backend.temporal.agentic import resolve_acting_user_id_for_team  # noqa: PLC0415
+
+    user_id = resolve_acting_user_id_for_team(report.team_id)
+    return User.objects.filter(id=user_id).first() if user_id is not None else None
+
+
+def _render_chart_blocks(report: SignalReport) -> list[dict]:
+    """Chart image blocks for a report's notification, rendered once and shared by every route.
+
+    A pipeline report has no scout run to name a user, so the render runs as the project member that
+    `resolve_acting_user_id_for_team` picks, the same resolution report research uses. A scout report
+    in the inbox renders as that member too. Best effort: any failure costs the charts, not the post.
+    """
+    return build_report_chart_blocks(
+        report,
+        acting_user=lambda: _inbox_chart_acting_user(report),
+        delivery_id=f"inbox-notification:{report.id}",
+    )
 
 
 def _capture_notification_delivered(
@@ -807,16 +869,27 @@ def _capture_notification_delivered(
         logger.exception("Failed to capture signals_inbox_notification_delivered for report %s", report.id)
 
 
-def dispatch_inbox_item_notifications(report_id: str, team_id: int) -> int:
-    """Send Slack notifications for a newly-ready report.
+@frozen
+class InboxNotificationPlan:
+    """Everything a report-ready notification posts, resolved before anything is sent."""
 
-    Returns the number of notification messages sent (one per destination channel). Evidence is
-    not posted to Slack: the report shows it in a normalized form, so the message links there.
+    report: SignalReport
+    routes: tuple[_ChannelRoute, ...]
+    priority: str | None
+    offer_implementation: bool
+    chart_blocks: tuple[dict, ...]
 
-    Best-effort: per-destination Slack errors are logged, not raised.
+
+def plan_inbox_item_notifications(
+    report_id: str, team_id: int, *, include_charts: bool = True
+) -> InboxNotificationPlan | None:
+    """Resolve where a newly-ready report notifies and render its charts, without posting.
+
+    Returns None when nothing would be sent. Separate from the send so a caller can render the
+    charts, which can take minutes, before it claims the report's one notification.
     """
     if not assignment_side_effects_allowed(team_id=team_id, report_id=report_id):
-        return 0
+        return None
 
     try:
         report = SignalReport.objects.get(id=report_id, team_id=team_id)
@@ -825,14 +898,14 @@ def dispatch_inbox_item_notifications(report_id: str, team_id: int) -> int:
             "dispatch_inbox_item_notifications: report not found",
             extra={"report_id": report_id, "team_id": team_id},
         )
-        return 0
+        return None
 
     if report_is_hidden_from_inbox(team_id, report_id):
         logger.info(
             "dispatch_inbox_item_notifications: authoring scout keeps reports out of the inbox, skipping",
             extra={"report_id": report_id, "team_id": team_id},
         )
-        return 0
+        return None
 
     # Mirror the inbox Reports tab: notify only for actionable reports (READY is enforced upstream
     # in the notification activity). Priority is read below for min-priority routing, but
@@ -843,7 +916,7 @@ def dispatch_inbox_item_notifications(report_id: str, team_id: int) -> int:
             "dispatch_inbox_item_notifications: report not actionable, skipping",
             extra={"report_id": report_id, "team_id": team_id},
         )
-        return 0
+        return None
 
     priority = _latest_priority(report)
     team_target = _team_notification_target(team_id, priority=priority)
@@ -869,20 +942,53 @@ def dispatch_inbox_item_notifications(report_id: str, team_id: int) -> int:
                 "has_team_channel": team_channel is not None,
             },
         )
-        return 0
+        return None
 
-    sent = _deliver_to_routes(
-        report,
-        routes,
-        trigger="report_ready",
+    return InboxNotificationPlan(
+        report=report,
+        routes=tuple(routes),
         priority=priority,
         offer_implementation=_should_offer_implementation(report, actionability),
+        chart_blocks=tuple(_render_chart_blocks(report)) if include_charts else (),
+    )
+
+
+def send_inbox_item_notifications(plan: InboxNotificationPlan) -> int:
+    """Post a planned report-ready notification, returning how many messages were sent.
+
+    Best-effort: per-destination Slack errors are logged, not raised.
+    """
+    sent = _deliver_to_routes(
+        plan.report,
+        list(plan.routes),
+        trigger="report_ready",
+        priority=plan.priority,
+        offer_implementation=plan.offer_implementation,
+        chart_blocks=plan.chart_blocks,
     )
     logger.info(
         "dispatch_inbox_item_notifications: complete",
-        extra={"report_id": report_id, "team_id": team_id, "messages_sent": sent, "routes": len(routes)},
+        extra={
+            "report_id": str(plan.report.id),
+            "team_id": plan.report.team_id,
+            "messages_sent": sent,
+            "routes": len(plan.routes),
+            "chart_blocks": len(plan.chart_blocks),
+        },
     )
     return sent
+
+
+def dispatch_inbox_item_notifications(report_id: str, team_id: int, *, include_charts: bool = True) -> int:
+    """Send Slack notifications for a newly-ready report.
+
+    Returns the number of notification messages sent (one per destination channel). Evidence is
+    not posted to Slack: the report shows it in a normalized form, so the message links there.
+
+    Best-effort: per-destination Slack errors are logged, not raised.
+    """
+    plan = plan_inbox_item_notifications(report_id, team_id, include_charts=include_charts)
+    return send_inbox_item_notifications(plan) if plan is not None else 0
 
 
 def _stripped_nonempty(values: Iterable[str] | None) -> set[str]:
@@ -994,6 +1100,7 @@ def dispatch_reviewer_added_notifications(
         trigger="reviewer_added",
         priority=priority,
         offer_implementation=_should_offer_implementation(report, actionability),
+        chart_blocks=_render_chart_blocks(report),
     )
     logger.info(
         "dispatch_reviewer_added_notifications: complete",

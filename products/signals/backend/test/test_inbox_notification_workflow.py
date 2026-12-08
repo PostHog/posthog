@@ -1,7 +1,8 @@
 import uuid
+from contextlib import contextmanager
 
 import pytest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.apps import apps
 from django.test import override_settings
@@ -49,6 +50,20 @@ def _link_implementation_task(
     )
     SignalReportTask.objects.create(team=team, report=report, task=task, relationship=relationship)
     TaskRun.objects.create(team=team, task=task, status=run_status, output={"pr_url": pr_url})
+
+
+@contextmanager
+def _patched_slack_notification(**send_kwargs):
+    with (
+        patch(
+            "products.signals.backend.slack_inbox_notifications.plan_inbox_item_notifications",
+            return_value=MagicMock(),
+        ) as plan,
+        patch(
+            "products.signals.backend.slack_inbox_notifications.send_inbox_item_notifications", **send_kwargs
+        ) as send,
+    ):
+        yield plan, send
 
 
 @pytest.fixture
@@ -113,10 +128,11 @@ def test_state_task_failed_no_pr_is_terminal(team):
 @pytest.mark.django_db
 def test_send_skips_when_report_not_ready(team):
     report = _make_report(team, status=SignalReport.Status.SUPPRESSED)
-    with patch("products.signals.backend.slack_inbox_notifications.dispatch_inbox_item_notifications") as mock_dispatch:
+    with _patched_slack_notification() as (plan, send):
         sent = _send_report_inbox_notifications(team.id, str(report.id))
     assert sent == 0
-    mock_dispatch.assert_not_called()
+    plan.assert_not_called()
+    send.assert_not_called()
 
 
 class _Recorder:
@@ -221,15 +237,16 @@ async def test_workflow_notifies_even_without_pr(states, timeout_seconds, polls)
 def test_send_stamps_the_report_and_refuses_a_second_send(team):
     report = _make_report(team)
     with (
-        patch("products.signals.backend.slack_inbox_notifications.dispatch_inbox_item_notifications") as dispatch,
+        _patched_slack_notification(return_value=1) as (plan, send),
         patch("products.signals.backend.temporal.inbox_notification.post_report_findings_to_tickets") as writeback,
     ):
-        dispatch.return_value = 1
         first = _send_report_inbox_notifications(team.id, str(report.id))
         second = _send_report_inbox_notifications(team.id, str(report.id))
 
     assert (first, second) == (1, 0)
-    assert dispatch.call_count == 1
+    # The plan renders the report's charts, so a settle after the card went out must not reach it.
+    assert plan.call_count == 1
+    assert send.call_count == 1
     assert writeback.call_count == 2
     report.refresh_from_db()
     assert report.inbox_notified_at is not None
@@ -245,14 +262,12 @@ def test_send_retries_transient_clickhouse_failure_before_claiming_report(team):
         ) as fetch,
         patch("products.signals.backend.temporal.inbox_notification._fetch_signals_for_notification.retry.sleep"),
         patch("products.signals.backend.temporal.inbox_notification.post_report_findings_to_tickets"),
-        patch(
-            "products.signals.backend.slack_inbox_notifications.dispatch_inbox_item_notifications", return_value=1
-        ) as dispatch,
+        _patched_slack_notification(return_value=1) as (_, send),
     ):
         assert _send_report_inbox_notifications(team.id, str(report.id)) == 1
 
     assert fetch.call_count == 2
-    dispatch.assert_called_once()
+    send.assert_called_once()
     report.refresh_from_db()
     assert report.inbox_notified_at is not None
 
@@ -269,14 +284,14 @@ async def test_github_writeback_runs_after_dispatch_and_cannot_fail_the_notifica
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("outcome", ["sent_nothing", "raised", "raised_before_dispatch"])
+@pytest.mark.parametrize("outcome", ["nothing_to_send", "sent_nothing", "raised", "raised_before_dispatch"])
 def test_send_releases_the_claim_when_no_card_went_out(team, outcome):
     """A report whose team has no Slack channel yet must stay eligible. Without the release it would
     burn its one notification on a dispatch that sent nothing, and never get a card. A raise before the
     dispatch, such as the unretried ClickHouse read that re-derives the signals, must leave the report
     eligible too; the claim is taken below that read, so there is nothing left to release."""
     report = _make_report(team)
-    with patch("products.signals.backend.slack_inbox_notifications.dispatch_inbox_item_notifications") as dispatch:
+    with _patched_slack_notification() as (plan, send):
         if outcome == "raised_before_dispatch":
             with patch(
                 "products.signals.backend.temporal.inbox_notification.fetch_signals_for_report_sync",
@@ -284,13 +299,17 @@ def test_send_releases_the_claim_when_no_card_went_out(team, outcome):
             ):
                 with pytest.raises(RuntimeError):
                     _send_report_inbox_notifications(team.id, str(report.id))
-            dispatch.assert_not_called()
+            send.assert_not_called()
         elif outcome == "raised":
-            dispatch.side_effect = RuntimeError("slack is down")
+            send.side_effect = RuntimeError("slack is down")
             with pytest.raises(RuntimeError):
                 _send_report_inbox_notifications(team.id, str(report.id))
+        elif outcome == "nothing_to_send":
+            plan.return_value = None
+            assert _send_report_inbox_notifications(team.id, str(report.id)) == 0
+            send.assert_not_called()
         else:
-            dispatch.return_value = 0
+            send.return_value = 0
             assert _send_report_inbox_notifications(team.id, str(report.id)) == 0
 
     report.refresh_from_db()
@@ -336,7 +355,7 @@ def test_send_queues_the_report_push_again_only_after_assigning_a_default_owner(
         patch("products.signals.backend.inbox_push_notifications.schedule_report_visible_push") as push,
         patch("products.signals.backend.temporal.inbox_notification.post_report_findings_to_tickets"),
         patch("products.signals.backend.temporal.inbox_notification.fetch_signals_for_report_sync", return_value=[]),
-        patch("products.signals.backend.slack_inbox_notifications.dispatch_inbox_item_notifications", return_value=1),
+        _patched_slack_notification(return_value=1),
     ):
         assert _send_report_inbox_notifications(team.id, str(report.id)) == 1
 
