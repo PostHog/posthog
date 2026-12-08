@@ -23,6 +23,23 @@
     }
 }
 
+// The square download. Half its 1080px picture size, captured at twice the scale, so text and the hedgehog
+// keep the size they have in the story.
+.MCPWrapped__square {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    width: 540px;
+    height: 540px;
+    padding: 2.25rem;
+    overflow: hidden;
+    color: white;
+
+    h2 {
+        color: inherit;
+    }
+}
+
 // Award tiles sit on a faint white, so the card's color still shows through them.
 .MCPWrapped__tile {
     background: rgb(0 0 0 / 18%);

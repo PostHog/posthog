@@ -1,157 +1,184 @@
-//! The router's copy of the retry policy in the connector gateway contract
-//! (`ACTIONS` in
-//! `products/warehouse_sources/backend/connector_gateway/contract.py`).
+//! The router's checks against the connector gateway contract.
 //!
-//! Only the actions listed here as idempotent may run twice. An action that
-//! is not listed is never resent after a worker may have started it, so a new
-//! action in the contract is safe in a router that does not know it yet.
+//! [`contract_table`] is generated from `ACTIONS` in
+//! `products/warehouse_sources/backend/connector_gateway/contract/table.py`,
+//! so every action name, retry policy, timeout, size limit and header name
+//! comes from there.
+
+use std::time::Duration;
+
+use tonic::metadata::MetadataMap;
+
+pub use crate::contract_table::{
+    action_spec, ActionSpec, ACTIONS, CONTRACT_VERSION, HEADER_ACTION, HEADER_AUTHORIZATION,
+    HEADER_DEADLINE_MS, HEADER_IDEMPOTENT, HEADER_REQUEST_ID, MAX_REQUEST_BYTES,
+    MAX_RESPONSE_BYTES, MIN_CONTRACT_VERSION,
+};
 
 /// The Flight action that a token must name to authorize `ListActions`.
 /// Django mints no such token today, so production callers cannot list
 /// actions.
 pub const LIST_ACTIONS_SCOPE: &str = "flight.list_actions";
 
-/// Every action of the contract, and whether it is idempotent.
-pub const ACTIONS: [(&str, bool); 23] = [
-    ("source.validate_credentials", true),
-    ("source.get_schemas", true),
-    ("source.describe_pinned_schema", true),
-    ("source.get_endpoint_permissions", true),
-    ("source.get_connection_metadata", true),
-    ("source.host_checks", true),
-    ("source.list_oauth_accounts", true),
-    ("source.list_credential_accounts", true),
-    ("source.preview_resource", true),
-    ("webhook.get_info", true),
-    ("webhook.create", false),
-    ("webhook.sync_events", false),
-    ("webhook.delete", false),
-    ("webhook.inputs_updated", false),
-    ("cdc.check_prerequisites", true),
-    ("cdc.get_status", true),
-    ("cdc.setup_resources", false),
-    ("cdc.cleanup_resources", false),
-    ("cdc.recreate_stream", false),
-    ("cdc.alter_tables", false),
-    ("destination.check_postgres", true),
-    ("destination.check_motherduck", true),
-    ("destination.run_test_step", true),
-];
+impl ActionSpec {
+    /// The budget when the caller sends none.
+    pub fn default_timeout(&self) -> Duration {
+        Duration::from_millis(self.default_timeout_ms)
+    }
 
-/// Whether the contract marks `action` as idempotent. `false` for an action
-/// the contract does not list.
-pub fn is_idempotent(action: &str) -> bool {
+    /// The largest budget the worker accepts for this action.
+    pub fn max_timeout(&self) -> Duration {
+        Duration::from_millis(self.max_timeout_ms)
+    }
+}
+
+/// The longest hard cap of any action: the router's default largest budget.
+pub fn max_action_timeout() -> Duration {
     ACTIONS
         .iter()
-        .any(|(name, idempotent)| *name == action && *idempotent)
+        .map(ActionSpec::max_timeout)
+        .max()
+        .unwrap_or_default()
+}
+
+/// Whether one call of `spec` may run twice. The contract decides, and
+/// `x-connector-idempotent: false` can lower it for one call. The header is
+/// not signed, so it can never raise it.
+pub fn is_idempotent(spec: &ActionSpec, metadata: &MetadataMap) -> bool {
+    let lowered = metadata
+        .get(HEADER_IDEMPOTENT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("false"));
+    spec.idempotent && !lowered
+}
+
+/// Why the router refuses a request body before routing it. Both are the
+/// `bad_request` of the contract, which the router answers with
+/// `INVALID_ARGUMENT`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BodyError {
+    /// The body is not a JSON object with an integer `contract_version`: the
+    /// contract's `MalformedPayload`.
+    Malformed,
+    /// The version is an integer outside [`MIN_CONTRACT_VERSION`,
+    /// `CONTRACT_VERSION`]: the contract's `UnsupportedContractVersion`.
+    UnsupportedVersion(String),
+}
+
+impl BodyError {
+    pub fn message(&self) -> String {
+        match self {
+            BodyError::Malformed => {
+                "the request body is not a contract request with a contract_version".to_string()
+            }
+            BodyError::UnsupportedVersion(v) => format!(
+                "contract version {v} is not supported; this router accepts \
+                 {MIN_CONTRACT_VERSION} to {CONTRACT_VERSION}"
+            ),
+        }
+    }
+}
+
+/// Check the `contract_version` of a request body, as the contract's decoder
+/// does in strict mode: the field is required and must be a JSON integer, so
+/// the router never defaults it. A string, a float such as `1.0`, a boolean or
+/// `null` is malformed. The router reads only this field; the worker checks
+/// the rest of the body.
+pub fn check_version(body: &[u8]) -> Result<(), BodyError> {
+    let value: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| BodyError::Malformed)?;
+    let Some(serde_json::Value::Number(version)) = value.get("contract_version") else {
+        return Err(BodyError::Malformed);
+    };
+    let in_window =
+        |v: i64| (i64::from(MIN_CONTRACT_VERSION)..=i64::from(CONTRACT_VERSION)).contains(&v);
+    match (version.as_i64(), version.as_u64()) {
+        (Some(v), _) if in_window(v) => Ok(()),
+        (Some(_), _) | (None, Some(_)) => Err(BodyError::UnsupportedVersion(version.to_string())),
+        // A float. An integer above u64 also parses as one, and the contract
+        // calls it unsupported rather than malformed; both are `bad_request`.
+        (None, None) => Err(BodyError::Malformed),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
-    use crate::metrics::KNOWN_ACTIONS;
 
     #[test]
-    fn test_is_idempotent() {
+    fn test_header_can_only_lower_idempotency() {
+        let read = action_spec("source.discover_schemas").unwrap();
+        let write = action_spec("webhook.create").unwrap();
+        assert!(read.idempotent && !write.idempotent);
+        // (header value, idempotent for the read, idempotent for the write)
         let cases = [
-            ("source.get_schemas", true),
-            ("cdc.get_status", true),
-            ("destination.run_test_step", true),
-            ("webhook.create", false),
-            ("webhook.sync_events", false),
-            ("webhook.delete", false),
-            ("webhook.inputs_updated", false),
-            ("cdc.setup_resources", false),
-            ("cdc.cleanup_resources", false),
-            ("cdc.recreate_stream", false),
-            ("cdc.alter_tables", false),
-            ("source.a_future_action", false),
-            ("health", false),
-            ("", false),
-            (LIST_ACTIONS_SCOPE, false),
+            (None, true, false),
+            (Some("true"), true, false),
+            (Some("TRUE"), true, false),
+            (Some("false"), false, false),
+            (Some(" False "), false, false),
+            (Some("yes"), true, false),
         ];
-        for (action, expected) in cases {
-            assert_eq!(is_idempotent(action), expected, "{action}");
-        }
-    }
-
-    #[test]
-    fn test_every_contract_action_has_a_metric_label() {
-        for (action, _) in ACTIONS {
-            assert!(KNOWN_ACTIONS.contains(&action), "{action}");
-        }
-    }
-
-    /// The idempotency of each action in `contract.py`, read from lines such
-    /// as `ConnectorAction.WEBHOOK_CREATE: _spec(20, idempotent=False),` and
-    /// `WEBHOOK_CREATE = "webhook.create"`.
-    fn python_contract(source: &str) -> HashMap<String, bool> {
-        let mut names = HashMap::new();
-        for line in source.lines().map(str::trim) {
-            if let Some((constant, value)) = line.split_once(" = \"") {
-                if let Some(value) = value.strip_suffix('"') {
-                    names.insert(constant.to_string(), value.to_string());
-                }
+        for (header, for_read, for_write) in cases {
+            let mut metadata = MetadataMap::new();
+            if let Some(value) = header {
+                metadata.insert(HEADER_IDEMPOTENT, value.parse().unwrap());
             }
+            assert_eq!(is_idempotent(read, &metadata), for_read, "{header:?}");
+            assert_eq!(is_idempotent(write, &metadata), for_write, "{header:?}");
         }
-        let mut actions = HashMap::new();
-        for line in source.lines().map(str::trim) {
-            let Some(rest) = line.strip_prefix("ConnectorAction.") else {
-                continue;
-            };
-            let Some((constant, spec)) = rest.split_once(':') else {
-                continue;
-            };
-            let idempotent = if spec.contains("idempotent=True") {
-                true
-            } else if spec.contains("idempotent=False") {
-                false
-            } else {
-                continue;
-            };
-            let name = names
-                .get(constant)
-                .unwrap_or_else(|| panic!("no value for ConnectorAction.{constant}"));
-            actions.insert(name.clone(), idempotent);
-        }
-        actions
     }
 
     #[test]
-    fn test_python_contract_parser() {
-        let source = r#"
-    WEBHOOK_CREATE = "webhook.create"
-    CDC_GET_STATUS = "cdc.get_status"
-        ConnectorAction.WEBHOOK_CREATE: _spec(20, idempotent=False),
-        ConnectorAction.CDC_GET_STATUS: _spec(20, idempotent=True),
-"#;
+    fn test_unknown_actions_have_no_spec() {
+        for name in ["source.a_future_action", "", "health", LIST_ACTIONS_SCOPE] {
+            assert!(action_spec(name).is_none(), "{name}");
+        }
+        for spec in &ACTIONS {
+            assert_eq!(action_spec(spec.name), Some(spec));
+            assert!(
+                spec.default_timeout() <= spec.max_timeout(),
+                "{}",
+                spec.name
+            );
+        }
+    }
+
+    /// The same inputs as `codec._head` of the contract, with the error
+    /// it raises: `UnsupportedContractVersion` or `MalformedPayload`.
+    #[test]
+    fn test_check_version_matches_the_contract_decoder() {
+        let unsupported = |v: &str| Err(BodyError::UnsupportedVersion(v.to_string()));
+        let cases: [(&str, Result<(), BodyError>); 14] = [
+            (r#"{"contract_version":1}"#, Ok(())),
+            (
+                r#"{"contract_version":1,"action":"cdc.get_status","x":[]}"#,
+                Ok(()),
+            ),
+            (r#"{"contract_version":0}"#, unsupported("0")),
+            (r#"{"contract_version":2}"#, unsupported("2")),
+            (r#"{"contract_version":-1}"#, unsupported("-1")),
+            (
+                r#"{"contract_version":18446744073709551615}"#,
+                unsupported("18446744073709551615"),
+            ),
+            // A missing version is malformed: the contract never defaults it.
+            (r#"{"action":"cdc.get_status"}"#, Err(BodyError::Malformed)),
+            (r#"{"contract_version":"1"}"#, Err(BodyError::Malformed)),
+            (r#"{"contract_version":1.0}"#, Err(BodyError::Malformed)),
+            (r#"{"contract_version":1.5}"#, Err(BodyError::Malformed)),
+            (r#"{"contract_version":true}"#, Err(BodyError::Malformed)),
+            (r#"{"contract_version":null}"#, Err(BodyError::Malformed)),
+            ("[1]", Err(BodyError::Malformed)),
+            ("not json", Err(BodyError::Malformed)),
+        ];
         assert_eq!(
-            python_contract(source),
-            HashMap::from([
-                ("webhook.create".to_string(), false),
-                ("cdc.get_status".to_string(), true),
-            ])
+            (MIN_CONTRACT_VERSION, CONTRACT_VERSION),
+            (1, 1),
+            "update the cases"
         );
-    }
-
-    /// Fails when this table and `contract.py` disagree. The contract is not
-    /// on every branch yet, so the check runs only where the file exists.
-    #[test]
-    fn test_matches_the_python_contract() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../products/warehouse_sources/backend/connector_gateway/contract.py"
-        );
-        let Ok(source) = std::fs::read_to_string(path) else {
-            eprintln!("skipped: {path} does not exist on this branch");
-            return;
-        };
-        let expected: HashMap<String, bool> = ACTIONS
-            .iter()
-            .map(|(name, idempotent)| (name.to_string(), *idempotent))
-            .collect();
-        assert_eq!(python_contract(&source), expected);
+        for (body, expected) in cases {
+            assert_eq!(check_version(body.as_bytes()), expected, "{body}");
+        }
     }
 }

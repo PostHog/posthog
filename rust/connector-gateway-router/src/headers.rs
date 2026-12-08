@@ -7,10 +7,10 @@ use tonic::metadata::{MetadataMap, MetadataValue};
 
 use crate::deadline::DEADLINE_HEADER;
 
-pub const AUTHORIZATION: &str = "authorization";
-pub const ACTION: &str = "x-connector-action";
-pub const IDEMPOTENT: &str = "x-connector-idempotent";
-pub const REQUEST_ID: &str = "x-request-id";
+pub use crate::contract::{
+    HEADER_ACTION as ACTION, HEADER_AUTHORIZATION as AUTHORIZATION,
+    HEADER_IDEMPOTENT as IDEMPOTENT, HEADER_REQUEST_ID as REQUEST_ID,
+};
 
 /// Caller headers the worker receives unchanged.
 pub const FORWARDED_HEADERS: [&str; 4] = [AUTHORIZATION, ACTION, IDEMPOTENT, REQUEST_ID];
@@ -37,7 +37,7 @@ mod tests {
     fn test_outgoing_metadata_keeps_only_the_allowlist() {
         let mut incoming = MetadataMap::new();
         incoming.insert(AUTHORIZATION, "Bearer token".parse().unwrap());
-        incoming.insert(ACTION, "source.get_schemas".parse().unwrap());
+        incoming.insert(ACTION, "source.discover_schemas".parse().unwrap());
         incoming.insert(IDEMPOTENT, "true".parse().unwrap());
         incoming.insert(REQUEST_ID, "req-1".parse().unwrap());
         incoming.insert("x-client-name", "web".parse().unwrap());

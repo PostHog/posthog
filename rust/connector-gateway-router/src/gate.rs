@@ -8,7 +8,9 @@
 //! a slot of the team's concurrency cap. [`OpenGate`] admits every call.
 
 use std::any::Any;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use metrics::counter;
@@ -104,6 +106,21 @@ impl CallGate for OpenGate {
     }
 }
 
+/// Whether to log a cap rejection: at most once a second, because a caller at
+/// its cap can send rejected calls as fast as it likes.
+/// `connector_router_cap_rejections_total` counts every rejection.
+fn cap_warning_due() -> bool {
+    static LAST_WARNING_SECS: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let last = LAST_WARNING_SECS.load(Ordering::Relaxed);
+    now > last
+        && LAST_WARNING_SECS
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+}
+
 /// Checks the call's token, then takes a slot of its team's cap.
 ///
 /// A token that fails any check gets `UNAUTHENTICATED`, and a team at its cap
@@ -122,6 +139,13 @@ impl TokenGate {
     /// The token's claims, when the token is valid and was minted for this
     /// call: its action, request id and body.
     pub fn authenticate(&self, call: &CallContext<'_>) -> Result<RequestClaims, AuthFailure> {
+        // The router forwards every value of these headers, so a second value
+        // could make the worker read another one than the router checked.
+        for name in [AUTHORIZATION, ACTION, REQUEST_ID] {
+            if call.metadata.get_all(name).iter().nth(1).is_some() {
+                return Err(AuthFailure::DuplicateHeader);
+            }
+        }
         let header = |name: &str| call.metadata.get(name).and_then(|v| v.to_str().ok());
         let token = bearer_token(header(AUTHORIZATION))?;
         let claims = self.verifier.verify(token)?;
@@ -159,11 +183,13 @@ impl CallGate for TokenGate {
         })?;
         let Some(permit) = self.limits.try_acquire(claims.team_id) else {
             counter!(CAP_REJECTIONS_TOTAL).increment(1);
-            let cap = self.limits.cap(claims.team_id);
-            warn!(
-                team_id = claims.team_id,
-                cap, "team is at its concurrency cap"
-            );
+            if cap_warning_due() {
+                let cap = self.limits.cap(claims.team_id);
+                warn!(
+                    team_id = claims.team_id,
+                    cap, "team is at its concurrency cap (at most one warning a second)"
+                );
+            }
             let mut status = Status::resource_exhausted(
                 "the team has too many connector calls in flight, retry later",
             );

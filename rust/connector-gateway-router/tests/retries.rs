@@ -10,11 +10,13 @@ use std::time::Duration;
 use connector_gateway_router::contract::ACTIONS;
 use connector_gateway_router::proto::Action;
 use connector_gateway_router::service::{ATTEMPT_HEADER, MAX_ATTEMPTS};
-use support::{eventually, signed_action, Behavior, CrashableWorker, FakeWorker, Harness};
+use support::{
+    contract_body, eventually, signed_action, Behavior, CrashableWorker, FakeWorker, Harness,
+};
 use tonic::{Code, Request, Status};
 
 const ONE_SECOND: Duration = Duration::from_secs(1);
-const READ: &str = "source.get_schemas";
+const READ: &str = "source.discover_schemas";
 const WRITE: &str = "webhook.create";
 
 fn attempt_header(status: &Status) -> Option<String> {
@@ -32,7 +34,7 @@ fn with_idempotent_header(mut request: Request<Action>, value: &str) -> Request<
 }
 
 fn call(action: &str) -> Request<Action> {
-    signed_action(action, b"{}")
+    signed_action(action, &contract_body(action))
 }
 
 fn deadline_header(worker: &FakeWorker) -> u64 {
@@ -231,8 +233,8 @@ fn assert_possibly_applied(status: &Status, code: Code, context: &str) {
 
 #[tokio::test]
 async fn test_possibly_applied_write_is_never_resent_whatever_the_header_says() {
-    let writes = ACTIONS.iter().filter(|(_, idempotent)| !idempotent);
-    for (action, _) in writes {
+    let writes = ACTIONS.iter().filter(|spec| !spec.idempotent);
+    for action in writes.map(|spec| spec.name) {
         for header in ["true", "false"] {
             let request = with_idempotent_header(call(action), header);
             let crash = crash_mid_call(true, request, &[Behavior::Echo]).await;
@@ -244,22 +246,24 @@ async fn test_possibly_applied_write_is_never_resent_whatever_the_header_says() 
 }
 
 #[tokio::test]
-async fn test_possibly_applied_action_unknown_to_the_contract_is_not_resent() {
-    let request = with_idempotent_header(call("source.a_future_action"), "true");
-    let crash = crash_mid_call(true, request, &[Behavior::Echo]).await;
-    assert_possibly_applied(&crash.result.unwrap_err(), Code::Unavailable, "unknown");
-    assert_eq!(crash.other_calls, vec![0]);
-}
-
-#[tokio::test]
-async fn test_possibly_applied_idempotent_action_moves_whatever_the_header_says() {
-    for action in [READ, "cdc.get_status"] {
-        for header in ["true", "false"] {
-            let request = with_idempotent_header(call(action), header);
+async fn test_possibly_applied_idempotent_action_moves_unless_the_header_lowers_it() {
+    let idempotent = ACTIONS.iter().filter(|spec| spec.idempotent);
+    for action in idempotent.map(|spec| spec.name) {
+        // (x-connector-idempotent, whether the call moves to another worker)
+        for (header, moves) in [(None, true), (Some("true"), true), (Some("false"), false)] {
+            let mut request = call(action);
+            if let Some(value) = header {
+                request = with_idempotent_header(request, value);
+            }
             let crash = crash_mid_call(true, request, &[Behavior::Echo]).await;
-            let context = format!("{action} {header}");
-            assert_eq!(crash.result.unwrap(), vec!["w0".to_string()], "{context}");
-            assert_eq!(crash.other_calls, vec![1], "{context}");
+            let context = format!("{action} {header:?}");
+            if moves {
+                assert_eq!(crash.result.unwrap(), vec!["w0".to_string()], "{context}");
+                assert_eq!(crash.other_calls, vec![1], "{context}");
+            } else {
+                assert_possibly_applied(&crash.result.unwrap_err(), Code::Unavailable, &context);
+                assert_eq!(crash.other_calls, vec![0], "{context}");
+            }
         }
     }
 }
@@ -269,7 +273,7 @@ async fn test_open_gate_never_resends_a_possibly_applied_call() {
     // The open gate verifies no action, so no call counts as idempotent.
     let harness_action = Request::new(Action {
         r#type: READ.to_string(),
-        body: b"{}".to_vec(),
+        body: contract_body(READ),
     });
     let request = with_idempotent_header(harness_action, "true");
     let crash = crash_mid_call(false, request, &[Behavior::Echo]).await;

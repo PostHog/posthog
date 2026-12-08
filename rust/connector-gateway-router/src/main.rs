@@ -32,6 +32,7 @@ use tracing_subscriber::{fmt, EnvFilter};
 common_alloc::used!();
 
 const REAP_INTERVAL: Duration = Duration::from_secs(1);
+const METRIC_UPKEEP_INTERVAL: Duration = Duration::from_secs(5);
 const METRIC_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 fn install_metrics_recorder() -> PrometheusHandle {
@@ -79,6 +80,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => panic!("refusing to start: {e}"),
     };
     let recorder = install_metrics_recorder();
+    {
+        // Histogram samples wait in the recorder until upkeep drains them;
+        // without this task only a scrape would, so memory grows while no
+        // scraper reads.
+        let recorder = recorder.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(METRIC_UPKEEP_INTERVAL);
+            loop {
+                tick.tick().await;
+                recorder.run_upkeep();
+            }
+        });
+    }
 
     tracing_subscriber::registry()
         .with(fmt::layer().with_target(true).with_level(true))
@@ -100,8 +114,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         router_replicas = config.router_replicas,
         team_cap_overrides = config.team_concurrency_overrides.0.len(),
         checks_callers = security.checks_callers,
+        max_deadline_ms = config.max_deadline().as_millis() as u64,
         "starting connector-gateway-router"
     );
+    if let Some(warning) = config.max_deadline_warning() {
+        tracing::warn!("{warning}");
+    }
 
     let mut manager = Manager::builder("connector-gateway-router")
         .with_global_shutdown_timeout(config.global_shutdown_timeout())

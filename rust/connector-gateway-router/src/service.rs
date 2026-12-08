@@ -61,8 +61,8 @@ impl Default for RouterSettings {
                 max: Duration::from_secs(60),
                 margin: Duration::from_millis(50),
             },
-            max_request_bytes: 1024 * 1024,
-            max_response_bytes: 16 * 1024 * 1024,
+            max_request_bytes: contract::MAX_REQUEST_BYTES,
+            max_response_bytes: contract::MAX_RESPONSE_BYTES,
         }
     }
 }
@@ -478,12 +478,11 @@ impl<T> Queue<T> {
     }
 }
 
-/// The caller's response body. Shares the call's [`Admission`] with the
-/// relay, so a limit counts the call until both the body and the relay are
-/// gone: the caller has its results, and the worker has finished.
+/// The caller's response body. It holds no [`Admission`]: the relay holds
+/// it until the caller has read every result or the deadline passes, so a
+/// caller that stops reading cannot keep its team's slot past the deadline.
 struct ResponseBody<T> {
     queue: Arc<Queue<T>>,
-    _admission: Arc<Admission>,
 }
 
 impl<T> ResponseBody<T> {
@@ -536,12 +535,8 @@ where
 {
     fn spawn(self, admission: Admission) -> ResponseStream<T> {
         let queue = Arc::new(Queue::new());
-        let admission = Arc::new(admission);
-        tokio::spawn(self.run(Arc::clone(&queue), Arc::clone(&admission)));
-        let body = ResponseBody {
-            queue,
-            _admission: admission,
-        };
+        tokio::spawn(self.run(Arc::clone(&queue), admission));
+        let body = ResponseBody { queue };
         Box::pin(futures::stream::unfold(body, |body| async move {
             let item = body.next().await?;
             Some((item, body))
@@ -549,7 +544,7 @@ where
     }
 
     /// Holds `_admission` until the relay ends.
-    async fn run(mut self, queue: Arc<Queue<T>>, _admission: Arc<Admission>) {
+    async fn run(mut self, queue: Arc<Queue<T>>, _admission: Admission) {
         loop {
             let next = tokio::select! {
                 next = self.next_item() => next,
@@ -557,12 +552,21 @@ where
             };
             let item = match next {
                 None => {
-                    // The deadline holds until the caller has read every result.
+                    // The worker is done and released. The deadline holds
+                    // until the caller has read every result, and the call
+                    // counts as `ok` only then.
                     return match timeout_at(self.deadline, queue.drained()).await {
-                        Ok(()) => queue.finish(None),
-                        Err(_) => queue.finish(Some(possibly_applied(Status::deadline_exceeded(
-                            "the caller did not read the response before the deadline",
-                        )))),
+                        Ok(()) if queue.lock().caller_gone => self.end("cancelled", false),
+                        Ok(()) => {
+                            self.end("ok", false);
+                            queue.finish(None)
+                        }
+                        Err(_) => {
+                            self.end("deadline_exceeded", false);
+                            queue.finish(Some(possibly_applied(Status::deadline_exceeded(
+                                "the caller did not read the response before the deadline",
+                            ))))
+                        }
                     };
                 }
                 Some(Err(status)) => return queue.finish(Some(status)),
@@ -613,7 +617,8 @@ where
                 Some(Ok(item))
             }
             Ok(None) => {
-                self.end("ok", false);
+                // The call is counted once the caller has read the results.
+                self.release_worker(false);
                 None
             }
             Err(status) => {
@@ -638,21 +643,48 @@ where
     /// The caller went away. The worker may still run the call, so read and
     /// drop its results until its stream ends or the deadline passes. Only
     /// then the relay frees the worker and the call's admission.
+    ///
+    /// The results it drops count against the response limit too. Above it,
+    /// the relay stops reading and frees the worker, but keeps the admission
+    /// until the deadline, because the worker may still run the call.
     async fn abandon(&mut self) {
+        let max_bytes = self.max_bytes;
+        let mut bytes = self.bytes;
+        let mut over_limit = false;
         if let Some(rest) = self.upstream.as_mut().and_then(|u| u.rest.as_mut()) {
-            let drain = async { while let Ok(Some(_)) = rest.message().await {} };
-            let _ = timeout_at(self.deadline, drain).await;
+            let drain = async {
+                while let Ok(Some(item)) = rest.message().await {
+                    bytes += item.encoded_len() + GRPC_ENVELOPE_BYTES;
+                    if bytes > max_bytes {
+                        return true;
+                    }
+                }
+                false
+            };
+            over_limit = timeout_at(self.deadline, drain).await.unwrap_or(false);
+        }
+        self.bytes = bytes;
+        if over_limit {
+            self.end("response_too_large", false);
+            tokio::time::sleep_until(self.deadline).await;
+            return;
         }
         self.end("cancelled", false);
     }
 
-    /// End the relay: report to the registry, count the call, and release
-    /// the worker.
-    fn end(&mut self, outcome: &'static str, worker_error: bool) {
+    /// Report the worker's outcome to the registry and release the worker.
+    /// Runs once; later calls do nothing.
+    fn release_worker(&mut self, worker_error: bool) {
         if let Some(upstream) = self.upstream.take() {
             let lease: &Lease = &upstream.lease;
             self.registry.record_outcome(lease.worker(), worker_error);
         }
+    }
+
+    /// End the relay: release the worker if that has not happened, and count
+    /// the call.
+    fn end(&mut self, outcome: &'static str, worker_error: bool) {
+        self.release_worker(worker_error);
         histogram!(RESPONSE_BYTES, "method" => self.call.method.as_str()).record(self.bytes as f64);
         self.call.record(outcome);
     }
@@ -682,7 +714,9 @@ impl FlightService for ConnectorRouter {
         let start = Instant::now();
         let (metadata, _, action) = request.into_parts();
         let header_action = metadata.get(ACTION).and_then(|v| v.to_str().ok());
-        let label = action_label([header_action, Some(action.r#type.as_str())]);
+        // The Flight action type is what the worker runs; the header is the
+        // fallback when the type is not a known action.
+        let label = action_label([Some(action.r#type.as_str()), header_action]);
         let call = CallRecord::new(FlightMethod::DoAction, label, start);
 
         if action.body.len() > self.settings.max_request_bytes {
@@ -694,6 +728,21 @@ impl FlightService for ConnectorRouter {
             )));
         }
 
+        // An action that the contract table does not list never reaches a
+        // worker. This check reads no body.
+        let Some(spec) = contract::action_spec(&action.r#type) else {
+            call.finish("bad_request");
+            return Err(Status::invalid_argument(format!(
+                "unknown connector action {:?}",
+                action.r#type
+            )));
+        };
+        if let Some(header) = header_action.filter(|h| contract::action_spec(h).is_none()) {
+            call.finish("bad_request");
+            return Err(Status::invalid_argument(format!(
+                "unknown connector action {header:?} in {ACTION}"
+            )));
+        }
         let context = CallContext {
             method: FlightMethod::DoAction,
             metadata: &metadata,
@@ -707,13 +756,27 @@ impl FlightService for ConnectorRouter {
                 return Err(status);
             }
         };
+        // The router parses the body only after the gate has checked the
+        // token and the body hash, so an unauthenticated body never reaches
+        // the JSON parser. Dropping the admission frees the team's slot.
+        if let Err(error) = contract::check_version(&action.body) {
+            call.finish("bad_request");
+            return Err(Status::invalid_argument(error.message()));
+        }
 
-        let deadline = self.settings.deadline.deadline(start, &metadata);
-        // Only the contract decides, for the action the gate verified. The
-        // `x-connector-idempotent` header is unsigned, so the router ignores it.
+        // The action's default budget when the caller sends none, and never
+        // more than the action's hard cap.
+        let deadline = self
+            .settings
+            .deadline
+            .for_action(spec)
+            .deadline(start, &metadata);
+        // The contract decides for the action that the gate verified. The
+        // unsigned `x-connector-idempotent: false` can only lower it.
         let idempotent = admission
             .verified_action()
-            .is_some_and(contract::is_idempotent);
+            .and_then(contract::action_spec)
+            .is_some_and(|spec| contract::is_idempotent(spec, &metadata));
         self.run_detached(
             call,
             admission,

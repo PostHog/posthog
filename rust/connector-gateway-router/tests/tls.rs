@@ -36,7 +36,7 @@ async fn test_worker_with_an_unexpected_name_or_ca_gets_no_call() {
         let router = Harness::start_with(&[&worker], options).await;
 
         let status = router
-            .call(router.action(b"{}".to_vec()))
+            .call(router.action(support::body()))
             .await
             .unwrap_err();
         assert_eq!(status.code(), Code::Unavailable, "{name}: {status:?}");
@@ -57,7 +57,7 @@ async fn test_worker_address_with_another_scheme_gets_no_call_when_worker_tls_is
     for url in [format!("grpc+tls://{address}"), format!("grpc://{address}")] {
         router.set_member_urls(&[&url]);
         let status = router
-            .call(router.action(b"{}".to_vec()))
+            .call(router.action(support::body()))
             .await
             .unwrap_err();
         assert_eq!(status.code(), Code::Unavailable, "{url}: {status:?}");
@@ -76,7 +76,7 @@ async fn test_plaintext_worker_gets_no_call_when_worker_tls_is_on() {
     let router = Harness::start_with(&[&worker], options).await;
 
     let status = router
-        .call(router.action(b"{}".to_vec()))
+        .call(router.action(support::body()))
         .await
         .unwrap_err();
     assert_eq!(status.code(), Code::Unavailable, "{status:?}");

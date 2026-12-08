@@ -17,6 +17,7 @@ use common_worker_routing::{
 };
 use connector_gateway_router::attempt::REFUSAL_MARKER;
 use connector_gateway_router::auth::{body_sha256, unix_now, SigningKeys, TokenVerifier};
+use connector_gateway_router::contract::CONTRACT_VERSION;
 use connector_gateway_router::gate::{CallGate, TokenGate};
 use connector_gateway_router::limits::{TeamCapOverrides, TeamLimits};
 use connector_gateway_router::pool::{Backends, ChannelSettings, WorkerPool};
@@ -42,6 +43,28 @@ use tonic::transport::{
 };
 use tonic::{Code, Request, Response, Status};
 
+/// The action of [`Harness::action`]. Idempotent in the contract.
+pub const DEFAULT_ACTION: &str = "source.discover_schemas";
+
+/// The smallest request body of `action` that the router accepts: the
+/// contract version and the action.
+pub fn contract_body(action: &str) -> Vec<u8> {
+    format!(r#"{{"contract_version":{CONTRACT_VERSION},"action":"{action}"}}"#).into_bytes()
+}
+
+/// [`contract_body`] of [`DEFAULT_ACTION`].
+pub fn body() -> Vec<u8> {
+    contract_body(DEFAULT_ACTION)
+}
+
+/// A body of [`DEFAULT_ACTION`] of exactly `len` bytes.
+pub fn padded_body(len: usize) -> Vec<u8> {
+    let head =
+        format!(r#"{{"contract_version":{CONTRACT_VERSION},"action":"{DEFAULT_ACTION}","pad":""#);
+    let pad = len - head.len() - 2;
+    format!("{head}{}\"}}", "x".repeat(pad)).into_bytes()
+}
+
 /// What a fake worker does with a `DoAction` call.
 #[derive(Clone, Debug)]
 pub enum Behavior {
@@ -60,6 +83,9 @@ pub enum Behavior {
     FirstThenHang,
     /// Send one result, then wait for [`FakeWorker::release`] and finish.
     FirstThenHold,
+    /// Send one result, wait for [`FakeWorker::release`], then send `count`
+    /// results of `size` bytes each.
+    FirstThenHoldThenBig { count: usize, size: usize },
     /// Send `count` results of `size` bytes each.
     Big { count: usize, size: usize },
     /// Wait, then answer with this status.
@@ -141,6 +167,18 @@ impl FlightService for FakeService {
                     Err::<proto::Result, Status>(Status::ok("unreachable"))
                 })
                 .filter_map(|_| async { None });
+                Box::pin(futures::StreamExt::chain(
+                    futures::stream::iter([Ok(first)]),
+                    rest,
+                ))
+            }
+            Behavior::FirstThenHoldThenBig { count, size } => {
+                let first = result(name);
+                let rest = futures::stream::once(async move {
+                    state.release.acquire().await.unwrap().forget();
+                    futures::stream::iter((0..count).map(move |_| Ok(result(vec![b'x'; size]))))
+                })
+                .flatten();
                 Box::pin(futures::StreamExt::chain(
                     futures::stream::iter([Ok(first)]),
                     rest,
@@ -522,15 +560,16 @@ impl Harness {
         reconcile_membership(&self.registry, &desired);
     }
 
-    /// A `DoAction` call with the headers a Django caller sends.
+    /// A `DoAction` call of [`DEFAULT_ACTION`] with the headers a Django
+    /// caller sends.
     pub fn action(&self, body: Vec<u8>) -> Request<Action> {
         let mut request = Request::new(Action {
-            r#type: "source.get_schemas".to_string(),
+            r#type: DEFAULT_ACTION.to_string(),
             body,
         });
         let md = request.metadata_mut();
         md.insert("authorization", "Bearer service-token".parse().unwrap());
-        md.insert("x-connector-action", "source.get_schemas".parse().unwrap());
+        md.insert("x-connector-action", DEFAULT_ACTION.parse().unwrap());
         md.insert("x-connector-idempotent", "true".parse().unwrap());
         md.insert("x-request-id", "req-123".parse().unwrap());
         request
@@ -549,7 +588,7 @@ impl Harness {
 
     /// The name of the worker that served a plain call.
     pub async fn served_by(&self) -> String {
-        let bodies = self.call(self.action(b"{}".to_vec())).await.unwrap();
+        let bodies = self.call(self.action(body())).await.unwrap();
         bodies.into_iter().next().unwrap()
     }
 }

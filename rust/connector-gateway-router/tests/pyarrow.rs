@@ -48,10 +48,16 @@ impl PyarrowWorker {
     }
 }
 
+/// A call of the default contract action whose body tells the pyarrow worker
+/// what to do (`test_behavior`), because the router refuses action types
+/// that the contract does not list.
 fn action(router: &Harness, kind: &str) -> Request<Action> {
-    let mut request = router.action(b"{}".to_vec());
-    request.get_mut().r#type = kind.to_string();
-    request
+    let body = format!(
+        r#"{{"contract_version":{},"action":"{}","test_behavior":"{kind}"}}"#,
+        connector_gateway_router::contract::CONTRACT_VERSION,
+        support::DEFAULT_ACTION
+    );
+    router.action(body.into_bytes())
 }
 
 #[tokio::test]

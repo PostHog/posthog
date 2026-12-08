@@ -6,6 +6,7 @@ from django.db.models import Q
 from temporalio import activity
 
 from posthog.clickhouse.client import sync_execute
+from posthog.clickhouse.query_tagging import tags_context
 from posthog.clickhouse.workload import Workload
 
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
@@ -57,17 +58,18 @@ def meter_scanner_read_bytes_activity() -> MeterScannerReadsResult:
     now = dt.datetime.now(dt.UTC)
     # Hour-aligned so every scanned hour bucket is covered in full, making the overwrite monotone-correct.
     since = now.replace(minute=0, second=0, microsecond=0) - dt.timedelta(hours=_FULL_HOURS_RESCANNED)
-    rows = sync_execute(
-        _READ_BYTES_BY_SCANNER_HOUR_SQL,
-        {
-            "cluster": settings.CLICKHOUSE_CLUSTER,
-            "since": since,
-            "deep_query_type": DEEP_SWEEP_CANDIDATE_QUERY_TYPE,
-            "fast_query_types": FAST_SWEEP_QUERY_TYPES,
-        },
-        workload=Workload.OFFLINE,
-        settings={"max_execution_time": 120, "skip_unavailable_shards": 1},
-    )
+    with tags_context(query_type="ReplayVisionScannerReadMeterQuery"):
+        rows = sync_execute(
+            _READ_BYTES_BY_SCANNER_HOUR_SQL,
+            {
+                "cluster": settings.CLICKHOUSE_CLUSTER,
+                "since": since,
+                "deep_query_type": DEEP_SWEEP_CANDIDATE_QUERY_TYPE,
+                "fast_query_types": FAST_SWEEP_QUERY_TYPES,
+            },
+            workload=Workload.OFFLINE,
+            settings={"max_execution_time": 120, "skip_unavailable_shards": 1},
+        )
 
     by_scanner: dict[str, dict[str, tuple[int, int, int]]] = {}
     for scanner_id, hour, total_read_bytes, deep_read_bytes, fast_read_bytes in rows:

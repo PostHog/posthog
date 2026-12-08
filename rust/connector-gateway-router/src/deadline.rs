@@ -10,8 +10,10 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tonic::metadata::MetadataMap;
 
+use crate::contract::ActionSpec;
+
 /// Milliseconds the worker has left for the call, set by the router.
-pub const DEADLINE_HEADER: &str = "x-connector-deadline-ms";
+pub use crate::contract::HEADER_DEADLINE_MS as DEADLINE_HEADER;
 
 const GRPC_TIMEOUT_HEADER: &str = "grpc-timeout";
 
@@ -49,6 +51,18 @@ impl DeadlinePolicy {
                 (self.default, BudgetSource::Default)
             };
         (budget.min(self.max), source)
+    }
+
+    /// The policy for one call of `spec`: the action's default timeout when
+    /// the caller sends no budget, and at most the action's hard cap. The
+    /// router's own maximum still applies to both.
+    pub fn for_action(&self, spec: &ActionSpec) -> DeadlinePolicy {
+        let max = self.max.min(spec.max_timeout());
+        DeadlinePolicy {
+            default: spec.default_timeout().min(max),
+            max,
+            margin: self.margin,
+        }
     }
 
     /// The absolute deadline of a call that arrived at `start`.
@@ -163,6 +177,55 @@ mod tests {
                 policy().budget(&metadata(pairs)),
                 (budget, source),
                 "{pairs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_action_default_and_hard_cap() {
+        let spec = |default_timeout_ms, max_timeout_ms| ActionSpec {
+            name: "test.action",
+            idempotent: true,
+            default_timeout_ms,
+            max_timeout_ms,
+        };
+        // (action default ms, action cap ms, caller headers, budget)
+        let cases: [(u64, u64, Headers, Duration); 6] = [
+            (10_000, 60_000, &[], Duration::from_secs(10)),
+            (
+                10_000,
+                60_000,
+                &[(DEADLINE_HEADER, "45000")],
+                Duration::from_secs(45),
+            ),
+            // The caller's budget never passes the action's hard cap.
+            (
+                10_000,
+                60_000,
+                &[(DEADLINE_HEADER, "90000")],
+                Duration::from_secs(60),
+            ),
+            (
+                10_000,
+                60_000,
+                &[("grpc-timeout", "2M")],
+                Duration::from_secs(60),
+            ),
+            // The router's own maximum (120 s here) still wins over a larger cap.
+            (
+                10_000,
+                300_000,
+                &[("grpc-timeout", "1H")],
+                Duration::from_secs(120),
+            ),
+            (200_000, 300_000, &[], Duration::from_secs(120)),
+        ];
+        for (default_ms, cap_ms, pairs, budget) in cases {
+            let policy = policy().for_action(&spec(default_ms, cap_ms));
+            assert_eq!(
+                policy.budget(&metadata(pairs)).0,
+                budget,
+                "{default_ms} {cap_ms} {pairs:?}"
             );
         }
     }

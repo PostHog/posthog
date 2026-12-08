@@ -15,6 +15,7 @@ from rest_framework.viewsets import GenericViewSet
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import DefaultLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.api.utils import ErrorResponseSerializer
 from posthog.models.user import User
 from posthog.permissions import APIScopePermission
 from posthog.rate_limit import BurstRateThrottle, SustainedRateThrottle
@@ -133,9 +134,13 @@ class BusinessKnowledgePlaygroundChatViewSet(
         request=SandboxQuestionSerializer,
         responses={
             201: OpenApiResponse(response=PlaygroundChatSerializer, description="Chat with the new turn."),
+            400: OpenApiResponse(response=ErrorResponseSerializer, description="This run history cannot be resumed."),
             403: OpenApiResponse(description="AI data processing is not approved for this organization."),
             409: OpenApiResponse(
                 description=f"This chat already has an answer that has not finished, or this person already has {MAX_OPEN_RUNS_PER_OWNER} answers running."
+            ),
+            503: OpenApiResponse(
+                response=ErrorResponseSerializer, description="Run history is temporarily unavailable."
             ),
         },
         summary="Ask a question in a playground chat",
@@ -165,4 +170,12 @@ class BusinessKnowledgePlaygroundChatViewSet(
             raise SandboxConflict()
         except tasks_facade.TaskDoneError as error:
             raise SandboxConflict(str(error))
+        except tasks_facade.TaskGitHubApiResumeError as error:
+            return Response(ErrorResponseSerializer({"error": str(error)}).data, status=status.HTTP_400_BAD_REQUEST)
+        except tasks_facade.GitHubApiResumeUnavailable as error:
+            return Response(
+                ErrorResponseSerializer({"error": str(error)}).data,
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                headers={"Retry-After": "1"},
+            )
         return Response(PlaygroundChatSerializer(payload).data, status=status.HTTP_201_CREATED)
