@@ -1,5 +1,7 @@
 from typing import Any, cast
 
+from django.db.models import QuerySet
+
 from rest_framework import serializers, viewsets
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
@@ -7,6 +9,7 @@ from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.models import GroupUsageMetric, User
+from posthog.models.utils import strict_fetch
 from posthog.permissions import request_subject
 
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
@@ -151,6 +154,10 @@ class GroupUsageMetricViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     scope_object = "usage_metric"
     queryset = GroupUsageMetric.objects.all()
     serializer_class = GroupUsageMetricSerializer
+
+    def safely_get_queryset(self, queryset: QuerySet[GroupUsageMetric]) -> QuerySet[GroupUsageMetric]:
+        queryset = queryset.filter(team_id=self.team.pk)
+        return strict_fetch(queryset) if self.action == "list" else queryset
 
     def _require_project_admin(self) -> None:
         user_access_control = self.user_access_control

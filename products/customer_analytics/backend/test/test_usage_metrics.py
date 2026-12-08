@@ -146,13 +146,28 @@ class GroupUsageMetricViewSetTestCase(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(GroupUsageMetric.objects.filter(id=metric.id).exists())
 
-    def test_member_cannot_delete_metric(self):
+    @parameterized.expand(
+        [
+            ("project", False, status.HTTP_403_FORBIDDEN),
+            ("child_environment", True, status.HTTP_404_NOT_FOUND),
+        ]
+    )
+    def test_member_cannot_delete_metric(self, _name: str, child_environment: bool, expected_status: int) -> None:
         metric = self._create_metric()
         self._set_member_project_access()
+        data = {}
+        if child_environment:
+            child_team = Team.objects.create(
+                organization=self.organization, project=self.project, parent_team=self.team
+            )
+            AccessControl.objects.create(
+                team=child_team, resource="project", resource_id=str(child_team.id), access_level="admin"
+            )
+            data["token"] = child_team.api_token
 
-        response = self.client.delete(f"{self.url}/{metric.id}")
+        response = self.client.delete(f"{self.url}/{metric.id}", data=data, format="multipart")
 
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.status_code, expected_status)
         self.assertTrue(GroupUsageMetric.objects.filter(id=metric.id).exists())
 
     def test_partial_update(self):
