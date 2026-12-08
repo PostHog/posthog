@@ -95,7 +95,7 @@ Read [references/remote-config.md](references/remote-config.md) for an example b
 - Start with a value that changes nothing, such as `{"backgroundColor": null}`, so turning the flag on doesn't change the app.
 - The flag starts on or off like any other flag. An off remote config flag serves null, whatever its value.
 - Give it one release condition for everyone at 100%, as in the example body. The API rejects a body without one. Skip the rollout question and the blast radius check, because remote config serves one value to everyone.
-- If the person asked for a smaller audience, such as internal users, ask before you give the flag a condition for everyone. Offer an on/off flag with a payload for that audience as the other option. Neither keeps the value private, so a value only some people may see needs a check in the app.
+- If the person asked for a smaller audience, such as internal users, ask before you give the flag a condition for everyone. Offer an on/off flag with a payload for that audience as the other option. Neither keeps the value private, so keep a value only some people may see out of flags, and have the app's backend serve it after an access check.
 - Anyone with the project token can read the value, even when only a server reads it. Never put an API key, password or other secret in it. Point the person to their own secret store instead.
 - Tell the person how their app reads the value.
 - In the report, say that setting the real value, such as `{"backgroundColor": "#1d4aff"}`, is what changes the app.
