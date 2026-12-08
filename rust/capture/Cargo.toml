@@ -42,6 +42,7 @@ opentelemetry-proto = { workspace = true }
 opentelemetry_sdk = { workspace = true }
 prost = { workspace = true }
 rand = { workspace = true }
+regex = { workspace = true }
 rdkafka = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }
