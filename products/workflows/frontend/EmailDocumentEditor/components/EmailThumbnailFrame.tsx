@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { htmlBlockPreviewDocument, uploadedImageDataUrls, uploadedImagePaths } from '../htmlBlockPreview'
+import {
+    htmlBlockPreviewDocument,
+    thumbnailPreviewHtml,
+    uploadedImageDataUrls,
+    uploadedImagePaths,
+} from '../htmlBlockPreview'
 
 const MIN_HEIGHT = 20
-
-function escapeAttribute(value: string): string {
-    return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
-}
 
 /**
  * Shows an image the way the html block's preview does: in a frame whose policy refuses every request to PostHog, even
@@ -26,8 +27,7 @@ export function EmailThumbnailFrame({
     const iframeRef = useRef<HTMLIFrameElement>(null)
     const probeRef = useRef<HTMLIFrameElement>(null)
     const [height, setHeight] = useState<number | null>(null)
-    const fit = cover ? 'html,body{height:100%}img{height:100%;object-fit:cover}' : 'img{height:auto}'
-    const html = `<style>html,body{margin:0}img{display:block;width:100%}${fit}</style><img src="${escapeAttribute(src)}" alt="${escapeAttribute(alt)}">`
+    const html = thumbnailPreviewHtml(src, cover)
     const imagePaths = uploadedImagePaths(html, window.location.origin).join(' ')
     const [uploaded, setUploaded] = useState<{ paths: string; images: Record<string, string> }>({
         paths: '',
@@ -86,7 +86,7 @@ export function EmailThumbnailFrame({
         <div className="relative w-full h-full">
             <iframe
                 ref={iframeRef}
-                title="Video thumbnail"
+                title={alt || 'Video thumbnail'}
                 sandbox=""
                 scrolling="no"
                 srcDoc={srcDoc}

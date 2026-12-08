@@ -58,6 +58,16 @@ export function canPreviewImage(url: string, appOrigin: string): boolean {
     return /^https?:$/.test(parsed.protocol) && (!onPostHog || /^\/uploaded_media\/[0-9a-f-]+$/i.test(parsed.pathname))
 }
 
+/**
+ * A thumbnail preview's html: the image alone, so that only its address decides what the preview loads. `cover` fills
+ * the frame instead of giving the frame the image's height.
+ */
+export function thumbnailPreviewHtml(src: string, cover: boolean): string {
+    const fit = cover ? 'html,body{height:100%}img{height:100%;object-fit:cover}' : 'img{height:auto}'
+    const escaped = src.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+    return `<style>html,body{margin:0}img{display:block;width:100%}${fit}</style><img src="${escaped}" alt="">`
+}
+
 /** The path of an uploaded image on the app, or nothing when the url points elsewhere or can't be read. */
 function uploadedImagePath(url: string, appOrigin: string): string | undefined {
     if (!URL.canParse(url, appOrigin)) {
