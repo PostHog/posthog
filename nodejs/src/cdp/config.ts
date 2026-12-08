@@ -59,6 +59,12 @@ export type CdpConfig = ClickhouseConfig & {
     // Keys for sealed job state only, kept apart from ENCRYPTION_SALT_KEYS. Comma-separated, newest first. Whenever a key
     // is set, transactional sends are sealed, and so is a webhook run with a sensitive step while it is on the intake topic.
     CDP_SEALED_STATE_KEYS: string
+    // Keys for email tracking and preferences links only, kept apart from ENCRYPTION_SALT_KEYS because links in sent
+    // emails outlive a salt key rotation. Comma-separated, newest first. Empty signs with ENCRYPTION_SALT_KEYS.
+    // Every pod must verify links any pod signed: seed it as a copy of ENCRYPTION_SALT_KEYS, and change neither setting
+    // until every CDP pod reads it. Then add each new key last, deploy, and only then move it first. Keep a retired key
+    // for 60 days after it stops signing, because preferences links stay valid that long.
+    CDP_LINK_SIGNING_KEYS: string
 
     CDP_LEGACY_EVENT_CONSUMER_GROUP_ID: string
     CDP_LEGACY_EVENT_CONSUMER_TOPIC: string
@@ -75,6 +81,8 @@ export type CdpConfig = ClickhouseConfig & {
     // Off loads every active workflow of a team, on loads only those whose trigger type the consumer runs.
     CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: boolean
     CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN: boolean
+    // Never on for a deployment that runs workflow steps (the hogflow, email and email sandbox workers, cdp-api): they send these bodies.
+    CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES: boolean
     CDP_HOGFLOW_SUBSCRIPTION_MATCHER_REALTIME_ONLY_EVENTS_TOPIC: string
     CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED: boolean
     // How long the matcher holds an event batch to look it up together with the batches after it.
@@ -187,6 +195,7 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_SES_RATE_LIMIT_CAPACITY: number
     CDP_SES_RATE_LIMIT_THROTTLED_POLL_DELAY_MS: number
     CDP_SES_RATE_LIMIT_CHARGE_COPIES: boolean
+    CDP_SES_RATE_LIMIT_METER_TEST_SENDS: boolean
 
     CDP_EVENT_PROCESSOR_EXECUTE_FIRST_STEP: boolean
     CDP_GOOGLE_ADWORDS_DEVELOPER_TOKEN: string
@@ -424,6 +433,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_MODE: 'kafka',
         CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: '',
         CDP_SEALED_STATE_KEYS: isDevEnv() || isTestEnv() ? '00feed0000feed0000feed0000feed00' : '',
+        CDP_LINK_SIGNING_KEYS: '',
 
         CDP_LEGACY_EVENT_CONSUMER_GROUP_ID: 'clickhouse-plugin-server-async-onevent',
         CDP_LEGACY_EVENT_CONSUMER_TOPIC: KAFKA_EVENTS_JSON,
@@ -437,6 +447,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: 0,
         CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: false,
         CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN: false,
+        CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_REALTIME_ONLY_EVENTS_TOPIC: '',
         CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_EVENTS_COALESCE_MS: 0,
@@ -517,6 +528,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_SES_RATE_LIMIT_CAPACITY: 50,
         CDP_SES_RATE_LIMIT_THROTTLED_POLL_DELAY_MS: 250,
         CDP_SES_RATE_LIMIT_CHARGE_COPIES: false,
+        CDP_SES_RATE_LIMIT_METER_TEST_SENDS: false,
 
         CDP_EVENT_PROCESSOR_EXECUTE_FIRST_STEP: true,
         CDP_GOOGLE_ADWORDS_DEVELOPER_TOKEN: '',

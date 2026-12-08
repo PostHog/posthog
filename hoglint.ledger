@@ -1829,17 +1829,8 @@ core-internals	products.revenue_analytics.backend.views.test.data.structure.STRI
 core-internals	products.revenue_analytics.backend.views.test.data.structure.STRIPE_INVOICE_COLUMNS	posthog.hogql.database.schema.test.base	import	1
 core-internals	products.revenue_analytics.backend.views.test.data.structure.STRIPE_SUBSCRIPTION_COLUMNS	posthog.hogql.database.schema.test.base	import	1
 core-internals	products.security.backend.presentation.hub_api.urlpatterns	posthog.urls	import	1
-core-internals	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.test.test_object_media_preview	import	1
 core-internals	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.test.test_organization_offboarding	import	1
-core-internals	products.session_replay.backend.models.session_recording.SessionRecording	posthog.hogql.database.schema.test.test_system_tables	import	1
-core-internals	products.session_replay.backend.models.session_recording.SessionRecording	posthog.models.test.test_product_intent	import	1
 core-internals	products.session_replay.backend.models.session_recording_event.SessionRecordingViewed	posthog.admin.test_admin_console	import	1
-core-internals	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	posthog.api.file_system.test.test_file_system	import	1
-core-internals	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	posthog.api.test.test_file_system	import	1
-core-internals	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	posthog.hogql.database.schema.test.test_system_tables	import	1
-core-internals	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	posthog.temporal.tests.weekly_digest.test_activities	import	1
-core-internals	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	posthog.temporal.tests.weekly_digest.test_queries	import	1
-core-internals	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylistViewed	posthog.temporal.tests.weekly_digest.test_queries	import	1
 core-internals	products.session_replay.backend.queries.recordings_query_runner.RecordingsQueryRunner	posthog.hogql_queries.query_runner	import	1
 core-internals	products.session_replay.backend.temporal.delete_recordings.object_storage.discard_session_id_chunks	posthog.admin.test_recording_deletion_tools	dotted-path	1
 core-internals	products.session_replay.backend.temporal.delete_recordings.object_storage.store_session_id_chunks	posthog.admin.test_recording_deletion_tools	dotted-path	1
@@ -2939,7 +2930,6 @@ facade-bypass	products.slack_app.backend.services.task_notifications.task_slack_
 facade-bypass	products.tasks.backend.access.get_desktop_access_decision	products.canvas.backend.tests.test_canvas_api	dotted-path	1
 facade-bypass	products.tasks.backend.access.get_desktop_access_decision	products.signals.backend.test.test_report_task_actions_api	dotted-path	1
 facade-bypass	products.tasks.backend.access.get_posthog_ai_access_decision	products.posthog_ai.backend.tests.test_message_routing	dotted-path	1
-facade-bypass	products.tasks.backend.feature_flags.pi_cloud_runtime_enabled	products.slack_app.backend.tests.test_app_home_run_defaults_card	dotted-path	1
 facade-bypass	products.tasks.backend.logic.repo_selection.agent.resolve_team_github_integration	products.signals.backend.temporal.agentic	import	1
 facade-bypass	products.tasks.backend.logic.repo_selection.agent.resolve_team_github_integration	products.signals.backend.temporal.agentic.select_repository	import	1
 facade-bypass	products.tasks.backend.logic.repo_selection.agent.resolve_team_github_integration	products.signals.backend.test.test_resolve_team_github_integration	import	1
@@ -2994,9 +2984,6 @@ facade-bypass	products.tasks.backend.model_catalog.CAPABILITY_LADDER_BY_RUNTIME_
 facade-bypass	products.tasks.backend.model_catalog.COST_BASELINE_MODEL	products.slack_app.backend.services.model_router	import	1
 facade-bypass	products.tasks.backend.model_catalog.COST_BASELINE_MODEL	products.slack_app.backend.services.slack_app_home	import	1
 facade-bypass	products.tasks.backend.model_catalog.REASONING_EFFORT_LABELS	products.slack_app.backend.services.slack_app_home	import	1
-facade-bypass	products.tasks.backend.model_catalog.display_name_for_model	products.slack_app.backend.services.model_router	import	1
-facade-bypass	products.tasks.backend.model_catalog.display_name_for_model	products.slack_app.backend.services.slack_app_home	import	1
-facade-bypass	products.tasks.backend.model_catalog.display_name_for_model	products.slack_app.backend.tests.services.test_run_preferences	import	1
 facade-bypass	products.tasks.backend.model_catalog.normalize_model_id	products.slack_app.backend.services.model_router	import	1
 facade-bypass	products.tasks.backend.temporal.client.execute_task_processing_workflow	products.account_audits.backend.tests.test_account_audits	dotted-path	1
 facade-bypass	products.tasks.backend.temporal.client.execute_task_processing_workflow	products.canvas.backend.tests.test_canvas_api	dotted-path	1
@@ -6281,6 +6268,12 @@ receiver-direction	products.feature_flags.backend.models.team_feature_flag_polic
 receiver-direction	products.surveys.backend.models.Survey	core	posthog.models.remote_config	1
 receiver-direction	products.tasks.backend.models.TaskRun	autoresearch	products.autoresearch.backend.apps	1
 receiver-direction	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	data_warehouse	products.data_warehouse.backend.models.revenue_analytics_config	1
+removed:public-surface	access_control	products.session_replay.backend.models.session_recording.SessionRecording	1
+removed:public-surface	access_control	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	1
+removed:public-surface	aeo	posthog.temporal.ai_observability.sentiment.constants.MODEL_NAME	1
+removed:public-surface	aeo	posthog.temporal.ai_observability.sentiment.model	1
+removed:public-surface	aeo	posthog.temporal.ai_observability.sentiment.model.classify	1
+removed:public-surface	aeo	posthog.temporal.ai_observability.sentiment.schema.SentimentResult	1
 removed:public-surface	ai_training	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	ai_training	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	dashboards	products.session_replay.backend.api.session_recording_api.ListingBurstRateThrottle	1
@@ -6289,6 +6282,11 @@ removed:public-surface	dashboards	products.session_replay.backend.api.session_re
 removed:public-surface	dashboards	products.session_replay.backend.api.session_recording_api.get_replay_listing_throttle_error	1
 removed:public-surface	dashboards	products.session_replay.backend.api.session_recording_api.list_recordings_from_query	1
 removed:public-surface	dashboards	products.session_replay.backend.api.session_recording_api.run_recordings_list_query	1
+removed:public-surface	dashboards	products.session_replay.backend.logic.recording_listing.RecordingsListingResult	1
+removed:public-surface	dashboards	products.session_replay.backend.logic.recording_listing.list_recordings_from_query	1
+removed:public-surface	dashboards	products.session_replay.backend.models.session_recording.SessionRecording	1
+removed:public-surface	dashboards	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	1
+removed:public-surface	dashboards	products.session_replay.backend.models.session_recording_playlist_item.SessionRecordingPlaylistItem	1
 removed:public-surface	dashboards	products.session_replay.backend.presentation.views.recordings.ListingBurstRateThrottle	1
 removed:public-surface	dashboards	products.session_replay.backend.presentation.views.recordings.ListingSustainedRateThrottle	1
 removed:public-surface	dashboards	products.session_replay.backend.presentation.views.recordings.RecordingsListingResult	1
@@ -6304,7 +6302,11 @@ removed:public-surface	error_tracking	products.session_replay.backend.facade.tes
 removed:public-surface	experiments	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	experiments	products.session_replay.backend.data_retention.retention_period_in_days	1
 removed:public-surface	experiments	products.session_replay.backend.facade.testing.produce_replay_summary	1
+removed:public-surface	experiments	products.session_replay.backend.models.session_recording.SessionRecording	1
+removed:public-surface	experiments	products.session_replay.backend.queries.session_replay_events.SessionReplayEvents	1
 removed:public-surface	experiments	products.session_replay.backend.queries.session_replay_events.uuidv7_session_lower_bound	1
+removed:public-surface	exports	products.session_replay.backend.models.session_recording.SessionRecording	1
+removed:public-surface	posthog_ai	products.session_replay.backend.queries.session_recording_list_from_query.SessionRecordingListFromQuery	1
 removed:public-surface	product_analytics	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	product_analytics	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	product_tours	products.approvals.backend.presentation.mixins.ApprovalHandlingMixin	1
@@ -6313,13 +6315,24 @@ removed:public-surface	product_tours	products.feature_flags.backend.models.featu
 removed:public-surface	product_tours	products.surveys.backend.models.Survey	1
 removed:public-surface	replay_vision	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	replay_vision	products.session_replay.backend.facade.testing.produce_replay_summary	1
+removed:public-surface	replay_vision	products.session_replay.backend.models.metadata.RecordingMetadata	1
+removed:public-surface	replay_vision	products.session_replay.backend.models.session_recording.SessionRecording	1
 removed:public-surface	replay_vision	products.session_replay.backend.playlist_filters.convert_filters_to_recordings_query	1
+removed:public-surface	replay_vision	products.session_replay.backend.queries.session_recording_list_from_query.SessionRecordingListFromQuery	1
+removed:public-surface	replay_vision	products.session_replay.backend.queries.session_replay_events.SessionEventsPage	1
+removed:public-surface	replay_vision	products.session_replay.backend.queries.session_replay_events.SessionReplayEvents	1
+removed:public-surface	replay_vision	products.session_replay.backend.queries.sub_queries.events_subquery.ReplayFiltersEventsSubQuery	1
+removed:public-surface	replay_vision	products.session_replay.backend.queries.sub_queries.group_key_resolver.GROUP_KEY_RESOLUTION_MAX_SECONDS	1
+removed:public-surface	replay_vision	products.session_replay.backend.queries.sub_queries.group_key_resolver.GROUP_KEY_RESOLUTION_QUERY_TYPE	1
+removed:public-surface	replay_vision	products.session_replay.backend.queries.test.listing_recordings.test_utils.create_event	1
 removed:public-surface	replay_vision	products.session_replay.backend.recordings.errors.RecordingApiConfigurationError	1
 removed:public-surface	replay_vision	products.session_replay.backend.recordings.errors.RecordingDeletedError	1
+removed:public-surface	replay_vision	products.session_replay.backend.recordings.recording_api_client.recording_api_client	1
 removed:public-surface	signals	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	signals	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	surveys	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	surveys	products.session_replay.backend.facade.testing.produce_replay_summary	1
+removed:public-surface	surveys	products.session_replay.backend.models.session_recording.SessionRecording	1
 removed:public-surface	workflows	products.access_control.backend.property_access_control.get_non_writable_property_names	1
 reverse-accessor	posthog.models.comment.comment.Comment	products.conversations.backend.models.email_thread.EmailThreadMessage	comment	email_thread_message	1
 reverse-accessor	posthog.models.core_event.CoreEvent	products.marketing_analytics.backend.models.marketing_analytics_goal_mapping.MarketingAnalyticsGoalMapping	core_event	marketing_goal_mappings	1

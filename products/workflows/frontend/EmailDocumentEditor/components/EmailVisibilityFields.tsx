@@ -5,6 +5,7 @@ import { safeEmailVisibility } from '@posthog/email-document/renderEmailHtml'
 import { LemonButton, LemonInput, LemonSegmentedButton } from '@posthog/lemon-ui'
 
 import { setBlockAttribute } from '../emailCommands'
+import { useEmailEditorContext } from '../emailEditorContext'
 import { EmailFieldRow } from './fields/EmailFieldRow'
 import { EmailSectionTitle } from './fields/EmailSectionTitle'
 
@@ -29,6 +30,7 @@ function screensOf(visibility: EmailVisibility | null): Screens {
 }
 
 export function EmailVisibilityFields({ editor, pos }: { editor: Editor; pos: number }): JSX.Element | null {
+    const { variableSyntax } = useEmailEditorContext()
     const node = editor.state.doc.nodeAt(pos)
     if (!node || !('emailVisibility' in node.attrs)) {
         return null
@@ -60,7 +62,7 @@ export function EmailVisibilityFields({ editor, pos }: { editor: Editor; pos: nu
                     ]}
                 />
             </EmailFieldRow>
-            {!condition ? (
+            {!condition && variableSyntax === 'hog' ? null : !condition ? (
                 <LemonButton
                     size="xsmall"
                     type="secondary"
