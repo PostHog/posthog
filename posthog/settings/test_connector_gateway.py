@@ -24,6 +24,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
         ("PGPASSWORD", True),
         ("PGDATABASE", True),
         ("PGHOSTADDR", True),
+        ("PGPASSFILE", True),
+        ("PGSERVICEFILE", True),
         ("AI_RESEARCH_REPLAY_KEY_TABLE", True),
         ("AI_RESEARCH_V4_KEY_TABLE", True),
         ("POSTHOG_DB_PASSWORD", True),

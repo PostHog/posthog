@@ -33,12 +33,6 @@ _STORE_NAME_PARTS = (
 )
 _STORE_NAMES = frozenset(
     {
-        "PGHOST",
-        "PGHOSTADDR",
-        "PGPORT",
-        "PGUSER",
-        "PGPASSWORD",
-        "PGDATABASE",
         "POSTHOG_DB_NAME",
         "POSTHOG_DB_USER",
         "POSTHOG_DB_PASSWORD",
@@ -59,7 +53,8 @@ STORE_DEFAULTS = {
 
 
 def is_store_variable(name: str) -> bool:
-    return name in _STORE_NAMES or any(part in name for part in _STORE_NAME_PARTS)
+    # libpq reads every PG* variable (PGPASSFILE, PGSERVICEFILE, PGSSLKEY, ...) as connection defaults.
+    return name.startswith("PG") or name in _STORE_NAMES or any(part in name for part in _STORE_NAME_PARTS)
 
 
 def set_environment_defaults() -> None:
