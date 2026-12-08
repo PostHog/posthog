@@ -108,6 +108,8 @@ class TestColumnToExpr(SimpleTestCase):
             ("case_insensitive_aggregate", "COUNT()"),
             ("nested_aggregate", "upper(toString(sum(1)))"),
             ("subquery", "(SELECT 1)"),
+            ("hogqlx_query_tag", "<HogQLQuery query='select 1 from posthog.trace_spans' />"),
+            ("nested_hogqlx_tag", "toString(<HogQLQuery query='select 1' />)"),
             ("placeholder", "{cursor}"),
             # Row-multiplying functions would expand a per-row column into many rows — a low-friction DoS.
             ("array_join_row_multiplier", "arrayJoin(range(1000000000))"),

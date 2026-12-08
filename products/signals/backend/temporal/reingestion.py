@@ -117,6 +117,7 @@ async def reingest_signals_activity(input: ReingestSignalsInput) -> None:
             source_type=signal.source_type,
             source_id=signal.source_id,
             description=signal.content,
+            observed_at=signal.observed_at or signal.timestamp,
             weight=signal.weight,
             extra=signal.extra,
         )
@@ -202,6 +203,7 @@ async def process_team_signals_batch_activity(input: ProcessTeamSignalsBatchInpu
                 source_id=metadata.get("source_id", ""),
                 weight=metadata.get("weight", 0.0),
                 timestamp=_ensure_tz_aware(timestamp_raw),
+                observed_at=_ensure_tz_aware(metadata["observed_at"]) if metadata.get("observed_at") else None,
                 inserted_at=_ensure_tz_aware(inserted_at_raw),
                 extra=metadata.get("extra", {}),
                 remediation=metadata.get("remediation"),
@@ -232,6 +234,7 @@ async def process_team_signals_batch_activity(input: ProcessTeamSignalsBatchInpu
                 source_type=signal.source_type,
                 source_id=signal.source_id,
                 description=signal.content,
+                observed_at=signal.observed_at or signal.timestamp,
                 weight=signal.weight,
                 extra=signal.extra,
             )

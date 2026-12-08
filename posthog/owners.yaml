@@ -81,6 +81,8 @@ rules:
           - '/management/commands/roll_personal_api_keys.py'
           - '/management/commands/test/test_roll_personal_api_keys.py'
       owners: team-security
+    - match: '/management/commands/test/test_get_temporal_workflow_count.py'
+      owners: team-agent-infrastructure
     - match: '/organization_admission/'
       owners: team-platform-features
     - match: '/queries/'
