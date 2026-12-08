@@ -51,7 +51,7 @@ from rest_framework.settings import api_settings
 
 from posthog.schema import ProductKey
 
-from posthog.api.cohort import CohortSerializer
+from posthog.api.cohort import CohortSerializer, cohort_label
 from posthog.api.documentation import FeatureFlagFiltersSchemaSerializer, extend_schema
 from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.mixins import ValidatedRequest, validated_request
@@ -210,7 +210,11 @@ from products.feature_flags.backend.flag_status import (
 )
 from products.feature_flags.backend.flag_version_sync import dependent_flag_ids
 from products.feature_flags.backend.models.evaluation_context import normalize_context_names
-from products.feature_flags.backend.models.feature_flag import FeatureFlag, FeatureFlagDashboards
+from products.feature_flags.backend.models.feature_flag import (
+    FeatureFlag,
+    FeatureFlagDashboards,
+    build_scheduled_change_serializer_data,
+)
 from products.feature_flags.backend.models.team_feature_flag_policy_config import team_requires_flag_tags
 from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
 from products.feature_flags.backend.reserved_variant_keys import (
@@ -384,6 +388,11 @@ def _stale_check_comparable(field: str, value: object) -> object:
     if field == "analytics_dashboards":
         return {str(dashboard_id) for dashboard_id in value}
     return value
+
+
+def _is_stale_save(sent_version: Any, stored_version: int | None) -> bool:
+    """Whether the client sent a version that no longer matches the stored one. A null stored version reads as 0."""
+    return sent_version != -1 and sent_version != (stored_version or 0)
 
 
 def _unchanged_from_original(field: str, value: object, original_flag: dict) -> bool:
@@ -1037,6 +1046,10 @@ def _redact_restricted_actual_values(
 # Other callers set `approval_apply` only to keep the approval gate from firing. That key does not mean
 # the property access checks already ran.
 APPROVED_FLAG_CHANGE_REPLAY = "approved_flag_change_replay"
+
+# Serializer context key that marks a write as a scheduled change that the dispatcher applies. The save checked
+# its payload against the person who saved it. The change applies as saved even if that person's access has changed.
+SCHEDULED_FLAG_CHANGE_APPLY = "scheduled_flag_change_apply"
 
 _TARGETING_CONDITION_KEYS = ("groups", "super_groups", "holdout_groups")
 
@@ -1810,13 +1823,8 @@ def _validate_cohort_reference(cohort_id: Any, cohorts_by_id: Mapping[int, Cohor
             code="cohort_does_not_exist",
         )
     if cohort.deleted:
-        label = (
-            f"Cohort '{cohort.name}' (ID {cohort.pk})"
-            if cohort.name and cohort.pk in viewable_ids
-            else f"Cohort with id {cohort.pk}"
-        )
         raise serializers.ValidationError(
-            detail=f"{label} has been deleted. Restore the cohort, choose another cohort, or remove this condition.",
+            detail=f"Cohort {cohort_label(cohort, cohort.pk in viewable_ids)} has been deleted. Restore the cohort, choose another cohort, or remove this condition.",
             code="cohort_does_not_exist",
         )
     return cohort
@@ -3351,13 +3359,17 @@ class FeatureFlagSerializer(
 
         A write may keep the references to such a cohort, but it may not add one. Changing the operator,
         the negation, or the aggregation of a reference counts as adding one.
+        Saving a scheduled change or submitting a change request checked it against the member who saved it.
+        The change applies without this check when it fires or when an approval applies it.
         """
+        if self.context.get(SCHEDULED_FLAG_CHANGE_APPLY) or self.context.get(APPROVED_FLAG_CHANGE_REPLAY):
+            return None
         added = _cohort_references(filters) - _cohort_references(baseline)
         unknown = {key[0] for key in added} - self._cohort_viewable.keys()
         if unknown:
             cohorts = _load_condition_cohort_objects(unknown, self.context["project_id"])
             viewable_ids = _viewable_cohort_ids(cohorts.values(), self.context.get("request"))
-            # A missing cohort fails with its own error, so it counts as viewable here and is not looked up again.
+            # A missing cohort fails with its own error. This check counts it as viewable and does not look it up again.
             self._cohort_viewable.update({pk: pk not in cohorts or pk in viewable_ids for pk in unknown})
         return next((key[0] for key in added if self._cohort_viewable.get(key[0]) is False), None)
 
@@ -3388,12 +3400,11 @@ class FeatureFlagSerializer(
         viewable_ids = _viewable_cohort_ids(cohorts_by_id.values(), self.context.get("request"))
         self._cohort_viewable.update({pk: pk in viewable_ids for pk in cohorts_by_id})
         # update() does not write the filters of a stale save that equal its `original_flag`'s, so they add
-        # nothing. It reads a null stored version as 0. It also checks the filters it writes against the locked row.
-        version = self.initial_data.get("version", -1)
+        # nothing. It also checks the filters it writes against the locked row.
         original_flag = self.initial_data.get("original_flag")
         unwritten = (
             self.instance is not None
-            and version not in (-1, self.instance.version or 0)
+            and _is_stale_save(self.initial_data.get("version", -1), self.instance.version)
             and isinstance(original_flag, dict)
             and _unchanged_from_original("filters", merged, original_flag)
         )
@@ -3405,6 +3416,59 @@ class FeatureFlagSerializer(
             for located in cohort_conditions
         ]
 
+    def reject_unreadable_schedule(self, serializer_data: Mapping[str, Any]) -> None:
+        """Refuse a scheduled change to this flag that uses a property the member cannot read,
+        or that adds a reference to a cohort the member cannot view.
+
+        ``serializer_data`` is the payload as ``build_scheduled_change_serializer_data`` returns it.
+        It refuses a payload that leaves restricted targeting unchanged too, because the payload fires against
+        whatever targeting the flag has by then.
+        """
+        flag = self.instance
+        assert flag is not None
+        try:
+            # The applier reads the status the way BooleanField does, so 1 and "true" turn the flag on too.
+            turns_on = "active" in serializer_data and serializers.BooleanField().to_internal_value(
+                serializer_data["active"]
+            )
+        except serializers.ValidationError:
+            turns_on = False
+        writes_filters = "filters" in serializer_data
+        if not (turns_on or writes_filters):
+            return
+        if turns_on:
+            # The flag may be off by the time this fires. This check runs on a scheduled turn-on whatever the flag's state is now.
+            keys = self._unreadable_keys(flag.filters, flag.key)
+            if keys:
+                raise _restricted_flag_change_error(keys, "whether it is on")
+        # A turn-on or a targeting write changes the answers that dependent flags match on. This check covers both
+        # whatever the flag looks like now, because the flag can change before the schedule fires.
+        if not self._can_read_every_targeting_property():
+            self._reject_restricted_dependents(_transitive_dependent_flags(flag))
+        if not writes_filters:
+            return
+        # The cohort lookups below run one query for each id. The size limit bounds how many run.
+        self._reject_oversized_filters(serializer_data["filters"])
+        # The schedule fires without checking view access, so it may not add a missing cohort that a later cohort could take the id of.
+        added_ids = {
+            key[0] for key in _cohort_references(serializer_data["filters"]) - _cohort_references(flag.filters or {})
+        }
+        added_cohorts = _load_condition_cohort_objects(added_ids, flag.team.project_id)
+        viewable_ids = _viewable_cohort_ids(added_cohorts.values(), self.context.get("request"))
+        hidden_ids = added_cohorts.keys() - viewable_ids
+        if hidden_ids:
+            raise _cohort_access_denied(min(hidden_ids))
+        for cohort_id in added_ids:
+            _validate_cohort_reference(cohort_id, added_cohorts, viewable_ids)
+        self._reject_unreadable_targeting(
+            # The builder only returns filters for a config version 1 flag, so the guarded v1 read cannot raise.
+            serializer_data["filters"],
+            flag._v1_filters(),
+            stored_key=flag.key,
+            candidate_key=flag.key,
+            allow_unchanged=False,
+        )
+
     def _reject_unreadable_targeting(
         self,
         filters: Mapping[str, Any],
@@ -3412,6 +3476,7 @@ class FeatureFlagSerializer(
         *,
         stored_key: str | None,
         candidate_key: str | None,
+        allow_unchanged: bool = True,
     ) -> None:
         """Refuse targeting that uses a person or group property the requesting member cannot read.
 
@@ -3420,12 +3485,15 @@ class FeatureFlagSerializer(
         when its targeting is unchanged, so edits to its name or payloads keep working. The member
         can also save a change that removes every such property. Any other targeting change fails,
         because new conditions around a stored restricted condition can make the flag's answer for
-        one person depend on that property alone.
+        one person depend on that property alone. Pass ``allow_unchanged=False`` for a
+        write that lands later, because the flag's targeting can change before it does.
         """
         if not self._property_restrictions_apply():
             return
         candidate = _filters_after_write(filters, stored)
-        if not any(_targeting_property_filters(candidate, candidate_key)) or _same_targeting(candidate, stored):
+        if not any(_targeting_property_filters(candidate, candidate_key)) or (
+            allow_unchanged and _same_targeting(candidate, stored)
+        ):
             return
 
         candidate_keys = self._unreadable_keys(candidate, candidate_key)
@@ -3503,6 +3571,10 @@ class FeatureFlagSerializer(
             == set(instance.flag_evaluation_contexts.values_list("evaluation_context__name", flat=True))
         ):
             return
+        self._reject_restricted_dependents(dependents)
+
+    def _reject_restricted_dependents(self, dependents: list[FeatureFlag]) -> None:
+        """Refuse the change when any of ``dependents`` targets a property the requesting member cannot read."""
         keys = set().union(*(self._unreadable_keys(dependent.filters or {}, dependent.key) for dependent in dependents))
         if keys:
             raise serializers.ValidationError(
@@ -3603,6 +3675,8 @@ class FeatureFlagSerializer(
         if self.context.get(APPROVED_FLAG_CHANGE_REPLAY):
             # The requester's write ran these checks before the gate turned it into a change request.
             return False
+        if self.context.get(SCHEDULED_FLAG_CHANGE_APPLY):
+            return False
         return not getattr(self.context.get("request"), "is_system", False)
 
     @functools.cached_property
@@ -3617,8 +3691,8 @@ class FeatureFlagSerializer(
         try:
             restrictions = get_restricted_properties_with_group_type_index_for_team(user=user, team_id=team_id)
         except UserNotOrganizationMemberError:
-            # A scheduled change fires as its creator, who may have left the organization since. Their member
-            # and role rules no longer resolve, and the default rules alone would grant more than they had.
+            # A write on behalf of someone who left the organization has no rules of their own to check.
+            # The default rules alone would grant more than they had.
             raise serializers.ValidationError(
                 "The member who made this change is no longer in the organization, so it can't change targeting "
                 "that uses person or group properties.",
@@ -4033,7 +4107,7 @@ class FeatureFlagSerializer(
                 if self._v2_write:
                     self._reject_v2_approval_policy(self._write_team)
                     self._apply_v2_update(locked_instance, validated_data, locked_version)
-                elif version != -1 and version != locked_version:
+                elif _is_stale_save(version, locked_instance.version):
                     if getattr(request, "strict_version_precondition", False):
                         # The default check below needs the caller's `original_flag` and only
                         # refuses a write whose own fields collide. A caller that sends a version
@@ -4544,6 +4618,31 @@ class FeatureFlagSerializer(
 # they identify a generated usage dashboard even after its flag is gone.
 USAGE_DASHBOARD_NAME_PREFIX = "Generated Dashboard: "
 USAGE_DASHBOARD_DESCRIPTION_PREFIX = "This dashboard was generated by the feature flag with key ("
+
+
+def reject_unreadable_scheduled_change(flag: FeatureFlag, payload: Any, user: User) -> None:
+    """Refuse a scheduled change to ``flag`` whose release conditions use a property ``user`` cannot read,
+    or that adds a reference to a cohort ``user`` cannot view.
+
+    Call it when the member saves the change. The schedule applies as saved when it fires, without checking again.
+    It accepts a payload too malformed to apply, and the applier refuses that payload when it fires.
+    """
+    if not isinstance(payload, dict):
+        return
+    try:
+        serializer_data = build_scheduled_change_serializer_data(flag, payload)
+    except (TypeError, ValueError):
+        return
+    if serializer_data is None:
+        return
+    FeatureFlagSerializer(
+        flag,
+        context={
+            "request": ServiceRequest(user, method="PATCH"),
+            "team_id": flag.team_id,
+            "project_id": flag.team.project_id,
+        },
+    ).reject_unreadable_schedule(serializer_data)
 
 
 def _update_feature_flag_dashboard(feature_flag: FeatureFlag, old_key: str) -> None:
