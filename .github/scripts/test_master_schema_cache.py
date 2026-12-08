@@ -1,3 +1,4 @@
+import os
 import sys
 import json
 import subprocess
@@ -233,9 +234,11 @@ def test_validate_command_reports_whether_it_kept_the_dump(
     assert outputs == {"kept": kept}
 
 
+SOURCE = "a" * 40
 MIRROR_RUN = {
     "path": ".github/workflows/ci-backend-schema-mirror.yml",
     "event": "schedule",
+    "conclusion": "success",
     "head_branch": "master",
     "head_repository": {"id": 1},
     "repository": {"id": 1},
@@ -246,77 +249,230 @@ def mirror_run(source: str | None, *, marker: str = "{source}-{dump}", expired: 
     return {"source": source, "marker": marker, "expired": expired, **MIRROR_RUN, **run}
 
 
-def write_listing(directory: Path, runs: list[dict]) -> Path:
-    directory.mkdir()
-    listed = []
-    for number, run in enumerate(runs):
-        run_id, dump_id = 100 + number, 9000 + number
-        source, marker, expired = run.pop("source"), run.pop("marker"), run.pop("expired")
-        listed.append({"id": run_id, "created_at": f"2026-12-08T09:{59 - number:02d}:00Z", **run})
-        artifacts = []
-        if source is not None:
-            artifacts.append({"id": dump_id, "name": "migrated-schema", "expired": expired})
-            if marker:
-                name = f"migrated-schema-mirrored-{marker.format(source=source, dump=dump_id)}"
-                artifacts.append({"id": dump_id + 500, "name": name, "expired": False})
-        (directory / f"artifacts-{run_id}.json").write_text(json.dumps({"artifacts": artifacts}))
-    (directory / "runs.json").write_text(json.dumps({"workflow_runs": listed}))
-    return directory
+class FakeGitHub:
+    # Stands in for the `gh` executable, serving recorded REST responses by path.
+    def __init__(self, directory: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.responses = directory / "responses.json"
+        self.calls = directory / "calls"
+        executable = directory / "bin" / "gh"
+        executable.parent.mkdir()
+        executable.write_text(
+            f"""#!{sys.executable} -I
+import json, sys
+path = sys.argv[2].removeprefix("repos/example/posthog/")
+with open({str(self.calls)!r}, "a") as calls:
+    calls.write(path + "\\n")
+responses = json.load(open({str(self.responses)!r}))
+if path not in responses:
+    sys.exit("gh: Not Found (HTTP 404)")
+print(json.dumps(responses[path]))
+"""
+        )
+        executable.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{executable.parent}:{os.environ['PATH']}")
+        monkeypatch.setenv("GITHUB_REPOSITORY", "example/posthog")
+        self.publish([])
+
+    def publish(self, runs: list[dict], *, page_size: int = 100) -> None:
+        responses: dict[str, dict] = {}
+        dumps, markers = [], {}
+        for number, run in enumerate(runs):
+            run_id, dump_id = 100 + number, 9000 + number
+            run = dict(run)
+            source, marker, expired = run.pop("source"), run.pop("marker"), run.pop("expired")
+            responses[f"actions/runs/{run_id}"] = {"id": run_id, **run}
+            artifacts = []
+            if source is not None:
+                listed_run = {"id": run_id, "head_branch": run["head_branch"]}
+                artifacts.append({"id": dump_id, "name": "migrated-schema", "expired": expired})
+                dumps.append({**artifacts[-1], "workflow_run": listed_run})
+                if marker:
+                    name = f"migrated-schema-mirrored-{marker.format(source=source, dump=dump_id)}"
+                    artifacts.append({"id": dump_id + 500, "name": name, "expired": False})
+                    if name != f"migrated-schema-mirrored-{source}":
+                        legacy = f"migrated-schema-mirrored-{source}"
+                        artifacts.append({"id": dump_id + 700, "name": legacy, "expired": False})
+                    markers.setdefault(source, []).append({**artifacts[-1], "workflow_run": listed_run})
+            responses[f"actions/runs/{run_id}/artifacts?per_page=100"] = {"artifacts": artifacts}
+        for page in range(len(dumps) // page_size + 1):
+            listed = dumps[page * page_size : (page + 1) * page_size]
+            path = f"actions/artifacts?name=migrated-schema&per_page={page_size}&page={page + 1}"
+            responses[path] = {"artifacts": listed}
+        for source, listed in markers.items():
+            responses[f"actions/artifacts?name=migrated-schema-mirrored-{source}&per_page=20"] = {"artifacts": listed}
+        self.responses.write_text(json.dumps(responses))
+        self.calls.write_text("")
+
+    def call_count(self) -> int:
+        return len(self.calls.read_text().splitlines())
+
+
+@pytest.fixture
+def github(scratch: Path, monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
+    return FakeGitHub(scratch, monkeypatch)
+
+
+@pytest.fixture
+def history(repository: Path) -> dict[str, str]:
+    older = git(repository, "rev-parse", "HEAD")
+    commit_schema_key(repository, {"posthog/migrations/0003_column.py": "column = True"})
+    checkout = git(repository, "rev-parse", "HEAD")
+    commit_schema_key(repository, {"posthog/migrations/0004_index.py": "index = True"})
+    return {"older": older, "checkout": checkout, "newer": git(repository, "rev-parse", "HEAD")}
+
+
+def ineligible(source: str) -> list[dict]:
+    return [
+        mirror_run(source, event="pull_request"),
+        mirror_run(source, head_repository={"id": 2}),
+        mirror_run(source, event="workflow_dispatch"),
+        mirror_run(source, conclusion="failure"),
+        mirror_run(source, path=".github/workflows/ci-backend.yml"),
+        mirror_run(source, marker=""),
+        mirror_run(source, marker="{source}"),
+        mirror_run(source, marker="{source}-1"),
+        mirror_run(source, expired=True),
+    ]
 
 
 @pytest.mark.parametrize(
-    "newest_source,newest_run,limit",
+    "newer_runs,limit",
     [
-        pytest.param("newer", {}, 8, id="skips-dump-newer-than-checkout"),
-        pytest.param(None, {}, 1, id="ticks-that-mirrored-nothing-leave-the-limit"),
-        pytest.param("checkout", {"event": "pull_request"}, 8, id="skips-pull-request-run"),
-        pytest.param("checkout", {"head_repository": {"id": 2}}, 8, id="skips-fork-run"),
-        pytest.param("checkout", {"event": "workflow_dispatch"}, 8, id="skips-dispatch-run"),
-        pytest.param("checkout", {"path": ".github/workflows/ci-backend.yml"}, 8, id="skips-other-workflow"),
-        pytest.param("checkout", {"marker": ""}, 8, id="skips-unrecorded-dump"),
-        pytest.param("checkout", {"marker": "{source}"}, 8, id="skips-marker-without-artifact-id"),
-        pytest.param("checkout", {"marker": "{source}-1"}, 8, id="skips-marker-of-another-artifact"),
-        pytest.param("checkout", {"expired": True}, 8, id="skips-expired-dump"),
+        pytest.param(lambda history: [mirror_run(history["newer"])], 8, id="skips-dump-newer-than-checkout"),
+        pytest.param(lambda history: [mirror_run(None)] * 12, 1, id="ticks-that-mirrored-nothing-leave-the-limit"),
+        pytest.param(lambda history: ineligible(history["checkout"]), 1, id="ineligible-dumps-leave-the-limit"),
     ],
 )
 def test_select_artifact_outputs_newest_compatible_master_dump(
     repository: Path,
     scratch: Path,
     monkeypatch: pytest.MonkeyPatch,
-    newest_source: str | None,
-    newest_run: dict,
+    github: FakeGitHub,
+    history: dict[str, str],
+    newer_runs,
     limit: int,
 ) -> None:
-    older = git(repository, "rev-parse", "HEAD")
-    commit_schema_key(repository, {"posthog/migrations/0003_column.py": "column = True"})
-    checkout = git(repository, "rev-parse", "HEAD")
-    commit_schema_key(repository, {"posthog/migrations/0004_index.py": "index = True"})
-    newer = git(repository, "rev-parse", "HEAD")
-    git(repository, "checkout", "-q", checkout)
-    source = {"newer": newer, "checkout": checkout, None: None}[newest_source]
-    listing = write_listing(scratch / "listing", [mirror_run(source, **newest_run), mirror_run(older)])
+    runs = [*newer_runs(history), mirror_run(history["older"])]
+    github.publish(runs)
 
     outputs = run_command(
-        monkeypatch, scratch, repository, "select-artifact", "--listing", str(listing), "--limit", str(limit)
+        monkeypatch,
+        scratch,
+        repository,
+        "select-artifact",
+        "--revision",
+        history["checkout"],
+        "--limit",
+        str(limit),
     )
 
-    assert outputs == {"run_id": "101", "artifact_id": "9001"}
+    published = len(runs) - 1
+    assert outputs == {"run_id": str(100 + published), "artifact_id": str(9000 + published), "source": history["older"]}
+
+
+def test_select_artifact_pages_through_the_dump_listing(
+    repository: Path, scratch: Path, monkeypatch: pytest.MonkeyPatch, github: FakeGitHub, history: dict[str, str]
+) -> None:
+    monkeypatch.setattr("master_schema_cache.ARTIFACT_PAGE_SIZE", 1)
+    github.publish(
+        [mirror_run(history["newer"]), mirror_run(history["newer"]), mirror_run(history["older"])], page_size=1
+    )
+
+    outputs = run_command(monkeypatch, scratch, repository, "select-artifact", "--revision", history["checkout"])
+
+    assert outputs["source"] == history["older"]
 
 
 @pytest.mark.parametrize(
-    "lock,listing_files",
-    [
-        pytest.param("version = 2", True, id="no-compatible-dump"),
-        pytest.param("version = 1", False, id="listing-incomplete"),
-    ],
+    "budget,selected", [pytest.param(5, True, id="within-budget"), pytest.param(4, False, id="budget-exhausted")]
+)
+def test_select_artifact_stops_at_the_api_budget(
+    repository: Path,
+    scratch: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    github: FakeGitHub,
+    history: dict[str, str],
+    budget: int,
+    selected: bool,
+) -> None:
+    github.publish([mirror_run(history["newer"]), mirror_run(history["older"])])
+
+    outputs = run_command(
+        monkeypatch,
+        scratch,
+        repository,
+        "select-artifact",
+        "--revision",
+        history["checkout"],
+        "--api-budget",
+        str(budget),
+    )
+
+    assert ("source" in outputs) is selected
+    assert github.call_count() <= budget
+
+
+def test_select_artifact_fetches_the_revision_into_a_shallow_partial_clone(
+    repository: Path, scratch: Path, monkeypatch: pytest.MonkeyPatch, github: FakeGitHub, history: dict[str, str]
+) -> None:
+    git(repository, "checkout", "-q", "-B", "master", history["newer"])
+    clone = scratch / "clone"
+    git(repository, "clone", "-q", "--depth=1", "--filter=blob:none", repository.as_uri(), str(clone))
+    github.publish([mirror_run(history["checkout"])])
+
+    outputs = run_command(monkeypatch, scratch, clone, "select-artifact", "--revision", history["checkout"])
+
+    assert outputs["source"] == history["checkout"]
+    # Reading a missing commit in a partial clone would fetch its whole history.
+    parent = subprocess.run(
+        ["git", "-C", str(clone), "cat-file", "-e", f"{history['older']}^{{commit}}"],
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        capture_output=True,
+    )
+    assert parent.returncode != 0
+
+
+@pytest.mark.parametrize(
+    "lock,answers",
+    [pytest.param("version = 2", True, id="no-compatible-dump"), pytest.param("version = 1", False, id="api-error")],
 )
 def test_select_artifact_outputs_nothing_when_no_dump_is_usable(
-    repository: Path, scratch: Path, monkeypatch: pytest.MonkeyPatch, lock: str, listing_files: bool
+    repository: Path, scratch: Path, monkeypatch: pytest.MonkeyPatch, github: FakeGitHub, lock: str, answers: bool
 ) -> None:
     older = git(repository, "rev-parse", "HEAD")
     commit_schema_key(repository, {"uv.lock": lock})
-    listing = write_listing(scratch / "listing", [mirror_run(older)])
-    if not listing_files:
-        (listing / "artifacts-100.json").unlink()
+    github.publish([mirror_run(older)])
+    if not answers:
+        responses = json.loads(github.responses.read_text())
+        del responses["actions/runs/100/artifacts?per_page=100"]
+        github.responses.write_text(json.dumps(responses))
 
-    assert run_command(monkeypatch, scratch, repository, "select-artifact", "--listing", str(listing)) == {}
+    revision = git(repository, "rev-parse", "HEAD")
+    assert run_command(monkeypatch, scratch, repository, "select-artifact", "--revision", revision) == {}
+
+
+@pytest.mark.parametrize(
+    "runs,mirrored",
+    [
+        pytest.param([mirror_run(SOURCE)], "true", id="scheduled-publication"),
+        pytest.param([mirror_run(SOURCE, event="workflow_dispatch")], "false", id="dispatch-publication"),
+        pytest.param([mirror_run(SOURCE, marker="{source}")], "false", id="publication-without-bound-marker"),
+        pytest.param([mirror_run(SOURCE, expired=True)], "false", id="expired-dump"),
+        pytest.param(
+            [mirror_run(SOURCE, event="workflow_dispatch"), mirror_run(SOURCE)], "true", id="scheduled-after-dispatch"
+        ),
+    ],
+)
+def test_mirrored_counts_only_a_retained_scheduled_publication(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    github: FakeGitHub,
+    runs: list[dict],
+    mirrored: str,
+) -> None:
+    github.publish(runs)
+    monkeypatch.setattr(sys, "argv", ["master_schema_cache.py", "mirrored", "--source", SOURCE])
+
+    main()
+
+    assert capsys.readouterr().out == f"{mirrored}\n"

@@ -7,7 +7,7 @@ import argparse
 import subprocess
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from itertools import islice
+from itertools import count, islice
 from pathlib import Path
 
 WORKFLOW_PATH = ".depot/workflows/ci-backend.yml"
@@ -23,6 +23,7 @@ MIRROR_WORKFLOW = ".github/workflows/ci-backend-schema-mirror.yml"
 MIRRORED_DUMP_ARTIFACT = "migrated-schema"
 # The mirror names a recorded dump by its source commit and by the ID of the artifact it uploaded.
 MIRRORED_MARKER = re.compile(r"migrated-schema-mirrored-([0-9a-f]{40})-([0-9]+)")
+ARTIFACT_PAGE_SIZE = 100
 SCHEMA_INPUT_PATHSPECS = ("*/migrations/*.py", "uv.lock", "docker-compose.base.yml", *sorted(DB_ROUTING_PATHS))
 
 
@@ -44,7 +45,10 @@ class GitRepository:
 
     def has_commit(self, revision: str) -> bool:
         probe = ["git", "cat-file", "-e", f"{revision}^{{commit}}"]
-        return subprocess.run(probe, cwd=self.path, capture_output=True, timeout=60).returncode == 0
+        # In a partial clone, reading a missing commit fetches it together with its whole history,
+        # where the caller's depth-1 fetch transfers one commit.
+        environment = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+        return subprocess.run(probe, cwd=self.path, env=environment, capture_output=True, timeout=60).returncode == 0
 
     def files(self, revision: str) -> dict[str, str]:
         files: dict[str, str] = {}
@@ -55,6 +59,30 @@ class GitRepository:
         return files
 
 
+class ApiBudgetExhausted(Exception):
+    pass
+
+
+# Every CI run that may need a fallback dump walks the mirror's artifacts with the shared
+# GITHUB_TOKEN, so the walk has a fixed call budget.
+class GitHubApi:
+    def __init__(self, repository: str, *, budget: int) -> None:
+        self.repository = repository
+        self.remaining = budget
+
+    def get(self, path: str) -> dict:
+        if self.remaining <= 0:
+            raise ApiBudgetExhausted
+        self.remaining -= 1
+        try:
+            response = subprocess.run(
+                ["gh", "api", f"repos/{self.repository}/{path}"], check=True, capture_output=True, text=True, timeout=60
+            )
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(f"gh api {path} failed: {error.stderr.strip()}") from error
+        return json.loads(response.stdout)
+
+
 def _is_master_mirror_run(run: dict) -> bool:
     # An artifact name does not identify the workflow that uploaded it, so this checks the run.
     # GitHub starts a scheduled run only on the default branch, so such a run used master's copy of
@@ -62,6 +90,7 @@ def _is_master_mirror_run(run: dict) -> bool:
     return (
         run["path"].split("@")[0] == MIRROR_WORKFLOW
         and run["event"] == "schedule"
+        and run["conclusion"] == "success"
         and run["head_branch"] == "master"
         and run["head_repository"]["id"] == run["repository"]["id"]
     )
@@ -74,18 +103,47 @@ class MirroredDump:
     source: str
 
 
-def _mirrored_master_dumps(listing: Path) -> Iterator[MirroredDump]:
-    runs = json.loads((listing / "runs.json").read_text())["workflow_runs"]
-    for run in sorted(runs, key=lambda run: run["created_at"], reverse=True):
-        if not _is_master_mirror_run(run):
-            continue
-        artifacts = json.loads((listing / f"artifacts-{int(run['id'])}.json").read_text())["artifacts"]
-        dumps = {item["id"] for item in artifacts if item["name"] == MIRRORED_DUMP_ARTIFACT and not item["expired"]}
-        markers = [match for item in artifacts if (match := MIRRORED_MARKER.fullmatch(item["name"]))]
-        # The mirror uploads the marker only once the dump reached every destination. A rerun can
-        # upload another dump next to an earlier marker, so the marker must name this exact dump.
-        if len(markers) == 1 and int(markers[0].group(2)) in dumps:
-            yield MirroredDump(run_id=int(run["id"]), artifact_id=int(markers[0].group(2)), source=markers[0].group(1))
+def _published_dump(api: GitHubApi, run_id: int) -> MirroredDump | None:
+    if not _is_master_mirror_run(api.get(f"actions/runs/{run_id}")):
+        return None
+    artifacts = api.get(f"actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
+    dumps = {item["id"] for item in artifacts if item["name"] == MIRRORED_DUMP_ARTIFACT and not item["expired"]}
+    markers = [match for item in artifacts if (match := MIRRORED_MARKER.fullmatch(item["name"]))]
+    # The mirror uploads the marker only once the dump reached every destination. A rerun can
+    # upload another dump next to an earlier marker, so the marker must name this exact dump.
+    if len(markers) == 1 and int(markers[0].group(2)) in dumps:
+        return MirroredDump(run_id=run_id, artifact_id=int(markers[0].group(2)), source=markers[0].group(1))
+    return None
+
+
+def _mirrored_master_dumps(api: GitHubApi) -> Iterator[MirroredDump]:
+    # Listing the dumps rather than the mirror's runs keeps the ticks that had nothing to mirror
+    # from crowding a retained dump out of the walk. The listing is newest first.
+    checked: set[int] = set()
+    for page in count(1):
+        artifacts = api.get(
+            f"actions/artifacts?name={MIRRORED_DUMP_ARTIFACT}&per_page={ARTIFACT_PAGE_SIZE}&page={page}"
+        )["artifacts"]
+        for artifact in artifacts:
+            run = artifact["workflow_run"]
+            if artifact["expired"] or run["id"] in checked or run["head_branch"] != "master":
+                continue
+            checked.add(run["id"])
+            if (dump := _published_dump(api, run["id"])) is not None:
+                yield dump
+        if len(artifacts) < ARTIFACT_PAGE_SIZE:
+            return
+
+
+def is_mirrored(api: GitHubApi, source: str) -> bool:
+    # Every publication also uploads a marker named by the source commit alone, so that name finds
+    # the runs to check. Only a scheduled run's publication counts, because consumers read no other.
+    markers = api.get(f"actions/artifacts?name=migrated-schema-mirrored-{source}&per_page=20")["artifacts"]
+    for run_id in dict.fromkeys(item["workflow_run"]["id"] for item in markers if not item["expired"]):
+        dump = _published_dump(api, run_id)
+        if dump is not None and dump.source == source:
+            return True
+    return False
 
 
 def _set_outputs(**outputs: str) -> None:
@@ -149,8 +207,9 @@ class SchemaInputs:
 
 
 class MasterSchemaCache:
-    def __init__(self, checkout: Path) -> None:
+    def __init__(self, checkout: Path, *, revision: str = "HEAD") -> None:
         self.repository = GitRepository(checkout)
+        self.revision = revision
 
     def key(self, *, epoch: str) -> str | None:
         return SchemaInputs.read(self.repository, "HEAD").cache_key(epoch)
@@ -190,14 +249,19 @@ class MasterSchemaCache:
         sys.stdout.write("Cached master schema is compatible; migrate will apply the missing migrations\n")
         return True
 
-    def select_master_artifact(self, *, listing: Path, epoch: str, limit: int) -> MirroredDump | None:
-        # The listing holds the recent scheduled runs of the mirror workflow and their artifacts. The
-        # workflow step that fetched it holds the token, so this code from the checkout never sees it.
+    def select_master_artifact(self, *, api: GitHubApi, epoch: str, limit: int) -> MirroredDump | None:
         try:
-            for dump in islice(_mirrored_master_dumps(listing), limit):
+            if not self.repository.has_commit(self.revision):
+                self.repository.run("fetch", "--no-tags", "--depth=1", "origin", self.revision)
+            for dump in islice(_mirrored_master_dumps(api), limit):
                 if self._incompatibility_reason(f"posthog-schema-master-{dump.source}", epoch) is None:
                     sys.stdout.write(f"Selected the master schema of {dump.source}\n")
                     return dump
+        except ApiBudgetExhausted:
+            sys.stdout.write(
+                "::notice::The API budget ran out before a compatible master schema was found; migrate will run from scratch\n"
+            )
+            return None
         # Any error falls back to the full migrate, which is always correct.
         except Exception as error:
             sys.stdout.write(
@@ -221,7 +285,7 @@ class MasterSchemaCache:
         if self._epoch(source) != epoch:
             return "cache epoch changed"
         return SchemaInputs.read(self.repository, source).incompatibility_with(
-            SchemaInputs.read(self.repository, "HEAD")
+            SchemaInputs.read(self.repository, self.revision)
         )
 
     def _epoch(self, revision: str) -> str | None:
@@ -235,8 +299,8 @@ class MasterSchemaCache:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Compute and validate master schema dump cache keys")
-    parser.add_argument("--repository", type=Path, required=True)
-    parser.add_argument("--epoch", required=True)
+    parser.add_argument("--repository", type=Path, default=Path("."))
+    parser.add_argument("--epoch")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("key", help="Print the migration-set cache key of HEAD, or an empty line")
     validate = commands.add_parser("validate", help="Discard a master snapshot that HEAD cannot migrate forward")
@@ -248,22 +312,35 @@ def main() -> None:
     ancestors.add_argument("--revision", required=True)
     ancestors.add_argument("--limit", type=int, required=True)
     select = commands.add_parser(
-        "select-artifact", help="Output the newest listed mirrored master dump that HEAD can migrate forward from"
+        "select-artifact", help="Output the newest mirrored master dump that the revision can migrate forward from"
     )
-    select.add_argument("--listing", type=Path, required=True)
-    select.add_argument("--limit", type=int, default=8)
+    select.add_argument("--revision", required=True)
+    select.add_argument("--limit", type=int, default=8, help="Mirrored dumps to check for compatibility")
+    select.add_argument("--api-budget", type=int, default=30)
+    mirrored = commands.add_parser(
+        "mirrored", help="Print whether a scheduled mirror run already published the dump of a source commit"
+    )
+    mirrored.add_argument("--source", required=True)
+    mirrored.add_argument("--api-budget", type=int, default=45)
     args = parser.parse_args()
+    if args.command != "mirrored" and args.epoch is None:
+        parser.error(f"{args.command} needs --epoch")
 
-    cache = MasterSchemaCache(args.repository)
+    if args.command == "mirrored":
+        api = GitHubApi(os.environ["GITHUB_REPOSITORY"], budget=args.api_budget)
+        sys.stdout.write(f"{str(is_mirrored(api, args.source)).lower()}\n")
+        return
+    cache = MasterSchemaCache(args.repository, revision=args.revision if args.command == "select-artifact" else "HEAD")
     if args.command == "key":
         sys.stdout.write(f"{cache.key(epoch=args.epoch) or ''}\n")
     elif args.command == "ancestor-keys":
         for key in cache.ancestor_keys(revision=args.revision, epoch=args.epoch, limit=args.limit):
             sys.stdout.write(f"{key}\n")
     elif args.command == "select-artifact":
-        dump = cache.select_master_artifact(listing=args.listing, epoch=args.epoch, limit=args.limit)
+        api = GitHubApi(os.environ["GITHUB_REPOSITORY"], budget=args.api_budget)
+        dump = cache.select_master_artifact(api=api, epoch=args.epoch, limit=args.limit)
         if dump is not None:
-            _set_outputs(run_id=str(dump.run_id), artifact_id=str(dump.artifact_id))
+            _set_outputs(run_id=str(dump.run_id), artifact_id=str(dump.artifact_id), source=dump.source)
     else:
         kept = cache.validate(key=args.cache_key, epoch=args.epoch, dump=args.dump)
         _set_outputs(kept=str(kept).lower())

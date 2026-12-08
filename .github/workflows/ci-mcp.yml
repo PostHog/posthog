@@ -481,6 +481,87 @@ jobs:
                   retention-days: 14
                   if-no-files-found: error
 
+    # Finds the newest master schema dump that the integration-tests checkout can migrate forward
+    # from, for when its schema cache restore misses, and hands it over as an artifact of this run.
+    # A job of its own so that the token that lists and downloads the mirror's artifacts reaches only
+    # master's copy of the selection script and pinned actions, never pull request code. Nothing waits
+    # on it: it starts with integration-tests and finishes before that job reaches its restore step.
+    master-schema-fallback:
+        name: Find master schema fallback
+        needs: changes
+        if: >-
+            github.event_name != 'push'
+            && (github.event.pull_request.draft != true || startsWith(github.head_ref, 'trunk-merge/'))
+            && (
+            needs.changes.outputs.mcp == 'true'
+            || (needs.changes.outputs.mcp-backend == 'true' && (
+            github.event_name != 'pull_request'
+            || startsWith(github.head_ref, 'trunk-merge/')
+            || contains(github.event.pull_request.labels.*.name, 'run-ci-mcp')
+            ))
+            )
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        timeout-minutes: 5
+        permissions:
+            contents: read
+            actions: read
+        steps:
+            # Only master code runs in this job, so the checkout keeps its credentials: the selection
+            # fetches single commits and blobs, and a private copy of the repository refuses an
+            # anonymous fetch.
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  ref: master
+                  filter: blob:none
+                  sparse-checkout: .github/scripts/master_schema_cache.py
+                  sparse-checkout-cone-mode: false
+
+            - name: Select master schema artifact
+              id: select
+              continue-on-error: true
+              timeout-minutes: 3
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: >-
+                  python3 .github/scripts/master_schema_cache.py
+                  --repository . --epoch "$SCHEMA_CACHE_EPOCH"
+                  select-artifact --revision "$GITHUB_SHA"
+
+            - name: Download master schema artifact
+              id: download
+              if: steps.select.outputs.artifact_id != ''
+              continue-on-error: true
+              timeout-minutes: 2
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  artifact-ids: ${{ steps.select.outputs.artifact_id }}
+                  run-id: ${{ steps.select.outputs.run_id }}
+                  github-token: ${{ github.token }}
+                  path: ${{ runner.temp }}/master-schema-fallback
+
+            # integration-tests tells a finished lookup from a pending one by this artifact, so it is
+            # uploaded even when there is no dump to hand over.
+            - name: Record the selection
+              if: ${{ !cancelled() }}
+              env:
+                  DOWNLOAD: ${{ steps.download.outcome }}
+                  SOURCE: ${{ steps.select.outputs.source }}
+              run: |
+                  mkdir -p "$RUNNER_TEMP/master-schema-fallback"
+                  if [ "$DOWNLOAD" != success ] || ! gunzip -t "$RUNNER_TEMP/master-schema-fallback/schema.sql.gz"; then
+                      rm -f "$RUNNER_TEMP/master-schema-fallback/schema.sql.gz"
+                      SOURCE=none
+                  fi
+                  echo "$SOURCE" > "$RUNNER_TEMP/master-schema-fallback/source"
+
+            - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              if: ${{ !cancelled() }}
+              with:
+                  name: master-schema-fallback
+                  path: ${{ runner.temp }}/master-schema-fallback
+                  retention-days: 1
+                  overwrite: true
+
     integration-tests:
         name: Integration Tests
         # GitHub's ref-isolated cache keeps the hourly lane on master-produced dumps.
@@ -551,6 +632,9 @@ jobs:
 
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  # Pull request code runs in this job, so the token stays out of .git/config.
+                  persist-credentials: false
 
             - name: Clean up data directories with container permissions
               run: |
@@ -721,13 +805,20 @@ jobs:
               if: steps.dockerhub.outputs.available == 'true'
               run: docker logout
 
+            # Its own step, so the token reaches git alone: pull request code runs in this job, and the
+            # checkout persists no credentials for the same reason. The one-off header keeps the token
+            # out of .git/config; a private copy of the repository refuses an anonymous fetch.
             - name: Fetch PR history and current base for merge-base
               if: github.event_name == 'pull_request'
               env:
                   BASE_REF: ${{ github.event.pull_request.base.ref }}
+                  GH_TOKEN: ${{ github.token }}
               run: |
-                  git fetch --no-tags --depth=1000 --filter=blob:none origin "$GITHUB_SHA"
-                  git fetch --no-tags --depth=1000 --filter=blob:none origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+                  auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+                  git -c "http.https://github.com/.extraheader=$auth_header" \
+                      fetch --no-tags --depth=1000 --filter=blob:none origin "$GITHUB_SHA"
+                  git -c "http.https://github.com/.extraheader=$auth_header" \
+                      fetch --no-tags --depth=1000 --filter=blob:none origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
 
             - name: Compute schema cache key
               id: schema-key
@@ -805,49 +896,35 @@ jobs:
                   --repository . --epoch "$SCHEMA_CACHE_EPOCH"
                   validate --dump schema.sql.gz --cache-key "$CACHED_KEY"
 
-            - name: List mirrored master schema dumps
+            - name: Download master schema fallback
               # Both exact keys miss right after a migration lands on master, until ci-backend
-              # re-dumps, and the validation above can discard an hourly fallback. This step and the
-              # next two then restore the newest master dump that the checkout can migrate forward
-              # from, out of the recent scheduled runs of ci-backend-schema-mirror.yml. The token
-              # reaches only this step and the download action, because the selection runs a script
-              # from the checkout. A miss, an error or a timeout leaves the prime step below skipped,
-              # and manage.py migrate runs from scratch.
-              id: schema-listing
+              # re-dumps, and the validation above can discard an hourly fallback. The
+              # master-schema-fallback job then supplies, as an artifact of this run, the newest master
+              # dump that this checkout can migrate forward from. It starts alongside this job, so it
+              # has usually finished by now; if not, the next step waits once and tries again. A miss
+              # leaves manage.py migrate to run from scratch.
+              id: schema-fallback
               if: steps.schema-key.outputs.key != '' && (steps.schema-cache.outputs.cache-matched-key == '' || steps.validate-schema.outputs.kept == 'false')
               continue-on-error: true
-              timeout-minutes: 2
-              env:
-                  GH_TOKEN: ${{ github.token }}
-                  LISTING: ${{ runner.temp }}/mirrored-schemas
-              run: |
-                  mkdir -p "$LISTING"
-                  gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci-backend-schema-mirror.yml/runs?branch=master&event=schedule&status=success&per_page=12" > "$LISTING/runs.json"
-                  jq -r '.workflow_runs[].id' "$LISTING/runs.json" | xargs -P 6 -n 1 sh -c \
-                      'gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/artifacts?per_page=100" > "$LISTING/artifacts-$1.json"' sh
-
-            - name: Select master schema artifact
-              id: schema-artifact
-              if: steps.schema-listing.outcome == 'success'
-              continue-on-error: true
-              timeout-minutes: 3
-              env:
-                  LISTING: ${{ runner.temp }}/mirrored-schemas
-              run: >-
-                  python .github/scripts/master_schema_cache.py
-                  --repository . --epoch "$SCHEMA_CACHE_EPOCH"
-                  select-artifact --listing "$LISTING"
-
-            - name: Download master schema artifact
-              id: schema-download
-              if: steps.schema-artifact.outputs.artifact_id != ''
-              continue-on-error: true
-              timeout-minutes: 3
+              timeout-minutes: 1
               uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
               with:
-                  artifact-ids: ${{ steps.schema-artifact.outputs.artifact_id }}
-                  run-id: ${{ steps.schema-artifact.outputs.run_id }}
-                  github-token: ${{ github.token }}
+                  name: master-schema-fallback
+                  path: ${{ runner.temp }}/master-schema
+
+            - name: Wait for the master schema fallback
+              id: schema-fallback-wait
+              if: steps.schema-fallback.outcome == 'failure'
+              run: sleep 45
+
+            - name: Download master schema fallback after the wait
+              id: schema-fallback-retry
+              if: steps.schema-fallback-wait.outcome == 'success'
+              continue-on-error: true
+              timeout-minutes: 1
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  name: master-schema-fallback
                   path: ${{ runner.temp }}/master-schema
 
             - name: Prime posthog from cached schema
@@ -857,17 +934,17 @@ jobs:
               # workspace by anything else is never read.
               # MCP integration tests hit the live posthog DB, not test_posthog — that's
               # the only deviation from ci-backend.yml's equivalent step.
-              if: steps.schema-key.outputs.key != '' && ((steps.schema-cache.outputs.cache-matched-key != '' && steps.validate-schema.outputs.kept != 'false') || steps.schema-download.outcome == 'success')
+              if: steps.schema-key.outputs.key != '' && ((steps.schema-cache.outputs.cache-matched-key != '' && steps.validate-schema.outputs.kept != 'false') || steps.schema-fallback.outcome == 'success' || steps.schema-fallback-retry.outcome == 'success')
               env:
                   TARGET_DB: posthog
-                  DOWNLOAD: ${{ steps.schema-download.outcome }}
+                  FALLBACK: ${{ steps.schema-fallback.outcome == 'success' || steps.schema-fallback-retry.outcome == 'success' }}
               run: |
                   dump=schema.sql.gz
-                  if [ "$DOWNLOAD" = success ]; then
+                  if [ "$FALLBACK" = true ]; then
                       dump="$RUNNER_TEMP/master-schema/schema.sql.gz"
                   fi
                   if [ ! -f "$dump" ]; then
-                      echo "::warning::The restored schema dump is missing — manage.py migrate will run from scratch"
+                      echo "::notice::No schema dump to restore — manage.py migrate will run from scratch"
                       exit 0
                   fi
                   mkdir -p .postgres-backups

@@ -624,6 +624,80 @@ jobs:
                   path: /tmp/spec-selection.json
                   if-no-files-found: ignore
 
+    # Finds the newest master schema dump that the playwright job's checkout can migrate forward
+    # from, for when both exact schema cache keys miss, and hands it over as an artifact of this run.
+    # A job of its own so that the token that lists and downloads the mirror's artifacts reaches only
+    # master's copy of the selection script and pinned actions, never pull request code. Nothing waits
+    # on it: it starts with select-specs and finishes before playwright reaches its restore step.
+    master-schema-fallback:
+        name: Find master schema fallback
+        needs: [changes]
+        if: needs.changes.outputs.shouldRun == 'true'
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        timeout-minutes: 5
+        permissions:
+            contents: read
+            actions: read
+        steps:
+            # Only master code runs in this job, so the checkout keeps its credentials: the selection
+            # fetches single commits and blobs, and a private copy of the repository refuses an
+            # anonymous fetch.
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  ref: master
+                  filter: blob:none
+                  sparse-checkout: .github/scripts/master_schema_cache.py
+                  sparse-checkout-cone-mode: false
+
+            - name: Select master schema artifact
+              id: select
+              continue-on-error: true
+              timeout-minutes: 3
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+                  # Keep in sync with SCHEMA_CACHE_EPOCH in .depot/workflows/ci-backend.yml.
+                  SCHEMA_CACHE_EPOCH: v2
+              run: >-
+                  python3 .github/scripts/master_schema_cache.py
+                  --repository . --epoch "$SCHEMA_CACHE_EPOCH"
+                  select-artifact --revision "$REVISION"
+
+            - name: Download master schema artifact
+              id: download
+              if: steps.select.outputs.artifact_id != ''
+              continue-on-error: true
+              timeout-minutes: 2
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  artifact-ids: ${{ steps.select.outputs.artifact_id }}
+                  run-id: ${{ steps.select.outputs.run_id }}
+                  github-token: ${{ github.token }}
+                  path: ${{ runner.temp }}/master-schema-fallback
+
+            # The playwright job tells a finished lookup from a pending one by this artifact, so it is
+            # uploaded even when there is no dump to hand over.
+            - name: Record the selection
+              if: ${{ !cancelled() }}
+              env:
+                  DOWNLOAD: ${{ steps.download.outcome }}
+                  SOURCE: ${{ steps.select.outputs.source }}
+              run: |
+                  mkdir -p "$RUNNER_TEMP/master-schema-fallback"
+                  if [ "$DOWNLOAD" != success ] || ! gunzip -t "$RUNNER_TEMP/master-schema-fallback/schema.sql.gz"; then
+                      rm -f "$RUNNER_TEMP/master-schema-fallback/schema.sql.gz"
+                      SOURCE=none
+                  fi
+                  echo "$SOURCE" > "$RUNNER_TEMP/master-schema-fallback/source"
+
+            - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              if: ${{ !cancelled() }}
+              with:
+                  name: master-schema-fallback
+                  path: ${{ runner.temp }}/master-schema-fallback
+                  retention-days: 1
+                  overwrite: true
+
     playwright:
         name: Playwright E2E tests
         needs: [changes, select-specs]
@@ -645,7 +719,6 @@ jobs:
         permissions:
             contents: read
             pull-requests: write
-            actions: read # the master schema artifact fallback
         outputs:
             # Wall-clock of the test step, for the CI-minutes-saved telemetry.
             test_seconds: ${{ steps.playwright-tests.outputs.test_seconds }}
@@ -927,50 +1000,34 @@ jobs:
                   restore-keys: |
                       ${{ needs.changes.outputs.schema_cache_key }}
 
-            - name: List mirrored master schema dumps
+            - name: Download master schema fallback
               # Both exact keys miss right after a migration lands on master, until ci-backend
-              # re-dumps. This step and the next two restore the newest master dump that the checkout
-              # can migrate forward from, out of the recent scheduled runs of ci-backend-schema-mirror.yml.
-              # The token reaches only this step and the download action, because the selection runs a
-              # script from the checkout. A miss, an error or a timeout leaves the prime step below
-              # skipped, and the migrate step runs the full history.
-              id: schema-listing
+              # re-dumps. The master-schema-fallback job then supplies, as an artifact of this run,
+              # the newest master dump that this checkout can migrate forward from. It starts
+              # alongside this job, so it has usually finished by now; if not, the next step waits
+              # once and tries again. A miss leaves the migrate step below to run the full history.
+              id: schema-fallback
               if: steps.schema-cache.outputs.cache-matched-key == ''
               continue-on-error: true
-              timeout-minutes: 2
-              env:
-                  GH_TOKEN: ${{ github.token }}
-                  LISTING: ${{ runner.temp }}/mirrored-schemas
-              run: |
-                  mkdir -p "$LISTING"
-                  gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci-backend-schema-mirror.yml/runs?branch=master&event=schedule&status=success&per_page=12" > "$LISTING/runs.json"
-                  jq -r '.workflow_runs[].id' "$LISTING/runs.json" | xargs -P 6 -n 1 sh -c \
-                      'gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/artifacts?per_page=100" > "$LISTING/artifacts-$1.json"' sh
-
-            - name: Select master schema artifact
-              id: schema-artifact
-              if: steps.schema-listing.outcome == 'success'
-              continue-on-error: true
-              timeout-minutes: 3
-              env:
-                  LISTING: ${{ runner.temp }}/mirrored-schemas
-                  # Keep in sync with SCHEMA_CACHE_EPOCH in .depot/workflows/ci-backend.yml.
-                  SCHEMA_CACHE_EPOCH: v2
-              run: >-
-                  python .github/scripts/master_schema_cache.py
-                  --repository . --epoch "$SCHEMA_CACHE_EPOCH"
-                  select-artifact --listing "$LISTING"
-
-            - name: Download master schema artifact
-              id: schema-download
-              if: steps.schema-artifact.outputs.artifact_id != ''
-              continue-on-error: true
-              timeout-minutes: 3
+              timeout-minutes: 1
               uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
               with:
-                  artifact-ids: ${{ steps.schema-artifact.outputs.artifact_id }}
-                  run-id: ${{ steps.schema-artifact.outputs.run_id }}
-                  github-token: ${{ github.token }}
+                  name: master-schema-fallback
+                  path: ${{ runner.temp }}/master-schema
+
+            - name: Wait for the master schema fallback
+              id: schema-fallback-wait
+              if: steps.schema-fallback.outcome == 'failure'
+              run: sleep 45
+
+            - name: Download master schema fallback after the wait
+              id: schema-fallback-retry
+              if: steps.schema-fallback-wait.outcome == 'success'
+              continue-on-error: true
+              timeout-minutes: 1
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  name: master-schema-fallback
                   path: ${{ runner.temp }}/master-schema
 
             - name: Prime posthog_e2e_test from cached schema
@@ -984,17 +1041,17 @@ jobs:
               # step below runs the full history.
               # Only a restore that reported success primes the database: a dump left in the
               # workspace by anything else is never read.
-              if: steps.schema-cache.outputs.cache-matched-key != '' || steps.schema-download.outcome == 'success'
+              if: steps.schema-cache.outputs.cache-matched-key != '' || steps.schema-fallback.outcome == 'success' || steps.schema-fallback-retry.outcome == 'success'
               env:
                   TARGET_DB: posthog_e2e_test
-                  DOWNLOAD: ${{ steps.schema-download.outcome }}
+                  FALLBACK: ${{ steps.schema-fallback.outcome == 'success' || steps.schema-fallback-retry.outcome == 'success' }}
               run: |
                   dump=schema.sql.gz
-                  if [ "$DOWNLOAD" = success ]; then
+                  if [ "$FALLBACK" = true ]; then
                       dump="$RUNNER_TEMP/master-schema/schema.sql.gz"
                   fi
                   if [ ! -f "$dump" ]; then
-                      echo "::warning::The restored schema dump is missing — the migrate step below runs the full history"
+                      echo "::notice::No schema dump to restore — the migrate step below runs the full history"
                       exit 0
                   fi
                   mkdir -p .postgres-backups

@@ -1046,18 +1046,17 @@ const LABEL_REMOVAL_EXPECTATIONS: StepExpectation[] = [
 
 const STEP_EXPECTATIONS: StepExpectation[] = [
     ...[
-        { name: 'schema cache hit', matched: 'posthog-schema-mig-v2-hit', artifact: '', listing: false, prime: true },
-        { name: 'schema cache miss, no usable artifact', matched: '', artifact: '', listing: true, prime: false },
-        { name: 'schema cache miss, artifact downloaded', matched: '', artifact: '9001', listing: true, prime: true },
+        { name: 'schema cache hit', matched: 'posthog-schema-mig-v2-hit', first: null, retry: null, prime: true },
+        { name: 'schema cache miss, fallback ready', matched: '', first: 'success', retry: null, prime: true },
         {
-            name: 'schema cache miss, download failed',
+            name: 'schema cache miss, fallback after the wait',
             matched: '',
-            artifact: '9001',
-            download: 'failure' as const,
-            listing: true,
-            prime: false,
+            first: 'failure',
+            retry: 'success',
+            prime: true,
         },
-    ].flatMap(({ name, matched, artifact, download, listing, prime }): StepExpectation[] => {
+        { name: 'schema cache miss, no fallback', matched: '', first: 'failure', retry: 'failure', prime: false },
+    ].flatMap(({ name, matched, first, retry, prime }): StepExpectation[] => {
         const scenario: Scenario = {
             name,
             github: E2E_DISPATCH.github,
@@ -1065,14 +1064,22 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 ...E2E_DISPATCH.steps,
                 playwright: {
                     'schema-cache': { outputs: { 'cache-matched-key': matched } },
-                    'schema-artifact': { outputs: artifact ? { artifact_id: artifact, run_id: '100' } : {} },
-                    'schema-download': { outcome: download ?? 'success' },
+                    'schema-fallback': { outcome: (first ?? 'success') as 'success' | 'failure' },
+                    'schema-fallback-retry': { outcome: (retry ?? 'success') as 'success' | 'failure' },
                 },
             },
         }
+        const expectation = (step: string, runs: boolean): StepExpectation => ({
+            file: 'ci-e2e-playwright.yml',
+            job: 'playwright',
+            step,
+            scenario,
+            runs,
+        })
         return [
-            { file: 'ci-e2e-playwright.yml', job: 'playwright', step: 'schema-listing', scenario, runs: listing },
-            { file: 'ci-e2e-playwright.yml', job: 'playwright', step: 'prime-schema', scenario, runs: prime },
+            expectation('schema-fallback', first !== null),
+            expectation('schema-fallback-wait', first === 'failure'),
+            expectation('prime-schema', prime),
         ]
     }),
     ...[
@@ -1080,43 +1087,43 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
             name: 'exact schema hit',
             matched: 'posthog-schema-mig-v2-hit',
             kept: '',
-            artifact: '',
-            listing: false,
+            first: null,
+            retry: null,
             prime: true,
         },
         {
             name: 'kept hourly fallback',
             matched: 'posthog-schema-master-old',
             kept: 'true',
-            artifact: '',
-            listing: false,
+            first: null,
+            retry: null,
             prime: true,
         },
         {
-            name: 'discarded hourly fallback, no usable artifact',
+            name: 'discarded hourly fallback, fallback ready',
             matched: 'posthog-schema-master-old',
             kept: 'false',
-            artifact: '',
-            listing: true,
+            first: 'success',
+            retry: null,
+            prime: true,
+        },
+        {
+            name: 'discarded hourly fallback, no fallback',
+            matched: 'posthog-schema-master-old',
+            kept: 'false',
+            first: 'failure',
+            retry: 'failure',
             prime: false,
         },
         {
-            name: 'discarded hourly fallback, artifact downloaded',
-            matched: 'posthog-schema-master-old',
-            kept: 'false',
-            artifact: '9001',
-            listing: true,
-            prime: true,
-        },
-        {
-            name: 'schema cache miss, no usable artifact',
+            name: 'schema cache miss, fallback after the wait',
             matched: '',
             kept: '',
-            artifact: '',
-            listing: true,
-            prime: false,
+            first: 'failure',
+            retry: 'success',
+            prime: true,
         },
-    ].flatMap(({ name, matched, kept, artifact, listing, prime }): StepExpectation[] => {
+    ].flatMap(({ name, matched, kept, first, retry, prime }): StepExpectation[] => {
         const scenario: Scenario = {
             name,
             github: schedule(),
@@ -1131,13 +1138,22 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                     },
                     'schema-cache': { outputs: { 'cache-matched-key': matched } },
                     'validate-schema': { outputs: kept ? { kept } : {} },
-                    'schema-artifact': { outputs: artifact ? { artifact_id: artifact, run_id: '100' } : {} },
+                    'schema-fallback': { outcome: (first ?? 'success') as 'success' | 'failure' },
+                    'schema-fallback-retry': { outcome: (retry ?? 'success') as 'success' | 'failure' },
                 },
             },
         }
+        const expectation = (step: string, runs: boolean): StepExpectation => ({
+            file: 'ci-mcp.yml',
+            job: 'integration-tests',
+            step,
+            scenario,
+            runs,
+        })
         return [
-            { file: 'ci-mcp.yml', job: 'integration-tests', step: 'schema-listing', scenario, runs: listing },
-            { file: 'ci-mcp.yml', job: 'integration-tests', step: 'prime-schema', scenario, runs: prime },
+            expectation('schema-fallback', first !== null),
+            expectation('schema-fallback-wait', first === 'failure'),
+            expectation('prime-schema', prime),
         ]
     }),
     ...[
@@ -2718,6 +2734,7 @@ describe('CI workflow run plans', () => {
             expect(plan.jobs[job]?.result, job).toBe(unitRuns ? 'success' : 'skipped')
         }
         expect(plan.jobs['integration-tests']?.result).toBe(integrationRuns ? 'success' : 'skipped')
+        expect(plan.jobs['master-schema-fallback']?.result).toBe(integrationRuns ? 'success' : 'skipped')
         // The gate must still read a failed integration run when only mcp-backend matched,
         // or a backend change that breaks MCP passes the merge queue green.
         const needs = Object.fromEntries(
@@ -3102,21 +3119,55 @@ ${script}
 })
 
 describe('master schema artifact fallback', () => {
-    // The selection runs a script from the checkout, so the listing step and the pinned download
-    // action are the only steps that receive the token.
-    it.each([
+    const fallbacks = [
         ['ci-e2e-playwright.yml', 'playwright'],
         ['ci-mcp.yml', 'integration-tests'],
-    ])('%s runs master_schema_cache.py without a token', (file, job) => {
-        const scriptSteps = flattenSteps(workflow(file).jobs[job]?.steps).filter((step) =>
-            String(step.run ?? '').includes('master_schema_cache.py')
+    ] as const
+
+    it.each(fallbacks)('%s looks the dump up in a job that runs no pull request code', (file) => {
+        const job = workflow(file).jobs['master-schema-fallback']
+        const steps = flattenSteps(job?.steps)
+        expect((job as { permissions?: unknown } | undefined)?.permissions).toEqual({
+            contents: 'read',
+            actions: 'read',
+        })
+        expect(steps[0]?.with?.ref).toBe('master')
+        for (const step of steps) {
+            const uses = String(step.uses ?? '')
+            expect(uses === '' || /@[0-9a-f]{40}$/.test(uses), uses).toBe(true)
+        }
+    })
+
+    it.each(fallbacks)('%s %s takes the dump without a token and without waiting on the lookup', (file, testJob) => {
+        const job = workflow(file).jobs[testJob]
+        const needs = [job?.needs ?? []].flat()
+        expect(needs).not.toContain('master-schema-fallback')
+        const downloads = flattenSteps(job?.steps).filter((step) => step.with?.name === 'master-schema-fallback')
+        expect(downloads.map((step) => step.id)).toEqual(['schema-fallback', 'schema-fallback-retry'])
+        expect(downloads.filter((step) => step.with?.['github-token'] !== undefined)).toEqual([])
+    })
+
+    it.each(fallbacks)('%s %s keeps the token out of its checkout', (file, testJob) => {
+        const checkouts = flattenSteps(workflow(file).jobs[testJob]?.steps).filter((step) =>
+            String(step.uses ?? '').startsWith('actions/checkout@')
         )
-        expect(scriptSteps.map((step) => step.id)).toContain('schema-artifact')
-        expect(
-            scriptSteps
-                .filter((step) => /github\.token|secrets\./.test(JSON.stringify(step.env ?? {})))
-                .map((step) => step.id)
-        ).toEqual([])
+        expect(checkouts.length).toBeGreaterThan(0)
+        for (const checkout of checkouts) {
+            expect(checkout.with?.['persist-credentials']).toBe(false)
+        }
+    })
+
+    it.each([
+        ['shouldRun', 'true', 'success'],
+        ['nothing to run', 'false', 'skipped'],
+    ])('the E2E lookup follows playwright on %s', (_name, shouldRun, result) => {
+        const plan = planWorkflow(workflow('ci-e2e-playwright.yml'), {
+            ...E2E_DISPATCH,
+            steps: { changes: { ...E2E_DISPATCH.steps?.changes, decide: { outputs: { shouldRun } } } },
+        })
+        expect(plan.errors).toEqual([])
+        expect(plan.jobs.playwright?.result).toBe(result)
+        expect(plan.jobs['master-schema-fallback']?.result).toBe(result)
     })
 })
 
