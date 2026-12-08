@@ -4,9 +4,12 @@ import { decodeParams, router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
+import { signedInAccountsLogic } from 'lib/components/Account/signedInAccountsLogic'
 import { timeSensitiveAuthenticationLogic } from 'lib/components/TimeSensitiveAuthentication/timeSensitiveAuthenticationLogic'
+import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { apiStatusLogic } from 'lib/logic/apiStatusLogic'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { scopeGroupsStartOpen } from 'lib/oauthScopeRows'
 import { DEFAULT_OAUTH_SCOPES, type ScopeAccessLevel, scopeGroupLevel, scopeGroupTooltip } from 'lib/scopes'
 import { userLogic } from 'scenes/userLogic'
@@ -17,6 +20,12 @@ import { initKeaTests } from '~/test/init'
 import { AppContext } from '~/types'
 
 import { SETUP_STEP_TIMEOUT_MS, describeOAuthError, oauthAuthorizeLogic } from './oauthAuthorizeLogic'
+
+// A real BroadcastChannel reaches every channel in the Jest worker, including pages that other test files left mounted.
+jest.mock('lib/utils/accountChangeChannel', () => ({
+    broadcastAccountChange: jest.fn(),
+    listenForAccountChange: () => () => {},
+}))
 
 describe('oauthAuthorizeLogic', () => {
     let logic: ReturnType<typeof oauthAuthorizeLogic.build>
@@ -852,6 +861,64 @@ describe('oauthAuthorizeLogic', () => {
                 expect.objectContaining({ choice: 'different_account' }),
                 { send_instantly: true }
             )
+        })
+
+        it.each([
+            [
+                'another signed-in account switches to it and loads the request',
+                'signed_in_account' as const,
+                CONTINUE_PATH,
+            ],
+            [
+                'a different account sets this one aside and opens the login form for the request',
+                'different_account' as const,
+                `/login?next=${encodeURIComponent(CONTINUE_PATH)}&add_account=true`,
+            ],
+        ])('choosing %s', async (_, choice, expectedUrl) => {
+            const parked = {
+                id: 'parked',
+                email: 'other@example.com',
+                first_name: '',
+                last_name: '',
+                is_current: false,
+            }
+            useMocks({
+                get: {
+                    '/api/login/accounts/': () => [
+                        200,
+                        {
+                            accounts: [
+                                { ...parked, id: 'current', email: 'current@example.com', is_current: true },
+                                parked,
+                            ],
+                            max_accounts: 3,
+                        },
+                    ],
+                },
+                post: { '/api/login/accounts/switch/': () => [204], '/api/login/accounts/add/': () => [204] },
+            })
+            featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.ACCOUNT_SWITCHING], {
+                [FEATURE_FLAGS.ACCOUNT_SWITCHING]: true,
+            })
+            const originalLocation = window.location
+            const replace = jest.fn()
+            Object.defineProperty(window, 'location', { value: { ...originalLocation, replace }, configurable: true })
+
+            try {
+                await expectLogic(signedInAccountsLogic, () => {
+                    router.actions.push('/oauth/authorize', { client_id: 'abc', prompt: 'select_account' })
+                    signedInAccountsLogic.actions.loadSignedInAccounts()
+                }).toDispatchActions(['loadSignedInAccountsSuccess'])
+                expect(logic.values.chooserAccounts.map((account) => account.id)).toEqual(['current', 'parked'])
+
+                await expectLogic(signedInAccountsLogic, () => {
+                    logic.actions.chooseAccount(choice, parked)
+                }).toFinishAllListeners()
+
+                expect(replace).toHaveBeenCalledWith(expectedUrl)
+            } finally {
+                Object.defineProperty(window, 'location', { value: originalLocation, configurable: true })
+            }
         })
     })
 

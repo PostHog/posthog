@@ -424,11 +424,14 @@ First-party apps, the toolbar among them, and automatic approval issue a code wi
 
 `/oauth/authorize/` authorizes the account the browser is signed in to. A client that wants the person to pick the account can send `prompt=select_account`. Both discovery documents list the value in `prompt_values_supported`, and a client should send it only when it finds it there.
 
-- A signed-in person sees a chooser before any consent, with **Continue with this account** and **Use a different account**. The second one signs out through the `/logout` form, and the login screen comes next.
+- A signed-in person sees a chooser before any consent. It lists the accounts signed in on this browser, with the current one marked, and ends with **Use a different account**. This is the account list that OpenID Connect describes for `select_account`.
+- Choosing the current account continues the request. Choosing another one switches the browser to it through `/api/login/accounts/switch/` first.
+- **Use a different account** sets the current account aside through `/api/login/accounts/add/` and opens the login screen with the request as `next`. The account stays signed in on the browser. Without the `account-switching` flag, or with the browser at its account limit, it signs out through the `/logout` form instead, and the chooser says so.
+- A signed-out visitor whose browser has accounts set aside sees those accounts on the login screen and can continue as one of them.
 - Both choices, and the login of a signed-out visitor, load the same request without the `select_account` token. The server builds that path, keeps every other parameter as the client sent it, and keeps the other `prompt` values. So the chooser shows at most once in a flow.
 - The chooser comes after the request is validated, and it never issues a code. A request whose `prompt` also has `none` or `login` does not show it.
 - The chooser sets the pending-connection cookie, so the login screen after **Use a different account** names the application.
-- The server captures `oauth_account_selection_shown` with the usual client properties. The page captures `oauth_account_selection_chosen` with `choice` (`current_account` or `different_account`) and `client_name`. `oauth_authorization_requested` fires on the request after the chooser, once per flow.
+- The server captures `oauth_account_selection_shown` with the usual client properties. The page captures `oauth_account_selection_chosen` with `choice` (`current_account`, `signed_in_account` or `different_account`) and `client_name`. `oauth_authorization_requested` fires on the request after the chooser, once per flow.
 
 ## Endpoints
 

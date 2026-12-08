@@ -6,10 +6,11 @@ import userEvent from '@testing-library/user-event'
 import { useEffect, useRef } from 'react'
 
 import { timeSensitiveAuthenticationLogic } from 'lib/components/TimeSensitiveAuthentication/timeSensitiveAuthenticationLogic'
+import { FEATURE_FLAGS } from 'lib/constants'
 import { App } from 'scenes/App'
 import { urls } from 'scenes/urls'
 
-import { mswDecorator } from '~/mocks/browser'
+import { mswDecorator, useStorybookMocks } from '~/mocks/browser'
 import preflightJson from '~/mocks/fixtures/_preflight.json'
 
 // Every story shares one server-injected app context, so a key a story writes outlives it.
@@ -231,10 +232,43 @@ const withAccountSelection: Decorator = function AccountSelectionDecorator(Story
     return <Story />
 }
 
+const withParkedAccount: Decorator = function ParkedAccountDecorator(Story): JSX.Element {
+    useAppContextOverride(['has_parked_accounts'], (appContext) => {
+        appContext.has_parked_accounts = true
+    })
+    useStorybookMocks({
+        get: {
+            '/api/login/accounts/': {
+                accounts: [
+                    { id: 'current', email: 'test@posthog.com', first_name: 'Test', last_name: '', is_current: true },
+                    { id: 'work', email: 'jane@example.com', first_name: 'Jane', last_name: 'Doe', is_current: false },
+                ],
+                max_accounts: 3,
+            },
+        },
+    })
+    return <Story />
+}
+
 export const AccountSelection: Story = {
     decorators: [withContentSceneHeight, withAccountSelection, withOAuthApplication({ required_scopes: [] })],
     render: () => <App />,
     parameters: { ...authorizeParameters('openid email'), testOptions: { snapshotBrowsers: [] } },
+}
+
+export const AccountSelectionWithSignedInAccounts: Story = {
+    decorators: [
+        withContentSceneHeight,
+        withAccountSelection,
+        withParkedAccount,
+        withOAuthApplication({ required_scopes: [] }),
+    ],
+    render: () => <App />,
+    parameters: {
+        ...authorizeParameters('openid email'),
+        featureFlags: [FEATURE_FLAGS.ACCOUNT_SWITCHING],
+        testOptions: { snapshotBrowsers: [] },
+    },
 }
 
 export const NoOrganization: Story = {
