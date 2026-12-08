@@ -172,6 +172,7 @@ __all__ = [
     "masked_stat_columns_by_table",
     "schema_projection_revision",
     "team_warehouse_projection_revision",
+    "visible_stat_columns_by_table",
 ]
 
 # GitHub multi-repo source helpers live in ``github_warehouse_repos`` and pull the source
@@ -1138,18 +1139,20 @@ def list_column_statistics(team_id: int) -> list[contracts.ColumnStatistics]:
     """Every column profile for a team, for describing warehouse tables in a query schema."""
     rows = list(
         _WarehouseColumnStatistics.objects.for_team(team_id).values_list(
-            "table_id", "column_name", "null_fraction", "min_value", "max_value"
+            "table_id", "column_name", "null_fraction", "min_value", "max_value", "computed_at"
         )
     )
     if not rows:
         return []
-    from products.warehouse_sources.backend.temporal.data_imports.naming_convention import fold_column_name
 
-    masked_by_table = masked_stat_columns_by_table(team_id, {table_id for table_id, *_ in rows})
+    excluded_pairs, masked_pairs = visible_stat_columns_by_table(
+        team_id, [(table_id, column_name, computed_at) for table_id, column_name, _, _, _, computed_at in rows]
+    )
     result: list[contracts.ColumnStatistics] = []
-    for table_id, column_name, null_fraction, min_value, max_value in rows:
-        masked = masked_by_table.get(table_id)
-        if masked and fold_column_name(column_name) in masked:
+    for table_id, column_name, null_fraction, min_value, max_value, _computed_at in rows:
+        if (table_id, column_name) in excluded_pairs:
+            continue
+        if (table_id, column_name) in masked_pairs:
             min_value = None
             max_value = None
         result.append(
@@ -1234,13 +1237,12 @@ def warehouse_table_lookup_names(team_id: int, table_id: UUID) -> set[str]:
 
 
 def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.TableMaskRebuildState]:
-    """Tables (including CDC history companions) with a pending mask rebuild or invalidation timestamp."""
+    """Tables (including surviving CDC history and retained tables after schema deletion) with pending masks or invalidation timestamps."""
     from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import registered_history_table
 
-    schemas = (
+    schemas = list(
         _ExternalDataSchema.objects.filter(
             team_id=team_id,
-            deleted=False,
             sync_type_config__has_any_keys=[
                 "mask_rebuild_pending",
                 "history_pending_masks_by_table_id",
@@ -1249,11 +1251,11 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.
             ],
         )
         .select_related("source")
-        .only("id", "team_id", "name", "table_id", "sync_type_config", "source")
+        .only("id", "team_id", "name", "deleted", "table_id", "sync_type_config", "source")
     )
 
-    result: list[contracts.TableMaskRebuildState] = []
-    seen_pairs: set[tuple[UUID, UUID]] = set()
+    pending_entries: list[tuple[UUID, bool, dict[UUID, bool], datetime | None]] = []
+    deleted_candidate_table_ids: set[UUID] = set()
     for schema in schemas:
         config = schema.sync_type_config
         if not isinstance(config, dict):
@@ -1285,6 +1287,18 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.
         table_entries: dict[UUID, bool] = {}
         if schema.table_id is not None:
             table_entries[schema.table_id] = pending or schema.table_id in pending_history_table_ids
+        raw_history_id = config.get("history_table_id")
+        if isinstance(raw_history_id, str):
+            try:
+                parsed_history_id = UUID(raw_history_id)
+            except ValueError:
+                parsed_history_id = None
+            if parsed_history_id is not None:
+                table_entries[parsed_history_id] = (
+                    table_entries.get(parsed_history_id, False)
+                    or pending
+                    or parsed_history_id in pending_history_table_ids
+                )
         if history_table is not None:
             table_entries[history_table.id] = (
                 table_entries.get(history_table.id, False) or pending or history_table.id in pending_history_table_ids
@@ -1303,13 +1317,33 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.
                 )
         for pending_table_id in pending_history_table_ids:
             table_entries[pending_table_id] = True
+        is_deleted = bool(schema.deleted)
+        if is_deleted:
+            deleted_candidate_table_ids.update(table_entries.keys())
+        pending_entries.append((schema.id, is_deleted, table_entries, rebuilt_at))
+
+    live_deleted_table_ids: set[UUID] = (
+        set(
+            _DataWarehouseTable.objects.filter(team_id=team_id, id__in=deleted_candidate_table_ids)
+            .exclude(deleted=True)
+            .values_list("id", flat=True)
+        )
+        if deleted_candidate_table_ids
+        else set()
+    )
+
+    result: list[contracts.TableMaskRebuildState] = []
+    seen_pairs: set[tuple[UUID, UUID]] = set()
+    for schema_id, is_deleted, table_entries, rebuilt_at in pending_entries:
         for table_id, table_pending in table_entries.items():
-            pair = (schema.id, table_id)
+            if is_deleted and table_id not in live_deleted_table_ids:
+                continue
+            pair = (schema_id, table_id)
             if pair not in seen_pairs:
                 seen_pairs.add(pair)
                 result.append(
                     contracts.TableMaskRebuildState(
-                        schema_id=schema.id, table_id=table_id, pending=table_pending, rebuilt_at=rebuilt_at
+                        schema_id=schema_id, table_id=table_id, pending=table_pending, rebuilt_at=rebuilt_at
                     )
                 )
     return result
@@ -1383,6 +1417,18 @@ def masked_stat_columns_by_table(team_id: int, table_ids: Collection[UUID]) -> d
     )
 
     return _masked_stat_columns_by_table(team_id, table_ids)
+
+
+def visible_stat_columns_by_table(
+    team_id: int,
+    stat_rows: Sequence[tuple[UUID, str, datetime | None]],
+) -> tuple[set[tuple[UUID, str]], set[tuple[UUID, str]]]:
+    """Return ``(excluded_pairs, masked_pairs)`` of ``(table_id, column_name)`` for stored column statistics."""
+    from products.warehouse_sources.backend.models.column_statistics import (
+        visible_stat_columns_by_table as _visible_stat_columns_by_table,
+    )
+
+    return _visible_stat_columns_by_table(team_id, stat_rows)
 
 
 _TEAM_PROJECTION_REVISION_CACHE_TTL_SECONDS = 3600

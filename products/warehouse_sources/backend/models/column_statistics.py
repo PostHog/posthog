@@ -1,5 +1,6 @@
 import uuid
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from datetime import datetime
 
 from django.db import models
 
@@ -8,6 +9,7 @@ from posthog.models.utils import CreatedMetaFields, UpdatedMetaFields, UUIDTMode
 
 from products.warehouse_sources.backend.temporal.data_imports.naming_convention import (
     NamingConvention,
+    _shorten_identifier,
     fold_column_name,
 )
 
@@ -77,6 +79,25 @@ class WarehouseColumnStatistics(TeamScopedRootMixin, CreatedMetaFields, UpdatedM
 COLUMN_STATISTICS_NAME_MAX_LENGTH = 400
 
 
+def stat_column_storage_key(column_name: str) -> str:
+    """Exact storage key for WarehouseColumnStatistics.column_name.
+
+    Preserves physical column identity (including multiple leading underscores such as ``__email``
+    or ``___email``) so distinct columns never overwrite one another's statistics row. Names over
+    the DB column limit are deterministically shortened with a hash tag of the raw name.
+    """
+    if len(column_name) <= COLUMN_STATISTICS_NAME_MAX_LENGTH:
+        return column_name
+    return _shorten_identifier(column_name, column_name, COLUMN_STATISTICS_NAME_MAX_LENGTH)
+
+
+def _legacy_stat_column_key(column_name: str) -> str | None:
+    try:
+        return NamingConvention.normalize_identifier(column_name, max_length=COLUMN_STATISTICS_NAME_MAX_LENGTH)
+    except ValueError:
+        return None
+
+
 def folded_stat_column_names(names: Iterable[str]) -> set[str]:
     result: set[str] = set()
     for name in names:
@@ -108,29 +129,191 @@ def clear_masked_column_bounds(
     )
     if not (mapped_exact or unmapped_folded):
         return
+    legacy_masked_keys = {
+        legacy_key
+        for col in mapped_exact
+        if (legacy_key := _legacy_stat_column_key(col)) is not None and legacy_key != stat_column_storage_key(col)
+    }
     statistics = WarehouseColumnStatistics.objects.for_team(team_id).filter(table_id=table_id, has_min_max=True)
     stale = [
         stat_id
         for stat_id, name in statistics.values_list("id", "column_name")
-        if is_storage_column_masked(name, mapped_exact, unmapped_folded)
+        if is_storage_column_masked(name, mapped_exact, unmapped_folded) or name in legacy_masked_keys
     ]
     if stale:
         statistics.filter(id__in=stale).update(min_value=None, max_value=None, has_min_max=False)
 
 
-def delete_stale_column_statistics(team_id: int, table_id: uuid.UUID | None, retained_columns: Iterable[str]) -> None:
-    """Delete stored column statistics for columns no longer selected or present on the table."""
+def delete_stale_column_statistics(
+    team_id: int,
+    table_id: uuid.UUID | None,
+    retained_columns: Iterable[str],
+    *,
+    removed_columns: Iterable[str] | None = None,
+) -> None:
+    """Delete stored column statistics for columns no longer selected or whose legacy key collided with a removed column."""
     if table_id is None:
         return
-    retained = folded_stat_column_names(retained_columns)
+    retained_keys = {stat_column_storage_key(col) for col in retained_columns if isinstance(col, str)}
+    ambiguous_legacy_keys: set[str] = set()
+    for col in removed_columns or ():
+        legacy_key = _legacy_stat_column_key(col)
+        if legacy_key is not None and legacy_key != stat_column_storage_key(col):
+            ambiguous_legacy_keys.add(legacy_key)
     statistics = WarehouseColumnStatistics.objects.for_team(team_id).filter(table_id=table_id)
     stale = [
         stat_id
         for stat_id, name in statistics.values_list("id", "column_name")
-        if fold_column_name(name) not in retained
+        if name not in retained_keys or name in ambiguous_legacy_keys
     ]
     if stale:
         statistics.filter(id__in=stale).delete()
+
+
+def _parse_iso_timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def visible_stat_columns_by_table(
+    team_id: int,
+    stat_rows: Sequence[tuple[uuid.UUID, str, datetime | None]],
+) -> tuple[set[tuple[uuid.UUID, str]], set[tuple[uuid.UUID, str]]]:
+    """Return ``(excluded_pairs, masked_pairs)`` of ``(table_id, column_name)`` for stored column statistics.
+
+    Enforces exact physical column identity against the table's active projection and discards
+    ambiguous legacy rows whose folded key collided with a deselected column (e.g. ``___email``
+    collapsing onto ``_email`` under older profiler keys).
+    """
+    if not stat_rows:
+        return set(), set()
+    from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+    from products.warehouse_sources.backend.models.table import DataWarehouseTable
+
+    table_ids = {table_id for table_id, _, _ in stat_rows}
+    stored_names_by_table: dict[uuid.UUID, set[str]] = {}
+    for table_id, col_name, _ in stat_rows:
+        stored_names_by_table.setdefault(table_id, set()).add(col_name)
+
+    tables = list(DataWarehouseTable.objects.filter(team_id=team_id, id__in=table_ids))
+    if not tables:
+        return set(), set()
+
+    schemas_by_table_id: dict[uuid.UUID, list[ExternalDataSchema]] = {}
+    for schema in (
+        ExternalDataSchema.objects.filter(team_id=team_id, table_id__in=[table.id for table in tables])
+        .exclude(deleted=True)
+        .only("id", "table_id", "enabled_columns", "masked_columns", "sync_type_config", "deleted")
+    ):
+        if schema.table_id is not None:
+            schemas_by_table_id.setdefault(schema.table_id, []).append(schema)
+    unlinked_history = [table for table in tables if table.id not in schemas_by_table_id and table.is_history_table]
+    unlinked_retained = [
+        table for table in tables if table.id not in schemas_by_table_id and not table.is_history_table
+    ]
+    if unlinked_history:
+        for tid, owners in DataWarehouseTable.owning_schemas_by_history_table_id(unlinked_history).items():
+            schemas_by_table_id[tid] = owners
+    if unlinked_retained:
+        for tid, owners in DataWarehouseTable.owning_schemas_by_retained_table_id(unlinked_retained).items():
+            schemas_by_table_id[tid] = owners
+
+    rows_by_table_id: dict[uuid.UUID, list[tuple[str, datetime | None]]] = {}
+    for table_id, col_name, computed_at in stat_rows:
+        rows_by_table_id.setdefault(table_id, []).append((col_name, computed_at))
+
+    excluded_pairs: set[tuple[uuid.UUID, str]] = set()
+    masked_pairs: set[tuple[uuid.UUID, str]] = set()
+
+    for table in tables:
+        table.__dict__["_active_external_data_schemas"] = schemas_by_table_id.get(table.id, [])
+        is_direct = table.external_data_source is not None and table.external_data_source.is_direct_query
+        raw_columns = table.columns or {}
+        projection_rows = [] if is_direct else table._owning_schema_projection_rows()
+        has_selection_restriction = any(
+            (not row.is_deleted or table.external_data_source_id is not None) and row.enabled_columns is not None
+            for row in projection_rows
+        )
+        allowed_columns = (
+            raw_columns if is_direct else table._filter_columns_for_active_selection(raw_columns, projection_rows)
+        )
+        allowed_exact_keys: set[str] | None = (
+            {stat_column_storage_key(col) for col in allowed_columns}
+            if (raw_columns or has_selection_restriction)
+            else None
+        )
+        mask_state = None if is_direct else table._table_mask_state(projection_rows)
+
+        invalidated_at: datetime | None = None
+        mask_rebuilt_at: datetime | None = None
+        all_known_physical: set[str] = {col for col in raw_columns if isinstance(col, str)}
+        for row in projection_rows:
+            inv = _parse_iso_timestamp(row.sync_type_config.get("materialization_invalidated_at"))
+            if inv is not None and (invalidated_at is None or inv > invalidated_at):
+                invalidated_at = inv
+            for key in ("last_mask_rebuild_at", "materialization_invalidated_at"):
+                ts = _parse_iso_timestamp(row.sync_type_config.get(key))
+                if ts is not None and (mask_rebuilt_at is None or ts > mask_rebuilt_at):
+                    mask_rebuilt_at = ts
+            raw_map = row.sync_type_config.get("column_source_names")
+            if isinstance(raw_map, dict):
+                for storage_name in raw_map:
+                    if isinstance(storage_name, str):
+                        all_known_physical.add(storage_name)
+            raw_ambig = row.sync_type_config.get("ambiguous_storage_columns")
+            if isinstance(raw_ambig, list):
+                for storage_name in raw_ambig:
+                    if isinstance(storage_name, str):
+                        all_known_physical.add(storage_name)
+
+        raw_exact_keys = {stat_column_storage_key(col) for col in raw_columns if isinstance(col, str)}
+        deselected_legacy_collisions: dict[str, set[str]] = {}
+        masked_legacy_collisions: dict[str, set[str]] = {}
+        for col in all_known_physical:
+            exact_key = stat_column_storage_key(col)
+            legacy_key = _legacy_stat_column_key(col)
+            if legacy_key is None or legacy_key == exact_key:
+                continue
+            if allowed_exact_keys is not None and exact_key not in allowed_exact_keys:
+                deselected_legacy_collisions.setdefault(legacy_key, set()).add(exact_key)
+            if mask_state is not None and mask_state.is_masked_or_pending(col):
+                masked_legacy_collisions.setdefault(legacy_key, set()).add(exact_key)
+
+        stored_names = stored_names_by_table.get(table.id, set())
+        for col_name, computed_at in rows_by_table_id.get(table.id, ()):
+            if allowed_exact_keys is not None and col_name not in allowed_exact_keys:
+                excluded_pairs.add((table.id, col_name))
+                continue
+            colliding_deselected = deselected_legacy_collisions.get(col_name)
+            if colliding_deselected:
+                all_have_own_rows = colliding_deselected <= stored_names
+                recomputed_cleanly = (
+                    invalidated_at is not None
+                    and computed_at is not None
+                    and computed_at > invalidated_at
+                    and not (colliding_deselected & raw_exact_keys)
+                )
+                if not all_have_own_rows and not recomputed_cleanly:
+                    excluded_pairs.add((table.id, col_name))
+                    continue
+            if mask_state is not None:
+                if mask_state.is_masked_or_pending(col_name):
+                    masked_pairs.add((table.id, col_name))
+                    continue
+                colliding_masked = masked_legacy_collisions.get(col_name)
+                if colliding_masked:
+                    all_have_own_rows = colliding_masked <= stored_names
+                    recomputed_cleanly = (
+                        mask_rebuilt_at is not None and computed_at is not None and computed_at > mask_rebuilt_at
+                    )
+                    if not all_have_own_rows and not recomputed_cleanly:
+                        masked_pairs.add((table.id, col_name))
+
+    return excluded_pairs, masked_pairs
 
 
 def masked_stat_columns_by_table(team_id: int, table_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, set[str]]:

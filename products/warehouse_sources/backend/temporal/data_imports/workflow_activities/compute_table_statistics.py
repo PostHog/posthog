@@ -47,12 +47,12 @@ from products.warehouse_sources.backend.models.column_statistics import (
     WarehouseColumnStatistics,
     clear_masked_column_bounds,
     delete_stale_column_statistics,
+    stat_column_storage_key,
 )
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.models.util import clean_type
-from products.warehouse_sources.backend.temporal.data_imports.naming_convention import NamingConvention
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.db_retry import (
     retry_on_operational_error,
 )
@@ -880,7 +880,7 @@ def _upsert_statistics(
         defaults["full_scan_at"] = now
     WarehouseColumnStatistics.objects.for_team(team.id).update_or_create(
         table=table,
-        column_name=NamingConvention.normalize_identifier(column_name, max_length=COLUMN_NAME_DB_MAX_LENGTH),
+        column_name=stat_column_storage_key(column_name),
         defaults=defaults,
     )
 

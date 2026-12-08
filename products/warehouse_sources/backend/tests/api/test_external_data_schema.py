@@ -8173,6 +8173,124 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert "_email" in legacy_masked_stats[table.id]
         assert "email" in legacy_masked_stats[table.id]
 
+    def test_replacing_only_synced_column_with_unsynced_column_invalidates_materializations(self) -> None:
+        from products.warehouse_sources.backend.models.column_statistics import WarehouseColumnStatistics
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        table = DataWarehouseTable.objects.create(
+            name="postgres_single_col",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/single_col/*",
+            queryable_folder="single_col__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"old_col": {"clickhouse": "Nullable(String)"}},
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="single_col",
+            team=self.team,
+            source=source,
+            table=table,
+            should_sync=False,
+            enabled_columns=["old_col"],
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "old_col", "data_type": "string", "is_nullable": True},
+                        {"name": "unsynced_col", "data_type": "string", "is_nullable": True},
+                    ]
+                }
+            },
+        )
+        WarehouseColumnStatistics.objects.for_team(self.team.pk).create(
+            team=self.team,
+            table=table,
+            column_name="old_col",
+            min_value="secret_a",
+            max_value="secret_z",
+            has_min_max=True,
+        )
+
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.data_modeling_api.invalidate_materializations_for_warehouse_table"
+        ) as mock_invalidate:
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"enabled_columns": ["unsynced_col"]},
+            )
+
+        assert response.status_code == 200, response.json()
+        table.refresh_from_db()
+        schema.refresh_from_db()
+        assert table.columns == {}
+        assert "old_col" not in table.hogql_definition().fields
+        assert not WarehouseColumnStatistics.objects.for_team(self.team.pk).filter(table=table).exists()
+        assert "materialization_invalidated_at" in (schema.sync_type_config or {})
+        assert table.id in {call.args[1] for call in mock_invalidate.call_args_list}
+
+    def test_deleted_schema_retains_mask_rebuild_and_invalidation_guards_for_surviving_tables(self) -> None:
+        from products.warehouse_sources.backend.facade.api import warehouse_table_ids_with_mask_rebuild_state
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        main_table = DataWarehouseTable.objects.create(
+            name="postgres_orders_deleted_guard",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/orders_deleted_guard/*",
+            queryable_folder="orders_deleted_guard__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+            deleted=True,
+        )
+        history_table = DataWarehouseTable.objects.create(
+            name="postgres_orders_deleted_guard_cdc",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/orders_deleted_guard_cdc/*",
+            queryable_folder="orders_deleted_guard_cdc__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        history_table.mark_as_history_table(ph_naming=True)
+        history_table.save(update_fields=["options"])
+        retained_table = DataWarehouseTable.objects.create(
+            name="postgres_orders_deleted_guard_retained",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/orders_deleted_guard_retained/*",
+            queryable_folder="orders_deleted_guard_retained__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        ExternalDataSchema.objects.create(
+            name="orders_deleted_guard",
+            team=self.team,
+            source=source,
+            table=main_table,
+            deleted=True,
+            should_sync=False,
+            sync_type=ExternalDataSchema.SyncType.CDC,
+            sync_type_config={
+                "history_table_id": str(history_table.id),
+                "retained_table_ids": [str(retained_table.id)],
+                "history_pending_masks_by_table_id": {str(history_table.id): ["email"]},
+                "materialization_invalidated_at": "2026-01-01T12:00:00+00:00",
+            },
+        )
+
+        states_by_table = {state.table_id: state for state in warehouse_table_ids_with_mask_rebuild_state(self.team.pk)}
+        assert main_table.id not in states_by_table
+        assert history_table.id in states_by_table
+        assert states_by_table[history_table.id].pending is True
+        assert states_by_table[history_table.id].rebuilt_at is not None
+        assert retained_table.id in states_by_table
+        assert states_by_table[retained_table.id].rebuilt_at is not None
+
     def test_projection_edit_requires_editor_access_on_companion_history_table(self) -> None:
         from products.access_control.backend.facade.user_access_control import UserAccessControl
 

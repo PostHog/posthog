@@ -1,5 +1,4 @@
 import uuid
-from collections.abc import Collection
 from typing import Any
 
 from drf_spectacular.types import OpenApiTypes
@@ -8,13 +7,8 @@ from rest_framework import serializers, viewsets
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 
-from products.warehouse_sources.backend.facade.api import folded_stat_column_names, masked_stat_columns_by_table
-from products.warehouse_sources.backend.facade.models import (
-    DataWarehouseTable,
-    ExternalDataSchema,
-    WarehouseColumnStatistics,
-)
-from products.warehouse_sources.backend.facade.source_management import fold_column_name
+from products.warehouse_sources.backend.facade.api import visible_stat_columns_by_table
+from products.warehouse_sources.backend.facade.models import DataWarehouseTable, WarehouseColumnStatistics
 
 
 class WarehouseColumnStatisticsSerializer(serializers.ModelSerializer):
@@ -79,9 +73,8 @@ class WarehouseColumnStatisticsSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance: WarehouseColumnStatistics) -> dict[str, Any]:
         data = super().to_representation(instance)
-        masked_by_table: dict[uuid.UUID, set[str]] = self.context.get("masked_columns_by_table") or {}
-        masked = masked_by_table.get(instance.table_id)
-        if masked and fold_column_name(instance.column_name) in masked:
+        masked_pairs: set[tuple[uuid.UUID, str]] = self.context.get("masked_stat_pairs") or set()
+        if (instance.table_id, instance.column_name) in masked_pairs:
             data["min_value"] = None
             data["max_value"] = None
             data["has_min_max"] = False
@@ -119,26 +112,6 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
     def list(self, request: Any, *args: Any, **kwargs: Any) -> Any:
         return super().list(request, *args, **kwargs)
 
-    def _allowed_columns_by_table(self, table_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, set[str]]:
-        allowed_by_table: dict[uuid.UUID, set[str]] = {}
-        for table_id, columns in DataWarehouseTable.objects.filter(team_id=self.team_id, id__in=table_ids).values_list(
-            "id", "columns"
-        ):
-            if isinstance(columns, dict) and columns:
-                allowed_by_table[table_id] = folded_stat_column_names(columns.keys())
-
-        schemas = ExternalDataSchema.objects.filter(team_id=self.team_id, table_id__in=table_ids).exclude(deleted=True)
-        for schema in schemas:
-            if schema.table_id is None or schema.enabled_columns is None:
-                continue
-            schema_allowed = folded_stat_column_names(schema.enabled_columns)
-            schema_allowed.update(folded_stat_column_names(schema.primary_key_columns or ()))
-            if schema.incremental_field:
-                schema_allowed.update(folded_stat_column_names((schema.incremental_field,)))
-            existing = allowed_by_table.get(schema.table_id)
-            allowed_by_table[schema.table_id] = existing & schema_allowed if existing is not None else schema_allowed
-        return allowed_by_table
-
     def safely_get_queryset(self, queryset: Any) -> Any:
         # Statistics inherit their table's access: only expose those whose table the user can reach.
         # Applied for every action so retrieve on stats for an inaccessible table 404s through the
@@ -157,24 +130,23 @@ class WarehouseColumnStatisticsViewSet(TeamAndOrgViewSetMixin, viewsets.ReadOnly
                 return queryset.none()
             queryset = queryset.filter(table_id=table_id)
 
-        table_ids = list(queryset.values_list("table_id", flat=True).distinct())
-        self._masked_columns_by_table: dict[uuid.UUID, set[str]] = (
-            masked_stat_columns_by_table(self.team_id, table_ids) if table_ids else {}
+        stat_rows = list(queryset.values_list("id", "table_id", "column_name", "computed_at"))
+        excluded_pairs, masked_pairs = visible_stat_columns_by_table(
+            self.team_id,
+            [(stat_table_id, col_name, computed_at) for _, stat_table_id, col_name, computed_at in stat_rows],
         )
-        if table_ids:
-            allowed_by_table = self._allowed_columns_by_table(table_ids)
-            if allowed_by_table:
-                excluded_ids = [
-                    stat_id
-                    for stat_id, stat_table_id, col_name in queryset.values_list("id", "table_id", "column_name")
-                    if stat_table_id in allowed_by_table
-                    and fold_column_name(col_name) not in allowed_by_table[stat_table_id]
-                ]
-                if excluded_ids:
-                    queryset = queryset.exclude(id__in=excluded_ids)
+        self._masked_stat_pairs: set[tuple[uuid.UUID, str]] = masked_pairs
+        if excluded_pairs:
+            excluded_ids = [
+                stat_id
+                for stat_id, stat_table_id, col_name, _ in stat_rows
+                if (stat_table_id, col_name) in excluded_pairs
+            ]
+            if excluded_ids:
+                queryset = queryset.exclude(id__in=excluded_ids)
         return queryset.order_by(self.ordering)
 
     def get_serializer_context(self) -> dict[str, Any]:
         context = super().get_serializer_context()
-        context["masked_columns_by_table"] = getattr(self, "_masked_columns_by_table", {})
+        context["masked_stat_pairs"] = getattr(self, "_masked_stat_pairs", set())
         return context

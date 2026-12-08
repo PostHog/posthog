@@ -2742,6 +2742,8 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             for table in tables_by_id.values():
                 current_columns = table.columns or {}
                 # A history table also carries its validity and partition columns, which no source column selects.
+                # Use strict projection (fall_back_to_all_columns=False) so replacing the only synced column with
+                # an unsynced column still prunes metadata, drops stale stats, and invalidates downstream models.
                 if table.is_history_table:
                     projected_columns = registered_history_columns(
                         current_columns,
@@ -2749,6 +2751,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                         instance.primary_key_columns,
                         instance.incremental_field,
                         ph_naming=table.has_ph_history_naming,
+                        fall_back_to_all_columns=False,
                         known_source_columns=known_source_columns,
                         column_source_names=column_source_names,
                         ambiguous_storage_columns=ambiguous_storage_columns,
@@ -2759,14 +2762,21 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                         effective_enabled_columns,
                         instance.primary_key_columns,
                         instance.incremental_field,
+                        fall_back_to_all_columns=False,
                         known_source_columns=known_source_columns,
                         column_source_names=column_source_names,
                         ambiguous_storage_columns=ambiguous_storage_columns,
                     )
                 if projected_columns != current_columns:
+                    removed_columns = set(current_columns) - set(projected_columns)
                     table.columns = projected_columns
                     table.save(update_fields=["columns"])
-                    delete_stale_column_statistics(instance.team_id, table.id, projected_columns.keys())
+                    delete_stale_column_statistics(
+                        instance.team_id,
+                        table.id,
+                        projected_columns.keys(),
+                        removed_columns=removed_columns,
+                    )
                     projection_removed_table_ids.add(table.id)
 
         if projection_removed_table_ids:

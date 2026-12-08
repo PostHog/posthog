@@ -153,3 +153,94 @@ class TestWarehouseColumnStatistics(APIBaseTest):
         assert facade_by_name["id"].min_value == "cus_1"
         assert facade_by_name["email"].min_value is None
         assert facade_by_name["email"].max_value is None
+
+    def test_colliding_underscore_stat_keys_preserve_identity_and_discard_ambiguous_legacy_rows(self) -> None:
+        from products.warehouse_sources.backend.facade.api import list_column_statistics
+        from products.warehouse_sources.backend.models.column_statistics import (
+            delete_stale_column_statistics,
+            stat_column_storage_key,
+        )
+
+        assert stat_column_storage_key("_email") == "_email"
+        assert stat_column_storage_key("___email") == "___email"
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type="Postgres")
+        table = DataWarehouseTable.objects.create(
+            name="postgres_contacts_stats",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            external_data_source=source,
+            url_pattern="https://bucket.s3/data/*",
+            columns={
+                "id": {"clickhouse": "String"},
+                "_email": {"clickhouse": "Nullable(String)"},
+                "___email": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        ExternalDataSchema.objects.create(
+            team=self.team,
+            source=source,
+            name="contacts_stats",
+            table=table,
+            enabled_columns=["id", "Email"],
+            should_sync=False,
+            sync_type_config={
+                "column_source_names": {"id": "id", "_email": "Email", "___email": "EMAIL"},
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "Email", "data_type": "string", "is_nullable": True},
+                        {"name": "EMAIL", "data_type": "string", "is_nullable": True},
+                    ]
+                },
+            },
+        )
+        self._make_stat(table, "id", row_count=10, min_value="1", max_value="10", has_min_max=True)
+        # Legacy single row keyed under `_email` when `___email` had no separate row is ambiguous and must be discarded.
+        legacy_alias_stat = self._make_stat(
+            table,
+            "_email",
+            row_count=10,
+            min_value="deselected_min@example.com",
+            max_value="deselected_max@example.com",
+            has_min_max=True,
+        )
+
+        list_response = self.client.get(self._url(f"?table_id={table.id}"))
+        assert list_response.status_code == 200, list_response.json()
+        assert [row["column_name"] for row in list_response.json()["results"]] == ["id"]
+        assert self.client.get(self._url(f"{legacy_alias_stat.id}/")).status_code == 404
+        assert [stat.column_name for stat in list_column_statistics(self.team.pk) if stat.table_id == table.id] == [
+            "id"
+        ]
+
+        # When `___email` has its own exact-keyed row, `___email` is hidden while `_email` is safely served.
+        exact_deselected_stat = self._make_stat(
+            table,
+            "___email",
+            row_count=10,
+            min_value="deselected_min@example.com",
+            max_value="deselected_max@example.com",
+            has_min_max=True,
+        )
+        exact_list = self.client.get(self._url(f"?table_id={table.id}"))
+        assert exact_list.status_code == 200, exact_list.json()
+        assert [row["column_name"] for row in exact_list.json()["results"]] == ["_email", "id"]
+        assert self.client.get(self._url(f"{exact_deselected_stat.id}/")).status_code == 404
+        assert sorted(
+            stat.column_name for stat in list_column_statistics(self.team.pk) if stat.table_id == table.id
+        ) == ["_email", "id"]
+
+        # Deleting stale statistics when `___email` is removed also drops any legacy-colliding `_email` row.
+        delete_stale_column_statistics(
+            self.team.pk,
+            table.id,
+            retained_columns=["id", "_email"],
+            removed_columns=["___email"],
+        )
+        remaining = list(
+            WarehouseColumnStatistics.objects.for_team(self.team.pk)
+            .filter(table=table)
+            .values_list("column_name", flat=True)
+        )
+        assert remaining == ["id"]
