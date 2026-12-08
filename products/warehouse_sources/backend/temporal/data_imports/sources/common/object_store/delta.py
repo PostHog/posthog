@@ -151,9 +151,17 @@ def _sampled_row_bytes(fragment: ds.ParquetFileFragment, leaves: list[int]) -> f
     # leaf index doesn't use. Pre-buffering would load whole column chunks, so it is off.
     reader = pq.ParquetReader()
     reader.open(fragment.open(), metadata=fragment.metadata, buffer_size=DELTA_SAMPLE_BUFFER_BYTES, pre_buffer=False)
-    batches = reader.iter_batches(
-        1, row_groups=list(range(fragment.metadata.num_row_groups)), column_indices=leaves, use_threads=False
-    )
+    # The reader copies the row group list once per leaf, so it gets only the groups the sample can reach.
+    row_groups: list[int] = []
+    reachable_rows = 0
+    for index in range(fragment.metadata.num_row_groups):
+        if reachable_rows >= DELTA_SAMPLE_ROWS:
+            break
+        group_rows = fragment.metadata.row_group(index).num_rows
+        if group_rows:
+            row_groups.append(index)
+            reachable_rows += group_rows
+    batches = reader.iter_batches(1, row_groups=row_groups, column_indices=leaves, use_threads=False)
     rows = 0
     decoded_bytes = 0
     for batch in batches:
