@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 
 import time_machine
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase, override_settings
 
@@ -14,8 +14,10 @@ from parameterized import parameterized
 from prometheus_client import REGISTRY
 from redis import Redis
 from redis.client import Pipeline
+from redis.cluster import NodesManager
 from redis.exceptions import (
     ConnectionError as RedisConnectionError,
+    MovedError,
     RedisClusterException,
     ResponseError,
     TimeoutError as RedisTimeoutError,
@@ -32,6 +34,7 @@ from posthog.quota_migration import (
     _retry_after,
     compare_quota_stores,
     reconcile_secondary_quota_sets,
+    shadow_read_secondary_quota_store,
     snapshot_quota_stores,
 )
 from posthog.quota_redis import clear_quota_redis_clients
@@ -85,7 +88,7 @@ def _read_counts(reader: str) -> dict[str, float]:
             "billing_quota_secondary_operations_total", {"operation": operation, "result": result}
         )
         or 0
-        for result in ("success", "failure", "cooldown")
+        for result in ("success", "failure", "cooldown", "busy")
     }
     comparisons = {
         result if error == "none" else f"{result}_{error}": REGISTRY.get_sample_value(
@@ -99,6 +102,8 @@ def _read_counts(reader: str) -> dict[str, float]:
             ("error", "timeout"),
             ("error", "not_connected"),
             ("error", "cooldown"),
+            ("error", "busy"),
+            ("error", "compare"),
             ("error", "other"),
         ]
     }
@@ -794,6 +799,54 @@ class TestQuotaMigration(SimpleTestCase):
 
     @parameterized.expand(
         [
+            (f"{reader}_{case}", reader, error, answers, batches)
+            for reader, unavailable in [
+                ("get_fresh_team_limited_resources", False),
+                ("get_teams_limited_until", SecondaryQuotaStoreUnavailable),
+            ]
+            for case, error, answers, batches in [
+                ("timeout", RedisTimeoutError("Timeout reading from socket"), [unavailable] * 2, {"node-a.test": 2}),
+                ("moved", MovedError("1 node-b.test:6379"), [unavailable, True], {"node-a.test": 1, "node-b.test": 1}),
+            ]
+        ]
+    )
+    def test_cluster_copy_read_does_not_retry_commands_one_by_one(
+        self,
+        _name: str,
+        reader: str,
+        error: Exception,
+        answers: list[bool | type[Exception]],
+        batches: dict[str, int],
+    ) -> None:
+        owner = ["node-a.test"]
+        nodes: dict[str, Mock] = {}
+
+        def fail(*_args: object, **_kwargs: object) -> None:
+            if isinstance(error, MovedError):
+                owner[0] = "node-b.test"
+            raise error
+
+        def create_redis_node(host: str, port: int, **_kwargs: object) -> Mock:
+            node = nodes.setdefault(host, Mock())
+            node.execute_command.side_effect = lambda *_args: [[0, 16383, [owner[0].encode(), port, b"id"]]]
+            node.parse_response.side_effect = fail if host == "node-a.test" else lambda *_args, **_kwargs: 1900000000.0
+            return node
+
+        with (
+            self.settings(TEST=False, QUOTA_LIMITING_REDIS_CLUSTER_ENABLED=True, QUOTA_LIMITING_REDIS_READ_MODE="live"),
+            patch.object(NodesManager, "create_redis_node", side_effect=create_redis_node),
+            patch("redis.cluster.CommandsParser.initialize"),
+            patch("redis.cluster.CommandsParser.get_keys", side_effect=lambda _connection, *args: [args[1]]),
+        ):
+            first = _answer(reader, "limited")
+            _read_retry_after.clear()
+            assert [first, _answer(reader, "limited")] == answers
+        sent = {host: node.connection.send_packed_command.call_count for host, node in nodes.items()}
+        assert {host: count for host, count in sent.items() if count} == batches
+        assert sum(node.connection.send_command.call_count for node in nodes.values()) == 0
+
+    @parameterized.expand(
+        [
             ("unknown_mode", "Live", COPY_URL, False, "unknown_mode"),
             ("shadow_with_empty_url", "shadow", "", False, "missing_url"),
             ("live_with_empty_url", "live", "", False, "missing_url"),
@@ -927,6 +980,56 @@ class TestQuotaMigration(SimpleTestCase):
             with self.settings(**mode_settings), patch("posthog.quota_migration.monotonic", return_value=now):
                 assert _answer(reader, "limited") == limited
             assert _changes(before, _read_counts(reader)).get(copy_read) == 1
+
+    def test_busy_client_initialization_skips_the_copy_without_a_cooldown(self) -> None:
+        for client in (self.shared, self.secondary):
+            client.zadd(self.key, {"limited": 1900000000})
+        busy = Mock()
+        busy.acquire.return_value = False
+        write_labels = {"operation": "add", "result": "busy"}
+        writes_before = REGISTRY.get_sample_value("billing_quota_secondary_operations_total", write_labels) or 0
+        reads_before = _read_counts("is_team_limited")
+        with (
+            self.settings(QUOTA_LIMITING_REDIS_READ_MODE="shadow", QUOTA_LIMITING_REDIS_SHADOW_READ_RATE=1.0),
+            patch.object(quota_redis, "threading", Mock(Lock=Mock(return_value=busy))),
+        ):
+            add_limited_team_tokens(self.resource, {"new": 1900000100}, self.cache)
+            assert is_team_limited("limited", self.resource, self.cache)
+        assert self.shared.zscore(self.key, "new") == 1900000100
+        assert self.secondary.zscore(self.key, "new") is None
+        assert REGISTRY.get_sample_value("billing_quota_secondary_operations_total", write_labels) == writes_before + 1
+        assert _changes(reads_before, _read_counts("is_team_limited")) == {"copy_busy": 1, "error_busy": 1}
+        assert (_retry_after, _read_retry_after) == ({}, {})
+
+    def test_failed_shadow_compare_counts_an_error_without_raising(self) -> None:
+        self.secondary.zadd(self.key, {"limited": 1900000000})
+        before = _read_counts("is_team_limited")
+
+        def compare(_copy_score: float | None) -> bool:
+            raise TypeError("member=private-token")
+
+        with capture_logs() as logs:
+            shadow_read_secondary_quota_store(
+                "read_score",
+                lambda client: client.zscore(self.key, "limited"),
+                compare,
+                function="is_team_limited",
+                resource="events",
+                key=self.key,
+            )
+        assert _changes(before, _read_counts("is_team_limited")) == {
+            "copy_success": 1,
+            "error_compare": 1,
+            "timed": 1,
+        }
+        assert logs == [
+            {
+                "event": "quota_shadow_read_compare_failed",
+                "function": "is_team_limited",
+                "error_type": "TypeError",
+                "log_level": "warning",
+            }
+        ]
 
     @parameterized.expand(
         [

@@ -44,6 +44,7 @@ from posthog.quota_redis import (
     ROWS_SYNCED_WRITE_BATCH_SIZE,
     QuotaRedisClient,
     add_rows_synced_quota_batch,
+    execute_quota_read_pipeline,
     remove_quota_tokens,
 )
 from posthog.redis import get_client
@@ -410,7 +411,7 @@ def _read_scores(client: QuotaRedisClient, keys: Sequence[str], token: str, *, t
     pipe = client.pipeline(transaction=transaction)
     for key in keys:
         pipe.zscore(key, token)
-    return pipe.execute()
+    return execute_quota_read_pipeline(pipe)
 
 
 def _limited_resources(scores: Sequence[float | None], now_ts: float) -> dict[QuotaResource, bool]:
@@ -524,7 +525,7 @@ def _read_limited_until_scores(
     for token in tokens:
         for name in names:
             pipe.zscore(f"{QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY.value}{name}", token)
-    return pipe.execute()
+    return execute_quota_read_pipeline(pipe)
 
 
 def _limited_until(

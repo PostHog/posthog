@@ -21,6 +21,7 @@ from posthog.dataclasses import frozen
 from posthog.quota_redis import (
     ROWS_SYNCED_LIMIT_KEY,
     QuotaRedisClient,
+    QuotaRedisInitializationBusy,
     get_secondary_quota_redis_client,
     parse_quota_redis_url,
     reconcile_quota_set,
@@ -111,6 +112,10 @@ def _run_with_cooldown[T](
         result = callback(client)
     except SecondaryQuotaStoreUnavailable:
         raise
+    except QuotaRedisInitializationBusy as error:
+        # Another thread of this process is building the client. That says nothing about the store, so no cooldown.
+        QUOTA_SECONDARY_OPERATIONS.labels(operation=operation, result="busy").inc()
+        raise SecondaryQuotaStoreUnavailable from error
     except Exception as error:
         # Include configuration/discovery failures: even an invalid optional URL must
         # leave shared Redis authoritative. A dead store costs one timeout per cooldown.
@@ -202,6 +207,8 @@ def _shadow_read_error_label(error: SecondaryQuotaStoreUnavailable) -> str:
     cause = error.__cause__
     if cause is None:
         return "not_connected"
+    if isinstance(cause, QuotaRedisInitializationBusy):
+        return "busy"
     if isinstance(cause, RedisClusterException):
         cause = cause.__cause__ or cause.__context__
     if isinstance(cause, RedisTimeoutError):
@@ -221,8 +228,8 @@ def shadow_read_secondary_quota_store[T](
     resource: str,
     key: str,
 ) -> None:
-    """Counts how the copy compares with the shared answer the caller returns. A copy failure counts as an error
-    and never raises into the caller."""
+    """Counts how the copy compares with the shared answer the caller returns. A failed copy read or compare counts
+    as an error and never raises into the caller."""
     started = perf_counter()
     try:
         copy_answer = read_secondary_quota_store(operation, callback, resource=key)
@@ -232,7 +239,14 @@ def shadow_read_secondary_quota_store[T](
         ).inc()
         return
     QUOTA_SHADOW_READ_DURATION.labels(function=function).observe(perf_counter() - started)
-    result = "mismatch" if differs(copy_answer) else "match"
+    try:
+        result = "mismatch" if differs(copy_answer) else "match"
+    except Exception as error:
+        QUOTA_SHADOW_READ_COMPARISONS.labels(
+            function=function, resource=resource, result="error", error="compare"
+        ).inc()
+        logger.warning("quota_shadow_read_compare_failed", function=function, error_type=type(error).__name__)
+        return
     QUOTA_SHADOW_READ_COMPARISONS.labels(function=function, resource=resource, result=result, error="none").inc()
 
 

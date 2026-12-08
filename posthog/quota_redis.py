@@ -13,9 +13,12 @@ from django.core.exceptions import ImproperlyConfigured
 
 from redis import ConnectionPool, Redis, RedisCluster
 from redis.backoff import NoBackoff
+from redis.client import Pipeline
+from redis.cluster import ClusterPipeline
 from redis.connection import Connection, SSLConnection, parse_url
 from redis.exceptions import (
     ConnectionError as RedisConnectionError,
+    MovedError,
     TimeoutError as RedisTimeoutError,
 )
 from redis.retry import Retry
@@ -61,6 +64,10 @@ end
 _clients: dict[tuple[str, bool, bool, bool], QuotaRedisClient] = {}
 _initialization_locks: dict[tuple[str, bool, bool, bool], threading.Lock] = {}
 _lock = threading.Lock()
+
+
+class QuotaRedisInitializationBusy(RedisConnectionError):
+    pass
 
 
 class _QuotaConnectionPool(ConnectionPool):
@@ -168,7 +175,7 @@ def _get_client(url: str, *, cluster: bool, maintenance: bool) -> QuotaRedisClie
         initialization_lock = _initialization_locks.setdefault(key, threading.Lock())
     # Discovery for a secondary store must not hold up the authoritative store's initialization.
     if not initialization_lock.acquire(timeout=0.25):
-        raise RedisConnectionError("Quota Redis client initialization is busy")
+        raise QuotaRedisInitializationBusy("Quota Redis client initialization is busy")
     try:
         if client := _cached_client(key):
             return client
@@ -189,6 +196,20 @@ def get_secondary_quota_redis_client(*, maintenance: bool = False) -> QuotaRedis
         cluster=settings.QUOTA_LIMITING_REDIS_CLUSTER_ENABLED,
         maintenance=maintenance,
     )
+
+
+def execute_quota_read_pipeline(pipeline: Pipeline | ClusterPipeline) -> list[Any]:
+    if not isinstance(pipeline, ClusterPipeline):
+        return pipeline.execute()
+    # With redirects allowed, redis-py resends each failed command alone, and each resend waits out the socket timeout.
+    try:
+        return pipeline.send_cluster_commands(pipeline.command_stack, allow_redirections=False)
+    except MovedError:
+        # Without redirects, redis-py keeps the stale slot table after MOVED, so refresh it for the next read.
+        pipeline.nodes_manager.initialize()
+        raise
+    finally:
+        pipeline.reset()
 
 
 def _check_quota_write_budget(deadline: float) -> None:
