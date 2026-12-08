@@ -174,7 +174,12 @@ describe('Error tracking alert creation', () => {
                 cooldownMinutes: 10,
                 properties: [issueFilter, ...properties],
             })
-            expect(editor.values.alertForm.triggers).toEqual(['issue_created', 'issue_reopened', 'issue_assigned'])
+            expect(editor.values.alertForm.triggers).toEqual([
+                'issue_created',
+                'issue_reopened',
+                'issue_assigned',
+                'issue_spiking',
+            ])
             editor.actions.setTrigger('issue_reopened', false)
 
             destinations.actions.addPendingDestination({
@@ -202,7 +207,7 @@ describe('Error tracking alert creation', () => {
                     name: 'Checkout issue changes',
                     enabled: true,
                     source_config: {
-                        condition: { triggers: ['issue_created', 'issue_assigned'] },
+                        condition: { triggers: ['issue_created', 'issue_assigned', 'issue_spiking'] },
                         filters: {
                             properties: [{ ...issueFilter, type: PropertyFilterType.Event }, ...properties],
                         },

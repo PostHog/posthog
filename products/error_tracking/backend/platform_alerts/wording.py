@@ -7,6 +7,7 @@ fingerprint the link uses.
 Imported from `ready()`, so it stays light: no models, no query layer.
 """
 
+from collections.abc import Mapping
 from typing import Final
 from uuid import UUID
 
@@ -28,11 +29,14 @@ FINGERPRINT_DETAIL: Final = "fingerprint"
 SEVERITY_DETAIL: Final = "severity"
 ASSIGNEE_NAME_DETAIL: Final = "assignee_name"
 MAX_METADATA_NAME_CHARS: Final = 80
+SPIKE_BASELINE_DETAIL: Final = "computed_baseline"
+SPIKE_COUNT_DETAIL: Final = "current_bucket_value"
 
 _TRIGGER_WORDS: Final[dict[str, str]] = {
     "issue_created": "New issue",
     "issue_reopened": "Reopened",
     "issue_assigned": "Assigned",
+    "issue_spiking": "Spiking",
 }
 
 
@@ -55,12 +59,33 @@ def issue_url(project_id: int, issue_id: str, fingerprint: str | None) -> str:
     )
 
 
+def _positive_number(value: object) -> float | None:
+    if not isinstance(value, int | float) or value <= 0:
+        return None
+    return float(value)
+
+
+def spike_summary(source_detail: Mapping[str, object]) -> str | None:
+    """The spike in the words the native spiking alert uses, or None when the group is not a spike."""
+    current = _positive_number(source_detail.get(SPIKE_COUNT_DETAIL))
+    if current is None:
+        return None
+    # The detector reports a zero baseline for an issue with no history, which is no comparison at all.
+    baseline = _positive_number(source_detail.get(SPIKE_BASELINE_DETAIL))
+    if baseline is None:
+        return f"{current:g} events in the last window, no baseline yet"
+    return f"{current:g} events in the last window vs baseline {baseline:g}"
+
+
 def describe_transition(*, project_id: int, transition: AnnouncedTransition) -> SourceDescription:
     labels = transition.labels
     details = [MessageDetail(label="Issue", value=labels.get(ISSUE_NAME_LABEL) or "Unnamed issue")]
     trigger = labels.get(TRIGGER_LABEL)
     if trigger:
         details.append(MessageDetail(label="Change", value=_TRIGGER_WORDS.get(trigger, trigger)))
+    spike = spike_summary(transition.source_detail)
+    if spike:
+        details.append(MessageDetail(label="Spike", value=spike))
     issue_id = labels.get(ISSUE_ID_LABEL) or transition.grouping_key
     if not issue_id:
         return SourceDescription(

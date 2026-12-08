@@ -28,6 +28,7 @@ from products.error_tracking.backend.platform_alerts.wording import (
     SEVERITY_DETAIL,
     TRIGGER_LABEL,
     describe_transition,
+    spike_summary,
 )
 
 _MAX_ISSUE_EXCERPT_CHARS: Final = 280
@@ -36,11 +37,15 @@ _TRIGGER_SUMMARIES: Final[dict[str, str]] = {
     "issue_created": "A new issue was created.",
     "issue_reopened": "This issue was reopened.",
     "issue_assigned": "This issue was assigned.",
+    "issue_spiking": "This issue is spiking.",
 }
 
 
 def _issue_details(transition: AnnouncedTransition) -> tuple[MessageDetail, ...]:
     details: list[MessageDetail] = []
+    spike = spike_summary(transition.source_detail)
+    if spike:
+        details.append(MessageDetail(label="Spike", value=spike))
     severity = transition.source_detail.get(SEVERITY_DETAIL)
     if isinstance(severity, str) and severity in ErrorTrackingIssue.Severity.values:
         details.append(MessageDetail(label="Severity", value=ErrorTrackingIssue.Severity(severity).label))

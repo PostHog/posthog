@@ -11,13 +11,14 @@ import {
 export const ERROR_TRACKING_SOURCE = PlatformAlertConfigurationSourceKindEnumApi.ErrorTracking
 
 export const ALERTS_INTRO =
-    'Existing notifications stay under Alerting. These alerts do not support issue spikes, PagerDuty, or incident.io.'
+    'Existing notifications stay under Alerting. These alerts do not support PagerDuty or incident.io.'
 export const ALERT_DESTINATION_DESCRIPTION = 'Send matching issue changes and alert errors to these destinations.'
 
 export const ALERT_TRIGGER_LABELS: Record<ErrorTrackingPlatformAlertTriggerApi, string> = {
     [ErrorTrackingPlatformAlertTriggerApi.IssueCreated]: 'Issue created',
     [ErrorTrackingPlatformAlertTriggerApi.IssueReopened]: 'Issue reopened',
     [ErrorTrackingPlatformAlertTriggerApi.IssueAssigned]: 'Issue assigned',
+    [ErrorTrackingPlatformAlertTriggerApi.IssueSpiking]: 'Issue spiking',
 }
 
 export const ALERT_TRIGGERS = Object.values(ErrorTrackingPlatformAlertTriggerApi)

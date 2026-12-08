@@ -43,6 +43,7 @@ class ErrorTrackingPlatformAlertTrigger(LabeledStrEnum):
     ISSUE_CREATED = "issue_created", "A new issue is created"
     ISSUE_REOPENED = "issue_reopened", "A resolved or suppressed issue becomes active again"
     ISSUE_ASSIGNED = "issue_assigned", "An issue is assigned"
+    ISSUE_SPIKING = "issue_spiking", "An issue has more exceptions than its baseline"
 
 
 class ErrorTrackingPlatformAlertCondition(BaseModel):

@@ -49389,6 +49389,7 @@ export namespace Schemas {
       IssueCreated: 'issue_created',
       IssueReopened: 'issue_reopened',
       IssueAssigned: 'issue_assigned',
+      IssueSpiking: 'issue_spiking',
     } as const;
 
     export interface ErrorTrackingPlatformAlertCondition {

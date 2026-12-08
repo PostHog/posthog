@@ -77,6 +77,8 @@ from products.error_tracking.backend.platform_alerts.wording import (
     ISSUE_NAME_LABEL,
     MAX_METADATA_NAME_CHARS,
     SEVERITY_DETAIL,
+    SPIKE_BASELINE_DETAIL,
+    SPIKE_COUNT_DETAIL,
     TRIGGER_LABEL,
     alert_url,
 )
@@ -120,6 +122,7 @@ _TRIGGER_EVENTS: Final[dict[ErrorTrackingPlatformAlertTrigger, str]] = {
     ErrorTrackingPlatformAlertTrigger.ISSUE_CREATED: "$error_tracking_issue_created",
     ErrorTrackingPlatformAlertTrigger.ISSUE_REOPENED: "$error_tracking_issue_reopened",
     ErrorTrackingPlatformAlertTrigger.ISSUE_ASSIGNED: "$error_tracking_issue_assigned",
+    ErrorTrackingPlatformAlertTrigger.ISSUE_SPIKING: "$error_tracking_issue_spiking",
 }
 
 # Each trigger's rows, so the read returns only changes the alert can announce.
@@ -134,6 +137,7 @@ _TRIGGER_ROWS: Final[dict[ErrorTrackingPlatformAlertTrigger, Q]] = {
     & ~Q(data__previous="active"),
     ErrorTrackingPlatformAlertTrigger.ISSUE_ASSIGNED: Q(kind=ErrorTrackingIssueChange.Kind.ASSIGNEE_CHANGED)
     & ~Q(snapshot__assignee=None),
+    ErrorTrackingPlatformAlertTrigger.ISSUE_SPIKING: Q(kind=ErrorTrackingIssueChange.Kind.SPIKING),
 }
 
 _INVALID_CONFIG: Final = "The alert's configuration is no longer valid. Edit the alert to fix it."
@@ -175,6 +179,7 @@ class _ObservedIssue:
     group: GroupObservation
     severity: str | None
     assignee: AssigneeRef | None
+    spike: dict[str, float]
 
 
 def evaluate_error_tracking_alert_batch(team_id: int, slot: str, cutoff: datetime) -> SourceBatchEvaluation:
@@ -322,8 +327,18 @@ def _observe_changes(
             ),
             severity=inputs.severity,
             assignee=assignee,
+            spike=_spike_measurements(row) if trigger == ErrorTrackingPlatformAlertTrigger.ISSUE_SPIKING else {},
         )
     return list(observed.values()), cut
+
+
+def _spike_measurements(row: ErrorTrackingIssueChange) -> dict[str, float]:
+    data = row.data or {}
+    return {
+        key: value
+        for key in (SPIKE_BASELINE_DETAIL, SPIKE_COUNT_DETAIL)
+        if isinstance(value := data.get(key), int | float)
+    }
 
 
 def _trigger_of(row: ErrorTrackingIssueChange) -> ErrorTrackingPlatformAlertTrigger | None:
@@ -338,6 +353,8 @@ def _trigger_of(row: ErrorTrackingIssueChange) -> ErrorTrackingPlatformAlertTrig
             return ErrorTrackingPlatformAlertTrigger.ISSUE_REOPENED
     if row.kind == ErrorTrackingIssueChange.Kind.ASSIGNEE_CHANGED and snapshot.get("assignee"):
         return ErrorTrackingPlatformAlertTrigger.ISSUE_ASSIGNED
+    if row.kind == ErrorTrackingIssueChange.Kind.SPIKING:
+        return ErrorTrackingPlatformAlertTrigger.ISSUE_SPIKING
     return None
 
 
@@ -383,11 +400,11 @@ def _assignee_names(team: Team, assignees: set[AssigneeRef]) -> dict[AssigneeRef
 
 def _message_details(
     team: Team, issues: Sequence[_ObservedIssue], fingerprints: dict[str, str]
-) -> dict[str, dict[str, str]]:
+) -> dict[str, dict[str, str | float]]:
     names = _assignee_names(team, {issue.assignee for issue in issues if issue.assignee is not None})
-    details: dict[str, dict[str, str]] = {}
+    details: dict[str, dict[str, str | float]] = {}
     for issue in issues:
-        detail: dict[str, str] = {}
+        detail: dict[str, str | float] = {**issue.spike}
         if issue.severity:
             detail[SEVERITY_DETAIL] = issue.severity
         name = names.get(issue.assignee) if issue.assignee is not None else None
@@ -401,7 +418,9 @@ def _message_details(
     return details
 
 
-def _with_message_details(recorded: PlatformAlertOutcome, details: dict[str, dict[str, str]]) -> PlatformAlertOutcome:
+def _with_message_details(
+    recorded: PlatformAlertOutcome, details: dict[str, dict[str, str | float]]
+) -> PlatformAlertOutcome:
     groups = tuple(
         replace(group, source_detail={**group.source_detail, **detail})
         if (detail := details.get(group.grouping_key))
@@ -425,6 +444,7 @@ def _filter_inputs(
     """The change as the native alerts' filter evaluator reads a transition, from the row's snapshot."""
     snapshot = row.snapshot or {}
     assignee = snapshot.get("assignee")
+    spiking = trigger == ErrorTrackingPlatformAlertTrigger.ISSUE_SPIKING
     return AlertDeliveryWorkflowInputs.build(
         notification_id=str(row.id),
         team_id=team_id,
@@ -432,12 +452,17 @@ def _filter_inputs(
         event=_TRIGGER_EVENTS[trigger],
         issue_name=snapshot.get("name"),
         # Display-cased, as the native producers send it, so a filter on status matches both.
-        status=status_label(snapshot["status"]) if snapshot.get("status") else None,
+        # The native spiking event carries no status, so a filter on status must read it as unset here too.
+        status=status_label(snapshot["status"]) if snapshot.get("status") and not spiking else None,
         severity=snapshot.get("severity"),
         assignee=assignee_property(assignee) if assignee else None,
         first_seen=snapshot.get("first_seen"),
         event_uuid=str(row.event_uuid) if row.event_uuid else None,
         event_timestamp=row.event_timestamp.isoformat() if row.event_timestamp else None,
+        # The native spiking event carries the detection time as `exception_timestamp`. The row does not
+        # store it, so the row's own time stands in: the workflow the detection starts writes the row.
+        lifecycle_timestamp=row.created_at.isoformat() if spiking else None,
+        extra={key: str(value) for key, value in _spike_measurements(row).items()} if spiking else None,
     )
 
 

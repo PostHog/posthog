@@ -184,6 +184,34 @@ class TestErrorTrackingAlertEvaluation(BaseTest):
 
         assert fired == ({issue} if fires else set())
 
+    @parameterized.expand(
+        [
+            ("above_the_filter", 100, True),
+            ("below_the_filter", 5, False),
+        ]
+    )
+    def test_a_spike_fires_when_its_measurements_pass_the_filters(self, _name: str, current: int, fires: bool) -> None:
+        issue = self._change(
+            "spiking",
+            at=DUE_AT - dt.timedelta(seconds=90),
+            data={"computed_baseline": 2.5, "current_bucket_value": current},
+            actor="ingestion",
+        )
+        self._change("created", at=DUE_AT - dt.timedelta(seconds=90))
+
+        [outcome] = self._outcomes(
+            {
+                "condition": {"triggers": ["issue_spiking"]},
+                "filters": {
+                    "properties": [{"key": "current_bucket_value", "value": 20, "operator": "gt", "type": "event"}]
+                },
+            }
+        )
+
+        assert {group.grouping_key: group.source_detail for group in outcome.groups} == (
+            {issue: {"computed_baseline": 2.5, "current_bucket_value": current}} if fires else {}
+        )
+
     def test_a_new_change_on_an_issue_still_firing_is_announced(self) -> None:
         # Created in the previous check, then assigned in this one: both are news.
         issue = self._change("assignee_changed", at=DUE_AT - dt.timedelta(seconds=90))

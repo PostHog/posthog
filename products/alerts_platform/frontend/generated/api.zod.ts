@@ -389,7 +389,7 @@ export const PlatformAlertsCreateBody = /* @__PURE__ */ zod.union([
                     condition: zod
                         .object({
                             triggers: zod
-                                .array(zod.enum(['issue_created', 'issue_reopened', 'issue_assigned']))
+                                .array(zod.enum(['issue_created', 'issue_reopened', 'issue_assigned', 'issue_spiking']))
                                 .min(1)
                                 .describe(
                                     'The issue changes the alert announces. Each matching change is announced once.'
@@ -1440,7 +1440,7 @@ export const PlatformAlertsUpdateBody = /* @__PURE__ */ zod.union([
                     condition: zod
                         .object({
                             triggers: zod
-                                .array(zod.enum(['issue_created', 'issue_reopened', 'issue_assigned']))
+                                .array(zod.enum(['issue_created', 'issue_reopened', 'issue_assigned', 'issue_spiking']))
                                 .min(1)
                                 .describe(
                                     'The issue changes the alert announces. Each matching change is announced once.'
@@ -2641,7 +2641,7 @@ export const PlatformAlertsPartialUpdateBody = /* @__PURE__ */ zod.union([
                     condition: zod
                         .object({
                             triggers: zod
-                                .array(zod.enum(['issue_created', 'issue_reopened', 'issue_assigned']))
+                                .array(zod.enum(['issue_created', 'issue_reopened', 'issue_assigned', 'issue_spiking']))
                                 .min(1)
                                 .describe(
                                     'The issue changes the alert announces. Each matching change is announced once.'

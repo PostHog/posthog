@@ -76,7 +76,7 @@ class TestErrorTrackingAlertConfig(SimpleTestCase):
     @parameterized.expand(
         [
             ("no_trigger", {"triggers": []}),
-            ("unknown_trigger", {"triggers": ["issue_spiking"]}),
+            ("unknown_trigger", {"triggers": ["issue_resolved"]}),
             ("unknown_key", {"triggers": ["issue_created"], "throttle_seconds": 60}),
         ]
     )
@@ -282,6 +282,7 @@ class TestErrorTrackingAlertSlack(SimpleTestCase):
             ("issue_created", AlertEventKind.FIRING, "A new issue was created."),
             ("issue_reopened", AlertEventKind.APPEARED, "This issue was reopened."),
             ("issue_assigned", AlertEventKind.FIRING, "This issue was assigned."),
+            ("issue_spiking", AlertEventKind.FIRING, "This issue is spiking."),
         ]
     )
     def test_issue_first_card_names_the_change_and_links_to_the_issue(
@@ -385,6 +386,16 @@ class TestErrorTrackingAlertSlack(SimpleTestCase):
             ),
             ("assignee_only", {"assignee_name": "Backend"}, "Assignee: Backend"),
             ("unknown_severity", {"severity": "urgent", "assignee_name": "Backend"}, "Assignee: Backend"),
+            (
+                "spike",
+                {"computed_baseline": 2.5, "current_bucket_value": 40},
+                "Spike: 40 events in the last window vs baseline 2.5",
+            ),
+            (
+                "spike_without_baseline",
+                {"computed_baseline": 0, "current_bucket_value": 40},
+                "Spike: 40 events in the last window, no baseline yet",
+            ),
             ("absent", {}, None),
             ("empty", {"severity": None, "assignee_name": " \n "}, None),
             ("invalid", {"severity": 7, "assignee_name": []}, None),
