@@ -7630,14 +7630,26 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert schema.sync_type_config.get("history_pending_masks_by_table_id") == {str(history_table.id): ["email"]}
         assert "email" not in history_table.hogql_definition().fields
 
+        rename_resp = self.client.patch(
+            f"/api/projects/{self.team.pk}/warehouse_tables/{history_table.id}/",
+            data={"name": "renamed_invoices_history"},
+            format="json",
+        )
+        assert rename_resp.status_code == 400
+        assert "history" in str(rename_resp.json()).lower()
+
         options_resp = self.client.patch(
             f"/api/projects/{self.team.pk}/warehouse_tables/{history_table.id}/",
-            data={"name": "renamed_invoices_history", "options": {}},
+            data={"options": {}},
             format="json",
         )
         assert options_resp.status_code == 200, options_resp.json()
         history_table.refresh_from_db()
-        assert history_table.name == "renamed_invoices_history"
+        assert "email" not in history_table.hogql_definition().fields
+
+        # Even if a history table was renamed directly in DB, UUID-bound pending masks still hide the column.
+        DataWarehouseTable.objects.filter(id=history_table.id).update(name="renamed_invoices_history")
+        history_table.refresh_from_db()
         assert "email" not in history_table.hogql_definition().fields
 
         from products.warehouse_sources.backend.facade.api import warehouse_table_ids_with_mask_rebuild_state
@@ -7645,6 +7657,46 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         states = {state.table_id: state.pending for state in warehouse_table_ids_with_mask_rebuild_state(self.team.pk)}
         assert states.get(consolidated.id) is False
         assert states.get(history_table.id) is True
+
+    def test_surviving_history_table_keeps_enabled_columns_after_schema_delete(self) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.POSTGRES)
+        consolidated = DataWarehouseTable.objects.create(
+            name="postgres_events",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/events/*",
+            queryable_folder="events__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        history_table = DataWarehouseTable.objects.create(
+            name="postgres_events_cdc",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/events_cdc/*",
+            queryable_folder="events_cdc__query_1",
+            row_count=5,
+            external_data_source=source,
+            columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+        )
+        history_table.mark_as_history_table(ph_naming=False)
+        history_table.save(update_fields=["options"])
+
+        schema = ExternalDataSchema.objects.create(
+            name="events",
+            team=self.team,
+            source=source,
+            table=consolidated,
+            should_sync=False,
+            enabled_columns=["id"],
+            sync_type=ExternalDataSchema.SyncType.CDC,
+            sync_type_config={"cdc_table_mode": "both", "primary_key_columns": ["id"]},
+        )
+
+        schema.soft_delete()
+        assert "email" not in history_table.hogql_definition().fields
+        assert "id" in history_table.hogql_definition().fields
 
     def test_hogql_definition_enforces_current_enabled_columns(self) -> None:
         source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)

@@ -463,6 +463,8 @@ class TableSerializer(UserAccessControlSerializerMixin, serializers.ModelSeriali
     def validate_name(self, name: str) -> str:
         if self.instance and self.instance.name == name:
             return name
+        if self.instance is not None and self.instance.is_history_table:
+            raise serializers.ValidationError("History tables can't be renamed.")
         is_direct = (
             self.instance is not None
             and self.instance.external_data_source_id is not None
