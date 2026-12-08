@@ -39,7 +39,11 @@ from products.session_replay.backend.facade.contracts import (
     RecordingsPage,
 )
 from products.session_replay.backend.logic import playlist_counts, recording_listing
-from products.session_replay.backend.logic.recordings import get_or_create_recording, get_or_create_recordings
+from products.session_replay.backend.logic.recordings import (
+    get_or_create_recording,
+    get_or_create_recordings,
+    team_recordings,
+)
 from products.session_replay.backend.models import (
     SessionRecording,
     SessionRecordingPlaylist,
@@ -661,9 +665,14 @@ def add_recordings(*, team_id: int, playlist: Playlist, session_ids: list[str]) 
     _require_pin_target(playlist)
     added_count = 0
     pinned_recordings: list[SessionRecording] = []
-    team_recordings = get_or_create_recordings(team_id, session_ids)
+    try:
+        recordings = get_or_create_recordings(team_id, session_ids)
+    except Exception as e:
+        # The ClickHouse check only gates sessions with no row yet, so the team's existing rows still get pinned.
+        logger.warning("failed_to_check_recordings_for_playlist", playlist_id=playlist.short_id, error=str(e))
+        recordings = team_recordings(team_id, session_ids)
     for session_recording_id in dict.fromkeys(session_ids):
-        recording = team_recordings.get(session_recording_id)
+        recording = recordings.get(session_recording_id)
         if recording is None:
             continue
         try:

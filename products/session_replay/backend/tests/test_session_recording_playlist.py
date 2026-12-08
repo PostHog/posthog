@@ -1425,6 +1425,7 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
             ["non_string_entry", ["session_1", {"id": "session_2"}], "must contain only session ids"],
             ["entry_with_a_nul_character", ["session_1", "session\x002"], "must contain only session ids"],
             ["entry_too_long", ["session_1", "s" * 201], "must contain only session ids"],
+            ["entry_with_a_lone_surrogate", ["session_1", "session\ud8002"], "must contain only session ids"],
         ]
     )
     def test_bulk_add_validation_errors(
@@ -1442,8 +1443,8 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
 
         response = self.client.post(
             f"/api/projects/{self.team.id}/session_recording_playlists/{playlist.short_id}/recordings/bulk_add",
-            {"session_recording_ids": session_recording_ids},
-            format="json",
+            json.dumps({"session_recording_ids": session_recording_ids}),
+            content_type="application/json",
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
@@ -1465,6 +1466,28 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "Cannot add recordings to a playlist that is type 'filters'" in response.json()["detail"]
+
+    def test_bulk_add_pins_existing_rows_when_the_recording_check_fails(self) -> None:
+        playlist = SessionRecordingPlaylist.objects.create(
+            team=self.team, name="pins", created_by=self.user, type=SessionRecordingPlaylist.PlaylistType.COLLECTION
+        )
+        SessionRecording.objects.create(team=self.team, session_id="has_a_row")
+
+        with patch(
+            "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.batch_exists",
+            side_effect=TimeoutError("ClickHouse timed out"),
+        ):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/session_recording_playlists/{playlist.short_id}/recordings/bulk_add",
+                {"session_recording_ids": ["has_a_row", "no_row_yet"]},
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["added_count"] == 1
+        assert list(
+            SessionRecordingPlaylistItem.objects.filter(playlist=playlist).values_list("recording_id", flat=True)
+        ) == ["has_a_row"]
 
     def test_bulk_add_partial_success(self):
         playlist = SessionRecordingPlaylist.objects.create(

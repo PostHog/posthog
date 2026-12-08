@@ -202,13 +202,12 @@ def _session_recording_ids(request: Request) -> list[str]:
         raise ValidationError("Cannot process more than 20 recordings at once")
 
     # The ids reach one Postgres query together, so a single id Postgres can't store would fail the whole batch.
-    if not all(
-        isinstance(session_id, str) and 0 < len(session_id) <= 200 and "\x00" not in session_id
-        for session_id in session_recording_ids
-    ):
+    # CharField refuses what the column can't hold: blanks, over-long values, NUL and lone surrogates.
+    session_id_field = serializers.CharField(max_length=200)
+    try:
+        return [session_id_field.run_validation(session_id) for session_id in session_recording_ids]
+    except serializers.ValidationError:
         raise ValidationError("session_recording_ids must contain only session ids")
-
-    return session_recording_ids
 
 
 @extend_schema(tags=["replay"])

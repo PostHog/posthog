@@ -185,6 +185,14 @@ def saved_filter_view_counts(
     ]
 
 
+def team_recordings(team_id: int, session_ids: Collection[str]) -> dict[str, SessionRecording]:
+    """The team's existing rows for these sessions, keyed by session id."""
+    return {
+        row.session_id: row
+        for row in SessionRecording.objects.filter(team_id=team_id, session_id__in=list(dict.fromkeys(session_ids)))
+    }
+
+
 def get_or_create_recordings(team_id: int, session_ids: Collection[str]) -> dict[str, SessionRecording]:
     """The team's rows for these sessions, keyed by session id, created for sessions the team recorded.
 
@@ -195,9 +203,8 @@ def get_or_create_recordings(team_id: int, session_ids: Collection[str]) -> dict
         SessionReplayEvents,
     )
 
-    wanted = list(dict.fromkeys(session_ids))
-    rows = {row.session_id: row for row in SessionRecording.objects.filter(team_id=team_id, session_id__in=wanted)}
-    missing = [session_id for session_id in wanted if session_id not in rows]
+    rows = team_recordings(team_id, session_ids)
+    missing = [session_id for session_id in dict.fromkeys(session_ids) if session_id not in rows]
     if not missing:
         return rows
 
