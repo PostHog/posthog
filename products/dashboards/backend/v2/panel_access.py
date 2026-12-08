@@ -106,13 +106,12 @@ def _gated_panels(spec: Any) -> Counter[_GatedTile]:
             continue
         if not isinstance(node, dict):
             continue
+        # A section's child tiles sit inside its panel, so the panel is walked for tiles too. Board depth is capped,
+        # and keys are fixed-size digests, so a panel nested many levels deep costs a bounded multiple of its size.
+        stack.extend(node.values())
         panel = node.get("panel")
         if not isinstance(panel, dict):
-            stack.extend(node.values())
             continue
-        # The panel's own subtree is not walked for more tiles: `_panel_products` already reads all of it, and
-        # treating a nested `panel` as another tile would copy the same content once per level.
-        stack.extend(value for key, value in node.items() if key != "panel")
         # A saved tile can point at a panel in the document's `panels` instead of carrying it.
         ref = panel.get("ref")
         own_json = sha256(json.dumps(panel, sort_keys=True, default=str).encode()).hexdigest()
