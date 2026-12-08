@@ -376,18 +376,18 @@ class TestScoutSlackReportCharts(BaseTest):
             url_mock.return_value = "https://img/1"
             blocks, _ = build_scout_report_slack_message(report, run)
 
-        assert [b["type"] for b in blocks] == ["context", "header", "markdown", "actions"]
+        assert [b["type"] for b in blocks] == ["rich_text", "markdown", "actions"]
 
     @parameterized.expand(
         [
-            ("report", "Checkout watch", "*New report* · Scout · Checkout watch"),
-            ("report no display name keeps acronyms", "", "*New report* · Scout · APM"),
-            ("thread lead", "Checkout watch", "*New report* · Scout · Checkout watch"),
-            ("note", "Checkout watch", "*Update to a report* · Scout · Checkout watch"),
+            ("report", "Checkout watch", " · Checkout watch · New"),
+            ("report no display name keeps acronyms", "", " · APM · New"),
+            ("thread lead", "Checkout watch", " · Checkout watch · New"),
+            ("note", "Checkout watch", " · Checkout watch · Update"),
             ("message", "Checkout watch", "*Message* · Scout · Checkout watch · big-change"),
         ]
     )
-    def test_each_post_opens_with_its_kind_and_the_scout(self, kind: str, display_name: str, expected: str) -> None:
+    def test_each_post_opens_with_the_scout_and_its_kind(self, kind: str, display_name: str, expected: str) -> None:
         config = SignalScoutConfig.objects.create(
             team=self.team, skill_name="signals-scout-apm", display_name=display_name
         )
@@ -413,7 +413,8 @@ class TestScoutSlackReportCharts(BaseTest):
             )
             blocks, _ = build_scout_message_slack_message(message)
 
-        assert blocks[0]["elements"][0]["text"] == expected
+        opening = blocks[0]["elements"][0]
+        assert (opening["elements"][1]["text"] if kind != "message" else opening["text"]) == expected
 
     def test_report_message_places_charts_between_prose_and_link(self) -> None:
         run = self._make_run(created_by=self.user)
@@ -424,5 +425,5 @@ class TestScoutSlackReportCharts(BaseTest):
             url_mock.return_value = "https://img/1"
             blocks, _ = build_scout_report_slack_message(report, run)
 
-        assert [b["type"] for b in blocks] == ["context", "header", "markdown", "section", "image", "actions"]
-        assert blocks[2]["text"] == "Look at signups."
+        assert [b["type"] for b in blocks] == ["rich_text", "markdown", "section", "image", "actions"]
+        assert blocks[1]["text"] == "Look at signups."
