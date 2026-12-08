@@ -17,6 +17,27 @@ const define = (props) =>
         )
     )
 
+// A Node BroadcastChannel outlives the test file that opened it, so its listeners would run against a
+// torn-down jsdom window when a later file in the same worker posts on that channel.
+// jest.setupAfterEnv.ts closes every channel a file opened when the file ends.
+const openBroadcastChannels = new Set()
+class TrackedBroadcastChannel extends BroadcastChannel {
+    constructor(name) {
+        super(name)
+        openBroadcastChannels.add(this)
+    }
+
+    close() {
+        openBroadcastChannels.delete(this)
+        super.close()
+    }
+}
+globalThis.__closeOpenBroadcastChannels = () => {
+    for (const channel of openBroadcastChannels) {
+        channel.close()
+    }
+}
+
 // undici references TextEncoder/streams at module-eval time, so define these first.
 define({
     TextEncoder,
@@ -26,7 +47,7 @@ define({
     TransformStream,
     Blob,
     File,
-    BroadcastChannel,
+    BroadcastChannel: TrackedBroadcastChannel,
     MessageChannel,
     MessagePort,
     URL: class URL extends NodeURL {},

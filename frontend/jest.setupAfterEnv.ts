@@ -10,3 +10,7 @@ require('~/taxonomy/registerCoreFilterDefinitions')
 // mock binds the mocked hooks. LemonTable then reads no router values from `useValues` and throws.
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 require('@posthog/lemon-ui')
+
+afterAll(() => {
+    ;(globalThis as { __closeOpenBroadcastChannels?: () => void }).__closeOpenBroadcastChannels?.()
+})
