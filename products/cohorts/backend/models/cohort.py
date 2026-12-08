@@ -1229,10 +1229,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         from posthog.models.person.sql import PERSON_STATIC_COHORT_TABLE
 
         from products.cohorts.backend.models.util import insert_cohort_members, insert_static_cohort
-        from products.cohorts.backend.static_reconciliation import (
-            clear_static_cohort_member_removals,
-            static_cohort_members_with_removal_marks,
-        )
+        from products.cohorts.backend.static_reconciliation import clear_static_cohort_member_removals
 
         if not id_uuid_pairs:
             return
@@ -1249,9 +1246,8 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         person_uuids = [person_uuid for _, person_uuid in deduped_pairs]
 
         if insert_in_clickhouse:
-            removed_uuids = static_cohort_members_with_removal_marks(cohort_id=self.pk, person_uuids=person_uuids)
             # An explicit addition undoes an earlier removal, so a repair must not delete these members.
-            clear_static_cohort_member_removals(cohort_id=self.pk, person_uuids=person_uuids)
+            removed_uuids = clear_static_cohort_member_removals(cohort_id=self.pk, person_uuids=person_uuids)
             existing_uuids = self._get_existing_ch_member_uuids(person_uuids, team_id, PERSON_STATIC_COHORT_TABLE)
             # A removed member's existing row may still have a delete pending, so the member gets a row of its own.
             # The pending delete removes only the rows that existed at the removal. Without the marks, every

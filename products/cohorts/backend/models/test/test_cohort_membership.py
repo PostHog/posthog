@@ -1,6 +1,6 @@
 """Tests for cohort membership operations (insert, delete, count, list, check)."""
 
-from posthog.test.base import BaseTest, ClickhouseTestMixin
+from posthog.test.base import APIBaseTest, BaseTest, ClickhouseTestMixin
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
@@ -8,6 +8,7 @@ from django.test import SimpleTestCase
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
 from redis.exceptions import ConnectionError as RedisConnectionError
+from rest_framework import status
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.cluster import TOO_MANY_MUTATIONS
@@ -60,6 +61,49 @@ class TestReAddDuringPendingStaticCohortDelete(ClickhouseTestMixin, BaseTest):
             {"team_id": self.team.id, "cohort_id": cohort.id},
         )
         assert [str(row[0]) for row in rows] == [str(person.uuid)]
+
+    def test_re_adding_existing_members_writes_a_row_only_for_the_removed_one(self):
+        removed = create_person(team=self.team, distinct_ids=["d1"])
+        kept = create_person(team=self.team, distinct_ids=["d2"])
+        cohort = Cohort.objects.create(team=self.team, groups=[], is_static=True, name="test cohort")
+        cohort.insert_users_list_by_uuid([str(removed.uuid), str(kept.uuid)], team_id=self.team.id)
+        record_static_cohort_member_removal(cohort_id=cohort.id, person_id=removed.id, person_uuid=str(removed.uuid))
+
+        cohort.insert_users_list_by_uuid([str(kept.uuid), str(removed.uuid)], team_id=self.team.id)
+
+        rows = sync_execute(
+            "SELECT person_id, count() FROM person_static_cohort"
+            " WHERE team_id = %(team_id)s AND cohort_id = %(cohort_id)s GROUP BY person_id",
+            {"team_id": self.team.id, "cohort_id": cohort.id},
+        )
+        assert {str(person_id): count for person_id, count in rows} == {str(removed.uuid): 2, str(kept.uuid): 1}
+
+
+class TestRemovePersonFromStaticCohortAPI(APIBaseTest):
+    @patch("products.cohorts.backend.models.util.get_static_cohort_size", return_value=0)
+    @patch(
+        "products.cohorts.backend.static_reconciliation._user_path_redis",
+        side_effect=ConnectionError("redis down"),
+    )
+    @patch(
+        "products.cohorts.backend.models.util.remove_person_from_static_cohort",
+        side_effect=ServerException("Too many unfinished mutations", code=TOO_MANY_MUTATIONS),
+    )
+    def test_returns_503_with_retry_after_when_the_delete_cannot_be_queued(
+        self, _mock_remove_ch, _mock_redis, _mock_get_size
+    ):
+        person = create_person(team=self.team, distinct_ids=["d1"])
+        cohort = Cohort.objects.create(team=self.team, groups=[], is_static=True, name="test cohort")
+        add_cohort_members(cohort, [person])
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/cohorts/{cohort.id}/remove_person_from_static_cohort",
+            {"person_id": str(person.uuid)},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        assert response["Retry-After"] == "5"
 
 
 class TestRemoveUserByUuid(BaseTest):
