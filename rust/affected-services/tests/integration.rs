@@ -149,6 +149,56 @@ fn every_deployable_binary_has_an_image_entry() {
     );
 }
 
+// These compile only protos vendored in their own crate, so `../proto/**`
+// cannot change them. Each is named, so any other script stays under the check.
+const VENDORED_PROTO_BUILD_SCRIPTS: &[&str] = &["rust/connector-gateway-router/build.rs"];
+
+fn needs_proto_rule(relative_path: &str, build_rs: &str) -> bool {
+    if VENDORED_PROTO_BUILD_SCRIPTS.contains(&relative_path) {
+        return false;
+    }
+    build_rs.contains("tonic_build")
+        || build_rs.contains("prost_build")
+        || build_rs.contains("protobuf_codegen")
+}
+
+#[test]
+fn only_named_vendored_proto_build_scripts_skip_the_proto_rule() {
+    let vendored =
+        r#"tonic_build::configure().compile_protos(&["protos/Flight.proto"], &["protos"])?;"#;
+    let shared = r#"let root = std::env::var("PROTO_ROOT")?; tonic_build::compile_protos(format!("{root}/x.proto"))?;"#;
+    let cases: &[(&str, &str, bool)] = &[
+        ("rust/connector-gateway-router/build.rs", vendored, false),
+        // The same vendored layout in any other crate still needs the rule.
+        ("rust/other-crate/build.rs", vendored, true),
+        ("rust/other-crate/build.rs", shared, true),
+        (
+            "rust/other-crate/build.rs",
+            r#"prost_build::compile_protos(&["a.proto"], &["."])?;"#,
+            true,
+        ),
+        (
+            "rust/other-crate/build.rs",
+            r#"protobuf_codegen::Codegen::new().run()?;"#,
+            true,
+        ),
+        (
+            "rust/other-crate/build.rs",
+            r#"println!("cargo:rerun-if-changed=build.rs");"#,
+            false,
+        ),
+        // The name must match the whole path, not a suffix.
+        ("rust/x/connector-gateway-router/build.rs", vendored, true),
+    ];
+    for (path, content, expected) in cases {
+        assert_eq!(
+            needs_proto_rule(path, content),
+            *expected,
+            "{path}: {content}"
+        );
+    }
+}
+
 #[test]
 fn proto_build_scripts_are_in_determinator_rules() {
     let repo_root = find_repo_root().expect("must be in a git repo");
@@ -207,15 +257,12 @@ fn proto_build_scripts_are_in_determinator_rules() {
             continue;
         }
         let content = std::fs::read_to_string(&build_rs).unwrap_or_default();
-        // A build script that compiles only protos vendored inside its own
-        // crate never reads the shared tree, so `../proto/**` cannot change it.
-        let reads_shared_tree = content.contains("PROTO_ROOT") || content.contains("../proto");
-        if (content.contains("tonic_build")
-            || content.contains("prost_build")
-            || content.contains("protobuf_codegen"))
-            && reads_shared_tree
-            && !proto_rule_crates.contains(member.name())
-        {
+        let relative = build_rs
+            .strip_prefix(&repo_root)
+            .expect("build script is inside the repo")
+            .to_string_lossy()
+            .replace('\\', "/");
+        if needs_proto_rule(&relative, &content) && !proto_rule_crates.contains(member.name()) {
             missing.push(member.name().to_string());
         }
     }
