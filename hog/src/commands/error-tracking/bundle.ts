@@ -7,7 +7,7 @@ import { plural } from '@/core/text'
 import { bundleSources, removeOtherBundles } from '@/error-tracking/jvm'
 import { selectRoots } from '@/error-tracking/run'
 
-import { DRY_RUN_OPTION, warningLines } from './shared'
+import { DRY_RUN_OPTION, MAPPING_OPTION, warningLines } from './shared'
 
 export default defineCommand({
     description: 'Bundle Java and Kotlin source files, so PostHog can show the code around each stack frame',
@@ -24,6 +24,7 @@ export default defineCommand({
             placeholder: 'folder',
             description: 'The folder to write the bundle to. hog removes any other bundle in it',
         },
+        ...MAPPING_OPTION,
         ...DRY_RUN_OPTION,
     },
     scopes: [],
@@ -35,6 +36,7 @@ export default defineCommand({
     examples: [
         'hog error-tracking bundle src/main/java src/main/kotlin --output-dir build/posthog',
         'hog et bundle --output-dir build/posthog',
+        'hog et bundle src/main/java --mapping build/proguard/mapping.txt --output-dir build/posthog',
     ],
 
     async run({ args, options, ctx }) {
@@ -53,12 +55,14 @@ export default defineCommand({
         if (output !== null) {
             mkdirSync(output, { recursive: true })
         }
-        const bundle = await bundleSources(ctx, roots, cwd, output)
+        const mapping = options.mapping === undefined ? null : resolve(ctx.runtime.cwd(), options.mapping)
+        const bundle = await bundleSources(ctx, roots, cwd, output, mapping)
         const removed = bundle.file === null ? [] : removeOtherBundles(output!, bundle.file)
         const shown = (path: string): string => relative(ctx.runtime.cwd(), path) || path
         return {
             dryRun,
             id: bundle.id,
+            mapping: mapping === null ? null : shown(mapping),
             path: bundle.file === null ? null : shown(bundle.file),
             fileCount: bundle.fileCount,
             size: bundle.size,
@@ -70,7 +74,7 @@ export default defineCommand({
     },
 
     human({ result, out }) {
-        const files = plural(result.fileCount, 'source file')
+        const files = `${plural(result.fileCount, 'source file')}${result.mapping === null ? '' : ` and ${result.mapping}`}`
         out.report({
             status: result.dryRun ? 'unchanged' : 'done',
             result: result.dryRun
