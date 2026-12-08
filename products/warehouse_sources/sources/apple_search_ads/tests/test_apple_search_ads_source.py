@@ -18,6 +18,7 @@ from products.warehouse_sources.sources.apple_search_ads.apple_search_ads import
     AppleSearchAdsResumeConfig,
 )
 from products.warehouse_sources.sources.apple_search_ads.oauth import (
+    GRANT_REPLACED_MESSAGE,
     MISSING_TOKEN_MESSAGE,
     TOKEN_REFRESH_FAILED_MESSAGE,
     AppleAdsOauthError,
@@ -452,14 +453,21 @@ def _apple_ads_integration(*, refreshed_seconds_ago: int, **config: Any) -> Inte
 
 
 class TestAppleAdsAccessToken:
-    def test_a_transient_refresh_failure_keeps_the_old_token(self) -> None:
+    @parameterized.expand(
+        [
+            ("transient_error", {"errors": "TOKEN_REFRESH_FAILED"}),
+            ("invalid_grant_streak_below_the_terminal_threshold", {"config": {"refresh_invalid_grant_count": 4}}),
+        ]
+    )
+    def test_a_transient_refresh_failure_keeps_the_old_token(self, _name: str, changes: dict[str, Any]) -> None:
         # `refresh_access_token` also sets `errors` for a network error, a 429, or a 5xx - none
         # of which say the grant is dead. Regression: this used to raise on `errors` alone, which
         # would have disabled a sync over one self-recovering blip.
         integration = _apple_ads_integration(refreshed_seconds_ago=7200)
 
         def fake_refresh(oauth: OauthIntegration) -> IntegrationRecord:
-            oauth.integration.errors = "TOKEN_REFRESH_FAILED"
+            oauth.integration.errors = changes.get("errors", "")
+            oauth.integration.config.update(changes.get("config", {}))
             return oauth.integration
 
         with mock.patch.object(OauthIntegration, "refresh_access_token", fake_refresh):
@@ -467,16 +475,30 @@ class TestAppleAdsAccessToken:
 
         assert token == "old-token"
 
-    def test_a_terminal_refresh_failure_raises_the_reconnect_error(self) -> None:
+    @parameterized.expand(
+        [
+            (
+                "invalid_grant_streak",
+                {"refresh_terminal": True, "refresh_invalid_grant_count": 5},
+                GRANT_REPLACED_MESSAGE,
+            ),
+            ("unreadable_secret", {"refresh_terminal": True}, TOKEN_REFRESH_FAILED_MESSAGE),
+        ]
+    )
+    def test_a_terminal_refresh_failure_raises_the_reconnect_error(
+        self, _name: str, terminal_config: dict[str, Any], expected_message: str
+    ) -> None:
         integration = _apple_ads_integration(refreshed_seconds_ago=7200)
 
         def fake_refresh(oauth: OauthIntegration) -> IntegrationRecord:
-            oauth.integration.config["refresh_terminal"] = True
+            oauth.integration.config.update(terminal_config)
             return oauth.integration
 
         with mock.patch.object(OauthIntegration, "refresh_access_token", fake_refresh):
-            with pytest.raises(AppleAdsOauthError, match=TOKEN_REFRESH_FAILED_MESSAGE):
+            with pytest.raises(AppleAdsOauthError) as raised:
                 apple_ads_access_token(integration)
+
+        assert str(raised.value) == expected_message
 
     def test_no_access_token_raises(self) -> None:
         integration = Integration(kind="apple-ads", config={}, sensitive_config={})

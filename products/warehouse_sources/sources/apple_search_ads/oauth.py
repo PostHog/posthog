@@ -8,9 +8,15 @@ so the token is resolved per authentication rather than once per run.
 from products.warehouse_sources.sources.apple_search_ads.apple_search_ads import AppleSearchAdsAuthError
 from products.warehouse_sources.sources.sdk import IntegrationRecord, OauthIntegration
 
-# Both are matched by `get_non_retryable_errors`, so keep the wording in step with the source.
 TOKEN_REFRESH_FAILED_MESSAGE = "Failed to refresh the Apple Ads connection. Please reconnect your Apple Ads account."
 MISSING_TOKEN_MESSAGE = "The connected Apple Ads account has no access token. Please reconnect it."
+GRANT_REPLACED_MESSAGE = (
+    "Apple stopped accepting this Apple Ads connection, most often because the same Apple Ads user signed in "
+    "with Apple again. Apple keeps one active sign-in for each Apple Ads user, so each new sign-in ends the "
+    "older ones, in any PostHog project. Choose the existing Apple Ads connection for other sources in the same "
+    "project, use one PostHog project for each Apple Ads user, or switch this source to the API key pair "
+    "option, then reconnect."
+)
 
 
 class AppleAdsOauthError(AppleSearchAdsAuthError):
@@ -30,6 +36,8 @@ def apple_ads_access_token(integration: IntegrationRecord) -> str:
         # through and keep using the still-valid access token the conservative expiry check
         # refreshed early for.
         if integration.config.get("refresh_terminal"):
+            if integration.config.get("refresh_invalid_grant_count"):
+                raise AppleAdsOauthError(GRANT_REPLACED_MESSAGE)
             raise AppleAdsOauthError(TOKEN_REFRESH_FAILED_MESSAGE)
 
     if not integration.access_token:
