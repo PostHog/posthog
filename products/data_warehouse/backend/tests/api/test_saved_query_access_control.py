@@ -724,9 +724,12 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
                 status.HTTP_403_FORBIDDEN,
             ),
             ("edit_keeping_the_key", "properties.secret_field", None, status.HTTP_200_OK),
+            ("restore_a_join_on_the_denied_property", "properties.secret_field", None, status.HTTP_403_FORBIDDEN, True),
         ]
     )
-    def test_join_keys_check_what_is_hidden_from_the_member(self, _name, stored_key, key, expected_status):
+    def test_join_keys_check_what_is_hidden_from_the_member(
+        self, _name, stored_key, key, expected_status, restores=False
+    ):
         self._deny_event_property_to_editor("secret_field")
         url = f"/api/environments/{self.team.pk}/warehouse_view_links/"
         join = {
@@ -740,9 +743,11 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
             response = self.client.post(url, join, format="json")
         else:
             stored = DataWarehouseJoin.objects.create(
-                team=self.team, created_by=self.user, **{**join, "source_table_key": stored_key}
+                team=self.team, created_by=self.user, deleted=restores, **{**join, "source_table_key": stored_key}
             )
-            edit = {"configuration": {}} if key is None else {"source_table_key": key}
+            edit: dict[str, object] = {"configuration": {}} if key is None else {"source_table_key": key}
+            if restores:
+                edit = {"deleted": False}
             response = self.client.patch(f"{url}{stored.id}/", edit, format="json")
 
         self.assertEqual(response.status_code, expected_status, response.content)

@@ -172,8 +172,9 @@ class ViewLinkSerializer(serializers.ModelSerializer, ViewLinkValidationMixin):
         return view_link
 
     def update(self, instance, validated_data):
+        restores = instance.deleted and validated_data.get("deleted") is False
         for table_field, key_field in JOIN_SIDES:
-            if table_field not in validated_data and key_field not in validated_data:
+            if not restores and table_field not in validated_data and key_field not in validated_data:
                 continue
             table_name = validated_data.get(table_field, getattr(instance, table_field))
             key = validated_data.get(key_field, getattr(instance, key_field))
