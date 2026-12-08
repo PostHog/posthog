@@ -813,6 +813,12 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
                 False,
                 status.HTTP_403_FORBIDDEN,
             ),
+            (
+                "view_selects_the_denied_property_through_a_saved_expression",
+                "select customer_label as value from events",
+                False,
+                status.HTTP_403_FORBIDDEN,
+            ),
         ]
     )
     def test_retargeting_a_join_checks_the_scheduled_views_that_read_it(
@@ -824,6 +830,13 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
         )
         self._create_access_control(
             self.editor_user, resource="warehouse_view", resource_id=str(hidden_expression.id), access_level="none"
+        )
+        DataWarehouseExpression.objects.unscoped().create(
+            team=self.team,
+            table_name="events",
+            field_name="customer_label",
+            expression="lookup.properties.secret_field",
+            created_by=self.user,
         )
         join = DataWarehouseJoin.objects.create(
             team=self.team,

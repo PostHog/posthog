@@ -38,7 +38,6 @@ from ..models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from .incremental_filter import bind_window_start_sql
 from .node_suspension import unsuspend_saved_query
 from .saved_query_dag_sync import materializes
-from .saved_query_reads import dependent_saved_query_ids
 
 PROPERTY_DENIED = "You don't have access to a property this query reads."
 ROWS_DENIED = "You don't have access to some rows this query reads."
@@ -112,7 +111,7 @@ def checked_join_write(
         assert_user_can_read_query_properties(
             _join_probe_sql(source_table_name, field_name, joining_table_key), team_id, user, database=user_database
         )
-        _assert_changed_views_read_nothing_hidden(team, user, field_name, previous_worker_database, user_database)
+        _assert_changed_views_read_nothing_hidden(team, user, previous_worker_database, user_database)
 
 
 def _join_probe_sql(source_table_name: str, field_name: str, joining_table_key: str) -> str:
@@ -129,10 +128,10 @@ def _join_probe_sql(source_table_name: str, field_name: str, joining_table_key: 
 
 
 def _assert_changed_views_read_nothing_hidden(
-    team: Team, user: User, field_name: str, previous_worker_database: Database, user_database: Database
+    team: Team, user: User, previous_worker_database: Database, user_database: Database
 ) -> None:
     worker_database = _worker_database(team)
-    for saved_query in _materialized_views_reading(team.pk, field_name):
+    for saved_query in _materialized_views(team.pk):
         sql = bind_window_start_sql(_stored_query_text(saved_query))
         compiled_now = _worker_compiled_query(sql, team, worker_database)
         if compiled_now is None or compiled_now == _worker_compiled_query(sql, team, previous_worker_database):
@@ -165,15 +164,11 @@ def _worker_compiled_query(sql: str, team: Team, database: Database) -> tuple[st
         return None
 
 
-def _materialized_views_reading(team_id: int, field_name: str) -> list[DataWarehouseSavedQuery]:
-    live = DataWarehouseSavedQuery.objects.filter(team_id=team_id).exclude(deleted=True)
-    reached = set(live.filter(query__query__icontains=field_name).values_list("id", flat=True))
-    frontier = set(reached)
-    while frontier:
-        downstream = set().union(*dependent_saved_query_ids(team_id, frontier).values())
-        frontier = downstream - reached
-        reached |= frontier
-    return [saved_query for saved_query in live.filter(id__in=reached) if materializes(saved_query)]
+def _materialized_views(team_id: int) -> list[DataWarehouseSavedQuery]:
+    live = (
+        DataWarehouseSavedQuery.objects.filter(team_id=team_id).exclude(deleted=True).select_related("managed_viewset")
+    )
+    return [saved_query for saved_query in live if materializes(saved_query)]
 
 
 def _assert_reads_nothing_hidden_from(
