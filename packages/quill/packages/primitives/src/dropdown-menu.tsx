@@ -5,7 +5,7 @@ import { ChevronRightIcon } from 'lucide-react'
 import * as React from 'react'
 
 import { Button } from './button'
-import { Checkbox } from './checkbox'
+import { CheckboxIndicator } from './checkbox'
 import { InputGroup, InputGroupInput } from './input-group'
 import { Kbd } from './kbd'
 import { cn } from './lib/utils'
@@ -292,9 +292,9 @@ const DropdownMenuCheckboxItem = React.forwardRef<
                 className="pointer-events-none absolute start-2 flex items-center justify-center"
                 data-slot="dropdown-menu-checkbox-item-indicator"
             >
-                <Checkbox size="sm" tabIndex={-1} />
+                <CheckboxIndicator size="sm" />
                 <MenuPrimitive.CheckboxItemIndicator className="absolute inset-0 flex items-center justify-center">
-                    <Checkbox size="sm" checked tabIndex={-1} />
+                    <CheckboxIndicator size="sm" checked />
                 </MenuPrimitive.CheckboxItemIndicator>
             </span>
             {children}
