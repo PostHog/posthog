@@ -69,7 +69,9 @@ def _wire(session: mock.MagicMock, responses: list[Response]) -> list[dict[str, 
                 "json": json.loads(json.dumps(request.json or {})),
             }
         )
-        return mock.MagicMock()
+        prepared = mock.MagicMock()
+        prepared.url = request.url
+        return prepared
 
     session.prepare_request.side_effect = _prepare
     session.send.side_effect = responses
