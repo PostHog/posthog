@@ -46,6 +46,9 @@ from products.ai_observability.backend.offline_evaluation_types import (
     UploadSubmission,
 )
 from products.ai_observability.backend.score_validation import validate_score_value
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 
 from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited
 
@@ -202,8 +205,11 @@ class _OfflineEvaluationService:
             .select_related("dataset")
         )
         if self._user_access_control is not None:
-            datasets = self._user_access_control.filter_queryset_by_access_level(
-                Dataset.objects.for_team(self.team_id, canonical=True), include_all_if_admin=True, resource="dataset"
+            datasets = filter_queryset(
+                Dataset.objects.for_team(self.team_id, canonical=True),
+                resource=Resource(type=ResourceType.DATASET, project_id=self.team_id),
+                subject=Subject(user_id=self._user_access_control.user.pk),
+                include_all_if_admin=True,
             )
             revisions = revisions.filter(dataset_id__in=datasets.values("id"))
         return revisions
@@ -211,8 +217,11 @@ class _OfflineEvaluationService:
     def _accessible_definitions(self) -> QuerySet[ScoreDefinition]:
         definitions = ScoreDefinition.objects.filter(team_id=self.team_id)
         if self._user_access_control is not None:
-            definitions = self._user_access_control.filter_queryset_by_access_level(
-                definitions, include_all_if_admin=True, resource="llm_analytics"
+            definitions = filter_queryset(
+                definitions,
+                resource=Resource(type=ResourceType.LLM_ANALYTICS, project_id=self.team_id),
+                subject=Subject(user_id=self._user_access_control.user.pk),
+                include_all_if_admin=True,
             )
         return definitions
 

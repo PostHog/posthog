@@ -34,7 +34,7 @@ from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.event_usage import report_user_action
 from posthog.hogql_queries.ai.ai_table_resolver import AIEventsUnavailableError
 from posthog.models.team import Team
-from posthog.permissions import AccessControlPermission, is_service_auth
+from posthog.permissions import AccessControlPermission, is_service_auth, request_subject
 from posthog.rate_limit import (
     AIObservabilityEvaluationJudgeTestTeamThrottle,
     AIObservabilityEvaluationJudgeTestThrottle,
@@ -50,6 +50,10 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 
 from ..evaluation_conditions import build_condition_filter
 from ..facade import (
@@ -1969,7 +1973,11 @@ class EvaluationViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, Forbi
         queryset = self.get_queryset()
         # The base viewset narrows by access level on `list` only, so this read applies it itself.
         if not is_service_auth(request):
-            queryset = self.user_access_control.filter_queryset_by_access_level(queryset)
+            queryset = filter_queryset(
+                queryset,
+                resource=Resource(type=ResourceType.EVALUATION, project_id=self.team_id),
+                subject=request_subject(request),
+            )
         query = request.validated_query_data
         if "evaluation_ids" in query:
             queryset = queryset.filter(id__in=query["evaluation_ids"])
@@ -2052,7 +2060,11 @@ class EvaluationViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, Forbi
     @action(detail=False, methods=["post"], url_path="test_hog", required_scopes=["evaluation:read"])
     def test_hog(self, request: Request, **kwargs) -> Response:
         """Test Hog evaluation code against sample events without saving."""
-        if not self.user_access_control.check_access_level_for_resource("evaluation", "viewer"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.EVALUATION, project_id=self.team_id),
+            action=Action.VIEW,
+            subject=request_subject(request),
+        ):
             raise exceptions.PermissionDenied()
 
         serializer = TestHogRequestSerializer(data=request.data)
@@ -2140,7 +2152,11 @@ class EvaluationViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, Forbi
     @action(detail=False, methods=["post"], url_path="sample_traffic", required_scopes=["evaluation:read"])
     def sample_traffic(self, request: ValidatedRequest, **kwargs) -> Response:
         """The latest units an unsaved evaluation would run on, newest first."""
-        if not self.user_access_control.check_access_level_for_resource("evaluation", "viewer"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.EVALUATION, project_id=self.team_id),
+            action=Action.VIEW,
+            subject=request_subject(request),
+        ):
             raise exceptions.PermissionDenied()
 
         data = request.validated_data
@@ -2164,7 +2180,11 @@ class EvaluationViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, Forbi
     def test_on_sample(self, request: ValidatedRequest, **kwargs) -> Response:
         """Run an unsaved LLM judge on a few samples. Saves nothing and emits no results."""
         # Each call spends the team's own provider key, so it takes the access that saving an evaluation does.
-        if not self.user_access_control.check_access_level_for_resource("evaluation", "editor"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.EVALUATION, project_id=self.team_id),
+            action=Action.EDIT,
+            subject=request_subject(request),
+        ):
             raise exceptions.PermissionDenied()
 
         data = request.validated_data

@@ -193,7 +193,7 @@ class TestDatasetExport(APIBaseTest):
 
         with (
             patch(
-                "products.ai_observability.backend.dataset_export.UserAccessControl.check_access_level_for_object",
+                "products.ai_observability.backend.dataset_export.authorization.check",
                 return_value=access_allowed,
             ),
             patch(

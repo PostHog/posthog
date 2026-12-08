@@ -26,6 +26,7 @@ from rest_framework.decorators import action
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.monitoring import monitor
@@ -44,6 +45,7 @@ from posthog.llm.system_one import (
     ScoreAnswer,
     ScoreQuestion,
 )
+from posthog.permissions import request_subject
 from posthog.rate_limit import (
     LLMProxyBurstRateThrottle,
     LLMProxyBYOKBurstRateThrottle,
@@ -55,7 +57,6 @@ from posthog.rate_limit import (
 from posthog.renderers import SafeJSONRenderer, ServerSentEventRenderer
 from posthog.settings import SERVER_GATEWAY_INTERFACE
 
-from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
 from products.ai_observability.backend.api.datasets import JSONObjectField
 from products.ai_observability.backend.api.metrics import (
     LLMA_PROXY_BYOK_EMPTY_MODEL_LISTS,
@@ -86,6 +87,9 @@ from products.ai_observability.backend.models.provider_keys import (
     LLMProviderKey,
     llm_completion_provider_choices,
 )
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 
 from ee.hogai.utils.asgi import SyncIterableToAsync
 
@@ -392,20 +396,20 @@ class PlaygroundAccessPermission(BasePermission):
     """
 
     # Listing models is a read; running a completion spends money, so it's a write.
-    ACTION_REQUIRED_LEVELS: dict[str, AccessControlLevel] = {
-        "models": "viewer",
-        "completion": "editor",
-        "decision": "editor",
+    ACTION_REQUIRED_ACTIONS: dict[str, Action] = {
+        "models": Action.VIEW,
+        "completion": Action.EDIT,
+        "decision": Action.EDIT,
     }
 
-    def has_permission(self, request: Request, view) -> bool:
+    def has_permission(self, request: Request, view: APIView) -> bool:
         user = request.user
         if not user or not user.is_authenticated:
             return False
 
         # Fail closed so a new @action can't ship ungated
-        required_level = self.ACTION_REQUIRED_LEVELS.get(view.action or "")
-        if required_level is None:
+        required_action = self.ACTION_REQUIRED_ACTIONS.get(getattr(view, "action", None) or "")
+        if required_action is None:
             self.message = "This playground endpoint isn't available."
             return False
 
@@ -414,12 +418,16 @@ class PlaygroundAccessPermission(BasePermission):
             self.message = "Open a project before using the playground."
             return False
 
-        if UserAccessControl(user=user, team=team).check_access_level_for_resource("llm_playground", required_level):
+        if authorization.check(
+            resource=Resource(type=ResourceType.LLM_PLAYGROUND, project_id=team.pk),
+            action=required_action,
+            subject=request_subject(request),
+        ):
             return True
 
         self.message = (
             "You need editor access to the playground to run prompts. Ask a project admin to update your access."
-            if required_level == "editor"
+            if required_action == Action.EDIT
             else "You don't have access to the playground. Ask a project admin to update your access."
         )
         return False

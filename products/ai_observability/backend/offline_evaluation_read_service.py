@@ -56,6 +56,9 @@ from products.ai_observability.backend.offline_evaluation_service import (
 from products.ai_observability.backend.offline_evaluation_types import JSONValue
 from products.ai_observability.backend.read_pagination import CursorPage, cursor_page, decode_cursor, encode_cursor
 from products.ai_observability.backend.resource_tags import ResourceTags
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 
 if TYPE_CHECKING:
     from typing import Annotated, TypedDict
@@ -138,8 +141,11 @@ class OfflineEvaluationReadService:
         if not self.can_read_scores:
             return definitions.none()
         if self._user_access_control is not None:
-            definitions = self._user_access_control.filter_queryset_by_access_level(
-                definitions, include_all_if_admin=True, resource="llm_analytics"
+            definitions = filter_queryset(
+                definitions,
+                resource=Resource(type=ResourceType.LLM_ANALYTICS, project_id=self.team_id),
+                subject=Subject(user_id=self._user_access_control.user.pk),
+                include_all_if_admin=True,
             )
         return definitions
 

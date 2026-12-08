@@ -11,11 +11,14 @@ from django.db.models import Q, QuerySet
 
 from posthog.permissions import posthog_feature_flag_value
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.ai_observability.backend.dataset_limits import MAX_DATASET_EXPORT_BYTES, MAX_DATASET_EXPORT_MEGABYTES
 from products.ai_observability.backend.dataset_queries import dataset_item_versions_at_revision
 from products.ai_observability.backend.dataset_retention import DatasetUsage
 from products.ai_observability.backend.models.datasets import Dataset, DatasetItemVersion, DatasetRevision
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.exports.backend.facade.api import (
     ExportedAsset,
     InvalidExportContext,
@@ -102,7 +105,11 @@ def export_dataset_jsonl(asset: ExportedAsset) -> None:
     )
     if dataset is None:
         raise DatasetExportError("The dataset is no longer available.")
-    if not UserAccessControl(user=asset.created_by, team=asset.team).check_access_level_for_object(dataset, "viewer"):
+    if not authorization.check(
+        resource=resource_for_object(dataset, team=asset.team),
+        action=Action.VIEW,
+        subject=Subject(user_id=asset.created_by.pk),
+    ):
         raise DatasetExportError("You no longer have access to this dataset.")
     feature_flag_value = posthog_feature_flag_value(
         DATASETS_FEATURE_FLAG,

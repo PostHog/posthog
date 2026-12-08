@@ -19,11 +19,16 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.event_usage import report_user_action
 from posthog.models.utils import mask_key_value
-from posthog.permissions import TeamMemberStrictManagementPermission, is_service_auth
+from posthog.permissions import TeamMemberStrictManagementPermission, is_service_auth, request_subject
 from posthog.plugins.plugin_server_api import reload_evaluations_on_workers
 from posthog.security.url_validation import strip_userinfo
 
 from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
+from products.authorization.backend.presentation.resources import resource_for_object
 
 from ..llm.client import Client
 from ..llm.decisions import (
@@ -496,8 +501,10 @@ class LLMProviderKeyViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, v
         return queryset.filter(team_id=self.team_id).select_related("created_by").order_by("-created_at")
 
     def _require_evaluation_write_access(self) -> None:
-        if not is_service_auth(self.request) and not self.user_access_control.check_access_level_for_resource(
-            "evaluation", "editor"
+        if not is_service_auth(self.request) and not authorization.check(
+            resource=Resource(type=ResourceType.EVALUATION, project_id=self.team_id),
+            action=Action.EDIT,
+            subject=request_subject(self.request),
         ):
             raise exceptions.PermissionDenied("You do not have editor access to evaluations.")
 
@@ -506,7 +513,11 @@ class LLMProviderKeyViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, v
             return
 
         if any(
-            not self.user_access_control.check_access_level_for_object(evaluation, "editor")
+            not authorization.check(
+                resource=resource_for_object(evaluation, team=self.team),
+                action=Action.EDIT,
+                subject=request_subject(self.request),
+            )
             for evaluation in evaluations
         ):
             raise exceptions.PermissionDenied("You do not have editor access to all affected evaluations.")
@@ -649,7 +660,11 @@ class LLMProviderKeyViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, v
         # Reading a key must not reveal evaluations the caller cannot open.
         visible_evaluations: QuerySet[Evaluation] = Evaluation.objects.filter(team_id=self.team_id, deleted=False)
         if not is_service_auth(request):
-            visible_evaluations = self.user_access_control.filter_queryset_by_access_level(visible_evaluations)
+            visible_evaluations = filter_queryset(
+                visible_evaluations,
+                resource=Resource(type=ResourceType.EVALUATION, project_id=self.team_id),
+                subject=request_subject(request),
+            )
         visible_evaluation_ids = visible_evaluations.values("id")
 
         model_configs = LLMModelConfiguration.objects.filter(
