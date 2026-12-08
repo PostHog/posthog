@@ -18,6 +18,8 @@ from products.batch_exports.backend.destination_tests.base import (
 )
 from products.batch_exports.backend.temporal.destinations.bigquery_batch_export import (
     BigQueryClient,
+    ServiceAccountNotFoundError,
+    ServiceAccountOwnershipError,
     get_our_google_cloud_credentials,
     impersonate_service_account,
 )
@@ -38,7 +40,7 @@ class IntegrationRecordValues:
     sensitive_config: collections.abc.Mapping[str, typing.Any] = dataclasses.field(repr=False)
 
 
-def get_client(
+async def get_client(
     project_id: str | None,
     integration: GoogleCloudServiceAccountIntegration | None,
     service_account_info: ServiceAccountInfo | None,
@@ -48,7 +50,7 @@ def get_client(
         raise ValueError("Project ID not set")
 
     if integration is not None:
-        client = BigQueryClient.from_service_account_integration(integration=integration)
+        client = await BigQueryClient.from_service_account_integration(integration, max_attempts=1)
     elif service_account_info is not None:
         client = BigQueryClient.from_service_account_inputs(project_id=project_id, **service_account_info)
     else:
@@ -91,11 +93,13 @@ class BigQueryImpersonateServiceAccountTestStep(DestinationTestStep):
             )
 
         try:
-            their_credentials = impersonate_service_account(self.integration)
+            their_credentials = await impersonate_service_account(self.integration)
             # This triggers an actual credential refresh
             their_credentials.refresh(google.auth.transport.requests.Request())
 
-        except NotFound:
+        except ServiceAccountOwnershipError as err:
+            return DestinationTestStepResult(status=Status.FAILED, message=str(err))
+        except (NotFound, ServiceAccountNotFoundError):
             service_account_email = self.integration.service_account_email
 
             return DestinationTestStepResult(
@@ -233,7 +237,7 @@ class BigQueryProjectTestStep(DestinationTestStep):
 
     async def _run_step(self) -> DestinationTestStepResult:
         """Run this test step."""
-        client = get_client(self.project_id, self.integration, self.service_account_info)
+        client = await get_client(self.project_id, self.integration, self.service_account_info)
         projects = {p.project_id for p in client.sync_client.list_projects()}
 
         if self.project_id in projects:
@@ -296,7 +300,7 @@ class BigQueryDatasetTestStep(DestinationTestStep):
         """Run this test step."""
         from google.cloud.exceptions import NotFound
 
-        client = get_client(self.project_id, self.integration, self.service_account_info)
+        client = await get_client(self.project_id, self.integration, self.service_account_info)
 
         # This method should be called by `run()` which ensures this test step is configured
         # with non-`None` values.
@@ -368,7 +372,7 @@ class BigQueryTableTestStep(DestinationTestStep):
         from google.api_core.exceptions import BadRequest
         from google.cloud.exceptions import NotFound
 
-        client = get_client(self.project_id, self.integration, self.service_account_info)
+        client = await get_client(self.project_id, self.integration, self.service_account_info)
 
         # This method should be called by `run()` which ensures this test step is configured
         # with non-`None` values.

@@ -24,6 +24,7 @@ from google.api_core.exceptions import (
 from google.auth.credentials import Credentials as GoogleAuthCredentials
 from google.auth.exceptions import RefreshError
 from google.cloud.bigquery import SchemaField
+from pytest_django import Settings
 from requests.adapters import HTTPAdapter
 
 from posthog.models.integration import Integration
@@ -1731,7 +1732,9 @@ def _google_cloud_integration(team, *, with_key: bool, email: str = "sa@my-proje
 
 
 @pytest.mark.django_db
-def test_bigquery_auth_from_keyless_integration_impersonates_only_after_ownership_is_verified(team, settings):
+def test_bigquery_auth_from_keyless_integration_impersonates_only_after_ownership_is_verified(
+    team: Team, settings: Settings
+) -> None:
     """A keyless integration means PostHog signs as the customer's service account using its own
     identity. Without the ownership check, a team that merely knows another org's service account
     email could have PostHog read that org's data on its behalf."""
@@ -1741,16 +1744,18 @@ def test_bigquery_auth_from_keyless_integration_impersonates_only_after_ownershi
     config = BigQuerySourceConfig(dataset_id="my_dataset", auth_type=_integration_auth(integration.id))
 
     with (
-        mock.patch(f"{_BATCH_EXPORT_MODULE}.ensure_our_google_cloud_credentials_are_valid"),
+        mock.patch(f"{_BATCH_EXPORT_MODULE}.ensure_our_google_cloud_credentials_are_valid") as refresh,
         mock.patch(f"{_BATCH_EXPORT_MODULE}.verify_impersonated_service_account_ownership") as mock_verify,
-        mock.patch(f"{_BATCH_EXPORT_MODULE}.get_our_google_cloud_credentials"),
         mock.patch.object(bq_module.google_auth_impersonated_credentials, "Credentials") as mock_impersonated,
     ):
         auth = resolve_bigquery_auth(config, team_id=team.id)
 
-    mock_verify.assert_awaited_once_with("sa@my-project.iam.gserviceaccount.com", team.id)
+    mock_verify.assert_awaited_once_with(
+        "sa@my-project.iam.gserviceaccount.com", team.id, our_credentials=refresh.return_value
+    )
     assert auth.project_id == "integration-project"
     assert auth.credentials is mock_impersonated.return_value
+    assert mock_impersonated.call_args.kwargs["source_credentials"] is refresh.return_value
     assert mock_impersonated.call_args.kwargs["target_principal"] == "sa@my-project.iam.gserviceaccount.com"
 
 
@@ -1779,14 +1784,14 @@ _OWNERSHIP_ERROR = ServiceAccountOwnershipError("sa@my-project.iam.gserviceaccou
 )
 @pytest.mark.django_db
 def test_bigquery_impersonation_precheck_failure_is_reported_and_retried_only_on_posthog_side(
-    team,
-    settings,
-    own_credentials_error,
-    ownership_error,
-    expected_message,
-    expect_non_retryable,
-    expect_ownership_checked,
-):
+    team: Team,
+    settings: Settings,
+    own_credentials_error: GoogleCloudCredentialsError | None,
+    ownership_error: ServiceAccountOwnershipError | None,
+    expected_message: str,
+    expect_non_retryable: bool,
+    expect_ownership_checked: bool,
+) -> None:
     settings.BATCH_EXPORT_BIGQUERY_STS_AUDIENCE_FIELD = "//iam.googleapis.com/projects/1/locations/global"
     settings.BATCH_EXPORT_BIGQUERY_SERVICE_ACCOUNT = "posthog@posthog.iam.gserviceaccount.com"
     integration = _google_cloud_integration(team, with_key=False)
@@ -1799,7 +1804,6 @@ def test_bigquery_impersonation_precheck_failure_is_reported_and_retried_only_on
         mock.patch(
             f"{_BATCH_EXPORT_MODULE}.verify_impersonated_service_account_ownership", side_effect=ownership_error
         ) as mock_verify,
-        mock.patch(f"{_BATCH_EXPORT_MODULE}.get_our_google_cloud_credentials"),
         mock.patch.object(bq_module, "bigquery_client") as mock_client,
     ):
         ok, message = BigQuerySource().validate_credentials(config, team_id=team.id)

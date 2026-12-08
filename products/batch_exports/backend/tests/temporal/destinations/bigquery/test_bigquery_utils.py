@@ -8,15 +8,15 @@ from collections.abc import AsyncIterator
 import pytest
 from unittest.mock import DEFAULT, AsyncMock, MagicMock, patch
 
-from django.test import override_settings
-
 import pyarrow as pa
 import pyarrow.parquet as pq
 from google.api_core.exceptions import DeadlineExceeded, ServiceUnavailable
 from google.auth.exceptions import RefreshError
 from google.cloud import bigquery, iam_admin_v1
 
+from posthog.integrations.contracts import IntegrationRecord
 from posthog.models.integration import GoogleCloudServiceAccountIntegration
+from posthog.models.team import Team
 
 from products.batch_exports.backend.temporal.destinations.bigquery_batch_export import (
     BigQueryField,
@@ -24,11 +24,8 @@ from products.batch_exports.backend.temporal.destinations.bigquery_batch_export 
     BigQueryIntegrationNotFoundError,
     BigQueryTable,
     Boto3CredentialsSupplier,
-    GoogleCloudCredentialsError,
-    ServiceAccountOwnershipError,
     _make_parquet_pipeline_transformer,
     ensure_our_google_cloud_credentials_are_valid,
-    get_our_google_cloud_credentials,
     get_service_account_description,
     insert_into_bigquery_activity_from_stage,
     verify_impersonated_service_account_ownership,
@@ -162,13 +159,14 @@ def test_boto3_credentials_supplier_raises_if_missing(mock_aws_credentials):
 @pytest.mark.parametrize("integration", ["impersonated"], indirect=True)
 @pytest.mark.parametrize("service_account_description", ["any"], indirect=True)
 async def test_get_service_account_description(
-    aorganization,
-    integration,
-    service_account_description,
-):
+    integration: IntegrationRecord, service_account_description: str
+) -> None:
     """Test can get a service account's description."""
     service_account_integration = GoogleCloudServiceAccountIntegration(integration)
-    description = await get_service_account_description(service_account_integration.service_account_email)
+    our_credentials = await ensure_our_google_cloud_credentials_are_valid()
+    description = await get_service_account_description(
+        service_account_integration.service_account_email, our_credentials=our_credentials
+    )
 
     assert description == service_account_description
 
@@ -178,12 +176,11 @@ async def test_get_service_account_description(
 @pytest.mark.parametrize("integration", ["impersonated"], indirect=True)
 @pytest.mark.parametrize("service_account_description", ["any"], indirect=True)
 async def test_get_service_account_description_retries(
-    aorganization,
-    integration,
-    service_account_description,
+    integration: IntegrationRecord, service_account_description: str
 ) -> None:
     service_account_integration = GoogleCloudServiceAccountIntegration(integration)
-    async with iam_admin_v1.IAMAsyncClient(credentials=get_our_google_cloud_credentials()) as client:
+    our_credentials = await ensure_our_google_cloud_credentials_are_valid()
+    async with iam_admin_v1.IAMAsyncClient(credentials=our_credentials) as client:
         with (
             patch.object(
                 iam_admin_v1.IAMAsyncClient,
@@ -193,7 +190,9 @@ async def test_get_service_account_description_retries(
             ) as get_service_account,
             patch("products.batch_exports.backend.temporal.utils.asyncio.sleep", new_callable=AsyncMock),
         ):
-            description = await get_service_account_description(service_account_integration.service_account_email)
+            description = await get_service_account_description(
+                service_account_integration.service_account_email, our_credentials=our_credentials
+            )
 
     assert description == service_account_description
     assert get_service_account.await_count == 3
@@ -202,43 +201,13 @@ async def test_get_service_account_description_retries(
 @SKIP_IF_MISSING_GOOGLE_APPLICATION_CREDENTIALS
 @pytest.mark.asyncio
 @pytest.mark.parametrize("integration", ["impersonated"], indirect=True)
-async def test_verify_impersonated_service_account_ownership(
-    aorganization,
-    ateam,
-    integration,
-    service_account_description,
-):
+async def test_verify_impersonated_service_account_ownership(ateam: Team, integration: IntegrationRecord) -> None:
     """Test verifying ownership of impersonated service account does not fail."""
     service_account_integration = GoogleCloudServiceAccountIntegration(integration)
-    await verify_impersonated_service_account_ownership(service_account_integration.service_account_email, ateam.id)
-
-
-@SKIP_IF_MISSING_GOOGLE_APPLICATION_CREDENTIALS
-@pytest.mark.asyncio
-@pytest.mark.parametrize("integration", ["impersonated"], indirect=True)
-@pytest.mark.parametrize("service_account_description", ["any"], indirect=True)
-async def test_verify_impersonated_service_account_ownership_raises(
-    aorganization,
-    ateam,
-    integration,
-    service_account_description,
-):
-    """Test verifying ownership of impersonated service account fails when description is set to 'any'."""
-    service_account_integration = GoogleCloudServiceAccountIntegration(integration)
-    with pytest.raises(ServiceAccountOwnershipError) as excinfo:
-        await verify_impersonated_service_account_ownership(
-            service_account_integration.service_account_email, ateam.id, max_attempts=1
-        )
-
-    assert f"posthog:{str(aorganization.id)}" in str(excinfo.value)
-
-
-@pytest.mark.asyncio
-async def test_ensure_our_google_cloud_credentials_are_valid():
-    """Test ensuring our credentials are valid will raise when they are not."""
-    with override_settings(BATCH_EXPORT_BIGQUERY_SERVICE_ACCOUNT="garbage"):
-        with pytest.raises(GoogleCloudCredentialsError):
-            await ensure_our_google_cloud_credentials_are_valid()
+    our_credentials = await ensure_our_google_cloud_credentials_are_valid()
+    await verify_impersonated_service_account_ownership(
+        service_account_integration.service_account_email, ateam.id, our_credentials=our_credentials
+    )
 
 
 @pytest.mark.asyncio

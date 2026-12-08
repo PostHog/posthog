@@ -465,8 +465,8 @@ class GoogleCloudCredentialsError(Exception):
         super().__init__("Failed to acquire PostHog Google Cloud credentials")
 
 
-async def ensure_our_google_cloud_credentials_are_valid():
-    """Raise `GoogleCloudCredentialsError` if we cannot refresh our credentials."""
+async def ensure_our_google_cloud_credentials_are_valid() -> google.auth.impersonated_credentials.Credentials:
+    """Return refreshed PostHog credentials, raising `GoogleCloudCredentialsError` if the refresh fails."""
 
     our_credentials = await asyncio.to_thread(get_our_google_cloud_credentials)
     session = _make_requests_session()
@@ -474,6 +474,8 @@ async def ensure_our_google_cloud_credentials_are_valid():
         await asyncio.to_thread(our_credentials.refresh, google.auth.transport.requests.Request(session=session))
     except Exception as e:
         raise GoogleCloudCredentialsError from e
+
+    return our_credentials
 
 
 def _make_requests_session() -> "requests.Session":
@@ -500,13 +502,14 @@ def _make_requests_session() -> "requests.Session":
 
 async def get_service_account_description(
     service_account_email: str,
+    *,
+    our_credentials: google.auth.impersonated_credentials.Credentials,
     max_attempts: int = 5,
 ) -> str:
     """Return the service account's description.
 
     Uses our credentials to authenticate.
     """
-    our_credentials = await asyncio.to_thread(get_our_google_cloud_credentials)
     client = iam_admin_v1.IAMAsyncClient(credentials=our_credentials)
 
     retryable_get_service_account = make_retryable_with_exponential_backoff(
@@ -537,6 +540,8 @@ async def get_service_account_description(
 async def verify_impersonated_service_account_ownership(
     service_account_email: str,
     team_id: int,
+    *,
+    our_credentials: google.auth.impersonated_credentials.Credentials,
     max_attempts: int = 3,
 ) -> None:
     """Verify the service account is owned by the organization `team_id` belongs to.
@@ -569,7 +574,7 @@ async def verify_impersonated_service_account_ownership(
     backoff_factor = 2
 
     while attempt < max_attempts:
-        description = await get_service_account_description(service_account_email)
+        description = await get_service_account_description(service_account_email, our_credentials=our_credentials)
 
         if f"posthog:{organization_id}" in description:
             return
@@ -580,9 +585,11 @@ async def verify_impersonated_service_account_ownership(
     raise ServiceAccountOwnershipError(service_account_email, str(organization_id))
 
 
-def impersonate_service_account(
+async def impersonate_service_account(
     integration: GoogleCloudServiceAccountIntegration,
     scopes: tuple[str, ...] = ("https://www.googleapis.com/auth/bigquery",),
+    *,
+    max_attempts: int = 3,
 ) -> google.auth.impersonated_credentials.Credentials:
     """Impersonate a user's service account using our own.
 
@@ -590,7 +597,13 @@ def impersonate_service_account(
     `roles/iam.serviceAccountTokenCreator` role on their service account.
     """
     service_account_email = integration.service_account_email
-    our_credentials = get_our_google_cloud_credentials()
+    our_credentials = await ensure_our_google_cloud_credentials_are_valid()
+    await verify_impersonated_service_account_ownership(
+        service_account_email,
+        integration.integration.team_id,
+        our_credentials=our_credentials,
+        max_attempts=max_attempts,
+    )
 
     their_credentials = google.auth.impersonated_credentials.Credentials(
         source_credentials=our_credentials,
@@ -660,9 +673,11 @@ class BigQueryClient:
         return None
 
     @classmethod
-    def from_service_account_integration(
+    async def from_service_account_integration(
         cls,
         integration: GoogleCloudServiceAccountIntegration,
+        *,
+        max_attempts: int = 3,
     ) -> typing.Self:
         """Initialize a client from a service account integration.
 
@@ -671,7 +686,7 @@ class BigQueryClient:
         impersonate the service account using our own.
         """
         if not integration.has_key():
-            their_credentials = impersonate_service_account(integration)
+            their_credentials = await impersonate_service_account(integration, max_attempts=max_attempts)
         else:
             their_credentials = service_account.Credentials.from_service_account_info(
                 integration.service_account_info,
@@ -1611,12 +1626,7 @@ async def insert_into_bigquery_activity_from_stage(inputs: BigQueryInsertInputs)
         attempt = activity.info().attempt
         stage_table_id = f"stage_{inputs.table_id}_{data_interval_end_str}_{inputs.team_id}_{attempt}"
 
-        if not google_cloud_integration.has_key():
-            await verify_impersonated_service_account_ownership(
-                google_cloud_integration.service_account_email, inputs.team_id
-            )
-            await ensure_our_google_cloud_credentials_are_valid()
-        bq_client = BigQueryClient.from_service_account_integration(google_cloud_integration)
+        bq_client = await BigQueryClient.from_service_account_integration(google_cloud_integration)
 
         max_consumers = 1
         max_file_size_bytes_per_consumer = settings.BATCH_EXPORT_BIGQUERY_UPLOAD_CHUNK_SIZE_BYTES

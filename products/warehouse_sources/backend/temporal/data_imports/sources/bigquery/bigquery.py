@@ -693,7 +693,6 @@ def _impersonated_credentials(service_account_email: str, team_id: int) -> googl
         ServiceAccountNotFoundError,
         ServiceAccountOwnershipError,
         ensure_our_google_cloud_credentials_are_valid,
-        get_our_google_cloud_credentials,
         verify_impersonated_service_account_ownership,
     )
 
@@ -705,7 +704,7 @@ def _impersonated_credentials(service_account_email: str, team_id: int) -> googl
     # the customer's service account produces, and the sync tells the customer to fix IAM they
     # already set up. Batch exports run the same check first for the same reason.
     try:
-        async_to_sync(ensure_our_google_cloud_credentials_are_valid)()
+        our_credentials = async_to_sync(ensure_our_google_cloud_credentials_are_valid)()
     except GoogleCloudCredentialsError as e:
         raise BigQueryAuthResolutionError(BIGQUERY_POSTHOG_CREDENTIALS_ERROR) from e
 
@@ -713,7 +712,9 @@ def _impersonated_credentials(service_account_email: str, team_id: int) -> googl
     # org's service account email could have PostHog read that org's data on its behalf. Batch
     # exports and the BigQuery destination writer guard the same way at the same point.
     try:
-        async_to_sync(verify_impersonated_service_account_ownership)(service_account_email, team_id)
+        async_to_sync(verify_impersonated_service_account_ownership)(
+            service_account_email, team_id, our_credentials=our_credentials
+        )
     except ServiceAccountNotFoundError as e:
         raise BigQueryAuthResolutionError(BIGQUERY_SERVICE_ACCOUNT_NOT_FOUND_ERROR) from e
     except MissingRequiredPermissionsError as e:
@@ -723,7 +724,7 @@ def _impersonated_credentials(service_account_email: str, team_id: int) -> googl
         raise BigQueryAuthResolutionError(str(e)) from e
 
     return google_auth_impersonated_credentials.Credentials(
-        source_credentials=get_our_google_cloud_credentials(),
+        source_credentials=our_credentials,
         target_principal=service_account_email,
         target_scopes=BIGQUERY_SCOPES,
         lifetime=_IMPERSONATION_CREDENTIALS_LIFETIME_SECONDS,

@@ -23,7 +23,9 @@ from google.api_core.exceptions import (
 )
 from google.cloud import bigquery
 
+from posthog.integrations.contracts import IntegrationRecord
 from posthog.models.integration.google_cloud import InvalidGoogleTokenUriError
+from posthog.models.organization import Organization
 
 from products.batch_exports.backend.temporal.destinations.bigquery_batch_export import (
     BigQueryClient,
@@ -31,6 +33,7 @@ from products.batch_exports.backend.temporal.destinations.bigquery_batch_export 
     BigQueryTable,
     BigQueryType,
     GoogleCloudServiceAccountIntegration,
+    ServiceAccountOwnershipError,
     StartQueryTimeoutError,
 )
 from products.batch_exports.backend.tests.temporal.destinations.bigquery.utils import (
@@ -361,19 +364,31 @@ async def test_merge_tables_with_multiple_stage_tables(bigquery_client, bigquery
 @SKIP_IF_MISSING_GOOGLE_APPLICATION_CREDENTIALS
 @pytest.mark.asyncio
 @pytest.mark.parametrize("integration", ["impersonated", "key_file"], indirect=True)
-async def test_from_service_account_integration(
-    integration,
-):
+async def test_from_service_account_integration(integration: IntegrationRecord) -> None:
     """Can initialize client from integration configured."""
     google_integration = GoogleCloudServiceAccountIntegration(integration)
     if not await has_valid_aws_credentials() and not google_integration.has_key():
         pytest.skip("AWS credentials not available and required for impersonated integration")
 
-    client = BigQueryClient.from_service_account_integration(google_integration)
+    client = await BigQueryClient.from_service_account_integration(google_integration)
     # This triggers a credential refresh, just to make sure it is correctly set up.
     results = list(client.sync_client.query("SELECT 1").result())
 
     assert results[0].values()[0] == 1
+
+
+@SKIP_IF_MISSING_GOOGLE_APPLICATION_CREDENTIALS
+@pytest.mark.asyncio
+@pytest.mark.parametrize("integration", ["impersonated"], indirect=True)
+@pytest.mark.parametrize("service_account_description", ["unverified"], indirect=True)
+async def test_from_service_account_integration_rejects_unowned_account(
+    aorganization: Organization, integration: IntegrationRecord, service_account_description: str
+) -> None:
+    with (
+        patch.object(asyncio, "sleep", new_callable=AsyncMock),
+        pytest.raises(ServiceAccountOwnershipError, match=f"posthog:{aorganization.id}"),
+    ):
+        await BigQueryClient.from_service_account_integration(GoogleCloudServiceAccountIntegration(integration))
 
 
 def test_from_service_account_inputs_rejects_token_uri_that_is_not_google():

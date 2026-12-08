@@ -26,10 +26,7 @@ from google.cloud import bigquery
 
 from posthog.models.integration.google_cloud import GoogleCloudServiceAccountIntegration
 
-from products.batch_exports.backend.facade.destinations.bigquery import (
-    BigQueryClient,
-    verify_impersonated_service_account_ownership,
-)
+from products.batch_exports.backend.facade.destinations.bigquery import BigQueryClient
 from products.warehouse_sources.backend.temporal.data_imports.destinations.contracts import (
     BatchWriteOutcome,
     DestinationBatchContext,
@@ -269,16 +266,7 @@ class BigQueryDestinationWriter:
             self._ctx.team_id, self._ctx.integration_id
         )
         google_cloud_integration = GoogleCloudServiceAccountIntegration(integration)
-        if not google_cloud_integration.has_key():
-            # Keyless means PostHog impersonates the team's service account instead of holding
-            # its credentials. Confirm the team actually owns that account first — otherwise a
-            # team that merely knows another org's service account email could have PostHog
-            # impersonate it, the confused-deputy problem batch exports guards against at the
-            # same call site.
-            async_to_sync(verify_impersonated_service_account_ownership)(
-                google_cloud_integration.service_account_email, self._ctx.team_id
-            )
-        client = BigQueryClient.from_service_account_integration(google_cloud_integration)
+        client = async_to_sync(BigQueryClient.from_service_account_integration)(google_cloud_integration)
 
         self._client = client.sync_client
         self._project = self._project or self._client.project or ""
