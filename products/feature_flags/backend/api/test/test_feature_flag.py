@@ -4488,6 +4488,14 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 "hard-deleted",
                 {"open", "soft-deleted", "denied"},
             ),
+            (
+                "member_denied_a_soft_deleted_flag",
+                OrganizationMembership.Level.MEMBER,
+                False,
+                True,
+                "soft-deleted",
+                {"open", "denied"},
+            ),
         ]
     )
     def test_all_activity_returns_only_entries_for_flags_the_list_shows(

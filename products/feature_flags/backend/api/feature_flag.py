@@ -7422,7 +7422,8 @@ class FeatureFlagViewSet(
         """The item ids of the flags whose activity this caller may read, or None when they may read every entry.
 
         A hard-deleted flag keeps its access rules, but the list filter has no row left to apply them to.
-        Only a caller whose flag list hides nothing sees the entries of a hard-deleted flag.
+        Only a caller whom no flag access rule restricts sees the entries of a hard-deleted flag.
+        A creator does not count, because the creator exemption needs the flag's row.
         """
         # QUERY keeps every flag for an org admin, as the flag list does.
         visible = authorization.list_objects(
