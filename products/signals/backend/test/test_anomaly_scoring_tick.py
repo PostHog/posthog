@@ -38,6 +38,7 @@ from posthog.exceptions import (
 from posthog.models import Organization, Team, User
 from posthog.tasks.alerts.detectors.base import ARTIFACT_SCHEMA_VERSION
 
+from products.access_control.backend.facade.contracts import UserNotOrganizationMemberError
 from products.alerts.backend.facade.lazy_judge import LazyAndEnsemble
 from products.alerts.backend.facade.testing import fake_judge_model
 from products.alerts.backend.models.alert import AlertConfiguration
@@ -871,6 +872,7 @@ class TestRunInsight(SimpleTestCase):
         [
             ("timeout", ClickHouseQueryTimeOut(), "too_expensive"),
             ("access_denied", TableAccessDeniedError("no access"), "access_denied"),
+            ("creator_left_organization", UserNotOrganizationMemberError("not a member"), "access_denied"),
             ("unknown_table", QueryError("Unknown table `deleted_table`."), "broken_query"),
             ("invalid_query", ValidationError("Not supported.", code="unsupported_settings"), "broken_query"),
             ("unsupported", UnsupportedInsightError("not trends"), "unsupported"),

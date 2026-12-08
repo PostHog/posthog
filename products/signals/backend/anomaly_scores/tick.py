@@ -40,6 +40,7 @@ from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
 
+from products.access_control.backend.facade.contracts import UserNotOrganizationMemberError
 from products.product_analytics.backend.facade.api import insights_including_soft_deleted_for_team
 from products.signals.backend.anomaly_scores.artifacts import ArtifactUnavailableError, load_artifacts, write_artifacts
 from products.signals.backend.anomaly_scores.config import (
@@ -97,7 +98,7 @@ STATUS_MISSING = "missing"
 # The scoring query hit a ClickHouse time or memory limit. A retry in an hour hits it again, so the cooldown
 # grows with each consecutive one.
 STATUS_TOO_EXPENSIVE = "too_expensive"
-# The insight's creator cannot read a table of the query.
+# The insight's creator cannot read a table of the query, or is no longer a member of the organization.
 STATUS_ACCESS_DENIED = "access_denied"
 # The saved query is invalid, for example it reads a warehouse table that no longer exists.
 STATUS_BROKEN_QUERY = "broken_query"
@@ -367,7 +368,7 @@ def failure_status(error: Exception) -> str | None:
     ):
         return STATUS_TOO_EXPENSIVE
     # A subclass of QueryError, so check it first.
-    if isinstance(error, TableAccessDeniedError):
+    if isinstance(error, TableAccessDeniedError | UserNotOrganizationMemberError):
         return STATUS_ACCESS_DENIED
     # Only the exposed invalid-query error, such as an unknown table. ResolutionError is internal to the engine.
     if isinstance(error, QueryError):
