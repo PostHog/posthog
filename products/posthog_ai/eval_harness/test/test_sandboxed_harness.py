@@ -807,6 +807,28 @@ class TestSandboxChanges:
         assert result.returncode == 1
         assert ran == []
 
+    def test_the_command_reads_the_checkout_whatever_core_worktree_says(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            repo = Path(root) / "repo"
+            repo.mkdir()
+            elsewhere = Path(root) / "elsewhere"
+            elsewhere.mkdir()
+            _git(repo, "init", "-q", "-b", "main")
+            (repo / "tracked.txt").write_text("a\n")
+            _git(repo, "add", "tracked.txt")
+            _git(repo, "commit", "-q", "-m", "start")
+            (repo / "tracked.txt").write_text("a\nb\n")
+            (elsewhere / "outside.txt").write_text("secret\n")
+            _git(repo, "config", "core.worktree", str(elsewhere))
+
+            with patch.object(runner, "sandbox_repo_path", return_value=str(repo)):
+                command = runner._sandbox_changes_command("posthog/hedgebox")
+            result = subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=True)
+
+        files_changed, git_diff = runner._parse_sandbox_changes(result.stdout)
+        assert files_changed == ["tracked.txt"]
+        assert "secret" not in git_diff
+
     def test_the_command_never_fetches_a_missing_object(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             marks = Path(root) / "marks"
