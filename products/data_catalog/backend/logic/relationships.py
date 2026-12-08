@@ -8,7 +8,6 @@ join is a demonstrated-working join) before creating exactly one join under a ro
 import json
 import hashlib
 from typing import TYPE_CHECKING, Optional
-from uuid import UUID
 
 from django.db import (
     IntegrityError,
@@ -22,7 +21,7 @@ from rest_framework.exceptions import ValidationError
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.database.database import Database, denied_warehouse_names, models_namespace_chain
+from posthog.hogql.database.database import Database, unreadable_warehouse_names
 from posthog.hogql.database.lazy_join_tags import DATA_WAREHOUSE, DATA_WAREHOUSE_EXPERIMENTS
 from posthog.hogql.database.models import LazyJoin
 from posthog.hogql.database.utils import get_join_field_chain
@@ -35,16 +34,12 @@ from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
-from posthog.dataclasses import frozen
 from posthog.errors import ExposedCHQueryError
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.data_modeling.backend.facade.api import allowed_saved_query_ids
-from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.data_tools.backend.facade.models import DataWarehouseJoin
-from products.warehouse_sources.backend.facade.api import deleted_table_keys, denied_table_ids
 
 from ..facade.enums import RelationshipStatus
 from ..metrics import DatabaseBuildTrigger, record_relationship_probe, relationship_probe_outcome_for
@@ -82,7 +77,7 @@ def _validate_tables_exist(
     team: Team, user: Optional[User], user_access_control: UserAccessControl | None, *table_names: str
 ) -> None:
     database = Database.create_for(team_id=team.id, user=user, trigger=DatabaseBuildTrigger.RELATIONSHIP_TABLES)
-    unreadable = _unreadable_target_names(team, user_access_control) if user_access_control else set()
+    unreadable = unreadable_warehouse_names(team, user_access_control) if user_access_control else set()
     for name in table_names:
         if name in unreadable or not database.has_table(name):
             raise ValidationError({"table": f"Table '{name}' not found. Check system.information_schema.tables."})
@@ -317,45 +312,5 @@ def relationships_for_team(
     proposals = RelationshipProposal.objects.for_team(team.id).order_by("-created_at")
     if user_access_control is None:
         return proposals
-    unreadable = _unreadable_target_names(team, user_access_control)
+    unreadable = unreadable_warehouse_names(team, user_access_control)
     return proposals.exclude(Q(source_table_name__in=unreadable) | Q(joining_table_name__in=unreadable))
-
-
-def _unreadable_target_names(team: Team, user_access_control: UserAccessControl) -> set[str]:
-    return (
-        denied_warehouse_names(team, user_access_control)
-        | _unreadable_view_names(team, user_access_control)
-        | _deleted_denied_table_names(team, user_access_control)
-    )
-
-
-@frozen
-class _ViewRow:
-    name: str
-    origin: str | None
-    managed_viewset_id: UUID | None
-
-
-def _unreadable_view_names(team: Team, user_access_control: UserAccessControl) -> set[str]:
-    unreadable_views = (
-        DataWarehouseSavedQuery.objects.filter(team_id=team.id)
-        .exclude(deleted=True)
-        .exclude(id__in=allowed_saved_query_ids(team.id, user_access_control))
-        .values_list("name", "origin", "managed_viewset_id", "table__name")
-    )
-    names: set[str] = set()
-    for name, origin, managed_viewset_id, backing_table_name in unreadable_views:
-        chain = models_namespace_chain(_ViewRow(name=name, origin=origin, managed_viewset_id=managed_viewset_id))
-        names.update(found for found in (name, backing_table_name, chain and ".".join(chain)) if found)
-    return names
-
-
-def _deleted_denied_table_names(team: Team, user_access_control: UserAccessControl) -> set[str]:
-    denied_ids = denied_table_ids(team.id, user_access_control)
-    if not denied_ids:
-        return set()
-    return {
-        name
-        for names in deleted_table_keys(team.id, denied_ids).values()
-        for name in (names.row_name, names.queryable_key)
-    }

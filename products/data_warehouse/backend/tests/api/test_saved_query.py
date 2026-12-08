@@ -3125,21 +3125,40 @@ class TestSavedQuery(APIBaseTest):
         for other in untouched:
             assert DataWarehouseSavedQuery.objects.get(id=other.id).query == other.query
 
-    @parameterized.expand([("none",), ("viewer",)])
-    def test_rename_needs_edit_access_to_every_dependent(self, access_level: str) -> None:
+    @parameterized.expand(
+        [
+            ("dependent_hidden", "warehouse_view", "none", "stg_signups.id"),
+            ("dependent_read_only", "warehouse_view", "viewer", "stg_signups.id"),
+            ("join_on_a_hidden_table", "warehouse_table", "none", "secret_table"),
+        ]
+    )
+    def test_rename_needs_edit_access_to_every_dependent(
+        self, _name: str, resource: str, access_level: str, hidden_text: str
+    ) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save()
         renamed, dependent = self._model_with_a_dependent()
+        secret_table = DataWarehouseTable.objects.create(
+            team=self.team, name="secret_table", format="Parquet", url_pattern="https://example.com/secret.parquet"
+        )
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name="secret_table",
+            source_table_key="id",
+            joining_table_name="stg_signups",
+            joining_table_key="id",
+            field_name="signup",
+        )
         url = f"/api/environments/{self.team.id}/warehouse_saved_queries/{renamed.id}"
         report_rename = self._patch_rename_reporting()
         token = self.client.post(f"{url}/rename_plan/", {"name": "staging.signups"}).json()["plan_token"]
         editor = self._create_user("editor@example.com")
         AccessControl.objects.create(
             team=self.team,
-            resource="warehouse_view",
-            resource_id=str(dependent.pk),
+            resource=resource,
+            resource_id=str(dependent.pk if resource == "warehouse_view" else secret_table.pk),
             organization_member=OrganizationMembership.objects.get(user=editor, organization=self.organization),
             access_level=access_level,
         )
@@ -3150,7 +3169,7 @@ class TestSavedQuery(APIBaseTest):
             rename = self.client.post(f"{url}/rename/", {"name": "staging.signups", "plan_token": token})
 
         assert plan.status_code == 403, plan.content
-        assert "stg_signups.id" not in plan.content.decode()
+        assert hidden_text not in plan.content.decode()
         assert rename.status_code == 403, rename.content
         assert not [q["sql"] for q in queries.captured_queries if "FOR NO KEY UPDATE" in q["sql"]]
         assert DataWarehouseSavedQuery.objects.get(id=renamed.id).name == "stg_signups"

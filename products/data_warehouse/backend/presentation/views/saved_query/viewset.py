@@ -18,7 +18,7 @@ from rest_framework import exceptions, filters, request, response, serializers, 
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
-from posthog.hogql.database.database import Database
+from posthog.hogql.database.database import Database, unreadable_warehouse_names
 
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import BoundedPageNumberPagination
@@ -228,6 +228,7 @@ RENAME_BLOCKED_DETAIL = (
     "Request the rename plan to see which one."
 )
 RENAME_NEEDS_EDIT_ACCESS_DETAIL = "You need edit access to every model that reads this model to rename it."
+RENAME_NEEDS_JOINED_TABLE_ACCESS_DETAIL = "You need access to every table joined to this model to rename it."
 RENAME_PLAN_STALE_DETAIL = (
     "The views that reference this one changed after the rename plan was made. Request the plan again."
 )
@@ -837,13 +838,21 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
             raise serializers.ValidationError({"name": "The model already has this name."})
         return new_name, serializer.context
 
-    def _require_edit_access(self, plan: ModelRenamePlan) -> None:
+    def _require_rename_access(self, plan: ModelRenamePlan) -> None:
         # A rename writes the SQL of every model it lists, so it needs the same access as editing each one.
         ids = [item.saved_query_id for item in (*plan.rewrites, *plan.blocked)]
         if ids and not set(ids) <= allowed_saved_query_ids(
             self.team_id, self.user_access_control, required_level="editor", ids=ids
         ):
             raise exceptions.PermissionDenied(RENAME_NEEDS_EDIT_ACCESS_DETAIL)
+        if not plan.joins:
+            return
+        unreadable = unreadable_warehouse_names(self.team, self.user_access_control)
+        joined_names = {
+            name for join in plan.joins for name in (join.source_table_name_before, join.joining_table_name_before)
+        }
+        if joined_names & unreadable:
+            raise exceptions.PermissionDenied(RENAME_NEEDS_JOINED_TABLE_ACCESS_DETAIL)
 
     def _send_rename_report(self, report: RenameReport, error: Exception | None) -> None:
         properties = report.properties(error)
@@ -908,7 +917,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
             finally:
                 report.duration_ms = round((time.monotonic() - started) * 1000)
             report.plan = plan
-            self._require_edit_access(plan)
+            self._require_rename_access(plan)
         payload = {
             "name": new_name,
             "dependents": [
@@ -961,7 +970,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
 
             def authorize(plan: ModelRenamePlan) -> None:
                 report.plan = plan
-                self._require_edit_access(plan)
+                self._require_rename_access(plan)
 
             with transaction.atomic():
                 user = cast(User, request.user)

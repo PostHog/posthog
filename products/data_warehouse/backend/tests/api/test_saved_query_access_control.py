@@ -18,6 +18,8 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.data_modeling.backend.facade.api import mark_node_suspended, set_declared_target, suspension_state
 from products.data_modeling.backend.facade.contracts import Bound, SavedQueryFrequencyBounds, TargetBounds
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Edge, Node, NodeType
+from products.data_quality.backend.facade.enums import SubjectType
+from products.data_quality.backend.facade.models import DataQualityCheck
 from products.data_tools.backend.models.datawarehouse_saved_query_folder import DataWarehouseSavedQueryFolder
 from products.data_warehouse.backend.presentation.views.saved_query.sync_cadence import _frequency_bounds_payload
 from products.warehouse_sources.backend.facade.models import (
@@ -188,34 +190,94 @@ class TestDataWarehouseSavedQueryAccessControl(WarehouseAccessControlTestMixin):
 
     @parameterized.expand(
         [
-            ("activity_log", "viewer", "denied", "none"),
-            ("advanced_activity_logs", "viewer", "denied", "none"),
-            ("activity_log", "none", "readable", "viewer"),
+            ("denied_view", "activity_log", "viewer", "denied", "none", "member", {"readable"}),
+            ("denied_view_advanced_feed", "advanced_activity_logs", "viewer", "denied", "none", "member", {"readable"}),
+            ("grant_on_one_view", "activity_log", "none", "readable", "viewer", "member", {"readable"}),
+            ("admin", "activity_log", "viewer", "denied", "none", "admin", {"denied", "readable"}),
+            ("creator_without_access", "activity_log", "none", None, None, "creator", set()),
         ]
     )
-    def test_activity_feed_hides_a_view_the_member_cannot_read(self, feed, view_access, rule_target, rule_access):
+    def test_activity_feed_hides_a_view_the_member_cannot_read(
+        self, _name, feed, view_access, rule_target, rule_access, member_role, expected
+    ):
         readable = DataWarehouseSavedQuery.objects.create(
             team=self.team, name="readable_view", query={"kind": "HogQLQuery", "query": "select 1"}
         )
-        for saved_query in (self.saved_query, readable):
-            ActivityLog.objects.create(
-                team_id=self.team.id,
-                organization_id=self.organization.id,
-                scope="DataWarehouseSavedQuery",
-                item_id=str(saved_query.id),
-                activity="updated",
+        views = {"denied": self.saved_query, "readable": readable}
+        item_ids: dict[str, set[str]] = {}
+        for label, saved_query in views.items():
+            check = DataQualityCheck.objects.for_team(self.team.id).create(
+                team=self.team,
+                saved_query=saved_query,
+                subject_type=SubjectType.VIEW,
+                check_type="row_count",
+                config={},
             )
-        target = {"denied": self.saved_query, "readable": readable}[rule_target]
+            item_ids[label] = {str(saved_query.id), str(check.id)}
+            for scope, item_id in (("DataWarehouseSavedQuery", saved_query.id), ("DataQualityCheck", check.id)):
+                ActivityLog.objects.create(
+                    team_id=self.team.id,
+                    organization_id=self.organization.id,
+                    scope=scope,
+                    item_id=str(item_id),
+                    activity="updated",
+                )
+        if member_role == "creator":
+            self.saved_query.created_by = self.viewer_user
+            self.saved_query.save()
         self._create_access_control(self.viewer_user, access_level=view_access)
+        if rule_target is not None:
+            self._create_access_control(
+                self.viewer_user,
+                resource="warehouse_view",
+                resource_id=str(views[rule_target].id),
+                access_level=rule_access,
+            )
+        if member_role == "admin":
+            OrganizationMembership.objects.filter(user=self.viewer_user, organization=self.organization).update(
+                level=OrganizationMembership.Level.ADMIN
+            )
+        self.client.force_login(self.viewer_user)
+
+        scopes = ["DataWarehouseSavedQuery", "DataQualityCheck"]
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/{feed}/", {"scopes": ",".join(scopes) if feed == "activity_log" else scopes}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual(
+            {row["item_id"] for row in response.json()["results"]},
+            set().union(*(item_ids[label] for label in expected)),
+        )
+
+    def test_model_history_hides_check_activity_of_a_denied_view(self):
+        check = DataQualityCheck.objects.for_team(self.team.id).create(
+            team=self.team,
+            saved_query=self.saved_query,
+            subject_type=SubjectType.VIEW,
+            check_type="row_count",
+            config={},
+        )
+        ActivityLog.objects.create(
+            team_id=self.team.id,
+            organization_id=self.organization.id,
+            scope="DataQualityCheck",
+            item_id=str(check.id),
+            activity="updated",
+        )
+        self._create_access_control(self.viewer_user, access_level="viewer")
         self._create_access_control(
-            self.viewer_user, resource="warehouse_view", resource_id=str(target.id), access_level=rule_access
+            self.viewer_user, resource="warehouse_view", resource_id=str(self.saved_query.id), access_level="none"
         )
         self.client.force_login(self.viewer_user)
 
-        response = self.client.get(f"/api/projects/{self.team.id}/{feed}/", {"scopes": "DataWarehouseSavedQuery"})
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/activity_log/",
+            {"scopes": "DataWarehouseSavedQuery,DataQualityCheck", "item_id": str(self.saved_query.id)},
+        )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
-        self.assertEqual([row["item_id"] for row in response.json()["results"]], [str(readable.id)])
+        self.assertEqual(response.json()["results"], [])
 
     def test_user_access_level_field_is_present_in_response(self):
         self._create_access_control(self.viewer_user, access_level="viewer")

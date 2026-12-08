@@ -122,32 +122,40 @@ def restrict_dashboard_v2_activity(queryset: QuerySet[ActivityLog], team_id: int
 
 
 def restrict_saved_query_activity(queryset: QuerySet[ActivityLog], team_id: int, user: User) -> QuerySet[ActivityLog]:
-    """Hide activity of saved queries that the viewer's `warehouse_view` object rules keep them from opening."""
+    """Hide activity of saved queries, and of their data quality checks, that the viewer cannot open."""
     from products.authorization.backend.facade import api as authorization_api  # noqa: PLC0415
     from products.authorization.backend.facade.contracts import Resource, Subject  # noqa: PLC0415
     from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
     from products.data_modeling.backend.facade import api as data_modeling_api  # noqa: PLC0415
+    from products.data_quality.backend.facade.activity import view_check_item_ids  # noqa: PLC0415
 
     visible = authorization_api.list_objects(
         resource=Resource(type=ResourceType.WAREHOUSE_VIEW, project_id=team_id),
-        action=Action.VIEW,
+        action=Action.QUERY,
         subject=Subject(user_id=user.id),
         creator_exempt=True,
     )
     if not visible.restricts:
         return queryset
+    keeps_own_views = visible.creator_exempt and (visible.excluded or bool(visible.ids))
     own_ids = (
         {str(saved_query_id) for saved_query_id in data_modeling_api.saved_query_ids_created_by(team_id, user.id)}
-        if visible.creator_exempt
+        if keeps_own_views
         else set()
     )
-    saved_query_rows = Q(scope="DataWarehouseSavedQuery")
-    if not visible.excluded:
-        return queryset.exclude(saved_query_rows & ~Q(item_id__in=visible.ids | own_ids))
-    hidden_ids = visible.ids - own_ids
-    if not hidden_ids:
-        return queryset
-    return queryset.exclude(saved_query_rows & Q(item_id__in=hidden_ids))
+    if visible.excluded:
+        hidden_ids = visible.ids - own_ids
+        if not hidden_ids:
+            return queryset
+        hidden_views = Q(item_id__in=hidden_ids)
+        hidden_checks = Q(item_id__in=view_check_item_ids(team_id, hidden_ids, other_views=False))
+    else:
+        readable_ids = visible.ids | own_ids
+        hidden_views = ~Q(item_id__in=readable_ids)
+        hidden_checks = Q(item_id__in=view_check_item_ids(team_id, readable_ids, other_views=True))
+    return queryset.exclude(Q(scope="DataWarehouseSavedQuery") & hidden_views).exclude(
+        Q(scope="DataQualityCheck") & hidden_checks
+    )
 
 
 def restrict_team_activity(queryset: QuerySet[ActivityLog], team_id: int, user: User) -> QuerySet[ActivityLog]:

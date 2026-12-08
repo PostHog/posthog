@@ -1,11 +1,15 @@
+import uuid
+
 import pytest
 
 from parameterized import parameterized
 from rest_framework import status
 
+from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.data_tools.backend.facade.models import DataWarehouseJoin
-from products.warehouse_sources.backend.facade.models import DataWarehouseTable
+from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
 from products.warehouse_sources.backend.facade.testing import WarehouseAccessControlTestMixin
+from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
 
 @pytest.mark.ee
@@ -55,17 +59,42 @@ class TestViewLinkAccessControl(WarehouseAccessControlTestMixin):
         response = self.client.get(self._list_url())
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
-    def test_joins_on_a_table_the_member_cannot_read_are_hidden(self):
+    def _deny_join_target(self, user, target: str) -> str:
+        if target == "model_alias":
+            view = DataWarehouseSavedQuery.objects.create(
+                team=self.team, name="secret_view", query={"kind": "HogQLQuery", "query": "select 1"}
+            )
+            self._create_access_control(user, resource="warehouse_view", resource_id=str(view.id), access_level="none")
+            return "models.secret_view"
+        source = None
+        if target == "direct_access_table":
+            source = ExternalDataSource.objects.create(
+                team=self.team,
+                source_id=str(uuid.uuid4()),
+                connection_id=str(uuid.uuid4()),
+                status=ExternalDataSource.Status.RUNNING,
+                source_type=ExternalDataSourceType.POSTGRES,
+                access_method=ExternalDataSource.AccessMethod.DIRECT,
+                job_inputs={},
+            )
         table = DataWarehouseTable.objects.create(
-            team=self.team, name="stripe_customers", format="Parquet", url_pattern="s3://bucket/x"
+            team=self.team,
+            name="stripe_customers",
+            format="Parquet",
+            url_pattern="s3://bucket/x",
+            external_data_source=source,
+            columns={"id": {"hogql": "StringDatabaseField", "clickhouse": "Nullable(String)", "valid": True}},
         )
+        self._create_access_control(user, resource="warehouse_table", resource_id=str(table.id), access_level="none")
+        return "stripe_customers"
+
+    @parameterized.expand([("table",), ("model_alias",), ("direct_access_table",)])
+    def test_joins_on_a_target_the_member_cannot_read_are_hidden(self, target: str):
+        self._create_access_control(self.viewer_user, access_level="viewer")
+        name = self._deny_join_target(self.viewer_user, target)
         readable = DataWarehouseJoin.objects.create(team=self.team, **self._join_payload())
         denied = DataWarehouseJoin.objects.create(
-            team=self.team, **{**self._join_payload(), "joining_table_name": "stripe_customers", "field_name": "stripe"}
-        )
-        self._create_access_control(self.viewer_user, access_level="viewer")
-        self._create_access_control(
-            self.viewer_user, resource="warehouse_table", resource_id=str(table.id), access_level="none"
+            team=self.team, **{**self._join_payload(), "joining_table_name": name, "field_name": "stripe"}
         )
         self.client.force_login(self.viewer_user)
 
@@ -74,3 +103,25 @@ class TestViewLinkAccessControl(WarehouseAccessControlTestMixin):
 
         self.assertEqual([row["id"] for row in listed.json()["results"]], [str(readable.id)])
         self.assertEqual(retrieved.status_code, status.HTTP_404_NOT_FOUND)
+
+    @parameterized.expand([("create",), ("retarget",), ("validate",)])
+    def test_a_join_cannot_name_a_table_the_member_cannot_read(self, write: str):
+        self._create_access_control(self.editor_user, access_level="editor")
+        name = self._deny_join_target(self.editor_user, "table")
+        join = DataWarehouseJoin.objects.create(team=self.team, **self._join_payload())
+        self.client.force_login(self.editor_user)
+        payload = {**self._join_payload(), "joining_table_name": name, "field_name": "stripe"}
+
+        if write == "create":
+            response = self.client.post(self._list_url(), data=payload)
+        elif write == "retarget":
+            response = self.client.patch(
+                f"{self._list_url()}{join.id}/", data={"joining_table_name": name}, content_type="application/json"
+            )
+        else:
+            response = self.client.post(f"{self._list_url()}validate/", data=payload)
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+        join.refresh_from_db()
+        self.assertEqual(join.joining_table_name, "persons")
+        self.assertEqual(DataWarehouseJoin.objects.filter(team=self.team).count(), 1)

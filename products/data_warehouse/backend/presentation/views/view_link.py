@@ -1,3 +1,4 @@
+from functools import cached_property
 from typing import Optional, cast
 
 from django.db.models import Q, QuerySet
@@ -9,7 +10,7 @@ from rest_framework import filters, response, serializers, status, viewsets
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.database.database import Database, denied_warehouse_names
+from posthog.hogql.database.database import Database, unreadable_warehouse_names
 from posthog.hogql.database.lazy_join_tags import DATA_WAREHOUSE
 from posthog.hogql.database.models import LazyJoin
 from posthog.hogql.database.utils import get_join_field_chain
@@ -57,6 +58,12 @@ class ViewLinkValidationMixin:
             # once instead of once per serialized row.
             self.context["database"] = database  # type: ignore[attr-defined]
         return database
+
+    def _refuse_unreadable_tables(self, *table_names: Optional[str]) -> None:
+        unreadable = self.context["view"].unreadable_table_names  # type: ignore[attr-defined]
+        for table_name in table_names:
+            if table_name in unreadable:
+                raise serializers.ValidationError({"non_field_errors": [f"Invalid table: {table_name}"]})
 
     def get_table_name(self, table_name: str) -> str:
         team_id = self.context["team_id"]  # type: ignore[attr-defined]
@@ -137,6 +144,13 @@ class ViewLinkSerializer(serializers.ModelSerializer, ViewLinkValidationMixin):
             "configuration": {"help_text": "Optional join configuration, for example experiments optimization flags."},
         }
 
+    def validate(self, attrs):
+        self._refuse_unreadable_tables(
+            attrs.get("source_table_name", getattr(self.instance, "source_table_name", None)),
+            attrs.get("joining_table_name", getattr(self.instance, "joining_table_name", None)),
+        )
+        return attrs
+
     def to_representation(self, instance):
         view = super().to_representation(instance)
 
@@ -184,6 +198,7 @@ class ViewLinkValidationSerializer(serializers.Serializer, ViewLinkValidationMix
 
     def run_validation(self, data=...):
         value = super().run_validation(data=data)
+        self._refuse_unreadable_tables(value["source_table_name"], value["joining_table_name"])
         value["source_table"] = self.get_table_name(value["source_table_name"])
         value["joining_table"] = self.get_table_name(value["joining_table_name"])
 
@@ -293,10 +308,14 @@ class ViewLinkViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewset
     def get_serializer_class(self):
         return self.serializer_classes.get(self.action, self.serializer_classes["default"])
 
+    @cached_property
+    def unreadable_table_names(self) -> set[str]:
+        return unreadable_warehouse_names(self.team, self.user_access_control)
+
     def safely_get_queryset(self, queryset: QuerySet[DataWarehouseJoin]) -> QuerySet[DataWarehouseJoin]:
-        denied = denied_warehouse_names(self.team, self.user_access_control)
+        unreadable = self.unreadable_table_names
         return (
-            queryset.exclude(Q(source_table_name__in=denied) | Q(joining_table_name__in=denied))
+            queryset.exclude(Q(source_table_name__in=unreadable) | Q(joining_table_name__in=unreadable))
             .prefetch_related("created_by")
             .order_by(self.ordering)
         )

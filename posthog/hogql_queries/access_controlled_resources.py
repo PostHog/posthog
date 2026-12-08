@@ -67,7 +67,7 @@ _ACCOUNT_COMMUNICATION_LAZY_FIELDS = frozenset({"email_threads", "support_ticket
 # and dashboard grants: without partitioning on both too, two users with identical activity-log access
 # but different grants share one cache key, and the narrower one is served the wider one's rows.
 _TRANSITIVE_SYSTEM_TABLE_SCOPES: dict[str, frozenset[str]] = {
-    "system.activity_logs": frozenset({"canvas", "dashboard"}),
+    "system.activity_logs": frozenset({"canvas", "dashboard", "warehouse_view"}),
     # These predicates resolve scoped parents at execution, after a cache hit would return.
     # Keep row filtering on the parent so its creator exemption also applies to junction rows.
     "system._account_tagged_items": frozenset({"account"}),

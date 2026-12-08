@@ -1095,6 +1095,46 @@ def denied_warehouse_names(team: Team, user_access_control: UserAccessControl) -
     return denied
 
 
+@frozen
+class _SavedViewNames:
+    name: str
+    origin: str | None
+    managed_viewset_id: object | None
+
+
+def unreadable_warehouse_names(team: Team, user_access_control: UserAccessControl) -> set[str]:
+    """Every name a stored join or catalog review can use for a warehouse table or view this user may not read."""
+    # Lazy imports keep the Django ORM off this module's import path.
+    from products.data_modeling.backend.facade.api import allowed_saved_query_ids  # noqa: PLC0415
+    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
+    from products.warehouse_sources.backend.facade.api import (  # noqa: PLC0415
+        all_queryable_table_keys,
+        deleted_table_keys,
+        denied_table_ids,
+        direct_access_table_ids,
+    )
+
+    names = denied_warehouse_names(team, user_access_control)
+    unreadable_views = (
+        DataWarehouseSavedQuery.objects.filter(team_id=team.pk)
+        .exclude(deleted=True)
+        .exclude(id__in=allowed_saved_query_ids(team.pk, user_access_control))
+        .values_list("name", "origin", "managed_viewset_id", "table__name")
+    )
+    for name, origin, managed_viewset_id, backing_table_name in unreadable_views:
+        chain = models_namespace_chain(_SavedViewNames(name=name, origin=origin, managed_viewset_id=managed_viewset_id))
+        names.update(found for found in (name, backing_table_name, chain and ".".join(chain)) if found)
+
+    table_ids = denied_table_ids(team.pk, user_access_control)
+    if not table_ids:
+        return names
+    queryable_keys = all_queryable_table_keys(team.pk)
+    direct_access_keys = [queryable_keys[table_id] for table_id in table_ids & direct_access_table_ids(team.pk)]
+    for keys in [*direct_access_keys, *deleted_table_keys(team.pk, table_ids).values()]:
+        names.update((keys.row_name, keys.queryable_key))
+    return names
+
+
 class Database(BaseModel):
     model_config = ConfigDict(extra="allow")
 

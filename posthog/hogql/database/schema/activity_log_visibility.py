@@ -36,6 +36,12 @@ _BOARD_ROWS_LIMITED_TO_READABLE_BOARDS = (
     f"NOT ({_BOARD_ROWS} AND item_id NOT IN (SELECT toString(id) FROM {BOARDS_TABLE}))"
 )
 
+SAVED_VIEWS_TABLE = "system.data_modeling_views"
+_SAVED_VIEW_ROWS_HIDDEN = "NOT (scope = 'DataWarehouseSavedQuery')"
+_SAVED_VIEW_ROWS_LIMITED_TO_READABLE_VIEWS = (
+    f"NOT (scope = 'DataWarehouseSavedQuery' AND item_id NOT IN (SELECT toString(id) FROM {SAVED_VIEWS_TABLE}))"
+)
+
 # Bumped whenever the compilation shape changes in a way the hashed inputs below cannot see, e.g. a rule
 # key starting to matter, or a predicate gaining a clause that reads a new column.
 _POLICY_SHAPE = 1
@@ -64,6 +70,8 @@ def activity_log_visibility_policy_version() -> str:
                 _CANVAS_ROWS_LIMITED_TO_READABLE_CANVASES,
                 _BOARD_ROWS_HIDDEN,
                 _BOARD_ROWS_LIMITED_TO_READABLE_BOARDS,
+                _SAVED_VIEW_ROWS_HIDDEN,
+                _SAVED_VIEW_ROWS_LIMITED_TO_READABLE_VIEWS,
             ],
         },
         sort_keys=True,
@@ -71,8 +79,10 @@ def activity_log_visibility_policy_version() -> str:
     return hashlib.sha256(material.encode()).hexdigest()[:16]
 
 
-@lru_cache(maxsize=4)
-def activity_visibility_predicates(canvases_readable: bool, boards_readable: bool) -> tuple[Expr, ...]:
+@lru_cache(maxsize=8)
+def activity_visibility_predicates(
+    canvases_readable: bool, boards_readable: bool, saved_views_readable: bool
+) -> tuple[Expr, ...]:
     """HogQL form of the activity-log visibility rules, for the federated `system.activity_logs` read.
 
     A second compiler over the same rule list that `ActivityLogVisibilityManager.build_exclusion_query`
@@ -110,4 +120,7 @@ def activity_visibility_predicates(canvases_readable: bool, boards_readable: boo
     compiled.append(parse_expr(_LOOP_ROWS_HIDDEN))
     compiled.append(parse_expr(_CANVAS_ROWS_LIMITED_TO_READABLE_CANVASES if canvases_readable else _CANVAS_ROWS_HIDDEN))
     compiled.append(parse_expr(_BOARD_ROWS_LIMITED_TO_READABLE_BOARDS if boards_readable else _BOARD_ROWS_HIDDEN))
+    compiled.append(
+        parse_expr(_SAVED_VIEW_ROWS_LIMITED_TO_READABLE_VIEWS if saved_views_readable else _SAVED_VIEW_ROWS_HIDDEN)
+    )
     return tuple(compiled)

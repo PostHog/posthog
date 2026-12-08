@@ -43,6 +43,7 @@ from posthog.hogql.database.postgres_table import PostgresTable, build_function_
 from posthog.hogql.database.schema.activity_log_visibility import (
     BOARDS_TABLE,
     CANVASES_TABLE,
+    SAVED_VIEWS_TABLE,
     activity_visibility_predicates,
 )
 from posthog.hogql.database.schema.definition_usage import (
@@ -2784,7 +2785,10 @@ class _ActivityLogsTable(PostgresTable):
         boards_readable = (
             context is not None and context.database is not None and context.database.has_table(BOARDS_TABLE)
         )
-        return list(activity_visibility_predicates(canvases_readable, boards_readable))
+        saved_views_readable = (
+            context is not None and context.database is not None and context.database.has_table(SAVED_VIEWS_TABLE)
+        )
+        return list(activity_visibility_predicates(canvases_readable, boards_readable, saved_views_readable))
 
     def retention_start(self, team: Optional["Team"], team_id: Optional[int]) -> Optional[datetime]:
         from posthog.models.activity_logging.retention import activity_log_retention_start_for_team  # noqa: PLC0415
