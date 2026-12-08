@@ -1,3 +1,5 @@
+import '../SessionRecordingPlayer.scss'
+
 import type { Meta, StoryObj } from '@storybook/react'
 import { BindLogic } from 'kea'
 import { HttpResponse } from 'msw'
