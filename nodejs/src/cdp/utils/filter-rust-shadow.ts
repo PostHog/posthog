@@ -9,6 +9,7 @@ import { logger } from '~/common/utils/logger'
 import {
     HogvmNodeModule,
     RustExecResult,
+    describeValue,
     isUnsupportedByRustVm,
     programKey,
     requireHogvmNodeModule,
@@ -41,10 +42,7 @@ const CALL_SITES: Record<FilterShadowCaller, FilterCallSite> = {
     transformation: 'transformation_filter',
 }
 
-/**
- * `excluded`: the Node VM errored, so there is no answer to compare with. `rust_unsupported`: the
- * Rust VM cannot run a program that the Node VM ran. `rust_unavailable`: the addon is missing.
- */
+// `excluded`: the Node VM errored, so there is no answer to compare with.
 export type FilterShadowOutcome =
     | 'agree'
     | 'mismatch'
@@ -123,7 +121,6 @@ export class FilterRustShadow {
         this.callSite = CALL_SITES[caller]
     }
 
-    /** A shadow for one event's filters. It records nothing when the event is not sampled. */
     static forEvent(filterGlobals: HogFunctionFilterGlobals, caller: FilterShadowCaller): FilterRustShadow {
         const sampleRate = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE
         const sampled = sampleRate > 0 && Math.random() < sampleRate
@@ -205,9 +202,51 @@ export class FilterRustShadow {
             teamId: entry.source.teamId,
             functionId: entry.source.id,
             node: 'match' in entry.node ? { match: entry.node.match } : undefined,
-            rust: rust.error !== undefined ? { error: rust.error.slice(0, 200) } : { result: rust.result },
+            rust: rust.error ? { error: loggableRustError(rust.error) } : { resultType: describeValue(rust.result) },
+            bytecodeHash: programKey(entry.bytecode),
         })
     }
+}
+
+// Rust error texts can quote an event value, such as `Invalid number <value>`, so a log keeps the prefix only.
+const LOGGABLE_RUST_ERROR_PREFIXES = [
+    'Execution timed out',
+    'Memory limit of',
+    'Out of resource',
+    'Stack overflow',
+    'Stack underflow',
+    'Stack index out of bounds',
+    'invalid program',
+    'Invalid bytecode',
+    'Expected operation',
+    'Invalid operation',
+    'Unexpected end of program',
+    'unknown program handle',
+    'unsupported_ext_fn',
+    'marshal_error',
+    'Unknown Global',
+    'Unknown property',
+    'Unknown function',
+    'Unknown symbol',
+    'Not implemented',
+    'Not enough arguments',
+    'Native call failed',
+    'Uncaught exception',
+    'Invalid regex',
+    'Invalid number',
+    'Invalid index',
+    'Array index',
+    'Division by zero',
+    'Integer overflow',
+    'Cycle detected',
+]
+
+export function loggableRustError(error: string): string {
+    // These two name types only.
+    if (/^(Invalid value of type \w+, expected \w+|Cannot coerce types \w+ and \w+)$/.test(error)) {
+        return error
+    }
+    return LOGGABLE_RUST_ERROR_PREFIXES.find((prefix) => error.startsWith(prefix)) ?? 'other'
 }
 
 function filterBindings(): FilterBindings | null {

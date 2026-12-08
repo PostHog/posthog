@@ -555,7 +555,6 @@ describe('hog-function-filtering', () => {
         ])
         const expectedOutcome = (name: string, eventName: string, nodeFailed: boolean): unknown => {
             if (legacyHeader.has(name)) {
-                // The Rust VM refuses bytecode with the legacy `_h` header.
                 return 'rust_unsupported/legacy'
             }
             if (name === 'filters_bad_event_json' && eventName !== 'custom') {

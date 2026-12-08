@@ -8,7 +8,6 @@ use crate::exec::{error_result, HogExecResult};
 /// The TypeScript VM's `DEFAULT_TIMEOUT_MS`, which every CDP filter runs under.
 pub const DEFAULT_FILTER_TIMEOUT_MS: f64 = 5000.0;
 
-/// The TypeScript VM's `DEFAULT_MAX_MEMORY`.
 pub const FILTER_MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 
 /// The TypeScript VM reads its clock every 32 ops and on every call.
@@ -45,8 +44,7 @@ pub fn run_filters(
 }
 
 fn filter_context(program: Program, globals: Value) -> ExecutionContext {
-    // Coercing comparisons are the TypeScript VM's semantics. Filters get the STL only: the
-    // TypeScript filter path registers no host functions either.
+    // The TypeScript filter path registers no host functions either, so filters get the STL only.
     ExecutionContext::with_defaults(program)
         .with_globals(globals)
         .with_coercing_comparisons()
@@ -139,7 +137,6 @@ mod tests {
         build_program(tokens)
     }
 
-    // globals.name == <value>
     fn name_equals(value: &str) -> Result<Program, String> {
         program(json!(["_H", 1, 32, value, 32, "name", 1, 1, 11, 38]))
     }
@@ -167,7 +164,6 @@ mod tests {
 
     #[test]
     fn a_program_past_its_deadline_errors_and_the_next_program_still_runs() {
-        // JUMP -2 jumps back to itself forever.
         let forever = program(json!(["_H", 1, 39, -2]));
 
         let results = run_filters(
@@ -198,7 +194,6 @@ mod tests {
 
     #[test]
     fn print_returns_null_and_the_filter_continues() {
-        // print('hello'); return true
         let printing = program(json!(["_H", 1, 32, "hello", 2, "print", 1, 35, 29, 38]));
 
         let results = run_filters(vec![printing], json!({}), DEFAULT_FILTER_TIMEOUT_MS);

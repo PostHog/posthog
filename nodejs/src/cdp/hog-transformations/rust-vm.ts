@@ -39,8 +39,7 @@ export const MARSHAL_ERROR_PREFIX = 'marshal_error:'
  * uses this to hand the invocation to the Node VM. Real execution errors must never match — the
  * caller would otherwise run the program twice.
  */
-// Rust error texts whose TypeScript counterparts carry the `limit` or `contract` kind. Every other
-// Rust error is a `data` error, as in the TypeScript VM.
+// Rust errors whose TypeScript counterparts are `limit` or `contract` errors. Any other one is `data`.
 const LIMIT_ERROR_PREFIXES = ['Execution timed out', 'Memory limit of', 'Out of resource', 'Stack overflow']
 const CONTRACT_ERROR_PREFIXES = [
     UNKNOWN_FUNCTION_ERROR_PREFIX,
@@ -127,10 +126,7 @@ export interface HogvmNodeModule {
 let requiredModule: HogvmNodeModule | null | undefined = undefined
 let cachedModule: HogvmNodeModule | null | undefined = undefined
 
-/**
- * The addon without `init`, for callers that use no host functions, such as filters. `init` takes
- * effect only once per process, so such a caller must not be the one that runs it.
- */
+// Skips `init`, which takes effect once per process, so a caller with no host functions cannot run it first.
 export function requireHogvmNodeModule(): HogvmNodeModule | null {
     if (requiredModule === undefined) {
         try {
@@ -174,4 +170,24 @@ export function loadHogvmNodeModule(options: { mmdb: MmdbSource }): HogvmNodeMod
 export function resetHogvmNodeModuleCacheForTests(): void {
     requiredModule = undefined
     cachedModule = undefined
+}
+
+/** A value's type, and its length when it has one, named as the Rust binding names them. Never the value. */
+export function describeValue(value: unknown): string {
+    if (value === null || value === undefined) {
+        return 'Null'
+    }
+    if (typeof value === 'string') {
+        return `String(${[...value].length})`
+    }
+    if (Array.isArray(value)) {
+        return `Array(${value.length})`
+    }
+    if (value instanceof Map) {
+        return `Object(${value.size})`
+    }
+    if (typeof value === 'object') {
+        return `Object(${Object.keys(value).length})`
+    }
+    return typeof value === 'number' ? 'Number' : typeof value === 'boolean' ? 'Boolean' : typeof value
 }

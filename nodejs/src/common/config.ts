@@ -277,8 +277,7 @@ export type CommonConfig = BaseServerConfig & {
     // executeSync on the JS thread.
     CDP_HOG_RUST_VM_BATCH_EXECUTION_ENABLED: boolean
 
-    // Share of filter evaluations that the Rust HogVM also runs, to compare its result with the
-    // Node VM's. The Node VM's result is always the one used. 0 turns the comparison off.
+    // Share of filter evaluations the Rust HogVM also runs for comparison. Node's result is always used.
     CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE: number
 
     // Timeout for the internal audience-resolution calls a batch workflow makes while paging its

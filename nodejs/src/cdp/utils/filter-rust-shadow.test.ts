@@ -1,7 +1,7 @@
 import { HogVMException } from '@posthog/hogvm'
 
 import { currentRuntimeContractHash } from './filter-runtime'
-import { FilterShadowEntry, compareFilterOutcomes } from './filter-rust-shadow'
+import { FilterShadowEntry, compareFilterOutcomes, loggableRustError } from './filter-rust-shadow'
 
 describe('compareFilterOutcomes', () => {
     it.each<[string, FilterShadowEntry['node'], { result?: unknown; error?: string }, string]>([
@@ -47,5 +47,18 @@ describe('compareFilterOutcomes', () => {
             'drift',
             'bug',
         ])
+    })
+})
+
+describe('loggableRustError', () => {
+    it.each([
+        ['Invalid number someone@example.com', 'Invalid number'],
+        ['Uncaught exception: Error: token abc123 rejected', 'Uncaught exception'],
+        ['Native call failed: unknown timezone Europe/Secret', 'Native call failed'],
+        ['Invalid value of type Null, expected String', 'Invalid value of type Null, expected String'],
+        ['Invalid value of type Null, expected String and more', 'other'],
+        ['a message nobody planned for', 'other'],
+    ])('logs %j as %j', (error, logged) => {
+        expect(loggableRustError(error)).toBe(logged)
     })
 })
