@@ -106,11 +106,11 @@ export interface preflightLogicMeta {
         configOptions: (preflight: PreflightStatus | null) => EnvironmentConfigOption[]
         isCloudOrDev: (preflight: PreflightStatus | null) => boolean | undefined
         isTest: (preflight: PreflightStatus | null) => boolean
+        warehouseSourcesEnabled: (preflight: PreflightStatus | null) => boolean
         isHobby: (isCloudOrDev: boolean | undefined, isTest: boolean) => boolean
         isCloud: (preflight: PreflightStatus | null) => boolean | undefined
         isDev: (preflight: PreflightStatus | null) => boolean | undefined
         disableNavigationHooks: (preflight: PreflightStatus | null) => boolean | undefined
-        warehouseSourcesEnabled: (preflight: PreflightStatus | null) => boolean
     }
 }
 
