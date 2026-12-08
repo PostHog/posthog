@@ -52,6 +52,7 @@ from posthog.api.app_metrics2 import (
 )
 from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.documentation import _FallbackSerializer
+from posthog.api.fields import LengthFirstListField
 from posthog.api.log_entries import LogEntryMixin
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import FacadeLimitOffsetPagination, facade_page_response
@@ -5365,7 +5366,7 @@ class HogFlowActionEmailUpdateSerializer(serializers.Serializer):
             "workflow is newer, the patch is rejected with 409 instead of clobbering a concurrent edit."
         ),
     )
-    operations = serializers.ListField(
+    operations = LengthFirstListField(
         child=DesignOperationSerializer(),
         required=False,
         allow_empty=False,
