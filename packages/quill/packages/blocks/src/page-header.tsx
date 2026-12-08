@@ -221,30 +221,32 @@ export const PageHeaderTabActions = React.forwardRef<HTMLDivElement, PageHeaderT
     }
 )
 
-export interface PageHeaderActionProps {
+export interface PageHeaderActionProps extends Omit<
+    React.ComponentProps<typeof Button>,
+    'children' | 'size' | 'variant' | 'onClick'
+> {
     label: string
     icon?: React.ReactNode
-    onClick?: () => void
+    onClick?: React.MouseEventHandler<HTMLElement>
     variant?: 'default' | 'outline' | 'primary' | 'destructive'
-    disabledReason?: string | null
     'data-attr'?: string
 }
 
-export function PageHeaderAction({
-    label,
-    icon,
-    onClick,
-    variant = 'outline',
-    disabledReason,
-    'data-attr': dataAttr,
-}: PageHeaderActionProps): React.ReactElement {
+/**
+ * A tab action. It forwards its ref and props to its `Button`, so it can be the `render` of a menu or popover
+ * trigger. In the narrow ⋮ menu only `label`, `icon`, `onClick`, `variant`, `disabledReason` and `data-attr` carry over.
+ */
+export const PageHeaderAction = React.forwardRef<HTMLButtonElement, PageHeaderActionProps>(function PageHeaderAction(
+    { label, icon, onClick, variant = 'outline', disabledReason, 'data-attr': dataAttr, ...props },
+    ref
+) {
     const inMenu = React.useContext(TabActionsMenuContext)
     if (inMenu) {
         return (
             <DropdownMenuItem
                 variant={variant === 'destructive' ? 'destructive' : 'default'}
                 disabledReason={disabledReason}
-                onClick={() => onClick?.()}
+                onClick={onClick}
                 data-attr={dataAttr}
             >
                 {icon}
@@ -254,14 +256,16 @@ export function PageHeaderAction({
     }
     return (
         <Button
+            ref={ref}
             size="sm"
             variant={variant}
             disabledReason={disabledReason}
-            onClick={() => onClick?.()}
+            onClick={onClick}
             data-attr={dataAttr}
+            {...props}
         >
             {icon}
             {label}
         </Button>
     )
-}
+})

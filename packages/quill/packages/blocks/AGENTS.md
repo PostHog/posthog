@@ -68,6 +68,7 @@ Rules:
 - Use the parts in this order, and leave out any the page does not need. A page with no tabs has no `PageHeaderTabRow`, and a page with no description has no `PageHeaderDescription`.
 - The title row is 42px, or 68px with a description. The tab row is 38px. The header draws borders between its rows and under itself. Add no other borders or separators.
 - Give title row buttons the default size (28px) and the switcher `size="icon-sm"`. Write tab actions as `PageHeaderAction`, which is 24px.
+- A tab action that opens a menu or popover is its trigger's `render`: `<DropdownMenuTrigger render={<PageHeaderAction label="Filters" />} />`. The ⋮ menu below 576px shows it as a plain item, so put what that menu holds in the title row's menus too.
 - Put the primary action last in `PageHeaderActions`, and at most one.
 - The header measures its own width, not the viewport's, so it folds the same way beside a side panel. Each part reads the fold from the header, with no CSS reaching into it:
   - Below 768px, a crumb marked `collapsible` keeps only its icon, and the menus fold into one "Menu". Mark the parent crumbs, not the page name.
