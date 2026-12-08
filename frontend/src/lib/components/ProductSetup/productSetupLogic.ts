@@ -30,6 +30,7 @@ const DISMISSED_STORAGE_KEY = 'posthog_product_setup_dismissed'
 async function openNewestRecording(productKey: ProductKey, pathname: string): Promise<void> {
     let recordingId: string | undefined
     try {
+        // nosemgrep: prefer-codegen-api-namespaced-session_replay -- the generated list takes no date_from, so it only reaches the default 3 days
         const response = await api.recordings.list({
             kind: NodeKind.RecordingsQuery,
             date_from: '-30d',
