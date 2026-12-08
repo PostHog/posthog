@@ -47,6 +47,7 @@ from posthog.api.github_callback.personal_state import PersonalGitHubDiscovery, 
 from posthog.api.github_callback.team_services import (
     build_team_oauth_authorize_url,
     create_team_github_integration_from_oauth_code,
+    installation_linked_within_reach,
     link_existing_team_github_integration,
     list_org_github_installations,
 )
@@ -2852,6 +2853,16 @@ class IntegrationViewSet(
         installation_id = str(serializer.validated_data.get("installation_id") or "") or None
         if installation_id is not None and not is_valid_github_installation_id(installation_id):
             raise ValidationError("Invalid installation_id")
+        # The callback that consumes this state runs under the user's session, which can't see the
+        # token's project limit, so check the limit here.
+        scoped_team_ids = get_authenticator_scoped_team_ids(request.successful_authenticator)
+        if scoped_team_ids and (
+            installation_id is None
+            or not installation_linked_within_reach(
+                cast(User, request.user), self.organization, installation_id, scoped_team_ids
+            )
+        ):
+            raise ValidationError("This token can only update GitHub installations linked to its projects.")
         token = os.urandom(33).hex()
         github_callback_state.store_unified_authorize_state(
             GitHubAuthorizeState(

@@ -473,6 +473,14 @@ def _accessible_org_team_ids(
     return team_ids & set(scoped_team_ids) if scoped_team_ids else team_ids
 
 
+def installation_linked_within_reach(
+    user: User, organization: Organization, installation_id: str, scoped_team_ids: list[int]
+) -> bool:
+    """Whether a project the user and the token can both reach already has ``installation_id`` linked."""
+    team_ids = _accessible_org_team_ids(user, organization, scoped_team_ids)
+    return IntegrationManager.github.oauth.find(team_ids=team_ids, external_id=installation_id) is not None
+
+
 def _org_linked_github_installation_ids(organization: Organization) -> set[str]:
     """Every GitHub installation id linked to *any* team in ``organization``, including projects the
     current user can't access.
@@ -539,6 +547,12 @@ def link_existing_team_github_integration(
             # No PostHog team anywhere in the org has this installation linked. It may still be
             # installed on GitHub — e.g. approved by a GitHub org admin without completing PostHog's
             # callback. Adoption re-proves personal access rather than raising outright.
+            # A project-limited token has no personal GitHub access to lend, like a workload token.
+            if scoped_team_ids:
+                raise ValidationError(
+                    "No team in your organization has this GitHub installation linked",
+                    code=GITHUB_LINK_EXISTING_ERROR_ORPHAN_INSTALLATION,
+                )
             target_team = organization.teams.filter(id=team_id).first()
             if target_team is None:
                 raise ValidationError("Target team not found in your organization")
@@ -694,9 +708,14 @@ def list_org_github_installations(
             "source_team_name": team_names[integration.team_id],
         }
 
-    personal_installations = (
-        list_user_github_app_installations(user, discovery) if discovery else list_user_github_app_installations(user)
-    )
+    if scoped_team_ids:
+        personal_installations = None
+    else:
+        personal_installations = (
+            list_user_github_app_installations(user, discovery)
+            if discovery
+            else list_user_github_app_installations(user)
+        )
     for raw_installation in personal_installations or []:
         installation_id = str(raw_installation.get("id"))
         # Skip anything already linked in the org, even to a project this user can't access — those
