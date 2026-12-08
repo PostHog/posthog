@@ -122,9 +122,10 @@ def bind_query_to_run(team_id: int, query_id: str, run_id: str) -> None:
     is already limited to the same user, query, and credential denials.
     """
     key = _query_run_binding_key(team_id, query_id)
-    client = get_client()
-    client.sadd(key, run_id)
-    client.expire(key, _QUERY_RUN_BINDING_TTL_SECONDS)
+    pipeline = get_client().pipeline(transaction=True)
+    pipeline.sadd(key, run_id)
+    pipeline.expire(key, _QUERY_RUN_BINDING_TTL_SECONDS)
+    pipeline.execute()
 
 
 def _is_query_bound_to_run(team_id: int, query_id: str, run_id: str | None) -> bool:
