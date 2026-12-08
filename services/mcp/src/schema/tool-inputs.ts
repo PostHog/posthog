@@ -26,10 +26,10 @@ const ErrorTrackingPlatformAlertSourceConfigSchema = z
     .strictObject({
         condition: z.strictObject({
             triggers: z
-                .array(z.enum(['issue_created', 'issue_reopened', 'issue_assigned']))
+                .array(z.enum(['issue_created', 'issue_reopened', 'issue_assigned', 'issue_spiking']))
                 .min(1)
-                .max(3)
-                .describe('Issue changes to notify about. Spiking and resolution notifications are not supported.'),
+                .max(4)
+                .describe('Issue changes to notify about. Resolution notifications are not supported.'),
         }),
         filters: z
             .strictObject({

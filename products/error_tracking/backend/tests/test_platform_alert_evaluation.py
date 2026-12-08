@@ -186,27 +186,30 @@ class TestErrorTrackingAlertEvaluation(BaseTest):
 
     @parameterized.expand(
         [
-            ("above_the_filter", 100, True),
-            ("below_the_filter", 5, False),
+            ("above_the_filter", 100, {"key": "current_bucket_value", "value": 20, "operator": "gt"}, True),
+            ("below_the_filter", 5, {"key": "current_bucket_value", "value": 20, "operator": "gt"}, False),
+            ("status_sent_on_the_exception", 100, {"key": "status", "value": ["Resolved"], "operator": "exact"}, False),
         ]
     )
-    def test_a_spike_fires_when_its_measurements_pass_the_filters(self, _name: str, current: int, fires: bool) -> None:
+    def test_a_spike_fires_when_it_passes_the_filters(
+        self, _name: str, current: int, filter_property: dict[str, Any], fires: bool
+    ) -> None:
         issue = self._change(
             "spiking",
             at=DUE_AT - dt.timedelta(seconds=90),
             data={"computed_baseline": 2.5, "current_bucket_value": current},
-            actor="ingestion",
+            event_uuid=uuid.uuid4(),
         )
         self._change("created", at=DUE_AT - dt.timedelta(seconds=90))
 
-        [outcome] = self._outcomes(
-            {
-                "condition": {"triggers": ["issue_spiking"]},
-                "filters": {
-                    "properties": [{"key": "current_bucket_value", "value": 20, "operator": "gt", "type": "event"}]
-                },
-            }
-        )
+        fetch = "products.error_tracking.backend.platform_alerts.evaluation.fetch_event_properties"
+        with patch(fetch, return_value={"status": "Resolved"}):
+            [outcome] = self._outcomes(
+                {
+                    "condition": {"triggers": ["issue_spiking"]},
+                    "filters": {"properties": [{**filter_property, "type": "event"}]},
+                }
+            )
 
         assert {group.grouping_key: group.source_detail for group in outcome.groups} == (
             {issue: {"computed_baseline": 2.5, "current_bucket_value": current}} if fires else {}

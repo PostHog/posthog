@@ -567,13 +567,13 @@
                             "properties": {
                                 "triggers": {
                                     "minItems": 1,
-                                    "maxItems": 3,
+                                    "maxItems": 4,
                                     "type": "array",
                                     "items": {
                                         "type": "string",
-                                        "enum": ["issue_created", "issue_reopened", "issue_assigned"]
+                                        "enum": ["issue_created", "issue_reopened", "issue_assigned", "issue_spiking"]
                                     },
-                                    "description": "Issue changes to notify about. Spiking and resolution notifications are not supported."
+                                    "description": "Issue changes to notify about. Resolution notifications are not supported."
                                 }
                             },
                             "required": ["triggers"],
@@ -745,13 +745,13 @@
                             "properties": {
                                 "triggers": {
                                     "minItems": 1,
-                                    "maxItems": 3,
+                                    "maxItems": 4,
                                     "type": "array",
                                     "items": {
                                         "type": "string",
-                                        "enum": ["issue_created", "issue_reopened", "issue_assigned"]
+                                        "enum": ["issue_created", "issue_reopened", "issue_assigned", "issue_spiking"]
                                     },
-                                    "description": "Issue changes to notify about. Spiking and resolution notifications are not supported."
+                                    "description": "Issue changes to notify about. Resolution notifications are not supported."
                                 }
                             },
                             "required": ["triggers"],

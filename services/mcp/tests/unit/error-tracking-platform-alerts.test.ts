@@ -37,7 +37,7 @@ async function invoke(name: string, context: Context, input: unknown): Promise<u
 describe('Error tracking platform alert tools', () => {
     it.each([undefined, 20])('creates an issue-grouped native configuration (filter count: %s)', async (count) => {
         const sourceConfig = {
-            condition: { triggers: ['issue_created', 'issue_assigned'] },
+            condition: { triggers: ['issue_created', 'issue_assigned', 'issue_spiking'] },
             ...(count === undefined
                 ? {}
                 : {

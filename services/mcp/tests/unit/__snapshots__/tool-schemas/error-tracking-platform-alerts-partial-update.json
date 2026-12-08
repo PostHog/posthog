@@ -31,12 +31,12 @@
                     "additionalProperties": false,
                     "properties": {
                         "triggers": {
-                            "description": "Issue changes to notify about. Spiking and resolution notifications are not supported.",
+                            "description": "Issue changes to notify about. Resolution notifications are not supported.",
                             "items": {
-                                "enum": ["issue_created", "issue_reopened", "issue_assigned"],
+                                "enum": ["issue_created", "issue_reopened", "issue_assigned", "issue_spiking"],
                                 "type": "string"
                             },
-                            "maxItems": 3,
+                            "maxItems": 4,
                             "minItems": 1,
                             "type": "array"
                         }
