@@ -847,23 +847,7 @@ class _Recommender:
             keywords = _keywords_phrase(relevance_keywords)
             actions.append("match its ads to its low-relevance keywords")
             findings.append(f"Google rates the ad relevance below average for {keywords}.")
-            them = "it" if len(relevance_keywords) == 1 else "them"
-            if len(relevance_keywords) > QUALITY_KEYWORDS_SHOWN:
-                check = (
-                    "Check whether the keywords rated below average for ad relevance fit its theme, such as "
-                    f"{_quoted_examples(relevance_keywords)}."
-                )
-            else:
-                check = f"Check whether {keywords} {'fits' if them == 'it' else 'fit'} its theme."
-            steps.append(
-                Step(
-                    text=f"Open Keywords in Google Ads and filter by Ad group for this ad group. {check} If so, mention "
-                    f"{them} in the ads. If not, move {them} to a new ad group with ads written for {them}.",
-                    copyValue=ad_group.name,
-                    url=ADS_KEYWORDS_URL,
-                    linkText="Keywords",
-                )
-            )
+            steps.append(_low_relevance_step(ad_group.name, relevance_keywords))
         if not actions:
             return None
         if ctr_keywords or relevance_keywords:
@@ -2489,6 +2473,24 @@ def _quoted_examples(texts: tuple[str, ...]) -> str:
 def _keywords_phrase(texts: tuple[str, ...]) -> str:
     quoted = _quoted_examples(texts)
     return quoted if len(texts) <= QUALITY_KEYWORDS_SHOWN else f"{len(texts)} keywords, such as {quoted}"
+
+
+def _low_relevance_step(ad_group_name: str, keywords: tuple[str, ...]) -> Step:
+    them = "it" if len(keywords) == 1 else "them"
+    if len(keywords) > QUALITY_KEYWORDS_SHOWN:
+        check = (
+            "Check whether the keywords rated below average for ad relevance fit its theme, such as "
+            f"{_quoted_examples(keywords)}."
+        )
+    else:
+        check = f"Check whether {_keywords_phrase(keywords)} {'fits' if them == 'it' else 'fit'} its theme."
+    return Step(
+        text=f"Open Keywords in Google Ads and filter by Ad group for this ad group. {check} If so, mention "
+        f"{them} in the ads. If not, move {them} to a new ad group with ads written for {them}.",
+        copyValue=ad_group_name,
+        url=ADS_KEYWORDS_URL,
+        linkText="Keywords",
+    )
 
 
 def _round_money(amount: float | None) -> float | None:
