@@ -130,7 +130,8 @@ Offer the options that fit this flag:
 For a flag created off, always include turning it on at a set time. PostHog makes that change itself as a scheduled change, and it can schedule each step of a rollout plan the same way.
 For a flag created on, or a `disable-` kill switch, recommend the flag's code, and still offer two or more options, such as adding the check, opening the PR when you already wrote the code, or adding the check wherever else the feature shows. Never offer to turn on a `disable-` flag.
 
-Turn the flag on or schedule a change only after the person confirms.
+Turn the flag on or schedule a change only after the person picks that option, and for a schedule, a date and time.
+A plain "yes" to a question with several options picks none of them, so ask which one they meant.
 Before you call `scheduled-changes-create`, read [references/scheduled-changes.md](references/scheduled-changes.md) for its payloads.
 When the person names no time zone, use the project's, the `timezone` field from `project-get`, and say which zone you used.
 
