@@ -34,7 +34,7 @@ from posthog.helpers.verified_domain_enforcement import VERIFIED_DOMAIN_REQUIRED
 from posthog.ip_restrictions import enforce_ip_restrictions
 from posthog.middleware import organization_block_page
 from posthog.models.oauth import OAuthApplication
-from posthog.models.organization import OrganizationMembership
+from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -329,6 +329,15 @@ class AuthorizeConfirmView(APIView):
             capture_provisioning_event("authorize_confirm", "invalid_request")
             return Response({"error": "state and team_id are required"}, status=400)
 
+        def authorize_organization(organization: Organization) -> None:
+            enforce_ip_restrictions(
+                request, user, request.successful_authenticator, organization_id=str(organization.id)
+            )
+            # Session auth checks only the current organization's policies, and the code meets no check later.
+            enforce_two_factor(request, user, organization)
+            if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, organization):
+                raise PermissionDenied(detail=VERIFIED_DOMAIN_REQUIRED_ERROR, code="verified_domain_required")
+
         if paying_partner is None:
             try:
                 team = Team.objects.get(id=team_id, is_demo=False)
@@ -348,9 +357,7 @@ class AuthorizeConfirmView(APIView):
                 capture_provisioning_event("authorize_confirm", "team_not_accessible", team_id=team_id)
                 return Response({"error": "team_not_accessible"}, status=403)
 
-            enforce_ip_restrictions(
-                request, user, request.successful_authenticator, organization_id=str(team.organization_id)
-            )
+            authorize_organization(team.organization)
 
         if confirm_partner is not None and not confirm_partner.provisioning_allowed:
             provisioning_cache.delete(pending_key)
@@ -374,16 +381,10 @@ class AuthorizeConfirmView(APIView):
                         user,
                         paying_partner,
                         approved_organization_id=request.data.get("partner_organization_id"),
-                        authorize_organization=lambda organization: enforce_ip_restrictions(
-                            request, user, request.successful_authenticator, organization_id=str(organization.id)
-                        ),
+                        authorize_organization=authorize_organization,
                     )
                     success_properties["partner_organization"] = "created" if created else "reused"
 
-                # Session auth checks only the current organization's policies, and the code meets no check later.
-                enforce_two_factor(request, user, team.organization)
-                if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization):
-                    raise PermissionDenied(detail=VERIFIED_DOMAIN_REQUIRED_ERROR, code="verified_domain_required")
                 code = _claim_or_roll_back(pending, pending_key, user_id=user.id, team=team)
         except (PartnerOrganizationChanged, ProjectCreationRefusedError) as refused:
             return _partner_team_refused_response(confirm_partner, refused)
