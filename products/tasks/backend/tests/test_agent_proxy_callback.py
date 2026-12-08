@@ -90,17 +90,17 @@ class TestAgentProxyCallback(TestCase):
 
     @parameterized.expand(
         [
-            ("first_entry", "new-secret,old-secret", "new-secret", 400),
-            ("second_entry", "new-secret,old-secret", "old-secret", 400),
-            ("unknown_secret", "new-secret,old-secret", "wrong", 403),
-            ("empty_entry_without_header", "new-secret,", None, 403),
+            ("primary", "new,secret", 400),
+            ("primary_fragment", "new", 403),
+            ("fallback", "old-secret", 400),
+            ("empty_fallback_without_header", None, 403),
         ]
     )
-    def test_callback_secret_rotation_list(
-        self, _name: str, configured: str, sent: str | None, expected_status: int
-    ) -> None:
-        with override_settings(AGENT_PROXY_CALLBACK_SECRET=configured):
-            response = self._post({}, token=self._token(), secret=sent)
+    @override_settings(
+        AGENT_PROXY_CALLBACK_SECRET="new,secret", AGENT_PROXY_CALLBACK_SECRET_FALLBACKS=["old-secret", ""]
+    )
+    def test_callback_secret_with_fallbacks(self, _name: str, sent: str | None, expected_status: int) -> None:
+        response = self._post({}, token=self._token(), secret=sent)
         self.assertEqual(response.status_code, expected_status)
 
     @override_settings(AGENT_PROXY_CALLBACK_SECRET=None, DEBUG=False, TEST=False)
