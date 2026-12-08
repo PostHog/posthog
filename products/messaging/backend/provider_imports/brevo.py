@@ -12,14 +12,12 @@ import re
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import field
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
 from django.conf import settings
 from django.db import transaction
-from django.utils.dateparse import parse_datetime
 
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationManager, IntegrationRecord
@@ -46,7 +44,16 @@ from products.messaging.backend.provider_imports.base import (
     StepCheckpoint,
     UnknownImportStep,
 )
-from products.messaging.backend.provider_imports.brevo_templates import convert_email, convert_text, property_name
+from products.messaging.backend.provider_imports.brevo_records import (
+    BlockedAddress,
+    clean_text,
+    contact_properties,
+    parse_timestamp,
+    read_attributes,
+    read_blocked_contacts,
+    read_blocked_domains,
+)
+from products.messaging.backend.provider_imports.brevo_templates import convert_email, convert_text
 from products.messaging.backend.provider_imports.contacts import (
     CONTACT_COUNT_LABELS,
     MAX_CONTACT_MEMBERSHIPS,
@@ -66,7 +73,7 @@ from products.messaging.backend.provider_imports.domain_setup import (
     sender_url,
     senders_by_domain,
 )
-from products.messaging.backend.provider_imports.emails import exact_email, normalized_email
+from products.messaging.backend.provider_imports.emails import exact_email
 from products.messaging.backend.provider_imports.imported_senders import apply_sender
 from products.messaging.backend.provider_imports.liquid_text import literal_liquid
 from products.messaging.backend.services.brevo_client import (
@@ -80,7 +87,6 @@ from products.messaging.backend.services.brevo_client import (
 )
 from products.messaging.backend.services.imported_data import (
     ImportedCategory,
-    ImportedSuppression,
     code_email_keys,
     import_categories,
     import_opt_outs,
@@ -132,40 +138,17 @@ TOO_MANY_CONSENT_GROUPS_MESSAGE = (
     "support to import it."
 )
 _MAX_NOTED_DOMAINS = 10
-BLOCKED_PAGE_SIZE = 100
 BLOCKED_BATCH_SIZE = 1000
-# Brevo lists an address once per sender, so the step reads the whole list to keep each address's strongest reason.
-# This keeps that list within a worker's memory.
-MAX_BLOCKED_ENTRIES = 500_000
-TOO_MANY_BLOCKED_MESSAGE = (
-    "This Brevo account has more blocked contacts than PostHog can import at once. Contact support to import it."
-)
 # A template or campaign response holds each one's whole HTML, so pages stay small.
 EMAILS_PAGE_SIZE = 50
 # A page keeps every converted email until it saves, so one email can't grow it past what a worker holds.
 MAX_CONVERTED_HTML_CHARS = 2_000_000
-# Attributes Brevo computes or shares across contacts rather than storing on each one.
-SKIPPED_ATTRIBUTE_CATEGORIES = frozenset({"calculated", "global", "transactional"})
 CAMPAIGNS_SETTING = "campaigns"
 UNSENT_CAMPAIGNS = "unsent"
 RECENT_CAMPAIGNS = "recent"
 ALL_CAMPAIGNS = "all"
 RECENT_DAYS = 90
 UNSENT_STATUSES = frozenset({"draft", "queued", "suspended", "in_review", "inReview"})
-
-_SUPPRESSIONS: dict[str, tuple[SuppressionSource, str]] = {
-    "hardBounce": (SuppressionSource.BOUNCE, "Imported from Brevo (hard bounce)"),
-    "contactFlaggedAsSpam": (SuppressionSource.COMPLAINT, "Imported from Brevo (spam complaint)"),
-    "adminBlocked": (SuppressionSource.MANUAL, "Imported from Brevo (blocked by your team)"),
-}
-# Brevo lists a contact who unsubscribed from its transactional email here, and stops that email to them. An opt-out
-# only stops marketing email in PostHog, so the address is suppressed too.
-_UNKNOWN_REASON_SUPPRESSION = (SuppressionSource.MANUAL, "Imported from Brevo (blocked)")
-_UNSUBSCRIBED_SUPPRESSION = (SuppressionSource.MANUAL, "Imported from Brevo (unsubscribed from transactional email)")
-# Every reason here blocks all email, so the strongest one names the row. A complaint wins because removing it asks for
-# confirmation, and a hard bounce wins over a block by the team because the address can't receive mail at all.
-_SUPPRESSION_RANK = {SuppressionSource.COMPLAINT: 3, SuppressionSource.BOUNCE: 2, SuppressionSource.MANUAL: 1}
-_UNSUBSCRIBED_REASONS = frozenset({"unsubscribedViaEmail", "unsubscribedViaApi", "unsubscribedViaMA"})
 
 
 class BrevoImportProvider(ImportProvider):
@@ -426,20 +409,6 @@ def _next_checkpoint(next_offset: int | None) -> StepCheckpoint | None:
     return {"offset": next_offset} if next_offset is not None else None
 
 
-def _text(value: Any) -> str:
-    return value.replace("\x00", "").strip() if isinstance(value, str) else ""
-
-
-def _timestamp(value: Any) -> datetime | None:
-    try:
-        parsed = parse_datetime(value) if isinstance(value, str) else None
-    except ValueError:
-        return None
-    if parsed is not None and parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed
-
-
 def _category_key(group_id: Any) -> str:
     return f"{CATEGORY_KEY_PREFIX}{group_id}"[:64]
 
@@ -450,8 +419,8 @@ def _to_category(group: Mapping[str, Any]) -> ImportedCategory | None:
         return None
     return ImportedCategory(
         key=_category_key(group_id),
-        name=(_text(group.get("name")) or str(group_id))[:128],
-        description=_text(group.get("description")),
+        name=(clean_text(group.get("name")) or str(group_id))[:128],
+        description=clean_text(group.get("description")),
         # Brevo's description is for the account's team, so recipients don't see it until someone writes one for them.
         public_description="",
     )
@@ -502,72 +471,16 @@ def _save_consent_groups(context: ImportContext, groups: list[dict[str, Any]] | 
     )
 
 
-@frozen(frozen=False)
-class _BlockedAddress:
-    suppression: ImportedSuppression | None = None
-    # Spelled as Brevo has them, because an opt-out matches the address a send names exactly.
-    unsubscribed: set[str] = field(default_factory=set)
-    # Brevo names a sender on a block that applies to that sender only, and none on one for the whole account.
-    blocked_for_all_senders: bool = False
-
-
-@frozen
-class _BlockedList:
-    by_address: dict[str, _BlockedAddress]
-    invalid: int
-
-
-def _read_blocked_contacts(client: BrevoClient) -> _BlockedList:
-    by_address: dict[str, _BlockedAddress] = {}
-    read = invalid = 0
-    for page in client.pages("/smtp/blockedContacts", "contacts", limit=BLOCKED_PAGE_SIZE):
-        read += len(page.items)
-        if read > MAX_BLOCKED_ENTRIES:
-            raise ImportTooLarge(TOO_MANY_BLOCKED_MESSAGE)
-        for entry in page.items:
-            reason = entry.get("reason")
-            code = str(reason.get("code") or "") if isinstance(reason, dict) else ""
-            email = normalized_email(entry.get("email"))
-            if email is None:
-                invalid += 1
-                continue
-            blocked = by_address.setdefault(email, _BlockedAddress())
-            if code in _UNSUBSCRIBED_REASONS:
-                if exact := exact_email(entry.get("email")):
-                    blocked.unsubscribed.add(exact)
-            # Brevo's reason is optional, and an address it lists without one is still blocked.
-            source, text = (
-                _UNSUBSCRIBED_SUPPRESSION
-                if code in _UNSUBSCRIBED_REASONS
-                else _SUPPRESSIONS.get(code, _UNKNOWN_REASON_SUPPRESSION)
-            )
-            # A hard bounce means the address takes no mail at all, whichever sender Brevo names on it.
-            blocked.blocked_for_all_senders = (
-                blocked.blocked_for_all_senders or code == "hardBounce" or not _text(entry.get("senderEmail"))
-            )
-            current = blocked.suppression
-            if current is None or _SUPPRESSION_RANK[source] > _SUPPRESSION_RANK[current.source]:
-                # Brevo lists an address here only when it blocks transactional email to it.
-                blocked.suppression = ImportedSuppression(
-                    identifier=email,
-                    source=source,
-                    reason=text,
-                    suppressed_at=_timestamp(entry.get("blockedAt")),
-                    blocks_transactional=True,
-                )
-    return _BlockedList(by_address=by_address, invalid=invalid)
-
-
 def _fetch_blocked_contacts(
     client: BrevoClient, context: ImportContext, checkpoint: StepCheckpoint | None
 ) -> Iterator[ImportPage]:
-    blocked = _read_blocked_contacts(client)
+    blocked = read_blocked_contacts(client)
     # A retry saves every address again, because Brevo may have blocked one that sorts before where the last attempt
     # stopped. Saving an address twice changes nothing.
     addresses = sorted(blocked.by_address)
     # A resumed step counted the invalid entries and named the blocked domains in its first batch already.
     invalid = blocked.invalid if checkpoint is None else 0
-    domains = _blocked_domains(client) if checkpoint is None else []
+    domains = read_blocked_domains(client) if checkpoint is None else []
     if not addresses:
         yield ImportPage(processed=invalid, save=partial(_save_blocked_contacts, context, [], invalid, domains))
         return
@@ -587,13 +500,8 @@ def _fetch_blocked_contacts(
         )
 
 
-def _blocked_domains(client: BrevoClient) -> list[str]:
-    domains = client.get("/smtp/blockedDomains").get("domains") or []
-    return [name for domain in domains if (name := _text(domain).lower())]
-
-
 def _save_blocked_contacts(
-    context: ImportContext, entries: list[_BlockedAddress], invalid: int, domains: list[str]
+    context: ImportContext, entries: list[BlockedAddress], invalid: int, domains: list[str]
 ) -> SavedPage:
     suppressions = [entry.suppression for entry in entries if entry.suppression is not None]
     unsubscribed = {email for entry in entries for email in entry.unsubscribed}
@@ -790,46 +698,6 @@ def _save_opt_outs(
     )
 
 
-@frozen
-class _Attribute:
-    category: str
-    # Brevo stores a category attribute as a number, and shows the label it maps to.
-    labels: Mapping[int, str]
-
-
-def _attributes(client: BrevoClient) -> dict[str, _Attribute]:
-    attributes = client.get("/contacts/attributes").get("attributes") or []
-    return {
-        str(attribute.get("name")): _Attribute(
-            category=str(attribute.get("category") or ""),
-            labels={
-                option["value"]: str(option.get("label") or option["value"])
-                for option in attribute.get("enumeration") or []
-                if isinstance(option, dict) and isinstance(option.get("value"), int)
-            },
-        )
-        for attribute in attributes
-        if isinstance(attribute, dict) and attribute.get("name")
-    }
-
-
-def _properties(contact: Mapping[str, Any], attributes: Mapping[str, _Attribute]) -> dict[str, Any]:
-    values = contact.get("attributes")
-    if not isinstance(values, dict):
-        return {}
-    properties: dict[str, Any] = {}
-    for name, value in values.items():
-        attribute = attributes.get(str(name))
-        if attribute is not None and attribute.category in SKIPPED_ATTRIBUTE_CATEGORIES:
-            continue
-        if attribute is not None and isinstance(value, int) and value in attribute.labels:
-            value = attribute.labels[value]
-        elif isinstance(value, list):
-            value = ", ".join(str(item) for item in value if isinstance(item, str | int | float))
-        properties.setdefault(property_name(str(name)), value)
-    return properties
-
-
 def _lists(client: BrevoClient) -> list[dict[str, Any]]:
     lists: list[dict[str, Any]] = []
     for page in client.pages("/contacts/lists", "lists", limit=LISTS_PAGE_SIZE):
@@ -866,15 +734,15 @@ def _account(client: BrevoClient) -> _Account:
         account_id = f"user-{user_id}"
     if not _ACCOUNT_ID.fullmatch(account_id):
         raise BrevoAPIError("Brevo didn't say which account this API key belongs to.")
-    return _Account(id=account_id, name=_text(body.get("companyName"))[:MAX_SOURCE_NAME_LENGTH])
+    return _Account(id=account_id, name=clean_text(body.get("companyName"))[:MAX_SOURCE_NAME_LENGTH])
 
 
 def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[ImportPage]:
     # Each list's cohort fills in one go, so the step reads every contact before it saves, and a retry reads them again.
     account = _account(client)
-    attributes = _attributes(client)
+    attributes = read_attributes(client)
     lists = _lists(client)
-    list_names = {str(contact_list["id"]): _text(contact_list.get("name")) for contact_list in lists}
+    list_names = {str(contact_list["id"]): clean_text(contact_list.get("name")) for contact_list in lists}
     contacts = ContactCollector()
     members: dict[str, list[dict[str, str]]] = {list_id: [] for list_id in list_names}
     left_list: dict[str, set[str]] = {list_id: set() for list_id in list_names}
@@ -886,7 +754,7 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
     for page in client.pages("/contacts", "contacts", limit=CONTACTS_PAGE_SIZE):
         read += len(page.items)
         for contact in page.items:
-            row = contacts.add(contact.get("email"), _properties(contact, attributes))
+            row = contacts.add(contact.get("email"), contact_properties(contact, attributes))
             if row is None:
                 continue
             address = row["email"].lower()
@@ -951,7 +819,7 @@ def _domains(client: BrevoClient) -> list[ProviderDomain]:
     return [
         ProviderDomain(name=name, verified=domain.get("verified") is True)
         for domain in domains
-        if isinstance(domain, dict) and (name := _text(domain.get("domain_name")).lower())
+        if isinstance(domain, dict) and (name := clean_text(domain.get("domain_name")).lower())
     ]
 
 
@@ -1003,7 +871,7 @@ def _sender(item: Mapping[str, Any]) -> _BrevoSender:
     sender = item.get("sender")
     if not isinstance(sender, dict):
         return _BrevoSender()
-    return _BrevoSender(email=_text(sender.get("email")), name=_text(sender.get("name")))
+    return _BrevoSender(email=clean_text(sender.get("email")), name=clean_text(sender.get("name")))
 
 
 def _template_email(template: Mapping[str, Any]) -> _Email:
@@ -1014,12 +882,12 @@ def _template_email(template: Mapping[str, Any]) -> _Email:
         notes.append("This template is inactive in Brevo.")
     return _Email(
         key=f"brevo-{template_id}",
-        label=(_text(template.get("name")) or f"Brevo template {template_id}")[:400],
-        subject=_text(template.get("subject")),
+        label=(clean_text(template.get("name")) or f"Brevo template {template_id}")[:400],
+        subject=clean_text(template.get("subject")),
         html=str(template.get("htmlContent") or ""),
         from_email=sender.email,
         from_name=sender.name,
-        reply_to=_text(template.get("replyTo")),
+        reply_to=clean_text(template.get("replyTo")),
         description=f"Imported from the Brevo template {template_id}.",
         notes=tuple(notes),
         transactional=True,
@@ -1043,7 +911,7 @@ def _campaign_selected(campaign: Mapping[str, Any], choice: str, now: datetime) 
         return True
     if choice != RECENT_CAMPAIGNS:
         return False
-    sent = _timestamp(campaign.get("sentDate"))
+    sent = parse_timestamp(campaign.get("sentDate"))
     return sent is not None and sent >= now - timedelta(days=RECENT_DAYS)
 
 
@@ -1051,20 +919,20 @@ def _campaign_email(campaign: Mapping[str, Any]) -> _Email:
     campaign_id = campaign.get("id")
     sender = _sender(campaign)
     notes: list[str] = []
-    subject = _text(campaign.get("subject"))
+    subject = clean_text(campaign.get("subject"))
     if campaign.get("abTesting") is True:
-        subject = _text(campaign.get("subjectA"))
+        subject = clean_text(campaign.get("subjectA"))
         notes.append("This campaign tests two subjects in Brevo. PostHog imported subject A.")
-    status = _text(campaign.get("status")) or "unknown"
+    status = clean_text(campaign.get("status")) or "unknown"
     return _Email(
         key=f"brevo-campaign-{campaign_id}",
-        label=(_text(campaign.get("name")) or f"Brevo campaign {campaign_id}")[:400],
+        label=(clean_text(campaign.get("name")) or f"Brevo campaign {campaign_id}")[:400],
         subject=subject,
         html=str(campaign.get("htmlContent") or ""),
         from_email=sender.email,
         from_name=sender.name,
-        reply_to=_text(campaign.get("replyTo")),
-        preview=_text(campaign.get("previewText")),
+        reply_to=clean_text(campaign.get("replyTo")),
+        preview=clean_text(campaign.get("previewText")),
         description=f"Imported from the Brevo campaign {campaign_id} ({status}).",
         notes=tuple(notes),
     )
