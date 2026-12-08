@@ -397,6 +397,32 @@ async def test_an_incremental_run_keeps_a_row_just_above_a_high_precision_decima
     assert _built_rows(node, "id", "amount") == [(1, 10), (2, 20), (3, 5), (4, 7)]
 
 
+@pytest.mark.parametrize("latest_position", ["NaN", "1e40"])
+async def test_a_build_whose_incremental_key_ends_on_a_number_it_cannot_track_publishes_nothing(
+    activity_environment, ateam, adag, ajob, shop_schema, latest_position
+):
+    orders = sql.Identifier(shop_schema, "orders")
+    _run_in_warehouse(sql.SQL("ALTER TABLE {} ALTER COLUMN position TYPE numeric").format(orders))
+    _run_in_warehouse(
+        sql.SQL("INSERT INTO {} VALUES (4, 3, 7, {}::numeric)").format(orders, sql.Literal(latest_position))
+    )
+    settings_dict = django_connection.settings_dict
+    node, _ = await _connection_view(
+        ateam,
+        adag,
+        shop_schema,
+        settings_dict["USER"],
+        settings_dict["PASSWORD"],
+        query=ORDERS_QUERY,
+        incremental_config={**ID_INCREMENTAL_CONFIG, "incremental_key": "position"},
+    )
+
+    with pytest.raises(ConnectionModelError, match="incremental key"):
+        await _materialize(activity_environment, ateam, adag, ajob, node)
+
+    assert not _built_table_exists(node)
+
+
 def _build_waits_on_its_lock(node: Node) -> bool:
     lock_key = _view_id(node).int >> 65
     return bool(
@@ -408,18 +434,25 @@ def _build_waits_on_its_lock(node: Node) -> bool:
     )
 
 
+@pytest.mark.parametrize("waiting_step", ["build", "session_setup"])
 async def test_cancelling_a_build_on_a_server_that_ignores_the_cancel_ends_the_build(
-    activity_environment, ateam, adag, ajob, shop_schema
+    activity_environment, ateam, adag, ajob, shop_schema, waiting_step
 ):
     settings_dict = django_connection.settings_dict
     node, _ = await _connection_view(ateam, adag, shop_schema, settings_dict["USER"], settings_dict["PASSWORD"])
+    lock_key = _view_id(node).int >> 65
+    session_setup_sql = f"SELECT pg_advisory_lock({lock_key})" if waiting_step == "session_setup" else None
 
     with (
         psycopg.connect(make_conninfo(**_warehouse_dsn()), autocommit=True) as lock_holder,
         patch.object(psycopg.Connection, "cancel_safe"),
         patch("products.data_modeling.backend.temporal.activities.materialize_view.CONNECTION_CANCEL_GRACE_SECONDS", 0),
+        patch(
+            "posthog.hogql.direct_sql.postgres_adapter.direct_postgres_session_setup_sql",
+            return_value=session_setup_sql,
+        ),
     ):
-        lock_holder.execute("SELECT pg_advisory_lock(%s)", [_view_id(node).int >> 65])
+        lock_holder.execute("SELECT pg_advisory_lock(%s)", [lock_key])
         build = asyncio.ensure_future(_materialize(activity_environment, ateam, adag, ajob, node))
         await asyncio.to_thread(wait_until, lambda: _build_waits_on_its_lock(node), timeout=30)
         activity_environment.cancel()

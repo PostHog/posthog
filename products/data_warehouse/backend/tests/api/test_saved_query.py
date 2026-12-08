@@ -36,6 +36,7 @@ from posthog.schema import (
 )
 
 from posthog.hogql.database.database import Database
+from posthog.hogql.database.models import SavedQuery as HogQLSavedQuery
 from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.query import HogQLQueryExecutor
 
@@ -490,11 +491,35 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual((clickhouse_catalog_checks, len(flag_checks)), (0, 1))
         self.assertTrue(connection_catalog.has_table("small_orders"))
 
-    @parameterized.expand([("editor_of_the_connection", "editor", 200), ("viewer_of_the_connection", "viewer", 403)])
-    def test_changing_the_sql_of_a_materialized_connection_view_needs_edit_access_on_its_source(
-        self, _name: str, source_access_level: str, expected_status: int
+    @parameterized.expand(
+        [
+            ("sql_of_a_materialized_view_by_a_source_editor", "edited", "sql", "editor", 200),
+            ("sql_of_a_materialized_view_by_a_source_viewer", "edited", "sql", "viewer", 403),
+            ("incremental_settings_of_a_materialized_view_by_a_source_viewer", "edited", "incremental", "viewer", 403),
+            ("sql_of_a_view_a_materialized_view_reads_by_a_source_viewer", "reader", "sql", "viewer", 403),
+            ("sql_of_a_view_nothing_materializes_by_a_source_viewer", None, "sql", "viewer", 200),
+        ]
+    )
+    def test_changing_what_a_connection_build_writes_needs_edit_access_on_its_source(
+        self,
+        _name: str,
+        materialized_view: str | None,
+        change: str,
+        source_access_level: str,
+        expected_status: int,
     ) -> None:
         source = self._direct_postgres_source_with_orders(view_materialization_enabled=True)
+        changes: dict[str, dict[str, Any]] = {
+            "sql": {
+                "query": {
+                    "kind": "HogQLQuery",
+                    "query": "SELECT id FROM orders WHERE id > 2",
+                    "connectionId": str(source.pk),
+                },
+                "types": [["id", "Int64"]],
+            },
+            "incremental": {"incremental": {"enabled": False, "incremental_key": "id", "unique_key": ["id"]}},
+        }
 
         with (
             patch(
@@ -503,22 +528,61 @@ class TestSavedQuery(APIBaseTest):
             ),
             patch.object(DataWarehouseSavedQuery, "schedule_materialization"),
         ):
-            saved = self._save_view_on_connection(source, "SELECT id FROM orders WHERE id > 1")
-            DataWarehouseSavedQuery.objects.filter(id=saved.json()["id"]).update(is_materialized=True)
+            edited = self._save_view_on_connection(source, "SELECT id FROM orders WHERE id > 1")
+            reader = self._save_view_on_connection(source, "SELECT id FROM paid_orders", name="paid_order_ids")
+            views = {"edited": edited, "reader": reader}
+            if materialized_view is not None:
+                DataWarehouseSavedQuery.objects.filter(id=views[materialized_view].json()["id"]).update(
+                    is_materialized=True,
+                    incremental_config={"enabled": True, "incremental_key": "id", "unique_key": ["id"]},
+                )
             log_in_with_access_to_source(self, source, source_access_level)
-            edited = self._update_view_on_connection(
-                saved,
-                {
-                    "query": {
-                        "kind": "HogQLQuery",
-                        "query": "SELECT id FROM orders WHERE id > 2",
-                        "connectionId": str(source.pk),
-                    },
-                    "types": [["id", "Int64"]],
-                },
-            )
+            response = self._update_view_on_connection(edited, changes[change])
 
-        self.assertEqual(edited.status_code, expected_status, edited.content)
+        self.assertEqual(response.status_code, expected_status, response.content)
+
+    @parameterized.expand(
+        [
+            ("resume_by_a_source_editor", "resume", "editor", 200, True),
+            ("resume_by_a_source_viewer", "resume", "viewer", 403, False),
+            ("resume_schedules_by_a_source_viewer", "resume_schedules", "viewer", 202, False),
+            ("node_resume_by_a_source_viewer", "node_resume", "viewer", 403, False),
+        ]
+    )
+    def test_resuming_a_suspended_connection_view_needs_edit_access_on_its_source(
+        self, _name: str, endpoint: str, source_access_level: str, expected_status: int, resumes: bool
+    ) -> None:
+        source = self._direct_postgres_source_with_orders(view_materialization_enabled=True)
+
+        with patch(
+            "posthoganalytics.feature_enabled",
+            side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG,
+        ):
+            view_id = self._save_view_on_connection(source, "SELECT id FROM orders WHERE id > 1").json()["id"]
+            DataWarehouseSavedQuery.objects.filter(id=view_id).update(is_materialized=True)
+            node = Node.objects.get(team=self.team, saved_query_id=view_id)
+            node.type = NodeType.MAT_VIEW
+            mark_node_suspended(node, engine="clickhouse", reason="boom", job_id=str(uuid.uuid4()))
+            node.save()
+            log_in_with_access_to_source(self, source, source_access_level)
+            resume_requests = {
+                "resume": lambda: self.client.post(
+                    f"/api/environments/{self.team.id}/warehouse_saved_queries/{view_id}/resume/"
+                ),
+                "resume_schedules": lambda: self.client.post(
+                    f"/api/environments/{self.team.id}/warehouse_saved_queries/resume_schedules/",
+                    {"view_ids": [view_id]},
+                    format="json",
+                ),
+                "node_resume": lambda: self.client.post(
+                    f"/api/environments/{self.team.id}/data_modeling_nodes/{node.id}/resume/"
+                ),
+            }
+            response = resume_requests[endpoint]()
+
+        node.refresh_from_db()
+        self.assertEqual(response.status_code, expected_status, response.content)
+        self.assertEqual(suspension_state(node) == {}, resumes)
 
     def _link_built_table(self, source: ExternalDataSource, view_id: str) -> None:
         built_table = DataWarehouseTable.objects.create(
@@ -586,6 +650,28 @@ class TestSavedQuery(APIBaseTest):
             },
             {("shop.orders", "paid_orders"), ("paid_orders", "big_orders")},
         )
+
+    def test_a_connection_view_keeps_its_name_when_a_table_of_that_name_appears_on_the_connection(self) -> None:
+        source = self._direct_postgres_source_with_orders()
+
+        with patch(
+            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+        ):
+            saved = self._save_view_on_connection(source, "SELECT id FROM orders WHERE id > 1")
+            DataWarehouseTable.objects.create(
+                name="paid_orders",
+                format="Parquet",
+                team=self.team,
+                external_data_source=source,
+                url_pattern="",
+                columns={"secret": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
+            )
+            database = Database.create_for(
+                team=self.team, connection_id=str(source.pk), bypass_warehouse_access_control=True
+            )
+
+        self.assertEqual(saved.status_code, 201, saved.content)
+        self.assertIsInstance(database.get_table("paid_orders"), HogQLSavedQuery)
 
     def test_a_built_connection_view_keeps_its_table_hidden_when_the_flag_is_off(self) -> None:
         source = self._direct_postgres_source_with_orders()

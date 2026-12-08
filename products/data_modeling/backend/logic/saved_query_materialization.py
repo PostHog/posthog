@@ -186,7 +186,7 @@ def _enable_materialization(
     previous_incremental_config = saved_query.incremental_config
     if incremental_config is not KEEP_INCREMENTAL_CONFIG:
         _store_incremental_config(saved_query, incremental_config, user)
-    _save_materialization(saved_query, is_materialized=True)
+    _mark_materialized_unless_changed(saved_query)
 
     def restore_previous_state() -> None:
         _save_materialization(saved_query, is_materialized=previously_materialized)
@@ -265,6 +265,12 @@ def _store_incremental_config(
     if not _unchanged_since_read(saved_query).update(incremental_config=stored):
         raise IncrementalConfigRefusedError(VIEW_CHANGED_REFUSAL)
     saved_query.incremental_config = stored
+
+
+def _mark_materialized_unless_changed(saved_query: DataWarehouseSavedQuery) -> None:
+    if not _unchanged_since_read(saved_query).update(is_materialized=True):
+        raise MaterializationRefusedError(VIEW_CHANGED_REFUSAL)
+    saved_query.is_materialized = True
 
 
 def _restore_incremental_config(saved_query: DataWarehouseSavedQuery, previous: dict[str, Any] | None) -> None:

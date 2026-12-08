@@ -45,6 +45,7 @@ from products.data_modeling.backend.logic.incremental import (
 from products.data_modeling.backend.logic.incremental_filter import apply_incremental_filter
 from products.data_modeling.backend.logic.incremental_plan import write_plan_for_view
 from products.data_modeling.backend.logic.saved_query_dag_sync import link_table_if_materializing, unlink_table
+from products.data_modeling.backend.logic.saved_query_reads import downstream_saved_query_ids
 from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from products.data_modeling.backend.tasks import refresh_downstream_view_columns
 from products.data_warehouse.backend.facade.api import DIRECT_POSTGRES_URL_PATTERN, upsert_direct_postgres_table
@@ -76,12 +77,17 @@ CANCEL_REQUEST_TIMEOUT_SECONDS = 10
 COLUMN_PROBE_STATEMENT_TIMEOUT_MS = 30 * 1000
 SWAP_LOCK_TIMEOUT = "5s"
 SWAP_ATTEMPTS = 3
+MAX_WATERMARK_INTEGER_DIGITS = 38
 TABLE_MISSING_REASON = "table missing"
 SCHEMA_CHANGED_REASON = "schema changed"
 ONLY_POSTGRES_ERROR = "Views can only be saved on a direct Postgres connection for now."
 NOT_BUILDABLE_ERROR = "This view cannot be built on its connection."
 DUPLICATE_UNIQUE_KEY_ERROR = "The new rows hold more than one row per unique key ({keys})."
 NULL_UNIQUE_KEY_ERROR = "The new rows hold a null value in the unique key ({keys})."
+UNTRACKABLE_WATERMARK_ERROR = (
+    "The latest value of the incremental key ({key}) is not a number PostHog can track. "
+    f"Use a key whose values are finite and have at most {MAX_WATERMARK_INTEGER_DIGITS} digits before the decimal point."
+)
 BUILD_CANCELLED_ERROR = "The build was cancelled."
 NOT_MATERIALIZED_ERROR = "Materialize this view before you run it on its connection."
 SOURCE_EDIT_ACCESS_REFUSAL = "You need edit access to the source this view runs on to materialize it."
@@ -182,9 +188,23 @@ def assert_user_can_build_on_connection(saved_query: DataWarehouseSavedQuery, us
         raise MaterializationRefusedError(VIEW_MATERIALIZATION_DISABLED_ERROR)
 
 
-def assert_user_can_edit_connection_source(team_id: int, saved_query_id: "UUID", user: "User") -> None:
+def assert_user_can_change_connection_build(team_id: int, saved_query_id: "UUID", user: "User") -> None:
     saved_query = DataWarehouseSavedQuery.objects.select_related("team").get(team_id=team_id, id=saved_query_id)
-    _connection_source_the_user_can_edit(saved_query, user)
+    if _feeds_a_connection_build(saved_query):
+        _connection_source_the_user_can_edit(saved_query, user)
+
+
+def _feeds_a_connection_build(saved_query: DataWarehouseSavedQuery) -> bool:
+    if not saved_query.engine.is_connection_model:
+        return False
+    if saved_query.is_materialized:
+        return True
+    downstream_ids = downstream_saved_query_ids(saved_query.team_id, saved_query.id)
+    return (
+        DataWarehouseSavedQuery.objects.filter(team_id=saved_query.team_id, id__in=downstream_ids, is_materialized=True)
+        .exclude(deleted=True)
+        .exists()
+    )
 
 
 def _connection_source_the_user_can_edit(
@@ -221,11 +241,10 @@ def materialize_on_connection(
         if not source.view_materialization_enabled:
             raise ExposedHogQLError(VIEW_MATERIALIZATION_DISABLED_ERROR)
         with PostgresAdapter().open_connection(
-            source, team, read_only=False, statement_timeout_ms=BUILD_STATEMENT_TIMEOUT_MS
+            source, team, read_only=False, statement_timeout_ms=BUILD_STATEMENT_TIMEOUT_MS, on_connected=control.attach
         ) as connection:
             connection.commit()
             connection.autocommit = True
-            control.attach(connection)
             plan, compiled = _plan_and_compile(connection, saved_query, source, table_name, plan)
             _record_run_mode(job, plan)
             written, watermark = _write(connection, control, compiled, table_name, saved_query.id, plan)
@@ -239,9 +258,7 @@ def materialize_on_connection(
     if _publish_table(saved_query, source, hogql_name, table_name, columns) and plan.config is not None:
         if not plan.incremental:
             clear_incremental_state(saved_query)
-        set_incremental_state(
-            saved_query, watermark=_storable_watermark(watermark), fingerprint=plan.fingerprint, mode=_run_mode(plan)
-        )
+        set_incremental_state(saved_query, watermark=watermark, fingerprint=plan.fingerprint, mode=_run_mode(plan))
     return ConnectionMaterialization(row_count=written, table_name=hogql_name, incremental=plan.incremental)
 
 
@@ -445,7 +462,18 @@ def _key_list(config: IncrementalConfig) -> sql.Composed:
 
 def _max_key(connection: psycopg.Connection, relation: sql.Identifier, key: str) -> Any:
     row = connection.execute(sql.SQL("SELECT max({}) FROM {}").format(sql.Identifier(key), relation)).fetchone()
-    return row[0] if row else None
+    latest = row[0] if row else None
+    if not _trackable_watermark(latest):
+        raise ConnectionModelError(UNTRACKABLE_WATERMARK_ERROR.format(key=key))
+    return _storable_watermark(latest)
+
+
+def _trackable_watermark(value: Any) -> bool:
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, Decimal):
+        return value.is_finite() and value.adjusted() < MAX_WATERMARK_INTEGER_DIGITS
+    return True
 
 
 def _storable_watermark(value: Any) -> Any:

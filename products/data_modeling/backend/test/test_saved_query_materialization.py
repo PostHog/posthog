@@ -226,6 +226,30 @@ class TestEnableSavedQueryMaterialization(BaseTest):
         schedule_materialization.assert_not_called()
         assert self.saved_query.incremental_config == edited_config
 
+    def test_a_query_edited_while_its_access_was_checked_is_not_materialized(self) -> None:
+        def edit_query_concurrently(*_args: object, **_kwargs: object) -> None:
+            DataWarehouseSavedQuery.objects.filter(id=self.saved_query.id).update(
+                query={"kind": "HogQLQuery", "query": "select distinct_id as event from events LIMIT 100"}
+            )
+
+        with (
+            patch(READ_ACCESS_CHECK, side_effect=edit_query_concurrently),
+            patch.object(DataWarehouseSavedQuery, "schedule_materialization") as schedule_materialization,
+            self.assertRaises(api.MaterializationRefusedError),
+        ):
+            api.enable_saved_query_materialization(
+                self.team.id,
+                self.saved_query.id,
+                user=self.user,
+                frequency_target=timedelta(hours=1),
+                visible_blocker_names=_name_no_blockers,
+                was_impersonated=False,
+            )
+
+        self.saved_query.refresh_from_db()
+        schedule_materialization.assert_not_called()
+        assert not self.saved_query.is_materialized
+
     @parameterized.expand(
         [
             ("limit_in_its_own_query", None, None, DAY_KEY, False),

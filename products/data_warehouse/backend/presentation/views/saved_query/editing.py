@@ -165,6 +165,15 @@ def _as_uuid(value: object) -> uuid.UUID | None:
         return None
 
 
+CONNECTION_BUILD_INPUTS = ("query", "incremental_config")
+
+
+def _changes_connection_build_inputs(view: DataWarehouseSavedQuery, validated_data: dict[str, Any]) -> bool:
+    return view.engine.is_connection_model and any(
+        field in validated_data and validated_data[field] != getattr(view, field) for field in CONNECTION_BUILD_INPUTS
+    )
+
+
 def _view_types_validation_error(e: Exception) -> serializers.ValidationError:
     if isinstance(e, ClickHouseDriverError):
         return serializers.ValidationError(f"Failed to retrieve types for view: {clickhouse_error_message(e)}")
@@ -503,7 +512,7 @@ class DataWarehouseSavedQuerySerializer(
 
     def _require_connection_source_edit_access(self, view: DataWarehouseSavedQuery) -> None:
         try:
-            modeling_api.assert_user_can_edit_connection_source(
+            modeling_api.assert_user_can_change_connection_build(
                 view.team_id, view.id, cast(User, self.context["request"].user)
             )
         except modeling_api.MaterializationForbiddenError as e:
@@ -846,8 +855,6 @@ class DataWarehouseSavedQuerySerializer(
                 "A view cannot switch to or from raw Trino SQL or a direct connection, or move to another connection. "
                 "Save it as a new view."
             )
-        if "query" in validated_data and validated_data["query"] != instance.query and instance.is_materialized:
-            self._require_connection_source_edit_access(instance)
         if engine.column_source == ViewColumnSource.CLIENT_TYPES and "query" in validated_data and not soft_update:
             inferred_columns = self._columns_from_request_types(engine)
             inferred_external_tables = []
@@ -927,6 +934,8 @@ class DataWarehouseSavedQuerySerializer(
             # would be undone here, leaving the models it rewrote reading a name that no longer exists.
             if "name" in validated_data and locked_instance.name != instance.name:
                 raise serializers.ValidationError({"name": RENAMED_BY_SOMEONE_ELSE_DETAIL})
+            if _changes_connection_build_inputs(locked_instance, validated_data):
+                self._require_connection_source_edit_access(locked_instance)
             before_update = copy.copy(locked_instance)
 
             query_changed = "query" in validated_data and validated_data["query"] != locked_instance.query

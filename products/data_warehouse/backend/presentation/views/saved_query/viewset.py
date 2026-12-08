@@ -2,7 +2,7 @@
 
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -55,6 +55,7 @@ from products.data_modeling.backend.facade.api import (
     SavedQueryNotFoundError,
     allowed_saved_query_ids,
     apply_model_rename,
+    assert_user_can_change_connection_build,
     delete_saved_query_by_id,
     disable_saved_query_materialization,
     enable_saved_query_materialization,
@@ -622,7 +623,9 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
 
         body = SavedQueryResumeRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)
-        resumed = unsuspend_saved_query(self.get_object(), engine=body.validated_data.get("engine"))
+        saved_query = self.get_object()
+        self._require_connection_build_access(saved_query)
+        resumed = unsuspend_saved_query(saved_query, engine=body.validated_data.get("engine"))
 
         return response.Response({"resumed": bool(resumed)}, status=status.HTTP_200_OK)
 
@@ -721,8 +724,16 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         self.user_access_control.preload_object_access_controls(cast(list[Model], candidates))
         for saved_query in candidates:
             if self.user_access_control.check_access_level_for_object(saved_query, "editor"):
-                unsuspend_saved_query(saved_query)
+                with suppress(exceptions.PermissionDenied):
+                    self._require_connection_build_access(saved_query)
+                    unsuspend_saved_query(saved_query)
         return response.Response(status=status.HTTP_202_ACCEPTED)
+
+    def _require_connection_build_access(self, saved_query: DataWarehouseSavedQuery) -> None:
+        try:
+            assert_user_can_change_connection_build(self.team_id, saved_query.id, cast(User, self.request.user))
+        except MaterializationForbiddenError as e:
+            raise exceptions.PermissionDenied(str(e))
 
     @extend_schema(
         request=lineage.SavedQueryLineageRequestSerializer, responses={200: lineage.SavedQueryAncestorsSerializer}

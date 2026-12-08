@@ -31,6 +31,7 @@ from products.data_modeling.backend.facade.api import (
     UnsatisfiableFrequencyError,
     UnsupportedFrequencyTargetError,
     apply_saved_query_frequency_target,
+    assert_user_can_change_connection_build,
     assert_user_can_read_saved_query,
     cadence_changes,
     can_describe_node,
@@ -1049,6 +1050,11 @@ class NodeViewSet(
 
         node = self.get_object()
         self._require_view_edit_access(node.saved_query)
+        if node.saved_query is not None:
+            try:
+                assert_user_can_change_connection_build(self.team_id, node.saved_query.id, cast(User, req.user))
+            except MaterializationForbiddenError as error:
+                raise PermissionDenied(str(error))
 
         resumed = unsuspend_nodes([node], by="api")
 

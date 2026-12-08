@@ -1650,8 +1650,10 @@ class Database(BaseModel):
             logger.warning("hogql_views_shadowed_metric_failed", exc_info=True)
 
     def _add_views(self, node: TableNode):
-        self._count_views_shadowed_by_tables(node)
-        self.tables.merge_with(node, table_conflict_mode="ignore")
+        views_override_tables = self._is_direct_query()
+        if not views_override_tables:
+            self._count_views_shadowed_by_tables(node)
+        self.tables.merge_with(node, table_conflict_mode="override" if views_override_tables else "ignore")
         self._record_table_slot_origins(node, "view")
         for name in sorted(node.resolve_all_table_names()):
             self._view_table_names.append(name)
@@ -2638,8 +2640,21 @@ class Database(BaseModel):
                     if not is_pure_direct:
                         virtual_source = direct_source
                     # A DIRECT source has full database access by design, unless its column picker hides
-                    # columns: an introspected function such as query_to_xml would read them anyway.
-                    if not is_pure_direct or source_has_column_restricted_schemas(direct_source.id, team.pk):
+                    # columns or the caller may not read every table and built view on it: an introspected
+                    # function such as query_to_xml would read them anyway.
+                    from posthog.hogql.direct_connection import raw_query_denied_by_table_access  # noqa: PLC0415
+
+                    if (
+                        not is_pure_direct
+                        or source_has_column_restricted_schemas(direct_source.id, team.pk)
+                        or raw_query_denied_by_table_access(
+                            team,
+                            direct_source,
+                            user=user,
+                            user_access_control=user_access_control,
+                            bypass_warehouse_access_control=bypass_warehouse_access_control,
+                        )
+                    ):
                         # Dual-mode live queries run under warehouse table-level access control. The
                         # introspected `available_functions` (scalar passthrough, e.g. query_to_xml) and
                         # `available_table_functions` (FROM func() via OpaqueFunctionCallTable) both let a

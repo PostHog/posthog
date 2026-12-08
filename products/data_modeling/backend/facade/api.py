@@ -34,7 +34,7 @@ _LAZY = {
     "sync_saved_query_to_dag": "logic.saved_query_dag_sync",
     "lineage_database": "logic.saved_query_dag_sync",
     "compile_connection_view": "logic.connection_models",
-    "assert_user_can_edit_connection_source": "logic.connection_models",
+    "assert_user_can_change_connection_build": "logic.connection_models",
     "with_connection_models_flag": "logic.flags",
     "adopt_saved_query_without_edges": "logic.saved_query_dag_sync",
     "resync_team_lineage": "logic.lineage_resync",

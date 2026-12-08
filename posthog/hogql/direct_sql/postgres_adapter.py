@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
@@ -168,7 +168,13 @@ class PostgresAdapter:
 
     @contextmanager
     def open_connection(
-        self, source: "ExternalDataSource", team: "Team", *, read_only: bool, statement_timeout_ms: int
+        self,
+        source: "ExternalDataSource",
+        team: "Team",
+        *,
+        read_only: bool,
+        statement_timeout_ms: int,
+        on_connected: Callable[[psycopg.Connection], None] | None = None,
     ) -> Iterator[psycopg.Connection]:
         timings = HogQLTimings()
         postgres_source, source_config = self.validate_source_config(source, team, timings)
@@ -180,6 +186,7 @@ class PostgresAdapter:
             read_only=read_only,
             statement_timeout_ms=statement_timeout_ms,
             timings=timings,
+            on_connected=on_connected,
         ) as connection:
             yield connection
 
@@ -194,6 +201,7 @@ class PostgresAdapter:
         read_only: bool,
         statement_timeout_ms: int,
         timings: HogQLTimings,
+        on_connected: Callable[[psycopg.Connection], None] | None = None,
     ) -> Iterator[psycopg.Connection]:
         from products.warehouse_sources.backend.facade.source_management import (
             POSTGRES_HOST_CHECK_SOURCE_TYPE,
@@ -267,6 +275,8 @@ class PostgresAdapter:
                         raise ExposedHogQLError(MANAGED_WAREHOUSE_CONNECTION_ERROR) from error
                     raise
             with connection_context as connection:
+                if on_connected is not None:
+                    on_connected(connection)
                 runtime_connection_metadata = source.connection_metadata
                 if should_hydrate_runtime_direct_postgres_connection_metadata(
                     source_schema,

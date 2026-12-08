@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
 
+from posthog.hogql.database.database import Database
 from posthog.hogql.direct_connection import (
     RAW_QUERY_COLUMN_RESTRICTED_ERROR,
     RAW_QUERY_TABLE_DENIED_ERROR,
@@ -317,6 +318,35 @@ class TestRawQueryTableAccess(APIBaseTest):
 
         with patch("posthog.hogql.direct_connection.feature_enabled_or_false", return_value=True):
             assert raw_query_denied_by_table_access(self.team, source, user=self.user) is True
+
+    @parameterized.expand(
+        [("reads_everything", None, True), ("denied_a_table", "table", False), ("denied_a_built_view", "view", False)]
+    )
+    def test_function_passthrough_needs_read_access_to_everything_on_the_connection(
+        self, _name: str, denied: str | None, keeps_functions: bool
+    ) -> None:
+        self._enable_access_control()
+        source = self._create_source()
+        source.connection_metadata = {"engine": "postgres", "database": "d", "available_functions": ["query_to_xml"]}
+        source.save(update_fields=["connection_metadata"])
+        table = self._create_table(source)
+        view = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="revenue",
+            query={"kind": "HogQLQuery", "query": "SELECT id FROM orders"},
+            table=self._create_table(source, name="posthog_models.revenue"),
+        )
+        denied_resources = {"table": ("warehouse_table", table.id), "view": ("warehouse_view", view.id)}
+        if denied is not None:
+            resource, resource_id = denied_resources[denied]
+            AccessControl.objects.create(
+                team=self.team, resource=resource, resource_id=str(resource_id), access_level="none"
+            )
+
+        with patch("posthog.hogql.direct_connection.feature_enabled_or_false", return_value=True):
+            database = Database.create_for(team=self.team, user=self.user, connection_id=str(source.id))
+
+        assert ("available_functions" in (database._direct_connection_metadata or {})) is keeps_functions
 
     @patch("posthog.hogql.direct_sql.postgres_adapter.psycopg.connect")
     def test_denies_external_raw_query_before_connecting(self, connect: MagicMock) -> None:
