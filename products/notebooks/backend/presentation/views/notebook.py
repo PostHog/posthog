@@ -669,11 +669,7 @@ class NotebookSerializer(NotebookMinimalSerializer):
 
                 # A share can be enabled while the notebook is deleted, and then no content is checked,
                 # so the restore checks the whole content that it makes public.
-                if (
-                    locked_instance.deleted
-                    and validated_data.get("deleted") is False
-                    and self._gated_by_public_share(locked_instance)
-                ):
+                if locked_instance.deleted and validated_data.get("deleted") is False:
                     if message := notebook_restore_access_error(
                         self.context["request"].user,
                         locked_instance,

@@ -108,6 +108,22 @@ def _dashboard_post_restore(context: RestoreContext, dashboard: Any) -> None:
     )
 
 
+def _dashboard_pre_restore(context: RestoreContext, dashboard: Any) -> None:
+    from rest_framework.exceptions import ValidationError  # noqa: PLC0415
+
+    from products.dashboards.backend.facade.api import (  # noqa: PLC0415 — keeps the dashboards facade off the import path
+        file_system_restore_access_error,
+    )
+
+    # Only internal callers restore without a user, and access is checked per user.
+    if context.user is None:
+        return
+    if message := file_system_restore_access_error(
+        dashboard_id=dashboard.id, team_id=dashboard.team_id, user=context.user
+    ):
+        raise ValidationError(detail=message)
+
+
 def _insights_post_delete(insights: list[Any]) -> None:
     # The insight API's delete removes the insight's alerts too. Without this, an alert outlives its
     # insight: the insight scheduler skips it, and it stays enabled with no check ever again.
@@ -305,6 +321,7 @@ def register_core_file_system_types() -> None:
         undo_message="Send PATCH /api/projects/@current/dashboards/{id} with deleted=false.",
     )
     register_post_delete_hook("dashboard", _dashboard_post_delete)
+    register_pre_restore_hook("dashboard", _dashboard_pre_restore)
     register_post_restore_hook("dashboard", _dashboard_post_restore)
 
     register_file_system_type(

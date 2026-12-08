@@ -2481,6 +2481,8 @@ class TestSharingBlockedForInsightsWithoutViewAccess(APIBaseTest):
         [
             ("restore_tile",),
             ("restore_dashboard",),
+            ("restore_dashboard_deleted_from_file_tree",),
+            ("undo_delete_dashboard",),
             ("move_tile",),
             ("copy_tile_sibling_environment",),
             ("insight_dashboards_patch",),
@@ -2500,6 +2502,18 @@ class TestSharingBlockedForInsightsWithoutViewAccess(APIBaseTest):
             Dashboard.objects.filter(id=dashboard.id).update(deleted=True)
             DashboardTile.objects.create(dashboard=dashboard, insight=self.restricted, deleted=True)
             response = self.client.patch(f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/", {"deleted": False})
+        elif path in ("restore_dashboard_deleted_from_file_tree", "undo_delete_dashboard"):
+            Dashboard.objects.filter(id=dashboard.id).update(deleted=True)
+            DashboardTile.objects.create(dashboard=dashboard, insight=self.restricted)
+            if path == "undo_delete_dashboard":
+                response = self.client.post(
+                    f"/api/projects/{self.team.id}/file_system/undo_delete/",
+                    {"items": [{"type": "dashboard", "ref": str(dashboard.id)}]},
+                )
+            else:
+                response = self.client.patch(
+                    f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/", {"deleted": False}
+                )
         elif path == "copy_tile_sibling_environment":
             sibling = Team.objects.create(organization=self.organization, project=self.team.project)
             denied_insight = Insight.objects.create(team=sibling, query=self.restricted.query)
@@ -2529,7 +2543,7 @@ class TestSharingBlockedForInsightsWithoutViewAccess(APIBaseTest):
             status.HTTP_403_FORBIDDEN,
             status.HTTP_404_NOT_FOUND,
         ), response.content
-        if path == "restore_dashboard":
+        if path in ("restore_dashboard", "restore_dashboard_deleted_from_file_tree", "undo_delete_dashboard"):
             assert "Can't restore this dashboard: you don't have access to 1 insight" in str(response.json())
         elif path != "insight_dashboards_patch":
             assert "Can't add this insight: you don't have access to this insight" in str(response.json())
@@ -2549,10 +2563,16 @@ class TestSharingBlockedForInsightsWithoutViewAccess(APIBaseTest):
                 "Can't restore: you don't have access to 1 insight that this notebook uses, and this notebook is "
                 "publicly shared. Ask an admin for access, or turn off sharing first.",
             ),
+            (
+                "undo_delete",
+                True,
+                "Can't restore: you don't have access to 1 insight that this notebook uses, and this notebook is "
+                "publicly shared. Ask an admin for access, or turn off sharing first.",
+            ),
         ]
     )
     def test_exposing_an_insight_the_editor_cannot_view_in_a_shared_notebook_is_blocked(
-        self, _path: str, deleted: bool, expected_detail: str
+        self, path: str, deleted: bool, expected_detail: str
     ):
         notebook = Notebook.objects.create(
             team=self.team,
@@ -2563,12 +2583,18 @@ class TestSharingBlockedForInsightsWithoutViewAccess(APIBaseTest):
         )
         SharingConfiguration.objects.create(team=self.team, notebook=notebook, enabled=True)
 
-        body = (
-            {"deleted": False}
-            if deleted
-            else {"content": self._notebook_content(self.restricted, self.visible), "version": notebook.version}
-        )
-        response = self.client.patch(f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/", body)
+        if path == "undo_delete":
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/file_system/undo_delete/",
+                {"items": [{"type": "notebook", "ref": notebook.short_id}]},
+            )
+        else:
+            body = (
+                {"deleted": False}
+                if deleted
+                else {"content": self._notebook_content(self.restricted, self.visible), "version": notebook.version}
+            )
+            response = self.client.patch(f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/", body)
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert response.json()["detail"] == expected_detail
@@ -2647,6 +2673,20 @@ class TestSharingPublishGate(APIBaseTest):
         assert "Can't enable sharing" in str(response.json())
         assert "governed_view" in str(response.json())
         assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
+
+    def test_refusal_does_not_name_the_tables_of_an_insight_the_publisher_cannot_view(self):
+        self._deny_warehouse()
+        creator = User.objects.create_and_join(self.organization, "creator@example.com", "password")
+        Insight.objects.filter(id=self.insight.id).update(created_by=creator)
+        AccessControl.objects.create(
+            team=self.team, resource="insight", resource_id=str(self.insight.id), access_level="none"
+        )
+
+        response = self._enable_sharing("dashboard")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "1 insight" in str(response.json())
+        assert "governed_view" not in str(response.json())
 
     @patch("posthog.api.sharing.export_asset_for_opengraph")
     @patch("posthog.models.sharing_configuration.SharingConfiguration.lock_resource")

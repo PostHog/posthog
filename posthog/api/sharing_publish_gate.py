@@ -152,7 +152,10 @@ def check_can_add_insight_to_dashboard(
         if exposure is None:
             return
         insight_denied = insight is not None and bool(insights_denied_to(user, [insight]))
-    denied_resources = denied_query_resources(user, team, [query]) if isinstance(query, dict) else []
+    # The query of an insight the user can't view must not be compiled, because the refusal would name its tables.
+    denied_resources = (
+        denied_query_resources(user, team, [query]) if isinstance(query, dict) and not insight_denied else []
+    )
     if denied_resources or insight_denied:
         denied = _describe_denied(denied_resources, "this insight" if insight_denied else None)
         raise serializers.ValidationError(
@@ -174,7 +177,11 @@ def share_access_error(
     """
     # Dashboards are project-wide, so a tile can hold an insight from a sibling environment.
     connected_insights = insights_in_project(project_id=team.project_id, insight_ids=config.get_connected_insight_ids())
-    denied_resources = denied_query_resources(user, team, _queries_exposed_by(config, connected_insights))
+    with _checks_reusing(user_access_control):
+        denied_insights = insights_denied_to(user, connected_insights)
+    denied_resources = denied_query_resources(
+        user, team, _queries_exposed_by(config, _viewable(connected_insights, denied_insights))
+    )
     # A dashboard's own filters and tile overrides run inside every tile, and they could have
     # been saved before the dashboard was shared, when the save-time check did not apply.
     if config.dashboard is not None:
@@ -183,8 +190,6 @@ def share_access_error(
             leaves += dashboard_filter_leaves(overrides)
         if (table := table_blocking_property_filters(user, team, leaves)) and table not in denied_resources:
             denied_resources = sorted([*denied_resources, table])
-    with _checks_reusing(user_access_control):
-        denied_insights = insights_denied_to(user, connected_insights)
     if not denied_resources and not denied_insights:
         return None
     denied = _describe_denied(denied_resources, _count_insights(len(denied_insights)))
@@ -216,6 +221,13 @@ def insights_denied_to(user: User, insights: Iterable[GatedInsight]) -> list[Gat
         ]
     )
     return [insight for insight, ok in zip(insights, allowed, strict=True) if not ok]
+
+
+def _viewable(insights: Iterable[GatedInsight], denied: Iterable[GatedInsight]) -> list[GatedInsight]:
+    """The insights the user may view. A refusal compiles only their queries, because compiling a hidden
+    insight's query would name the tables it reads."""
+    denied_ids = {insight.id for insight in denied}
+    return [insight for insight in insights if insight.id not in denied_ids]
 
 
 def _is_organization_admin(user: User, organization_id: UUID) -> bool:
@@ -346,6 +358,37 @@ def is_publicly_shared(artifact: GatedDashboard | Notebook | Insight) -> bool:
     ).exists()
 
 
+def dashboard_restore_access_error(
+    user: User,
+    dashboard: GatedDashboard,
+    insight_ids: Iterable[int],
+    user_access_control: UserAccessControl | None = None,
+) -> str | None:
+    """The message that stops restoring a deleted dashboard, or None when the restore may go ahead.
+    `insight_ids` are the insights the restore shows again. A deleted dashboard connects no insights,
+    so enabling its share checks none of its tiles, and an insight can change while its dashboard is
+    deleted. The exposure is decided once and the queries compile against one schema, so a restore
+    costs one check rather than one per tile. No-op when the dashboard reaches no reader that skips
+    access checks, the org lacks the access control entitlement, or the user is an org admin."""
+    team = _dashboard_team(dashboard)
+    if not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
+        return None
+    with _checks_reusing(user_access_control):
+        if _is_organization_admin(user, team.organization_id):
+            return None
+        exposure = dashboard_shared_or_subscribed(dashboard)
+        if exposure is None:
+            return None
+        restored = insights_in_project(project_id=team.project_id, include_deleted=True, insight_ids=set(insight_ids))
+        denied_insights = insights_denied_to(user, restored)
+    queries = [insight.query for insight in _viewable(restored, denied_insights) if isinstance(insight.query, dict)]
+    denied_resources = denied_query_resources(user, team, queries)
+    if not denied_resources and not denied_insights:
+        return None
+    denied = _describe_denied(denied_resources, _count_insights(len(denied_insights)))
+    return f"Can't restore this dashboard: you don't have access to {denied}, and this dashboard is {exposure}."
+
+
 def notebook_edit_access_error(user: User, notebook: Any, new_content: dict[str, Any] | None) -> str | None:
     """The message that stops saving this edit to a publicly shared notebook, or None when the save
     may go ahead. Only queries and insights the edit adds or changes are checked, so untouched
@@ -373,7 +416,16 @@ def notebook_edit_access_error(user: User, notebook: Any, new_content: dict[str,
 def notebook_restore_access_error(user: User, notebook: Any, content: dict[str, Any] | None) -> str | None:
     """The message that stops restoring a deleted, publicly shared notebook, or None when the restore
     may go ahead. A deleted notebook connects no insights, so enabling its share checks none of its
-    content. The restore makes the whole content public, so every query and insight in it is checked."""
+    content. The restore makes the whole content public, so every query and insight in it is checked.
+    No-op when the org lacks the access control entitlement, the user is an org admin, or no share
+    is active."""
+    if not notebook.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
+        return None
+    with _checks_reusing(None):
+        if _is_organization_admin(user, notebook.team.organization_id):
+            return None
+    if not is_publicly_shared(notebook):
+        return None
     queries = [query for _node_id, query in extract_inline_query_nodes(content or {})]
     short_ids = set(extract_referenced_insight_short_ids(content or {}))
     denied_resources, denied_insight_count = _denied_in_notebook_content(user, notebook, queries, short_ids)
@@ -394,5 +446,9 @@ def _denied_in_notebook_content(
         if insight_short_ids
         else []
     )
-    queries = [*queries, *(insight.query for insight in insights if isinstance(insight.query, dict))]
-    return denied_query_resources(user, notebook.team, queries), len(insights_denied_to(user, insights))
+    denied_insights = insights_denied_to(user, insights)
+    queries = [
+        *queries,
+        *(insight.query for insight in _viewable(insights, denied_insights) if isinstance(insight.query, dict)),
+    ]
+    return denied_query_resources(user, notebook.team, queries), len(denied_insights)

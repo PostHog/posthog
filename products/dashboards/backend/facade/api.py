@@ -894,6 +894,24 @@ def _place_insight_tile(
     return insight_membership_logic.restore_or_create_insight_tile(dashboard=dashboard, insight_id=insight_id)
 
 
+def file_system_restore_access_error(*, dashboard_id: int, team_id: int, user: User) -> str | None:
+    """The message that stops restoring a deleted dashboard from the file tree, or None when the restore
+    may go ahead. That restore brings back only the dashboard row, so the tiles it shows again are the
+    ones not deleted on their own."""
+    from posthog.api.sharing_publish_gate import dashboard_restore_access_error
+
+    dashboard = Dashboard.objects_including_soft_deleted.select_related("team__organization").get(
+        id=dashboard_id, team_id=team_id
+    )
+    insight_ids = (
+        DashboardTile.objects_including_soft_deleted.filter(dashboard_id=dashboard_id)
+        .exclude(deleted=True)
+        .exclude(insight_id__isnull=True)
+        .values_list("insight_id", flat=True)
+    )
+    return dashboard_restore_access_error(user, dashboard, insight_ids)
+
+
 def add_insight_to_dashboard(
     *,
     insight_id: int,
