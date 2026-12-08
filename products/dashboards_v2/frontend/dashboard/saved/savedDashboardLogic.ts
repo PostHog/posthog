@@ -91,7 +91,7 @@ function dashboardOf(board: Board, sizeOf: SizeOf): Dashboard {
     // also keeps it out of every save.
     const { user_access_level: _, description, ...spec } = board.spec
     // A board saved before the description limit would otherwise fail every save.
-    return settleDashboard(loadDashboard({ ...spec, ...fitDescription(description) }), sizeOf)
+    return settleDashboard(loadDashboard({ ...spec, description: fitDescription(description) }), sizeOf)
 }
 
 function unavailableReason(error: unknown): UnavailableReason {

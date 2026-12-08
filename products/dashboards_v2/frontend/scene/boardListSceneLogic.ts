@@ -349,6 +349,7 @@ export const boardListSceneLogic = kea<boardListSceneLogicType>([
                     spec: {
                         version: DASHBOARD_SCHEMA_VERSION,
                         title: 'Untitled dashboard',
+                        showFilterBar: true,
                         tabs: [{ id: 'main', title: 'Main', tiles: [] }],
                     },
                 })

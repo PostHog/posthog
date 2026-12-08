@@ -1,5 +1,6 @@
 import { dropIntoGrid, stackTiles } from '../../grid/layout/gridTiles'
 import { type SizeOf, type PanelSize } from '../../panels/core/panelSpec'
+import { MAX_DASHBOARD_DESCRIPTION_LENGTH } from '../document/dashboardSchema'
 import { type Dashboard, type Tile, gridTabs, isSection } from '../document/dashboardTypes'
 import { allTiles, findTile } from '../document/tileTree'
 import { MAX_SECTION_DEPTH, isDashboardDocument } from '../document/validateDashboard'
@@ -120,6 +121,16 @@ describe('dashboardEdits', () => {
 
         expect(themed.colorTheme).toBe('ocean')
         expect(cleared).not.toHaveProperty('colorTheme')
+    })
+
+    it('keeps the name when renamed to blank, and cuts a long description at the limit without splitting an emoji', () => {
+        const board = dashboard([])
+        expect(applyEdit(board, { edit: 'setTitle', title: '  ' }, sizeOf).title).toBe('Test')
+
+        const long = 'a'.repeat(MAX_DASHBOARD_DESCRIPTION_LENGTH - 1) + '😀😀'
+        const described = applyEdit(board, { edit: 'setDescription', description: long }, sizeOf)
+        expect(described.description).toBe('a'.repeat(MAX_DASHBOARD_DESCRIPTION_LENGTH - 1) + '😀')
+        expect(applyEdit(described, { edit: 'setDescription', description: ' ' }, sizeOf).description).toBeUndefined()
     })
 
     it('merges annotation settings and drops the key once the last one is cleared', () => {

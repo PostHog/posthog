@@ -379,7 +379,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
 
     const { activeTab, isAbleTo, history } = state
     const filterValues = filters?.values
-    const filtersOn = !!filters && filters.kinds.length > 0 && controller.dashboard.showFilterBar !== false
+    const filtersOn = !!filters && filters.kinds.length > 0 && !!controller.dashboard.showFilterBar
     const savedDefaultTime = useMemo(() => defaultTime(boardFilters), [boardFilters])
     const applied = useMemo(
         () =>

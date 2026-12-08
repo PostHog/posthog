@@ -25,7 +25,7 @@ import { AppearanceScope } from '../panels/core/appearance'
 import { ErrorBoundary, PANEL_ERROR_TAG } from '../panels/core/ErrorBoundary'
 import { findPanel } from '../panels/core/panelSpec'
 import { PanelCrashed } from '../panels/core/PanelView'
-import { SaveOnBlurField } from '../panels/core/SaveOnBlurField'
+import { SaveOnBlurInput, SaveOnBlurTextarea } from '../panels/core/SaveOnBlurField'
 import { TileEditorPreview } from './TileEditorPreview'
 
 export function TileEditor({
@@ -152,7 +152,7 @@ function TileTextFields({
         <FieldGroup className="TileEditor__text">
             <Field>
                 <FieldLabel htmlFor={`${id}-title`}>Title</FieldLabel>
-                <SaveOnBlurField
+                <SaveOnBlurInput
                     id={`${id}-title`}
                     size="sm"
                     value={title}
@@ -164,8 +164,7 @@ function TileTextFields({
             </Field>
             <Field>
                 <FieldLabel htmlFor={`${id}-description`}>Description</FieldLabel>
-                <SaveOnBlurField
-                    multiline
+                <SaveOnBlurTextarea
                     id={`${id}-description`}
                     value={description}
                     placeholder="Optional"

@@ -218,7 +218,7 @@ export function importNewRelic(input: unknown): ImportResult {
     const dashboard: Dashboard = {
         version: 2,
         title: String(root.name || 'Imported dashboard'),
-        ...fitDescription(root.description),
+        description: fitDescription(root.description),
         showFilterBar: true,
         filters: [timeFilter(boardTime)],
         tabs: tabs.length > 0 ? tabs : [{ id: 'tab-1', title: 'Page 1', tiles: [] }],

@@ -21,7 +21,7 @@ import {
 
 import { type PanelQuery, panelQuerySchema } from '../../../query/querySchema'
 import type { PanelEditorProps } from '../../core/panelDefinition'
-import { SaveOnBlurField } from '../../core/SaveOnBlurField'
+import { SaveOnBlurInput } from '../../core/SaveOnBlurField'
 import { changeVizOption, changeVizType, vizOptionsOf } from '../chartConfigEdits'
 import { DEFAULT_OPTION_GROUP, chartOptionFields, optionSections, withOption } from '../chartOptionFields'
 import { type ChartConfig, type ChartTarget, chartTargets } from '../chartSpec'
@@ -224,7 +224,7 @@ function QueryField({
             )}
             <Field>
                 <FieldLabel htmlFor={`${id}-legend`}>Series name</FieldLabel>
-                <SaveOnBlurField
+                <SaveOnBlurInput
                     id={`${id}-legend`}
                     size="sm"
                     value={target.legend}

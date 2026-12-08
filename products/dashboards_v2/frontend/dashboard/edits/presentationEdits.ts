@@ -69,6 +69,6 @@ export function applyPresentationEdit(dashboard: Dashboard, edit: PresentationEd
             return title ? { ...dashboard, title } : dashboard
         }
         case 'setDescription':
-            return withChanges(dashboard, { description: fitDescription(edit.description.trim()).description ?? null })
+            return withChanges(dashboard, { description: fitDescription(edit.description.trim()) ?? null })
     }
 }

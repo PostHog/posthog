@@ -37,7 +37,7 @@ function useDashboardActions(): MenuAction[] {
     const colorThemes = useAppearance().themes
     const hasAnnotations = useAnnotationsContext() !== null
     const hasFilterKinds = !!filters && filters.kinds.length > 0
-    const showFilterBar = dashboard.showFilterBar !== false
+    const showFilterBar = !!dashboard.showFilterBar
     const hasFilters = (dashboard.filters ?? []).length > 0
     // The image shows only the tab on screen, so with several tabs the menu says it is the tab.
     const severalTabs = gridTabs(dashboard).length > 1

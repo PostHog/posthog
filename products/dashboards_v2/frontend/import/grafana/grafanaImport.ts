@@ -696,7 +696,7 @@ export function importGrafana(input: unknown): ImportResult {
     const dashboard: Dashboard = {
         version: 2,
         title,
-        ...fitDescription(root.description),
+        description: fitDescription(root.description),
         showFilterBar: true,
         filters: [timeFilter(time), ...variableFilters],
         tabs,

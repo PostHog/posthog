@@ -607,7 +607,7 @@ export function importPostHog(input: unknown, sqlVariables: SqlVariableDefinitio
     const dashboard: Dashboard = {
         version: 2,
         title: String(root.name || 'Untitled dashboard'),
-        ...fitDescription(root.description),
+        description: fitDescription(root.description),
         ...(tags.length > 0 ? { tags } : {}),
         showFilterBar: true,
         filters: [timeFilter(boardTime), ...variables],

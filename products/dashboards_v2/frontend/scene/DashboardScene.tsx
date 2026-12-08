@@ -300,6 +300,7 @@ function DashboardHeader({ dashboard }: { dashboard: Dashboard }): JSX.Element {
                 name={dashboard.title}
                 description={dashboard.description ?? ''}
                 canEdit={!disabledReasonFor('setTitle')}
+                saveOnBlur
                 onNameChange={(title) => {
                     setBlankTitle(!title.trim())
                     applyDashboardEdit({ edit: 'setTitle', title })

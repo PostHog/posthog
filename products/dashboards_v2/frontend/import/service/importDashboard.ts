@@ -1,4 +1,4 @@
-import { dashboardDocumentSchema } from '../../dashboard/document/dashboardSchema'
+import { dashboardDocumentSchema, fitDescription } from '../../dashboard/document/dashboardSchema'
 import { type DashboardDocument, isSectionPanel } from '../../dashboard/document/dashboardTypes'
 import { loadDashboard, saveDashboard } from '../../dashboard/document/sharedPanels'
 import { allTiles } from '../../dashboard/document/tileTree'
@@ -126,8 +126,8 @@ function looksLikeDashboardsV2(parsed: unknown): parsed is Record<string, unknow
 // The viewer's access is the server's to say, and keys the schema doesn't know would be saved with the board.
 const IMPORTED_KEYS = new Set(Object.keys(dashboardDocumentSchema.shape).filter((key) => key !== 'user_access_level'))
 
-function fromDashboardsV2(document: DashboardDocument): ImportResult {
-    const dashboard = loadDashboard(document)
+function fromDashboardsV2({ description, ...document }: DashboardDocument): ImportResult {
+    const dashboard = loadDashboard({ ...document, description: fitDescription(description) })
     const report = reportBuilder('dashboards-v2')
     for (const tile of allTiles(dashboard)) {
         if (!isSectionPanel(tile.panel)) {
