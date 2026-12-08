@@ -490,8 +490,8 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def _refuse_key_from_a_token(self, request: Request, api_key: str | None) -> None:
         # Agents and MCP clients connect with OAuth and other delegated tokens, and a key sent through one can stay in
         # the client's history. Only a person in the import window or a personal API key the customer scripts with
-        # can send one.
-        if api_key and not isinstance(getattr(request, "successful_authenticator", None), KEY_SENDING_AUTHENTICATORS):
+        # can send one. The type must match exactly: a delegated token's authenticator subclasses the personal API key one.
+        if api_key and type(getattr(request, "successful_authenticator", None)) not in KEY_SENDING_AUTHENTICATORS:
             raise ValidationError(
                 "A provider API key can only be entered in PostHog. Start the import under Workflows, Opt-outs, "
                 "Import from another tool, and paste the key there."
