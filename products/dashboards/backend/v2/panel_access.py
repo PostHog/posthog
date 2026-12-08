@@ -77,9 +77,14 @@ class _GatedTile:
 # point at one large shared panel, so without a cap a small document could cost far more than its own size.
 # The check runs while the board row is locked.
 _MAX_WALKED_BYTES = 8 * 1024 * 1024
+_MAX_GATED_ENTRIES = 100_000
 
 
-def _gated_panels(spec: Any, *, capped: bool = True) -> Counter[_GatedTile]:
+class _OverBudget(Exception):
+    pass
+
+
+def _gated_panels(spec: Any) -> Counter[_GatedTile]:
     shared = spec.get("panels") if isinstance(spec, dict) else None
     shared = shared if isinstance(shared, dict) else {}
     # Counted, so a second copy of a tile under the same id reads as an added tile.
@@ -118,8 +123,8 @@ def _gated_panels(spec: Any, *, capped: bool = True) -> Counter[_GatedTile]:
         own_text = json.dumps(panel, sort_keys=True, default=str)
         own_json = sha256(own_text.encode()).hexdigest()
         walked_bytes += len(own_text)
-        if capped and walked_bytes > _MAX_WALKED_BYTES:
-            raise BoardSpecInvalid("The document nests or repeats panels too many times.")
+        if walked_bytes > _MAX_WALKED_BYTES:
+            raise _OverBudget
         if isinstance(ref, str) and ref in shared_digests:
             digest, size = shared_digests[ref]
             memo_key = f"{digest}:{own_json}"
@@ -132,6 +137,9 @@ def _gated_panels(spec: Any, *, capped: bool = True) -> Counter[_GatedTile]:
             products = _panel_products(panel)
             tile_key = json.dumps(["tile", node.get("id"), own_json])
         if products:
+            # A cached result can name many projects, and every tile pointing at it adds them all again.
+            if len(found) + len(products) > _MAX_GATED_ENTRIES:
+                raise _OverBudget
             found.update(_GatedTile(product=product, project=project, key=tile_key) for product, project in products)
     return found
 
@@ -178,11 +186,19 @@ def check_panel_access(old_spec: Any, new_spec: Any, can_access: CanAccess) -> N
         return
     # Rows saved before a schema upgrade are compared upgraded, or every untouched gated tile would read as changed.
     try:
-        old = _gated_panels(upgrade(old_spec), capped=False) if old_spec is not None else Counter()
-    except BoardSpecInvalid:
-        # A saved board is walked uncapped, so one saved before the cap can still be saved smaller.
-        old = _gated_panels(old_spec, capped=False)
-    added = {(tile.product, tile.project) for tile in _gated_panels(new_spec) - old}
+        try:
+            old = _gated_panels(upgrade(old_spec)) if old_spec is not None else Counter()
+        except BoardSpecInvalid:
+            old = _gated_panels(old_spec)
+    except _OverBudget:
+        # A board saved before the budget existed compares as empty, so it can still be saved, with every
+        # gated tile in the new version checked.
+        old = Counter()
+    try:
+        new = _gated_panels(new_spec)
+    except _OverBudget:
+        raise BoardSpecInvalid("The document nests or repeats panels too many times.")
+    added = {(tile.product, tile.project) for tile in new - old}
     for product, project in sorted(added, key=lambda pair: (pair[0], pair[1] or 0)):
         if not can_access(product, project):
             # Deferred: the widget catalog imports the dashboards facade, which imports this module.
