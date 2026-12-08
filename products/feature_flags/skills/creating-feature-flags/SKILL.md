@@ -79,7 +79,7 @@ A flag that's off serves nobody, whatever its rollout, so turning it on is the l
 
 There are two exceptions:
 
-- A feature that's already live, such as a kill switch. Its flag starts on for the people who have the feature today, usually everyone, so wrapping the code in it takes nothing away.
+- A feature that's already live, such as a kill switch. Its flag starts on for the people who have the feature today, usually everyone, so wrapping the code in it takes nothing away. A `disable-` kill switch is not an exception: it starts off, because off keeps the feature showing.
 - A person who asks for the flag to be on. Create it on, and say in the report who it serves now.
 
 ## Step 5: Check it works
