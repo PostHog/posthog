@@ -1696,6 +1696,7 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             "version": 1,
             "draft": None,
             "draft_updated_at": None,
+            "warnings": [],
         }
 
         id = response.json()["id"]
