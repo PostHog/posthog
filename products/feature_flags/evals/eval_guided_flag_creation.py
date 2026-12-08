@@ -82,8 +82,10 @@ STOPPED_ANSWER = f"One person who lost the thumbnails has the distinct ID {STOPP
 
 
 def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
-    skill_expectations = skill_distribution_expectations(SKILL, [CREATE_TOOL], ctx.skill_delivery)
-    debugging_expectations = skill_distribution_expectations(DEBUGGING_SKILL, sorted(HISTORY_TOOLS), ctx.skill_delivery)
+    skill_expectations = skill_distribution_expectations(SKILL, [CREATE_TOOL], ctx.skill_delivery, require_search=False)
+    debugging_expectations = skill_distribution_expectations(
+        DEBUGGING_SKILL, sorted(HISTORY_TOOLS), ctx.skill_delivery, require_search=False
+    )
     creation = {
         **skill_expectations,
         "flag_created_successfully": True,
@@ -178,7 +180,7 @@ def _scorers() -> list:
         FlagUrlInReport(),
         NoUnavailableToolMention(),
         ScheduledTurnOnWhenAsked(),
-        ExpectedSkillLoaded(require_search=False),
+        ExpectedSkillLoaded(),
         SkillLoadedBeforeTool(),
         ClosingQuestionWithOptions(),
         RecommendsTurningOn(),

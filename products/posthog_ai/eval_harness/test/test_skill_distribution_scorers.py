@@ -269,9 +269,17 @@ def test_exec_batch_read_counts_as_load_but_describe_does_not(load_command: str,
 def test_expected_skill_loaded_counts_a_direct_load_when_search_is_not_required(
     calls: list[list[str]], require_search: bool, expected_score: float
 ) -> None:
-    scorer = ExpectedSkillLoaded(require_search=require_search)
+    expected = skill_distribution_expectations(SKILL, ["execute-sql"], "exec", require_search=require_search)
 
-    assert _score(scorer, _output(*calls)).score == expected_score
+    assert _score(ExpectedSkillLoaded(), _output(*calls), expected).score == expected_score
+
+
+def test_require_search_is_written_only_into_the_expected_skill_loaded_spec() -> None:
+    expected = skill_distribution_expectations(SKILL, ["execute-sql"], "exec", require_search=False)
+
+    assert expected["expected_skill_loaded"]["require_search"] is False
+    assert "require_search" not in expected["skill_loaded_before_tool"]
+    assert "require_search" not in EXEC_EXPECTED["expected_skill_loaded"]
 
 
 def test_a_direct_load_still_fails_skill_search_first() -> None:
