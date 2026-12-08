@@ -174,13 +174,30 @@ Note the returned `version` — pass it as `base_version` on every write. After 
 successful write, the response contains the new `version`; chain further writes
 with that.
 
+### Provide a short note on what changed and why
+
+```json
+posthog:skill-update
+{ "skill_name": "my-skill", "base_version": 7, "version_description": "Add a rollback step to the deploy checklist after a failed release." }
+```
+
+`skill-update` accepts `version_description`, shown in the skill's version
+history. If someone reviews the history later, a one-sentence note lets them
+understand the purpose of each update without opening the version. Say what
+changed and why. Small edits deserve a note too: they're easiest to skip.
+
+For example, "Clarify validation steps so agents can catch errors before
+publishing" is more useful than "Update skill instructions." The same goes for a
+small edit: "Point the file map at the renamed gotchas file" is more useful than
+"Small fix."
+
 ### Body: full replacement vs incremental edits
 
 Full replacement when you are restructuring the body:
 
 ```json
 posthog:skill-update
-{ "skill_name": "my-skill", "body": "# my-skill\n\nNew body...", "base_version": 7 }
+{ "skill_name": "my-skill", "body": "# my-skill\n\nNew body...", "base_version": 7, "version_description": "Restructure the skill body to clarify the workflow for creating and validating skills." }
 ```
 
 Incremental edits when you are tweaking a few lines (preferred for small
@@ -194,7 +211,8 @@ posthog:skill-update
     { "old": "Use Pillow for rendering.", "new": "Use Pillow ≥10.0 for rendering." },
     { "old": "## Old section title", "new": "## New section title" }
   ],
-  "base_version": 7
+  "base_version": 7,
+  "version_description": "Require Pillow ≥10.0 so rendering uses the newer resize API and rename the section."
 }
 ```
 
@@ -221,7 +239,8 @@ posthog:skill-update
       "edits": [{ "old": "## Outdated header", "new": "## Updated header" }]
     }
   ],
-  "base_version": 7
+  "base_version": 7,
+  "version_description": "Raise iterations to 250 for finer fractal detail and fix the outdated header in the primer."
 }
 ```
 
@@ -242,7 +261,8 @@ posthog:skill-update
   "file_edits": [
     { "path": "scripts/run.py", "edits": [{ "old": "DEBUG = False", "new": "DEBUG = True" }] }
   ],
-  "base_version": 7
+  "base_version": 7,
+  "version_description": "Rename the configuration section to reflect the new setup instructions, and enable debug mode to support troubleshooting."
 }
 ```
 
@@ -343,6 +363,11 @@ Skipping `base_version` does _not_ speed things up — it just turns a clean
   extra version bump.
 - **Stale `base_version` after chained writes** — read the `version` from the
   previous write's response, not from your initial `get`.
+- **Identical `version_description` across the chained writes** — the history
+  can't show that the versions belong to one change. A note on each
+  `skill-update` write that names its own part, such as "Move gotchas to a
+  bundled file (2 out of 3): replace the body section with a pointer", keeps the
+  chain readable.
 - **Leaving `base_version` off** — accepts a silent overwrite. Always include
   it once you've done a `get`.
 - **Empty / vague `description`** — the skill becomes effectively undiscoverable

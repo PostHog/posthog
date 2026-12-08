@@ -133,7 +133,8 @@ posthog:skill-update
 {
   "skill_name": "make-fractals",
   "body": "# make-fractals\n\nUpdated instructions...",
-  "base_version": 2
+  "base_version": 2,
+  "version_description": "Restructure the fractal-generation instructions to make the workflow clearer and easier to follow."
 }
 ```
 
@@ -146,7 +147,8 @@ posthog:skill-update
   "edits": [
     { "old": "Use Pillow for rendering.", "new": "Use Pillow ≥10.0 for rendering." }
   ],
-  "base_version": 2
+  "base_version": 2,
+  "version_description": "Require Pillow ≥10.0 so rendering uses the newer resize API."
 }
 ```
 
@@ -168,7 +170,8 @@ posthog:skill-update
       ]
     }
   ],
-  "base_version": 2
+  "base_version": 2,
+  "version_description": "Raise iterations to 250 for finer fractal detail."
 }
 ```
 
