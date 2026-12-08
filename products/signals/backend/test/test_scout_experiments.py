@@ -1,4 +1,7 @@
+import tempfile
+from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 from unittest.mock import Mock, patch
 
@@ -21,9 +24,11 @@ from products.signals.backend.scout_experiments import (
     resolve_scout_experiments,
     validated_registry,
 )
+from products.signals.backend.scout_harness.lazy_seed import _compute_canonical_hash, _parse_canonical_skill
 from products.signals.backend.scout_harness.prompt import build_run_prompt
 from products.signals.backend.scout_harness.skill_loader import LoadedSkill
 from products.signals.backend.scout_harness.tools.report_author import ScoutRunReportAuthor
+from products.signals.backend.scout_skill_variants import SkillVariantFile, read_skill_variant
 from products.signals.backend.temporal.types import SignalData
 
 _FLAG_PATH = "products.signals.backend.scout_experiments.posthoganalytics.get_feature_flag"
@@ -62,6 +67,99 @@ class TestScoutExperimentRegistry(SimpleTestCase):
     def test_rejects_two_entries_on_one_flag(self) -> None:
         with self.assertRaisesRegex(ValueError, "scout-writing-style"):
             validated_registry(_experiment(), _experiment(variants=(CONTROL_VARIANT, "posthog-voice")))
+
+
+_SCOUT = "signals-scout-example"
+_SKILL_FLAG = "scout-example-skill"
+
+
+def _skill_experiment(variants: tuple[str, ...] = (CONTROL_VARIANT, "lean"), flag_key: str = _SKILL_FLAG):
+    return ScoutExperiment(
+        flag_key=flag_key,
+        variants=variants,
+        unit=ExperimentUnit.PROJECT,
+        varies=ExperimentVaries.SKILL_BODY,
+        description="Leaner example scout",
+        scouts=frozenset({_SCOUT}),
+    )
+
+
+def _write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+class TestSkillBodyExperimentRegistry(SimpleTestCase):
+    def setUp(self) -> None:
+        self.skills_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.skill_dir = self.skills_dir / _SCOUT
+        _write(
+            self.skill_dir / "SKILL.md",
+            f"---\nname: {_SCOUT}\ndescription: Example scout\n---\nCanonical body\n",
+        )
+        _write(self.skill_dir / "references" / "guide.md", "canonical guide")
+        self.variant_dir = self.skill_dir / "variants" / _SKILL_FLAG / "lean"
+
+    def test_variant_replaces_and_adds_text_without_changing_the_synced_skill(self) -> None:
+        synced_hash = _compute_canonical_hash(_parse_canonical_skill(self.skill_dir))
+        _write(self.variant_dir / "SKILL.md", "---\nallowed-tools: [emit_report]\n---\nLean body\n")
+        _write(self.variant_dir / "references" / "guide.md", "lean guide")
+        _write(self.variant_dir / "scripts" / "check.py", "print('lean')")
+
+        validated_registry(_skill_experiment(), skills_dir=self.skills_dir)
+        variant = read_skill_variant(_SCOUT, _SKILL_FLAG, "lean", skills_dir=self.skills_dir)
+
+        assert variant.body == "Lean body\n"
+        assert variant.files == (
+            SkillVariantFile(path="references/guide.md", content="lean guide"),
+            SkillVariantFile(path="scripts/check.py", content="print('lean')"),
+        )
+        assert _compute_canonical_hash(_parse_canonical_skill(self.skill_dir)) == synced_hash
+
+    @parameterized.expand(
+        [
+            ("missing_variant", False, lambda d: None),
+            ("empty_variant", False, lambda d: d.mkdir(parents=True)),
+            ("control_has_a_directory", True, lambda d: _write(d.parent / CONTROL_VARIANT / "SKILL.md", "x")),
+            ("undeclared_variant", True, lambda d: _write(d.parent / "verbose" / "SKILL.md", "x")),
+            ("undeclared_flag", True, lambda d: _write(d.parent.parent / "other-flag" / "lean" / "SKILL.md", "x")),
+            ("file_outside_the_bundle", True, lambda d: _write(d / "assets" / "logo.svg", "<svg/>")),
+            ("loose_file", True, lambda d: _write(d / "notes.md", "x")),
+            ("file_over_the_sync_cap", True, lambda d: _write(d / "references" / "big.md", "x" * 1_000_001)),
+        ]
+    )
+    def test_registry_rejects_variant_directories_that_disagree_with_the_experiment(
+        self, _name: str, writes_body: bool, arrange: Callable[[Path], None]
+    ) -> None:
+        if writes_body:
+            _write(self.variant_dir / "SKILL.md", "Lean body")
+        arrange(self.variant_dir)
+
+        with self.assertRaises(ValueError):
+            validated_registry(_skill_experiment(), skills_dir=self.skills_dir)
+
+    @parameterized.expand(
+        [
+            ("no_scout", frozenset()),
+            ("two_scouts", frozenset({_SCOUT, "signals-scout-general"})),
+        ]
+    )
+    def test_a_skill_body_experiment_names_exactly_one_scout(self, _name: str, scouts: frozenset[str]) -> None:
+        with self.assertRaises(ValueError):
+            ScoutExperiment(
+                flag_key=_SKILL_FLAG,
+                variants=(CONTROL_VARIANT, "lean"),
+                unit=ExperimentUnit.PROJECT,
+                varies=ExperimentVaries.SKILL_BODY,
+                description="Leaner example scout",
+                scouts=scouts,
+            )
+
+    def test_two_skill_body_experiments_cannot_share_a_scout(self) -> None:
+        with self.assertRaisesRegex(ValueError, "share a scout"):
+            validated_registry(
+                _skill_experiment(), _skill_experiment(flag_key="scout-example-other"), skills_dir=self.skills_dir
+            )
 
 
 class TestScoutExperimentResolver(SimpleTestCase):
@@ -111,6 +209,43 @@ class TestScoutExperimentResolver(SimpleTestCase):
         assert [call.args[0] for call in flag.call_args_list] == ["scout-fleet-wide", "scout-broken"]
         assert flag.call_args.kwargs["groups"] == {"project": "project-uuid"}
         assert flag.call_args.kwargs["send_feature_flag_events"] is False
+
+    @parameterized.expand(
+        [("canonical_row", True, ["scout-example-skill", "scout-prompt"]), ("edited_row", False, ["scout-prompt"])]
+    )
+    def test_a_project_edit_of_the_scout_takes_no_part_in_a_skill_body_experiment(
+        self, _name: str, canonical_skill: bool, resolved: list[str]
+    ) -> None:
+        skill_body = _skill_experiment()
+        prompt = _experiment(flag_key="scout-prompt")
+
+        with patch(_FLAG_PATH, return_value="lean") as flag:
+            resolution = resolve_scout_experiments(
+                Mock(id=123, uuid="project-uuid"),
+                skill_name=_SCOUT,
+                canonical_skill=canonical_skill,
+                experiments=(skill_body, prompt),
+            )
+
+        assert [call.args[0] for call in flag.call_args_list] == resolved
+        assert [assignment.flag_key for assignment in resolution.assignments] == resolved
+
+    def test_run_properties_carry_the_served_skill_digest_only_for_an_exposed_run(self) -> None:
+        exposed = ScoutExperimentResolution(
+            assignments=(ScoutExperimentAssignment(flag_key=_SKILL_FLAG, variant="lean", exposed=True),),
+            served_skill_sha256="abc123",
+        )
+        outside_rollout = ScoutExperimentResolution(
+            assignments=(ScoutExperimentAssignment(flag_key=_SKILL_FLAG, variant=CONTROL_VARIANT, exposed=False),),
+            served_skill_sha256="abc123",
+        )
+
+        assert exposed.run_properties() == {
+            f"$feature/{_SKILL_FLAG}": "lean",
+            "experiments": {_SKILL_FLAG: "lean"},
+            "served_skill_sha256": "abc123",
+        }
+        assert outside_rollout.run_properties() == {}
 
 
 class TestReportCarriesRunExperiments(SimpleTestCase):

@@ -19,6 +19,7 @@ from ..marketplace.packaging import (
     MCP_MAX_SKILL_BYTES,
     MCP_MAX_SKILL_FILES,
     SPEC_DESCRIPTION_MAX_LENGTH,
+    utf8_digest,
 )
 from ..models.skills import MAX_SKILL_CATEGORY_LENGTH, LLMSkill, LLMSkillFile, category_for_skill_name
 from .community_publish_services import (
@@ -784,9 +785,24 @@ class LLMSkillSerializer(serializers.ModelSerializer):
             size=F("content_size"),
             sha256=F("content_sha256"),
         )
-        return [
+        rows = [
             dict(row) for row in annotated.values("path", "content_type", "line_count", "char_count", "size", "sha256")
         ]
+        file_overrides: dict[str, str] = self.context.get("file_overrides") or {}
+        if not file_overrides:
+            return rows
+        served = {row["path"]: row for row in rows}
+        for path, content in sorted(file_overrides.items()):
+            sha256, size = utf8_digest(content)
+            served[path] = {
+                "path": path,
+                "content_type": served[path]["content_type"] if path in served else "text/plain",
+                "line_count": content.count("\n") + 1,
+                "char_count": len(content),
+                "size": size,
+                "sha256": sha256,
+            }
+        return list(served.values())
 
     @extend_schema_field(LLMSkillSpecProblemSerializer(many=True))
     def get_spec_problems(self, instance: LLMSkill) -> list[dict[str, Any]]:

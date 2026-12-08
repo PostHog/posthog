@@ -25,7 +25,9 @@ from posthog.test.id_jag import id_jag_access_token
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.signals.backend.models import SignalScoutRun
+from products.signals.backend.scout_experiments import ExperimentUnit, ExperimentVaries, ScoutExperiment
 from products.signals.backend.scout_harness.trial_launch import TrialLaunch
+from products.signals.backend.scout_skill_variants import SkillVariant, SkillVariantFile
 from products.tasks.backend.models import Task, TaskRun
 
 from ...api.community_publish_services import (
@@ -3528,6 +3530,144 @@ class TestScoutTrialSkillAPI(APIBaseTest):
             response = self.client.get(self._url())
         assert response.status_code == status.HTTP_403_FORBIDDEN
         storage_read.assert_not_called()
+
+
+_VARIANT_SCOUT = "signals-scout-example"
+_VARIANT_FLAG = "scout-example-skill"
+
+
+class TestScoutRunSkillVariantAPI(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.skill = LLMSkill.objects.create(
+            team=self.team, name=_VARIANT_SCOUT, description="d", body="canonical body"
+        )
+        LLMSkillFile.objects.create(skill=self.skill, path="references/guide.md", content="canonical guide")
+        self.task = Task.objects.create(
+            team=self.team,
+            title="scout",
+            description="scout",
+            origin_product=Task.OriginProduct.SIGNALS_SCOUT,
+            created_by=self.user,
+        )
+        self.task_run = TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
+        self.run = SignalScoutRun.objects.for_team(self.team.id).create(
+            team=self.team,
+            task_run=self.task_run,
+            skill_name=_VARIANT_SCOUT,
+            skill_version=1,
+            metadata={"skill_origin": "canonical", "experiments": {_VARIANT_FLAG: "lean"}},
+        )
+        application = OAuthApplication.objects.create(
+            name="Scout reader",
+            client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            algorithm="RS256",
+            redirect_uris="https://example.com/callback",
+            organization=self.organization,
+            user=self.user,
+        )
+        self.token = OAuthAccessToken.objects.create(
+            user=self.user,
+            application=application,
+            token="pha_skill_variant_test",
+            scope="llm_skill:read signal_scout_internal:write",
+            expires=timezone.now() + timedelta(hours=1),
+            scoped_teams=[self.team.id],
+            sandbox_task_id=self.task.id,
+        )
+        self.task_run.state = {"sandbox_oauth_token_ids": [str(self.token.pk)]}
+        self.task_run.save(update_fields=["state"])
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {self.token.token}")
+
+        experiment = ScoutExperiment(
+            flag_key=_VARIANT_FLAG,
+            variants=("control", "lean"),
+            unit=ExperimentUnit.PROJECT,
+            varies=ExperimentVaries.SKILL_BODY,
+            description="Leaner example scout",
+            scouts=frozenset({_VARIANT_SCOUT}),
+        )
+        variant = SkillVariant(
+            skill_name=_VARIANT_SCOUT,
+            flag_key=_VARIANT_FLAG,
+            variant="lean",
+            body="lean body",
+            files=(
+                SkillVariantFile(path="references/guide.md", content="lean guide"),
+                SkillVariantFile(path="references/added.md", content="added\nfile"),
+            ),
+        )
+        self.enterContext(patch("products.signals.backend.scout_experiments.SCOUT_EXPERIMENTS", (experiment,)))
+        self.enterContext(patch("products.signals.backend.scout_experiments.load_skill_variant", return_value=variant))
+
+    def _read(self) -> tuple[dict, dict, dict, int]:
+        base = f"/api/environments/{self.team.id}/llm_skills/name/{_VARIANT_SCOUT}"
+        skill = self.client.get(f"{base}?version=1")
+        guide = self.client.get(f"{base}/files/references/guide.md?version=1")
+        added = self.client.get(f"{base}/files/references/added.md?version=1")
+        assert skill.status_code == guide.status_code == status.HTTP_200_OK
+        return skill.json(), {f["path"]: f for f in skill.json()["files"]}, guide.json(), added.status_code
+
+    def test_treatment_run_reads_the_variant_body_and_files(self) -> None:
+        skill, files, guide, added_status = self._read()
+
+        assert skill["body"] == "lean body"
+        assert guide["content"] == "lean guide"
+        assert added_status == status.HTTP_200_OK
+        assert files["references/added.md"]["sha256"] == hashlib.sha256(b"added\nfile").hexdigest()
+        assert (files["references/added.md"]["line_count"], files["references/guide.md"]["size"]) == (2, 10)
+        self.skill.refresh_from_db()
+        assert self.skill.body == "canonical body"
+        assert LLMSkillFile.objects.get(skill=self.skill, path="references/guide.md").content == "canonical guide"
+        assert not LLMSkillFile.objects.filter(path="references/added.md").exists()
+
+    @parameterized.expand(
+        [
+            ("control_arm",),
+            ("not_exposed",),
+            ("edited_row",),
+            ("private_trial",),
+            ("other_pinned_version",),
+            ("unregistered_token",),
+            ("token_for_another_task",),
+            ("session_user",),
+        ]
+    )
+    def test_every_other_caller_reads_the_stored_row(self, caller: str) -> None:
+        metadata = dict(self.run.metadata)
+        if caller == "control_arm":
+            metadata["experiments"] = {_VARIANT_FLAG: "control"}
+        elif caller == "not_exposed":
+            metadata.pop("experiments")
+        elif caller == "edited_row":
+            metadata["skill_origin"] = "custom"
+        elif caller == "private_trial":
+            metadata["scout_trial"] = {"version": 1, "launch_id": str(uuid.uuid4())}
+        elif caller == "other_pinned_version":
+            self.run.skill_version = 2
+        elif caller == "unregistered_token":
+            self.task_run.state = {"sandbox_oauth_token_ids": [str(uuid.uuid4())]}
+            self.task_run.save(update_fields=["state"])
+        elif caller == "token_for_another_task":
+            other_task = Task.objects.create(
+                team=self.team, title="other", description="other", origin_product=Task.OriginProduct.SIGNALS_SCOUT
+            )
+            self.token.sandbox_task_id = other_task.id
+            self.token.save(update_fields=["sandbox_task_id"])
+        elif caller == "session_user":
+            self.client.credentials()
+            self.client.force_login(self.user)
+        self.run.metadata = metadata
+        self.run.save(update_fields=["metadata", "skill_version"])
+
+        skill, files, guide, added_status = self._read()
+
+        assert skill["body"] == "canonical body"
+        assert guide["content"] == "canonical guide"
+        assert added_status == status.HTTP_404_NOT_FOUND
+        assert list(files) == ["references/guide.md"]
 
 
 class TestLLMSkillOwners(APIBaseTest):

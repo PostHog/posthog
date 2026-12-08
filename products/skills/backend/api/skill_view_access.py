@@ -26,7 +26,7 @@ from posthog.auth import (
 from posthog.models import Organization, Team
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.signals.backend.facade.api import get_scout_trial_skill_override
+from products.signals.backend.facade.api import get_scout_run_skill_variant, get_scout_trial_skill_override
 
 from ..models.skills import LLMSkill
 from .skill_serializers import LLMSkillSerializer, LLMSkillVersionSummarySerializer
@@ -35,7 +35,7 @@ from .skill_services import get_active_skill_queryset, get_skill_by_name_from_db
 if TYPE_CHECKING:
     from rest_framework.viewsets import GenericViewSet
 
-    from products.signals.backend.facade.api import ScoutTrialSkill
+    from products.signals.backend.facade.api import ScoutRunSkillVariant, ScoutTrialSkill
 
     class _SkillViewBase(GenericViewSet[LLMSkill]):
         @property
@@ -120,6 +120,25 @@ class SkillAccessMixin(_SkillViewBase):
         pinned.stamp_digest()
         return pinned
 
+    def _run_skill_variant(self, skill: LLMSkill) -> "ScoutRunSkillVariant | None":
+        """The skill body experiment text for `skill`, when the caller is the scout run it exposed.
+
+        Only `get_by_name` and `get_file` apply it, so every other read and every other caller,
+        the Skills UI included, sees the stored row. A private trial reads its trial body instead.
+        """
+        authenticator = self.request.successful_authenticator
+        if not isinstance(authenticator, OAuthAccessTokenAuthentication):
+            return None
+        token = authenticator.access_token
+        if token.sandbox_task_id is None or self._trial_skill is not None:
+            return None
+        variant = get_scout_run_skill_variant(
+            team_id=self.team.id, task_id=token.sandbox_task_id, token_id=token.pk, skill_name=skill.name
+        )
+        if variant is None or variant.version != skill.version:
+            return None
+        return variant
+
     def _guard_object_access(self, request: Request, skill_name: str) -> Response | None:
         if self._load_skill_with_object_access(request, skill_name) is None:
             return self._skill_not_found_response(skill_name)
@@ -190,11 +209,18 @@ class SkillAccessMixin(_SkillViewBase):
         )
 
     def _serialize_skill(
-        self, skill: LLMSkill, *, body_offset: int | None = None, body_length: int | None = None
+        self,
+        skill: LLMSkill,
+        *,
+        body_offset: int | None = None,
+        body_length: int | None = None,
+        file_overrides: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         context = self.get_serializer_context()
         if body_offset is not None or body_length is not None:
             context = {**context, "body_offset": body_offset, "body_length": body_length}
+        if file_overrides:
+            context = {**context, "file_overrides": file_overrides}
         return cast(dict[str, Any], LLMSkillSerializer(skill, context=context).data)
 
     def _serialize_version_summaries(self, skills: list[LLMSkill]) -> list[dict[str, Any]]:

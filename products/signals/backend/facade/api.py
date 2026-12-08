@@ -149,6 +149,7 @@ from products.signals.backend.scout_harness.workflow_runs import (
     # rule, the workflow cooldown, single-flight, dispatch) happens here.
     start_workflow_scout_run as start_workflow_scout_run,
 )
+from products.signals.backend.scout_skill_variant_access import skill_variant_for_run
 from products.signals.backend.signal_metadata import SourceSliceSignalStats, fetch_signal_stats_for_source_slice
 from products.signals.backend.spend import complete_signal_pipeline, finalized_signal_ids, signal_id_for
 from products.signals.backend.spend_billing import system_source_exempt
@@ -373,6 +374,44 @@ def get_scout_trial_skill_override(*, team_id: int, task_id: uuid.UUID, token_id
     if launch.skill_name != run.skill_name or launch.skill_version != run.skill_version:
         return None
     return ScoutTrialSkill(name=launch.skill_name, version=launch.skill_version, body=launch.skill_body)
+
+
+@frozen
+class ScoutSkillVariantFile:
+    path: str
+    content: str = dataclasses.field(repr=False)
+
+
+@frozen
+class ScoutRunSkillVariant:
+    name: str
+    version: int
+    # None keeps the stored body.
+    body: str | None = dataclasses.field(repr=False)
+    # Each file replaces the stored file at its path, or adds a file the stored row does not have.
+    files: tuple[ScoutSkillVariantFile, ...] = dataclasses.field(repr=False)
+
+    def file_content(self, path: str) -> str | None:
+        return next((file.content for file in self.files if file.path == path), None)
+
+
+def get_scout_run_skill_variant(
+    *, team_id: int, task_id: uuid.UUID, token_id: uuid.UUID, skill_name: str
+) -> ScoutRunSkillVariant | None:
+    """The skill body experiment text a scout run's sandbox token reads for `skill_name`, or None.
+
+    None means the caller serves the stored row. Serve a variant only on the row at its `version`.
+    """
+    run_variant = skill_variant_for_run(team_id=team_id, task_id=task_id, token_id=token_id, skill_name=skill_name)
+    if run_variant is None:
+        return None
+    variant = run_variant.variant
+    return ScoutRunSkillVariant(
+        name=variant.skill_name,
+        version=run_variant.skill_version,
+        body=variant.body,
+        files=tuple(ScoutSkillVariantFile(path=file.path, content=file.content) for file in variant.files),
+    )
 
 
 @dataclasses.dataclass(frozen=True)

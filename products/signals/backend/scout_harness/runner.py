@@ -52,6 +52,7 @@ from products.signals.backend.scout_experiments import (
     SPEND_AWARE_VARIANT,
     SPEND_AWARENESS_EXPERIMENT,
     ScoutExperimentResolution,
+    exposed_skill_variant,
     resolve_scout_experiments,
 )
 from products.signals.backend.scout_harness.acting_user import resolve_scout_run_acting_user
@@ -97,6 +98,7 @@ from products.signals.backend.scout_harness.run_spend import ScoutRunSpend, own_
 from products.signals.backend.scout_harness.skill_loader import (
     SIGNALS_SCOUT_SKILL_PREFIX,
     LoadedSkill,
+    load_skill_file_contents,
     load_skill_for_run,
     resolve_report_channel_variant,
     skill_uses_report_channel,
@@ -123,6 +125,7 @@ from products.signals.backend.scout_harness.trial_result import export_trial_res
 from products.signals.backend.scout_harness.trial_state import SCOUT_TRIAL_METADATA_KEY, initial_trial_state
 from products.signals.backend.scout_report import scout_report_tags_in_use
 from products.signals.backend.scout_report_actions import granted_report_actions_for_run
+from products.signals.backend.scout_skill_variants import served_skill_sha256
 from products.signals.backend.spend import record_task_spend
 from products.signals.backend.spend_billing import scout_skill_spend_exempt
 from products.signals.backend.task_profiles import scout_profile
@@ -633,9 +636,16 @@ async def _arun_signals_scout(
         ScoutExperimentResolution()
         if trial is not None
         else await database_sync_to_async(resolve_scout_experiments, thread_sensitive=False)(
-            team, skill_name=skill.name
+            team, skill_name=skill.name, canonical_skill=skill.origin == "canonical"
         )
     )
+    if scout_experiments.exposes_skill_body_experiment():
+        scout_experiments = replace(
+            scout_experiments,
+            served_skill_sha256=await database_sync_to_async(_served_skill_sha256, thread_sensitive=False)(
+                skill, scout_experiments
+            ),
+        )
     # Resolved here for the same reason, so every lifecycle event reports the same cadence. The
     # backoff comes from the lane that runs this config's skill.
     backoff = (
@@ -2429,6 +2439,15 @@ def _attach_run_shape_props(
         properties["triggered_by"] = triggered_by
     if scout_experiments is not None:
         properties.update(scout_experiments.run_properties())
+
+
+def _served_skill_sha256(skill: LoadedSkill, scout_experiments: ScoutExperimentResolution) -> str:
+    """The digest of the text the skills API serves this run: the stored row, with its variant applied."""
+    return served_skill_sha256(
+        body=skill.body,
+        files=load_skill_file_contents(skill),
+        variant=exposed_skill_variant(scout_experiments.exposed_variants(), skill.name),
+    )
 
 
 def _capture_experiment_exposures(

@@ -135,6 +135,7 @@ from products.signals.backend.scout_harness.trial_launch import (
 )
 from products.signals.backend.scout_harness.trial_result import get_trial_workflow_status
 from products.signals.backend.scout_harness.workflow_trigger_queue import enqueue_workflow_trigger
+from products.signals.backend.scout_skill_variants import SkillVariant, served_skill_sha256
 from products.signals.backend.task_profiles import FIRST_REPORT_SCOUT, SCOUT, SCOUT_FULL_NETWORK
 from products.signals.backend.temporal.agentic.scout_scheduler import (
     EvaluateScoutPrecheckOutput,
@@ -4049,6 +4050,59 @@ async def test_run_shows_its_own_spend_only_in_the_spend_aware_arm(
     (prompt,) = sent_prompts
     assert ("# Spend\n" in prompt) is figures_rendered
     assert ("# Your spend" in prompt) is figures_rendered
+
+
+@pytest.mark.parametrize("edited", [False, True])
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_skill_body_experiment_stamps_the_served_text_only_on_a_canonical_row(
+    ateam: Team, aerrors_skill: LLMSkill, edited: bool
+) -> None:
+    aerrors_skill.metadata = {"seeded_by": HARNESS_SEEDED_BY}
+    aerrors_skill.metadata["canonical_hash"] = "0" * 64 if edited else _compute_row_hash(aerrors_skill, [])
+    await database_sync_to_async(aerrors_skill.save)()
+    session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(ateam)
+    experiment = ScoutExperiment(
+        flag_key="scout-errors-lean",
+        variants=("control", "lean"),
+        unit=ExperimentUnit.PROJECT,
+        varies=ExperimentVaries.SKILL_BODY,
+        description="Leaner errors scout",
+        scouts=frozenset({"signals-scout-errors"}),
+    )
+    variant = SkillVariant(
+        skill_name="signals-scout-errors", flag_key="scout-errors-lean", variant="lean", body="lean", files=()
+    )
+
+    with (
+        patch("products.signals.backend.scout_experiments.SCOUT_EXPERIMENTS", (experiment,)),
+        patch("products.signals.backend.scout_experiments.load_skill_variant", return_value=variant),
+        patch(
+            "products.signals.backend.scout_experiments.posthoganalytics.get_feature_flag", return_value="lean"
+        ) as flag,
+        patch(
+            "products.signals.backend.scout_harness.lazy_seed.canonical_skill_names",
+            return_value=frozenset({"signals-scout-errors"}),
+        ),
+        patch("products.signals.backend.scout_harness.runner.sync_canonical_skills"),
+        patch(
+            "products.signals.backend.scout_harness.runner.MultiTurnSession.start",
+            new=_fake_start_invoking_hook(session, result),
+        ),
+        patch("products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env", return_value="env-id"),
+        patch("products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team", return_value=42),
+        patch("products.signals.backend.scout_harness.runner.posthoganalytics.capture") as capture,
+    ):
+        run_result = await arun_signals_scout(team_id=ateam.id, skill_name="signals-scout-errors")
+
+    run = await database_sync_to_async(SignalScoutRun.objects.get)(id=run_result.run_id)
+    started = next(c.kwargs for c in capture.call_args_list if c.kwargs["event"] == "signals_scout_run_started")
+    exposures = [c.kwargs for c in capture.call_args_list if c.kwargs["event"] == "$experiment_exposure"]
+    expected = None if edited else served_skill_sha256(body="scout", files=[], variant=variant)
+    assert (run.metadata or {}).get("served_skill_sha256") == expected
+    assert started["properties"].get("served_skill_sha256") == expected
+    assert len(exposures) == (0 if edited else 1)
+    assert ("scout-errors-lean" in [call.args[0] for call in flag.call_args_list]) is not edited
 
 
 @pytest.mark.parametrize(

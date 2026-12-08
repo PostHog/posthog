@@ -361,3 +361,8 @@ def load_skill_for_run(
         # so skip the extra queries unless the caller builds a prompt and the row is custom.
         authors=resolve_skill_authors(team, skill_name) if include_authors and origin == "custom" else [],
     )
+
+
+def load_skill_file_contents(skill: LoadedSkill) -> list[tuple[str, str]]:
+    """The `(path, content)` of each bundled file on the row `skill` was loaded from."""
+    return list(LLMSkillFile.objects.filter(skill_id=skill.skill_id).values_list("path", "content"))
