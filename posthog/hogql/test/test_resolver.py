@@ -1253,6 +1253,21 @@ class TestResolver(BaseTest):
             self._print_hogql("WITH x AS (SELECT 1) SELECT x FROM events")
         self.assertIn("Cannot use table CTE", str(e.exception))
 
+    @parameterized.expand(
+        [
+            ("named_like_a_table", "WITH (SELECT 1 AS event) AS events SELECT event FROM events"),
+            ("aliased", "WITH (SELECT 1 AS event) AS events SELECT e.event FROM events AS e"),
+            ("constant", "WITH 1 AS x SELECT 1 FROM x"),
+            ("joined", "WITH (SELECT 1 AS event) AS x SELECT 1 FROM (SELECT 1 AS one) AS o CROSS JOIN x"),
+            ("in_subquery", "WITH (SELECT 1 AS event) AS x SELECT 1 FROM (SELECT event FROM x)"),
+            ("in_union_branch", "WITH (SELECT 1 AS event) AS x SELECT 1 UNION ALL SELECT event FROM x"),
+        ]
+    )
+    def test_ctes_scalar_as_table_error(self, _name, query):
+        with self.assertRaises(QueryError) as e:
+            self._print_hogql(query)
+        self.assertIn("Cannot use scalar CTE", str(e.exception))
+
     def test_ctes_in_subquery_for_clickhouse(self):
         # Test that CTEs defined in a subquery remain with that subquery for ClickHouse
         # This is necessary because CTEs get resolved with context-specific JOINs
