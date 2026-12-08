@@ -212,7 +212,7 @@ class TestRedisPatterns(BaseTest):
         assert pattern == "cache/teams/*/feature_flags/*"
 
 
-class TestRedisUrlRouting(BaseTest):
+class TestRedisUrlRouting(SimpleTestCase):
     """Test that cache operations use the correct Redis instance."""
 
     @patch("posthog.storage.hypercache_manager.get_client")
@@ -252,7 +252,7 @@ class TestRedisUrlRouting(BaseTest):
         assert call_args[0] is not None  # Should have a URL from settings
 
 
-class TestGetCacheStats(BaseTest):
+class TestGetCacheStats(SimpleTestCase):
     """Test get_cache_stats functionality."""
 
     @patch("posthog.storage.hypercache_manager.get_client")
