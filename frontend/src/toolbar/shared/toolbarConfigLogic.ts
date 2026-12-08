@@ -406,7 +406,7 @@ export const toolbarConfigLogic = kea<toolbarConfigLogicType>([
                 actions.setAuthStatus('idle')
                 return
             }
-            const pkcePayload = JSON.stringify({ verifier, ts: Date.now() })
+            const pkcePayload = JSON.stringify({ verifier, ts: Date.now(), uiHost: values.uiHost })
             localStorage.setItem(PKCE_STORAGE_KEY, pkcePayload)
 
             // Strip __posthog hash params before building the redirect URL.
@@ -974,7 +974,7 @@ async function exchangeCodeForTokens(
     }
     actions.setAuthStatus('authenticating')
 
-    let pkceData: { verifier?: string; ts?: number } = {}
+    let pkceData: { verifier?: string; ts?: number; uiHost?: string } = {}
     try {
         const raw = localStorage.getItem(PKCE_STORAGE_KEY)
         pkceData = JSON.parse(raw || '{}')
@@ -990,6 +990,16 @@ async function exchangeCodeForTokens(
     }
     if (pkceData.ts && Date.now() - pkceData.ts > PKCE_TTL_MS) {
         toolbarLogger.warn('auth', 'PKCE verifier expired')
+        actions.setAuthStatus('idle')
+        return false
+    }
+    // A hash-supplied uiHost can change between sign-in and callback, so only send the
+    // verifier to the host it was created for, or another host could redeem the code.
+    if (pkceData.uiHost !== uiHost) {
+        toolbarLogger.warn('auth', 'PKCE verifier was created for a different uiHost, discarding', {
+            stored: pkceData.uiHost,
+            current: uiHost,
+        })
         actions.setAuthStatus('idle')
         return false
     }

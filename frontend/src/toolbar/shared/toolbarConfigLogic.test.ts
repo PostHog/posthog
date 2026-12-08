@@ -738,7 +738,10 @@ describe('toolbar toolbarConfigLogic', () => {
                     clientId: 'old-client',
                 })
             )
-            localStorage.setItem(PKCE_STORAGE_KEY, JSON.stringify({ verifier: 'test-verifier', ts: Date.now() }))
+            localStorage.setItem(
+                PKCE_STORAGE_KEY,
+                JSON.stringify({ verifier: 'test-verifier', ts: Date.now(), uiHost: 'http://localhost' })
+            )
             window.history.pushState(
                 {},
                 '',
@@ -1212,7 +1215,11 @@ describe('toolbar toolbarConfigLogic', () => {
 
         beforeEach(() => {
             replaceStateSpy = jest.spyOn(window.history, 'replaceState').mockImplementation(() => {})
-            const pkcePayload = JSON.stringify({ verifier: 'test-verifier', ts: Date.now() })
+            const pkcePayload = JSON.stringify({
+                verifier: 'test-verifier',
+                ts: Date.now(),
+                uiHost: 'http://localhost',
+            })
             localStorage.setItem(PKCE_STORAGE_KEY, pkcePayload)
         })
 
@@ -1220,6 +1227,13 @@ describe('toolbar toolbarConfigLogic', () => {
             replaceStateSpy.mockRestore()
             window.history.pushState({}, '', '/')
         })
+
+        const setCloudPkce = (): void => {
+            localStorage.setItem(
+                PKCE_STORAGE_KEY,
+                JSON.stringify({ verifier: 'test-verifier', ts: Date.now(), uiHost: 'https://us.posthog.com' })
+            )
+        }
 
         it.each([
             ['toolbar-only hash is fully removed', '#__posthog_toolbar=code:abc,client_id:xyz', '/'],
@@ -1259,6 +1273,7 @@ describe('toolbar toolbarConfigLogic', () => {
         })
 
         it('uses uiHost-derived URLs for token exchange', async () => {
+            setCloudPkce()
             window.history.pushState({}, '', '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1')
             mockTokenExchangeSuccess()
 
@@ -1297,6 +1312,7 @@ describe('toolbar toolbarConfigLogic', () => {
         })
 
         it('authenticates when the token response has no refresh token (impersonation)', async () => {
+            setCloudPkce()
             window.history.pushState({}, '', '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1')
             ;(global.fetch as jest.Mock).mockImplementation((url: string) => {
                 if (typeof url === 'string' && url.endsWith('/toolbar_oauth/check')) {
@@ -1351,10 +1367,25 @@ describe('toolbar toolbarConfigLogic', () => {
             expect(localStorage.getItem(PKCE_STORAGE_KEY)).toBeNull()
         })
 
-        it('aborts token exchange when PKCE verifier has expired', async () => {
+        it.each([
+            [
+                'the verifier has expired',
+                JSON.stringify({ verifier: 'v', ts: Date.now() - 11 * 60 * 1000, uiHost: 'http://localhost' }),
+            ],
+            ['the PKCE data is corrupted', 'not-valid-json{{{'],
+            ['no PKCE data exists', null],
+            [
+                'the verifier was created for another uiHost',
+                JSON.stringify({ verifier: 'v', ts: Date.now(), uiHost: 'https://us.posthog.com' }),
+            ],
+            ['the verifier names no uiHost', JSON.stringify({ verifier: 'v', ts: Date.now() })],
+        ])('aborts token exchange when %s', async (_label, pkce) => {
             const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
-            const expiredPayload = JSON.stringify({ verifier: 'test-verifier', ts: Date.now() - 11 * 60 * 1000 })
-            localStorage.setItem(PKCE_STORAGE_KEY, expiredPayload)
+            if (pkce === null) {
+                localStorage.removeItem(PKCE_STORAGE_KEY)
+            } else {
+                localStorage.setItem(PKCE_STORAGE_KEY, pkce)
+            }
 
             window.history.pushState({}, '', '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1')
             mockTokenExchangeSuccess()
@@ -1362,43 +1393,7 @@ describe('toolbar toolbarConfigLogic', () => {
             const logic = toolbarConfigLogic.build({ apiURL: 'http://localhost' })
             logic.mount()
 
-            await expectLogic(logic).delay(0)
-
-            // HEAD check fires but token exchange does not
-            expect((global.fetch as jest.Mock).mock.calls).toHaveLength(1)
-            expect((global.fetch as jest.Mock).mock.calls[0][0]).toContain('/toolbar_oauth/check')
-            warnSpy.mockRestore()
-        })
-
-        it('aborts token exchange when PKCE data is corrupted', async () => {
-            const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
-            localStorage.setItem(PKCE_STORAGE_KEY, 'not-valid-json{{{')
-
-            window.history.pushState({}, '', '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1')
-            mockTokenExchangeSuccess()
-
-            const logic = toolbarConfigLogic.build({ apiURL: 'http://localhost' })
-            logic.mount()
-
-            await expectLogic(logic).delay(0)
-
-            // HEAD check fires but token exchange does not
-            expect((global.fetch as jest.Mock).mock.calls).toHaveLength(1)
-            expect((global.fetch as jest.Mock).mock.calls[0][0]).toContain('/toolbar_oauth/check')
-            warnSpy.mockRestore()
-        })
-
-        it('aborts token exchange when no PKCE data exists', async () => {
-            const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
-            localStorage.removeItem(PKCE_STORAGE_KEY)
-
-            window.history.pushState({}, '', '/#__posthog_toolbar=code:abc,client_id:xyz,team_id:2,project_id:1')
-            mockTokenExchangeSuccess()
-
-            const logic = toolbarConfigLogic.build({ apiURL: 'http://localhost' })
-            logic.mount()
-
-            await expectLogic(logic).delay(0)
+            await expectLogic(logic).delay(0).toMatchValues({ isAuthenticated: false })
 
             // HEAD check fires but token exchange does not
             expect((global.fetch as jest.Mock).mock.calls).toHaveLength(1)
