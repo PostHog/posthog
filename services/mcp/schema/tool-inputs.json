@@ -282,6 +282,225 @@
             },
             "required": ["id", "type", "body"]
         },
+        "DataModelingPlatformAlertCreateInputSchema": {
+            "type": "object",
+            "properties": {
+                "source_kind": {
+                    "default": "data_modeling",
+                    "type": "string",
+                    "const": "data_modeling"
+                },
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255,
+                    "description": "A descriptive name, such as \"Payments views -> #payments-data\"."
+                },
+                "enabled": {
+                    "description": "Set true to enable the alert, or false to pause it. New alerts default to enabled.",
+                    "type": "boolean"
+                },
+                "source_config": {
+                    "type": "object",
+                    "properties": {
+                        "saved_query_ids": {
+                            "description": "IDs of the views to watch, from view-list.",
+                            "maxItems": 100,
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            }
+                        },
+                        "tags": {
+                            "description": "Also watch every view with any of these tags. Case is ignored.",
+                            "maxItems": 100,
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "minLength": 1
+                            }
+                        }
+                    },
+                    "additionalProperties": false,
+                    "description": "Which materialized views to watch. Send {} to watch every materialized view in the project, including views added later. A view matches when its ID is in saved_query_ids or it has any of the tags. On update this replaces the whole source_config."
+                },
+                "cooldown_minutes": {
+                    "description": "Minimum minutes between messages for the same failing view. 0 means no cooldown.",
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                },
+                "grouping": {
+                    "default": {
+                        "mode": "by_result_labels",
+                        "keys": ["saved_query_id"],
+                        "max_instances": 25
+                    },
+                    "description": "Always one group per view. max_instances caps how many failing views get their own thread, at most 25.",
+                    "type": "object",
+                    "properties": {
+                        "mode": {
+                            "type": "string",
+                            "const": "by_result_labels"
+                        },
+                        "keys": {
+                            "minItems": 1,
+                            "maxItems": 1,
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "const": "saved_query_id"
+                            }
+                        },
+                        "max_instances": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 25
+                        }
+                    },
+                    "required": ["mode", "keys", "max_instances"]
+                }
+            },
+            "required": ["name", "source_config"]
+        },
+        "DataModelingPlatformAlertDestinationCreateSchema": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "description": "Configuration ID from data-modeling-alerts-list or data-modeling-alerts-create."
+                },
+                "type": {
+                    "type": "string",
+                    "enum": ["slack", "teams", "discord", "webhook"],
+                    "description": "Notification destination. Email, in-app, PagerDuty, and incident.io are not supported by this tool."
+                },
+                "slack_workspace_id": {
+                    "description": "For Slack: the integration ID from integrations-list.",
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                },
+                "slack_channel_id": {
+                    "description": "For Slack: the channel ID from integrations-channels-retrieve.",
+                    "type": "string",
+                    "minLength": 1
+                },
+                "slack_channel_name": {
+                    "description": "Optional Slack channel name, without the # prefix.",
+                    "type": "string"
+                },
+                "webhook_url": {
+                    "description": "For Teams, Discord, or webhook: the URL supplied by the user. It can contain credentials; do not echo it in summaries.",
+                    "type": "string",
+                    "format": "uri"
+                }
+            },
+            "required": ["id", "type"]
+        },
+        "DataModelingPlatformAlertDestinationDeleteSchema": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "description": "Configuration ID from data-modeling-alerts-list or data-modeling-alerts-create."
+                },
+                "destination_ids": {
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "description": "Destination IDs from data-modeling-alerts-destinations-list. These are not configuration IDs."
+                }
+            },
+            "required": ["id", "destination_ids"]
+        },
+        "DataModelingPlatformAlertIdInputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "description": "Configuration ID from data-modeling-alerts-list or data-modeling-alerts-create."
+                }
+            },
+            "required": ["id"]
+        },
+        "DataModelingPlatformAlertSourceKindSchema": {
+            "default": "data_modeling",
+            "type": "string",
+            "const": "data_modeling"
+        },
+        "DataModelingPlatformAlertUpdateInputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "description": "Configuration ID from data-modeling-alerts-list or data-modeling-alerts-create."
+                },
+                "source_kind": {
+                    "default": "data_modeling",
+                    "type": "string",
+                    "const": "data_modeling"
+                },
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255,
+                    "description": "A descriptive name, such as \"Payments views -> #payments-data\"."
+                },
+                "enabled": {
+                    "description": "Set true to enable the alert, or false to pause it. New alerts default to enabled.",
+                    "type": "boolean"
+                },
+                "source_config": {
+                    "type": "object",
+                    "properties": {
+                        "saved_query_ids": {
+                            "description": "IDs of the views to watch, from view-list.",
+                            "maxItems": 100,
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "format": "uuid",
+                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            }
+                        },
+                        "tags": {
+                            "description": "Also watch every view with any of these tags. Case is ignored.",
+                            "maxItems": 100,
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "minLength": 1
+                            }
+                        }
+                    },
+                    "additionalProperties": false,
+                    "description": "Which materialized views to watch. Send {} to watch every materialized view in the project, including views added later. A view matches when its ID is in saved_query_ids or it has any of the tags. On update this replaces the whole source_config."
+                },
+                "cooldown_minutes": {
+                    "description": "Minimum minutes between messages for the same failing view. 0 means no cooldown.",
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                }
+            },
+            "required": ["id"]
+        },
         "DebugMcpUiAppsSchema": {
             "type": "object",
             "properties": {
