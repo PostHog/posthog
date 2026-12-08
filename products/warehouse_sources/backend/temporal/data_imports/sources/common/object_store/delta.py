@@ -156,20 +156,21 @@ def _sampled_row_bytes(fragment: ds.ParquetFileFragment, leaves: list[int]) -> f
     )
     if first_group is None:
         return 0.0
+    # Unlike the dataset scanner, this reader decodes one batch at a time instead of a whole row group.
+    # It is opened bare because ParquetFile also indexes every nested path prefix, which this read by
+    # leaf index doesn't use. Pre-buffering would load whole column chunks, so it is off. One reader
+    # serves every pass, because opening one builds the file's whole schema.
+    reader = pq.ParquetReader()
+    reader.open(fragment.open(), metadata=fragment.metadata, buffer_size=DELTA_SAMPLE_BUFFER_BYTES, pre_buffer=False)
     # The reader gives each leaf its own input buffer and its own range reads, so the leaves are
     # sampled in passes of a bounded size, from the first row group only.
     return sum(
-        _sampled_pass_bytes(fragment, first_group, leaves[start : start + DELTA_SAMPLE_LEAVES_PER_PASS])
+        _sampled_pass_bytes(reader, first_group, leaves[start : start + DELTA_SAMPLE_LEAVES_PER_PASS])
         for start in range(0, len(leaves), DELTA_SAMPLE_LEAVES_PER_PASS)
     )
 
 
-def _sampled_pass_bytes(fragment: ds.ParquetFileFragment, row_group: int, leaves: list[int]) -> float:
-    # Unlike the dataset scanner, this reader decodes one batch at a time instead of a whole row group.
-    # It is opened bare because ParquetFile also indexes every nested path prefix, which this read by
-    # leaf index doesn't use. Pre-buffering would load whole column chunks, so it is off.
-    reader = pq.ParquetReader()
-    reader.open(fragment.open(), metadata=fragment.metadata, buffer_size=DELTA_SAMPLE_BUFFER_BYTES, pre_buffer=False)
+def _sampled_pass_bytes(reader: pq.ParquetReader, row_group: int, leaves: list[int]) -> float:
     rows = 0
     decoded_bytes = 0
     for batch in reader.iter_batches(1, row_groups=[row_group], column_indices=leaves, use_threads=False):
