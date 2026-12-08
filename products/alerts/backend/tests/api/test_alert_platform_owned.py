@@ -882,7 +882,12 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
             )
             assert created.status_code == status.HTTP_201_CREATED, created.json()
             (row_only,) = self.client.get(destinations_url).json()
-            assert created.json() == {"id": row_only["id"], "hog_function_ids": []}
+            assert created.json() == {
+                "id": row_only["id"],
+                "hog_function_ids": [],
+                "type": "discord",
+                "webhook_url": "https://discord.com",
+            }
             assert (row_only["hog_function_ids"], row_only["message_customized"]) == ([], False)
             assert not HogFunction.objects.filter(team=self.team, deleted=False).exists()
 
@@ -1078,6 +1083,8 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
         assert listed["id"] == created.json()["id"]
         assert sorted(listed["hog_function_ids"]) == sorted(created.json()["hog_function_ids"])
         assert bool(listed["hog_function_ids"]) is has_hog_functions
+        settings = set(listed) - {"id", "hog_function_ids", "enabled", "hears_firing", "message_customized"}
+        assert {key: created.json().get(key) for key in settings} == {key: listed[key] for key in settings}
 
     def test_an_alert_stops_taking_row_only_destinations_at_the_cap(self) -> None:
         destinations_url = f"{self.url}/{self.alert.id}/destinations/webhook/"
