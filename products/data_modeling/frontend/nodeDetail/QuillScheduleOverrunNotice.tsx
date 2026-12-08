@@ -1,22 +1,18 @@
 import { useValues } from 'kea'
-import { useState } from 'react'
+import posthog from 'posthog-js'
+import { useEffect, useState } from 'react'
 
 import { IconX } from '@posthog/icons'
 import { Button, Item, ItemActions, ItemContent, ItemDescription } from '@posthog/quill'
 
-import { dayjs } from 'lib/dayjs'
+import { TZLabel } from 'lib/components/TZLabel'
 import { readLogoutScoped, writeLogoutScoped } from 'lib/utils/logoutScopedStorage'
 import { materializationJobsLogic } from 'scenes/data-warehouse/saved_queries/materializationJobsLogic'
-import { everyCadence } from 'scenes/data-warehouse/saved_queries/PlanFloorClampBanner'
 
 import { nodeDetailSceneLogic } from './nodeDetailSceneLogic'
+import { scheduleOverrunMessage } from './scheduleOverrunMessage'
 
-const MINUTES_SHOWN_AS_HOURS = 120
-
-function runLength(seconds: number): string {
-    const minutes = Math.ceil(seconds / 60)
-    return minutes < MINUTES_SHOWN_AS_HOURS ? `${minutes} minutes` : `${Math.ceil(minutes / 60)} hours`
-}
+const SCHEDULE_OVERRUN_NOTICE_SHOWN_EVENT = 'model schedule overrun notice shown'
 
 export function QuillScheduleOverrunNotice({ id }: { id: string }): JSX.Element | null {
     const { node, savedQuery: initialSavedQuery } = useValues(nodeDetailSceneLogic({ id }))
@@ -30,7 +26,21 @@ export function QuillScheduleOverrunNotice({ id }: { id: string }): JSX.Element 
     const overrun = (currentSavedQuery ?? initialSavedQuery)?.schedule_overrun
     const dismissKey = `schedule-overrun-dismissed:${node?.saved_query_id}`
 
-    if (!overrun || dismissedAt === overrun.at || readLogoutScoped<string>(dismissKey) === overrun.at) {
+    const visible = !!overrun && dismissedAt !== overrun.at && readLogoutScoped<string>(dismissKey) !== overrun.at
+    const shownAt = visible ? overrun.at : null
+    const intervalSeconds = overrun?.interval_seconds
+    const durationSeconds = overrun?.duration_seconds
+
+    useEffect(() => {
+        if (shownAt) {
+            posthog.capture(SCHEDULE_OVERRUN_NOTICE_SHOWN_EVENT, {
+                interval_seconds: intervalSeconds,
+                duration_seconds: durationSeconds,
+            })
+        }
+    }, [shownAt, intervalSeconds, durationSeconds])
+
+    if (!visible || !overrun) {
         return null
     }
 
@@ -43,13 +53,24 @@ export function QuillScheduleOverrunNotice({ id }: { id: string }): JSX.Element 
         <Item variant="outline" size="sm" tone="warning" className="flex-wrap" data-attr="schedule-overrun-notice">
             <ItemContent className="min-w-0">
                 <ItemDescription className="line-clamp-none">
-                    A scheduled run {dayjs(overrun.at).fromNow()} took {runLength(overrun.duration_seconds)}, but this
-                    model refreshes {everyCadence(overrun.interval_seconds)}, so the next refresh may have been skipped.
-                    Make the slowest queries faster, or set them and the models that read them to refresh less often.
+                    <span>{scheduleOverrunMessage(overrun.interval_seconds, overrun.duration_seconds)}</span>{' '}
+                    <span>
+                        The run started <TZLabel time={overrun.at} />.
+                    </span>{' '}
+                    <span>
+                        Make the slowest of these models faster, or set them and the models that read them to refresh
+                        less often.
+                    </span>
                 </ItemDescription>
             </ItemContent>
             <ItemActions>
-                <Button size="icon-sm" onClick={dismiss} aria-label="Dismiss" tooltip="Dismiss">
+                <Button
+                    size="icon-sm"
+                    onClick={dismiss}
+                    aria-label="Dismiss"
+                    tooltip="Dismiss"
+                    data-attr="schedule-overrun-notice-dismiss"
+                >
                     <IconX />
                 </Button>
             </ItemActions>
