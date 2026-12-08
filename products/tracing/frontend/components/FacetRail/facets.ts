@@ -26,7 +26,8 @@ export type FacetColumn = 'service_name' | 'status_code'
  * Where a facet's field lives, which determines both how it's queried and how its selection is stored.
  *
  * - `column`: an allowlisted top-level span column, queried with breakdownType `span`. `service_name`'s
- *   selection lives in the dedicated `serviceNames` filter field; `status_code`'s in a span property filter.
+ *   inclusions live in the dedicated `serviceNames` filter field and its exclusions in an `is_not` span
+ *   property filter; `status_code`'s whole selection lives in span property filters.
  * - `resourceAttribute`: a `resource_attributes` map key (e.g. k8s.namespace.name), queried with
  *   breakdownType `span_resource_attribute`. Selection is a span_resource_attribute property filter.
  * - `attribute`: a plain (non-resource) span attribute key, queried with breakdownType `span_attribute`.
@@ -38,14 +39,16 @@ export type FacetSource =
     | { type: 'attribute'; key: string }
 
 /**
- * The sources whose selection lives in the filterGroup. `service_name` is deliberately excluded:
- * its selection belongs in `tracingFiltersLogic.serviceNames` (the field the span queries read) —
- * writing it as a filterGroup property filter would silently not scope the trace list.
+ * The sources whose whole selection lives in the filterGroup. `service_name` is left out: its
+ * inclusions belong in `tracingFiltersLogic.serviceNames`, which the filter bar's service picker
+ * also edits, so only its exclusions go in the filterGroup (see cycleServiceFacet).
  */
 export type FilterGroupFacetSource =
     | { type: 'column'; column: Exclude<FacetColumn, 'service_name'> }
     | { type: 'resourceAttribute'; key: string; aliasKeys?: string[] }
     | { type: 'attribute'; key: string }
+
+const SERVICE_EXCLUSION_FILTER_KEY = 'service_name'
 
 export interface FacetConfig {
     /** Stable id used for collapse state and data-attrs. */
@@ -135,8 +138,7 @@ function filterValues(filter: SpanFacetFilter): string[] {
 
 /**
  * Selection for a facet whose state lives in the filterGroup (status_code and resource attributes —
- * service_name reads the dedicated serviceNames field instead), read from its exact (include) and
- * is_not (exclude) filters.
+ * see facetSelection for service_name), read from its exact (include) and is_not (exclude) filters.
  */
 export function facetFilterSelection(
     group: UniversalFiltersGroup | undefined,
@@ -150,8 +152,8 @@ export function facetFilterSelection(
 }
 
 /**
- * Selection for any facet — routes the service facet to the dedicated serviceNames field
- * (include-only, so nothing is ever excluded there) and everything else to its filterGroup filters.
+ * Selection for any facet — the service facet reads its inclusions from the dedicated serviceNames
+ * field and its exclusions from the filterGroup; everything else reads both from its filterGroup filters.
  * Column selections are reported against the rows the rail renders, so a folded-away value
  * (status_code "0") shows up as its group's row instead of as a selection with no row to click.
  */
@@ -163,7 +165,10 @@ export function facetSelection(
     if (source.type === 'column') {
         if (source.column === 'service_name') {
             // Empty strings from external state (URL, saved view) would select a value with no visible row.
-            return { included: (serviceNames ?? []).filter((v) => v !== ''), excluded: [] }
+            return {
+                included: (serviceNames ?? []).filter((v) => v !== ''),
+                excluded: serviceExclusions(group),
+            }
         }
         return facetRowSelection(source, facetFilterSelection(group, { type: 'column', column: source.column }))
     }
@@ -214,6 +219,55 @@ export function cycleFacetFilter(
         })
     }
     return { type: FilterLogicalOperator.And, values: [{ type: FilterLogicalOperator.And, values }] }
+}
+
+function isServiceExclusionFilter(filter: SpanFacetFilter): boolean {
+    return (
+        filter?.type === PropertyFilterType.Span &&
+        filter?.key === SERVICE_EXCLUSION_FILTER_KEY &&
+        filter?.operator === PropertyOperator.IsNot
+    )
+}
+
+function serviceExclusions(group: UniversalFiltersGroup | undefined): string[] {
+    return innerFilters(group).filter(isServiceExclusionFilter).flatMap(filterValues)
+}
+
+/**
+ * Advance a service through the facet cycle — unchecked → included → excluded → unchecked. Inclusions
+ * stay in serviceNames; exclusions are one `is_not` span filter on service_name in the filterGroup.
+ * Returns only the fields the step changes, so callers can write them in one dispatch.
+ */
+export function cycleServiceFacet(
+    group: UniversalFiltersGroup | undefined,
+    serviceNames: string[] | undefined | null,
+    value: string
+): { serviceNames?: string[]; filterGroup?: UniversalFiltersGroup } {
+    const included = serviceNames ?? []
+    const excluded = serviceExclusions(group)
+    const withExcluded = (nextExcluded: string[]): UniversalFiltersGroup => {
+        const values = innerFilters(group).filter((f) => !isServiceExclusionFilter(f))
+        if (nextExcluded.length > 0) {
+            values.push({
+                key: SERVICE_EXCLUSION_FILTER_KEY,
+                type: PropertyFilterType.Span,
+                operator: PropertyOperator.IsNot,
+                value: nextExcluded,
+            })
+        }
+        return { type: FilterLogicalOperator.And, values: [{ type: FilterLogicalOperator.And, values }] }
+    }
+
+    if (included.includes(value)) {
+        return {
+            serviceNames: included.filter((v) => v !== value),
+            filterGroup: withExcluded(excluded.includes(value) ? excluded : [...excluded, value]),
+        }
+    }
+    if (excluded.includes(value)) {
+        return { filterGroup: withExcluded(excluded.filter((v) => v !== value)) }
+    }
+    return { serviceNames: [...included, value] }
 }
 
 /** The data key a facet is broken down by: its column, or the attribute/resource-attribute key resolution picked. */
