@@ -134,6 +134,11 @@ class TaskInvalidStateError(ProcessTaskFatalError):
     pass
 
 
+class AgentStartupActionRequiredError(ProcessTaskFatalError, NonReportableError):
+    def __init__(self, message: str, context: dict[str, Any], cause: Exception) -> None:
+        super().__init__(message, context, cause, capture=False, type=ProcessTaskFatalError.__name__)
+
+
 class OrganizationExecutionError(ProcessTaskError):
     def __init__(self, message: str, team_id: int, reason: str) -> None:
         super().__init__(message, {"team_id": team_id, "reason": reason}, None, capture=False, non_retryable=True)

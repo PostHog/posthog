@@ -39,6 +39,7 @@ from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value, uuid7
 from posthog.test.persons import create_person
 
+from products.session_replay.backend.facade import api as session_replay_api
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.logic.recording_listing import RecordingsListingResult
 from products.session_replay.backend.models import SessionRecording
@@ -207,6 +208,17 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         assert result["person"]["distinct_ids"] == ["test_user"]
         assert result["distinct_id"] == "test_user"
         assert result["viewed"] is False
+
+    def test_list_recordings_payload_includes_person_data(self) -> None:
+        create_person(team=self.team, distinct_ids=["payload_user"], properties={"email": "payload@example.com"})
+        self.produce_replay_summary(
+            "payload_user", "payload_session", (now() - relativedelta(days=1)).replace(microsecond=0)
+        )
+
+        payload = session_replay_api.list_recordings_payload(team=self.team, user=self.user, query=RecordingsQuery())
+
+        results = cast(list[dict], payload["results"])
+        assert [(r["id"], r["person"]["name"]) for r in results] == [("payload_session", "payload@example.com")]
 
     @parameterized.expand(
         [
