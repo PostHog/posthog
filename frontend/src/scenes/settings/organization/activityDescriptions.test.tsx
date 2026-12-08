@@ -76,4 +76,15 @@ describe('organizationActivityDescriber', () => {
         })
         expect(render(description as JSX.Element).container.textContent).toBe(expected)
     })
+
+    it('describes a restored service account', () => {
+        const { description } = organizationActivityDescriber({
+            ...makeInviteLogItem({ user_name: 'Deploy', user_type: 'service_account' }),
+            scope: ActivityScope.ORGANIZATION_MEMBERSHIP,
+            activity: 'restored',
+        })
+        expect(render(description as JSX.Element).container.textContent).toBe(
+            'Grace Hopper restored service account Deploy in organization Analytics Inc'
+        )
+    })
 })

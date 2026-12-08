@@ -779,6 +779,8 @@ export const ServiceAccountsApiKeysRollBody = /* @__PURE__ */ zod.object({
         ),
 })
 
+export const ServiceAccountsRestoreCreateBody = /* @__PURE__ */ zod.looseObject({})
+
 /**
  * Create a new password for the sharing configuration.
  */

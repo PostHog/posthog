@@ -28,6 +28,8 @@ from posthog.auth import SessionAuthentication
 from posthog.helpers.two_factor_session import enforce_credential_two_factor
 from posthog.ip_restrictions import enforce_credential_ip_restrictions
 from posthog.models import OrganizationMembership, PersonalAPIKey, User
+from posthog.models.activity_logging.activity_log import Detail, log_activity
+from posthog.models.activity_logging.signal_handlers import organization_membership_context
 from posthog.models.utils import strict_fetch
 from posthog.permissions import OrganizationAdminReadPermissions, TimeSensitiveActionPermission
 from posthog.service_accounts import operations
@@ -49,19 +51,33 @@ class ServiceAccountSerializer(serializers.ModelSerializer):
         source="user.date_joined", read_only=True, help_text="When the service account was created."
     )
 
+    deleted_at = serializers.DateTimeField(
+        source="user.service_account_state.deleted_at",
+        read_only=True,
+        default=None,
+        allow_null=True,
+        help_text="When the account was soft-deleted, or null if it has not been deleted.",
+    )
+
     class Meta:
         model = OrganizationMembership
-        fields = ["id", "name", "user", "is_active", "created_at"]
+        fields = ["id", "name", "user", "is_active", "created_at", "deleted_at"]
 
 
-class ServiceAccountWriteSerializer(serializers.Serializer):
-    name = serializers.CharField(max_length=150, help_text="Display name of the service account.")
-
+class ServiceAccountActionSerializer(serializers.Serializer):
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         unknown_fields = set(self.initial_data) - self.fields.keys()
         if unknown_fields:
-            raise serializers.ValidationError(dict.fromkeys(unknown_fields, "Only the name can be set."))
+            raise serializers.ValidationError(dict.fromkeys(unknown_fields, "This field cannot be set."))
         return attrs
+
+
+class ServiceAccountWriteSerializer(ServiceAccountActionSerializer):
+    name = serializers.CharField(max_length=150, help_text="Display name of the service account.")
+
+
+class ServiceAccountListSerializer(serializers.Serializer):
+    include_deleted = serializers.BooleanField(default=False, help_text="Include soft-deleted accounts.")
 
 
 class ServiceAccountAPIKeySerializer(serializers.ModelSerializer):
@@ -168,6 +184,11 @@ class ServiceAccountAPIKeyCreatedSerializer(ServiceAccountAPIKeySerializer):
         fields = [*ServiceAccountAPIKeySerializer.Meta.fields, "value"]
 
 
+def _is_deleted(membership: OrganizationMembership) -> bool:
+    state = getattr(membership.user, "service_account_state", None)
+    return state is not None and state.deleted_at is not None
+
+
 @extend_schema(extensions={"x-product": "core"})
 class ServiceAccountViewSet(
     TeamAndOrgViewSetMixin,
@@ -184,6 +205,7 @@ class ServiceAccountViewSet(
         "update_api_key",
         "delete_api_key",
         "roll_api_key",
+        "destroy",
     ]
     queryset = OrganizationMembership.objects.none()
     serializer_class = ServiceAccountSerializer
@@ -195,10 +217,19 @@ class ServiceAccountViewSet(
     time_sensitive_allow_actions = ["partial_update"]
 
     def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
-        queryset = operations.service_accounts(self.organization)
+        include_deleted = self.action in ("retrieve", "destroy", "restore")
+        if self.action == "list":
+            include_deleted = self.request.validated_query_data["include_deleted"]
+        queryset = operations.service_accounts(self.organization, include_deleted=include_deleted)
         if self.action in {"create_api_key", "update_api_key", "delete_api_key", "roll_api_key"}:
             queryset = queryset.select_for_update(of=("self", "user"), no_key=True)
         return queryset
+
+    @validated_request(
+        query_serializer=ServiceAccountListSerializer, responses={200: ServiceAccountSerializer(many=True)}
+    )
+    def list(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        return super().list(request, **kwargs)
 
     @extend_schema(operation_id="service_accounts_api_keys_list", responses=ServiceAccountAPIKeySerializer(many=True))
     @action(methods=["GET"], detail=True, pagination_class=None)
@@ -320,7 +351,42 @@ class ServiceAccountViewSet(
         return Response(self.get_serializer(membership).data, status=status.HTTP_201_CREATED)
 
     @validated_request(ServiceAccountWriteSerializer, responses={200: ServiceAccountSerializer})
-    def partial_update(self, request: ValidatedRequest, **kwargs) -> Response:
+    def partial_update(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         membership = self.get_object()
-        membership = operations.rename_service_account(membership, name=request.validated_data["name"])
+        membership = operations.rename_service_account(
+            self.organization, membership.user.uuid, name=request.validated_data["name"]
+        )
         return Response(self.get_serializer(membership).data)
+
+    @extend_schema(responses={204: None})
+    def destroy(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        membership = self.get_object()
+        already_deleted = _is_deleted(membership)
+        operations.delete_service_account(self.organization, membership.user.uuid)
+        if not already_deleted:
+            self._log_account_activity(membership, "deleted")
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(methods=["POST"], detail=True, required_scopes=["organization_member:write"])
+    @validated_request(ServiceAccountActionSerializer, responses={200: ServiceAccountSerializer})
+    def restore(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        membership = self.get_object()
+        was_deleted = _is_deleted(membership)
+        membership = operations.restore_service_account(self.organization, membership.user.uuid)
+        if was_deleted:
+            self._log_account_activity(membership, "restored")
+        return Response(self.get_serializer(membership).data)
+
+    def _log_account_activity(self, membership: OrganizationMembership, activity: str) -> None:
+        # These changes live on the account's user row, which the membership activity log does not watch, so the
+        # action records them under the membership with the same context.
+        log_activity(
+            organization_id=membership.organization_id,
+            team_id=None,
+            user=cast(User, self.request.user),
+            was_impersonated=is_impersonated_session(self.request),
+            item_id=membership.id,
+            scope="OrganizationMembership",
+            activity=activity,
+            detail=Detail(name=membership.user.first_name, context=organization_membership_context(membership)),
+        )
