@@ -868,6 +868,47 @@ class SurveyAnalysisArgs(BaseModel):
     )
 
 
+def format_responses_for_analysis(survey_name: str, question_groups: list[SurveyAnalysisQuestionGroup]) -> str:
+    """
+    Format the grouped responses into the message the agent analyzes.
+    """
+    formatted_sections = []
+
+    for group in question_groups:
+        question_name = group.questionName
+        responses = group.responses
+
+        formatted_sections.append(f'Question: "{question_name}"')
+
+        response_texts = []
+        if responses:
+            for response in responses:
+                response_text = response.responseText
+                response_texts.append(f'- "{response_text}"')
+
+        if response_texts:
+            formatted_sections.append("Responses:\n" + "\n".join(response_texts))
+        else:
+            formatted_sections.append("Responses: (none)")
+        formatted_sections.append("")
+
+    formatted_data = "\n".join(formatted_sections)
+    total_response_count = sum(len(group.responses or []) for group in question_groups)
+
+    return dedent(f"""
+        Survey: "{survey_name}"
+        Total open-ended responses: {total_response_count}
+
+        {formatted_data}
+
+        Please analyze these survey responses and provide:
+        1. Key themes with example responses
+        2. Overall sentiment (positive, negative, mixed, or neutral)
+        3. Actionable insights
+        4. Specific recommendations based on the feedback
+    """).strip()
+
+
 class SurveyAnalysisTool(MaxTool):
     name: str = "analyze_survey_responses"
     description: str = dedent("""
@@ -889,32 +930,6 @@ class SurveyAnalysisTool(MaxTool):
 
     def get_required_resource_access(self):
         return [("survey", "viewer")]
-
-    def _format_responses_for_analysis(self, question_groups: list[SurveyAnalysisQuestionGroup]) -> str:
-        """
-        Format the grouped responses into a string for analysis.
-        """
-        formatted_sections = []
-
-        for group in question_groups:
-            question_name = group.questionName
-            responses = group.responses
-
-            formatted_sections.append(f'Question: "{question_name}"')
-
-            response_texts = []
-            if responses:
-                for response in responses:
-                    response_text = response.responseText
-                    response_texts.append(f'- "{response_text}"')
-
-            if response_texts:
-                formatted_sections.append("Responses:\n" + "\n".join(response_texts))
-            else:
-                formatted_sections.append("Responses: (none)")
-            formatted_sections.append("")
-
-        return "\n".join(formatted_sections)
 
     async def _fetch_survey_responses(self, survey: Survey) -> list[SurveyAnalysisQuestionGroup]:
         """Fetch open-ended responses for a survey from the database."""
@@ -1018,22 +1033,7 @@ class SurveyAnalysisTool(MaxTool):
                     "response_count": 0,
                 }
 
-            formatted_data = self._format_responses_for_analysis(responses)
-
-            message = dedent(f"""
-                Survey: "{survey_name}"
-                Total open-ended responses: {total_response_count}
-
-                {formatted_data}
-
-                Please analyze these survey responses and provide:
-                1. Key themes with example responses
-                2. Overall sentiment (positive, negative, mixed, or neutral)
-                3. Actionable insights
-                4. Specific recommendations based on the feedback
-            """).strip()
-
-            return message, {
+            return format_responses_for_analysis(survey_name, responses), {
                 "survey_id": str(survey.id),
                 "survey_name": survey_name,
                 "response_count": total_response_count,

@@ -8,10 +8,14 @@ import pytest
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
+from django.test import SimpleTestCase
+
 from asgiref.sync import sync_to_async
 from langchain_core.runnables import RunnableConfig
 from parameterized import parameterized
 from pydantic import ValidationError as ArgsValidationError
+
+from posthog.schema import SurveyAnalysisQuestionGroup, SurveyAnalysisResponseItem
 
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, Project, Team
@@ -32,6 +36,7 @@ from .max_tools import (
     EditSurveyToolArgs,
     SimpleSurveyQuestion,
     SurveyAnalysisTool,
+    format_responses_for_analysis,
 )
 
 
@@ -687,11 +692,9 @@ class TestSurveyAnalysisTool(BaseTest):
             assert "Add dark mode" in content
             assert artifact["response_count"] == 3
 
+
+class TestFormatResponsesForAnalysis(SimpleTestCase):
     def test_format_responses_for_analysis(self):
-        from posthog.schema import SurveyAnalysisQuestionGroup, SurveyAnalysisResponseItem
-
-        tool = self._setup_tool()
-
         question_groups = [
             SurveyAnalysisQuestionGroup(
                 questionName="What do you think?",
@@ -703,17 +706,13 @@ class TestSurveyAnalysisTool(BaseTest):
             ),
         ]
 
-        formatted = tool._format_responses_for_analysis(question_groups)
+        formatted = format_responses_for_analysis("Feedback", question_groups)
 
         assert 'Question: "What do you think?"' in formatted
         assert '- "Great product"' in formatted
         assert '- "Could be better"' in formatted
 
     def test_format_responses_for_analysis_empty_responses(self):
-        from posthog.schema import SurveyAnalysisQuestionGroup
-
-        tool = self._setup_tool()
-
         question_groups = [
             SurveyAnalysisQuestionGroup(
                 questionName="Empty question",
@@ -722,7 +721,7 @@ class TestSurveyAnalysisTool(BaseTest):
             ),
         ]
 
-        formatted = tool._format_responses_for_analysis(question_groups)
+        formatted = format_responses_for_analysis("Feedback", question_groups)
 
         assert 'Question: "Empty question"' in formatted
         assert "Responses: (none)" in formatted
