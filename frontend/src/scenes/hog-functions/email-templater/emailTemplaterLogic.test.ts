@@ -498,10 +498,17 @@ describe('emailTemplaterLogic', () => {
                         ],
                     },
                     {
+                        type: 'emailButton',
+                        attrs: { href: '{person.properties.url}' },
+                        content: [{ type: 'text', text: 'Open' }],
+                    },
+                    {
                         type: 'emailHtml',
                         attrs: {
                             html:
                                 '<a href=\'{person.properties.url}\'>Profile</a><img src={person.properties.avatar} alt="">' +
+                                '<!--[if mso]><style>td { color: red }</style><a href="{person.properties.url}">Outlook</a><![endif]-->' +
+                                '<!-- {person.properties.url} --><style>/*<!--*/</style><a href="{person.properties.url}">After style</a>' +
                                 '<a href="&#32;{person.properties.url}">Padded</a>' +
                                 '<a href="https://example.com/{person.properties.slug}/\\{id}">Path</a>' +
                                 '<a title="Use href=" href="https://example.com/{person.properties.slug}">Help</a>' +
@@ -531,6 +538,14 @@ describe('emailTemplaterLogic', () => {
             expect(saved.html).toContain(`href="${checked('{person.properties.url}')}"`)
             expect(saved.html).toContain('href="https://example.com"')
             expect(saved.html).toContain(`<a href="${checked('{person.properties.url}')}">Profile</a>`)
+            expect(saved.html).toContain(
+                `<!--[if mso]><v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${checked('{person.properties.url}')}"`
+            )
+            expect(saved.html).toContain(
+                `<!--[if mso]><style>td \\{ color: red }</style><a href="${checked('{person.properties.url}')}">Outlook</a><![endif]-->`
+            )
+            expect(saved.html).toContain('<!-- \\{person.properties.url} -->')
+            expect(saved.html).toContain(`<a href="${checked('{person.properties.url}')}">After style</a>`)
             expect(saved.html).toContain(
                 `<img src="${checked('{person.properties.avatar}', '^((?:(?i:https?:)|/)[^\\x22\\x3c\\x3e]*)$')}"`
             )

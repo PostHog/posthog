@@ -368,6 +368,53 @@ function checkedTag(html: string, from: number): { text: string; end: number } {
     return { text, end: i }
 }
 
+// Outlook shows what `<!--[if mso]> … <![endif]-->` holds, so that part of the email is html like the rest of it.
+const CONDITIONAL_COMMENT = /^(\[if[^\]]*\]>)([\s\S]*)(<!\[endif\])$/i
+const CONDITIONAL_CODE_START = /<!--|<(style|script)(?=[\s/>]|$)/gi
+const RAW_TEXT_ELEMENT = /^<(style|script|xmp|iframe|noembed|noframes|textarea|title)(?=[\s/>]|$)/i
+
+/** Where the comment that starts at `open` ends, read the way a browser reads it: `<!-->` and `--!>` end one too. */
+function commentEnd(html: string, open: number): { textEnd: number; end: number } {
+    const dashes = html.indexOf('-->', open + 2)
+    const bang = html.indexOf('--!>', open + 4)
+    if (dashes === -1 && bang === -1) {
+        return { textEnd: html.length, end: html.length }
+    }
+    if (bang !== -1 && (dashes === -1 || bang < dashes)) {
+        return { textEnd: bang, end: bang + 4 }
+    }
+    return { textEnd: Math.max(dashes, open + 4), end: dashes + 3 }
+}
+
+/**
+ * Applies `map` to the code in a comment's text, the part a Hog template must not read as variables: all of an ordinary
+ * comment, but in a conditional comment only the style and script text, and everything after a comment opened inside it.
+ */
+export function mapCommentCode(comment: string, map: (code: string) => string): string {
+    const conditional = comment.match(CONDITIONAL_COMMENT)
+    if (!conditional) {
+        return map(comment)
+    }
+    const [, start, html, end] = conditional
+    let out = ''
+    let from = 0
+    while (from < html.length) {
+        CONDITIONAL_CODE_START.lastIndex = from
+        const code = CONDITIONAL_CODE_START.exec(html)
+        const tagEnd = code?.[1] ? html.indexOf('>', code.index) : -1
+        if (!code || tagEnd === -1) {
+            out += code ? html.slice(from, code.index) + map(html.slice(code.index)) : html.slice(from)
+            break
+        }
+        const close = new RegExp(`</${code[1]}(?=[\\s/>]|$)`, 'gi')
+        close.lastIndex = tagEnd + 1
+        const codeEnd = close.exec(html)?.index ?? html.length
+        out += html.slice(from, tagEnd + 1) + map(html.slice(tagEnd + 1, codeEnd))
+        from = codeEnd
+    }
+    return `${start}${out}${end}`
+}
+
 /**
  * A variable's value is written into the email as it is, so an attribute that holds one could end early or, for a url,
  * point anywhere. The send checks each such value once it's filled in, and leaves the attribute empty when it isn't
@@ -384,14 +431,25 @@ export function withCheckedHogUrls(html: string): string {
         }
         out += html.slice(i, open)
         if (html.startsWith('<!--', open)) {
-            const close = html.indexOf('-->', open + 4)
-            const end = close === -1 ? html.length : close + 3
-            out += html.slice(open, end)
+            const { textEnd, end } = commentEnd(html, open)
+            const conditional = html.slice(open + 4, textEnd).match(CONDITIONAL_COMMENT)
+            out += conditional
+                ? `<!--${conditional[1]}${withCheckedHogUrls(conditional[2])}${conditional[3]}${html.slice(textEnd, end)}`
+                : html.slice(open, end)
             i = end
         } else if (/[a-z]/i.test(html[open + 1] ?? '')) {
             const tag = checkedTag(html, open)
             out += tag.text
             i = tag.end
+            // A browser reads these elements' content as text up to their end tag, so a `<!--` in it starts no comment.
+            const rawText = html.slice(open, tag.end).match(RAW_TEXT_ELEMENT)
+            if (rawText) {
+                const close = new RegExp(`</${rawText[1]}(?=[\\s/>]|$)`, 'gi')
+                close.lastIndex = i
+                const textEnd = close.exec(html)?.index ?? html.length
+                out += html.slice(i, textEnd)
+                i = textEnd
+            }
         } else {
             out += '<'
             i = open + 1

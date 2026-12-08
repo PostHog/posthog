@@ -44,7 +44,10 @@ import {
     starterEmailDoc,
     withoutEmailDocument,
 } from 'products/workflows/frontend/EmailDocumentEditor/emailDocument'
-import type { EmailVariableSyntax } from 'products/workflows/frontend/EmailDocumentEditor/emailVariables'
+import {
+    type EmailVariableSyntax,
+    mapCommentCode,
+} from 'products/workflows/frontend/EmailDocumentEditor/emailVariables'
 import type { EmailDocumentConversion } from 'products/workflows/frontend/EmailDocumentEditor/unlayerToEmailDocument'
 import { NEW_TEMPLATE } from 'products/workflows/frontend/TemplateLibrary/constants'
 import { MessageTemplate } from 'products/workflows/frontend/TemplateLibrary/types'
@@ -1751,8 +1754,8 @@ function mapHogCodeText(htmlString: string, map: (text: string) => string): stri
                 Array.from(node.childNodes).forEach(processNode)
             }
         } else if (node.nodeType === Node.COMMENT_NODE) {
-            const commentContent = (node as Comment).nodeValue || ''
-            ;(node as Comment).nodeValue = map(commentContent)
+            const comment = node as Comment
+            comment.nodeValue = mapCommentCode(comment.nodeValue || '', map)
         }
     }
 
