@@ -33,6 +33,7 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertNotEditable,
     PlatformAlertSnapshot,
     PlatformAlertUpsert,
+    SourceConfigSpec,
     SourceCreate,
     SourceKind,
     UnknownPlatformAlertGroup,
@@ -119,11 +120,18 @@ def _validated(
         source_config = parsed.model_dump(mode="json", exclude_unset=True)
     validated = replace(edit, source_config=source_config, schedule_restriction=schedule_restriction)
     spec.validate(validated)
-    if sets_source_config and spec.check_in_team is not None:
-        spec.check_in_team(team_id=team_id, edit=validated)
-    if sets_source_config and spec.editor_access is not None and editor_id is not None:
-        spec.editor_access(team_id=team_id, user_id=editor_id, edit=validated)
+    if sets_source_config:
+        _check_source_config(spec, validated, team_id=team_id, editor_id=editor_id)
     return validated
+
+
+def _check_source_config(
+    spec: SourceConfigSpec, edit: PlatformAlertConfigurationEdit, *, team_id: int, editor_id: int | None
+) -> None:
+    if spec.check_in_team is not None:
+        spec.check_in_team(team_id=team_id, edit=edit)
+    if spec.editor_access is not None and editor_id is not None:
+        spec.editor_access(team_id=team_id, user_id=editor_id, edit=edit)
 
 
 def hold_cap_lock(team_id: int, source_kind: SourceKind) -> None:
