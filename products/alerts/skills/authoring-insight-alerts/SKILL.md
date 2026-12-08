@@ -8,7 +8,7 @@ description: >
   drops or spikes, set up anomaly detection, or use the AI anomaly detector (the llm detector type).
   Covers choosing between threshold, relative change, statistical detector, and AI detector, previewing
   with alert-simulate before saving, the AI detector's credit cost and limits, the exact create payload,
-  and delivery by email or Slack.
+  and delivery by email, Slack, webhook, Discord, Microsoft Teams, or PagerDuty.
 ---
 
 # Authoring insight alerts
@@ -32,17 +32,22 @@ and ship it with a cadence and a destination the user agreed to.
 
 ## Tools
 
-| Tool                                     | Job                                                             |
-| ---------------------------------------- | --------------------------------------------------------------- |
-| `posthog:insight-get`                    | Read the insight's query kind, interval, series, and breakdown. |
-| `posthog:alerts-list`                    | Find alerts that already watch the insight (`insight_id`).      |
-| `posthog:alert-simulate`                 | Preview a detector on the insight's history without saving.     |
-| `posthog:alert-create`                   | Save the alert.                                                 |
-| `posthog:alert-update`                   | Change, disable, or snooze an alert.                            |
-| `posthog:alert-get`                      | Read an alert's config and recent checks.                       |
-| `posthog:integrations-channels-retrieve` | List connected Slack workspaces and channels.                   |
-| `posthog:alert-destinations-create`      | Post the alert to a Slack channel as well as email.             |
-| `posthog:user-get`                       | Look up a user ID for `subscribed_users`.                       |
+| Tool                                          | Job                                                             |
+| --------------------------------------------- | --------------------------------------------------------------- |
+| `posthog:insight-get`                         | Read the insight's query kind, interval, series, and breakdown. |
+| `posthog:alerts-list`                         | Find alerts that already watch the insight (`insight_id`).      |
+| `posthog:alert-simulate`                      | Preview a detector on the insight's history without saving.     |
+| `posthog:alert-create`                        | Save the alert.                                                 |
+| `posthog:alert-update`                        | Change, disable, or snooze an alert.                            |
+| `posthog:alert-get`                           | Read an alert's config and recent checks.                       |
+| `posthog:integrations-list`                   | Find the connected Slack workspace's integration ID.            |
+| `posthog:integrations-channels-retrieve`      | List a Slack workspace's channels.                              |
+| `posthog:alert-destinations-create`           | Post the alert to a Slack channel as well as email.             |
+| `posthog:alert-destinations-webhook-create`   | Send the alert to a webhook, Discord, or Microsoft Teams URL.   |
+| `posthog:alert-destinations-pagerduty-create` | Open a PagerDuty incident while the alert fires.                |
+| `posthog:alert-destinations-list`             | List an alert's destinations.                                   |
+| `posthog:alert-destinations-delete`           | Remove a destination from an alert.                             |
+| `posthog:user-get`                            | Look up a user ID for `subscribed_users`.                       |
 
 ## Workflow
 
@@ -130,9 +135,12 @@ Name alerts after what they watch, for example `Signups below 10 per day`.
 ### 6. Deliver
 
 - `subscribed_users` get email. Add at least the user who asked, unless they say otherwise.
-- For Slack, find the workspace and channel with `posthog:integrations-channels-retrieve`, confirm the channel with the user, then call `posthog:alert-destinations-create` with the alert ID.
+- Before adding a destination to an existing alert, call `posthog:alert-destinations-list` so you don't add one it already has.
   An alert can have up to 5 destinations.
-- For a webhook or Discord, follow the recipe in the `posthog:cdp-functions-create` description.
+- For Slack, find the workspace with `posthog:integrations-list` (kind `slack`) and its channels with `posthog:integrations-channels-retrieve`, confirm the channel with the user, then call `posthog:alert-destinations-create` with the alert ID.
+- For a webhook, Discord, or Microsoft Teams, ask the user for the URL, then call `posthog:alert-destinations-webhook-create` with the alert ID.
+- For PagerDuty, check that the alert's `pagerduty_available` is true, ask the user for an Events API v2 integration key, then call `posthog:alert-destinations-pagerduty-create`.
+- Do not create a HogFunction with `posthog:cdp-functions-create` to deliver an alert.
 
 Confirm with the user before posting a new alert to a busy shared channel.
 

@@ -176,6 +176,113 @@ const alertDestinationsDelete = (): ToolBase<ReturnType<typeof AlertDestinations
     },
 })
 
+const AlertDestinationsListSchema = () => {
+    const AlertsDestinationsListParams = orvalSchemas.AlertsDestinationsListParams()
+    return AlertsDestinationsListParams.omit({ project_id: true })
+}
+
+const alertDestinationsList = (): ToolBase<
+    ReturnType<typeof AlertDestinationsListSchema>,
+    Schemas.AlertDestinationListItem[]
+> => ({
+    name: 'alert-destinations-list',
+    schema: AlertDestinationsListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof AlertDestinationsListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.AlertDestinationListItem[]>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/alerts/${encodeURIComponent(String(params.id))}/destinations/`,
+        })
+        return result
+    },
+})
+
+const AlertDestinationsPagerdutyCreateSchema = () => {
+    const AlertsDestinationsPagerdutyCreateBody = orvalSchemas.AlertsDestinationsPagerdutyCreateBody()
+    const AlertsDestinationsPagerdutyCreateParams = orvalSchemas.AlertsDestinationsPagerdutyCreateParams()
+    return AlertsDestinationsPagerdutyCreateParams.omit({ project_id: true })
+        .extend(AlertsDestinationsPagerdutyCreateBody.shape)
+        .extend({
+            pagerduty_routing_key: AlertsDestinationsPagerdutyCreateBody.shape['pagerduty_routing_key'].describe(
+                'The 32-character integration key of an Events API v2 integration on the PagerDuty service.'
+            ),
+            pagerduty_severity: AlertsDestinationsPagerdutyCreateBody.shape['pagerduty_severity'].describe(
+                'Incident severity. One of critical, error, warning, info. Defaults to critical.'
+            ),
+            pagerduty_region: AlertsDestinationsPagerdutyCreateBody.shape['pagerduty_region'].describe(
+                'PagerDuty service region, us or eu. Defaults to us.'
+            ),
+        })
+}
+
+const alertDestinationsPagerdutyCreate = (): ToolBase<
+    ReturnType<typeof AlertDestinationsPagerdutyCreateSchema>,
+    Schemas.AlertCreatedDestinationResponse
+> => ({
+    name: 'alert-destinations-pagerduty-create',
+    schema: AlertDestinationsPagerdutyCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof AlertDestinationsPagerdutyCreateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.pagerduty_routing_key !== undefined) {
+            body['pagerduty_routing_key'] = params.pagerduty_routing_key
+        }
+        if (params.pagerduty_severity !== undefined) {
+            body['pagerduty_severity'] = params.pagerduty_severity
+        }
+        if (params.pagerduty_region !== undefined) {
+            body['pagerduty_region'] = params.pagerduty_region
+        }
+        const result = await context.api.request<Schemas.AlertCreatedDestinationResponse>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/alerts/${encodeURIComponent(String(params.id))}/destinations/pagerduty/`,
+            body,
+        })
+        const filtered = pickResponseFields(result, ['id', 'hog_function_ids']) as typeof result
+        return filtered
+    },
+})
+
+const AlertDestinationsWebhookCreateSchema = () => {
+    const AlertsDestinationsWebhookCreateBody = orvalSchemas.AlertsDestinationsWebhookCreateBody()
+    const AlertsDestinationsWebhookCreateParams = orvalSchemas.AlertsDestinationsWebhookCreateParams()
+    return AlertsDestinationsWebhookCreateParams.omit({ project_id: true })
+        .extend(AlertsDestinationsWebhookCreateBody.shape)
+        .extend({
+            type: AlertsDestinationsWebhookCreateBody.shape['type'].describe(
+                'Destination type. Use webhook, discord, or teams.'
+            ),
+            webhook_url: AlertsDestinationsWebhookCreateBody.shape['webhook_url'].describe(
+                "The https URL to send to. For Discord, the channel's incoming webhook URL."
+            ),
+        })
+}
+
+const alertDestinationsWebhookCreate = (): ToolBase<
+    ReturnType<typeof AlertDestinationsWebhookCreateSchema>,
+    Schemas.AlertCreatedDestinationResponse
+> => ({
+    name: 'alert-destinations-webhook-create',
+    schema: AlertDestinationsWebhookCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof AlertDestinationsWebhookCreateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.type !== undefined) {
+            body['type'] = params.type
+        }
+        if (params.webhook_url !== undefined) {
+            body['webhook_url'] = params.webhook_url
+        }
+        const result = await context.api.request<Schemas.AlertCreatedDestinationResponse>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/alerts/${encodeURIComponent(String(params.id))}/destinations/webhook/`,
+            body,
+        })
+        const filtered = pickResponseFields(result, ['id', 'hog_function_ids']) as typeof result
+        return filtered
+    },
+})
+
 const AlertGetSchema = () => {
     const AlertsRetrieveParams = orvalSchemas.AlertsRetrieveParams()
     const AlertsRetrieveQueryParams = orvalSchemas.AlertsRetrieveQueryParams()
@@ -357,6 +464,9 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'alert-delete': alertDelete,
     'alert-destinations-create': alertDestinationsCreate,
     'alert-destinations-delete': alertDestinationsDelete,
+    'alert-destinations-list': alertDestinationsList,
+    'alert-destinations-pagerduty-create': alertDestinationsPagerdutyCreate,
+    'alert-destinations-webhook-create': alertDestinationsWebhookCreate,
     'alert-get': alertGet,
     'alert-simulate': alertSimulate,
     'alert-update': alertUpdate,
