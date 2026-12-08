@@ -316,8 +316,9 @@ def check_custom_issuer(issuer: str, *, organization_id: str, policy_id: str | N
 
 def refresh_custom_issuer(issuer: str) -> None:
     """Read one trusted issuer again, so exchanges, which only read the cache, see the keys it publishes now.
-    Skipped when no live policy trusts the issuer anymore, which can change while the job waits in the queue."""
-    if not _issuer_is_trusted(issuer):
+    Skipped when no live policy trusts the issuer anymore, which can change while the job waits in the queue, and
+    when the issuer no longer passes the URL rules, such as a host added to the throwaway list after the save."""
+    if custom_issuer_url_error(issuer) is not None or not _issuer_is_trusted(issuer):
         return
     try:
         entry = _read_issuer(issuer)

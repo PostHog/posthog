@@ -1071,11 +1071,16 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         discovery.assert_called_once()
 
-    def test_a_queued_refresh_skips_an_issuer_no_enabled_policy_trusts_anymore(self) -> None:
+    @parameterized.expand([("no_enabled_policy_trusts_it",), ("its_host_became_a_throwaway_host",)])
+    def test_a_queued_refresh_skips_an_issuer_that_no_longer_qualifies(self, case: str) -> None:
         created = self.client.post(self.url, _custom_payload(), format="json").json()
-        self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
+        if case == "no_enabled_policy_trusts_it":
+            self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
 
-        with patch("posthog.workload_identity.custom_issuer.fetch_json_document") as discovery:
+        with (
+            patch("posthog.api.oauth.cimd.is_throwaway_host", return_value=case == "its_host_became_a_throwaway_host"),
+            patch("posthog.workload_identity.custom_issuer.fetch_json_document") as discovery,
+        ):
             refresh_workload_custom_issuer(_CUSTOM_ISSUER)
 
         discovery.assert_not_called()
