@@ -59,6 +59,7 @@ from products.signals.backend.slack_formatting import (
     truncate_slack_text,
 )
 from products.signals.backend.slack_report_threads import (
+    ScoutReportSlackMessage,
     record_report_slack_thread,
     record_scout_report_slack_replies,
     scout_report_slack_message,
@@ -244,6 +245,28 @@ def _new_post_invite_footer(integration: IntegrationRecord, *, scout_team_id: in
     if not _scout_invite_due(integration.id, channel_id):
         return []
     return _scout_invite_footer(integration, scout_team_id=scout_team_id, channel_id=channel_id)
+
+
+def _report_lead_invite_footer(
+    integration: IntegrationRecord,
+    *,
+    scout_team_id: int,
+    channel_id: str,
+    existing: ScoutReportSlackMessage | None,
+    edit_note: str | None,
+) -> list[dict]:
+    """The invite footer for a report's channel message.
+
+    An update in place keeps the invite the message was first posted with, so the invite does not
+    appear or disappear when the report is edited. A note-only update follows the report's own post,
+    so it never repeats the invite."""
+    if existing is not None:
+        if not existing.has_reply_invite:
+            return []
+        return _scout_invite_footer(integration, scout_team_id=scout_team_id, channel_id=channel_id)
+    if edit_note is not None:
+        return []
+    return _new_post_invite_footer(integration, scout_team_id=scout_team_id, channel_id=channel_id)
 
 
 def _scout_name(run: SignalScoutRun) -> str:
@@ -901,10 +924,9 @@ def post_scout_report_to_slack(
         response = None
         invite: list[dict] = []
         if existing is not None:
-            # An update in place keeps the invite the message was first posted with, so it does not
-            # appear or disappear when the report is edited.
-            if existing.has_reply_invite:
-                invite = _scout_invite_footer(integration, scout_team_id=run.team_id, channel_id=channel_id)
+            invite = _report_lead_invite_footer(
+                integration, scout_team_id=run.team_id, channel_id=channel_id, existing=existing, edit_note=edit_note
+            )
             try:
                 response = _post_scout_report_lead_message(
                     client,
@@ -924,11 +946,8 @@ def post_scout_report_to_slack(
                 )
                 existing = None
         if response is None:
-            # A note-only update follows the report's own post, so it never repeats the invite.
-            invite = (
-                []
-                if edit_note is not None
-                else _new_post_invite_footer(integration, scout_team_id=run.team_id, channel_id=channel_id)
+            invite = _report_lead_invite_footer(
+                integration, scout_team_id=run.team_id, channel_id=channel_id, existing=None, edit_note=edit_note
             )
             response = _post_scout_report_lead_message(
                 client,

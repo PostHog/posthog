@@ -480,7 +480,6 @@ class TestScoutSlackDelivery(BaseTest):
             later_finding = deliver_finding("CSCOUTS|#scouts")
             other_channel = deliver_report(reports[2], "COTHER|#other")
 
-        # Neither the failed finding post nor the note-only update used up the invite.
         assert [
             self._has_reply_invite(blocks)
             for blocks in (note_update, first_report, second_report, later_finding, other_channel)
