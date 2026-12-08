@@ -910,6 +910,11 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
                 "repo:acme/deploy:ref:refs/heads/main",
                 {"repository_id": "7", "ref": "refs/heads/main", "event_name": "push"},
             ),
+            (
+                "gitlab_branch_pinned_by_the_subject",
+                "project_path:acme/deploy:ref_type:branch:ref:main",
+                {"project_id": "42", "job_project_id": "42"},
+            ),
         ]
     )
     def test_accepts_a_path_subject_policy_that_pins_what_the_built_in_provider_pins(
