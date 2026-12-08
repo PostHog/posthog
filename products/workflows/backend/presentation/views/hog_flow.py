@@ -2623,6 +2623,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                         ):
                             raise serializers.ValidationError({"config": {"goal": "Each goal needs a list of events."}})
                         entry["filters"].pop("bytecode", None)
+                        entry["filters"].pop("bytecode_sig", None)
                         entry["filters"].pop("bytecode_contract", None)
             # The web builder saves a goal mid-edit, and publish checks what the goal matches.
             if strict:

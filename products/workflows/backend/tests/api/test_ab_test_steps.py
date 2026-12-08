@@ -229,6 +229,7 @@ class TestABTestSteps(APIBaseTest):
                     "filters": {
                         "events": [{"id": "signed_up", "name": "signed_up", "type": "events"}],
                         "bytecode": ["_H", 1, 32, "client"],
+                        "bytecode_sig": "v1.client",
                     }
                 }
             ]
@@ -239,6 +240,7 @@ class TestABTestSteps(APIBaseTest):
         assert response.status_code == 201, response.json()
         stored = HogFlow.objects.get(id=response.json()["id"]).actions[1]["config"]["goal"]
         assert "bytecode" not in stored["events"][0]["filters"]
+        assert "bytecode_sig" not in stored["events"][0]["filters"]
         assert stored["window"] == "7d"
 
     @parameterized.expand([("resent_unchanged", True, 200), ("set_by_the_client", False, 400)])
