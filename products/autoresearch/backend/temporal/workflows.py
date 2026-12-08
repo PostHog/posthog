@@ -34,7 +34,7 @@ with workflow.unsafe.imports_passed_through():
     from posthog.models.user import User
 
     from products.actions.backend.facade.contracts import ActionNotFound
-    from products.autoresearch.backend.access import access_refusal, has_autoresearch_access
+    from products.autoresearch.backend.access import access_refusal, has_autoresearch_access, training_refusal
     from products.autoresearch.backend.dataset.labeling import build_target_condition
     from products.autoresearch.backend.evaluation.online_validation import run_online_validation_for_pipeline
     from products.autoresearch.backend.inference.failures import (
@@ -931,7 +931,7 @@ def activity_kickoff_training(inp: KickoffTrainingInput) -> KickoffTrainingResul
     # The access gate can call out to flags, so it runs before the row lock is taken.
     with team_scope(inp.team_id):
         loaded = AutoresearchPipeline.objects.select_related("created_by", "team__organization").get(pk=inp.pipeline_id)
-    if loaded.created_by is not None and (blocked := _sweep_access_block(loaded)):
+    if loaded.created_by is not None and (blocked := _kickoff_access_block(loaded)):
         return KickoffTrainingResult(kicked_off=False, reason="access_refused", detail=blocked)
     gated_creators = _gated_creators_of_other_pipelines(loaded)
     limits = limits_for_team(inp.team_id)
@@ -1049,7 +1049,7 @@ def activity_kickoff_training(inp: KickoffTrainingInput) -> KickoffTrainingResul
 
 
 def _gated_creators_of_other_pipelines(pipeline: AutoresearchPipeline) -> set[int]:
-    """The creators of the team's other pipelines whose kickoff ``_sweep_access_block()`` refuses now.
+    """The creators of the team's other pipelines whose kickoff ``_kickoff_access_block()`` refuses now.
 
     One gate per creator, because the gate reads only the creator and the team. Call before the row
     lock, as for the pipeline's own gate. A gate that cannot be resolved counts as a refusal,
@@ -1069,7 +1069,7 @@ def _gated_creators_of_other_pipelines(pipeline: AutoresearchPipeline) -> set[in
     gated: set[int] = set()
     for other in others:
         try:
-            refused = _sweep_access_block(other) is not None
+            refused = _kickoff_access_block(other) is not None
         except Exception:
             logger.warning("autoresearch_kickoff_gate_unresolved", pipeline_id=str(other.pk), exc_info=True)
             refused = True
@@ -1175,13 +1175,25 @@ def activity_fail_lost_inference_runs(inp: FailLostInferenceRunsInput) -> int:
 
 
 def _sweep_access_block(pipeline: AutoresearchPipeline) -> str | None:
-    """Why the sweep may no longer act on this pipeline, or None.
+    """Why the sweep may no longer score or validate this pipeline, or None.
 
-    The creator gets the gate ``/train`` applies (``access_refusal()``). Each activity checks again,
+    The creator gets ``access_refusal()``, without the AI data processing check of a training launch,
+    because scoring and validation run saved model code and call no model provider. Each activity checks again,
     because a child can start hours after discovery checked. Load the pipeline with
     ``team__organization`` and ``created_by``.
     """
     refusal = access_refusal(pipeline.created_by, pipeline.team.organization, team_id=pipeline.team_id)
+    return refusal.detail if refusal else None
+
+
+def _kickoff_access_block(pipeline: AutoresearchPipeline) -> str | None:
+    """Why the sweep may not start a training run for this pipeline, or None.
+
+    The creator gets the gate ``/train`` applies (``training_refusal()``), which adds the organization's
+    AI data processing approval to ``_sweep_access_block()``. Load the pipeline with ``team__organization``
+    and ``created_by``.
+    """
+    refusal = training_refusal(pipeline.created_by, pipeline.team.organization, team_id=pipeline.team_id)
     return refusal.detail if refusal else None
 
 

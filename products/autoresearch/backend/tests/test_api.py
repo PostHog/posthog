@@ -1121,6 +1121,8 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
     @parameterized.expand(
         [
             ("organization_deactivated", "organization_deactivated"),
+            ("ai_data_processing_off", "ai_data_processing_not_approved"),
+            ("ai_data_processing_unset", "ai_data_processing_not_approved"),
             ("outside_the_rollout", "permission_denied"),
             ("sandbox_origin", "permission_denied"),
         ]
@@ -1129,6 +1131,9 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
         pipeline = self._make_pipeline()
         if refusal == "organization_deactivated":
             self.organization.is_active = False
+            self.organization.save()
+        if refusal.startswith("ai_data_processing"):
+            self.organization.is_ai_data_processing_approved = False if refusal.endswith("off") else None
             self.organization.save()
         with (
             patch(
@@ -1144,6 +1149,7 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
         assert body["code"] == expected_code
         assert body["detail"]
         mock_run_training.assert_not_called()
+        assert not AutoresearchTrainingRun.objects.for_team(self.team.pk).filter(pipeline=pipeline).exists()
 
     def test_validate_online_with_a_deleted_target_action_returns_400(self):
         pipeline = self._make_trained_pipeline()
