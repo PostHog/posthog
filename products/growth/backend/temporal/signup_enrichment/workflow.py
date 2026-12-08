@@ -16,6 +16,7 @@ from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from posthog.dataclasses import frozen
+from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
 from posthog.ph_client import get_regional_ph_client
 from posthog.temporal.common.base import PostHogWorkflow
@@ -120,7 +121,9 @@ async def enrich_signup_organization_activity(
             role_at_organization=inputs.role_at_organization,
             geoip_country_code=inputs.geoip_country_code,
         )
-        outcome = await enrich_organization(ctx=ctx, provider=HarmonicEnrichmentProvider(), pha_client=pha_client)
+        # CRITICAL so bulk Harmonic traffic never sheds or delays a new organization's lookup.
+        provider = HarmonicEnrichmentProvider(priority=Priority.CRITICAL)
+        outcome = await enrich_organization(ctx=ctx, provider=provider, pha_client=pha_client)
         fields, fit = outcome.provider_fields, outcome.fit
         filled = fields.to_dict() if fields else {}
         matched = fields is not None

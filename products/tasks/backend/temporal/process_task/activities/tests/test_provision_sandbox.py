@@ -127,10 +127,11 @@ def test_environment_variables_name_the_git_provider(mocker, github_token, gitla
     assert {key: environment.get(key) for key in expected} == expected
 
 
-@pytest.mark.parametrize("source", ["context", "state"])
+@pytest.mark.parametrize("source", ["context", "state", "api_scope"])
 def test_git_egress_never_resolves_or_injects_a_guest_github_token(mocker, source: str) -> None:
     context = _context_for_desktop_bootstrap()
     context.agent_egress_git_reads = source == "context"
+    context.github_api_read_access_requested = source == "api_scope"
     context.state = {"agent_egress_git_reads": source == "state", "github_read_access": True}
     mocker.patch.object(provision_sandbox_module, "get_readonly_github_token", side_effect=AssertionError("guest mint"))
     for name in ("run_gateway_env_vars", "mcp_exec_skills_env_vars", "get_git_identity_env_vars"):

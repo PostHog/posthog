@@ -414,7 +414,91 @@ class WizardRunPullRequestArtifactDTO:
     closed_at: datetime | None = None
 
 
-type WizardRunArtifactDTO = WizardRunGitDiffArtifactDTO | WizardRunPullRequestArtifactDTO
+@frozen
+class CreateNotebookArtifactInput:
+    team_id: int
+    run_id: UUID
+    short_id: str
+    dashboard_ids: tuple[int, ...]
+    insight_ids: tuple[int, ...]
+
+
+@frozen
+class WizardRunNotebookArtifactDTO:
+    """
+    A notebook the setup agent created in the project, with the dashboards and insights it made for it.
+    """
+
+    id: UUID
+    team_id: int
+    run_id: UUID
+    artifact_type: Literal[WizardRunArtifactType.NOTEBOOK]
+    short_id: str
+    dashboard_ids: tuple[int, ...]
+    insight_ids: tuple[int, ...]
+    created_at: datetime
+
+
+@frozen
+class WizardSpendRange:
+    low: float
+    high: float
+
+    def __post_init__(self) -> None:
+        if self.low < 0 or self.low > self.high:
+            raise ValueError("A spend range needs 0 <= low <= high")
+
+
+@frozen
+class WizardSpendProjectionItem:
+    """One recommendation. `effort` is code, setting or billing; `fixed_in` is pr or notebook."""
+
+    id: str
+    title: str
+    billing_type: str
+    unit: str
+    volume_before: float
+    volume_after: WizardSpendRange
+    saving_monthly: WizardSpendRange
+    evidence: str
+    tradeoff: str
+    effort: str
+    fixed_in: str
+
+
+@frozen
+class WizardSpendProjection:
+    currency: str
+    baseline_monthly: float
+    saving_monthly: WizardSpendRange
+    items: tuple[WizardSpendProjectionItem, ...]
+    priced_at: datetime
+
+
+@frozen
+class WizardRunSpendProjectionArtifactDTO:
+    """
+    Monthly savings for the changes a spend audit suggests, priced from the organization's billing tiers.
+    """
+
+    id: UUID
+    team_id: int
+    run_id: UUID
+    artifact_type: Literal[WizardRunArtifactType.SPEND_PROJECTION]
+    currency: str
+    baseline_monthly: float
+    saving_monthly: WizardSpendRange
+    items: tuple[WizardSpendProjectionItem, ...]
+    priced_at: datetime
+    created_at: datetime
+
+
+type WizardRunArtifactDTO = (
+    WizardRunGitDiffArtifactDTO
+    | WizardRunPullRequestArtifactDTO
+    | WizardRunNotebookArtifactDTO
+    | WizardRunSpendProjectionArtifactDTO
+)
 
 
 @frozen

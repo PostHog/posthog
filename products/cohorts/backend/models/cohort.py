@@ -17,8 +17,10 @@ from django.utils import timezone
 
 import structlog
 from celery.exceptions import SoftTimeLimitExceeded
+from clickhouse_driver.errors import ServerException
 
 from posthog.clickhouse.client import sync_execute
+from posthog.clickhouse.cluster import TOO_MANY_MUTATIONS
 from posthog.clickhouse.query_tagging import Feature, tag_queries
 from posthog.constants import PropertyOperatorType
 from posthog.exceptions_capture import capture_exception
@@ -163,6 +165,7 @@ COHORT_REALTIME_SWITCH_FIELDS = (
     "last_backfill_events_at",
     "last_backfill_person_properties_at",
     "last_realtime_cohort_calculation_at",
+    "realtime_ready_notify_user_id",
 )
 
 
@@ -287,6 +290,8 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
     # Null while realtime is off. The choice survives a save that makes the cohort ineligible, so the
     # pipeline loads a cohort only when it is both `realtime` and on.
     realtime_enabled_at = models.DateTimeField(blank=True, null=True)
+    # The user who turned realtime on, until the finalizer tells them flags can target the cohort.
+    realtime_ready_notify_user_id = models.BigIntegerField(null=True, blank=True)
 
     last_import_total_count = models.IntegerField(
         blank=True,
@@ -791,7 +796,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         *,
         initiating_user_id: Optional[int] = None,
         will_retry: Optional[Callable[[Exception], bool]] = None,
-    ):
+    ) -> None:
         """
         Args:
             will_retry: Told the exception that just failed the recalculation, answers whether the
@@ -857,15 +862,13 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             raise
         finally:
             # Save fields modified during calculation, but exclude is_calculating to prevent race
-            # condition. `groups` is included because accessing self.properties during calculation
-            # normalizes deprecated inline group properties in place, and that normalization must be
-            # persisted. Persist resiliently: a Postgres connection dropped mid-recalculation would
+            # condition. Persist resiliently: a Postgres connection dropped mid-recalculation would
             # otherwise make this save fail with "connection is closed", masking the real error and
             # leaving the cohort stuck calculating (the reconnect also lets the is_calculating reset
             # below succeed).
             save_recovery_bookkeeping(
                 lambda: self.save(
-                    update_fields=["last_calculation", "errors_calculating", "last_error_at", "cohort_type", "groups"]
+                    update_fields=["last_calculation", "errors_calculating", "last_error_at", "cohort_type"]
                 ),
                 cohort_id=self.pk,
                 team_id=self.team_id,
@@ -1288,6 +1291,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             remove_person_from_static_cohort,
         )
         from products.cohorts.backend.static_reconciliation import record_static_cohort_member_removal
+        from products.cohorts.backend.tasks import remove_person_from_static_cohort_in_clickhouse
 
         try:
             # Only person.id/uuid are used (to resolve and remove the row), so skip the distinct-id fetch.
@@ -1317,7 +1321,16 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
 
             # Always attempt CH delete - it's idempotent and handles cases where
             # data exists in CH but not PG due to past sync issues
-            remove_person_from_static_cohort(person.uuid, self.pk, team_id=team_id)
+            try:
+                remove_person_from_static_cohort(person.uuid, self.pk, team_id=team_id)
+            except ServerException as err:
+                # The table refuses a mutation while another is unfinished, so removals in quick succession
+                # land here. Postgres no longer has the member, so retry the ClickHouse delete in the background.
+                if err.code != TOO_MANY_MUTATIONS:
+                    raise
+                remove_person_from_static_cohort_in_clickhouse.delay(
+                    team_id=team_id, cohort_id=self.id, person_id=person.id, person_uuid=str(person.uuid)
+                )
 
             try:
                 count = get_static_cohort_size(

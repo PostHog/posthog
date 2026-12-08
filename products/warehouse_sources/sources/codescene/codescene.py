@@ -1,6 +1,8 @@
 import re
+import json
+import hashlib
 import dataclasses
-from collections.abc import Iterable
+from collections.abc import Callable
 from typing import Any, Optional, cast
 from urllib.parse import urlparse
 
@@ -12,6 +14,7 @@ from products.warehouse_sources.sources.sdk import (
     ClientConfig,
     EndpointResource,
     PageNumberPaginator,
+    Resource,
     RESTAPIConfig,
     ResumableSourceManager,
     SinglePagePaginator,
@@ -166,6 +169,14 @@ def _get_resource(endpoint: str) -> EndpointResource:
     }
 
 
+def _add_row_key(column: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    def add_row_key(row: dict[str, Any]) -> dict[str, Any]:
+        content = json.dumps(row, sort_keys=True, default=str)
+        return {**row, column: hashlib.sha256(content.encode()).hexdigest()}
+
+    return add_row_key
+
+
 def _primary_keys(endpoint: str) -> list[str]:
     primary_key = CODESCENE_ENDPOINTS[endpoint].primary_key
     return primary_key if isinstance(primary_key, list) else [primary_key]
@@ -195,7 +206,7 @@ def codescene_source(
         # (usually small) list of projects is re-fetched each run and files/components are
         # replaced wholesale, so no resumable_source_manager state is threaded through here.
         resource = cast(
-            Iterable[Any],
+            Resource,
             build_dependent_resource(
                 endpoint_configs=CODESCENE_ENDPOINTS,
                 child_endpoint=endpoint,
@@ -220,6 +231,8 @@ def codescene_source(
                 },
             ),
         )
+        if endpoint_config.row_key_column:
+            resource = resource.add_map(_add_row_key(endpoint_config.row_key_column))
         return SourceResponse(
             name=endpoint_config.name,
             items=lambda: resource,

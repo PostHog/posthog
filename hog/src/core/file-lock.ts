@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 
+import { errnoDetails, HogError, wrapFailure } from './errors'
 import { parseJsonOrUndefined } from './json'
-import { hogFile } from './paths'
+import { hogDirHint, hogFile } from './paths'
 import type { Runtime } from './runtime'
 
 // A lock older than this belongs to a process that died before it removed it. The owner rewrites
@@ -40,6 +41,23 @@ async function releaseLock(runtime: Runtime, lock: string, id: string | undefine
 }
 
 async function acquireLock(runtime: Runtime, lock: string, id: string): Promise<void> {
+    try {
+        await takeLock(runtime, lock, id)
+    } catch (error) {
+        if (error instanceof HogError) {
+            throw error
+        }
+        throw wrapFailure(
+            'lock_unwritable',
+            "hog couldn't write its lock file",
+            error,
+            hogDirHint(runtime),
+            errnoDetails(error)
+        )
+    }
+}
+
+async function takeLock(runtime: Runtime, lock: string, id: string): Promise<void> {
     // A lock that can't be read yet may be one another process is still writing, so its age counts
     // from when this process first saw it.
     let unreadableSince: number | undefined

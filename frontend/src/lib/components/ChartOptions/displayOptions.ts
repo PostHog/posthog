@@ -227,6 +227,18 @@ export const DISPLAY_OPTIONS = [
             { value: AnnotationScope.Organization, label: 'Organization' },
         ],
     },
+    {
+        name: 'annotationsStyle',
+        label: 'Annotation style',
+        group: 'display',
+        advanced: true,
+        control: 'select',
+        options: [
+            { value: 'markers', label: 'Markers' },
+            { value: 'lines', label: 'Markers and lines' },
+            { value: 'hover', label: 'Lines on hover' },
+        ],
+    },
     { name: 'unit', label: 'Unit', stacked: true, group: 'display', control: 'custom' },
     {
         name: 'resultCustomizationBy',
@@ -345,6 +357,13 @@ export const DISPLAY_OPTIONS = [
             { value: 'smooth', label: 'Smooth' },
             { value: 'linear', label: 'Straight' },
         ],
+    },
+    {
+        name: 'lastPointAsIncomplete',
+        label: 'Show last point as incomplete',
+        info: "Dashes the line into the last point. Turn this on when the last row covers a period that hasn't ended, such as today.",
+        group: 'style',
+        control: 'checkbox',
     },
     { name: 'smoothing', label: 'Smoothing', hideLabel: true, group: 'style', control: 'select' },
     {

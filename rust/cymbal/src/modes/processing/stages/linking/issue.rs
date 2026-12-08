@@ -110,11 +110,7 @@ impl IssueLinker {
         ctx: LinkingStage,
     ) -> Result<ExceptionEvent<Linked>, UnhandledError> {
         let key = (input.team_id(), input.fingerprint().value().to_string());
-        let track_receipt = ctx
-            .app_context
-            .team_manager
-            .tracks_issue_receipts(&ctx.app_context.posthog_pool, input.team_id())
-            .await?;
+        let track_receipt = ctx.app_context.config.issue_receipts_enabled;
         let options = LinkingOptions {
             track_receipt,
             limits: ctx.limits,
@@ -142,7 +138,7 @@ impl IssueLinker {
             })
             .await?;
 
-        // A batch cache hit can cross the receipt expiry or a change in team opt-in.
+        // A batch cache hit can cross the receipt expiry.
         if track_receipt
             && !ctx
                 .app_context

@@ -96,11 +96,6 @@ export const manifest: ProductManifest = {
                 { name: 'Live', href: urls.webAnalyticsLive() },
                 { name: 'Installation health', href: urls.webAnalyticsHealth() },
                 {
-                    name: 'AI visibility',
-                    href: urls.webAnalyticsContentAutopilot(),
-                    flag: FEATURE_FLAGS.WEB_ANALYTICS_CONTENT_AUTOPILOT,
-                },
-                {
                     name: 'AI traffic',
                     href: urls.webAnalyticsPagePerformance(),
                     flag: FEATURE_FLAGS.WEB_ANALYTICS_PAGE_PERFORMANCE,

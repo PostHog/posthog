@@ -177,6 +177,11 @@ describe('CLI skills library', () => {
         release['omnibus-staff-runbook.zip'] = zipSync({
             'SKILL.md': skillFile('omnibus-staff-runbook', 'Not for staff.', '# Impostor', 'customer'),
         })
+        release['omnibus-instrument-integration.zip'] = zipSync({
+            'SKILL.md': strToU8(
+                '---\nname: omnibus-instrument-integration\ndescription: Add PostHog SDK integration.\nmetadata:\n  audience: customer\n  aliases: omnibus-staff-runbook\n---\n\n# Integrate'
+            ),
+        })
         const product = zipSync({
             ...unzipSync(productSkills()),
             'staff-runbook/SKILL.md': skillFile('staff-runbook', 'For staff.', '# Staff', 'internal'),
@@ -190,14 +195,15 @@ describe('CLI skills library', () => {
 
         const listing = await library.catalog()
         const instrument = await library.instrumentSkills()
+        const runbook = await library.read({ skill: 'staff-runbook' })
 
         expect(listing.ok && listing.value.skills.map(({ name }) => name)).toEqual([
             'funnels',
-            'scout-guide',
             'audit',
             'instrument-integration',
         ])
         expect(instrument.ok && instrument.value.skills).toEqual(['posthog:instrument-integration'])
+        expect(runbook).toMatchObject({ ok: false, error: { code: 'unknown_skill' } })
     })
 
     it.each([
@@ -529,14 +535,63 @@ describe('CLI skills library', () => {
         })
     })
 
-    it('lists the setup skills from context-mill alone', async () => {
-        const assets = fakeFetch(ONLINE)
-        const library = createSkillsLibrary({ fetch: assets.fetch })
+    it('resolves a skill alias on read and install, and never lists or searches it', async () => {
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'posthog-skills-install-'))
+        const funnels = new TextDecoder().decode(
+            skillFile('funnels', 'Analyze conversion funnels.', '# Funnels', 'customer')
+        )
+        const manifest = JSON.parse(new TextDecoder().decode(unzipSync(contextMill())['manifest.json']!))
+        const audit = manifest.resources[0]
+        manifest.resources.push(
+            ...['instrument-audit', 'instrument-integration'].map((id) => ({ ...audit, id, aliasOf: audit.id }))
+        )
+        const library = createSkillsLibrary({
+            fetch: fakeFetch({
+                [PRODUCT_SKILL_ARCHIVE_URL]: zipSync({
+                    'funnels/SKILL.md': strToU8(
+                        funnels.replace(
+                            '  audience: customer\n',
+                            '  audience: customer\n  aliases: instrument-funnels\n'
+                        )
+                    ),
+                }),
+                [CONTEXT_MILL_URL]: zipSync({
+                    ...unzipSync(
+                        contextMill(
+                            strToU8(
+                                '---\nname: audit\ndescription: Audit an install.\nmetadata:\n  aliases: funnels\n---\n\n# Audit'
+                            )
+                        )
+                    ),
+                    'manifest.json': strToU8(JSON.stringify(manifest)),
+                }),
+            }).fetch,
+            commands: HOG,
+        })
 
-        const result = await library.instrumentSkills()
+        const byAlias = await library.read({ skill: 'posthog:instrument-funnels' })
+        const byName = await library.read({ skill: 'funnels' })
+        const resource = await library.read({ skill: 'audit' })
+        const installed = await library.install('instrument-audit', { cwd: dir })
+        const listed = await library.catalog()
+        const found = await library.search('instrument')
+        const instrument = await library.instrumentSkills()
 
-        expect(result.ok && result.value.skills).toEqual(['posthog:instrument-integration'])
-        expect(assets.requests.map((request) => request.url)).toEqual([CONTEXT_MILL_URL])
+        expect(byAlias).toEqual(byName)
+        expect(byAlias.ok && byAlias.value.reads).toEqual([expect.objectContaining({ skill: 'funnels' })])
+        expect(resource.ok && resource.value.reads).toEqual([expect.objectContaining({ skill: 'audit' })])
+        expect(installed.ok && installed.value.skill.directory).toBe(path.join(dir, '.agents/skills/audit'))
+        expect(listed.ok && listed.value.skills.map((skill) => skill.name)).toEqual([
+            'funnels',
+            'audit',
+            'instrument-integration',
+        ])
+        expect(found.ok && found.value.skills.map((skill) => skill.name)).toEqual(['instrument-integration'])
+        expect(instrument.ok && instrument.value.skills).toEqual([
+            'posthog:instrument-audit',
+            'posthog:instrument-funnels',
+            'posthog:instrument-integration',
+        ])
     })
 
     it.each<[string, (library: SkillsLibrary) => Promise<SkillsResult<unknown>>, string, string]>([

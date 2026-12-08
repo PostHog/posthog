@@ -1,3 +1,5 @@
+import json
+import hashlib
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from typing import Any
@@ -19,14 +21,15 @@ from products.warehouse_sources.sources.sdk import (
     EndpointResource,
     OffsetPaginator,
     PaginatorConfig,
+    ParamLocation,
     RESTAPIConfig,
     ResumableSourceManager,
     SourceResponse,
+    _inject_param,
     frozen,
     make_tracked_session,
     rest_api_resource,
     schema_for_resource,
-    set_json_param,
 )
 
 
@@ -41,16 +44,16 @@ class PeecAIResumeConfig:
 class PeecAIDailyPaginator(OffsetPaginator):
     """Offset pages inside one-day windows, walked from the first day to the last."""
 
-    def __init__(self, first_day: date, last_day: date, total_path: str | None) -> None:
-        super().__init__(limit=DAILY_PAGE_SIZE, total_path=total_path, param_location="json")
+    def __init__(
+        self, first_day: date, last_day: date, total_path: str | None, param_location: ParamLocation = "json"
+    ) -> None:
+        super().__init__(limit=DAILY_PAGE_SIZE, total_path=total_path, param_location=param_location)
         self._day = min(first_day, last_day)
         self._last_day = last_day
 
     def _apply_window(self, request: Request) -> None:
-        if request.json is None:
-            request.json = {}
-        set_json_param(request.json, "start_date", self._day.isoformat())
-        set_json_param(request.json, "end_date", self._day.isoformat())
+        _inject_param(request, self.param_location, "start_date", self._day.isoformat())
+        _inject_param(request, self.param_location, "end_date", self._day.isoformat())
 
     def init_request(self, request: Request) -> None:
         super().init_request(request)
@@ -86,6 +89,11 @@ def _lift_ids(row: dict[str, Any], lifted_ids: dict[str, tuple[str, str]]) -> di
         nested = row.get(parent)
         lifted[column] = nested.get(key) if isinstance(nested, dict) else None
     return lifted
+
+
+def _add_row_hash(row: dict[str, Any], column: str, fields: tuple[str, ...]) -> dict[str, Any]:
+    payload = json.dumps([row.get(field) for field in fields], separators=(",", ":"), default=str)
+    return {**row, column: hashlib.sha256(payload.encode()).hexdigest()}
 
 
 def validate_credentials(config: PeecAISourceConfig, api_version: str) -> tuple[bool, str | None]:
@@ -161,7 +169,10 @@ def peec_ai_source(
     paginator: PaginatorConfig = "single_page"
     if definition.get("daily", False) and start_date is not None and end_date is not None:
         paginator = PeecAIDailyPaginator(
-            date.fromisoformat(start_date), date.fromisoformat(end_date), definition["total_path"]
+            date.fromisoformat(start_date),
+            date.fromisoformat(end_date),
+            definition["total_path"],
+            param_location="json" if method == "POST" else "query",
         )
     elif definition.get("paginated", True):
         paginator = {
@@ -173,8 +184,11 @@ def peec_ai_source(
 
     resource_config: EndpointResource = {"name": endpoint, "endpoint": endpoint_config}
     lifted_ids = definition.get("lifted_ids")
+    row_hash = definition.get("row_hash")
     if lifted_ids:
         resource_config["data_map"] = partial(_lift_ids, lifted_ids=lifted_ids)
+    elif row_hash:
+        resource_config["data_map"] = partial(_add_row_hash, column=row_hash[0], fields=row_hash[1])
     rest_config: RESTAPIConfig = {
         "client": {
             "base_url": f"{BASE_URL}/{api_version}/",

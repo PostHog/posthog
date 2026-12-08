@@ -20,7 +20,7 @@ from ee.api.vercel.crypto import decrypt_payload, encrypt_payload
 
 logger = structlog.get_logger(__name__)
 
-VERCEL_OAUTH_TOKEN_URL = "https://api.vercel.com/v2/oauth/access_token"
+_OAUTH_TOKEN_PATH = "/v2/oauth/access_token"
 INSTALLATION_TOKEN_CACHE_PREFIX = "vercel_installation_token:"
 INSTALLATION_TOKEN_CACHE_SALT = "vercel_installation_token"
 INSTALLATION_TOKEN_MAX_AGE_SECONDS = 3600
@@ -108,12 +108,10 @@ class VercelAPIClient:
         self,
         bearer_token: str | None,
         timeout: int = 30,
-        base_url: str = "https://api.vercel.com/v1",
         source: str = "integration",
-    ):
+    ) -> None:
         self.bearer_token = bearer_token
         self.timeout = timeout
-        self.base_url = base_url
         self.source = source
         self.session = requests.Session()
 
@@ -151,7 +149,7 @@ class VercelAPIClient:
     def _crud_operation(
         self,
         method: str,
-        url: str,
+        path: str,
         installation_id: str,
         success_msg: str,
         log_kwargs: dict[str, Any],
@@ -159,7 +157,7 @@ class VercelAPIClient:
         **request_kwargs,
     ) -> OperationResult:
         try:
-            self._request(method, url, installation_id=installation_id, **request_kwargs)
+            self._request(method, path, installation_id=installation_id, **request_kwargs)
             logger.info(success_msg, integration="vercel", **log_kwargs)
             return OperationResult(success=True, **result_kwargs)
         except APIError as e:
@@ -173,7 +171,7 @@ class VercelAPIClient:
     def _request(
         self,
         method: str,
-        url: str,
+        path: str,
         *,
         installation_id: str | None,
         json_body: dict[str, Any] | None = None,
@@ -187,7 +185,7 @@ class VercelAPIClient:
         try:
             response = vercel_request(
                 method,
-                url,
+                path,
                 source=self.source,
                 installation_id=installation_id,
                 headers=headers,
@@ -199,15 +197,15 @@ class VercelAPIClient:
             response.raise_for_status()
             return response
         except Timeout as e:
-            logger.exception("Request timeout", method=method, url=url, integration="vercel")
+            logger.exception("Request timeout", method=method, path=path, integration="vercel")
             raise APIError("Request timed out", detail=str(e))
         except HTTPError as e:
             status_code = e.response.status_code if e.response is not None else None
             detail = e.response.text[:500] if e.response is not None else str(e)
-            logger.exception("HTTP error", method=method, url=url, status_code=status_code, integration="vercel")
+            logger.exception("HTTP error", method=method, path=path, status_code=status_code, integration="vercel")
             raise APIError("HTTP error", status_code=status_code, detail=detail)
         except RequestException as e:
-            logger.exception("Network error", method=method, url=url, integration="vercel")
+            logger.exception("Network error", method=method, path=path, integration="vercel")
             raise APIError("Network error", detail=str(e))
 
     def create_experimentation_items(
@@ -216,10 +214,10 @@ class VercelAPIClient:
         if not items:
             raise ValueError("items list cannot be empty")
 
-        url = f"{self.base_url}/installations/{integration_config_id}/resources/{resource_id}/experimentation/items"
+        path = f"/v1/installations/{integration_config_id}/resources/{resource_id}/experimentation/items"
         return self._crud_operation(
             "POST",
-            url,
+            path,
             integration_config_id,
             "Successfully created experimentation items",
             {"integration_config_id": integration_config_id, "resource_id": resource_id, "item_count": len(items)},
@@ -233,10 +231,10 @@ class VercelAPIClient:
         if not data:
             raise ValueError("data dictionary cannot be empty")
 
-        url = f"{self.base_url}/installations/{integration_config_id}/resources/{resource_id}/experimentation/items/{item_id}"
+        path = f"/v1/installations/{integration_config_id}/resources/{resource_id}/experimentation/items/{item_id}"
         return self._crud_operation(
             "PATCH",
-            url,
+            path,
             integration_config_id,
             "Successfully updated experimentation item",
             {"integration_config_id": integration_config_id, "resource_id": resource_id, "item_id": item_id},
@@ -247,10 +245,10 @@ class VercelAPIClient:
     def delete_experimentation_item(
         self, integration_config_id: str, resource_id: str, item_id: str
     ) -> OperationResult:
-        url = f"{self.base_url}/installations/{integration_config_id}/resources/{resource_id}/experimentation/items/{item_id}"
+        path = f"/v1/installations/{integration_config_id}/resources/{resource_id}/experimentation/items/{item_id}"
         return self._crud_operation(
             "DELETE",
-            url,
+            path,
             integration_config_id,
             "Successfully deleted experimentation item",
             {"integration_config_id": integration_config_id, "resource_id": resource_id, "item_id": item_id},
@@ -293,7 +291,7 @@ class VercelAPIClient:
         secrets: list[dict[str, Any]] | None = None,
     ) -> OperationResult:
         """Register a resource on Vercel's side (upsert). Used after connectable account linking."""
-        url = f"{self.base_url}/installations/{integration_config_id}/resources/{resource_id}"
+        path = f"/v1/installations/{integration_config_id}/resources/{resource_id}"
         payload: dict[str, Any] = {
             "productId": product_id,
             "name": name,
@@ -304,7 +302,7 @@ class VercelAPIClient:
             payload["secrets"] = secrets
         return self._crud_operation(
             "PUT",
-            url,
+            path,
             integration_config_id,
             "Successfully imported resource to Vercel",
             {"integration_config_id": integration_config_id, "resource_id": resource_id},
@@ -316,10 +314,10 @@ class VercelAPIClient:
         self, integration_config_id: str, resource_id: str, secrets: list[dict[str, Any]]
     ) -> OperationResult:
         """Push updated secrets to Vercel for a resource."""
-        url = f"{self.base_url}/installations/{integration_config_id}/resources/{resource_id}/secrets"
+        path = f"/v1/installations/{integration_config_id}/resources/{resource_id}/secrets"
         return self._crud_operation(
             "PUT",
-            url,
+            path,
             integration_config_id,
             "Successfully updated resource secrets",
             {"integration_config_id": integration_config_id, "resource_id": resource_id},
@@ -341,7 +339,7 @@ class VercelAPIClient:
         try:
             response = self._request(
                 "POST",
-                "https://api.vercel.com/v2/oauth/access_token",
+                _OAUTH_TOKEN_PATH,
                 installation_id=None,
                 data=urlencode(
                     {
@@ -416,7 +414,7 @@ class VercelAPIClient:
         try:
             response = self._request(
                 "POST",
-                VERCEL_OAUTH_TOKEN_URL,
+                _OAUTH_TOKEN_PATH,
                 installation_id=installation_id,
                 data=urlencode({"grant_type": "client_credentials", "installation_id": installation_id}),
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
@@ -435,9 +433,7 @@ class VercelAPIClient:
         return InstallationToken(access_token=access_token, expires_in=expires_in)
 
     def get_installation_account(self, installation_id: str) -> dict[str, Any]:
-        response = self._request(
-            "GET", f"{self.base_url}/installations/{installation_id}/account", installation_id=installation_id
-        )
+        response = self._request("GET", f"/v1/installations/{installation_id}/account", installation_id=installation_id)
         return self._parse_json_response(response)
 
     def check_installation_active(self, installation_id: str) -> bool:
@@ -449,7 +445,7 @@ class VercelAPIClient:
         "definitely gone" from "can't tell".
         """
         try:
-            self._request("GET", f"{self.base_url}/installations/{installation_id}", installation_id=installation_id)
+            self._request("GET", f"/v1/installations/{installation_id}", installation_id=installation_id)
             return True
         except APIError as e:
             if e.status_code in (401, 403, 404):
@@ -474,7 +470,7 @@ class VercelAPIClient:
         try:
             response = self._request(
                 "POST",
-                f"{self.base_url}/integrations/sso/token",
+                f"/v1/integrations/sso/token",
                 installation_id=None,
                 data=urlencode(data),
                 headers={"Content-Type": "application/x-www-form-urlencoded"},

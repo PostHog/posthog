@@ -1,5 +1,3 @@
-import { LemonTag } from '@posthog/lemon-ui'
-
 import { LemonTableColumns } from 'lib/lemon-ui/LemonTable'
 
 import type {
@@ -97,18 +95,11 @@ export function tracesTableColumns({
             title: 'Latency',
             key: 'latency',
             align: 'right',
-            render: (_, { totals, costAndLatencyPartial, isSlow }) => (
-                <div className="flex items-center justify-end gap-1">
-                    {isSlow ? (
-                        <LemonTag type="warning" size="small">
-                            Slow
-                        </LemonTag>
-                    ) : null}
-                    <TotalValue
-                        value={totals.latencyMs !== null ? formatLatencyMs(totals.latencyMs) : null}
-                        partial={costAndLatencyPartial}
-                    />
-                </div>
+            render: (_, { totals, costAndLatencyPartial }) => (
+                <TotalValue
+                    value={totals.latencyMs !== null ? formatLatencyMs(totals.latencyMs) : null}
+                    partial={costAndLatencyPartial}
+                />
             ),
         },
         {

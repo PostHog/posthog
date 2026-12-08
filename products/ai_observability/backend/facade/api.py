@@ -48,8 +48,10 @@ from ..logic.evaluations.judge_preview import (
     run_judge_test,
 )
 from ..logic.evaluations.overview import (
+    attention_counts,
     evaluation_result,
     group_by_evaluation,
+    matches_attention,
     overview_totals,
     pass_rate_overview,
     rank_by_urgency,
@@ -214,12 +216,7 @@ from ..logic.traces.tree import TreeNode
 from ..logic.traces.turn import Turn, TurnSide, TurnSides, missing_reason, preview, shown, unread_reason
 from ..logic.traces.turn_queries import load_turn_sources
 from ..logic.traces.turn_sides import page_turn_sides
-from ..logic.traces.turn_timing import (
-    SLOW_TRACE_S as SLOW_TRACE_S,
-    SLOW_WAIT_MS,
-    TurnTiming,
-    turn_verdicts,
-)
+from ..logic.traces.turn_timing import TurnTiming, turn_verdicts
 from ..logic.traces.url_segments import (
     MalformedUrlSegmentError as MalformedUrlSegmentError,
     decode_url_segment as decode_url_segment,
@@ -324,7 +321,6 @@ def load_trace_list(
         items=_list_items(team, user, selection.window, page.positions, loaded),
         counts=_to_list_counts(read.counts) if cursor is None and read.counts is not None else None,
         next_cursor=next_cursor(page),
-        slow_after_ms=SLOW_WAIT_MS,
     )
 
 
@@ -652,7 +648,6 @@ def _to_list_counts(counts: SelectionCounts) -> contracts.TraceListCounts:
         total=counts.total,
         errors=counts.errors,
         feedback=counts.feedback,
-        slow=counts.slow,
         needs_review=counts.needs_review,
     )
 
@@ -935,7 +930,6 @@ def _to_list_item(trace: Trace, review: TraceReviewState) -> contracts.TraceList
         first_error=trace.first_error_text,
         tools_called=list(trace.tools_called),
         is_support_trace=trace.is_support_trace,
-        is_slow=trace.is_slow,
         review=_to_review_status(review) if review.review or review.queue else None,
     )
 
@@ -1352,11 +1346,15 @@ def evaluations_period(team: Team, date_from: str | None, date_to: str | None) -
 
 
 def get_evaluations_overview(
-    team: Team, user: User | None, evaluation_ids: Sequence[str], period: PeriodBounds
+    team: Team,
+    user: User | None,
+    evaluation_ids: Sequence[str],
+    period: PeriodBounds,
+    attention: contracts.AttentionFilter | None = None,
 ) -> contracts.EvaluationsOverview:
     """Each evaluation's results in the period, compared with the period of equal length before it, plus the
     totals the overview cards show. Two ClickHouse reads, unless the evaluations group into more rows than half a
-    page holds.
+    page holds. With `attention`, only the evaluations that need attention for that reason are listed and totaled.
 
     While the period still runs, the previous one stops at the same point, so a partial today is not compared with
     a full day."""
@@ -1377,6 +1375,10 @@ def get_evaluations_overview(
             for meta in metas
         ]
     )
+    # Whether an evaluation needs attention is only known from its results, so the whole scope is read first.
+    counts_by_reason = attention_counts(rows)
+    if attention is not None:
+        rows = [row for row in rows if matches_attention(row.attention_reasons, attention)]
     bucket_count = len(overview.buckets)
     return contracts.EvaluationsOverview(
         start=overview.start,
@@ -1388,6 +1390,7 @@ def get_evaluations_overview(
         evaluations=rows,
         totals=overview_totals(rows, bucket_count),
         pass_rate_overview=pass_rate_overview(rows),
+        attention_counts=counts_by_reason,
     )
 
 
@@ -1399,8 +1402,8 @@ def get_evaluation_runs(
     outcome: RunOutcome | None,
     limit: int,
 ) -> contracts.EvaluationRuns:
-    """Raises `NoPassingRuleError` for an outcome filter on an evaluation without a passing rule."""
-    if outcome is not None and load_evaluation_meta(team.pk, evaluation_id).kind != "pass_rate":
+    """Raises `NoPassingRuleError` for a passed or failed filter on an evaluation without a passing rule."""
+    if outcome in ("passed", "failed") and load_evaluation_meta(team.pk, evaluation_id).kind != "pass_rate":
         raise NoPassingRuleError(evaluation_id)
     pass_rules = build_pass_rules(team.pk, [evaluation_id])
     return contracts.EvaluationRuns(results=load_runs(team, user, evaluation_id, period, pass_rules, outcome, limit))

@@ -84,7 +84,7 @@ class HoneybadgerSource(ResumableSource[HoneybadgerSourceConfig, HoneybadgerResu
             category=DataWarehouseSourceCategory.ENGINEERING___MONITORING,
             label="Honeybadger",
             releaseStatus=ReleaseStatus.GA,
-            caption="""Enter your Honeybadger personal authentication token to pull your error monitoring data (projects, environments, errors, occurrences, affected users, comments, deployments, uptime checks and their results, outages, check-ins, status pages, alarm history, reports, teams, and account users) into the PostHog Data warehouse.
+            caption="""Enter your Honeybadger personal authentication token to pull your error monitoring data (projects, environments, errors, occurrences, affected users, comments, deployments, uptime checks and their results, outages, check-ins, status pages, alarms and their history, reports, teams and their members, and account users) into the PostHog Data warehouse.
 
 You can find your personal authentication token on your [Honeybadger profile page](https://app.honeybadger.io/users/edit).
 
@@ -156,6 +156,8 @@ Note that Honeybadger's API is limited to 360 requests per hour, so large backfi
                     "Comments on each error. Fetched per fault with no time filter, so every sync is slow "
                     "against Honeybadger's 360 requests/hour limit"
                 )
+            if endpoint == "alarms":
+                return "Honeybadger Insights alarm definitions per project, with each alarm's current state"
             if endpoint == "alarm_history":
                 return "State changes of each Honeybadger Insights alarm"
             if endpoint == "notices_per_day":
@@ -167,6 +169,8 @@ Note that Honeybadger's API is limited to 360 requests per hour, so large backfi
                 return "Error counts per error class and project over the last 30 days. Each sync replaces the table"
             if endpoint == "status_pages":
                 return "Status pages of each Honeybadger account, with the sites and check-ins each page shows"
+            if endpoint == "teams":
+                return "Honeybadger teams across every account the token can access, with their members and projects"
             if endpoint == "team_members":
                 return "Members of each Honeybadger team. Listing members can need team admin rights"
             if endpoint == "account_users":
