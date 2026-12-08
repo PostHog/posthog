@@ -541,7 +541,9 @@ class MessageTemplateSerializer(serializers.Serializer):
             previous_email = stored_email if isinstance(stored_email, dict) else None
             # A document without html comes from an agent writing in the email editor's format, and is rendered
             # here the way the editor would save it.
-            rendered_from_document = render_document_email(email, previous_email, error_key="content")
+            rendered_from_document = render_document_email(
+                email, previous_email, error_key="content", team_id=self.context["team_id"]
+            )
             if not rendered_from_document:
                 drop_stale_email_document(email, previous_email)
         # Programmatically authored templates often supply html without a design, which the
@@ -1784,7 +1786,7 @@ class MessageTemplatesViewSet(
                 )
 
             # The rendered html matches the document, so the serializer keeps both as they are.
-            edited = edit_document_email(email, operations)
+            edited = edit_document_email(email, operations, team_id=self.team_id)
             if edited is not None:
                 email.update(html=edited.html, text=edited.text, design=edited.design)
             else:

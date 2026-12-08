@@ -9,6 +9,8 @@ from products.messaging.backend.facade.api import EmailDocumentRenderError
 from products.messaging.backend.facade.testing import fake_render_email_document
 from products.workflows.backend.max_tools import CreateMessageTemplateTool
 
+from ee.hogai.chat_agent.schema_generator.parsers import PydanticOutputParserException
+
 VALID_DOC: dict[str, Any] = {
     "type": "doc",
     "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Hi"}]}],
@@ -52,3 +54,12 @@ class TestCreateMessageTemplateTool(BaseTest):
     def test_a_renderer_fault_is_not_retried_with_the_model(self, _renderer) -> None:
         with self.assertRaises(EmailDocumentRenderError):
             self._run([_reply(VALID_DOC)])
+
+    @patch(RENDERER, side_effect=fake_render_email_document)
+    def test_a_draft_failing_every_try_is_left_out_of_the_raised_error(self, _renderer) -> None:
+        invalid = _reply({"type": "doc", "content": [], "attrs": {"page": {"previewText": "Private draft copy"}}})
+
+        with self.assertRaises(PydanticOutputParserException) as raised:
+            self._run([invalid] * 3)
+
+        assert "Private draft copy" not in str(raised.exception)

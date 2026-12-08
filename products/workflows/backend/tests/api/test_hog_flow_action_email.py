@@ -1,3 +1,4 @@
+import time
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any, cast
@@ -13,6 +14,8 @@ from rest_framework import serializers
 
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
+from products.messaging.backend import email_document
+from products.messaging.backend.email_document import MAX_CONCURRENT_RENDERS_PER_PROJECT
 from products.messaging.backend.facade.api import UnlayerRenderError
 from products.messaging.backend.facade.testing import (
     EMAIL_DOCUMENT_RENDERER,
@@ -311,7 +314,7 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         steps: list[str] = []
         new_doc = {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": "Later"}]}]}
 
-        def render(doc):
+        def render(doc, **kwargs):
             steps.append("render")
             return fake_render_email_document(doc)
 
@@ -354,6 +357,34 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         response = self._patch_email(create.json()["id"], {"operations": [operation] * count})
 
         assert response.status_code == status, response.json()
+
+    @parameterized.expand([("document_to_render", False, 429), ("saved_by_the_editor_with_html", True, 201)])
+    def test_a_project_running_its_most_renders_refuses_only_saves_that_render(self, _name, with_html, status):
+        step = _document_step("email_1", AGENT_DOC)
+        if with_html:
+            step["config"]["inputs"]["email"]["value"]["html"] = "<p>Hi</p>"
+        slots = email_document._PROJECT_RENDER_LIMIT
+        key = f"email_document:render:per-project:{self.team.id}"
+        slots.redis_client.zadd(
+            key, {f"running-{i}": time.time() + 60 for i in range(MAX_CONCURRENT_RENDERS_PER_PROJECT)}
+        )
+        self.addCleanup(slots.redis_client.delete, key)
+
+        with patch.object(slots, "retry_timeout", 0):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows",
+                {
+                    "name": "One document",
+                    "status": "draft",
+                    "actions": [_trigger_action(), step],
+                    "edges": [{"from": "trigger_node", "to": "email_1", "type": "continue"}],
+                },
+            )
+
+        assert response.status_code == status, response.json()
+        if status == 429:
+            assert response.headers["Retry-After"] == str(email_document.RENDER_SLOT_RETRY_AFTER_SECONDS)
+            assert not HogFlow.objects.filter(team=self.team).exists()
 
     @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
     def test_a_document_edit_rendering_past_the_size_budget_is_refused(self, _renderer):
@@ -857,13 +888,13 @@ class TestPrerenderEmailDocuments(SimpleTestCase):
     def test_identical_documents_render_once(self, renderer) -> None:
         steps = [_document_step(f"email_{i}", AGENT_DOC) for i in range(MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE + 5)]
 
-        assert len(_prerender_email_documents(None, steps, from_draft=False)) == 1
+        assert len(_prerender_email_documents(None, steps, from_draft=False, team_id=1)) == 1
         assert renderer.call_count == 1
 
     def test_renders_stop_once_the_saves_time_budget_is_spent(self, renderer) -> None:
         with patch(f"{HOG_FLOW_VIEWS}.EMAIL_RENDER_SECONDS_PER_SAVE", -1):
             with self.assertRaises(serializers.ValidationError):
-                _prerender_email_documents(None, [_document_step("email_1", AGENT_DOC)], from_draft=False)
+                _prerender_email_documents(None, [_document_step("email_1", AGENT_DOC)], from_draft=False, team_id=1)
         renderer.assert_not_called()
 
     def test_prerenders_stop_once_their_size_budget_is_spent(self, renderer) -> None:
@@ -873,20 +904,20 @@ class TestPrerenderEmailDocuments(SimpleTestCase):
         ]
         with patch(f"{HOG_FLOW_VIEWS}.MAX_RENDERED_EMAIL_BYTES_PER_SAVE", 10):
             with self.assertRaises(serializers.ValidationError):
-                _prerender_email_documents(None, steps, from_draft=False)
+                _prerender_email_documents(None, steps, from_draft=False, team_id=1)
         assert renderer.call_count == 1
 
     def test_a_template_email_step_with_malformed_inputs_is_skipped(self, renderer) -> None:
         step = {"id": "email_1", "type": "function", "config": {"template_id": "template-email", "inputs": "x"}}
 
-        assert _prerender_email_documents(None, [step], from_draft=False) == {}
+        assert _prerender_email_documents(None, [step], from_draft=False, team_id=1) == {}
         renderer.assert_not_called()
 
     def test_a_function_step_running_the_email_template_is_rendered(self, renderer) -> None:
         step = _document_step("email_1", AGENT_DOC)
         step["type"] = "function"
 
-        ((rendered, _size),) = _prerender_email_documents(None, [step], from_draft=False).values()
+        ((rendered, _size),) = _prerender_email_documents(None, [step], from_draft=False, team_id=1).values()
         assert rendered["html"] == fake_render_email_document(AGENT_DOC).html
 
     def test_a_stored_step_with_malformed_inputs_has_no_stored_sender(self, _renderer) -> None:
@@ -899,7 +930,7 @@ class TestPrerenderEmailDocuments(SimpleTestCase):
         step["id"] = ["not", "an", "id"]
         workflow = SimpleNamespace(actions=[_email_action(), {**_email_action(), "id": ["x"]}], draft=None)
 
-        assert len(_prerender_email_documents(workflow, [step], from_draft=False)) == 1
+        assert len(_prerender_email_documents(workflow, [step], from_draft=False, team_id=1)) == 1
 
     def test_too_many_documents_are_refused_before_rendering_past_the_cap(self, renderer) -> None:
         steps = [
@@ -908,7 +939,7 @@ class TestPrerenderEmailDocuments(SimpleTestCase):
         ]
 
         with self.assertRaises(serializers.ValidationError):
-            _prerender_email_documents(None, steps, from_draft=False)
+            _prerender_email_documents(None, steps, from_draft=False, team_id=1)
         renderer.assert_not_called()
 
     def test_a_document_too_deep_to_copy_is_refused_before_rendering(self, renderer) -> None:
@@ -918,7 +949,7 @@ class TestPrerenderEmailDocuments(SimpleTestCase):
 
         with self.assertRaises(serializers.ValidationError):
             _prerender_email_documents(
-                None, [_document_step("email_1", {"type": "doc", "content": [node]})], from_draft=False
+                None, [_document_step("email_1", {"type": "doc", "content": [node]})], from_draft=False, team_id=1
             )
         renderer.assert_not_called()
 
