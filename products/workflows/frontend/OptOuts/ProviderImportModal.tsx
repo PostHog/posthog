@@ -3,7 +3,6 @@ import { useActions, useMountedLogic, useValues } from 'kea'
 import { IconArrowLeft, IconChevronRight } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonModal, LemonTag, Spinner } from '@posthog/lemon-ui'
 
-import { AccessDenied } from 'lib/components/AccessDenied'
 import { organizationLogic } from 'scenes/organizationLogic'
 
 import type { ImportProviderOptionApi } from 'products/messaging/frontend/generated/api.schemas'
@@ -117,7 +116,11 @@ function SelectedProvider({
                 <>
                     {/* Draft workflows store no Customer.io key, so the automation import needs no admin. */}
                     {showsAutomationImport && <CustomerIOAutomationsImportItem />}
-                    <AccessDenied object="Customer.io integration" inline />
+                    <LemonBanner type="info">
+                        {showsAutomationImport
+                            ? 'Only organization admins can run the other Customer.io imports, because they keep your Customer.io API key. Ask an admin in your organization to run them.'
+                            : 'Only organization admins can import from Customer.io, because the import keeps your Customer.io API key. Ask an admin in your organization to run it.'}
+                    </LemonBanner>
                 </>
             ) : isCustomerIO ? (
                 <CustomerIOImportSteps provider={provider} setupNextStep={setupNextStep} />
@@ -185,8 +188,10 @@ export function ProviderImportModal({
                 title={title}
                 description={
                     isCustomerIO
-                        ? showsAutomationImport && isAdminOrOwner === false
-                            ? 'Import automations from Customer.io as draft workflows.'
+                        ? isAdminOrOwner === false
+                            ? showsAutomationImport
+                                ? 'Import automations from Customer.io as draft workflows.'
+                                : undefined
                             : `Import ${customerIOImports.slice(0, -1).join(', ')} and ${customerIOImports.at(-1)} from Customer.io.`
                         : selectedProvider
                           ? undefined
