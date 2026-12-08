@@ -275,7 +275,7 @@ def build_scout_slack_message(emission: SignalScoutEmission) -> tuple[list[dict]
             "elements": [
                 {
                     "type": "button",
-                    "text": {"type": "plain_text", "text": "View signal in PostHog"},
+                    "text": {"type": "plain_text", "text": "View signal"},
                     "url": finding_url,
                 }
             ],
