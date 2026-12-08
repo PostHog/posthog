@@ -33,6 +33,9 @@ So check what changed in PostHog, and the person's distinct ID and properties, b
 
 When the flag is off, that's the cause. Go to Step 4.
 Ask the user for the affected person's distinct ID when you don't have it.
+Check `aggregation_group_type_index` on `filters` and on each condition. When it's set, the condition matches groups of that type, not people.
+For those conditions, find the group type's name with `groups-types-list` and ask the user for the group's key.
+Pass both to either tool below as `groups`, for example `{"company": "acme"}`. Without `groups`, a group condition never matches, so the flag can look broken when it isn't.
 
 - `feature-flags-test-evaluation-create` returns what one person gets now, the condition that matched, and the person properties it used.
   Pass `timestamp` to see how the flag evaluated for them when it last worked.
