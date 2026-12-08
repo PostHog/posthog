@@ -2873,6 +2873,14 @@ describe("CodexAppServerAgent", () => {
       turnCompletes: ["cancelled"],
     },
     {
+      scenario: "fails the turn when another session opens during the fork",
+      fork: "new session",
+      continuationRejected: false,
+      outcome: "rejects",
+      turnStarts: 1,
+      turnCompletes: [],
+    },
+    {
       scenario: "fails the turn when the session closes during the fork",
       fork: "closed",
       continuationRejected: false,
@@ -3045,6 +3053,7 @@ describe("CodexAppServerAgent", () => {
       };
       let forkPath = "";
       let forkHasGoal = false;
+      let threadStarts = 0;
       let clearDone = false;
       let releaseClear = () => {};
       const clearGate = new Promise<void>((resolve) => {
@@ -3060,7 +3069,10 @@ describe("CodexAppServerAgent", () => {
           await refreshGate;
           return {};
         },
-        "thread/start": { thread: { id: threadId, path: rolloutPath } },
+        "thread/start": () =>
+          ++threadStarts === 1
+            ? { thread: { id: threadId, path: rolloutPath } }
+            : { thread: { id: otherId } },
         "thread/goal/get": async (params: { threadId: string }) => {
           if (fork === "goal lookup hangs") return new Promise(() => {});
           if (fork === "goal lookup cancelled") {
@@ -3135,6 +3147,11 @@ describe("CodexAppServerAgent", () => {
             await agent?.cancel({ sessionId: threadId });
           }
           if (fork === "closed") await agent?.closeSession();
+          if (fork === "new session") {
+            await agent?.newSession({
+              cwd: "/r",
+            } as unknown as NewSessionRequest);
+          }
           if (fork === "stalls") return new Promise(() => {});
           if (fork === "times out") {
             vi.advanceTimersByTime(600_000);
@@ -3327,7 +3344,7 @@ describe("CodexAppServerAgent", () => {
         stub.requests
           .filter((r) => r.method === "thread/delete")
           .map((r) => r.params);
-      if (fork === "cancelled" || fork === "closed") {
+      if (["cancelled", "closed", "new session"].includes(fork)) {
         const copyId = path.basename(forkPath).slice(-42, -6);
         await vi.waitFor(() =>
           expect(deletes()).toEqual([
