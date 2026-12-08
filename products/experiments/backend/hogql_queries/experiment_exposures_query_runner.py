@@ -76,7 +76,7 @@ from products.experiments.backend.health.checks.srm import (
     segments_first_exposed_after,
 )
 from products.experiments.backend.health.checks.zero_exposures import (
-    FLAG_CALLS_WINDOW_DAYS,
+    FLAG_CALLS_WINDOW_HOURS,
     reads_exposed_without_test_account_filter,
     reads_flag_calls_by_library,
 )
@@ -142,6 +142,17 @@ HEALTH_QUERY_TIMEOUT_SECONDS = 60
 # The page recalculates the exposures on a forced refresh, and on every entry while few users are exposed. The queries
 # that explain a finding must not repeat their scan each time.
 HEALTH_QUERY_CACHE_SECONDS = 60 * 60
+# The properties that the scan of the flag's calls reads. One that the reader can't access reads as empty, which would
+# name a wrong cause, so the scan doesn't run then.
+_FLAG_CALLS_SCANNED_PROPERTIES = frozenset(
+    {
+        "$lib",
+        "$lib_version",
+        "$feature_flag_config_version",
+        "$feature_flag_rule_id",
+        "$feature_flag_reason_code",
+    }
+)
 # Most exposure health checks read the flag's calls and the exposure events. A warehouse has neither.
 NOT_ON_WAREHOUSE_NATIVE = "Couldn't check because the exposures come from a warehouse, which isn't supported yet"
 
@@ -509,7 +520,12 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         # On a rule, `zero_exposures` names most causes from the flag's calls by SDK version. The scan comes before the
         # count without the test account filter, which `zero_exposures` asks for only once the calls show that the
         # rule answered them.
-        if ExperimentHealthCheckKey.ZERO_EXPOSURES in runs and reads_flag_calls_by_library(context):
+        if (
+            ExperimentHealthCheckKey.ZERO_EXPOSURES in runs
+            and reads_flag_calls_by_library(context)
+            and reader_access is not None
+            and not reader_access.denied_event_properties & _FLAG_CALLS_SCANNED_PROPERTIES
+        ):
             exposures = replace(exposures, flag_calls_by_library=self._flag_calls_by_library())
             context = replace(context, exposures=exposures)
         if exposures.filters_test_accounts and (
@@ -595,7 +611,7 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         if rule is None or rule.rule_id is None or start_date is None:
             return None
         window_end = min(timezone.now(), self.experiment.end_date or timezone.now())
-        window_start = max(start_date, window_end - timedelta(days=FLAG_CALLS_WINDOW_DAYS))
+        window_start = max(start_date, window_end - timedelta(hours=FLAG_CALLS_WINDOW_HOURS))
         cache_key = self._health_query_cache_key(
             "flag_calls_by_library", {"rule_id": rule.rule_id, "flag_key": self.feature_flag_key}
         )
@@ -604,8 +620,9 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             return None if cached["calls"] is None else tuple(LibraryFlagCalls(**row) for row in cached["calls"])
         flag_calls = FlagCalls.of(self.team)
         # A call carries the rule ID of whichever rule answered it, and none when no rule did, so the config version
-        # and the reason code also mark an SDK version that reads flags with rules. The SDK versions that read rules
-        # sort first, so that the limit never drops the calls that rule out the SDK cause.
+        # and the reason code also mark an SDK version that reads flags with rules. The SDK versions whose calls the
+        # rule answered sort first, then those that read rules, so that the limit drops neither the calls that name a
+        # rule cause nor those that rule out the SDK cause.
         query = parse_select(
             """
             SELECT
@@ -631,7 +648,7 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
                     AND timestamp >= {window_start} AND timestamp < {window_end}
             )
             GROUP BY library, version
-            ORDER BY calls_reading_rules > 0 DESC, calls DESC
+            ORDER BY rule_calls > 0 DESC, calls_reading_rules > 0 DESC, calls DESC
             LIMIT 100
             """,
             placeholders={

@@ -3,6 +3,7 @@ from typing import Any, cast
 
 import time_machine
 from posthog.test.base import _create_event, _create_flag_evaluations, _create_person, flush_persons_and_events
+from unittest.mock import patch
 
 from django.test import override_settings
 from django.utils import timezone
@@ -22,6 +23,7 @@ from posthog.schema import (
     ExperimentQueryResponse,
 )
 
+from products.access_control.backend.facade.contracts import RestrictedPropertyNames
 from products.experiments.backend.facade.enums import PrecomputeSkipReason
 from products.experiments.backend.health.skips import NOT_ON_FLAG_RULE
 from products.experiments.backend.hogql_queries.experiment_exposures_query_runner import ExperimentExposuresQueryRunner
@@ -328,6 +330,15 @@ class TestRuleLinkedExperiment(ExperimentQueryRunnerBaseTest):
                 "flag_evaluations",
                 "calls_not_counted",
             ),
+            (
+                "rule_id_hidden_from_the_reader",
+                LINKED_RULE,
+                {"$feature_flag_config_version": 2, "$feature_flag_reason_code": "experiment_split"},
+                False,
+                "events",
+                None,
+                frozenset({"$feature_flag_rule_id"}),
+            ),
         ]
     )
     @time_machine.travel("2020-01-03T12:00:00Z", tick=False)
@@ -338,7 +349,8 @@ class TestRuleLinkedExperiment(ExperimentQueryRunnerBaseTest):
         rule_properties: dict[str, Any],
         ended: bool,
         store: str,
-        subcode: str,
+        subcode: str | None,
+        denied: frozenset[str] = frozenset(),
     ) -> None:
         experiment = self._create_rule_linked_experiment(start_date=timezone.now() - timedelta(days=2))
         experiment.end_date = timezone.now() - timedelta(minutes=30) if ended else None
@@ -367,13 +379,18 @@ class TestRuleLinkedExperiment(ExperimentQueryRunnerBaseTest):
                 )
         flush_persons_and_events()
 
-        response = cast(
-            ExperimentExposureQueryResponse,
-            ExperimentExposuresQueryRunner(query=self._exposure_query(experiment), team=self.team).calculate(),
-        )
+        # A property that the reader can't access reads as empty, so the scan would name a wrong cause.
+        with patch(
+            "products.experiments.backend.hogql_queries.experiment_exposures_query_runner.split_restricted_property_names",
+            return_value=RestrictedPropertyNames(event=denied, person=frozenset()),
+        ):
+            response = cast(
+                ExperimentExposureQueryResponse,
+                ExperimentExposuresQueryRunner(query=self._exposure_query(experiment), team=self.team).calculate(),
+            )
 
         [finding] = [finding for finding in response.health_findings or [] if finding.code == "zero_exposures"]
-        assert (finding.subcode, finding.evidence["flag_calls"]) == (subcode, 3)
+        assert (finding.subcode, finding.evidence.get("flag_calls")) == (subcode, None if denied else 3)
 
     @parameterized.expand(
         [

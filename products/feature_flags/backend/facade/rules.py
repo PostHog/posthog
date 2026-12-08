@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from products.feature_flags.backend.facade.config import ConfigFormatError, detect_config_format, experiment_rule_paused
+from products.feature_flags.backend.facade.config import ConfigFormatError, detect_config_format
 
 EXPERIMENT_RULE_TYPE = "experiment"
 
@@ -187,6 +187,9 @@ def experiment_rule_from_snapshot(snapshot: object) -> ExperimentRuleConfig:
     rollout_percentage = rule.get("rollout_percentage")
     if not _is_number(rollout_percentage):
         raise ExperimentRuleError(f"The experiment rule {rule_id} has no rollout percentage")
+    paused = rule.get("paused")
+    if not isinstance(paused, bool):
+        raise ExperimentRuleError(f"The experiment rule {rule_id} has no paused state")
     return ExperimentRuleConfig(
         variants=[_v1_variant(variant, rule_id) for variant in variants],
         rollout_percentage=rollout_percentage,
@@ -194,7 +197,7 @@ def experiment_rule_from_snapshot(snapshot: object) -> ExperimentRuleConfig:
         holdout=_rule_local_holdout(rule.get("holdout"), rule_id),
         rule_id=rule_id,
         flag_key=flag_key,
-        paused=experiment_rule_paused(rule),
+        paused=paused,
     )
 
 

@@ -23,9 +23,24 @@ describe('zeroExposureCause', () => {
             label: 'Rule paused',
         },
         {
-            name: 'an SDK without rule support names it',
+            name: 'SDKs that send no rule exposures name it',
             findings: [finding('zero_exposures', 'sdk_without_rule_support')],
-            label: 'SDKs without rule support',
+            label: 'No rule exposures from the SDKs',
+        },
+        {
+            name: 'a rule changed to another type names the type change',
+            findings: [finding('rule_changed_since_launch', 'rule_type_changed')],
+            label: 'Rule type changed',
+        },
+        {
+            name: 'a changed split leaves the rule serving, so it is no cause',
+            findings: [finding('rule_changed_since_launch', 'split_changed')],
+            label: null,
+        },
+        {
+            name: 'a billing limit stays the cause next to a changed split',
+            findings: [finding('rule_changed_since_launch', 'split_changed'), finding('feature_flags_billing_limit')],
+            label: 'Feature flags billing limit reached',
         },
         { name: 'no cause finding', findings: [finding('no_metric')], label: null },
     ])('$name', ({ findings, label }) => {

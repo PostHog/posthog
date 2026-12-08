@@ -40,12 +40,7 @@ from posthog.dataclasses import frozen
 from posthog.models.property.property import SEMVER_OPERATORS, STRING_PREFIX_SUFFIX_OPERATORS
 from posthog.models.property.relative_date import determine_parsed_date_for_property_matching
 
-from products.feature_flags.backend.facade.config import (
-    FlagReturnType,
-    RuleType,
-    detect_config_format,
-    experiment_rule_paused,
-)
+from products.feature_flags.backend.facade.config import FlagReturnType, RuleType, detect_config_format
 from products.feature_flags.backend.types import PropertyFilterType
 
 MAX_RULES = 100
@@ -394,7 +389,7 @@ def _validate_rule(
         rollout_percentage=rollout,
         on_rollout_miss=rule["on_rollout_miss"] if rollout is not None else None,
         seed=rule["seed"] if rollout is not None else None,
-        paused=experiment_rule_paused(rule),
+        paused=rule.get("paused", False),
         variants=variants,
         holdout=holdout,
     )

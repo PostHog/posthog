@@ -266,6 +266,12 @@ class TestZeroExposures(TestCase):
                 RULE_NOT_MATCHED,
                 True,
             ),
+            (
+                "rule_rolled_out_to_nobody",
+                {"calls": (OTHER_RULE_CALLS,), "rule_now": replace(RULE, rollout_percentage=0)},
+                RULE_NOT_MATCHED,
+                True,
+            ),
             ("rule_paused", {"rule_now": PAUSED_RULE}, RULE_PAUSED, False),
             (
                 "rule_paused_and_not_called",
@@ -314,6 +320,7 @@ class TestZeroExposures(TestCase):
             now=ctx_changes.pop("rule_now", RULE),
             flag_key="checkout-test",
             flag_deleted=ctx_changes.pop("flag_deleted", False),
+            history_readable=True,
         )
         ctx = replace(
             RUNNING_CONTEXT,
@@ -339,6 +346,11 @@ class TestZeroExposures(TestCase):
             self.assertEqual(outcome.actions, () if ctx.has_ended else (Action.SHOW_SETUP_CODE,))
         if outcome.reason == TEST_ACCOUNT_FILTER:
             self.assertIn("the experiment's rule may target only your team", outcome.detail)
+        if expected == RULE_NOT_MATCHED:
+            self.assertEqual(
+                "rollout of 0%" in outcome.title, rule.now is not None and rule.now.rollout_percentage == 0
+            )
+            self.assertEqual("such as posthog-ios 3.2.0." in outcome.detail, OLD_SDK_CALLS in calls)
 
     @parameterized.expand(
         [

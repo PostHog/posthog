@@ -47,8 +47,9 @@ TEST_ACCOUNT_FILTER = "test_account_filter"
 
 REPORTED_BY_RULE_CHANGES = "The feature flag rule changes check reports why no users are exposed"
 
-# The exposure query scans the flag's calls of this last part of the run, which bounds the cost of the scan.
-FLAG_CALLS_WINDOW_DAYS = 7
+# The exposure query scans the flag's calls of this last part of the run, which bounds the cost of the scan. No user
+# was exposed during the whole run, so the latest calls name the cause as well as older ones.
+FLAG_CALLS_WINDOW_HOURS = 24
 _LIBRARIES_NAMED = 3
 # posthog-js names itself `web` in `$lib`, which readers don't know as an SDK.
 _LIBRARY_NAMES = {"web": "posthog-js"}
@@ -338,7 +339,13 @@ def _rule_cause_from_calls(
     if not calls_reading_rules:
         return _sdk_without_rule_support(calls, flag_key, unit, ended=ended, evidence=evidence)
     if not rule_calls:
-        return _rule_not_matched(flag_key, unit, ended=ended, evidence=evidence)
+        rule_now = ctx.rule_since_launch.now if ctx.rule_since_launch is not None else None
+        # After the end the flag often holds the shipped decision, so a rollout of 0% then may come after the run.
+        rollout_off = not ended and rule_now is not None and rule_now.rollout_percentage == 0
+        without_rules = [library for library in calls if not library.calls_reading_rules]
+        return _rule_not_matched(
+            flag_key, unit, ended=ended, rollout_off=rollout_off, without_rules=without_rules, evidence=evidence
+        )
     if rule_paused_calls == rule_calls:
         # A running experiment whose rule isn't paused now was resumed after these calls.
         return (
@@ -405,24 +412,26 @@ def _sdk_without_rule_support(
 ) -> ExperimentHealthFinding:
     libraries = ", ".join(_library_name(library) for library in calls[:_LIBRARIES_NAMED])
     evidence["libraries"] = libraries
+    # The calls show which SDK versions send rule details, not whether a user got a variant.
     counted_events = (
-        "An experiment on a feature flag rule counts only the exposure events that an SDK version that reads flags "
-        "with rules sends."
+        "An SDK version can serve the rule's variants without sending these events, and an experiment on a feature "
+        "flag rule counts only the exposure events that carry the rule's ID."
     )
     if ended:
-        title = f"No {unit}s exposed: the SDKs that called the flag don't read flags with rules"
+        title = f"No {unit}s exposed: the SDKs that called the flag sent no exposure events for rules"
         detail = (
             f"No {unit}s were exposed while the experiment ran. PostHog recorded calls of the feature flag "
-            f'"{flag_key}" in the last {FLAG_CALLS_WINDOW_DAYS} days of the experiment, but none came from an SDK '
-            f"version that reads flags with rules. Most calls came from {libraries}. {counted_events}"
+            f'"{flag_key}" in the last {FLAG_CALLS_WINDOW_HOURS} hours of the experiment, but none came from an SDK '
+            f"version that sends exposure events for feature flag rules. Most calls came from {libraries}. "
+            f"{counted_events}"
         )
     else:
-        title = f"No {unit}s exposed: the SDKs that call the flag don't read flags with rules"
+        title = f"No {unit}s exposed: the SDKs that call the flag send no exposure events for rules"
         detail = (
-            f'PostHog recorded calls of the feature flag "{flag_key}" in the last {FLAG_CALLS_WINDOW_DAYS} days, but '
-            f"none came from an SDK version that reads flags with rules. Most calls came from {libraries}. "
-            f"{counted_events} Upgrade the PostHog SDKs that read this flag to a version that supports feature flag "
-            "rules."
+            f'PostHog recorded calls of the feature flag "{flag_key}" in the last {FLAG_CALLS_WINDOW_HOURS} hours, but '
+            f"none came from an SDK version that sends exposure events for feature flag rules. Most calls came from "
+            f"{libraries}. {counted_events} Upgrade the PostHog SDKs that read this flag to a version that sends "
+            "exposure events for feature flag rules."
         )
     # Info after the end, because no change to the code can expose more users then, so the finding only explains the
     # empty results.
@@ -437,23 +446,44 @@ def _sdk_without_rule_support(
 
 
 def _rule_not_matched(
-    flag_key: str, unit: str, *, ended: bool, evidence: dict[str, int | str]
+    flag_key: str,
+    unit: str,
+    *,
+    ended: bool,
+    rollout_off: bool,
+    without_rules: list[LibraryFlagCalls],
+    evidence: dict[str, int | str],
 ) -> ExperimentHealthFinding:
+    # Calls from these SDK versions carry no rule ID, so the experiment's rule may have answered them unseen.
+    sdks = ""
+    if without_rules:
+        names = ", ".join(_library_name(library) for library in without_rules[:_LIBRARIES_NAMED])
+        sdks = (
+            f" Some calls came from SDK versions that send no exposure events for feature flag rules, such as {names}."
+        )
+        if not ended:
+            sdks += f" If your {unit}s use these, upgrade them."
     if ended:
         title = f"No {unit}s exposed: the experiment's rule answered none of the flag's calls"
         detail = (
             f"No {unit}s were exposed while the experiment ran. PostHog recorded calls of the feature flag "
-            f'"{flag_key}" in the last {FLAG_CALLS_WINDOW_DAYS} days of the experiment from SDKs that read flags with '
-            "rules, but the experiment's rule answered none of them. Another rule of the flag answered them, or no "
-            "rule did."
+            f'"{flag_key}" in the last {FLAG_CALLS_WINDOW_HOURS} hours of the experiment from SDKs that send exposure '
+            "events for feature flag rules, but the experiment's rule answered none of them. Another rule of the flag "
+            f"answered them, or no rule did.{sdks}"
+        )
+    elif rollout_off:
+        title = f"No {unit}s exposed: the experiment's rule has a rollout of 0%"
+        detail = (
+            f'The experiment\'s rule on the feature flag "{flag_key}" enrolls none of the {unit}s that it targets, so '
+            f"their calls go on to the rules after it. Raise the rule's rollout percentage to expose {unit}s.{sdks}"
         )
     else:
         title = f"No {unit}s exposed: the experiment's rule answers none of the flag's calls"
         detail = (
-            f'PostHog recorded calls of the feature flag "{flag_key}" in the last {FLAG_CALLS_WINDOW_DAYS} days from '
-            "SDKs that read flags with rules, but the experiment's rule answered none of them. Another rule of the "
-            f"flag answered them, or no rule did. Check that the experiment's rule targets your {unit}s and that no "
-            "rule before it serves them first."
+            f'PostHog recorded calls of the feature flag "{flag_key}" in the last {FLAG_CALLS_WINDOW_HOURS} hours from '
+            "SDKs that send exposure events for feature flag rules, but the experiment's rule answered none of them. "
+            f"Another rule of the flag answered them, or no rule did. Check that the experiment's rule targets your "
+            f"{unit}s and that no rule before it serves them first.{sdks}"
         )
     return _rule_finding(RULE_NOT_MATCHED, title, detail, ended=ended, evidence=evidence)
 
@@ -463,7 +493,7 @@ def _rule_paused(flag_key: str, unit: str, *, ended: bool, evidence: dict[str, i
         title = f"No {unit}s exposed: the experiment's rule was paused"
         detail = (
             f"No {unit}s were exposed while the experiment ran. The experiment's rule on the feature flag "
-            f'"{flag_key}" was paused in the last {FLAG_CALLS_WINDOW_DAYS} days of the experiment, so it served no '
+            f'"{flag_key}" was paused in the last {FLAG_CALLS_WINDOW_HOURS} hours of the experiment, so it served no '
             "variants."
         )
     else:

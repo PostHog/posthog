@@ -1229,6 +1229,8 @@ class TestExperimentRuleSnapshot:
             ("variant_without_key", {"variants": [{"weight": 50}, {"key": "b", "weight": 50}]}),
             ("no_rollout_percentage", {"rollout_percentage": None}),
             ("holdout_without_percentage", {"holdout": {"seed": "holdout-seed"}}),
+            ("no_paused_state", {"paused": None}),
+            ("paused_state_not_a_boolean", {"paused": "false"}),
         ]
     )
     def test_snapshot_refuses_a_rule_it_cannot_read_in_full(self, _name: str, overrides: dict[str, Any]) -> None:

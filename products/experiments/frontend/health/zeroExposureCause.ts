@@ -16,10 +16,18 @@ const CAUSE_CODES: readonly ExperimentHealthFindingCode[] = [
     'events_billing_limit',
 ]
 
+// The rule changes check also reports changes that leave the rule serving, such as a new split, which don't explain
+// missing exposures, so only these hand the cause over.
+const RULE_CHANGE_CAUSE_SUBCODES: readonly (string | null)[] = ['rule_removed', 'rule_type_changed', 'flag_renamed']
+
+function isCause({ code, subcode }: HealthPanelFinding): boolean {
+    return code !== 'rule_changed_since_launch' || RULE_CHANGE_CAUSE_SUBCODES.includes(subcode)
+}
+
 export function zeroExposureCause(findings: HealthPanelFinding[] | null): HealthPanelFinding | null {
     for (const code of CAUSE_CODES) {
         // oxlint-disable-next-line react-doctor/js-index-maps
-        const finding = findings?.find((candidate) => candidate.code === code)
+        const finding = findings?.find((candidate) => candidate.code === code && isCause(candidate))
         if (finding) {
             return finding
         }
@@ -38,7 +46,11 @@ export function zeroExposureCauseLabel({ code, subcode, reason }: HealthPanelFin
         case 'events_billing_limit':
             return 'Product analytics billing limit reached'
         case 'rule_changed_since_launch':
-            return subcode === 'flag_renamed' ? 'Flag renamed' : 'Rule removed'
+            return subcode === 'flag_renamed'
+                ? 'Flag renamed'
+                : subcode === 'rule_type_changed'
+                  ? 'Rule type changed'
+                  : 'Rule removed'
     }
     switch (subcode) {
         case 'flag_not_called':
@@ -54,7 +66,7 @@ export function zeroExposureCauseLabel({ code, subcode, reason }: HealthPanelFin
         case 'flag_off':
             return 'Flag off'
         case 'sdk_without_rule_support':
-            return 'SDKs without rule support'
+            return 'No rule exposures from the SDKs'
         case 'rule_not_matched':
             return 'Rule answers no flag calls'
         case 'rule_paused':
