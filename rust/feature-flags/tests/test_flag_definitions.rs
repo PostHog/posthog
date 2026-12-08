@@ -4391,6 +4391,69 @@ async fn test_personal_api_key_access_control(
     }
 }
 
+/// A flag that denies everyone refuses the feed only when the feed serves that flag and the
+/// caller did not create it. `has_encrypted_payloads` is nullable, and the feed serves a flag
+/// where it is NULL.
+#[rstest::rstest]
+#[case::served(false, false, Some(false), false)]
+#[case::encrypted_unknown(false, false, None, false)]
+#[case::created_by_caller(true, false, Some(false), true)]
+#[case::deleted(false, true, Some(false), true)]
+#[case::encrypted(false, false, Some(true), true)]
+#[tokio::test]
+async fn test_personal_api_key_private_flag(
+    #[case] created_by_caller: bool,
+    #[case] deleted: bool,
+    #[case] has_encrypted_payloads: Option<bool>,
+    #[case] allowed: bool,
+) {
+    use feature_flags::{config::Config, utils::test_utils::TestContext};
+
+    let config = Config::default_test_config();
+    let context = TestContext::new(Some(&config)).await;
+    let (team, user_id, _membership_id, api_key) =
+        common::member_with_personal_key(&context, &["access_control"], 1).await;
+
+    let mut conn = context.get_non_persons_connection().await.unwrap();
+    let flag_id: i32 = sqlx::query_scalar(
+        "INSERT INTO posthog_featureflag \
+         (team_id, name, key, filters, deleted, active, ensure_experience_continuity, \
+          is_remote_configuration, has_encrypted_payloads, created_by_id, created_at) \
+         VALUES ($1, 'Private', 'private_flag', '{}'::jsonb, $2, true, false, false, $3, $4, NOW()) \
+         RETURNING id",
+    )
+    .bind(team.id)
+    .bind(deleted)
+    .bind(has_encrypted_payloads)
+    .bind(created_by_caller.then_some(user_id))
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    drop(conn);
+    common::insert_access_control(
+        &context,
+        team.id,
+        "feature_flag",
+        Some(&flag_id.to_string()),
+        "none",
+        None,
+        None,
+    )
+    .await;
+
+    context
+        .populate_cache_for_team_with_etag(team.id, "private-flag-etag")
+        .await
+        .unwrap();
+    let server = common::ServerHandle::for_config(config.clone()).await;
+    let url = format!(
+        "http://{}/api/feature_flag/local_evaluation?token={}",
+        server.addr, team.api_token
+    );
+    let response = get_definitions(&reqwest::Client::new(), &url, &api_key, None).await;
+    assert_eq!(response.status(), if allowed { 200 } else { 403 });
+}
+
 #[tokio::test]
 async fn test_personal_api_key_access_is_cached_per_user() {
     use feature_flags::{config::Config, utils::test_utils::TestContext};
