@@ -22,6 +22,12 @@ const LANES = {
                 'Shared-image channel publication did not complete cleanly. Workers on channels that were not verified may remain on their previous image. Check the linked run for the failure and any channel results.',
         },
         {
+            job: 'Build and push connector gateway worker image',
+            image: 'Connector gateway worker build',
+            consequence:
+                'The worker build is fail-soft and its alias job skips without a digest, so a failing build leaves Kargo without new worker images and the run stays green. Check the linked run for the failure.',
+        },
+        {
             job: 'Publish connector gateway worker ordered image alias',
             image: 'Connector gateway worker',
             consequence: aliasConsequence('the connector gateway worker image'),

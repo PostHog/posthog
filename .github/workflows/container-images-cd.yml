@@ -897,8 +897,9 @@ jobs:
                   push-to-ghcr: 'false'
                   aws-role-to-assume: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE }}
                   github-token: ${{ secrets.GITHUB_TOKEN }}
-                  dockerhub-username: ${{ secrets.DOCKERHUB_USER }}
-                  dockerhub-password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  # The worker pulls its base from ECR and pushes to ECR only, so it gets no Docker Hub token.
+                  dockerhub-username: ''
+                  dockerhub-password: ''
 
             # Same idempotency rule as posthog_build: a re-run must not push a new digest over
             # an existing full-SHA tag. A genuine miss returns `None`, and any API error fails the step.
