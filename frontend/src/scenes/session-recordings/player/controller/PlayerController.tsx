@@ -21,6 +21,7 @@ import {
     SessionRecordingPlayerMode,
     sessionRecordingPlayerLogic,
 } from 'scenes/session-recordings/player/sessionRecordingPlayerLogic'
+import { QuillPlayerBarButton } from 'scenes/session-recordings/player/watch/QuillPlayerBarButton'
 import {
     QuillPlayerBarControls,
     QuillPlayerBarMute,
@@ -33,24 +34,54 @@ import { ClipRecording } from './ClipRecording'
 import { SeekSkip, Timestamp } from './PlayerControllerTime'
 import { Seekbar } from './Seekbar'
 
-function PlayPauseButton(): JSX.Element {
+function PlayPauseButton({ quill }: { quill: boolean }): JSX.Element {
     const { playingState, endReached } = useValues(sessionRecordingPlayerLogic)
     const { togglePlayPause } = useActions(sessionRecordingPlayerLogic)
 
     const showPause = playingState === SessionPlayerState.PLAY
 
+    const iconClassName = quill ? 'size-6' : 'text-3xl'
+    const label = showPause ? 'Pause' : endReached ? 'Restart' : 'Play'
+    const dataAttr = showPause ? 'recording-pause' : endReached ? 'recording-rewind' : 'recording-play'
+
     const getPlayIcon = (): JSX.Element => {
         // If between October 28th and October 31st
         if (isHalloween()) {
-            return <IconGhost className="text-3xl" />
+            return <IconGhost className={iconClassName} />
         }
 
         // If between December 1st and December 28th
         if (isChristmas()) {
-            return <IconSanta className="text-3xl" />
+            return <IconSanta className={iconClassName} />
         }
 
-        return <IconPlay className="text-3xl" />
+        return <IconPlay className={iconClassName} />
+    }
+
+    const icon = showPause ? (
+        <IconPause className={iconClassName} />
+    ) : endReached ? (
+        <IconRewindPlay className={iconClassName} />
+    ) : (
+        getPlayIcon()
+    )
+
+    if (quill) {
+        return (
+            <QuillPlayerBarButton
+                size="icon"
+                onClick={togglePlayPause}
+                aria-label={label}
+                tooltip={
+                    <span className="flex items-center gap-1">
+                        {label} <KeyboardShortcut space />
+                    </span>
+                }
+                data-attr={dataAttr}
+            >
+                {icon}
+            </QuillPlayerBarButton>
+        )
     }
 
     return (
@@ -60,26 +91,40 @@ function PlayPauseButton(): JSX.Element {
             onClick={togglePlayPause}
             tooltip={
                 <div className="flex gap-1">
-                    <span>{showPause ? 'Pause' : endReached ? 'Restart' : 'Play'}</span>
+                    <span>{label}</span>
                     <KeyboardShortcut space />
                 </div>
             }
-            data-attr={showPause ? 'recording-pause' : endReached ? 'recording-rewind' : 'recording-play'}
+            data-attr={dataAttr}
         >
-            {showPause ? (
-                <IconPause className="text-3xl" />
-            ) : endReached ? (
-                <IconRewindPlay className="text-3xl" />
-            ) : (
-                getPlayIcon()
-            )}
+            {icon}
         </LemonButton>
     )
 }
 
-function FullScreen(): JSX.Element {
+function FullScreen({ quill }: { quill: boolean }): JSX.Element {
     const { isFullScreen } = useValues(sessionRecordingPlayerLogic)
     const { setIsFullScreen } = useActions(sessionRecordingPlayerLogic)
+    const label = isFullScreen ? 'Exit full screen' : 'Go full screen'
+    const dataAttr = isFullScreen ? 'exit-full-screen' : 'full-screen'
+
+    if (quill) {
+        return (
+            <QuillPlayerBarButton
+                onClick={() => setIsFullScreen(!isFullScreen)}
+                aria-label={label}
+                tooltip={
+                    <span className="flex items-center gap-1">
+                        {label} <KeyboardShortcut f />
+                    </span>
+                }
+                data-attr={dataAttr}
+            >
+                <IconFullScreen className="size-4.5" />
+            </QuillPlayerBarButton>
+        )
+    }
+
     return (
         <LemonButton
             size="xsmall"
@@ -90,13 +135,26 @@ function FullScreen(): JSX.Element {
                 </>
             }
             icon={<IconFullScreen className="text-xl" />}
-            data-attr={isFullScreen ? 'exit-full-screen' : 'full-screen'}
+            data-attr={dataAttr}
         />
     )
 }
 
-function SkipToStart(): JSX.Element {
+function SkipToStart({ quill }: { quill: boolean }): JSX.Element {
     const { seekToStart } = useActions(sessionRecordingPlayerLogic)
+
+    if (quill) {
+        return (
+            <QuillPlayerBarButton
+                onClick={seekToStart}
+                aria-label="Go to start"
+                tooltip="Go to start"
+                data-attr="recording-skip-to-start"
+            >
+                <IconSkipStart className="size-4.5" />
+            </QuillPlayerBarButton>
+        )
+    }
 
     return (
         <LemonButton
@@ -111,7 +169,7 @@ function SkipToStart(): JSX.Element {
     )
 }
 
-function SkipToNext(): JSX.Element | null {
+function SkipToNext({ quill }: { quill: boolean }): JSX.Element | null {
     const timeoutRef = useRef<NodeJS.Timeout>()
     const { endReached, playNextAnimationInterrupted, playNextRecording } = useValues(sessionRecordingPlayerLogic)
     const { reportNextRecordingTriggered, setPlayNextAnimationInterrupted } = useActions(sessionRecordingPlayerLogic)
@@ -164,6 +222,24 @@ function SkipToNext(): JSX.Element | null {
         return null
     }
 
+    if (quill) {
+        return (
+            <QuillPlayerBarButton
+                onClick={() => goToRecording(false)}
+                aria-label="Play the next recording"
+                tooltip={
+                    <span className="flex items-center gap-1">
+                        Play the next recording <KeyboardShortcut n />
+                    </span>
+                }
+                data-attr="recording-skip-to-next"
+                className={cn('SkipToNextButton', animate && 'SkipToNextButton--animating')}
+            >
+                <IconSkipEnd className="size-4.5" />
+            </QuillPlayerBarButton>
+        )
+    }
+
     return (
         <Tooltip
             delayMs={100}
@@ -189,11 +265,33 @@ function SkipToNext(): JSX.Element | null {
 export function Screenshot({
     className,
     'data-attr': dataAttr,
+    quill = false,
 }: {
     className?: string
     'data-attr'?: string
+    quill?: boolean
 }): JSX.Element {
     const { takeScreenshot } = useActions(sessionRecordingPlayerLogic)
+
+    if (quill) {
+        return (
+            <QuillPlayerBarButton
+                onClick={(e) => {
+                    e.stopPropagation()
+                    takeScreenshot()
+                }}
+                aria-label="Take a screenshot"
+                tooltip={
+                    <span className="flex items-center gap-1">
+                        Take a screenshot of this point in the recording <KeyboardShortcut s />
+                    </span>
+                }
+                data-attr={dataAttr ?? 'replay-screenshot-png'}
+            >
+                <IconCamera className={cn('size-4.5', className)} />
+            </QuillPlayerBarButton>
+        )
+    }
 
     return (
         <LemonButton
@@ -240,7 +338,7 @@ export function PlayerController(): JSX.Element {
                       : 'bg-surface-primary'
             )}
         >
-            <Seekbar />
+            <Seekbar quill={watchLayout} />
             <div
                 className={cn(
                     'w-full px-2 py-1 relative flex items-center justify-between',
@@ -250,13 +348,13 @@ export function PlayerController(): JSX.Element {
                 ref={ref}
             >
                 <div className="flex gap-0.5 items-center justify-center">
-                    <SkipToStart />
-                    <SeekSkip direction="backward" />
-                    <PlayPauseButton />
-                    <SeekSkip direction="forward" />
-                    <SkipToNext />
+                    <SkipToStart quill={watchLayout} />
+                    <SeekSkip direction="backward" quill={watchLayout} />
+                    <PlayPauseButton quill={watchLayout} />
+                    <SeekSkip direction="forward" quill={watchLayout} />
+                    <SkipToNext quill={watchLayout} />
                     {watchLayout && <QuillPlayerBarMute />}
-                    <Timestamp size={size} />
+                    <Timestamp size={size} quill={watchLayout} />
                 </div>
                 <div className={cn('flex gap-0.5 justify-end items-center', watchLayout && 'ml-auto')}>
                     {watchLayout && <QuillPlayerBarControls size={size} />}
@@ -264,12 +362,12 @@ export function PlayerController(): JSX.Element {
                         <>
                             <CommentOnRecordingButton />
                             <EmojiCommentOnRecordingButton />
-                            <Screenshot />
+                            <Screenshot quill={watchLayout} />
                             <ClipRecording />
                         </>
                     )}
 
-                    <FullScreen />
+                    <FullScreen quill={watchLayout} />
                 </div>
             </div>
         </div>

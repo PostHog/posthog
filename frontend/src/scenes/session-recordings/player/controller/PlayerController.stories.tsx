@@ -18,6 +18,7 @@ interface ControllerStoryProps {
     width: number
     mode?: SessionRecordingPlayerMode
     showPlayNext?: boolean
+    watchLayout?: boolean
 }
 
 type Story = StoryObj<ControllerStoryProps>
@@ -67,7 +68,7 @@ const meta: Meta<ControllerStoryProps> = {
             },
         }),
     ],
-    render: ({ width, mode, showPlayNext = false }: ControllerStoryProps) => {
+    render: ({ width, mode, showPlayNext = false, watchLayout = false }: ControllerStoryProps) => {
         return (
             <div style={{ width: `${width}px` }} className="relative bg-surface-primary p-2 overflow-hidden min-h-20">
                 <BindLogic
@@ -79,6 +80,7 @@ const meta: Meta<ControllerStoryProps> = {
                         autoPlay: false,
                         mode: mode ?? SessionRecordingPlayerMode.Standard,
                         playNextRecording: showPlayNext ? () => {} : undefined,
+                        watchLayout,
                     }}
                 >
                     <PlayerController />
@@ -108,4 +110,12 @@ export const NotebookMode: Story = {
 
 export const WithPlayNext: Story = {
     args: { width: 800, showPlayNext: true },
+}
+
+export const WatchLayout: Story = {
+    args: { width: 800, showPlayNext: true, watchLayout: true },
+}
+
+export const WatchLayoutNarrow: Story = {
+    args: { width: 400, showPlayNext: true, watchLayout: true },
 }

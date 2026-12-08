@@ -186,6 +186,7 @@ jest.mock('posthog-js', () => {
         get_property: jest.fn(),
         getGroups: () => ({}),
         register: jest.fn(),
+        register_for_session: jest.fn(),
         unregister: jest.fn(),
         reset: jest.fn(),
         group: jest.fn(),

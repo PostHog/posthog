@@ -18,6 +18,7 @@ import {
     ONE_SECOND_MS,
     sessionRecordingPlayerLogic,
 } from 'scenes/session-recordings/player/sessionRecordingPlayerLogic'
+import { QuillPlayerBarButton } from 'scenes/session-recordings/player/watch/QuillPlayerBarButton'
 
 import { HotKeyOrModifier } from '~/types'
 
@@ -70,10 +71,12 @@ export function Timestamp({
     noPadding,
     fixedTimestamp,
     hideIcon,
+    quill = false,
 }: {
     size: 'small' | 'normal'
     fixedTimestamp?: string | number | Dayjs | null
     hideIcon?: boolean
+    quill?: boolean
 } & Pick<LemonButtonProps, 'noPadding'>): JSX.Element {
     const { logicProps, currentTimestamp, currentPlayerTimeSeconds, sessionPlayerData } =
         useValues(sessionRecordingPlayerLogic)
@@ -113,18 +116,47 @@ export function Timestamp({
                 return (
                     <div
                         key={format}
-                        className={cn('flex justify-between gap-4 px-1 -mx-1 rounded', isCurrent && 'bg-white/20')}
+                        className={cn(
+                            'flex justify-between gap-4 px-1 -mx-1 rounded',
+                            isCurrent && (quill ? 'bg-current/20' : 'bg-white/20')
+                        )}
                     >
                         <span>{label}</span>
                         <span className="font-mono text-right">{value}</span>
                     </div>
                 )
             })}
-            <div className="opacity-75 text-xs border-t border-white/20 pt-1 mt-1">
+            <div
+                className={cn('opacity-75 text-xs border-t pt-1 mt-1', quill ? 'border-current/20' : 'border-white/20')}
+            >
                 Click to show time in {TIMESTAMP_FORMAT_LABELS[nextFormat].toLowerCase()} format
             </div>
         </div>
     )
+
+    const timeLabel = (
+        <span className="font-mono">
+            {displayFormat === TimestampFormat.Relative ? (
+                <RelativeTimestampLabel size={size} />
+            ) : (
+                <SimpleTimeLabel startTime={activeTimestamp} timestampFormat={displayFormat} containerSize={size} />
+            )}
+        </span>
+    )
+
+    if (quill) {
+        return (
+            <QuillPlayerBarButton
+                size="sm"
+                data-attr="recording-timestamp"
+                tooltip={tooltipContent}
+                onClick={() => setTimestampFormat(nextFormat)}
+            >
+                {hideIcon ? null : <IconClock />}
+                {timeLabel}
+            </QuillPlayerBarButton>
+        )
+    }
 
     return (
         <Tooltip title={tooltipContent} placement="top" visible={isHovered}>
@@ -140,23 +172,19 @@ export function Timestamp({
                     setTimestampFormat(nextFormat)
                 }}
             >
-                <span className="font-mono">
-                    {displayFormat === TimestampFormat.Relative ? (
-                        <RelativeTimestampLabel size={size} />
-                    ) : (
-                        <SimpleTimeLabel
-                            startTime={activeTimestamp}
-                            timestampFormat={displayFormat}
-                            containerSize={size}
-                        />
-                    )}
-                </span>
+                {timeLabel}
             </LemonButton>
         </Tooltip>
     )
 }
 
-export function SeekSkip({ direction }: { direction: 'forward' | 'backward' }): JSX.Element {
+export function SeekSkip({
+    direction,
+    quill = false,
+}: {
+    direction: 'forward' | 'backward'
+    quill?: boolean
+}): JSX.Element {
     const { seekForward, seekBackward } = useActions(sessionRecordingPlayerLogic)
     const { jumpTimeMs } = useValues(sessionRecordingPlayerLogic)
 
@@ -169,6 +197,50 @@ export function SeekSkip({ direction }: { direction: 'forward' | 'backward' }): 
     }
     if (direction === 'backward') {
         arrowKey.arrowleft = true
+    }
+
+    const seek = (): void => {
+        const amount = altKeyHeld ? ONE_SECOND_MS : undefined
+        if (direction === 'forward') {
+            seekForward(amount)
+        } else {
+            seekBackward(amount)
+        }
+    }
+    const icon = (
+        <div className="PlayerControlSeekIcon">
+            <span className="PlayerControlSeekIcon__seconds">{jumpTimeSeconds}</span>
+            <IconSkipBackward
+                className={cn('PlayerControlSeekIcon__icon', quill ? 'size-5' : 'text-2xl', {
+                    'PlayerControlSeekIcon__icon--forward': direction === 'forward',
+                })}
+            />
+        </div>
+    )
+
+    if (quill) {
+        return (
+            <QuillPlayerBarButton
+                data-attr={`seek-skip-${direction}`}
+                aria-label={`${capitalizeFirstLetter(direction)} ${jumpTimeSeconds}s`}
+                tooltip={
+                    <span className="flex flex-col gap-1">
+                        {!altKeyHeld ? (
+                            <span className="flex items-center gap-1">
+                                {capitalizeFirstLetter(direction)} {jumpTimeSeconds}s <KeyboardShortcut {...arrowKey} />
+                            </span>
+                        ) : null}
+                        <span className="flex items-center gap-1">
+                            {capitalizeFirstLetter(direction)} 1s <KeyboardShortcut option {...arrowKey} />
+                        </span>
+                    </span>
+                }
+                onClick={seek}
+                className="ph-no-rageclick"
+            >
+                {icon}
+            </QuillPlayerBarButton>
+        )
     }
 
     return (
@@ -191,20 +263,10 @@ export function SeekSkip({ direction }: { direction: 'forward' | 'backward' }): 
                 data-attr={`seek-skip-${direction}`}
                 size="xsmall"
                 noPadding={true}
-                onClick={() => {
-                    const amount = altKeyHeld ? ONE_SECOND_MS : undefined
-                    direction === 'forward' ? seekForward(amount) : seekBackward(amount)
-                }}
+                onClick={seek}
                 className="ph-no-rageclick"
             >
-                <div className="PlayerControlSeekIcon">
-                    <span className="PlayerControlSeekIcon__seconds">{jumpTimeSeconds}</span>
-                    <IconSkipBackward
-                        className={cn('text-2xl PlayerControlSeekIcon__icon', {
-                            'PlayerControlSeekIcon__icon--forward': direction === 'forward',
-                        })}
-                    />
-                </div>
+                {icon}
             </LemonButton>
         </Tooltip>
     )

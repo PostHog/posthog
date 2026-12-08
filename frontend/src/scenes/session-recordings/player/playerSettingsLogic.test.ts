@@ -1,5 +1,6 @@
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
@@ -128,6 +129,15 @@ describe('playerSettingsLogic', () => {
             expectLogic(logic, () => {
                 logic.actions.setSkipInactivitySetting(false)
             }).toMatchValues({ skipInactivitySetting: false })
+        })
+    })
+
+    describe('layout event property', () => {
+        it('tags the session with the layout on mount and when the layout changes', () => {
+            expect(posthog.register_for_session).toHaveBeenLastCalledWith({ replay_layout: 'compact' })
+
+            logic.actions.setPreferClassicReplayLayout(true)
+            expect(posthog.register_for_session).toHaveBeenLastCalledWith({ replay_layout: 'classic' })
         })
     })
 
