@@ -80,6 +80,7 @@ GENERIC_LINEAGE_SYNC_ERROR = (
     "Could not build this view's lineage. Check the query's tables and columns, then save again."
 )
 BREAKING_COLUMN_CHANGE_CODE = "breaking_column_change"
+NAME_TAKEN_ERROR = "A table or view with this name already exists. Choose a different name."
 MAX_NAMED_AFFECTED_VIEWS = 3
 
 
@@ -506,12 +507,16 @@ class DataWarehouseSavedQuerySerializer(
         view.refresh_from_db()
 
     @tracer.start_as_current_span("saved_query.validate_dependencies")
-    def _validate_view_dependencies(self, team: Team, name: str, query: str, connection_id: str | None) -> None:
+    def _validate_view_dependencies(
+        self, team: Team, name: str, query: str, connection_id: str | None, *, name_is_new: bool
+    ) -> None:
         database = (
             modeling_api.lineage_database(team, connection_id=connection_id)
             if connection_id is not None
             else self.context["database"]
         )
+        if connection_id is not None and name_is_new and database.has_table(name):
+            raise serializers.ValidationError(NAME_TAKEN_ERROR)
         try:
             get_parents_from_model_query(team, name, query, database=database)
         except (RecursionError, ResolutionCycleError):
@@ -670,7 +675,11 @@ class DataWarehouseSavedQuerySerializer(
             view.set_columns(self._columns_from_request_types())
         if engine.has_lineage.available:
             self._validate_view_dependencies(
-                self.context["get_team"](), view.name, validated_data["query"]["query"], engine.connection_id
+                self.context["get_team"](),
+                view.name,
+                validated_data["query"]["query"],
+                engine.connection_id,
+                name_is_new=True,
             )
 
         if not soft_update and engine.column_source == ViewColumnSource.CLICKHOUSE_PROBE:
@@ -822,6 +831,7 @@ class DataWarehouseSavedQuerySerializer(
                 validated_data.get("name", instance.name),
                 validated_data.get("query", instance.query)["query"],
                 engine.connection_id,
+                name_is_new=validated_data.get("name", instance.name) != instance.name,
             )
         if "query" in validated_data and not soft_update and engine.column_source == ViewColumnSource.CLICKHOUSE_PROBE:
             # Inference runs the query on ClickHouse, so it happens before the row lock, on a probe
@@ -1171,7 +1181,7 @@ class DataWarehouseSavedQuerySerializer(
             raise serializers.ValidationError("Folder not found.")
         return folder
 
-    def validate_name(self, name):
+    def validate_name(self, name: str) -> str:
         own_models_name: str | None = None
         # if it's an upsert, we don't want to validate the name
         if self.instance is not None and isinstance(self.instance, DataWarehouseSavedQuery):
@@ -1197,7 +1207,7 @@ class DataWarehouseSavedQuerySerializer(
                 raise serializers.ValidationError(
                     f"This name already refers to the model {owner.name}. Choose a different name."
                 )
-            raise serializers.ValidationError("A table or view with this name already exists. Choose a different name.")
+            raise serializers.ValidationError(NAME_TAKEN_ERROR)
 
         # has_table covers system/posthog tables and warehouse objects the requesting user can see; it's
         # user-filtered, so also resolve the name team-wide using get_view_or_table_by_name.
@@ -1209,6 +1219,6 @@ class DataWarehouseSavedQuerySerializer(
             or get_view_or_table_by_name(self.context["team_id"], name)
             or DataWarehouseSavedQuery.objects.filter(team_id=self.context["team_id"], name=name, deleted=True).exists()
         ):
-            raise serializers.ValidationError("A table or view with this name already exists. Choose a different name.")
+            raise serializers.ValidationError(NAME_TAKEN_ERROR)
 
         return name
