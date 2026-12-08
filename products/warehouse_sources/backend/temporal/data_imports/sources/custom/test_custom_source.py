@@ -19,6 +19,7 @@ from urllib3.response import HTTPResponse
 
 from posthog.models import User
 
+from products.warehouse_sources.backend.facade.contracts import SourceCredentialsMissingError
 from products.warehouse_sources.backend.models import ExternalDataSource
 from products.warehouse_sources.backend.models.custom_oauth2_integration import CustomOAuth2Integration
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.auth import (
@@ -1007,6 +1008,41 @@ class TestCustomSourceOAuth2SecretAdoption(BaseTest):
         assert ok, err
         assert mock_token_session.return_value.post.call_args.kwargs["data"]["refresh_token"] == "brand-new-RT"
         assert CustomOAuth2Integration.objects.for_team(self.team.pk).count() == 1
+
+    @parameterized.expand(
+        [
+            ("client_secret_only", {"auth_oauth2_client_secret": "cs_new"}, True),
+            ("both_secrets", {"auth_oauth2_client_secret": "cs_new", "auth_oauth2_refresh_token": "rt_new"}, False),
+        ]
+    )
+    def test_row_backed_check_survives_a_lost_credentials_row(self, _name, reentered, expected_preserved):
+        # A stripped source whose credentials row is gone lost its stored manifest too. The update that
+        # re-enters credentials must not crash, and must ask for every secret the OAuth2 row holds.
+        manifest = self._oauth2_manifest()
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="sid-stripped",
+            connection_id="cid-stripped",
+            source_type="Custom",
+            job_inputs={"manifest_json": json.dumps(manifest)},
+        )
+        CustomOAuth2Integration.objects.for_team(self.team.pk).create(
+            team=self.team,
+            external_data_source=source,
+            config={"client_id": "cid", "token_url": "https://auth.example.com/token"},
+            sensitive_config={"client_secret": "cs", "refresh_token": "rt"},
+        )
+        manifest["client"]["base_url"] = "https://other.example.com"
+
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.SourceInputsStore.load",
+            side_effect=SourceCredentialsMissingError(),
+        ):
+            preserved = CustomSource().has_preserved_row_backed_credentials(
+                source, {"manifest_json": json.dumps(manifest), **reentered}
+            )
+
+        assert preserved is expected_preserved
 
     @patch(SOURCE_MODULE)
     @patch(f"{AUTH_MODULE}.make_tracked_session")

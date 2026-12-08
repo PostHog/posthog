@@ -24,6 +24,7 @@ from posthog.cloud_utils import is_cloud
 from posthog.security.oob_domains import OOB_DOMAIN_REFUSAL
 
 from products.warehouse_sources.backend.facade.codebase_detection import NOT_DETECTABLE
+from products.warehouse_sources.backend.facade.contracts import SourceCredentialsMissingError
 from products.warehouse_sources.backend.facade.source_config import (
     DataWarehouseSourceCategory,
     ReleaseStatus,
@@ -1086,9 +1087,13 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         if "manifest_json" in incoming_job_inputs:
             new_manifest = _parsed_manifest(incoming_job_inputs["manifest_json"])
             new_auth = _manifest_auth(new_manifest)
-            required_fields = _secrets_to_reenter(
-                new_manifest, _parsed_manifest(SourceInputsStore.load(source_model).get("manifest_json"))
-            )
+            try:
+                stored_inputs = SourceInputsStore.load(source_model)
+            except SourceCredentialsMissingError:
+                # A stripped source lost its credentials row and the stored manifest with it, so the
+                # incoming manifest counts as new and every secret the row holds must be re-entered.
+                stored_inputs = SourceInputsStore.load_settings(source_model)
+            required_fields = _secrets_to_reenter(new_manifest, _parsed_manifest(stored_inputs.get("manifest_json")))
         else:
             required_fields = _OAUTH2_SECRET_FIELDS
         if not required_fields & _OAUTH2_SECRET_FIELDS:
