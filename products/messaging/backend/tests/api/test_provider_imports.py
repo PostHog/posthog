@@ -11,6 +11,8 @@ from rest_framework import status
 from rest_framework.exceptions import ValidationError
 
 from posthog.auth import (
+    DelegatedOAuthAccessTokenAuthentication,
+    DelegatedPersonalAPIKeyAuthentication,
     IDJagAccessTokenAuthentication,
     OAuthAccessTokenAuthentication,
     PersonalAPIKeyAuthentication,
@@ -632,6 +634,8 @@ class TestProviderKeyAuthenticators(SimpleTestCase):
             ("oauth_token", OAuthAccessTokenAuthentication, False),
             ("id_jag_token", IDJagAccessTokenAuthentication, False),
             ("workload_token", WorkloadAccessTokenAuthentication, False),
+            ("delegated_personal_api_key", DelegatedPersonalAPIKeyAuthentication, False),
+            ("delegated_oauth_token", DelegatedOAuthAccessTokenAuthentication, False),
         ]
     )
     def test_only_a_person_or_personal_api_key_can_send_a_provider_key(self, _name, authenticator, allowed) -> None:
