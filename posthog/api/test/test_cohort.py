@@ -10752,6 +10752,18 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
                 False,
                 400,
             ),
+            (
+                "nested_system_table_by_editor",
+                "SELECT id FROM persons WHERE toString(id) IN (SELECT toString(row_count) FROM system.information_schema.tables)",
+                False,
+                400,
+            ),
+            (
+                "query_log_by_editor",
+                "SELECT id FROM persons WHERE toString(id) IN (SELECT query_id FROM query_log)",
+                False,
+                400,
+            ),
             ("uncompilable_by_editor", "SELECT id FROM no_such_table", False, 400),
             ("no_actor_column_by_editor", "SELECT count() AS cnt FROM sessions", False, 400),
             ("unrestricted_by_editor", "SELECT id FROM persons", False, 200),
@@ -10773,13 +10785,10 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
 
         self.assertEqual(response.status_code, expected_status, response.content)
 
-    @patch("posthog.tasks.calculate_cohort.insert_cohort_from_query.delay")
-    def test_query_save_refuses_inlined_hidden_cohort(self, _mock_delay: MagicMock) -> None:
-        self.team.modifiers = {"inCohortVia": "leftjoin_conjoined", "inlineCohortCalculation": "always"}
-        self.team.save()
-        hidden_dynamic = Cohort.objects.create(
+    def _dynamic_cohort(self, name: str) -> Cohort:
+        return Cohort.objects.create(
             team=self.team,
-            name="Hidden dynamic",
+            name=name,
             created_by=self.owner,
             filters={
                 "properties": {
@@ -10788,7 +10797,19 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
                 }
             },
         )
+
+    @parameterized.expand([("by_id", False), ("by_shared_name", True)])
+    @patch("posthog.tasks.calculate_cohort.insert_cohort_from_query.delay")
+    def test_actors_query_save_refuses_inlined_hidden_cohort(
+        self, _name: str, by_name: bool, _mock_delay: MagicMock
+    ) -> None:
+        self.team.modifiers = {"inCohortVia": "leftjoin_conjoined", "inlineCohortCalculation": "always"}
+        self.team.save()
+        hidden_dynamic = self._dynamic_cohort("Shared")
         self._restrict("cohort", hidden_dynamic.pk, "none")
+        if by_name:
+            self._dynamic_cohort("Shared")
+        reference = "'Shared'" if by_name else str(hidden_dynamic.pk)
         target = Cohort.objects.create(team=self.team, name="Target", is_static=True, created_by=self.owner)
 
         response = self.client.patch(
@@ -10798,7 +10819,7 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
                     "kind": "ActorsQuery",
                     "source": {
                         "kind": "HogQLQuery",
-                        "query": f"SELECT id AS actor_id FROM persons WHERE id IN COHORT {hidden_dynamic.pk}",
+                        "query": f"SELECT id AS actor_id FROM persons WHERE id IN COHORT {reference}",
                     },
                 }
             },

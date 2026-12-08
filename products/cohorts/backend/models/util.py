@@ -28,6 +28,7 @@ from posthog.hogql.constants import (
     get_default_hogql_global_settings,
 )
 from posthog.hogql.database.database import Database
+from posthog.hogql.database.models import TableNode
 from posthog.hogql.errors import QueryError, TableAccessDeniedError
 from posthog.hogql.hogql import HogQLContext
 from posthog.hogql.modifiers import create_default_modifiers_for_team
@@ -659,20 +660,14 @@ def _selects_distinct_id_only(select_query: ast.SelectQuery) -> bool:
     return "distinct_id" in columns and not any(name in columns for name in ("person_id", "actor_id", "id"))
 
 
-def _cohort_actor_query(
-    cohort_query: dict, *, team: Team, user: User | None
-) -> tuple[ast.SelectQuery | ast.SelectSetQuery, bool]:
-    """The cohort's source query rewritten to select one actor column, and whether that column is a distinct ID.
-
-    `to_query` can compile the query to pick its form, and that compile inlines the definitions of the cohorts it
-    reads. The runner gets the user so that it inlines only the cohorts the user may read.
-    """
+def _cohort_actor_query(cohort_query: dict, *, team: Team) -> tuple[ast.SelectQuery | ast.SelectSetQuery, bool]:
+    """The cohort's source query rewritten to select one actor column, and whether that column is a distinct ID."""
     from posthog.hogql_queries.query_runner import get_query_runner
 
     # The stored query (and any insight query nested in its source) may predate the current schema
     query_dict = upgrade(_sanitize_query_for_cohort(cohort_query))
 
-    query = get_query_runner(query_dict, team=team, limit_context=LimitContext.COHORT_CALCULATION, user=user).to_query()
+    query = get_query_runner(query_dict, team=team, limit_context=LimitContext.COHORT_CALCULATION).to_query()
 
     uses_distinct_id = False
     uses_actor_id = False
@@ -745,8 +740,7 @@ def _cohort_actor_query(
 def print_cohort_hogql_query(cohort: Cohort, hogql_context: HogQLContext, *, team: Team) -> str:
     if not cohort.query:
         raise ValueError("Cohort has no query")
-    user = hogql_context.user if isinstance(hogql_context.user, User) else None
-    query, uses_distinct_id = _cohort_actor_query(cast(dict, cohort.query), team=team, user=user)
+    query, uses_distinct_id = _cohort_actor_query(cast(dict, cohort.query), team=team)
 
     hogql_context.enable_select_queries = True
     hogql_context.limit_top_select = False
@@ -1388,10 +1382,20 @@ def cohort_filters_have_values(filters_dict: dict | None) -> bool:
 class _SystemTableReads(TraversingVisitor):
     def __init__(self, database: Database) -> None:
         super().__init__()
+        self.system_tables: dict[int, str] = {}
+        query_log = database.tables.children.get("query_log")
+        if query_log is not None and query_log.table is not None:
+            self.system_tables[id(query_log.table)] = "query_log"
         system = database.tables.children.get("system")
-        children = system.children.items() if system is not None else ()
-        self.system_tables = {id(child.table): f"system.{name}" for name, child in children if child.table is not None}
+        if system is not None:
+            self._index(system, "system")
         self.read: set[str] = set()
+
+    def _index(self, node: TableNode, path: str) -> None:
+        for name, child in node.children.items():
+            if child.table is not None:
+                self.system_tables[id(child.table)] = f"{path}.{name}"
+            self._index(child, f"{path}.{name}")
 
     def visit_join_expr(self, node: ast.JoinExpr) -> None:
         from posthog.hogql.database.postgres_table import PostgresTable  # noqa: PLC0415
@@ -1424,7 +1428,7 @@ def hidden_reads_in_cohort_query(query: dict, *, team: Team, user: User) -> set[
     context = HogQLContext(team_id=team.pk, team=team, user=user, enable_select_queries=True)
     create_default_modifiers_for_team(team, context.modifiers)
     try:
-        query_node, _ = _cohort_actor_query(query, team=team, user=user)
+        query_node, _ = _cohort_actor_query(query, team=team)
         _, prepared = prepare_and_print_ast(query_node, context=context, dialect="clickhouse")
     except TableAccessDeniedError as e:
         return {e.table_name}

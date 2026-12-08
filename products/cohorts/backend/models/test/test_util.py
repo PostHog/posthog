@@ -733,7 +733,7 @@ class TestCohortUtils(BaseTest):
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True)
 
         # Mock get_query_runner to return a mock runner with our UNION query
-        def mock_get_query_runner(query, team, limit_context=None, user=None):
+        def mock_get_query_runner(query, team, limit_context=None):
             mock_runner = MagicMock()
             # Create a UNION with mixed ID types
             # First SELECT returns person_id, second SELECT returns distinct_id
@@ -788,7 +788,7 @@ class TestCohortUtils(BaseTest):
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True)
 
         # Mock get_query_runner to return a query with no recognizable ID columns
-        def mock_get_query_runner(query, team, limit_context=None, user=None):
+        def mock_get_query_runner(query, team, limit_context=None):
             mock_runner = MagicMock()
             # SELECT with only non-ID columns
             select_query = ast.SelectQuery(
@@ -833,7 +833,7 @@ class TestCohortUtils(BaseTest):
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True)
 
         # Mock get_query_runner to return a query with explicit distinct_id column
-        def mock_get_query_runner(query, team, limit_context=None, user=None):
+        def mock_get_query_runner(query, team, limit_context=None):
             mock_runner = MagicMock()
             # Query with explicit distinct_id column (not SELECT *)
             select_query = ast.SelectQuery(
@@ -993,7 +993,7 @@ class TestCohortUtils(BaseTest):
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True)
 
         # Mock get_query_runner to return a query with SELECT * from a table without known ID handling
-        def mock_get_query_runner(query, team, limit_context=None, user=None):
+        def mock_get_query_runner(query, team, limit_context=None):
             mock_runner = MagicMock()
             # SELECT * from a table that's not events or persons should raise an error
             select_query = ast.SelectQuery(
@@ -1349,7 +1349,7 @@ class TestCohortUtils(BaseTest):
         )
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True)
 
-        def mock_get_query_runner(query, team, limit_context=None, user=None):
+        def mock_get_query_runner(query, team, limit_context=None):
             mock_runner = MagicMock()
             mock_runner.to_query.return_value = cast(
                 ast.SelectQuery,
