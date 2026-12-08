@@ -8,7 +8,7 @@ import { useToasts, ViewsToast } from '@/features/views/ViewsToast'
 import { track } from '@/lib/analytics'
 import { useNow } from '@/lib/useNow'
 import type { ChatListItem } from '@/model/types'
-import { Eyebrow } from '@/ui/Eyebrow'
+import { groupedRowLayout, groupPosition } from '@/ui/GroupedListRow'
 import { ArchiveIcon } from '@/ui/icons/ArchiveIcon'
 import { ChatBubbleIcon } from '@/ui/icons/ChatBubbleIcon'
 import { SearchIcon } from '@/ui/icons/SearchIcon'
@@ -166,20 +166,28 @@ export function ChatsScreen(): ReactElement {
         }
     }, [loadErrorCode])
 
-    // The header floats over the list, so the content starts below it and the pull-to-refresh spinner shows under it.
+    // Keep the native refresh indicator below the pinned controls.
     const contentTop = topOffset(insets, TABS_PAGE_TOP)
     const refreshTop = topOffset(insets, TABS_HEADER_BOTTOM)
 
     const renderItem = useCallback(
-        ({ item }: { item: ChatListItem }) => (
-            <ChatRow item={item} now={now} onOpen={openChat} onLongPress={openRowMenu} />
+        ({ item, index, section }: { item: ChatListItem; index: number; section: ChatSection }) => (
+            <ChatRow
+                item={item}
+                position={groupPosition(index, section.data.length)}
+                now={now}
+                onOpen={openChat}
+                onLongPress={openRowMenu}
+            />
         ),
         [now, openChat, openRowMenu]
     )
     const renderSectionHeader = useCallback(
         ({ section }: { section: ChatSection }) => (
             <View style={styles.sectionHeader}>
-                <Eyebrow>{section.label}</Eyebrow>
+                <Text style={styles.sectionLabel} accessibilityRole="header">
+                    {section.label}
+                </Text>
             </View>
         ),
         [styles]
@@ -234,7 +242,13 @@ export function ChatsScreen(): ReactElement {
                     }
                 />
             ) : null}
-            <SearchField value={search} onChangeText={setSearch} placeholder="Search chats" testID="chats-search" />
+            <SearchField
+                value={search}
+                onChangeText={setSearch}
+                placeholder="Search chats"
+                testID="chats-search"
+                shape="pill"
+            />
         </View>
     ) : null
 
@@ -281,16 +295,17 @@ const useStyles = createStyles(({ colors }) => ({
     },
     content: {
         flexGrow: 1,
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
     retry: { ...type.meta, color: colors.ink, padding: 8 },
     search: {
         marginTop: 4,
         marginBottom: 4,
     },
+    sectionLabel: { ...type.bodySmallStrong, color: colors.secondary },
     sectionHeader: {
         paddingTop: 20,
-        paddingBottom: 4,
-        paddingHorizontal: 2,
+        paddingBottom: 8,
+        paddingHorizontal: groupedRowLayout.padding,
     },
 }))

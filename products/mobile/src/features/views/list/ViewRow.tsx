@@ -1,11 +1,11 @@
-import { memo, type ReactElement, type ReactNode } from 'react'
-import { Text, View, type ViewStyle } from 'react-native'
+import { memo, type ReactElement } from 'react'
+import { Text, View } from 'react-native'
 
 import type { RowAnchor } from '@/features/inbox/contextMenuPlacement'
 import type { ViewRef } from '@/model/views'
+import { GroupFrame, type GroupPosition } from '@/ui/GroupedListRow'
 import { PinIcon } from '@/ui/icons/PinIcon'
 import { Pressable44 } from '@/ui/Pressable44'
-import { pageCardStyle } from '@/ui/pageCardStyle'
 import { createStyles, useColors } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
 
@@ -13,29 +13,6 @@ import { useMenuTrigger } from './useMenuTrigger'
 import { ViewIcon } from './viewMeta'
 
 export const VIEW_ROW_HEIGHT = 58
-
-/** Where a row sits in its rounded group, so the group reads as one card. */
-export type GroupPosition = 'only' | 'first' | 'middle' | 'last'
-
-export function groupPosition(index: number, count: number): GroupPosition {
-    if (count <= 1) {
-        return 'only'
-    }
-    return index === 0 ? 'first' : index === count - 1 ? 'last' : 'middle'
-}
-
-const CORNERS: Record<GroupPosition, ViewStyle> = {
-    only: { borderRadius: radii.pageCard },
-    first: { borderRadius: 0, borderTopLeftRadius: radii.pageCard, borderTopRightRadius: radii.pageCard },
-    middle: { borderRadius: 0 },
-    last: { borderRadius: 0, borderBottomLeftRadius: radii.pageCard, borderBottomRightRadius: radii.pageCard },
-}
-
-/** Each row draws a slice of the card so the list can keep virtualizing one row at a time. */
-export function GroupFrame({ position, children }: { position: GroupPosition; children: ReactNode }): ReactElement {
-    const styles = useStyles()
-    return <View style={[styles.frame, CORNERS[position], position !== 'only' && styles[position]]}>{children}</View>
-}
 
 interface ViewRowProps<T extends ViewRef> {
     view: T
@@ -110,10 +87,6 @@ function ViewRowInner<T extends ViewRef>({
 export const ViewRow = memo(ViewRowInner) as typeof ViewRowInner
 
 const useStyles = createStyles(({ colors }) => ({
-    frame: { ...pageCardStyle(colors), overflow: 'hidden' },
-    first: { boxShadow: `0px 0px 24px -5px ${colors.pageCardShadow}` },
-    middle: { boxShadow: `0px 0px 24px -9px ${colors.pageCardShadow}` },
-    last: { boxShadow: `0px 6px 24px -5px ${colors.pageCardShadow}` },
     row: {
         height: VIEW_ROW_HEIGHT - 1,
         flexDirection: 'row',

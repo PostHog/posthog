@@ -12,15 +12,17 @@ interface SearchFieldProps {
     onChangeText: (text: string) => void
     placeholder: string
     testID: string
+    shape?: 'pill'
 }
 
-export function SearchField({ value, onChangeText, placeholder, testID }: SearchFieldProps): ReactElement {
+export function SearchField({ value, onChangeText, placeholder, testID, shape }: SearchFieldProps): ReactElement {
     const { colors, scheme } = useTheme()
     const styles = useStyles()
     const [focused, setFocused] = useState(false)
+    const pill = shape === 'pill'
     return (
-        <View style={[styles.ring, focused && styles.ringFocused]}>
-            <View style={[styles.field, focused && styles.fieldFocused]}>
+        <View style={[styles.ring, pill && styles.pillRing, focused && styles.ringFocused]}>
+            <View style={[styles.field, pill && styles.pillField, focused && styles.fieldFocused]}>
                 <SearchIcon size={18} color={colors.tertiary} />
                 <TextInput
                     value={value}
@@ -66,6 +68,8 @@ const useStyles = createStyles(({ colors }) => ({
     ringFocused: {
         backgroundColor: colors.blueHighlight,
     },
+    pillRing: { borderRadius: radii.pill },
+    pillField: { borderRadius: radii.pill, borderWidth: 0, backgroundColor: colors.sunken },
     fieldFocused: {
         borderColor: colors.border,
     },

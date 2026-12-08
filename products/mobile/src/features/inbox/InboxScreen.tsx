@@ -5,6 +5,7 @@ import { useBootGate } from '@/auth/bootGate'
 import { track } from '@/lib/analytics'
 import { useNow } from '@/lib/useNow'
 import type { InboxItem } from '@/model/types'
+import { groupPosition } from '@/ui/GroupedListRow'
 import { FilterIcon } from '@/ui/icons/FilterIcon'
 import { WarningIcon } from '@/ui/icons/WarningIcon'
 import { LoadingView, StateView } from '@/ui/StateView'
@@ -141,10 +142,12 @@ export function InboxScreen(): ReactElement {
     const contentTop = topOffset(insets, TABS_PAGE_TOP)
     const refreshTop = topOffset(insets, TABS_HEADER_BOTTOM)
 
+    const rowCount = query.data?.length ?? 0
     const renderItem = useCallback(
-        ({ item }: { item: InboxItem }) => (
+        ({ item, index }: { item: InboxItem; index: number }) => (
             <InboxRow
                 paired={paired}
+                position={groupPosition(index, rowCount)}
                 item={item}
                 now={now}
                 onOpen={openReport}
@@ -152,7 +155,7 @@ export function InboxScreen(): ReactElement {
                 onSetRead={setRead}
             />
         ),
-        [paired, now, openReport, openRowMenu, setRead]
+        [paired, now, openReport, openRowMenu, setRead, rowCount]
     )
 
     const empty =
@@ -253,6 +256,6 @@ const useStyles = createStyles(({ colors }) => ({
     },
     content: {
         flexGrow: 1,
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
     },
 }))

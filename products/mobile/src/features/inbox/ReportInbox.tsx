@@ -4,6 +4,7 @@ import { FlatList, RefreshControl, Text, View } from 'react-native'
 import { track } from '@/lib/analytics'
 import { useNow } from '@/lib/useNow'
 import type { InboxItem } from '@/model/types'
+import { groupPosition } from '@/ui/GroupedListRow'
 import { AnimatedLogomark } from '@/ui/icons/AnimatedLogomark'
 import { FilterIcon } from '@/ui/icons/FilterIcon'
 import { Pressable44 } from '@/ui/Pressable44'
@@ -122,9 +123,18 @@ export function ReportInbox({ selectedReportId, active }: { selectedReportId: st
                 onViewableItemsChanged={prefetch.onViewableItemsChanged}
                 viewabilityConfig={prefetch.viewabilityConfig}
                 keyExtractor={(item) => item.id}
-                renderItem={({ item }) => (
-                    <View style={item.reportId === selectedReportId && styles.selected} onLayout={scheduleReveal}>
-                        <InboxRow paired item={item} now={now} onOpen={open} onLongPress={onMenu} onSetRead={onRead} />
+                renderItem={({ item, index }) => (
+                    <View onLayout={scheduleReveal}>
+                        <InboxRow
+                            paired
+                            position={groupPosition(index, query.data?.length ?? 0)}
+                            selected={item.reportId === selectedReportId}
+                            item={item}
+                            now={now}
+                            onOpen={open}
+                            onLongPress={onMenu}
+                            onSetRead={onRead}
+                        />
                     </View>
                 )}
                 ListEmptyComponent={
@@ -187,10 +197,9 @@ const useStyles = createStyles(({ colors }) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: 12,
-        paddingHorizontal: layout.inboxGutter,
+        paddingHorizontal: layout.detailGutter,
         paddingBottom: 20,
     },
     title: { ...type.screenTitle, color: colors.ink },
-    content: { paddingHorizontal: 8, flexGrow: 1 },
-    selected: { backgroundColor: colors.sunken, borderRadius: 12 },
+    content: { paddingHorizontal: layout.detailGutter, flexGrow: 1 },
 }))

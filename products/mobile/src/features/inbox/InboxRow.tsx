@@ -7,11 +7,12 @@ import { formatRelativeAgo } from '@/lib/dates'
 import { pullRequestNumber } from '@/model/adapters/report'
 import { sourceInfo } from '@/model/sources'
 import type { InboxItem, PullRequestView } from '@/model/types'
+import { GroupFrame, type GroupPosition, groupedRowLayout, groupedRowTextInset } from '@/ui/GroupedListRow'
 import { IconTile } from '@/ui/IconTile'
 import { GitBranchIcon } from '@/ui/icons/GitBranchIcon'
 import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, type ThemeColors, useColors } from '@/ui/theme'
-import { iconSizes, radii, type } from '@/ui/tokens'
+import { radii, type } from '@/ui/tokens'
 
 import type { RowAnchor } from './contextMenuPlacement'
 import { SwipeToReadRow } from './SwipeToReadRow'
@@ -58,6 +59,8 @@ function prLabel(prNumber: number | undefined, state: PullRequestView['state'] |
 interface InboxRowProps {
     item: InboxItem
     paired?: boolean
+    position?: GroupPosition
+    selected?: boolean
     now: Date
     onOpen: (reportId: string) => void
     onLongPress: (item: InboxItem, anchor: RowAnchor) => void
@@ -67,6 +70,8 @@ interface InboxRowProps {
 export const InboxRow = memo(function InboxRow({
     item,
     paired = false,
+    position = 'only',
+    selected = false,
     now,
     onOpen,
     onLongPress,
@@ -99,70 +104,73 @@ export const InboxRow = memo(function InboxRow({
     const prNumber = item.pullRequestUrl ? pullRequestNumber(item.pullRequestUrl) : undefined
     const badge = badgeColors(item.pullRequestState, muted, colors)
     return (
-        <SwipeToReadRow onMarkRead={() => swipe(true)} onMarkUnread={() => swipe(false)}>
-            {(pressBlocked) => (
-                <Pressable44
-                    {...menuTrigger}
-                    accessibilityActions={[...menuTrigger.accessibilityActions, readAction]}
-                    onAccessibilityAction={onAccessibilityAction}
-                    onPress={() => {
-                        if (!pressBlocked()) {
-                            onOpen(item.reportId)
-                        }
-                    }}
-                    pressedBackground={colors.sunken}
-                    style={styles.row}
-                    accessibilityLabel={`${item.title}${description ? `, ${description}` : ''}, ${item.sourceLabel}${prLabel(prNumber, item.pullRequestState)}, ${when}${!item.read ? ', unread' : ''}${item.needsInput ? ', needs your input' : ''}`}
-                    testID={`inbox-row-${item.reportId}`}
-                >
-                    <IconTile muted={muted}>
-                        <Icon size={iconSizes.navigation} color={muted ? colors.tertiary : colors.ink} />
-                    </IconTile>
-                    <View style={styles.body}>
-                        <Text
-                            style={[
-                                styles.title,
-                                !item.read && styles.unreadTitle,
-                                muted && styles.mutedTitle,
-                                done && styles.doneTitle,
-                            ]}
-                            numberOfLines={paired ? 3 : 2}
-                        >
-                            {item.title}
-                        </Text>
-                        {description ? (
-                            <Text style={styles.description} numberOfLines={3}>
-                                {description}
+        <GroupFrame position={position} dividerInset={groupedRowTextInset}>
+            <SwipeToReadRow onMarkRead={() => swipe(true)} onMarkUnread={() => swipe(false)}>
+                {(pressBlocked) => (
+                    <Pressable44
+                        {...menuTrigger}
+                        accessibilityActions={[...menuTrigger.accessibilityActions, readAction]}
+                        onAccessibilityAction={onAccessibilityAction}
+                        onPress={() => {
+                            if (!pressBlocked()) {
+                                onOpen(item.reportId)
+                            }
+                        }}
+                        pressedBackground={colors.sunken}
+                        style={[styles.row, selected && styles.selected]}
+                        accessibilityState={selected ? { selected: true } : undefined}
+                        accessibilityLabel={`${item.title}${description ? `, ${description}` : ''}, ${item.sourceLabel}${prLabel(prNumber, item.pullRequestState)}, ${when}${!item.read ? ', unread' : ''}${item.needsInput ? ', needs your input' : ''}`}
+                        testID={`inbox-row-${item.reportId}`}
+                    >
+                        <IconTile variant="grouped">
+                            <Icon size={18} color={muted ? colors.tertiary : colors.ink} />
+                        </IconTile>
+                        <View style={styles.body}>
+                            <Text
+                                style={[
+                                    styles.title,
+                                    !item.read && styles.unreadTitle,
+                                    muted && styles.mutedTitle,
+                                    done && styles.doneTitle,
+                                ]}
+                                numberOfLines={paired ? 3 : 2}
+                            >
+                                {item.title}
                             </Text>
-                        ) : null}
-                        <View style={styles.meta}>
-                            <Text style={styles.metaText} numberOfLines={1}>
-                                {item.sourceLabel}
-                            </Text>
-                            <View style={styles.dot} />
-                            {prNumber === undefined ? null : (
-                                <>
-                                    <View
-                                        style={[styles.prBadge, { borderColor: badge.border }]}
-                                        testID={`inbox-pr-${item.reportId}`}
-                                    >
-                                        <GitBranchIcon size={PR_ICON_SIZE} strokeWidth={2} color={badge.text} />
-                                        <Text style={[styles.prText, { color: badge.text }]} numberOfLines={1}>
-                                            #{prNumber}
-                                        </Text>
-                                    </View>
-                                    <View style={styles.dot} />
-                                </>
-                            )}
-                            <Text style={styles.metaText} numberOfLines={1}>
-                                {when}
-                            </Text>
+                            {description ? (
+                                <Text style={styles.description} numberOfLines={3}>
+                                    {description}
+                                </Text>
+                            ) : null}
+                            <View style={styles.meta}>
+                                <Text style={styles.metaText} numberOfLines={1}>
+                                    {item.sourceLabel}
+                                </Text>
+                                <View style={styles.dot} />
+                                {prNumber === undefined ? null : (
+                                    <>
+                                        <View
+                                            style={[styles.prBadge, { borderColor: badge.border }]}
+                                            testID={`inbox-pr-${item.reportId}`}
+                                        >
+                                            <GitBranchIcon size={PR_ICON_SIZE} strokeWidth={2} color={badge.text} />
+                                            <Text style={[styles.prText, { color: badge.text }]} numberOfLines={1}>
+                                                #{prNumber}
+                                            </Text>
+                                        </View>
+                                        <View style={styles.dot} />
+                                    </>
+                                )}
+                                <Text style={styles.metaText} numberOfLines={1}>
+                                    {when}
+                                </Text>
+                            </View>
                         </View>
-                    </View>
-                    {!item.read ? <View style={styles.unreadDot} testID={`inbox-unread-${item.reportId}`} /> : null}
-                </Pressable44>
-            )}
-        </SwipeToReadRow>
+                        {!item.read ? <View style={styles.unreadDot} testID={`inbox-unread-${item.reportId}`} /> : null}
+                    </Pressable44>
+                )}
+            </SwipeToReadRow>
+        </GroupFrame>
     )
 })
 
@@ -171,12 +179,11 @@ const useStyles = createStyles(({ colors }) => ({
     row: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 14,
-        paddingVertical: 13,
-        paddingHorizontal: 2,
-        borderBottomWidth: 1,
-        borderBottomColor: colors.rowDivider,
+        gap: groupedRowLayout.gap,
+        paddingVertical: 12,
+        paddingHorizontal: groupedRowLayout.padding,
     },
+    selected: { backgroundColor: colors.pressed },
     body: {
         flex: 1,
         minWidth: 0,

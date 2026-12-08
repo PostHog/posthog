@@ -260,6 +260,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   It finishes its current hop when refreshing ends and stays still with reduced motion enabled.
 - **Inbox**: rows (source · `#123` PR tag when the report has a PR, green when open, purple when merged, gray otherwise · time),
   pull to refresh, floating nav pill (Home, Inbox selected, Chats, Views) and the Chat button.
+  Reports share one inset card. Row separators start under the titles, and each source icon sits on a quiet neutral tile.
   The Inbox slot has an 8pt blue dot while the loaded list has an unread report.
   The native rail uses a light or dark icon image with the same 8pt dot and a clear gap around it.
   The dot fits inside the 24pt icon, so the system does not set its size as a tab badge.
@@ -282,8 +283,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   Created is a `SegmentedPill` (Any, 24h, 3d, 7d, 14d), and Sources are wrapping chips with a checkbox, outlined in ink when on. The list fades out at the bottom of the sheet.
   A choice applies at once, Clear resets them all, and a blue dot on the button shows that a filter or sort is on.
   Loading, empty, "No reports match these filters" (with Clear filters) and error states are separate screens.
-- **Chats**: the mobile port of the web app's Chats pane. A search field above the list filters titles on the device. Rows are grouped
-  under day labels (Today, Yesterday, a weekday, a date, Earlier) and use the inbox row geometry:
+- **Chats**: the mobile port of the web app's Chats pane. A pill-shaped search field above the list filters titles on the device. Each day label (Today, Yesterday, a weekday, a date, Earlier) heads its own inset group. Rows use the Inbox layout:
   a chat bubble tile for a PostHog AI chat, a branch tile for a report hand-off or another session,
   and an origin label, a status dot and the time under the title. A row opens the chat sheet on that
   task: the agent's thread, its PR card, and a pending decision above the composer. The nav pill
