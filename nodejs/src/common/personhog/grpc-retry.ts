@@ -20,10 +20,21 @@ const RETRYABLE_CODES = new Set([
     Code.Canceled,
 ])
 
-// A server sheds with RESOURCE_EXHAUSTED when it is at capacity: identity's
-// load shed and the leader's full dirty index both do. A fast retry only adds
-// load to a saturated service, so these retries wait longer.
+// A server at capacity answers RESOURCE_EXHAUSTED (identity's load shed, the
+// leader's full dirty index) or, from the replica and leader load shed,
+// UNAVAILABLE marked not applied. A fast retry only adds load to a saturated
+// service, so these retries wait longer.
 const CAPACITY_INITIAL_DELAY_MS = 250
+
+/** Metadata key on a refusal made before the request reached the service; the value is a reason slug. */
+export const NOT_APPLIED_METADATA_KEY = 'x-not-applied'
+
+function isCapacityRefusal(error: ConnectError): boolean {
+    return (
+        error.code === Code.ResourceExhausted ||
+        (error.code === Code.Unavailable && error.metadata.get(NOT_APPLIED_METADATA_KEY) === 'load_shed')
+    )
+}
 
 function isRetryable(error: unknown): error is ConnectError {
     return error instanceof ConnectError && RETRYABLE_CODES.has(error.code)
@@ -71,7 +82,7 @@ export const TRANSPORT_MAX_BACKOFF_MS = Array.from(
 ).reduce((total, delay) => total + delay, 0)
 
 function backoffMs(error: ConnectError, attempt: number, initialDelayMs: number): number {
-    const base = error.code === Code.ResourceExhausted ? CAPACITY_INITIAL_DELAY_MS : initialDelayMs
+    const base = isCapacityRefusal(error) ? CAPACITY_INITIAL_DELAY_MS : initialDelayMs
     const delay = base * Math.pow(2, attempt)
     return delay + Math.random() * delay
 }

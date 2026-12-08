@@ -3,11 +3,14 @@ import pLimit from 'p-limit'
 import { Counter } from 'prom-client'
 
 import { buildIntegerMatcher } from '~/common/config/matchers'
-import { TRANSPORT_MAX_BACKOFF_MS, TRANSPORT_MAX_RETRIES } from '~/common/personhog/grpc-retry'
+import {
+    NOT_APPLIED_METADATA_KEY,
+    TRANSPORT_MAX_BACKOFF_MS,
+    TRANSPORT_MAX_RETRIES,
+} from '~/common/personhog/grpc-retry'
 import {
     DistinctIdKey,
     MergeSagaResult,
-    NOT_APPLIED_METADATA_KEY,
     SEMANTIC_REFUSAL_METADATA_KEY,
     SEMANTIC_REFUSAL_OP_ID_REUSED,
 } from '~/common/personhog/identity'

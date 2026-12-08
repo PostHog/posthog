@@ -23,6 +23,7 @@ import { PersonHogPersonReadRepository } from '~/common/personhog/personhog-pers
 import { InternalCaptureService } from '~/common/services/internal-capture'
 import { DependencyUnavailableError } from '~/common/utils/db/error'
 import { closeHub, createHub } from '~/common/utils/db/hub'
+import { DEFAULT_LOADER_RETRY } from '~/common/utils/lazy-loader'
 import { waitForExpect } from '~/tests/helpers/expectations'
 import { TEST_KAFKA_TOPICS, deleteKafkaTopics, ensureKafkaTopics } from '~/tests/helpers/kafka'
 import { getFirstTeam, resetTestDatabase } from '~/tests/helpers/sql'
@@ -521,6 +522,8 @@ describe('CDP batch quarantine against Kafka and Valkey', () => {
             team = await getFirstTeam(hub.postgres)
             cdpWorkers = []
             personsDown = false
+            // These cases need the crash a personhog outage causes, not how long the person loaders retry before it.
+            jest.replaceProperty(DEFAULT_LOADER_RETRY, 'maxElapsedMs', 0)
             results = new KafkaProducerObserver(producer)
             mockCaptureTeamEvent.mockClear()
             poisonFn = await insertFunction()

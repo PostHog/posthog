@@ -162,9 +162,10 @@ describe('withRetry', () => {
     })
 
     it.each([
-        ['Unavailable', Code.Unavailable, 50],
-        ['ResourceExhausted', Code.ResourceExhausted, 250],
-    ])('waits the %s backoff before the first retry', async (_name, code, firstDelayMs) => {
+        ['Unavailable', Code.Unavailable, {}, 50],
+        ['ResourceExhausted', Code.ResourceExhausted, {}, 250],
+        ['load-shed Unavailable', Code.Unavailable, { 'x-not-applied': 'load_shed' }, 250],
+    ])('waits the %s backoff before the first retry', async (_name, code, metadata, firstDelayMs) => {
         jest.useFakeTimers()
         const random = jest.spyOn(Math, 'random').mockReturnValue(0)
         try {
@@ -173,7 +174,7 @@ describe('withRetry', () => {
                 () => {
                     callCount++
                     if (callCount === 1) {
-                        throw new ConnectError('transient', code)
+                        throw new ConnectError('transient', code, new Headers(metadata))
                     }
                     return Promise.resolve('ok')
                 },
