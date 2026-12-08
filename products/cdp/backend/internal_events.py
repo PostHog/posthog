@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any, Optional, Protocol
 
 import structlog
+from pydantic import JsonValue
 from rest_framework_dataclasses.serializers import DataclassSerializer
 
 from posthog.kafka_client.client import ProduceResult
@@ -95,6 +96,57 @@ _alert_destination_edit_gates: dict[str, AlertDestinationEditGate] = {}
 
 def register_alert_destination_edit_gate(event_prefix: str, gate: AlertDestinationEditGate) -> None:
     _alert_destination_edit_gates[event_prefix] = gate
+
+
+class AlertDestinationCreateAdvisor(Protocol):
+    def __call__(
+        self,
+        *,
+        team_id: int,
+        template_id: str | None,
+        inputs: dict[str, JsonValue],
+        filters: dict[str, JsonValue],
+        masking: dict[str, JsonValue] | None,
+        mappings: list[JsonValue] | None,
+    ) -> str | None: ...
+
+
+# Advice for a generic-API create of a destination that an alert product can now send natively,
+# keyed by the alert event the destination listens on. The products register them, because cdp cannot
+# import them. Advice never refuses the create.
+_alert_destination_create_advisors: dict[str, AlertDestinationCreateAdvisor] = {}
+
+
+def register_alert_destination_create_advisor(event_id: str, advisor: AlertDestinationCreateAdvisor) -> None:
+    _alert_destination_create_advisors[event_id] = advisor
+
+
+def alert_destination_create_advice(
+    *,
+    team_id: int,
+    template_id: str | None,
+    inputs: dict[str, JsonValue],
+    filters: dict[str, JsonValue],
+    masking: dict[str, JsonValue] | None,
+    mappings: list[JsonValue] | None,
+) -> list[str]:
+    """What the alert products advise about creating this destination through the generic API."""
+    event_ids = {
+        event_filter.get("id") for event_filter in filters.get("events") or [] if isinstance(event_filter, dict)
+    }
+    advice = (
+        advisor(
+            team_id=team_id,
+            template_id=template_id,
+            inputs=inputs,
+            filters=filters,
+            masking=masking,
+            mappings=mappings,
+        )
+        for event_id, advisor in _alert_destination_create_advisors.items()
+        if event_id in event_ids
+    )
+    return [message for message in advice if message]
 
 
 def _refuse_ungated_edit(**_: Any) -> str:

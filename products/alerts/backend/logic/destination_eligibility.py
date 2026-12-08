@@ -34,6 +34,7 @@ from products.alerts.backend.facade.contracts import (
 from products.alerts.backend.logic.destination_configs import (
     SPEC_BY_TEMPLATE_ID,
     WEBHOOK_HEADERS,
+    DestinationSpec,
     SlackDestination,
     WebhookDestination,
     added_webhook_headers,
@@ -207,6 +208,28 @@ def unrevised_hold_backs(
     return tuple(dict.fromkeys(_stock_hold_backs(template_id, inputs, stock)))
 
 
+def unsaved_hold_backs(
+    *,
+    template_id: str,
+    inputs: dict[str, Any],
+    masking: Any,
+    mappings: Any,
+    allowed_event_ids: Collection[str],
+) -> tuple[DestinationHoldBack, ...]:
+    """What a destination about to be created holds back, judged as conversion judges a saved one.
+
+    Before the save, every secret input is still in `inputs`.
+    """
+    spec = SPEC_BY_TEMPLATE_ID.get(template_id)
+    if spec is None:
+        return (DestinationHoldBack.OTHER_TEMPLATE,)
+    found = _config_hold_backs(spec, masking=masking, mappings=mappings, inputs=inputs, encrypted_inputs={})
+    stock = _template_stock(_source_stock_input_values(allowed_event_ids), template_id)
+    if stock is not None:
+        found.extend(_stock_hold_backs(template_id, inputs, stock))
+    return tuple(dict.fromkeys(found))
+
+
 def bucket_for(eligibility: DestinationEligibility) -> DestinationBucket:
     """The most restrictive bucket among a destination's hold-backs. No hold-back means stock."""
     buckets = {_BUCKET_BY_HOLD_BACK.get(hold_back, DestinationBucket.PORTABLE) for hold_back in eligibility.hold_backs}
@@ -311,23 +334,13 @@ def _hold_backs(
     if spec is None:
         return (DestinationHoldBack.OTHER_TEMPLATE, *((DestinationHoldBack.CODE,) if code_edited else ()))
 
-    found: list[DestinationHoldBack] = []
-    if function.masking:
-        found.append(DestinationHoldBack.MASKING)
-    if function.mappings:
-        found.append(DestinationHoldBack.MAPPINGS)
-    # A secret input is not in `inputs` or in a snapshot, so it is read where it is stored.
-    if template_id == WebhookDestination.template_id and input_value(function.encrypted_inputs or {}, "signing_secret"):
-        found.append(DestinationHoldBack.WEBHOOK_SIGNING)
-    # A secret header such as a token stays on the HogFunction path, the only path that has delivered one.
-    if template_id == WebhookDestination.template_id and input_value(function.encrypted_inputs or {}, "secret_headers"):
-        found.append(DestinationHoldBack.WEBHOOK_HEADERS)
-    # A secret address, such as a PagerDuty routing key, is stored in `encrypted_inputs`.
-    stored_inputs = {**(function.inputs or {}), **(function.encrypted_inputs or {})}
-    if any(_has_template(input_value(stored_inputs, key)) for key in spec.address_input_keys):
-        found.append(DestinationHoldBack.TEMPLATED_ADDRESS)
-    elif refused_destination(spec.read(stored_inputs)) is not None:
-        found.append(DestinationHoldBack.REFUSED_ADDRESS)
+    found = _config_hold_backs(
+        spec,
+        masking=function.masking,
+        mappings=function.mappings,
+        inputs=function.inputs or {},
+        encrypted_inputs=function.encrypted_inputs or {},
+    )
 
     # The first revision holds the config as it stood at the first tracked edit, so an earlier
     # untracked save is already inside it and the snapshot is no stock baseline.
@@ -350,6 +363,35 @@ def _hold_backs(
         )
     # Ordered and unique, so a report reads the same for the same function.
     return tuple(dict.fromkeys(found))
+
+
+def _config_hold_backs(
+    spec: DestinationSpec,
+    *,
+    masking: Any,
+    mappings: Any,
+    inputs: dict[str, Any],
+    encrypted_inputs: dict[str, Any],
+) -> list[DestinationHoldBack]:
+    template_id = spec.template_id
+    found: list[DestinationHoldBack] = []
+    if masking:
+        found.append(DestinationHoldBack.MASKING)
+    if mappings:
+        found.append(DestinationHoldBack.MAPPINGS)
+    # A secret input is not in `inputs` or in a snapshot, so it is read where it is stored.
+    if template_id == WebhookDestination.template_id and input_value(encrypted_inputs, "signing_secret"):
+        found.append(DestinationHoldBack.WEBHOOK_SIGNING)
+    # A secret header such as a token stays on the HogFunction path, the only path that has delivered one.
+    if template_id == WebhookDestination.template_id and input_value(encrypted_inputs, "secret_headers"):
+        found.append(DestinationHoldBack.WEBHOOK_HEADERS)
+    # A secret address, such as a PagerDuty routing key, is stored in `encrypted_inputs`.
+    stored_inputs = {**inputs, **encrypted_inputs}
+    if any(_has_template(input_value(stored_inputs, key)) for key in spec.address_input_keys):
+        found.append(DestinationHoldBack.TEMPLATED_ADDRESS)
+    elif refused_destination(spec.read(stored_inputs)) is not None:
+        found.append(DestinationHoldBack.REFUSED_ADDRESS)
+    return found
 
 
 def _input_hold_backs(

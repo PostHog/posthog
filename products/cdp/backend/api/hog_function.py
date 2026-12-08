@@ -17,7 +17,7 @@ import structlog
 import posthoganalytics
 from django_filters import BaseInFilter, CharFilter, FilterSet
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_spectacular.utils import OpenApiParameter, extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_field
 from opentelemetry import trace
 from rest_framework import exceptions, serializers, status, viewsets
 from rest_framework.exceptions import PermissionDenied
@@ -57,6 +57,7 @@ from products.cdp.backend.api.hog_function_template import HogFunctionTemplateSe
 from products.cdp.backend.filters import DATA_WAREHOUSE_SOURCES
 from products.cdp.backend.internal_events import (
     INTERNAL_EVENT_READ_SCOPES,
+    alert_destination_create_advice,
     alert_destination_edit_gate,
     generic_api_editable_alert_scopes,
     internal_event_read_scope,
@@ -458,6 +459,12 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         required=False, help_text="Event filters that control which events trigger this function."
     )
     _create_in_folder = serializers.CharField(required=False, allow_blank=True, write_only=True)
+    warnings = serializers.SerializerMethodField(
+        help_text=(
+            "Advice about the function just created, such as a better endpoint for it. Set only on the create "
+            "response, and the create still succeeded. Empty when there is none."
+        )
+    )
 
     class Meta:
         model = HogFunction
@@ -491,6 +498,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             "draft",
             "draft_updated_at",
             "base_updated_at",
+            "warnings",
         ]
         read_only_fields = [
             "id",
@@ -914,8 +922,32 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         if is_create:
             if not attrs.get("hog"):
                 raise serializers.ValidationError({"hog": "Required."})
+            if hog_type == HogFunctionType.INTERNAL_DESTINATION and not self.context.get(
+                "allow_managed_alert_destination"
+            ):
+                self._create_warnings = alert_destination_create_advice(
+                    team_id=team.id,
+                    template_id=attrs.get("template_id"),
+                    inputs=attrs.get("inputs") or {},
+                    filters=attrs.get("filters") or {},
+                    masking=attrs.get("masking"),
+                    mappings=attrs.get("mappings"),
+                )
+                if self._create_warnings:
+                    # Sizes who a later refusal of these creates would reach.
+                    request = self.context.get("request")
+                    logger.info(
+                        "hog_function_create_alert_destination_advice",
+                        team_id=team.id,
+                        template_id=attrs.get("template_id"),
+                        source=get_event_source(request) if request else None,
+                    )
 
         return attrs
+
+    @extend_schema_field(serializers.ListField(child=serializers.CharField()))
+    def get_warnings(self, _: HogFunction) -> list[str]:
+        return getattr(self, "_create_warnings", [])
 
     def to_representation(self, data):
         is_instance = isinstance(data, HogFunction)

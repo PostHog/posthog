@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from uuid import UUID
 
+    from pydantic import JsonValue
+
     from products.alerts.backend.models.alert import AlertConfiguration
     from products.alerts_platform.backend.facade.contracts import (
         AlertDeliveryRequest,
@@ -119,6 +121,23 @@ def insight_alert_destination_edit_refusal(
         if alert.insight.alertable_query_kind == NodeKind.METRICS_QUERY and key_scopes_lack_metrics(key_scopes):
             return "Editing this alert destination requires the 'metrics:read' scope, because its insight is a metrics one."
     return None
+
+
+def stock_insight_alert_destination_advice(
+    *,
+    team_id: int,
+    template_id: str | None,
+    inputs: dict[str, JsonValue],
+    filters: dict[str, JsonValue],
+    masking: dict[str, JsonValue] | None,
+    mappings: list[JsonValue] | None,
+) -> str | None:
+    """A pointer to the alert API when a generic-API create is a stock insight alert destination, or None."""
+    from products.alerts.backend.logic import hog_function_create_advice  # noqa: PLC0415
+
+    return hog_function_create_advice.stock_insight_alert_destination_advice(
+        team_id=team_id, template_id=template_id, inputs=inputs, filters=filters, masking=masking, mappings=mappings
+    )
 
 
 def viewable_alert_insights(
