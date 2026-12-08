@@ -525,7 +525,10 @@ fn next_credential_quote(text: &str, from: usize) -> (usize, usize) {
             if bytes[at] != b'\'' {
                 return None;
             }
-            let field = if text[..at].ends_with('"') {
+            let field = if text[..at].ends_with('"')
+                && !text[..at].ends_with("=\"")
+                && !text[..at].ends_with("=\\\"")
+            {
                 at - 1
             } else {
                 let before = text[..at].strip_suffix(REDACTED)?;

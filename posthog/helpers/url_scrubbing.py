@@ -53,7 +53,9 @@ _COOKIE_REST, _QUOTED_COOKIE_REST = (
     re.compile(rf"(?:(?<==){_COOKIE_QUOTED})?+{u}(?:(?:;[ \t]*+)++[^\s;=,\"'<>\\]++={_COOKIE_QUOTED}?+{u})*+")
     for u in (_COOKIE_UNQUOTED, _QUOTED_COOKIE_UNQUOTED)
 )
-_QUOTE_FIELD = re.compile(r"(?:\"|(?<=[\s=:])\[REDACTED\])(')[^\s\w;,\"']{0,8}+([A-Za-z][\w.-]{0,47}+)[ \t]*+:")
+_QUOTE_FIELD = re.compile(
+    r"(?:(?<!=)(?<!=\\)\"|(?<=[\s=:])\[REDACTED\])(')[^\s\w;,\"']{0,8}+([A-Za-z][\w.-]{0,47}+)[ \t]*+:"
+)
 _URL_PARAMETER_START = re.compile(r"(?:[?&#;]|%3[Ff]|%2[36])\Z")
 _URL_SEPARATOR = re.compile(r"=|%3[Dd]")
 _VALUE = r"[^\s&#\"'<>\\,;]+"
