@@ -6,7 +6,7 @@ import { LemonButton, LemonModal, LemonTabs, Link } from '@posthog/lemon-ui'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
 import { HogFlow } from './hogflows/types'
-import { getMessageAssetContentUrl } from './messageAssetsApi'
+import { SentEmailFrame } from './SentEmailFrame'
 import { WorkflowEmailActivity } from './WorkflowEmailActivity'
 
 type EmailViewerTab = 'email' | 'activity'
@@ -22,7 +22,6 @@ interface EmailViewerModalProps {
     initialTab?: EmailViewerTab
 }
 
-// sandbox="" disables scripts so the captured email HTML can't run anything.
 export function EmailViewerModal({
     workflowId,
     invocationId,
@@ -45,13 +44,13 @@ export function EmailViewerModal({
     }, [isOpen, initialTab])
     const emailContent = (
         <div className="h-[60vh]">
-            {/* The ids clear while the modal closes, and the content URL refuses empty ones. */}
+            {/* The ids clear while the modal closes, and the content endpoint refuses empty ones. */}
             {invocationId && actionId && (
-                <iframe
-                    title="Rendered email"
-                    sandbox=""
-                    src={getMessageAssetContentUrl(workflowId, invocationId, actionId)}
-                    className="w-full h-full bg-white rounded border"
+                <SentEmailFrame
+                    workflowId={workflowId}
+                    invocationId={invocationId}
+                    actionId={actionId}
+                    className="rounded border"
                 />
             )}
         </div>

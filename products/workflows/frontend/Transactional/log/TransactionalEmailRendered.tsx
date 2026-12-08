@@ -3,7 +3,7 @@ import { LemonBanner } from '@posthog/lemon-ui'
 
 import type { TransactionalEmailLogDetailApi } from 'products/messaging/frontend/generated/api.schemas'
 
-import { getMessageAssetContentUrl } from '../../Workflows/messageAssetsApi'
+import { SentEmailFrame } from '../../Workflows/SentEmailFrame'
 
 export function TransactionalEmailRendered({ email }: { email: TransactionalEmailLogDetailApi }): JSX.Element {
     if (email.sensitive) {
@@ -32,13 +32,14 @@ export function TransactionalEmailRendered({ email }: { email: TransactionalEmai
                 <dt className="text-secondary">Subject</dt>
                 <dd className="m-0 font-semibold truncate">{email.subject || '(no subject)'}</dd>
             </dl>
-            {/* sandbox="" disables scripts so the captured email HTML can't run anything. */}
-            <iframe
-                title="Rendered email"
-                sandbox=""
-                src={getMessageAssetContentUrl(email.workflow_id, email.message_id, email.action_id)}
-                className="w-full h-[70vh] bg-white block"
-            />
+            <div className="h-[70vh]">
+                <SentEmailFrame
+                    workflowId={email.workflow_id}
+                    invocationId={email.message_id}
+                    actionId={email.action_id}
+                    className="block"
+                />
+            </div>
         </section>
     )
 }
