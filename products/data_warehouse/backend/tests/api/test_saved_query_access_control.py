@@ -15,7 +15,8 @@ from posthog.schema import PersonsOnEventsMode
 
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.schema.error_tracking_recent_issue_state import RECENT_ISSUE_STATE_EXTERNAL_TABLE_NAME
-from posthog.hogql.errors import ExposedHogQLError
+from posthog.hogql.errors import CompilationTimeLimitExceededError, ExposedHogQLError
+from posthog.hogql.printer import prepare_and_print_ast
 
 from posthog.constants import AvailableFeature
 from posthog.models.organization import OrganizationMembership
@@ -694,11 +695,23 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
                 status.HTTP_403_FORBIDDEN,
                 False,
             ),
+            (
+                "edit_to_spread_columns_matching_an_expression_hidden_from_the_member",
+                "event",
+                "concat(event, *COLUMNS('^(event|hidden_tag)$'))",
+                status.HTTP_403_FORBIDDEN,
+            ),
         ]
     )
     def test_saved_expressions_check_what_is_hidden_from_the_member(
         self, _name, stored_expression, expression, expected_status, denies_a_property=True
     ):
+        hidden_expression = DataWarehouseExpression.objects.unscoped().create(
+            team=self.team, table_name="events", field_name="hidden_tag", expression="event", created_by=self.user
+        )
+        self._create_access_control(
+            self.editor_user, resource="warehouse_view", resource_id=str(hidden_expression.id), access_level="none"
+        )
         if denies_a_property:
             self._deny_event_property_to_editor("secret_field")
         else:
@@ -1132,6 +1145,27 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
         self.assertEqual(response.json()["detail"], QUERY_CHANGED_BY_SOMEONE_ELSE_DETAIL)
+
+    def test_scheduling_asks_for_a_retry_and_keeps_the_schedule_when_the_check_times_out(self):
+        self.view.query = {"kind": "HogQLQuery", "query": "select event from events"}
+        self.view.save()
+        dag = DAG.objects.create(team=self.team, name="dag")
+        Node.objects.create(team=self.team, dag=dag, name=self.view.name, saved_query=self.view, type=NodeType.VIEW)
+        schedule_before = self.client.get(f"{self._base()}/").json()["sync_frequency"]
+
+        def time_out_the_worker_compile(query, context, *args, **kwargs):
+            if context.user is None:
+                raise CompilationTimeLimitExceededError("HogQL compilation exceeded its time limit.")
+            return prepare_and_print_ast(query, context, *args, **kwargs)
+
+        with patch(
+            "products.data_modeling.backend.logic.read_access.prepare_and_print_ast",
+            side_effect=time_out_the_worker_compile,
+        ):
+            response = self.client.patch(f"{self._base()}/", {"sync_frequency": "24hour"}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_503_SERVICE_UNAVAILABLE, response.content)
+        self.assertEqual(self.client.get(f"{self._base()}/").json()["sync_frequency"], schedule_before)
 
     @parameterized.expand(
         [

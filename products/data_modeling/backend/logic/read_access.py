@@ -14,9 +14,10 @@ from posthog.schema import HogQLQueryModifiers
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.database.models import ExpressionField
 from posthog.hogql.database.schema.information_schema import reads_catalog_rows
 from posthog.hogql.database.utils import get_join_field_chain
-from posthog.hogql.errors import ExposedHogQLError, ResolutionError
+from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TransientQueryError
 from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_expr, parse_select
@@ -46,6 +47,12 @@ JOIN_DEPENDENT_DENIED = "A scheduled view that reads this join would read data y
 FIELD_DENIED = "You don't have access to a field this query reads."
 
 
+class ReadCheckUnavailable(exceptions.APIException):
+    status_code = 503
+    default_detail = "Checking access to this query took too long. Try again."
+    default_code = "read_check_unavailable"
+
+
 def assert_user_can_read_saved_query(
     saved_query: DataWarehouseSavedQuery,
     user: User,
@@ -67,9 +74,7 @@ def assert_user_can_read_saved_query(
         assert_user_can_read_sql(sql, team_id, user, database=database)
     team = saved_query.team
     user_query = _assert_reads_nothing_hidden_from(user, sql, team, database, _properties_denied_only_to(user, team_id))
-    worker_query = _worker_compiled_query(sql, team, worker_database or _worker_database(team))
-    if worker_query is not None and worker_query != user_query:
-        raise exceptions.PermissionDenied(FIELD_DENIED)
+    _assert_worker_compiles_the_same(sql, team, worker_database or _worker_database(team), user_query)
 
 
 def assert_user_can_read_locked_saved_query(team_id: int, saved_query_id: UUID, user: User) -> None:
@@ -103,6 +108,36 @@ def assert_user_can_read_query_properties(sql: str, team_id: int, user: User, *,
     _assert_reads_nothing_hidden_from(
         user, sql, Team.objects.get(pk=team_id), database, _properties_denied_only_to(user, team_id)
     )
+
+
+def assert_user_can_read_pending_expression(
+    probe_sql: str,
+    team_id: int,
+    user: User,
+    *,
+    database: Database,
+    table_name: str,
+    field_name: str,
+    expression: str,
+) -> None:
+    """Raise PermissionDenied unless `user` can read `probe_sql` and the worker, given the pending expression, compiles it the same."""
+    team = Team.objects.get(pk=team_id)
+    user_query = _assert_reads_nothing_hidden_from(
+        user, probe_sql, team, database, _properties_denied_only_to(user, team_id)
+    )
+    worker_database = _worker_database(team)
+    worker_database.get_table(table_name).fields[field_name] = ExpressionField(
+        name=field_name, expr=parse_expr(expression), isolate_scope=True
+    )
+    _assert_worker_compiles_the_same(probe_sql, team, worker_database, user_query)
+
+
+def _assert_worker_compiles_the_same(
+    sql: str, team: Team, worker_database: Database, user_query: tuple[str, dict[str, Any]]
+) -> None:
+    worker_query = _worker_compiled_query(sql, team, worker_database)
+    if worker_query is not None and worker_query != user_query:
+        raise exceptions.PermissionDenied(FIELD_DENIED)
 
 
 @contextmanager
@@ -242,6 +277,8 @@ def _compiled_query(sql: str, context: HogQLContext) -> tuple[str, dict[str, Any
                 dialect="clickhouse",
                 prepared_ast_transform=_decision_inputs_as_tuples,
             )
+    except TransientQueryError:
+        raise ReadCheckUnavailable()
     except (ExposedHogQLError, ResolutionError) as err:
         raise exceptions.ValidationError(str(err))
     return clickhouse_sql, context.values

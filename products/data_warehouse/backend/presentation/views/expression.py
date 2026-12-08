@@ -232,8 +232,14 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
                         }
                     )
                 if source is None:
-                    modeling_api.assert_user_can_read_query_properties(
-                        probe_sql, team.pk, cast(User, self.context["request"].user), database=database
+                    modeling_api.assert_user_can_read_pending_expression(
+                        probe_sql,
+                        team.pk,
+                        cast(User, self.context["request"].user),
+                        database=database,
+                        table_name=table_name,
+                        field_name=field_name,
+                        expression=expression,
                     )
         except ExposedHogQLError as e:
             raise serializers.ValidationError({"expression": [str(e)]})
