@@ -10,6 +10,8 @@ from posthog.test.base import BaseTest
 
 from django.db import transaction
 
+from posthog.test.waiting import wait_until
+
 from products.cdp.backend.models.plugin import (
     Plugin,
     PluginSourceFile,
@@ -50,10 +52,11 @@ def _is_running(pid: int) -> bool:
 
 
 def _wait_until_stopped(pid: int) -> bool:
-    give_up_at = time.monotonic() + 5
-    while _is_running(pid) and time.monotonic() < give_up_at:
-        time.sleep(0.01)
-    return not _is_running(pid)
+    try:
+        wait_until(lambda: not _is_running(pid), timeout=5.0, message=f"process {pid} did not stop")
+    except AssertionError:
+        return False
+    return True
 
 
 def test_transpile_rejects_input_exceeding_byte_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
