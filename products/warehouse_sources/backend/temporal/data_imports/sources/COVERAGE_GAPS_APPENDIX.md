@@ -6016,10 +6016,10 @@ Re-audited 2026-11-19 against: <https://www.flowlu.com/api/json/openapien.json>
 - [x] `Account categories (GET /crm/account_category/list)` — Lookup for the category on synced CRM accounts (medium) — added as `account_categories`
 - [x] `Industries (GET /crm/industry/list)` — Lookup for the industry on synced CRM accounts (medium) — added as `industries`
 - [x] `Recurring invoices (GET /fin/recurring_invoice/list)` — Recurring billing schedules, for subscription revenue forecasts (medium) — added as `recurring_invoices`
-- [ ] `Project types (GET /st/project_types/list)` — Lookup for the type on synced projects (medium)
+- [x] `Project types (GET /st/project_types/list)` — Lookup for the type on synced projects (medium) — added as `project_types` (the spec calls them project templates; resolves `project_type_id` on projects and project stages)
 - [x] `Product categories (GET /products/category/list)` — Lookup for the category on synced products (medium) — added as `product_categories` (resolves `section_id` on products)
 - [x] `Telephony calls (GET /telephony/calls/list)` — Call log with duration and direction for sales activity analysis (medium) — added as `telephony_calls`
-- [ ] `Knowledge base articles (GET /knowledgebase/article/list)` — Help article content and status (low)
+- [x] `Knowledge base articles (GET /knowledgebase/article/list)` — Help article content and status (low) — added as `knowledgebase_articles` (article metadata and status; the body is in `/knowledgebase/version/list`, which stays open)
 
 Note (2026-11-19): Parsed the ReDoc spec: 135 paths end in /list. Compared them with the 24 synced tables. Chose lookups for IDs on synced tables first, then finance and telephony. Other untouched clusters remain: im, email, businessprocess, asset, loans, calendar, customfields, and products store documents.
 
