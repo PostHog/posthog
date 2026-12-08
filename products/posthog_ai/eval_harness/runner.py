@@ -27,7 +27,7 @@ from products.tasks.backend.facade.api import get_task_run
 from products.tasks.backend.facade.sandbox import get_sandbox_class_for_sandbox_id, sandbox_repo_path
 from products.tasks.backend.facade.temporal import ProcessTaskWorkflow
 
-from .config import AgentArtifacts, SandboxedEvalCase
+from .config import GIT_CHANGES_CUT_NOTE, AgentArtifacts, SandboxedEvalCase
 from .harness.providers import SandboxProviderStrategy
 
 if TYPE_CHECKING:
@@ -438,7 +438,7 @@ def _parse_sandbox_changes(stdout: str) -> tuple[list[str], str]:
         cuts.append(f"the diff after {SANDBOX_DIFF_CHAR_LIMIT} characters")
     if cuts:
         logger.warning("Cut the sandbox's git changes: %s", ", ".join(cuts))
-        diff = f"{diff}\n[eval harness cut {', '.join(cuts)}]\n"
+        diff = f"{diff}\n{GIT_CHANGES_CUT_NOTE}{', '.join(cuts)}]\n"
     return files_changed, diff
 
 

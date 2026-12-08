@@ -84,6 +84,9 @@ class SandboxedEvalCase(BaseEvalCase):
     """
 
 
+GIT_CHANGES_CUT_NOTE = "[eval harness cut "
+
+
 class AgentArtifacts(BaseModel):
     """Collected outputs from a sandboxed agent run.
 
@@ -127,3 +130,15 @@ class AgentArtifacts(BaseModel):
 
     pr_url: str | None = None
     """URL of the created PR, if any."""
+
+    def git_changes_summary(self) -> dict[str, int | bool]:
+        last_line = self.git_diff.rstrip("\n").rpartition("\n")[2]
+        return {
+            "files_changed": len(self.files_changed),
+            "diff_lines": len(self.git_diff.splitlines()),
+            "diff_chars": len(self.git_diff),
+            "cut": last_line.startswith(GIT_CHANGES_CUT_NOTE),
+        }
+
+    def shareable_dump(self) -> dict[str, Any]:
+        return self.model_dump(exclude={"git_diff", "files_changed"}) | {"git_changes": self.git_changes_summary()}

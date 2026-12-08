@@ -700,7 +700,7 @@ class _SandboxedEvalRun(_BaseEvalRun):
         if result.trace_id:
             hooks.metadata["trace_id"] = result.trace_id
             self.agent_trace_id_lookup[trial_id] = result.trace_id
-        hooks.metadata["artifacts"] = result.artifacts.model_dump()
+        hooks.metadata["artifacts"] = result.artifacts.shareable_dump()
 
         # Parse the log once for local output and PostHog trace capture
         last_message = ""
@@ -728,7 +728,7 @@ class _SandboxedEvalRun(_BaseEvalRun):
                         "duration": result.artifacts.duration_seconds,
                         "first_timestamp": parsed.first_timestamp,
                         "last_message": last_message,
-                        "artifacts_summary": result.artifacts.model_dump(),
+                        "artifacts_summary": result.artifacts.shareable_dump(),
                         "token_usage": parsed.total_token_usage,
                     }
                 except Exception:
@@ -773,6 +773,7 @@ class _SandboxedEvalRun(_BaseEvalRun):
             )
 
         return result.artifacts.model_dump() | {
+            "git_changes": result.artifacts.git_changes_summary(),
             "last_message": last_message,
             "messages": messages,
             "raw_log": result.raw_log,

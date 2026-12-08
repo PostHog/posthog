@@ -211,6 +211,22 @@ def test_prepare_omits_raw_logs_and_oversized_fields_without_mutating_results() 
     assert case.output == original_output
 
 
+def test_prepare_keeps_patches_and_paths_local() -> None:
+    summary = {"files_changed": 1, "diff_lines": 1, "diff_chars": 19, "cut": False}
+    case = _case()
+    case.output = {
+        "git_diff": "+token = 'secret'\n",
+        "files_changed": ["config.py"],
+        "git_changes": summary,
+        "answer": "Done",
+    }
+
+    payload = _items(_prepare(_publisher(), [case]))[0].to_dict()["payload"]
+
+    assert payload["output"] == {"git_changes": summary, "answer": "Done"}
+    assert {"output.git_diff", "output.files_changed"} <= set(payload["metadata"]["omitted_fields"])
+
+
 @parameterized.expand(
     [
         ("null_output_key", {"invalid\x00key": "value"}, {}, "output"),

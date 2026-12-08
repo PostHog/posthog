@@ -944,6 +944,39 @@ async def test_sandboxed_trials_keep_separate_logs_and_trace_roots(
     assert not any(call.kwargs.get("event") == "$ai_trace" for call in run.posthog_client.capture.call_args_list)
 
 
+@pytest.mark.asyncio
+async def test_raw_patches_stay_out_of_metadata_and_traces(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("EXPORT_EVAL_RESULTS", raising=False)
+    monkeypatch.setattr(base, "build_case_dir", lambda *_: tmp_path)
+    ctx = MagicMock(posthog_client=None, reporter=ProgressReporter(total_suites=1))
+    ctx.trials = 1
+    run = base._SandboxedEvalRun("patches", [], [], ctx)
+    run.posthog_client = MagicMock()
+    hooks = NullCaseHooks()
+    hooks.metadata["trial_id"] = "trial"
+    raw_log = join_lines(
+        [
+            tool_call_start_line("2026-04-15T10:00:01.000Z", "call-1", "Bash"),
+            tool_call_completed_line("2026-04-15T10:00:02.000Z", "call-1", "ok"),
+        ]
+    )
+    artifacts = AgentArtifacts(exit_code=0, git_diff="+API_KEY=secret\n", files_changed=["config.py"])
+
+    output = await run._post_process(
+        SandboxedEvalCase(name="case", prompt="Edit the config"),
+        hooks,
+        base.EvalCaseResult(artifacts=artifacts, raw_log=raw_log, trace_id="trace"),
+        {},
+    )
+
+    summary = {"files_changed": 1, "diff_lines": 1, "diff_chars": 16, "cut": False}
+    assert output["git_diff"] == "+API_KEY=secret\n"
+    assert output["git_changes"] == summary
+    assert hooks.metadata["artifacts"]["git_changes"] == summary
+    assert "secret" not in json.dumps(hooks.metadata["artifacts"])
+    assert "secret" not in json.dumps(run.case_trace_meta["trial"]["artifacts_summary"])
+
+
 @pytest.mark.parametrize("verbose", [False, True])
 @pytest.mark.parametrize("structured", [False, True])
 def test_console_detail_does_not_remove_transcript_logs(

@@ -762,6 +762,29 @@ class TestSandboxChanges:
         assert "+untracked" in git_diff
 
 
+class TestGitChangesSummary:
+    def test_a_cut_diff_says_so(self) -> None:
+        stdout = f"bundle.min.js\n{runner._SANDBOX_DIFF_MARKER}\n+" + "x" * (runner.SANDBOX_DIFF_CHAR_LIMIT * 2) + "\n"
+        files_changed, git_diff = runner._parse_sandbox_changes(stdout)
+
+        summary = AgentArtifacts(exit_code=0, files_changed=files_changed, git_diff=git_diff).git_changes_summary()
+
+        assert summary["files_changed"] == 1
+        assert summary["cut"] is True
+
+    def test_a_diff_line_that_quotes_the_note_is_not_a_cut(self) -> None:
+        artifacts = AgentArtifacts(exit_code=0, git_diff="+[eval harness cut the diff after 1 lines]\n")
+
+        assert artifacts.git_changes_summary()["cut"] is False
+
+    def test_the_shareable_dump_leaves_out_the_patch_and_the_paths(self) -> None:
+        data = AgentArtifacts(exit_code=0, git_diff="+token\n", files_changed=["a.py"]).shareable_dump()
+
+        assert "git_diff" not in data
+        assert "files_changed" not in data
+        assert data["git_changes"] == {"files_changed": 1, "diff_lines": 1, "diff_chars": 7, "cut": False}
+
+
 class TestSliceTurnLogs:
     def test_slices_by_turn_line_marks(self) -> None:
         log = "\n".join(f'{{"line": {i}}}' for i in range(5))
