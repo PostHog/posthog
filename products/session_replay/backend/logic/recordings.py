@@ -147,7 +147,7 @@ def resolve_recordings_query(
     saved_filter_id: str | None,
     collection_id: str | None,
 ) -> ResolvedRecordingsQuery:
-    from products.session_replay.backend.utils import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+    from products.session_replay.backend.logic.recordings_query_params import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
         filter_from_params_to_query,
         recordings_query_has_event_filters,
     )
