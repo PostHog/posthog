@@ -962,6 +962,17 @@ class _Untraceable(Exception):
     pass
 
 
+def template_url_input_keys(template_id: str, hog: str) -> frozenset[str] | None:
+    """The input keys that can reach the URL of a `fetch` call in a template's code, or None when that can't be
+    traced, such as for a template the worker runs in TypeScript."""
+    if template_id.startswith(_NON_HOG_EXECUTOR_PREFIXES):
+        return None
+    try:
+        return _url_inputs_of(_parse_code(hog))
+    except Exception:
+        return None
+
+
 def _url_inputs_of(program: ast.AST) -> frozenset[str]:
     code = _RequestCodeVisitor()
     code.visit(program)

@@ -1,8 +1,11 @@
+import json
 from copy import deepcopy
 from typing import Any, Optional
 
+from products.cdp.backend.abuse.rules import template_url_input_keys
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.validation import (
+    MASKED_SECRET_VALUE,
     exposes_secret_dictionary_keys,
     masked_dictionary_secret,
     restore_masked_dictionary_entries,
@@ -110,6 +113,58 @@ def recover_or_drop_masked_inputs(inputs: Any, secret_keys: set[str], existing: 
                 for entry in missing:
                     restored["value"].pop(entry, None)
             inputs[key] = restored
+
+
+def secrets_kept_for_a_new_address(
+    action: dict[str, Any], saved_steps: dict[str, dict[str, Any]], template_cache: Optional[dict[str, Any]] = None
+) -> list[str]:
+    """The secret inputs of a step that an edit keeps from storage, by sending the mask back or leaving them out,
+    while it changes where the step sends. `saved_steps` maps each stored secret's key to the step it was saved
+    with, so a kept secret only ever goes to the address someone entered it for."""
+    inputs = (action.get("config") or {}).get("inputs")
+    inputs = inputs if isinstance(inputs, dict) else {}
+    secret_keys = secret_keys_for_action(action, template_cache)
+    kept = sorted(key for key in secret_keys & saved_steps.keys() if not _enters_secret(inputs.get(key)))
+    return [key for key in kept if _sends_elsewhere(action, saved_steps[key], secret_keys, template_cache)]
+
+
+def _enters_secret(item: Any) -> bool:
+    # A cleared input counts as entered: it carries nothing from storage.
+    if not isinstance(item, dict) or "value" not in item:
+        return False
+    value = item["value"]
+    if isinstance(value, dict):
+        return MASKED_SECRET_VALUE not in value.values()
+    return value != MASKED_SECRET_VALUE
+
+
+def _sends_elsewhere(
+    action: dict, saved_step: dict, secret_keys: set[str], template_cache: Optional[TemplateCache]
+) -> bool:
+    config = action.get("config") or {}
+    saved_config = saved_step.get("config") or {}
+    if config.get("template_id") != saved_config.get("template_id"):
+        return True
+    values = _plain_input_values(config, secret_keys)
+    saved_values = _plain_input_values(saved_config, secret_keys)
+    changed = {key for key in values.keys() | saved_values.keys() if values.get(key) != saved_values.get(key)}
+    if not changed:
+        return False
+    template = _function_template_for_action(action, template_cache)
+    url_keys = template_url_input_keys(template.template_id, template.code) if template else None
+    # A templated URL input can read any other input, so a change to any of them could move the address.
+    if url_keys is not None and any(
+        "{" in json.dumps(side.get(key)) for side in (values, saved_values) for key in url_keys
+    ):
+        url_keys = None
+    return bool(changed if url_keys is None else changed & url_keys)
+
+
+def _plain_input_values(config: dict, secret_keys: set[str]) -> dict[str, Any]:
+    inputs = config.get("inputs")
+    if not isinstance(inputs, dict):
+        return {}
+    return {key: item.get("value") for key, item in inputs.items() if key not in secret_keys and isinstance(item, dict)}
 
 
 def mask_secret_action_inputs(

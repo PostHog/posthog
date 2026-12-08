@@ -351,6 +351,7 @@ from products.workflows.backend.facade.secrets import (
     recover_or_drop_masked_inputs,
     rehydrate_flow_secrets,
     secret_keys_for_action,
+    secrets_kept_for_a_new_address,
     strip_content_secrets,
 )
 from products.workflows.backend.facade.send_calendar import SEND_CALENDAR_MAX_RANGE_DAYS, list_send_calendar_flows
@@ -677,6 +678,28 @@ def existing_secret_map(instance: WorkflowEditState, template_cache: Optional[Te
     result = merge_secret_maps(result, plaintext_secret_map((instance.draft or {}).get("actions"), template_cache))
     result = merge_secret_maps(result, instance.encrypted_inputs)
     return merge_secret_maps(result, instance.draft_encrypted_inputs)
+
+
+def saved_secret_steps(
+    instance: WorkflowEditState, *, live_only: bool, template_cache: Optional[TemplateCache] = None
+) -> dict[str, dict[str, dict]]:
+    """The stored step each recoverable secret was saved with, by action id and input key, in the precedence of
+    `live_secret_map` and `existing_secret_map`."""
+    live_actions = instance.actions
+    draft_actions = None if live_only else (instance.draft or {}).get("actions")
+    layers = [
+        (plaintext_secret_map(live_actions, template_cache), live_actions),
+        (plaintext_secret_map(draft_actions, template_cache), draft_actions),
+        (instance.encrypted_inputs, live_actions),
+        (None if live_only else instance.draft_encrypted_inputs, draft_actions),
+    ]
+    result: dict[str, dict[str, dict]] = {}
+    for secrets, actions in layers:
+        steps = {item_id(step): step for step in actions or [] if isinstance(step, dict)}
+        for action_id, values in (secrets or {}).items():
+            for key in values:
+                result.setdefault(action_id, {})[key] = steps.get(action_id) or {}
+    return result
 
 
 def snapshot_flow_content(flow: WorkflowEditState) -> dict:
@@ -2446,6 +2469,26 @@ class HogFlowActionSerializer(serializers.Serializer):
                 {"inputs": {"category_id": "Transactional messages ignore opt-outs. Choose a marketing category."}}
             )
 
+    def _refuse_secrets_kept_for_a_new_address(self, action: dict, input_schema: list[dict]) -> None:
+        saved_steps = (self.context.get("saved_secret_steps") or {}).get(action.get("id")) or {}
+        if not saved_steps:
+            return
+        kept = secrets_kept_for_a_new_address(
+            action, saved_steps, template_cache=self.context.setdefault("_hogflow_template_cache", {})
+        )
+        if kept:
+            labels = {schema.get("key"): schema.get("label") or schema.get("key") for schema in input_schema or []}
+            # The editor shows only the first message of a refused save, so each one names its step and input.
+            raise serializers.ValidationError(
+                {
+                    "inputs": {
+                        key: f'Enter "{labels.get(key, key)}" in the step "{action.get("name")}" again, or clear '
+                        "it. A saved secret isn't kept when the step's URL or template changes."
+                        for key in kept
+                    }
+                }
+            )
+
     def _validate_run_scout_action(self) -> None:
         """Save-time check for the "Run scout" step: reject it in a child environment, matching
         the runtime refusal in start_workflow_scout_run, so a broken step fails at save instead of
@@ -2875,6 +2918,8 @@ class HogFlowActionSerializer(serializers.Serializer):
                 inputs = data.get("config", {}).get("inputs", {})
                 if template_id == STEP_TYPE_TEMPLATE_IDS["function_push"]:
                     _fill_default_push_title(inputs, input_schema)
+
+                self._refuse_secrets_kept_for_a_new_address(data, input_schema)
 
                 function_inputs_context = {
                     "function_type": template.type,
@@ -4645,6 +4690,9 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             secret_map = live_secret_map if use_live_secrets else existing_secret_map
             self.context["existing_encrypted_inputs"] = secret_map(
                 instance, template_cache=self.context.setdefault("_hogflow_template_cache", {})
+            )
+            self.context["saved_secret_steps"] = saved_secret_steps(
+                instance, live_only=use_live_secrets, template_cache=self.context["_hogflow_template_cache"]
             )
             # Stored sender overrides, keyed by action id, so child action validation only holds
             # newly written custom sender addresses to the verified-domain rule. Draft wins over
