@@ -94,8 +94,10 @@ from posthog.domain_connect import (
 from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
 from posthog.event_usage import report_user_action
+from posthog.exceptions import InsufficientScope
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.fuzzy_search import fuzzy_filter
+from posthog.helpers.impersonation import is_impersonated
 from posthog.integrations import (
     IntegrationKind,
     IntegrationManager,
@@ -167,6 +169,7 @@ from posthog.models.integration.github_audit import GitHubAudit
 from posthog.models.integration.stripe import stripe_signing_secret
 from posthog.models.integration.twitter_ads import TwitterAdsIntegration
 from posthog.models.user_integration import UserIntegration
+from posthog.oauth_provenance import has_authorization_flow_lineage
 from posthog.permissions import (
     AccessControlPermission,
     APIScopePermission,
@@ -177,6 +180,7 @@ from posthog.permissions import (
     TimeSensitiveActionPermission,
     get_authenticator_scopes,
     is_service_auth,
+    scopes_caller_lacks,
 )
 from posthog.rate_limit import EmailSenderCreateThrottle, GitHubRepositoryRefreshThrottle, PushTokenImportThrottle
 from posthog.tasks.email import send_integration_access_request
@@ -1551,6 +1555,35 @@ class IntegrationSerializer(serializers.Serializer):
             # Stripe Apps install-link OAuth. If a signature is present we verify it; if
             # absent we fall through to the conflict guard for defense-in-depth.
             if validated_data["kind"] == "stripe":
+                # The connect mints a token with StripeIntegration.SCOPES that outlives the caller's credential,
+                # so only a person's own credential may start it: their session, their personal API key used
+                # directly, or an OAuth grant they consented to, called directly rather than through a connection.
+                # That refuses every credential whose access ends sooner (ID-JAG, workload, delegated job JWT, any
+                # server-minted run token) and every relayed request. A scoped caller must also hold those scopes.
+                # Check before the code exchange creates anything.
+                authenticator = request.successful_authenticator
+                own_credential = type(authenticator) in (SessionAuthentication, PersonalAPIKeyAuthentication) or (
+                    type(authenticator) is OAuthAccessTokenAuthentication
+                    and authenticator.scope_limit is None
+                    and has_authorization_flow_lineage(authenticator.access_token)
+                )
+                if not own_credential:
+                    raise PermissionDenied(
+                        "This token can't connect Stripe, because the connection gives Stripe a token that outlives it."
+                    )
+                if is_impersonated(request):
+                    raise PermissionDenied(
+                        "You can't connect Stripe while impersonating, because the connection gives Stripe a token "
+                        "that keeps working after impersonation ends."
+                    )
+                missing_scopes = scopes_caller_lacks(request, StripeIntegration.SCOPES.split())
+                if missing_scopes:
+                    raise InsufficientScope(
+                        missing_scopes,
+                        detail="Your API key or OAuth token can't connect Stripe, because the connection gives Stripe "
+                        f"access with scopes it lacks. Use a key or token that has these scopes: {', '.join(missing_scopes)}.",
+                    )
+
                 stripe_user_id = config.get("stripe_user_id")
                 state = config.get("state")
                 if stripe_user_id and not state:
