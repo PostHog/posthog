@@ -35,6 +35,7 @@ import {
     rankKind,
 } from './taxonomy'
 import { useTaxonomy } from './useTaxonomy'
+import { sameItem, type TaxonomyRow as Row, useTaxonomySelection } from './useTaxonomySelection'
 import { type LoadedValues, useTaxonomyValues } from './useTaxonomyValues'
 
 export type TaxonomyPickerProps = {
@@ -67,20 +68,19 @@ const RECENT_LIMIT = 6
 const PRELOADED_ROWS = 5
 const VALUE_HIT_LIMIT = 4
 
-type Row = TaxonomyPick & { value?: TaxonomyValue }
-
-function sameItem(a: TaxonomyPick | undefined, b: TaxonomyPick | undefined): boolean {
-    return !!a && !!b && a.kind === b.kind && a.item.key === b.item.key
+function wantedRows(shown: TaxonomyPick | undefined, items: TaxonomyPick[], preload: boolean): TaxonomyPick[] {
+    const preloaded = preload ? items.slice(0, PRELOADED_ROWS) : []
+    return shown ? [shown, ...preloaded] : preloaded
 }
 
 /** Loaded values that match the search, the most common first. A date is compared as a range, so its values aren't. */
-function valueHits(loaded: LoadedValues[], search: string, kind: string | undefined): Row[] {
+function valueHits(loaded: LoadedValues[], search: string, tab: string): Row[] {
     const term = search.trim().toLowerCase()
     if (!term) {
         return []
     }
     return loaded
-        .filter(({ pick }) => pick.item.type !== 'DateTime' && (!kind || pick.kind === kind))
+        .filter(({ pick }) => pick.item.type !== 'DateTime' && (tab === ALL || pick.kind === tab))
         .flatMap(({ pick, values }) =>
             values.filter((value) => value.value.toLowerCase().includes(term)).map((value) => ({ ...pick, value }))
         )
@@ -184,10 +184,6 @@ export function TaxonomyPicker({
     const [active, setActive] = useState(0)
     const [showFlags, setShowFlags] = useState(false)
     const [recent, setRecent] = useState(() => readRecent(recentStorageKey))
-    // In the `split` variant a click selects a row and the details pane stays on it, so the pointer can cross other
-    // rows on its way there. A second click, or Enter, picks it. `building` is a pick whose details pane asks for more.
-    const [selected, setSelected] = useState<TaxonomyPick>()
-    const [building, setBuilding] = useState<TaxonomyPick>()
     const { states, retry } = useTaxonomy(kinds, search, namespace)
     const listRef = useRef<HTMLDivElement>(null)
     const compact = variant === 'compact'
@@ -235,22 +231,6 @@ export function TaxonomyPicker({
         }
     }
     const items: TaxonomyPick[] = groups.flatMap((group) => group.items.map((item) => ({ kind: group.kind.id, item })))
-    const shown = split ? (building ?? selected) : undefined
-    const preloaded = split && !searching ? items.slice(0, PRELOADED_ROWS) : []
-    const wanted = shown ? [shown, ...preloaded] : preloaded
-    const values = useTaxonomyValues(split ? loadValues : undefined, namespace, wanted)
-    const hits = onPickValue ? valueHits(values.loaded, search, tab === ALL ? undefined : tab) : []
-    const rows: Row[] = [...hits, ...items]
-    const current = rows[Math.min(active, rows.length - 1)]
-
-    useEffect(() => {
-        setActive(0)
-        setSelected(undefined)
-    }, [tab, search])
-    useEffect(() => {
-        listRef.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' })
-    }, [active])
-
     const remember = (picked: TaxonomyPick): void => {
         const next = {
             ...recent,
@@ -262,45 +242,32 @@ export function TaxonomyPicker({
         setRecent(next)
         writeRecent(recentStorageKey, next)
     }
-    const back = (): void => setBuilding(undefined)
-    const pick = (picked: TaxonomyPick): void => {
-        remember(picked)
-        if (renderPicked?.(picked, back)) {
-            setSelected(picked)
-            setBuilding(picked)
-        } else {
-            onPick(picked)
-        }
-    }
-    const pickValue = (picked: TaxonomyPick, value: string): void => {
-        remember(picked)
-        onPickValue?.(picked, value)
-    }
-    const press = (row: Row): void => {
-        const item = { kind: row.kind, item: row.item }
-        if (row.value) {
-            pickValue(item, row.value.value)
-        } else {
-            pick(item)
-        }
-    }
-    const click = (row: TaxonomyPick): void => {
-        if (split && !sameItem(selected, row)) {
-            setSelected(row)
-            setBuilding(undefined)
-        } else {
-            pick(row)
-        }
-    }
+    const { selected, shown, building, back, follow, click, press, pickValue, pick } = useTaxonomySelection({
+        split,
+        resetKey: `${tab}\u0000${search}`,
+        remember,
+        onPick,
+        onPickValue,
+        renderPicked,
+    })
+    const values = useTaxonomyValues(
+        split ? loadValues : undefined,
+        namespace,
+        wantedRows(shown, items, split && !searching)
+    )
+    const hits = onPickValue ? valueHits(values.loaded, search, tab) : []
+    const rows: Row[] = [...hits, ...items]
+    const current = rows[Math.min(active, rows.length - 1)]
+
+    useEffect(() => setActive(0), [tab, search])
+    useEffect(() => {
+        listRef.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' })
+    }, [active])
+
     const move = (step: number): void => {
         const next = Math.max(0, Math.min(rows.length - 1, active + step))
         setActive(next)
-        const row = rows[next]
-        // The keyboard has no other rows to cross, so the details pane follows it.
-        if (split && row && !row.value) {
-            setSelected({ kind: row.kind, item: row.item })
-            setBuilding(undefined)
-        }
+        follow(rows[next])
     }
 
     const totalOf = (kindId: string): number => Math.max(ranked[kindId].total, states[kindId].total ?? 0)
@@ -583,10 +550,10 @@ export function TaxonomyPicker({
                         <Details
                             pick={shown}
                             kind={kinds.find((kind) => kind.id === shown.kind)}
-                            values={loadValues ? values.valuesOf(shown) : undefined}
+                            values={values.valuesOf(shown)}
                             withValues={!!loadValues}
                             onPickValue={onPickValue && ((value) => pickValue(shown, value))}
-                            pickLabel={pickLabel?.(shown) ?? 'Select'}
+                            pickLabel={pickLabel?.(shown)}
                             onPick={() => pick(shown)}
                         />
                     )}
@@ -602,7 +569,7 @@ function Details({
     values: shown,
     withValues,
     onPickValue,
-    pickLabel,
+    pickLabel = 'Select',
     onPick,
 }: {
     pick: TaxonomyPick
@@ -610,7 +577,7 @@ function Details({
     values: TaxonomyValue[] | null | undefined
     withValues: boolean
     onPickValue?: (value: string) => void
-    pickLabel: string
+    pickLabel?: string
     onPick: () => void
 }): JSX.Element {
     const { item } = pick
