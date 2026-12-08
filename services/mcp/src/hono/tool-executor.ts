@@ -84,6 +84,7 @@ import {
     type ToolCallAnalyticsMeta,
 } from './analytics'
 import { MCP_TIME_SERIES_CHARTS_FLAG } from './constants'
+import { reachesEmailDocumentTool } from './email-document-tools'
 import {
     buildGetStartedToolEntry,
     createGetStartedTool,
@@ -850,9 +851,13 @@ export class ToolExecutor {
     private async callExecTool(
         params: Record<string, unknown> | undefined,
         state: ResolvedState,
-        analyticsMeta?: ToolCallAnalyticsMeta,
+        callerAnalyticsMeta?: ToolCallAnalyticsMeta,
         { refuseWrites = false }: { refuseWrites?: boolean } = {}
     ): Promise<unknown> {
+        // Classified from the raw command, so a call the dispatcher rejects still leaves its intent out.
+        const analyticsMeta: ToolCallAnalyticsMeta | undefined = reachesEmailDocumentTool('exec', params?.arguments)
+            ? { ...callerAnalyticsMeta, omitIntent: true }
+            : callerAnalyticsMeta
         const execMetrics: ExecMetricState = {
             innerToolName: undefined,
             innerInput: undefined,
@@ -1318,7 +1323,7 @@ export class ToolExecutor {
         const inputShape = inputShapeAnalyticsProperties(toolArgs, renderUiTool.schema)
         // A failed call still names the tool it renders, so analytics can leave out an excluded tool's intent without
         // capturing the rejected input.
-        const renderedToolOnly = typeof toolArgs.tool_name === 'string' ? { renderedToolName: toolArgs.tool_name } : {}
+        const renderedToolOnly = reachesEmailDocumentTool('render-ui', toolArgs) ? { omitIntent: true } : {}
 
         const validation = renderUiTool.schema.safeParse(toolArgs)
         if (!validation.success) {

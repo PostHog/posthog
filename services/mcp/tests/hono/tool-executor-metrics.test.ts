@@ -903,6 +903,19 @@ describe('ToolExecutor metrics', () => {
             return makeToolExecutorState(tools as any, { useSingleExec: true })
         }
 
+        it.each([
+            ['a rejected batch', 'tools\ncall workflows-import-customerio {}', true],
+            ['an ordinary call', 'tools', false],
+        ])(
+            'marks the intent of %s that reaches an email document tool to be left out',
+            async (_name, command, omits) => {
+                await executor.handleToolCall({ name: 'exec', arguments: { command } }, execState())
+
+                const meta = mockTrackToolCall.mock.calls.at(-1)?.[5]
+                expect(meta?.omitIntent === true).toBe(omits)
+            }
+        )
+
         it('emits no exec-labelled counter or timer on success', async () => {
             await executor.handleToolCall({ name: 'exec', arguments: { command: 'tools' } }, execState())
 
@@ -1294,15 +1307,15 @@ describe('ToolExecutor metrics', () => {
             })
         })
 
-        it('names only the rendered tool to analytics when the wrapper schema rejects the arguments', async () => {
+        it('leaves out the intent of a rejected render of an email document tool', async () => {
             await executor.handleToolCall(
-                { name: 'render-ui', arguments: { tool_name: 'survey-get', tool_input: 'Quoted email copy' } },
+                { name: 'render-ui', arguments: { tool_name: 'workflows-get', tool_input: 'Quoted email copy' } },
                 makeState([uiAppTool], { useSingleExec: true, renderUiEnabled: true })
             )
 
             const call = mockTrackToolCall.mock.calls.find((c) => c[0] === 'render-ui')
             expect(call?.[2]).toBe(true)
-            expect(call?.[5]).toMatchObject({ renderedToolName: 'survey-get' })
+            expect(call?.[5]).toMatchObject({ omitIntent: true })
             expect(call?.[5]).not.toHaveProperty('parameters')
         })
     })

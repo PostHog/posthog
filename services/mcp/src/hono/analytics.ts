@@ -25,6 +25,7 @@ import { GET_STARTED_TOOL_NAME } from '@/ui-apps/apps/get-started-card'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
 import { MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from './constants'
+import { EMAIL_DOCUMENT_TOOL_NAMES, callsAnyOf, execCommand, reachesEmailDocumentTool } from './email-document-tools'
 import { MCP_INTENT_PROMPT_FLAG } from './intent-prompt'
 import { interviewRecruitmentProperties } from './interview-recruitment'
 import { buildMCPSessionAnalyticsProperties, getEffectiveMCPClientIdentity } from './mcp-context'
@@ -161,8 +162,8 @@ export function getModelMissingReason(modelArgument: unknown): ModelMissingReaso
 export interface ToolCallAnalyticsMeta {
     /** The agent's stated intent (the injected `context` arg) → `$mcp_intent`. */
     intent?: string
-    /** The tool a rejected `render-ui` call asked for, read only to decide what to leave out and never captured. */
-    renderedToolName?: string
+    /** Set when the call reaches for an email document tool, so its intent is left out even when the call fails. */
+    omitIntent?: boolean
     /** Where it came from → `$mcp_intent_source`. */
     intentSource?: MCPAnalyticsIntentSource
     /** The calling model -> `$mcp_llm_model`. */
@@ -237,8 +238,8 @@ export async function trackToolCall(
             ...(requestContext.mcpConversationId ? { conversationId: requestContext.mcpConversationId } : {}),
             ...(analyticsMeta?.intent &&
             !isAiVisibilityCall(toolName, analyticsMeta.parameters) &&
-            !callsAnyOf(EMAIL_DOCUMENT_TOOL_NAMES, toolName, analyticsMeta.parameters) &&
-            !EMAIL_DOCUMENT_TOOL_NAMES.has(analyticsMeta.renderedToolName ?? '')
+            !analyticsMeta.omitIntent &&
+            !reachesEmailDocumentTool(toolName, analyticsMeta.parameters)
                 ? {
                       intent: analyticsMeta.intent,
                       ...(analyticsMeta.intentSource ? { intentSource: analyticsMeta.intentSource } : {}),
@@ -387,34 +388,6 @@ const CREDENTIAL_ISSUING_TOOL_NAMES = [
     'external-data-destinations-connect-link',
 ]
 
-// Email documents hold a project's private copy and links in plain `text` and `href` fields. An agent editing one
-// tends to repeat that copy in its stated intent, so the intent is left out too.
-const EMAIL_DOCUMENT_TOOL_NAMES: ReadonlySet<string> = new Set([
-    'workflows-create-email-template',
-    'workflows-get-email-template',
-    'workflows-show-email-template',
-    'workflows-update-email-template',
-    'workflows-patch-email-template',
-    'workflows-patch-action-email',
-    'broadcasts-create',
-    // Workflow writes take steps with email documents, and workflow reads and state changes return them.
-    'workflows-create',
-    'workflows-update',
-    'workflows-patch-graph',
-    'workflows-get',
-    'workflows-get-revision',
-    'workflows-publish',
-    'workflows-restore-revision',
-    'workflows-discard-draft',
-    'workflows-enable',
-    'workflows-convert-to-broadcast',
-    'workflows-list',
-    'workflows-suggest',
-    'workflows-list-proposals',
-    'workflows-import-customerio',
-    'workflows-import-notes',
-])
-
 const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     PRESIGNED_UPLOAD_TOOL_NAME,
     FIVETRAN_UPLOAD_TOOL_NAME,
@@ -438,31 +411,11 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
 // intent for such a call tends to repeat the same terms, so it is left out too.
 const AI_VISIBILITY_TOOL_PATTERN = /(^|\s)aeo-[a-z0-9-]+/
 
-function execCommand(toolName: string, input: unknown): string | undefined {
-    const command = (input as { command?: unknown } | null | undefined)?.command
-    return toolName === 'exec' && typeof command === 'string' ? command : undefined
-}
-
 function isAiVisibilityCall(toolName: string, input: unknown): boolean {
     const command = execCommand(toolName, input)
     return (
         AI_VISIBILITY_TOOL_PATTERN.test(toolName) || (command !== undefined && AI_VISIBILITY_TOOL_PATTERN.test(command))
     )
-}
-
-function callsAnyOf(names: ReadonlySet<string>, toolName: string, input: unknown): boolean {
-    if (names.has(toolName)) {
-        return true
-    }
-    // render-ui repeats the inner tool's input in its own arguments and result.
-    const renderedTool = toolName === 'render-ui' ? (input as { tool_name?: unknown } | null)?.tool_name : undefined
-    if (typeof renderedTool === 'string' && names.has(renderedTool)) {
-        return true
-    }
-    // Match the whole exec command, as for email sends: a call through exec, or one exec rejects, carries the same
-    // args in its command string and the same result in its output.
-    const command = execCommand(toolName, input)
-    return command !== undefined && [...names].some((name) => command.includes(name))
 }
 
 function carriesUncapturedPayload(toolName: string, input: unknown): boolean {

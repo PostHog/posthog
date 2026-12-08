@@ -444,9 +444,9 @@ describe('Hono MCP analytics contexts', () => {
         }
     )
 
-    it('leaves out the intent of a rejected render of an email document tool', async () => {
+    it('leaves out the intent of a call marked as reaching an email document tool', async () => {
         await trackToolCall('render-ui', 0, true, makeState(), undefined, {
-            renderedToolName: 'workflows-get',
+            omitIntent: true,
             intent: 'quote the unannounced launch copy',
             intentSource: 'context_parameter',
         })
