@@ -287,6 +287,7 @@ class HogQLDatabaseSources:
     # synced S3 copies, so the build derives virtual DirectSQLTables from these schema rows instead.
     virtual_source: Optional[ExternalDataSource] = None
     virtual_schemas: list[ExternalDataSchema] = dataclasses.field(default_factory=list)
+    pure_direct_source: Optional[ExternalDataSource] = None
 
     def copy_for_request(
         self,
@@ -346,6 +347,7 @@ def is_reserved_system_name(name: str) -> bool:
 MODELS_NAMESPACE_ROOT_ERROR = "The models namespace needs a model name, for example models.revenue."
 MODELS_NAMESPACE_QUERY_ERROR = "The models namespace is reserved for data models. Choose a different name."
 MODELS_NAMESPACE_TABLE_ERROR = "The models namespace is reserved for data models. Choose a different table name."
+INTROSPECTED_FUNCTION_KEYS = frozenset({"available_functions", "available_table_functions"})
 
 
 def is_reserved_models_name(name: str) -> bool:
@@ -2434,6 +2436,7 @@ class Database(BaseModel):
                 sources,
                 is_hogql_warehouse_access_control_enabled=_evaluate_warehouse_access_control_flag(cast("Team", team)),
             )
+        sources = _hide_introspected_functions_from_a_restricted_caller(sources)
         if include_flag_evaluations_table is not None:
             # A direct-connection catalog has no "posthog" node to hold the table.
             sources = dataclasses.replace(
@@ -2620,6 +2623,7 @@ class Database(BaseModel):
             is_managed_warehouse_connection = False
             # Dual-mode: a synced source queried live builds virtual tables from schema metadata.
             virtual_source: ExternalDataSource | None = None
+            pure_direct_source: ExternalDataSource | None = None
             if connection_id is not None:
                 direct_source = (
                     ExternalDataSource.objects.filter(
@@ -2648,36 +2652,18 @@ class Database(BaseModel):
                     # A capable non-DIRECT (synced) source drives the dual-mode virtual-table path.
                     if not is_pure_direct:
                         virtual_source = direct_source
+                    else:
+                        pure_direct_source = direct_source
                     # A DIRECT source has full database access by design, unless its column picker hides
-                    # columns or the caller may not read every table and built view on it: an introspected
-                    # function such as query_to_xml would read them anyway.
-                    from posthog.hogql.direct_connection import raw_query_denied_by_table_access  # noqa: PLC0415
-
-                    if (
-                        not is_pure_direct
-                        or source_has_column_restricted_schemas(direct_source.id, team.pk)
-                        or raw_query_denied_by_table_access(
-                            team,
-                            direct_source,
-                            user=user,
-                            user_access_control=user_access_control,
-                            bypass_warehouse_access_control=bypass_warehouse_access_control,
-                        )
-                    ):
+                    # columns: an introspected function such as query_to_xml would read them anyway.
+                    if not is_pure_direct or source_has_column_restricted_schemas(direct_source.id, team.pk):
                         # Dual-mode live queries run under warehouse table-level access control. The
                         # introspected `available_functions` (scalar passthrough, e.g. query_to_xml) and
                         # `available_table_functions` (FROM func() via OpaqueFunctionCallTable) both let a
                         # user execute arbitrary SQL against the upstream DB, bypassing the table selection /
                         # row-filter / column / warehouse-object checks enforced when virtual tables are
                         # built. Empty both so only built-in safe functions pass through.
-                        introspected_function_keys = {"available_functions", "available_table_functions"}
-                        if isinstance(direct_connection_metadata, dict) and (
-                            introspected_function_keys & direct_connection_metadata.keys()
-                        ):
-                            direct_connection_metadata = {
-                                **direct_connection_metadata,
-                                **dict.fromkeys(introspected_function_keys, []),
-                            }
+                        direct_connection_metadata = _without_introspected_functions(direct_connection_metadata)
 
         with timings.measure("filter_system_tables_for_user", emit_span=True):
             # System-table access control always applies; Only warehouse table/view support bypass.
@@ -2931,6 +2917,7 @@ class Database(BaseModel):
             data_warehouse_expressions=data_warehouse_expressions,
             event_modifier_saved_queries=event_modifier_saved_queries,
             virtual_source=virtual_source,
+            pure_direct_source=pure_direct_source,
             virtual_schemas=virtual_schemas,
         )
 
@@ -4188,6 +4175,31 @@ def _get_warehouse_table_keys(warehouse_table: DataWarehouseTable, *, direct_que
         return [warehouse_table.name]
 
     return [get_data_warehouse_table_name(source, warehouse_table.name)]
+
+
+def _without_introspected_functions(metadata: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(metadata, dict) or INTROSPECTED_FUNCTION_KEYS.isdisjoint(metadata.keys()):
+        return metadata
+    return {**metadata, **dict.fromkeys(INTROSPECTED_FUNCTION_KEYS, [])}
+
+
+def _hide_introspected_functions_from_a_restricted_caller(sources: HogQLDatabaseSources) -> HogQLDatabaseSources:
+    from posthog.hogql.direct_connection import raw_query_denied_by_table_access  # noqa: PLC0415
+
+    metadata = sources.direct_connection_metadata
+    if sources.pure_direct_source is None or not isinstance(metadata, dict):
+        return sources
+    if not any(metadata.get(key) for key in INTROSPECTED_FUNCTION_KEYS):
+        return sources
+    if not raw_query_denied_by_table_access(
+        sources.team,
+        sources.pure_direct_source,
+        user=sources.user,
+        user_access_control=sources.user_access_control,
+        bypass_warehouse_access_control=sources.bypass_warehouse_access_control,
+    ):
+        return sources
+    return dataclasses.replace(sources, direct_connection_metadata=_without_introspected_functions(metadata))
 
 
 def _should_include_connection_table(

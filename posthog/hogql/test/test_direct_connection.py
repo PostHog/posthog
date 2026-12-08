@@ -320,10 +320,15 @@ class TestRawQueryTableAccess(APIBaseTest):
             assert raw_query_denied_by_table_access(self.team, source, user=self.user) is True
 
     @parameterized.expand(
-        [("reads_everything", None, True), ("denied_a_table", "table", False), ("denied_a_built_view", "view", False)]
+        [
+            ("reads_everything", None, False, True),
+            ("denied_a_table", "table", False, False),
+            ("denied_a_built_view", "view", False, False),
+            ("denied_a_table_after_an_admin_filled_the_cache", "table", True, False),
+        ]
     )
     def test_function_passthrough_needs_read_access_to_everything_on_the_connection(
-        self, _name: str, denied: str | None, keeps_functions: bool
+        self, _name: str, denied: str | None, admin_filled_the_cache: bool, keeps_functions: bool
     ) -> None:
         self._enable_access_control()
         source = self._create_source()
@@ -344,9 +349,15 @@ class TestRawQueryTableAccess(APIBaseTest):
             )
 
         with patch("posthog.hogql.direct_connection.feature_enabled_or_false", return_value=True):
-            database = Database.create_for(team=self.team, user=self.user, connection_id=str(source.id))
+            if admin_filled_the_cache:
+                admin = self._create_user("admin@example.com", level=OrganizationMembership.Level.ADMIN)
+                Database.create_for(team=self.team, user=admin, connection_id=str(source.id), use_cached_sources=True)
+            database = Database.create_for(
+                team=self.team, user=self.user, connection_id=str(source.id), use_cached_sources=admin_filled_the_cache
+            )
 
-        assert ("available_functions" in (database._direct_connection_metadata or {})) is keeps_functions
+        expected_functions = ["query_to_xml"] if keeps_functions else []
+        assert (database._direct_connection_metadata or {}).get("available_functions") == expected_functions
 
     @patch("posthog.hogql.direct_sql.postgres_adapter.psycopg.connect")
     def test_denies_external_raw_query_before_connecting(self, connect: MagicMock) -> None:
