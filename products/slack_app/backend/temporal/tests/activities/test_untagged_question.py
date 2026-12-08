@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
 from django.test import SimpleTestCase, TestCase
+from django.utils import timezone
 
 from parameterized import parameterized
 
@@ -20,7 +21,12 @@ from products.slack_app.backend.api import (
     _post_untagged_question_prompt,
     claim_message_handled,
 )
-from products.slack_app.backend.models import SlackChannelSettings, SlackSettings, UntaggedFollowupMode
+from products.slack_app.backend.models import (
+    SlackChannelSettings,
+    SlackSettings,
+    SlackUserProfileCache,
+    UntaggedFollowupMode,
+)
 from products.slack_app.backend.temporal.activities.untagged_question import (
     ANSWERABLE_QUESTION_ID,
     IN_SCOPE_QUESTION_ID,
@@ -244,6 +250,41 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
         assert client.decide.call_args.kwargs["state"]["task_instructions"] == "Open a draft PR for each report."
         # With privacy mode the gateway keeps no copy of the message or the instructions.
         assert build_client.call_args.kwargs["privacy_mode"] is privacy_mode
+
+    @parameterized.expand(
+        [
+            ("a post that tags another app", "<@U0OTHERAPP> how many people signed up last week?", None),
+            (
+                "a post that asks a person",
+                "<@U0SAM> how many people signed up last week?",
+                "<@U0SAM|Sam> how many people signed up last week?",
+            ),
+        ]
+    )
+    def test_the_classifier_reads_who_a_post_tags(self, _name, text, expected_message):
+        for slack_user_id, display_name, is_bot in [("U0OTHERAPP", "Other agent", True), ("U0SAM", "Sam", False)]:
+            SlackUserProfileCache.objects.create(
+                integration=self.integration,
+                slack_user_id=slack_user_id,
+                display_name=display_name,
+                is_bot=is_bot,
+                refreshed_at=timezone.now(),
+            )
+        self.inputs.event["text"] = text
+        client = MagicMock()
+        client.decide.return_value = _result(NoulAnswer(probability=0.1), NoulAnswer(probability=0.1))
+        with (
+            patch("posthoganalytics.feature_enabled", return_value=True),
+            patch(
+                "products.slack_app.backend.services.slack_user_info.get_cached_bot_user_id", return_value="U0OURBOT"
+            ),
+            patch(f"{MODULE}.build_system_one_client", return_value=client),
+            patch("ee.hogai.utils.feature_flags.is_privacy_mode_enabled", return_value=False),
+        ):
+            assert classify_untagged_question_activity(self.inputs) is False
+
+        sent = client.decide.call_args.kwargs["state"]["message"] if client.decide.called else None
+        assert sent == expected_message
 
     @parameterized.expand(
         [

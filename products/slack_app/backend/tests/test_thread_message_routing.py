@@ -185,7 +185,7 @@ class TestRouteThreadMessage(TestCase):
                 False,
                 True,
             ),
-            ("a question to a person", {"text": "<@U_ALICE> how many signups last week?"}, None, False, False),
+            ("a question to a person", {"text": "<@U_ALICE> how many signups last week?"}, None, False, True),
             ("a question that tags the app", {"text": "<@U0BOT> how many signups last week?"}, None, False, False),
             ("a group DM", {"channel_type": "mpim"}, None, False, False),
             ("the author picks up only tagged messages", {}, UntaggedFollowupMode.NEVER, False, False),

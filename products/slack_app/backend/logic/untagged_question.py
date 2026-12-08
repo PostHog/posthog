@@ -8,10 +8,6 @@ UNTAGGED_QUESTION_MAX_CHARS = 2000
 UNTAGGED_QUESTION_MIN_WORDS = 3
 # A message for another bot or a typed Slack command, such as "/remind" or "!deploy".
 _COMMAND_PATTERN = re.compile(r"^[/!]\S")
-# A tag of a person, a bot or a user group. Slack sends a user mention as a bare id, so a
-# tag of another bot (such as a second PostHog app) cannot be told apart from a tag of a person.
-# A user mention glued to a ``/`` is a package path such as ``@PostHog/react-native-plugin``, not a tag.
-_TAG_PATTERN = re.compile(r"<@[^|>]+(?:\|[^>]*)?>(?!/)|<!subteam\^")
 
 
 def is_untagged_question_candidate(event: dict[str, Any]) -> bool:
@@ -27,7 +23,5 @@ def is_untagged_question_candidate(event: dict[str, Any]) -> bool:
     if not UNTAGGED_QUESTION_MIN_CHARS <= len(text) <= UNTAGGED_QUESTION_MAX_CHARS:
         return False
     if len(text.split()) < UNTAGGED_QUESTION_MIN_WORDS:
-        return False
-    if _TAG_PATTERN.search(text):
         return False
     return not _COMMAND_PATTERN.match(text)
