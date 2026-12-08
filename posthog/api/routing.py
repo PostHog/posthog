@@ -600,7 +600,7 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
             queryset = stable_queryset_ordering(queryset)
         return super().paginate_queryset(queryset)
 
-    def _returns_many_objects(self) -> bool:
+    def _is_collection_action(self) -> bool:
         if self.action == "list":
             return True
         # A custom action with detail=False never calls get_object(), so the object permission
@@ -608,7 +608,7 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
         return getattr(self, "detail", None) is False and self.action != "create"
 
     def _filter_queryset_by_access_level(self, queryset: QuerySet) -> QuerySet:
-        if not self._returns_many_objects():
+        if not self._is_collection_action():
             # NOTE: If we are getting an individual object then we don't filter it out here - this is handled by the permission logic
             # The reason being, that if we filter out here already, we can't load the object which is required for checking access controls for it
             return queryset

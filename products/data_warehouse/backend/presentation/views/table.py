@@ -666,7 +666,7 @@ class TableViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.M
 
     def _filter_queryset_by_access_level(self, queryset: QuerySet) -> QuerySet:
         queryset = super()._filter_queryset_by_access_level(queryset)
-        if self.action != "list" or is_service_auth(self.request):
+        if not self._is_collection_action() or is_service_auth(self.request):
             return queryset
         # Without resource access the generic filter already keeps only explicit grants and the
         # reader's own tables, and a rule on a source cannot override either.

@@ -1314,6 +1314,41 @@ class TestDataQualityCheckAPI(APIBaseTest):
         assert health.json() == []
         assert self.client.get(f"{self.url}/failing_count/").json() == {"count": 0}
 
+    def test_health_counts_the_checks_an_object_grant_lists(self) -> None:
+        # A member whose only warehouse access is a grant on one view sees that view's checks in the list,
+        # so the rollups must count the same checks rather than an empty set.
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        AccessControl.objects.create(team=self.team, resource="warehouse_objects", access_level="none")
+        AccessControl.objects.create(
+            team=self.team,
+            resource="warehouse_view",
+            resource_id=str(self.view.id),
+            organization_member=self.organization_membership,
+            access_level="viewer",
+        )
+        DataQualityCheck.objects.for_team(self.team.id).create(
+            team=self.team,
+            subject_type=SubjectType.VIEW,
+            saved_query_id=self.view.id,
+            subject_name=self.view.name,
+            check_type=CheckType.CUSTOM_SQL,
+            config={"query": f"SELECT 1 FROM {self.view.name}"},
+            fingerprint=uuid4().hex,
+            last_status=CheckRunStatus.FAILED,
+        )
+
+        listed = self.client.get(self._checks_of(self.view.id))
+        health = self.client.get(f"{self.url}/health/?{self._subject_query(self.view.id)}")
+
+        assert listed.status_code == status.HTTP_200_OK, listed.json()
+        assert len(listed.json()["results"]) == 1
+        assert health.status_code == status.HTTP_200_OK, health.json()
+        assert [row["checks_failing"] for row in health.json()] == [1]
+        assert self.client.get(f"{self.url}/failing_count/").json() == {"count": 1}
+
     @parameterized.expand([("pinned", True), ("recorded before pinning", False)])
     def test_editing_a_check_does_not_unlock_the_history_it_used_to_read(self, _name: str, pinned: bool) -> None:
         # Authorizing history against the definition the check carries *now* lets a member point a

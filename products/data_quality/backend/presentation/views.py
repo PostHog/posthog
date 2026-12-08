@@ -147,7 +147,7 @@ class _QualityGatedViewSet(TeamAndOrgViewSetMixin):
         # Checks and suite runs answer to the subject gate rather than the generic object filter, so
         # both bypass it. A check is filtered by visible_check_queryset, which every listing path
         # routes through and which applies the subject predicate itself; a suite run is filtered here.
-        if self.action != "list" or queryset.model not in (DataQualityCheck, DataQualitySuiteRun):
+        if not self._is_collection_action() or queryset.model not in (DataQualityCheck, DataQualitySuiteRun):
             return super()._filter_queryset_by_access_level(queryset)
         if queryset.model is DataQualityCheck or not self._can_be_object_denied():
             return queryset

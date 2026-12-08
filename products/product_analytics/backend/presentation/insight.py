@@ -2508,7 +2508,6 @@ class InsightViewSet(
             team_id=self.team.pk,
             user_id=cast(User, request.user).pk,
             limit=5,
-            viewable_only=True,
         )
 
         response = InsightBasicSerializer(recently_viewed, many=True)

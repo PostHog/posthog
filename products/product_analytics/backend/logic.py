@@ -145,15 +145,13 @@ def with_last_viewed_at(insights: QuerySet) -> QuerySet:
     return insights.annotate(last_viewed_at=Subquery(last_viewed_at))
 
 
-def recently_viewed_insights(*, team_id: int, user_id: int, limit: int, viewable_only: bool = False) -> list[Insight]:
-    views = InsightViewed.objects.filter(team_id=team_id, user_id=user_id)
-    if viewable_only:
-        viewable = filter_visible_project_objects(
-            Insight.objects.filter(team_id=team_id), team_id=team_id, user_id=user_id, include_all_if_admin=False
-        )
-        views = views.filter(insight__in=viewable)
+def recently_viewed_insights(*, team_id: int, user_id: int, limit: int) -> list[Insight]:
+    viewable = filter_visible_project_objects(
+        Insight.objects.filter(team_id=team_id), team_id=team_id, user_id=user_id, include_all_if_admin=False
+    )
     views = (
-        views.select_related("insight")
+        InsightViewed.objects.filter(team_id=team_id, user_id=user_id, insight__in=viewable)
+        .select_related("insight")
         .exclude(insight__deleted=True)
         .only("insight", "last_viewed_at")
         .order_by("-last_viewed_at")[:limit]

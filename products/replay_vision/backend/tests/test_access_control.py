@@ -115,6 +115,16 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         blocked_resp = self.client.get(f"{self.scanners_url}{blocked_scanner.id}/")
         self.assertEqual(blocked_resp.status_code, 403, blocked_resp.json())
 
+        make_observation(allowed_scanner, session_id="granted-sess")
+        observations_url = self.observations_url(str(allowed_scanner.id))
+        observations_resp = self.client.get(observations_url)
+        self.assertEqual(observations_resp.status_code, 200, observations_resp.json())
+        self.assertEqual([o["session_id"] for o in observations_resp.json()["results"]], ["granted-sess"])
+
+        stats_resp = self.client.get(f"{observations_url}stats/")
+        self.assertEqual(stats_resp.status_code, 200, stats_resp.json())
+        self.assertEqual(stats_resp.json()["status_counts"]["total"], 1)
+
     def test_user_access_level_exposed_on_scanner(self) -> None:
         scanner = self._create_scanner()
         self._set_resource_default("replay_scanner", "viewer")

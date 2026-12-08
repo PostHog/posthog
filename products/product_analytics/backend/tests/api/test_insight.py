@@ -4025,6 +4025,7 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             created_by=self.user,
         )
         AccessControl.objects.create(resource="insight", resource_id=insight.id, team=self.team, access_level="none")
+        visible_insight = Insight.objects.create(team=self.team, name="Visible Insight", created_by=self.user)
 
         self.client.force_login(user2)
 
@@ -4039,21 +4040,26 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
         InsightViewed.objects.create(team=self.team, user=self.user, insight=insight, last_viewed_at=timezone.now())
         InsightViewed.objects.create(team=self.team, user=user2, insight=insight, last_viewed_at=timezone.now())
+        InsightViewed.objects.create(team=self.team, user=user2, insight=visible_insight, last_viewed_at=timezone.now())
 
         trending_response = self.client.get(f"/api/projects/{self.team.pk}/insights/trending")
         self.assertEqual(trending_response.status_code, status.HTTP_200_OK)
-        self.assertEqual(trending_response.json()["results"], [])
+        self.assertEqual([row["id"] for row in trending_response.json()["results"]], [visible_insight.id])
 
         last_viewed_response = self.client.get(f"/api/projects/{self.team.pk}/insights/my_last_viewed")
         self.assertEqual(last_viewed_response.status_code, status.HTTP_200_OK)
-        self.assertEqual(last_viewed_response.json(), [])
+        self.assertEqual([row["id"] for row in last_viewed_response.json()], [visible_insight.id])
 
         InsightViewed.objects.filter(user=user2).delete()
         viewed_response = self.client.post(
-            f"/api/projects/{self.team.pk}/insights/viewed/", {"insight_ids": [insight.id]}, format="json"
+            f"/api/projects/{self.team.pk}/insights/viewed/",
+            {"insight_ids": [insight.id, visible_insight.id]},
+            format="json",
         )
         self.assertEqual(viewed_response.status_code, status.HTTP_201_CREATED)
-        self.assertFalse(InsightViewed.objects.filter(user=user2).exists())
+        self.assertEqual(
+            list(InsightViewed.objects.filter(user=user2).values_list("insight_id", flat=True)), [visible_insight.id]
+        )
 
     def test_create_insight_in_specific_folder(self):
         response = self.client.post(

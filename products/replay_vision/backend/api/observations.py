@@ -1134,6 +1134,12 @@ class ReplayObservationViewSet(
             viewer_id=self.request.user.id,
         ).order_by("-created_at", "id")
 
+    def _filter_queryset_by_access_level(self, queryset: QuerySet) -> QuerySet:
+        # Observations answer to their scanner's access rules, and safely_get_queryset already limits
+        # rows to scanners the caller can read. The generic filter would match replay_scanner grants
+        # against observation ids, so it would drop every row for a member with only an object grant.
+        return queryset
+
     def filter_queryset(self, queryset: QuerySet[ReplayObservation]) -> QuerySet[ReplayObservation]:
         # List filters scope prev/next neighbors only; the observation itself must always resolve on a detail read.
         if self.action in {"retrieve", "signal_reports"}:
