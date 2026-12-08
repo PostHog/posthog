@@ -613,7 +613,7 @@ describe('hog-function-filtering', () => {
                         bytecode_contract: filters!.bytecode_contract,
                         filter_test_accounts: true,
                     },
-                    filterGlobals: { ...events[eventName], uuid: `${name}-${eventName}` },
+                    filterGlobals: { ...events[eventName] },
                 })
 
                 const outcomes = outcomesSince(before, await shadowOutcomes())

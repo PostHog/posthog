@@ -326,6 +326,11 @@ pub fn execute_filters(
         None => (None, None),
     };
     let timeout_ms = timeout_ms.unwrap_or(filters::DEFAULT_FILTER_TIMEOUT_MS);
+    if let Some(budget_ms) = budget_ms.filter(|ms| !ms.is_finite() || *ms < 0.0) {
+        return Err(napi::Error::from_reason(format!(
+            "budgetMs must be a finite number of milliseconds, not {budget_ms}"
+        )));
+    }
     catching_panics(|| {
         let programs = handles.into_iter().map(get_registered).collect();
         filters::run_filters(programs, globals, timeout_ms, budget_ms)
@@ -478,6 +483,18 @@ mod tests {
         );
         release_program(forever);
         release_program(next);
+    }
+
+    #[test]
+    fn an_event_budget_that_is_not_a_finite_duration_is_refused() {
+        for budget_ms in [f64::INFINITY, f64::NAN, -1.0] {
+            let options = ExecuteFiltersOptions {
+                timeout_ms: None,
+                budget_ms: Some(budget_ms),
+            };
+
+            assert!(execute_filters(vec![], json!({}), Some(options)).is_err());
+        }
     }
 
     #[test]

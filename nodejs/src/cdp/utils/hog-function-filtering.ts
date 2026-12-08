@@ -18,7 +18,7 @@ import {
     MinimalAppMetric,
 } from '../types'
 import { currentRuntimeContractHash } from './filter-runtime'
-import { FilterRustShadow, isFilterMatch } from './filter-rust-shadow'
+import { FilterRustShadow, isFilterMatch, linkFilterGlobalsToEvent } from './filter-rust-shadow'
 import { HogErrorClass, classifyHogError } from './hog-error-classification'
 import { execHog } from './hog-exec'
 
@@ -352,6 +352,7 @@ export function convertToHogFunctionFilterGlobal(
         })
     }
 
+    linkFilterGlobalsToEvent(response, globals.event)
     return response
 }
 

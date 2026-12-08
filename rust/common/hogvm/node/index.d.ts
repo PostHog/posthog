@@ -97,7 +97,7 @@ export interface FilterResult {
 export interface ExecuteFiltersOptions {
     /** Wall-clock budget for each program. Defaults to the TypeScript VM's 5 seconds. */
     timeoutMs?: number
-    /** Wall-clock budget for the whole call. The program it stops errors with `Event budget of N ms exceeded`, and the programs after it with `... spent`. */
+    /** Wall-clock budget for the whole call, finite and not negative. The program it stops errors with `Event budget of N ms exceeded`, and the programs after it with `... spent`. */
     budgetMs?: number
 }
 

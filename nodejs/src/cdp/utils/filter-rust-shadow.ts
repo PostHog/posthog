@@ -80,7 +80,7 @@ const DURATION_BUCKETS_MS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5
 
 const shadowBatchDuration = new Histogram({
     name: 'cdp_hog_filter_rust_shadow_batch_duration_ms',
-    help: "Time of the one Rust call that evaluates an event's sampled filters, napi crossing included",
+    help: "Time the shadow spends on one flush of an event's sampled filters: preparation, the napi crossing and the Rust run",
     labelNames: ['call_site'],
     buckets: DURATION_BUCKETS_MS,
 })
@@ -117,12 +117,19 @@ const handles = new LRUCache<string, number>({
 // One log line per function and outcome an hour, so one popular filter cannot flood the logs.
 const loggedDisagreements = new LRUCache<string, true>({ max: 10_000, ttl: 60 * 60 * 1000 })
 
-// Callers that evaluate several filters for one event share its globals object, so they share its sample.
-const sampledGlobals = new WeakMap<HogFunctionFilterGlobals, boolean>()
+// The destination and workflow pipelines build their own filter globals from one shared event object. Keyed by
+// that object, an event gets one sample and one Rust time budget, and the state goes when the event does.
+const eventOfGlobals = new WeakMap<HogFunctionFilterGlobals, object>()
+const sampledEvents = new WeakMap<object, boolean>()
+const rustSpentByEvent = new WeakMap<object, number>()
 
-// Rust blocks the event loop, so an event's Rust work shares one budget, by uuid across the pipelines' globals objects.
-const rustSpentByEvent = new LRUCache<string, number>({ max: 10_000, ttl: 60 * 1000 })
-const rustSpentByGlobals = new WeakMap<HogFunctionFilterGlobals, number>()
+export function linkFilterGlobalsToEvent(filterGlobals: HogFunctionFilterGlobals, event: object): void {
+    eventOfGlobals.set(filterGlobals, event)
+}
+
+function eventOf(filterGlobals: HogFunctionFilterGlobals): object {
+    return eventOfGlobals.get(filterGlobals) ?? filterGlobals
+}
 
 const EVENT_BUDGET_ERROR_PREFIX = 'Event budget'
 const EVENT_BUDGET_SPENT_SUFFIX = 'ms spent'
@@ -140,10 +147,10 @@ export class FilterRustShadow {
 
     static forEvent(filterGlobals: HogFunctionFilterGlobals, caller: FilterShadowCaller): FilterRustShadow {
         const sampleRate = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE
-        let sampled = sampledGlobals.get(filterGlobals)
+        let sampled = sampledEvents.get(eventOf(filterGlobals))
         if (sampled === undefined) {
             sampled = sampleRate > 0 && Math.random() < sampleRate
-            sampledGlobals.set(filterGlobals, sampled)
+            sampledEvents.set(eventOf(filterGlobals), sampled)
         }
         return new FilterRustShadow(sampled ? filterGlobals : undefined, caller)
     }
@@ -203,9 +210,15 @@ export class FilterRustShadow {
             compared = entries.slice(0, MAX_REGISTERED_FILTER_PROGRAMS)
             this.exclude('batch_cap', entries.length - compared.length)
 
-            const handleList = compared.map((entry) => handleFor(bindings, entry.bytecode))
+            const handleList: number[] = []
+            for (const entry of compared) {
+                if (performance.now() - start >= allowanceMs) {
+                    break
+                }
+                handleList.push(handleFor(bindings, entry.bytecode))
+            }
             const budgetMs = allowanceMs - (performance.now() - start)
-            if (budgetMs <= 0) {
+            if (handleList.length < compared.length || budgetMs <= 0) {
                 this.exclude('event_budget', compared.length)
                 return
             }
@@ -215,10 +228,11 @@ export class FilterRustShadow {
             compared.forEach((entry) => this.count(entry, thrown, { outcome: 'rust_error', errorClass: 'platform' }))
             return
         } finally {
-            chargeRust(filterGlobals, performance.now() - start)
+            const elapsedMs = performance.now() - start
+            chargeRust(filterGlobals, elapsedMs)
+            shadowBatchDuration.observe({ call_site: this.callSite }, elapsedMs)
         }
 
-        shadowBatchDuration.observe({ call_site: this.callSite }, performance.now() - start)
         const ran = results.filter((result) => !result.error?.endsWith(EVENT_BUDGET_SPENT_SUFFIX))
         shadowFiltersPerEvent.observe({ call_site: this.callSite }, ran.length)
         compared.forEach((entry, index) => {
@@ -332,21 +346,17 @@ function handleFor(bindings: FilterBindings, bytecode: unknown[]): number {
 }
 
 function rustSpentMs(filterGlobals: HogFunctionFilterGlobals): number {
-    return (filterGlobals.uuid ? rustSpentByEvent.get(filterGlobals.uuid) : rustSpentByGlobals.get(filterGlobals)) ?? 0
+    return rustSpentByEvent.get(eventOf(filterGlobals)) ?? 0
 }
 
 function chargeRust(filterGlobals: HogFunctionFilterGlobals, ms: number): void {
-    const spent = rustSpentMs(filterGlobals) + ms
-    if (filterGlobals.uuid) {
-        rustSpentByEvent.set(filterGlobals.uuid, spent)
-    } else {
-        rustSpentByGlobals.set(filterGlobals, spent)
-    }
+    rustSpentByEvent.set(eventOf(filterGlobals), rustSpentMs(filterGlobals) + ms)
 }
 
-// Rust runs without an event budget it cannot turn into a deadline, such as Infinity.
+// The binding refuses a budget that is not a finite duration, so Infinity becomes the program timeout and NaN nothing.
 function eventBudgetMs(): number {
-    return Math.min(defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS, DEFAULT_TIMEOUT_MS)
+    const budgetMs = Math.min(defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS, DEFAULT_TIMEOUT_MS)
+    return budgetMs >= 0 ? budgetMs : 0
 }
 
 const GET_GLOBAL_OPCODE = 1

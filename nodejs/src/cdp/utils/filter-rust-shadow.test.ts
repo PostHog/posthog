@@ -7,6 +7,7 @@ import { createHogExecutionGlobals } from '../_tests/fixtures'
 import { RustFilterResult } from '../hog-transformations/rust-vm'
 import { HogFunctionFilterGlobals, HogFunctionType } from '../types'
 import { currentRuntimeContractHash } from './filter-runtime'
+import { FilterRustShadow } from './filter-rust-shadow'
 import { convertToHogFunctionFilterGlobal, filterFunctionInstrumented } from './hog-function-filtering'
 
 let rustResult: Omit<RustFilterResult, 'durationUs'> = { matched: true }
@@ -60,20 +61,20 @@ describe('the Rust filter shadow', () => {
         jest.restoreAllMocks()
     })
 
+    const event = (properties: Record<string, unknown> = {}) =>
+        createHogExecutionGlobals({
+            event: {
+                uuid: `event-${eventNumber++}`,
+                event: '$pageview',
+                elements_chain: '',
+                distinct_id: 'distinct_id',
+                url: 'http://localhost:8000/events/1',
+                properties,
+                timestamp: '2025-01-01T00:00:00.000Z',
+            },
+        })
     const globals = (properties: Record<string, unknown> = {}): HogFunctionFilterGlobals =>
-        convertToHogFunctionFilterGlobal(
-            createHogExecutionGlobals({
-                event: {
-                    uuid: `event-${eventNumber++}`,
-                    event: '$pageview',
-                    elements_chain: '',
-                    distinct_id: 'distinct_id',
-                    url: 'http://localhost:8000/events/1',
-                    properties,
-                    timestamp: '2025-01-01T00:00:00.000Z',
-                },
-            })
-        )
+        convertToHogFunctionFilterGlobal(event(properties))
 
     const counts = async (name: string, labelOf: (labels: Record<string, unknown>) => string) => {
         const result: Record<string, number> = {}
@@ -82,9 +83,15 @@ describe('the Rust filter shadow', () => {
         }
         return result
     }
+    const histogram = async (name: string, part: 'sum' | 'count') =>
+        ((await register.getSingleMetric(name)?.get())?.values ?? [])
+            .filter((sample) => 'metricName' in sample && sample.metricName === `${name}_${part}`)
+            .reduce((total, { value }) => total + value, 0)
     const snapshot = async () => ({
         outcomes: await counts('cdp_hog_filter_rust_shadow_total', (l) => `${l.outcome}/${l.error_class}`),
         budgets: await counts('cdp_hog_filter_rust_shadow_budget_exceeded_total', (l) => String(l.budget)),
+        rustRuns: await histogram('cdp_hog_filter_rust_shadow_filters_per_event', 'count'),
+        shadowMs: await histogram('cdp_hog_filter_rust_shadow_batch_duration_ms', 'sum'),
     })
     const since = (before: Record<string, number>, after: Record<string, number>) =>
         Object.fromEntries(
@@ -116,6 +123,7 @@ describe('the Rust filter shadow', () => {
         return {
             outcomes: since(before.outcomes, after.outcomes),
             budgets: since(before.budgets, after.budgets),
+            rustRuns: after.rustRuns - before.rustRuns,
             logged: logged?.[2],
             warning: logged,
         }
@@ -222,10 +230,10 @@ describe('the Rust filter shadow', () => {
     it('samples an event once, however many filters read its globals', async () => {
         defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = 0.5
         jest.spyOn(Math, 'random').mockReturnValueOnce(0.1).mockReturnValueOnce(0.9)
-        const filterGlobals = globals()
+        const sharedEvent = event()
 
-        const first = await shadow({ matched: true }, { filterGlobals })
-        const second = await shadow({ matched: true }, { filterGlobals })
+        const first = await shadow({ matched: true }, { filterGlobals: convertToHogFunctionFilterGlobal(sharedEvent) })
+        const second = await shadow({ matched: true }, { filterGlobals: convertToHogFunctionFilterGlobal(sharedEvent) })
 
         expect([first.outcomes, second.outcomes]).toEqual([{ 'agree/none': 1 }, { 'agree/none': 1 }])
     })
@@ -233,41 +241,56 @@ describe('the Rust filter shadow', () => {
     it('stops running Rust for an event once its filters spent the event budget', async () => {
         jest.spyOn(performance, 'now').mockImplementation(() => clockMs)
         rustCostMs = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS * 0.6
-        const filterGlobals = globals()
+        const sharedEvent = event()
+        const inAnotherPipeline = () => convertToHogFunctionFilterGlobal(sharedEvent)
 
-        const withinBudget = await shadow({ matched: true }, { filterGlobals })
-        const sameEventInAnotherPipeline = () => ({ ...filterGlobals })
-        const pastBudget = await shadow({ matched: true }, { filterGlobals: sameEventInAnotherPipeline() })
-        const clockBeforeSpentEvent = clockMs
-        const spent = await shadow({ matched: true }, { filterGlobals: sameEventInAnotherPipeline() })
+        const withinBudget = await shadow({ matched: true }, { filterGlobals: inAnotherPipeline() })
+        const pastBudget = await shadow({ matched: true }, { filterGlobals: inAnotherPipeline() })
+        const spent = await shadow({ matched: true }, { filterGlobals: inAnotherPipeline() })
 
-        expect([withinBudget.outcomes, pastBudget.outcomes, spent.outcomes]).toEqual([
-            { 'agree/none': 1 },
-            { 'excluded/event_budget': 1 },
-            { 'excluded/event_budget': 1 },
+        expect([withinBudget, pastBudget, spent].map(({ outcomes, rustRuns }) => [outcomes, rustRuns])).toEqual([
+            [{ 'agree/none': 1 }, 1],
+            [{ 'excluded/event_budget': 1 }, 1],
+            [{ 'excluded/event_budget': 1 }, 0],
         ])
-        expect(clockMs).toBe(clockBeforeSpentEvent)
     })
 
-    it('leaves Rust out when preparing the call spent the event budget', async () => {
+    it('stops preparing a cold batch once preparing it spent the event budget', async () => {
         jest.spyOn(performance, 'now').mockImplementation(() => clockMs)
         registerCostMs = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS
-        rustCostMs = 1
-        const clockBefore = clockMs
+        const filterGlobals = globals()
+        const rustShadow = FilterRustShadow.forEvent(filterGlobals, 'build_hog_function_invocations')
+        const before = await snapshot()
 
-        const { outcomes } = await shadow({ matched: true }, { bytecode: ['_H', 1, 29, 38, 'unregistered'] })
+        for (const name of ['first-cold-filter', 'second-cold-filter']) {
+            await filterFunctionInstrumented({
+                caller: 'build_hog_function_invocations',
+                fn: { id: name, team_id: 1, name, type: 'destination' } as HogFunctionType,
+                filters: { bytecode: [...RETURNS_TRUE, name], filter_test_accounts: true },
+                filterGlobals,
+                rustShadow,
+            })
+        }
+        rustShadow.flush()
+        const after = await snapshot()
 
-        expect(outcomes).toEqual({ 'excluded/event_budget': 1 })
-        expect(clockMs - clockBefore).toBe(registerCostMs)
+        expect([
+            since(before.outcomes, after.outcomes),
+            after.shadowMs - before.shadowMs,
+            after.rustRuns - before.rustRuns,
+        ]).toEqual([{ 'excluded/event_budget': 2 }, registerCostMs, 0])
     })
 
-    it('keeps an event budget that cannot become a deadline at the program timeout', async () => {
+    it.each([
+        [Infinity, 5001, { 'excluded/event_budget': 1 }],
+        [NaN, 1, { 'excluded/event_budget': 1 }],
+    ])('turns an event budget of %s into a finite one', async (configured, cost, expected) => {
         jest.spyOn(performance, 'now').mockImplementation(() => clockMs)
-        defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS = Infinity
-        rustCostMs = 5001
+        defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS = configured
+        rustCostMs = cost
 
         const { outcomes } = await shadow({ matched: true })
 
-        expect(outcomes).toEqual({ 'excluded/event_budget': 1 })
+        expect(outcomes).toEqual(expected)
     })
 })
