@@ -49,9 +49,10 @@ export function SendTestBroadcastModal(): JSX.Element {
                 </>
             }
         >
-            <div className="flex flex-col gap-3 max-w-160">
+            {/* A push test names its person and quotes provider errors about their devices. */}
+            <div className={clsx('flex flex-col gap-3 max-w-160', isPush && 'ph-no-capture ph-replay-block')}>
                 {isPush ? (
-                    <div className="flex flex-col gap-1 ph-no-capture ph-replay-block">
+                    <div className="flex flex-col gap-1">
                         <LemonLabel info="Starts as your own PostHog user's distinct ID. Use the ID your app identifies you with.">
                             Send to distinct ID
                         </LemonLabel>
@@ -82,8 +83,7 @@ export function SendTestBroadcastModal(): JSX.Element {
                         : 'No one matches this audience yet, so variables send as blank text.'}
                 </span>
 
-                {/* A push result names the test person and quotes provider errors about their devices. */}
-                <div className={clsx(isPush && 'ph-replay-block ph-no-capture')}>
+                <div>
                     {testSendSkipReason ? (
                         <LemonBanner type="warning">{testSendSkipReason}</LemonBanner>
                     ) : testSendPartialFailure ? (
