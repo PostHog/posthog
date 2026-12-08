@@ -203,20 +203,24 @@ def same_rule_assignment(snapshot: Mapping[str, Any] | None, other: Mapping[str,
     changed back, so the same variants and weights can still assign every subject anew. A holdout seed counts only
     when both snapshots have a holdout. The seeds stay inside this module.
     """
-    seed, algorithm, holdout_seed = _assignment_inputs(snapshot)
-    other_seed, other_algorithm, other_holdout_seed = _assignment_inputs(other)
-    if (seed, algorithm) != (other_seed, other_algorithm):
+    rule, other_rule = _rule_of(snapshot), _rule_of(other)
+    if (rule.get("seed"), rule.get("assignment_algorithm")) != (
+        other_rule.get("seed"),
+        other_rule.get("assignment_algorithm"),
+    ):
         return False
+    holdout_seed, other_holdout_seed = _holdout_seed(rule), _holdout_seed(other_rule)
     return holdout_seed is None or other_holdout_seed is None or holdout_seed == other_holdout_seed
 
 
-def _assignment_inputs(snapshot: Mapping[str, Any] | None) -> tuple[object, object, object]:
+def _rule_of(snapshot: Mapping[str, Any] | None) -> Mapping[str, Any]:
     rule = snapshot.get("rule") if snapshot is not None else None
-    if not isinstance(rule, Mapping):
-        return (None, None, None)
+    return rule if isinstance(rule, Mapping) else {}
+
+
+def _holdout_seed(rule: Mapping[str, Any]) -> object:
     holdout = rule.get("holdout")
-    holdout_seed = holdout.get("seed") if isinstance(holdout, Mapping) else None
-    return (rule.get("seed"), rule.get("assignment_algorithm"), holdout_seed)
+    return holdout.get("seed") if isinstance(holdout, Mapping) else None
 
 
 def same_rule_id(stored: object, wanted: object) -> bool:
