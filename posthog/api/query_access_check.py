@@ -42,22 +42,8 @@ def denied_query_resources(
     # into the schema, and the run would compile that expression against the same modifiers.
     contexts: dict[str, HogQLContext] = {}
     denied_resources: set[str] = set()
-    team_variables = None
-    for query in queries:
+    for query in _with_remapped_variables(team, queries):
         try:
-            source = query.get("source") if isinstance(query, dict) else None
-            # Rendering maps stale variable ids to the team's variables by code name before it compiles.
-            if (
-                query.get("kind") in ("DataVisualizationNode", "BIVisualizationNode")
-                and isinstance(source, dict)
-                and source.get("variables")
-            ):
-                if team_variables is None:
-                    team_variables = insight_variables_for_team(team.pk)
-                query = {
-                    **query,
-                    "source": {**source, "variables": map_stale_to_latest(source["variables"], team_variables)},
-                }
             # get_query_runner unwraps container nodes (DataTableNode, InsightVizNode, ...) itself.
             runner = get_query_runner_or_none(query, team, user=user)
             if runner is None:
@@ -84,6 +70,31 @@ def denied_query_resources(
             # Only access denials gate publishing; anything else is the query's own problem.
             continue
     return sorted(denied_resources)
+
+
+def _with_remapped_variables(team: Team, queries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each query, plus a copy with stale variable ids mapped to the team's variables by code name.
+    Insight rendering compiles the mapped copy and a notebook's inline query compiles the original,
+    so a check must cover both."""
+    team_variables = None
+    result: list[dict[str, Any]] = []
+    for query in queries:
+        result.append(query)
+        source = query.get("source") if isinstance(query, dict) else None
+        if (
+            isinstance(source, dict)
+            and query.get("kind") in ("DataVisualizationNode", "BIVisualizationNode")
+            and source.get("variables")
+        ):
+            if team_variables is None:
+                team_variables = insight_variables_for_team(team.pk)
+            remapped = {
+                **query,
+                "source": {**source, "variables": map_stale_to_latest(source["variables"], team_variables)},
+            }
+            if remapped != query:
+                result.append(remapped)
+    return result
 
 
 def dashboard_tile_query(

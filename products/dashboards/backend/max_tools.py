@@ -44,6 +44,7 @@ from products.product_analytics.backend.facade.api import (
     get_or_create_saved_insight,
     insight_variables_for_team,
     insights_including_soft_deleted_for_team,
+    lock_insight_for_evaluation,
 )
 from products.product_analytics.backend.facade.models import Insight
 
@@ -528,7 +529,7 @@ class UpsertDashboardTool(MaxTool):
             check_can_add_insight_to_dashboard(
                 self._user,
                 dashboard,
-                insight.query,
+                _locked_insight_query(insight),
                 self.user_access_control,
                 tile_overrides=tile.filters_overrides if tile.deleted else None,
             )
@@ -604,7 +605,7 @@ class UpsertDashboardTool(MaxTool):
                 check_can_add_insight_to_dashboard(
                     self._user,
                     dashboard,
-                    insight.query,
+                    _locked_insight_query(insight),
                     self.user_access_control,
                     tile_overrides=existing_tile.filters_overrides if existing_tile else None,
                 )
@@ -876,3 +877,10 @@ class UpsertDashboardTool(MaxTool):
         if not_found:
             raise MaxToolRetryableError(format_prompt_string(MISSING_INSIGHT_IDS_PROMPT, missing_ids=not_found))
         return cast(list[VisualizationWithSourceResult], artifacts)
+
+
+def _locked_insight_query(insight: Insight) -> Any:
+    # An insight save takes this lock before checking its query, so the query read here is the one the tile shows.
+    lock_insight_for_evaluation(team_id=insight.team_id, insight_id=insight.id)
+    insight.refresh_from_db(fields=["query"])
+    return insight.query
