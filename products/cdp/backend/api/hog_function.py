@@ -1,6 +1,6 @@
 import json
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from copy import deepcopy
 from datetime import timedelta
 from typing import Any, Optional, cast
@@ -53,6 +53,7 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.querysets import filter_queryset
 from products.batch_exports.backend.facade import api as batch_exports_api
 from products.batch_exports.backend.facade.contracts import InvalidBatchExportFilters
+from products.cdp.backend.abuse.rules import fetch_url_input_keys
 from products.cdp.backend.api.hog_function_template import HogFunctionTemplateSerializer
 from products.cdp.backend.filters import DATA_WAREHOUSE_SOURCES
 from products.cdp.backend.internal_events import (
@@ -91,6 +92,7 @@ from products.cdp.backend.services.icons import CDPIconsService
 from products.cdp.backend.site_functions import get_transpiled_function
 from products.cdp.backend.validation import (
     DUPLICATE_INPUT_KEYS_ERROR,
+    MASKED_SECRET_VALUE,
     HogFunctionFiltersSerializer,
     InputsSchemaSerializer,
     InputsSerializer,
@@ -420,6 +422,121 @@ def _managed_alert_markers(filters: Optional[dict]) -> Optional[_AlertMarkers]:
     return events, alert_ids
 
 
+def _input_value(inputs: dict, key: str) -> Any:
+    item = inputs.get(key)
+    return item.get("value") if isinstance(item, dict) else None
+
+
+# The key `nodejs/src/cdp/services/hog-inputs.service.ts` expands into the rest of an input map
+EXTEND_OBJECT_KEY = "$$_extend_object"
+
+
+def _strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for name, item in value.items():
+            yield str(name)
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _is_templated(inputs: dict, key: str) -> bool:
+    return any("{" in text for text in _strings(_input_value(inputs, key)))
+
+
+def _reads_other_inputs(inputs: dict, key: str) -> bool:
+    item = inputs.get(key)
+    if not isinstance(item, dict) or not _is_templated(inputs, key):
+        return False
+    # The source can spell a name the parser rewrites, such as an escaped identifier, so only the compiled
+    # bytecode shows what a hog template reads. A liquid template has none and can look a name up at runtime.
+    bytecode = item.get("bytecode")
+    if item.get("templating") == "liquid" or bytecode is None:
+        return True
+    return "inputs" in _strings(bytecode)
+
+
+def _may_set_host_header(inputs: dict, key: str) -> bool:
+    # A shared endpoint that routes by Host would hand the request to another site at the same URL. Keys an
+    # extended object merges in, or a prototype passes on, could name Host too, and so could a whole-value
+    # template, which renders to any object.
+    value = _input_value(inputs, key)
+    if isinstance(value, str):
+        text = value.strip()
+        return text.startswith("{") and text.endswith("}")
+    return isinstance(value, dict) and any(
+        str(name).strip().lower() in ("host", EXTEND_OBJECT_KEY, "__proto__") for name in value
+    )
+
+
+def _input_shape(item: Any, schema: Optional[dict]) -> tuple:
+    # The worker coerces a value to its schema type, so a new type can turn the same saved value into another one.
+    templating = item.get("templating") if isinstance(item, dict) else None
+    schema = schema or {}
+    return templating or "hog", schema.get("type"), json.dumps(schema.get("default"), sort_keys=True)
+
+
+def _schemas_by_key(inputs_schema: Any) -> dict[str, dict]:
+    return {
+        str(schema["key"]): schema for schema in inputs_schema or [] if isinstance(schema, dict) and "key" in schema
+    }
+
+
+def _entered_secret_keys(raw_inputs: Any) -> set[str]:
+    """Secrets the request holds in full. A dictionary sent back with masked entries gets those entries restored."""
+    return {
+        key
+        for key in explicit_secret_input_keys(raw_inputs)
+        if not (isinstance(raw_inputs[key]["value"], dict) and MASKED_SECRET_VALUE in raw_inputs[key]["value"].values())
+    }
+
+
+def _alert_address_input_keys(hog: str, instance: HogFunction, inputs: dict) -> Optional[set[str]]:
+    """The inputs that decide where an alert destination's code sends, or None when any input could."""
+    template = instance.template
+    # The tracer misses paths that edited code can take, such as a dict changed through a second name, so it
+    # only decides for code the template wrote.
+    if template is None or hog.strip() != (template.code or "").strip():
+        return None
+    url_keys = fetch_url_input_keys(hog)
+    if url_keys is None:
+        return None
+    # A templated URL input can read any other input.
+    if any(_is_templated(inputs, key) for key in url_keys):
+        return None
+    return set(url_keys)
+
+
+def _refuse_saved_secrets_to_sample_address(
+    configuration: dict, instance: Optional[HogFunction], raw_inputs: Any
+) -> None:
+    """A test renders its inputs from caller-supplied sample data, so an address input templated on that data
+    could send an alert destination's saved secrets anywhere. `raw_inputs` are the inputs the caller sent, None
+    when the test runs the saved function or its draft."""
+    if not isinstance(instance, HogFunction) or _managed_alert_markers(instance.filters) is None:
+        return
+    inputs = configuration.get("inputs") or {}
+    # Decided by what the request held, not by comparing values, so a guessed secret can't be confirmed here.
+    saved = (instance.encrypted_inputs or {}).keys() | (instance.draft_encrypted_inputs or {}).keys()
+    carried = sorted((saved & inputs.keys()) - _entered_secret_keys(raw_inputs))
+    if not carried:
+        return
+    url_keys = _alert_address_input_keys(configuration.get("hog") or "", instance, inputs)
+    # Code the tracer can't follow may read its URL straight from the sample event.
+    if url_keys is None or any(
+        _is_templated(inputs, key) for key in url_keys | {key for key in inputs if _may_set_host_header(inputs, key)}
+    ):
+        raise exceptions.ValidationError(
+            {
+                "inputs": f"Enter {', '.join(carried)} again or clear it. A real test can't send a saved secret "
+                "when sample data decides where this alert destination sends."
+            }
+        )
+
+
 class HogFunctionSerializer(HogFunctionMinimalSerializer):
     template = HogFunctionTemplateSerializer(read_only=True)
     base_updated_at = serializers.DateTimeField(
@@ -721,7 +838,72 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             raise serializers.ValidationError("Cannot modify the type of an existing function")
         return value
 
-    def validate(self, attrs):
+    def _validate_secrets_follow_address(self, attrs: dict, instance: Optional[HogFunction]) -> None:
+        """A secret input left out of a request is restored from storage, so changing where an alert destination
+        sends, such as a webhook URL, would carry its stored credentials to the new address. Each stored secret
+        must then be entered again or cleared. The alert API builds these destinations and never edits them."""
+        if not isinstance(instance, HogFunction) or _managed_alert_markers(instance.filters) is None:
+            return
+        hog = attrs.get("hog", instance.hog) or ""
+        # Oversized code is refused further down, and parsing it here first would waste the work.
+        if len(hog.encode("utf-8")) > MAX_HOG_CODE_SIZE_BYTES:
+            return
+        inputs = attrs.get("inputs") or {}
+        url_keys = _alert_address_input_keys(hog, instance, inputs)
+        stored_values = {
+            key: item.get("value")
+            for key, item in {**(instance.inputs or {}), **(instance.encrypted_inputs or {})}.items()
+            if isinstance(item, dict)
+        }
+        stored_inputs = {**(instance.inputs or {}), **(instance.encrypted_inputs or {})}
+        # A templated Host header can read any other input, as a templated URL input can.
+        if any(
+            _may_set_host_header(source, key) and _is_templated(source, key)
+            for source in (inputs, stored_inputs)
+            for key in source
+        ):
+            url_keys = None
+        stored_schemas = _schemas_by_key(instance.inputs_schema)
+        schemas = _schemas_by_key(attrs.get("inputs_schema", instance.inputs_schema))
+        # A removed input changes the address too, such as a region the code falls back from.
+        changed = {
+            key
+            for key in inputs.keys() | stored_values.keys()
+            if _input_value(inputs, key) != stored_values.get(key)
+            or _input_shape(inputs.get(key), schemas.get(key))
+            != _input_shape(stored_inputs.get(key), stored_schemas.get(key))
+        }
+        # An input that reads other inputs can copy a saved secret into what it renders, such as a body that a
+        # mocked test then shows in its logs.
+        address_changed = {
+            key
+            for key in changed
+            if url_keys is None
+            or key in url_keys
+            or _reads_other_inputs(inputs, key)
+            or _may_set_host_header(inputs, key)
+            or _may_set_host_header(stored_inputs, key)
+        }
+        # New code can send to any address, whatever the inputs hold.
+        code_changed = "hog" in attrs and hog.strip() != (instance.hog or "").strip()
+        if not address_changed and not code_changed:
+            return
+        entered = _entered_secret_keys(getattr(self, "initial_data", {}).get("inputs") or {})
+        secret_keys = {
+            str(schema["key"])
+            for schema in attrs.get("inputs_schema") or []
+            if isinstance(schema, dict) and schema.get("secret") and "key" in schema
+        }
+        carried = sorted(key for key in secret_keys & (instance.encrypted_inputs or {}).keys() if key not in entered)
+        if carried:
+            raise serializers.ValidationError(
+                {
+                    "inputs": f"Enter {', '.join(carried)} again or clear it. A saved secret isn't kept when "
+                    "you change where this alert destination sends."
+                }
+            )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         team = self.context["get_team"]()
         attrs["team"] = team  # NOTE: This has to be done at this level
         hog_type = self.context["function_type"]
@@ -803,6 +985,8 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                         "A removed destination is added back from there, not restored here."
                     }
                 )
+
+        self._validate_secrets_follow_address(attrs, instance)
 
         reserved = sorted(
             {
@@ -1650,6 +1834,9 @@ class HogFunctionViewSet(
         # Remove the team from the config
         configuration.pop("team")
         _require_testable_function_type(configuration.get("type"))
+        # The validated inputs already hold every stored secret the request kept. The worker lays stored
+        # `encrypted_inputs` over them, which would bring back a secret this test cleared or replaced.
+        configuration["encrypted_inputs"] = {}
 
         mock_async_functions = serializer.validated_data["mock_async_functions"]
         # Native and Segment destinations ignore the mock, so a mocked test of the saved config would deliver.
@@ -1666,6 +1853,11 @@ class HogFunctionViewSet(
             )
         test_run_row = None
         if sends_real_requests(configuration, mock_async_functions=mock_async_functions):
+            # A draft test runs the staged draft, so a configuration sent alongside it enters nothing.
+            supplied = None if data.get("use_draft") else request.data.get("configuration")
+            _refuse_saved_secrets_to_sample_address(
+                configuration, hog_function, supplied.get("inputs") if isinstance(supplied, dict) else None
+            )
             # The row is written before the worker call, so a test that then fails is still recorded.
             # Without `strict`, production drops a failed write and the test still sends real requests.
             test_run_row = log_activity(

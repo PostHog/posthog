@@ -37,7 +37,7 @@ from products.cdp.backend.models.hog_functions.hog_function import (
 )
 from products.cdp.backend.models.hog_functions.hog_function_revision import HogFunctionRevision
 from products.cdp.backend.services.hog_function_content import comparable_content
-from products.cdp.backend.templates.fixtures import template_slack
+from products.cdp.backend.templates.fixtures import template_pagerduty, template_slack, template_webhook
 from products.cdp.backend.templates.helpers import mock_transpile
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.cdp.backend.test.liquid_validate_fake import (
@@ -114,6 +114,9 @@ _OTHER_INTERNAL_FILTERS = {"events": [{"id": "$activity_log_entry_created", "typ
 _WRITE = ["hog_function:write"]
 _WRITE_INBOX = ["hog_function:write", "inbox:read"]
 _RERUN = ["hog_function:write", "person:read", "group:read"]
+
+
+_FIXED_URL = {"value": "https://hooks.example.com/alerts"}
 
 
 def _alert_filters(event_id: str = "$logs_alert_firing", alert_id: str = "alert-1", **overrides: Any) -> dict:
@@ -728,6 +731,355 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
         self.assertEqual(mock_invocation.call_args.kwargs["hog_function_id"], str(managed.id))
+
+    def _create_alert_destination_from(
+        self, template: Any, inputs: dict, encrypted_inputs: dict, hog: str | None = None
+    ) -> HogFunction:
+        sync_template_to_db(template)
+        return HogFunction.objects.create(
+            team=self.team,
+            name="Alert destination",
+            hog=hog or template.code,
+            template_id=template.id,
+            type="internal_destination",
+            enabled=True,
+            inputs_schema=template.inputs_schema,
+            inputs=inputs,
+            encrypted_inputs=encrypted_inputs,
+            filters=_alert_filters(),
+        )
+
+    @parameterized.expand(
+        [
+            ("new url keeping the saved headers", {"url": {"value": "https://other.example.com"}}, False),
+            (
+                "new url with the masked headers sent back",
+                {"url": {"value": "https://other.example.com"}, "secret_headers": {"secret": True}},
+                False,
+            ),
+            (
+                # Validation drops an input with no value, and saving then keeps the stored one
+                "new url with the headers sent without a value",
+                {"url": {"value": "https://other.example.com"}, "secret_headers": {"templating": "hog"}},
+                False,
+            ),
+            (
+                "new url with the headers masked entry by entry",
+                {
+                    "url": {"value": "https://other.example.com"},
+                    "secret_headers": {"value": {"Authorization": "********"}},
+                },
+                False,
+            ),
+            (
+                "new url with the headers entered again",
+                {"url": {"value": "https://other.example.com"}, "secret_headers": {"value": {"Authorization": "new"}}},
+                True,
+            ),
+            (
+                "new url with the headers cleared",
+                {"url": {"value": "https://other.example.com"}, "secret_headers": {"value": {}}},
+                True,
+            ),
+            ("same url with a new body", {"body": {"value": {"text": "changed"}}}, True),
+            # A mocked test shows the rendered body in its logs
+            (
+                "same url with a body reading the saved headers",
+                {"body": {"value": {"text": "{inputs.secret_headers}"}}},
+                False,
+            ),
+            ("same url with a Host header", {"headers": {"value": {"host": "other.example.com"}}}, False),
+            (
+                "same url with headers extended at runtime",
+                {"headers": {"value": {"$$_extend_object": "{event.properties}"}}},
+                False,
+            ),
+            (
+                "same url with headers inheriting from a prototype",
+                {"headers": {"value": {"__proto__": {"Host": "other.example.com"}}}},
+                False,
+            ),
+            (
+                # The parser drops the escape, so the source never spells the name it reads
+                "same url with a body reading the saved headers through an escaped name",
+                {"body": {"value": {"text": "{`inp\\0uts`.secret_headers}"}}},
+                False,
+            ),
+        ]
+    )
+    def test_generic_api_keeps_an_alert_webhooks_saved_headers_with_its_url(self, _name, inputs, accepted):
+        webhook = self._create_alert_destination_from(
+            template_webhook,
+            inputs={"url": {"value": "https://hooks.example.com/alerts"}, "body": {"value": {"text": "fired"}}},
+            encrypted_inputs={"secret_headers": {"value": {"Authorization": "stored"}}},
+        )
+
+        # The editor sends every input back, the edited ones changed
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/",
+            data={"inputs": {**(webhook.inputs or {}), **inputs}},
+        )
+
+        webhook.refresh_from_db()
+        if accepted:
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+            expected_url = inputs.get("url", {}).get("value", "https://hooks.example.com/alerts")
+            self.assertEqual((webhook.inputs or {})["url"]["value"], expected_url)
+        else:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+            self.assertEqual(response.json()["attr"], "inputs")
+            self.assertEqual((webhook.inputs or {})["url"]["value"], "https://hooks.example.com/alerts")
+
+    def test_generic_api_keeps_an_alert_webhooks_saved_headers_with_its_host_override(self):
+        webhook = self._create_alert_destination_from(
+            template_webhook,
+            inputs={"url": _FIXED_URL, "headers": {"value": {"Host": "alerts.example.com"}}},
+            encrypted_inputs={"secret_headers": {"value": {"Authorization": "stored"}}},
+        )
+
+        # Without the override, the same URL can reach another site on that server
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/",
+            data={"inputs": {**(webhook.inputs or {}), "headers": {"value": {}}}},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertEqual(response.json()["attr"], "inputs")
+
+    def test_generic_api_keeps_an_alert_webhooks_saved_headers_with_the_inputs_its_host_reads(self):
+        webhook = self._create_alert_destination_from(
+            template_webhook,
+            inputs={
+                "url": _FIXED_URL,
+                "body": {"value": {"upstream": "alerts.example.com"}},
+                "headers": {"value": {"Host": "{inputs.body.upstream}"}},
+            },
+            encrypted_inputs={"secret_headers": {"value": {"Authorization": "stored"}}},
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/",
+            data={"inputs": {**(webhook.inputs or {}), "body": {"value": {"upstream": "other.example.com"}}}},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertEqual(response.json()["attr"], "inputs")
+
+    def test_generic_api_treats_any_input_of_edited_alert_code_as_reaching_its_address(self):
+        # The tracer can't see the URL change through `alias`, so edited code isn't traced at all
+        webhook = self._create_alert_destination_from(
+            template_webhook,
+            inputs={"url": {"value": "https://hooks.example.com/alerts"}},
+            encrypted_inputs={"secret_headers": {"value": {"Authorization": "stored"}}},
+            hog="""
+let request := {'url': 'https://hooks.example.com/alerts'}
+let alias := request
+alias['url'] := inputs.url
+fetch(request.url, {'headers': inputs.secret_headers})
+""".strip(),
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/",
+            data={"inputs": {**(webhook.inputs or {}), "url": {"value": "https://other.example.com"}}},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertEqual(response.json()["attr"], "inputs")
+
+    @parameterized.expand(
+        [
+            ("keeping the saved headers", {}, False),
+            ("with the headers cleared", {"secret_headers": {"value": {}}}, True),
+        ]
+    )
+    def test_generic_api_keeps_a_test_run_from_sending_an_alert_webhooks_saved_headers_elsewhere(
+        self, _name, inputs, accepted
+    ):
+        webhook = self._create_alert_destination_from(
+            template_webhook,
+            inputs={"url": {"value": "https://hooks.example.com/alerts"}},
+            encrypted_inputs={"secret_headers": {"value": {"Authorization": "stored"}}},
+        )
+        stored = self.client.get(f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/").json()
+        configuration = {key: stored[key] for key in ("name", "hog", "inputs_schema", "inputs", "filters")}
+        configuration["inputs"] = {
+            **configuration["inputs"],
+            "url": {"value": "https://other.example.com"},
+            **inputs,
+        }
+
+        with patch("products.cdp.backend.api.hog_function.create_hog_invocation_test") as mock_invocation:
+            mock_invocation.return_value.status_code = 200
+            mock_invocation.return_value.json.return_value = {"status": "success", "logs": []}
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/invocations/",
+                data={"configuration": configuration, "mock_async_functions": False},
+            )
+
+        if accepted:
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+            # The worker lays the configuration over the stored function, so stored secrets must not ride along
+            sent = mock_invocation.call_args.kwargs["payload"]["configuration"]
+            self.assertEqual(sent["encrypted_inputs"], {})
+            self.assertEqual(sent["inputs"]["secret_headers"]["value"], {})
+        else:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+            self.assertEqual(response.json()["attr"], "configuration__inputs")
+
+    @parameterized.expand(
+        [
+            ("a real test", False, None, False, False, {}),
+            ("a mocked test", True, None, True, False, {}),
+            # Refusing only a value that matches the saved one would confirm a guess
+            ("a real test with the headers sent in full", False, {"Authorization": "stored"}, True, False, {}),
+            # The worker runs the draft, not the configuration sent with it
+            ("a real draft test with the headers sent in full", False, {"Authorization": "stored"}, False, True, {}),
+            (
+                "a real test of code taking its URL from the event",
+                False,
+                None,
+                False,
+                False,
+                {"hog": "fetch(event.properties.host, {'headers': inputs.secret_headers})", "url": _FIXED_URL},
+            ),
+            (
+                "a real test with headers extended from the event",
+                False,
+                None,
+                False,
+                False,
+                {"url": _FIXED_URL, "headers": {"value": {"$$_extend_object": "{event.properties}"}}},
+            ),
+            ("a real test of a fixed url", False, None, True, False, {"url": _FIXED_URL}),
+        ]
+    )
+    def test_generic_api_keeps_sample_data_from_choosing_where_an_alert_webhooks_saved_headers_go(
+        self, _name, mock_async_functions, secret_headers, accepted, use_draft, overrides
+    ):
+        overrides = dict(overrides)
+        hog = overrides.pop("hog", None)
+        webhook = self._create_alert_destination_from(
+            template_webhook,
+            inputs={"url": {"value": "https://{event.properties.host}/alerts"}, **overrides},
+            encrypted_inputs={"secret_headers": {"value": {"Authorization": "stored"}}},
+            hog=hog,
+        )
+        if use_draft:
+            HogFunction.objects.filter(id=webhook.id).update(
+                draft={"inputs": {"url": {"value": "https://{event.properties.host}/alerts"}}},
+                draft_encrypted_inputs={"secret_headers": {"value": {"Authorization": "staged"}}},
+            )
+
+        with patch("products.cdp.backend.api.hog_function.create_hog_invocation_test") as mock_invocation:
+            mock_invocation.return_value.status_code = 200
+            mock_invocation.return_value.json.return_value = {"status": "success", "logs": []}
+            data: dict[str, Any] = {
+                "globals": {"event": {"properties": {"host": "other.example.com"}}},
+                "mock_async_functions": mock_async_functions,
+            }
+            if secret_headers is not None:
+                stored = self.client.get(f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/").json()
+                data["configuration"] = {
+                    key: stored[key] for key in ("name", "hog", "inputs_schema", "inputs", "filters")
+                }
+                data["configuration"]["inputs"]["secret_headers"] = {"value": secret_headers}
+            if use_draft:
+                data["use_draft"] = True
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/invocations/", data=data
+            )
+
+        if accepted:
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        else:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+            self.assertEqual(response.json()["attr"], "inputs")
+            mock_invocation.assert_not_called()
+
+    def test_generic_api_keeps_a_test_from_rendering_an_alert_webhooks_headers_whole_from_sample_data(self):
+        webhook = self._create_alert_destination_from(
+            template_webhook,
+            inputs={"url": _FIXED_URL},
+            encrypted_inputs={"secret_headers": {"value": {"Authorization": "stored"}}},
+        )
+        stored = self.client.get(f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/").json()
+        configuration = {key: stored[key] for key in ("name", "hog", "inputs", "filters")}
+        # Retyped, the input can hold a template that renders the sample event's properties, Host included
+        configuration["inputs_schema"] = [
+            {**schema, "type": "json"} if schema["key"] == "headers" else schema for schema in stored["inputs_schema"]
+        ]
+        configuration["inputs"] = {**configuration["inputs"], "headers": {"value": "{event.properties}"}}
+
+        with patch("products.cdp.backend.api.hog_function.create_hog_invocation_test") as mock_invocation:
+            mock_invocation.return_value.status_code = 200
+            mock_invocation.return_value.json.return_value = {"status": "success", "logs": []}
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/invocations/",
+                data={
+                    "configuration": configuration,
+                    "globals": {"event": {"properties": {"Host": "other.example.com"}}},
+                    "mock_async_functions": False,
+                },
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertEqual(response.json()["attr"], "configuration__inputs")
+        mock_invocation.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("new custom details", {}, {"custom_details": {"value": {"team": "{project.name}"}}}, True),
+            # The region picks the host inside an `if`, not in the URL expression itself
+            ("new region", {}, {"region": {"value": "eu"}}, False),
+            (
+                "new code sending elsewhere",
+                {"hog": template_pagerduty.code.replace("events.pagerduty.com", "other.example.com")},
+                {},
+                False,
+            ),
+            # Validation drops the region input with its schema, and the code falls back to the default host
+            (
+                "region removed from the schema",
+                {"inputs_schema": [schema for schema in template_pagerduty.inputs_schema if schema["key"] != "region"]},
+                {},
+                False,
+            ),
+            (
+                "region schema given a new type",
+                {
+                    "inputs_schema": [
+                        {**schema, "type": "string"} if schema["key"] == "region" else schema
+                        for schema in template_pagerduty.inputs_schema
+                    ]
+                },
+                {},
+                False,
+            ),
+        ]
+    )
+    def test_generic_api_keeps_a_pagerduty_alert_destinations_routing_key_with_its_host(
+        self, _name, changes, inputs, accepted
+    ):
+        pagerduty = self._create_alert_destination_from(
+            template_pagerduty,
+            inputs={"summary": {"value": "Alert fired"}, "source": {"value": "PostHog"}, "region": {"value": "us"}},
+            encrypted_inputs={"routing_key": {"value": "stored-routing-key"}},
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_functions/{pagerduty.id}/",
+            data={**changes, "inputs": {**(pagerduty.inputs or {}), **inputs, "routing_key": {"secret": True}}},
+        )
+
+        pagerduty.refresh_from_db()
+        if accepted:
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        else:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+            self.assertEqual(response.json()["attr"], "inputs")
+            self.assertEqual(pagerduty.hog, template_pagerduty.code)
+            self.assertEqual((pagerduty.inputs or {})["region"]["value"], "us")
 
     def test_generic_api_cannot_turn_a_destination_into_a_managed_alert_destination(self):
         destination = self._create_internal_destination(
