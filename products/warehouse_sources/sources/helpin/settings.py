@@ -18,7 +18,8 @@ MESSAGES_PAGE_SIZE = 20
 
 # "paged": the body has `data.next_offset`, which is null on the last page.
 # "single": the endpoint takes only `limit` (max 100) and has no paging at all.
-Pagination = Literal["paged", "single"]
+# "none": the endpoint returns every row and takes no `limit`; Helpin rejects an unknown query param.
+Pagination = Literal["paged", "single", "none"]
 
 # How a server-side updated-time filter is sent:
 # "updated_after": the `updated_after=YYYY-MM-DD` query param of /tasks.
@@ -99,6 +100,22 @@ HELPIN_ENDPOINTS: dict[str, HelpinEndpointConfig] = {
         scope="helpin.support.read",
         pagination="single",
     ),
+    "support_sla_tiers": HelpinEndpointConfig(
+        name="support_sla_tiers",
+        path="/support/sla-tiers",
+        data_selector="data.tiers",
+        primary_keys=["id"],
+        scope="helpin.support.read",
+        pagination="none",
+    ),
+    "support_request_types": HelpinEndpointConfig(
+        name="support_request_types",
+        path="/support/request-types",
+        data_selector="data.request_types",
+        primary_keys=["id"],
+        scope="helpin.support.read",
+        pagination="none",
+    ),
     "crm_contacts": HelpinEndpointConfig(
         name="crm_contacts",
         path="/crm/contacts",
@@ -125,6 +142,14 @@ HELPIN_ENDPOINTS: dict[str, HelpinEndpointConfig] = {
         scope="helpin.crm.read",
         page_size=50,
     ),
+    "crm_signals": HelpinEndpointConfig(
+        name="crm_signals",
+        path="/crm/signals",
+        data_selector="data.signals",
+        primary_keys=["id"],
+        scope="helpin.crm.read",
+        page_size=50,
+    ),
     "crm_pipelines": HelpinEndpointConfig(
         name="crm_pipelines",
         path="/crm/pipelines",
@@ -144,6 +169,26 @@ HELPIN_ENDPOINTS: dict[str, HelpinEndpointConfig] = {
         incremental_fields=_UPDATED_AT,
         default_incremental_field="updated_at",
         updated_filter="updated_after",
+    ),
+    "task_comments": HelpinEndpointConfig(
+        name="task_comments",
+        path="/tasks/{task_id}/comments",
+        data_selector="data.items",
+        # One row per top-level comment thread, with its replies nested.
+        primary_keys=["task_id", "id"],
+        scope="helpin.pm.read",
+        pagination="none",
+        partition_key="created_at",
+        fanout=DependentEndpointConfig(
+            parent_name="tasks",
+            resolve_param="task_id",
+            resolve_field="task_id",
+            include_from_parent=["task_id"],
+            parent_field_renames={"task_id": "task_id"},
+            parent_params={"limit": 100},
+            # A task deleted between the list call and its comments call.
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
     ),
     "epics": HelpinEndpointConfig(
         name="epics",
@@ -194,6 +239,22 @@ HELPIN_ENDPOINTS: dict[str, HelpinEndpointConfig] = {
         data_selector="data.members",
         primary_keys=["member_id"],
         scope="helpin.context.read",
+    ),
+    "spaces": HelpinEndpointConfig(
+        name="spaces",
+        path="/spaces",
+        data_selector="data.items",
+        primary_keys=["id"],
+        scope="helpin.docs.read",
+        pagination="none",
+    ),
+    "collections": HelpinEndpointConfig(
+        name="collections",
+        path="/collections",
+        data_selector="data.items",
+        primary_keys=["id"],
+        scope="helpin.docs.read",
+        pagination="none",
     ),
     "documents": HelpinEndpointConfig(
         name="documents",

@@ -7175,12 +7175,12 @@ Today (17): `crm_companies`, `crm_contacts`, `crm_deals`, `crm_pipelines`, `docu
 
 Diffed against: <https://api.helpin.ai/public/v1/openapi.json>
 
-- [ ] `Task comments (GET /tasks/{task_id}/comments)` — Discussion on each task we sync, to analyze review and handoff activity (medium)
-- [ ] `Spaces (GET /spaces); Collections (GET /collections)` — Document containers, to group the documents we sync by space and collection (medium)
-- [ ] `CRM signals (GET /crm/signals)` — Signal records on CRM contacts and companies, next to deals and pipelines (medium)
+- [x] `Task comments (GET /tasks/{task_id}/comments)` — Discussion on each task we sync, to analyze review and handoff activity (medium) → `task_comments` (full refresh, fan-out over `tasks`, live and archived)
+- [x] `Spaces (GET /spaces); Collections (GET /collections)` — Document containers, to group the documents we sync by space and collection (medium) → `spaces`, `collections` (full refresh)
+- [x] `CRM signals (GET /crm/signals)` — Signal records on CRM contacts and companies, next to deals and pipelines (medium) → `crm_signals` (full refresh)
 - [ ] `Agents (GET /agents)` — Lists Helpin agents, a lookup for agent activity on other records (low)
 - [ ] `Task checklist items (GET /tasks/{task_id}/checklist)` — Checklist progress per task, a fan-out under tasks (low)
-- [ ] `Support SLA tiers (GET /support/sla-tiers); Request types (GET /support/request-types)` — Lookups for support conversation service levels and request categories (low)
+- [x] `Support SLA tiers (GET /support/sla-tiers); Request types (GET /support/request-types)` — Lookups for support conversation service levels and request categories (low) → `support_sla_tiers`, `support_request_types` (full refresh)
 - [ ] `Repositories (GET /repositories)` — Connected code repositories, a small workspace lookup (low)
 
 Note: Compared the endpoints-and-scopes page with the live OpenAPI file. All other list routes are already synced. Response schemas in the spec are untyped, so fields could not be checked against our tables, and the lookup reasons above are plausible rather than confirmed. Product areas such as CRM or Support return 403 when not enabled. Sprint tasks, search, setup and association routes were excluded as duplicates or non-collections.

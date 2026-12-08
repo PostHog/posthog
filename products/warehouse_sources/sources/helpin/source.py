@@ -71,10 +71,10 @@ class HelpinSource(ResumableSource[HelpinSourceConfig, HelpinResumeConfig], Vali
 
 In Helpin, a workspace manager creates an automation account under **Settings > MCP access > Service accounts**, then creates a token for it. The token starts with `hmp_` and is shown once. Give the account read scopes for the tables you want:
 
-- `helpin.support.read`: support conversations, messages, inboxes and tags
-- `helpin.crm.read`: contacts, companies, deals and pipelines
-- `helpin.pm.read`: tasks, epics, sprints, objectives, labels and workflows
-- `helpin.docs.read`: documents
+- `helpin.support.read`: support conversations, messages, inboxes, tags, SLA tiers and request types
+- `helpin.crm.read`: contacts, companies, deals, pipelines and signals
+- `helpin.pm.read`: tasks, task comments, epics, sprints, objectives, labels and workflows
+- `helpin.docs.read`: spaces, collections and documents
 - `helpin.context.read`: teams and members
 
 The account can be read-only. Leave the API host blank for Helpin Cloud. For a self-hosted Helpin, enter your API host. It must use https.

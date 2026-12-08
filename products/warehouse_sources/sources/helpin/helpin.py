@@ -152,7 +152,7 @@ def validate_credentials(
     if config is None:
         return False, f"Unknown Helpin table: {schema_name}"
     probe = HELPIN_ENDPOINTS[config.fanout.parent_name] if config.fanout else config
-    response = _get(base_url, api_token, probe.path, {"limit": 1})
+    response = _get(base_url, api_token, probe.path, None if probe.pagination == "none" else {"limit": 1})
     if response.status_code == 200:
         return True, None
     if response.status_code == 403:
@@ -202,7 +202,7 @@ def _incremental_params(config: HelpinEndpointConfig, db_incremental_field_last_
 
 
 def _paginator(config: HelpinEndpointConfig) -> BasePaginator:
-    if config.pagination == "single":
+    if config.pagination in ("single", "none"):
         return SinglePagePaginator()
     if config.passes:
         return HelpinPassPaginator(config.passes)
@@ -254,6 +254,7 @@ def helpin_source(
             resumable_source_manager.save_state(HelpinResumeConfig(paginator_state=state))
 
     if config.fanout is not None:
+        parent_config = HELPIN_ENDPOINTS[config.fanout.parent_name]
         child = cast(
             Iterable[Any],
             build_dependent_resource(
@@ -266,14 +267,17 @@ def helpin_source(
                 job_id=job_id,
                 db_incremental_field_last_value=None,
                 parent_endpoint_extra={
-                    "data_selector": HELPIN_ENDPOINTS[config.fanout.parent_name].data_selector,
+                    "data_selector": parent_config.data_selector,
                     "data_selector_required": True,
+                    "paginator": _paginator(parent_config),
                 },
                 child_endpoint_extra={
                     "data_selector": config.data_selector,
                     "data_selector_required": True,
                     "paginator": _paginator(config),
                 },
+                # Without a page-size param the parent's `limit` comes from `fanout.parent_params`.
+                page_size_param=None if config.pagination == "none" else "limit",
                 resume_hook=save_checkpoint,
                 initial_paginator_state=initial_paginator_state,
                 resume_parent_pagination=True,
@@ -282,7 +286,8 @@ def helpin_source(
         return _source_response(config, child)
 
     use_incremental = should_use_incremental_field and bool(config.incremental_fields)
-    params: dict[str, Any] = {"limit": config.page_size, **config.params}
+    params: dict[str, Any] = {} if config.pagination == "none" else {"limit": config.page_size}
+    params.update(config.params)
     if use_incremental:
         params.update(_incremental_params(config, db_incremental_field_last_value))
 

@@ -159,6 +159,54 @@ class TestHelpinTransport:
         assert [row["id"] for row in result.rows] == ["m1", "m2"]
         assert all(row["conversation_id"] == "c1" for row in result.rows)
 
+    def test_task_comments_fan_out_over_live_and_archived_tasks_without_paging(self) -> None:
+        result = _driver().run(
+            "task_comments",
+            route(
+                {
+                    "/tasks": [
+                        _page("tasks", [{"task_id": "t1"}], None),
+                        _page("tasks", [{"task_id": "t2"}, {"task_id": "t_gone"}], None),
+                    ],
+                    "/tasks/t1/comments": [
+                        ScriptedResponse(json={"data": {"items": [{"id": "k1", "replies": [{"id": "k2"}]}]}})
+                    ],
+                    "/tasks/t2/comments": [ScriptedResponse(json={"data": {"items": [{"id": "k3"}]}})],
+                    "/tasks/t_gone/comments": [_error(404, "not_found", "Task not found.")],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/public/v1/tasks",
+            "/public/v1/tasks/t1/comments",
+            "/public/v1/tasks",
+            "/public/v1/tasks/t2/comments",
+            "/public/v1/tasks/t_gone/comments",
+        ]
+        assert result.params("archived") == ["false", None, "true", None, None]
+        assert result.params("limit") == ["100", None, "100", None, None]
+        assert [(row["task_id"], row["id"]) for row in result.rows] == [("t1", "k1"), ("t2", "k3")]
+        assert result.rows[0]["replies"] == [{"id": "k2"}]
+
+    @pytest.mark.parametrize(
+        "schema, key",
+        [
+            ("spaces", "items"),
+            ("collections", "items"),
+            ("support_sla_tiers", "tiers"),
+            ("support_request_types", "request_types"),
+        ],
+    )
+    def test_unpaged_tables_send_no_query_params(self, schema: str, key: str) -> None:
+        result = _driver().run(schema, [ScriptedResponse(json={"data": {key: [{"id": "r1"}, {"id": "r2"}]}})])
+
+        assert result.raised is None
+        assert len(result.requests) == 1
+        assert result.params("limit") == [None]
+        assert [row["id"] for row in result.rows] == ["r1", "r2"]
+
 
 @pytest.mark.parametrize(
     "api_host, expected",
@@ -210,16 +258,24 @@ class TestHelpinCredentials:
 
         assert [request.path for request in network.requests_log] == ["/public/v1/me"]
 
-    def test_validate_a_table_names_the_missing_scope(self) -> None:
+    @pytest.mark.parametrize(
+        "schema_name, path, limit",
+        [
+            ("support_conversation_messages", "/public/v1/support/conversations", ("1",)),
+            ("support_sla_tiers", "/public/v1/support/sla-tiers", None),
+        ],
+    )
+    def test_validate_a_table_names_the_missing_scope(
+        self, schema_name: str, path: str, limit: tuple[str, ...] | None
+    ) -> None:
         config = HelpinSourceConfig(api_token="hmp_test", api_host=None)
         with scripted_network([_error(403, "forbidden", "Missing scope helpin.support.read.")]) as network:
-            ok, message = HelpinSource().validate_credentials(
-                config, team_id=1, schema_name="support_conversation_messages"
-            )
+            ok, message = HelpinSource().validate_credentials(config, team_id=1, schema_name=schema_name)
 
         assert not ok
         assert message is not None and "`helpin.support.read`" in message
-        assert [request.path for request in network.requests_log] == ["/public/v1/support/conversations"]
+        assert [request.path for request in network.requests_log] == [path]
+        assert [request.query.get("limit") for request in network.requests_log] == [limit]
 
     def test_endpoint_permissions_report_tables_whose_scope_the_token_lacks(self) -> None:
         config = HelpinSourceConfig(api_token="hmp_test", api_host=None)
