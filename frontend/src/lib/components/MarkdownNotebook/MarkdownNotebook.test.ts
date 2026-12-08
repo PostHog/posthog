@@ -9360,6 +9360,48 @@ ${' '}
         expect(onChange).toHaveBeenLastCalledWith(`${TEST_NOTEBOOK_TITLE_MARKDOWN}\n\n${pastedMarkdown}`)
     })
 
+    it('moves a table row down from the cell context menu', () => {
+        const onChange = jest.fn()
+        const { container } = render(
+            createElement(MarkdownNotebook, {
+                value: withNotebookTitle('| a | b |\n| --- | --- |\n| one | two |\n| three | four |'),
+                onChange,
+            })
+        )
+        const firstBodyCell = container.querySelectorAll('.MarkdownNotebook__table-block td')[0] as HTMLElement
+
+        fireEvent.contextMenu(firstBodyCell)
+        expect(screen.getByText('Move row up').closest('button')?.disabled).toBe(true)
+        fireEvent.click(screen.getByText('Move row down'))
+
+        expect(onChange).toHaveBeenLastCalledWith(`${TEST_NOTEBOOK_TITLE_MARKDOWN}
+
+| a | b |
+| --- | --- |
+| three | four |
+| one | two |`)
+    })
+
+    it('clears a table cell from the cell context menu', () => {
+        const onChange = jest.fn()
+        const { container } = render(
+            createElement(MarkdownNotebook, {
+                value: withNotebookTitle('| a | b |\n| --- | --- |\n| one | two |'),
+                onChange,
+            })
+        )
+        const secondBodyCell = container.querySelectorAll('.MarkdownNotebook__table-block td')[1] as HTMLElement
+
+        fireEvent.contextMenu(secondBodyCell)
+        fireEvent.click(screen.getByText('Clear cell'))
+
+        expect(onChange).toHaveBeenLastCalledWith(`${TEST_NOTEBOOK_TITLE_MARKDOWN}
+
+| a | b |
+| --- | --- |
+| one |  |`)
+    })
+
     it('copies selected tables as markdown', () => {
         const markdown = `| Name | Count |
 | --- | --- |
