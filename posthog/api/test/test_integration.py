@@ -6017,6 +6017,45 @@ class TestStripeIntegration:
         MockStripeIntegration.assert_called_once_with(created_integration)
         mock_instance.write_posthog_secrets.assert_called_once_with(self.team.pk, self.user)
 
+    @pytest.mark.parametrize(
+        "scopes,expected_status",
+        [
+            (["integration:write"], status.HTTP_403_FORBIDDEN),
+            (["integration:write", *StripeIntegration.SCOPES.split()], status.HTTP_201_CREATED),
+        ],
+        ids=["integration_write_only", "holds_stripe_scopes"],
+    )
+    @patch("posthog.api.integration.StripeIntegration")
+    @patch("posthog.api.integration.OauthIntegration.integration_from_oauth_response")
+    def test_scoped_key_must_hold_the_scopes_stripe_receives(
+        self,
+        mock_oauth_response,
+        MockStripeIntegration,
+        scopes: list[str],
+        expected_status: int,
+        stripe_settings,
+        client: HttpClient,
+    ):
+        MockStripeIntegration.SCOPES = StripeIntegration.SCOPES
+        mock_oauth_response.return_value = self._create_stripe_integration()
+        key_value = "phx_stripe_scope_test"
+        PersonalAPIKey.objects.create(
+            label="Test Key", user=self.user, secure_value=hash_key_value(key_value), scopes=scopes
+        )
+
+        response = client.post(
+            f"/api/environments/{self.team.pk}/integrations",
+            {"kind": "stripe", "config": {"code": "oauth_code_123"}},
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {key_value}",
+        )
+
+        assert response.status_code == expected_status, response.json()
+        if expected_status == status.HTTP_403_FORBIDDEN:
+            assert "query:read" in response.json()["detail"]
+            mock_oauth_response.assert_not_called()
+            MockStripeIntegration.return_value.write_posthog_secrets.assert_not_called()
+
     @patch("posthog.api.integration.StripeIntegration")
     @patch("posthog.api.integration.OauthIntegration.integration_from_oauth_response")
     def test_create_succeeds_when_write_secrets_fails(

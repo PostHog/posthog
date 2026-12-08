@@ -93,6 +93,7 @@ from posthog.domain_connect import (
 from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
 from posthog.event_usage import report_user_action
+from posthog.exceptions import InsufficientScope
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.fuzzy_search import fuzzy_filter
 from posthog.integrations import (
@@ -176,6 +177,7 @@ from posthog.permissions import (
     TimeSensitiveActionPermission,
     get_authenticator_scopes,
     is_service_auth,
+    scopes_caller_lacks,
 )
 from posthog.rate_limit import EmailSenderCreateThrottle, GitHubRepositoryRefreshThrottle, PushTokenImportThrottle
 from posthog.tasks.email import send_integration_access_request
@@ -1550,6 +1552,16 @@ class IntegrationSerializer(serializers.Serializer):
             # Stripe Apps install-link OAuth. If a signature is present we verify it; if
             # absent we fall through to the conflict guard for defense-in-depth.
             if validated_data["kind"] == "stripe":
+                # The connect mints a token with StripeIntegration.SCOPES that outlives the caller's credential,
+                # so a scoped caller must already hold those scopes. Check before the code exchange creates anything.
+                missing_scopes = scopes_caller_lacks(request, StripeIntegration.SCOPES.split())
+                if missing_scopes:
+                    raise InsufficientScope(
+                        missing_scopes,
+                        detail="Your API key or OAuth token can't connect Stripe, because the connection gives Stripe "
+                        f"access with scopes it lacks. Use a key or token that has these scopes: {', '.join(missing_scopes)}.",
+                    )
+
                 stripe_user_id = config.get("stripe_user_id")
                 state = config.get("state")
                 if stripe_user_id and not state:
