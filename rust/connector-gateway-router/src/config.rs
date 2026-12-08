@@ -9,6 +9,7 @@ use common_worker_routing::{DiscoveryMode, HealthConfig};
 use envconfig::Envconfig;
 
 use crate::auth::SigningKeys;
+use crate::contract;
 use crate::deadline::DeadlinePolicy;
 use crate::limits::{TeamCapOverrides, TeamLimits};
 use crate::pool::ChannelSettings;
@@ -151,9 +152,11 @@ pub struct Config {
     #[envconfig(default = "50")]
     pub deadline_margin_ms: u64,
 
+    /// At most `MAX_REQUEST_BYTES` of the contract table, its default.
     #[envconfig(default = "1048576")]
     pub max_request_bytes: usize,
 
+    /// At most `MAX_RESPONSE_BYTES` of the contract table, its default.
     #[envconfig(default = "16777216")]
     pub max_response_bytes: usize,
 
@@ -247,6 +250,18 @@ fn non_zero(secs: u64) -> Option<Duration> {
 
 impl Config {
     pub fn validate(&self) -> Result<(), String> {
+        if self.max_request_bytes > contract::MAX_REQUEST_BYTES {
+            return Err(format!(
+                "MAX_REQUEST_BYTES must not be above the contract's {}",
+                contract::MAX_REQUEST_BYTES
+            ));
+        }
+        if self.max_response_bytes > contract::MAX_RESPONSE_BYTES {
+            return Err(format!(
+                "MAX_RESPONSE_BYTES must not be above the contract's {}",
+                contract::MAX_RESPONSE_BYTES
+            ));
+        }
         if self.worker_discovery_mode == DiscoveryMode::Static
             && self.static_worker_urls().is_empty()
         {
@@ -417,8 +432,14 @@ mod tests {
         assert_eq!(c.health_probe_port, 8001);
         assert_eq!(c.health_probe_path, "/_readiness");
         assert_eq!(c.grpc_max_connection_age(), Some(Duration::from_secs(300)));
-        assert_eq!(c.router_settings().max_request_bytes, 1024 * 1024);
-        assert_eq!(c.router_settings().max_response_bytes, 16 * 1024 * 1024);
+        assert_eq!(
+            c.router_settings().max_request_bytes,
+            contract::MAX_REQUEST_BYTES
+        );
+        assert_eq!(
+            c.router_settings().max_response_bytes,
+            contract::MAX_RESPONSE_BYTES
+        );
         assert_eq!(c.team_limits().cap(1), 20);
     }
 
@@ -445,7 +466,9 @@ mod tests {
 
     #[test]
     fn test_validate_rejects() {
-        let cases: [&[(&str, &str)]; 10] = [
+        let cases: [&[(&str, &str)]; 12] = [
+            &[("MAX_REQUEST_BYTES", "1048577")],
+            &[("MAX_RESPONSE_BYTES", "16777217")],
             &[("ROUTER_REPLICAS", "0")],
             &[("TEAM_CONCURRENCY_CAP", "2")],
             &[("TEAM_CONCURRENCY_OVERRIDES", "7:2")],

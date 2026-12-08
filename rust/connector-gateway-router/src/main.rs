@@ -110,6 +110,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         worker_service = %config.worker_service_name,
         worker_port = config.worker_port,
         probe = ?config.health_probe_mode,
+        team_concurrency_cap = config.team_concurrency_cap,
+        router_replicas = config.router_replicas,
+        team_cap_overrides = config.team_concurrency_overrides.0.len(),
+        checks_callers = security.checks_callers,
         "starting connector-gateway-router"
     );
 
@@ -136,8 +140,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let liveness = manager.liveness_handler();
     let monitor = manager.monitor_background();
 
-    if config.connector_gateway_insecure_dev.0 {
-        tracing::warn!("CONNECTOR_GATEWAY_INSECURE_DEV is set: callers are not checked");
+    if !security.checks_callers {
+        tracing::warn!(
+            "CONNECTOR_GATEWAY_INSECURE_DEV is set without token keys: callers are not checked"
+        );
         if !config.grpc_address.ip().is_loopback() {
             tracing::warn!(
                 address = %config.grpc_address,

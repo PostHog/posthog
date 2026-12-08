@@ -3,7 +3,7 @@
 An Arrow Flight router in front of the connector-gateway worker pods.
 Callers send `DoAction` and `ListActions` to the router's Service.
 The router checks each call's token and its team's concurrency cap, picks a worker pod, and passes the call through.
-It hashes the request body to check the token, but never parses it.
+It hashes the request body to check the token, and reads only the body's `contract_version`.
 
 Every other Flight method answers `UNIMPLEMENTED`.
 
@@ -37,18 +37,21 @@ With TLS on:
 ## One call
 
 1. The router rejects a request body above `MAX_REQUEST_BYTES` (1 MiB) with `INVALID_ARGUMENT`.
-2. The `TokenGate` admits or refuses the call (`src/gate.rs`, [Authentication](#authentication), [Team caps](#team-caps)).
-3. The router sets the deadline (`src/deadline.rs`).
-   The budget is `grpc-timeout`, then `x-connector-deadline-ms`, then `DEFAULT_DEADLINE_MS`, capped at `MAX_DEADLINE_MS`.
+2. The router rejects, with `INVALID_ARGUMENT`, an action that the [contract table](#contract-table) does not list, in the Flight action type or in `x-connector-action`.
+   It also rejects a body whose `contract_version` is outside the window that the table accepts.
+3. The `TokenGate` admits or refuses the call (`src/gate.rs`, [Authentication](#authentication), [Team caps](#team-caps)).
+4. The router sets the deadline (`src/deadline.rs`).
+   The budget is `grpc-timeout`, then `x-connector-deadline-ms`, then the action's default timeout from the contract table.
+   The action's hard cap and `MAX_DEADLINE_MS` both limit it.
    The router keeps back `DEADLINE_MARGIN_MS`, so its `DEADLINE_EXCEEDED` reaches the caller before the caller's own timer fires.
-4. Up to three attempts (`src/attempt.rs`, [Retries](#retries)). One attempt:
+5. Up to three attempts (`src/attempt.rs`, [Retries](#retries)). One attempt:
    - Pick a worker by weighted power-of-two-choices on in-flight calls per slot (`WORKER_SLOTS`).
    - Send the call with the allowlisted headers (`authorization`, `x-connector-action`, `x-connector-idempotent`, `x-request-id`).
      The router sends the time that is left both as `grpc-timeout` and as `x-connector-deadline-ms`, because a pyarrow Flight server cannot read `grpc-timeout`.
    - Wait for the first item of the response stream.
      The router replies to the caller only after that, so a retry can still send the call to another worker.
    - Each attempt goes to a worker that the call has not tried, and sends the time left at that moment.
-5. The router relays the rest of the stream.
+6. The router relays the rest of the stream.
    It applies the deadline to each item and stops above `MAX_RESPONSE_BYTES` (16 MiB) with `RESOURCE_EXHAUSTED`.
    At the deadline it also drops the results it queued for a caller that stopped reading.
 
@@ -81,18 +84,33 @@ Each retry goes to a worker that the call has not tried, with the time left befo
 | `PossiblyApplied`: the connection broke after the send, or the worker answered an unmarked `UNAVAILABLE` | Only when the action is idempotent (see below). | `UNAVAILABLE`, `x-connector-attempt: possibly_applied`.    |
 | `PossiblyApplied`: the deadline passed, or the response went above the limit | No.                                      | `DEADLINE_EXCEEDED` or `RESOURCE_EXHAUSTED`, `possibly_applied`.    |
 
-An action is idempotent only when the gate verified it and the contract marks it idempotent.
+An action is idempotent only when the gate verified it and the [contract table](#contract-table) marks it idempotent.
 The token gate verifies the `action` claim of the signed token.
-`ACTIONS` in `src/contract.rs` copies the `idempotent` flags of `ACTIONS` in `products/warehouse_sources/backend/connector_gateway/contract.py`.
-An action that the table does not list is not idempotent, so a router that predates a new action never runs it twice.
-A test in `src/contract.rs` compares the two tables when `contract.py` exists.
-The router ignores `x-connector-idempotent`, because it is not signed. It still forwards the header to the worker.
+`x-connector-idempotent: false` makes one call non-idempotent. The header is not signed, so it can never make a call idempotent.
 The open gate of insecure development mode verifies no action, so no call counts as idempotent there.
 
 Once an attempt may have run the call, the call stays possibly applied.
 A later bounce returns the earlier `possibly_applied` error, and a later worker error carries `x-connector-attempt: possibly_applied`.
 
 The router also stops when the deadline has passed, or when no untried worker is left.
+
+## Contract table
+
+`src/contract_table.rs` is generated from `ACTIONS` in `products/warehouse_sources/backend/connector_gateway/contract/table.py`. Do not edit it.
+Regenerate it with `python -m products.warehouse_sources.backend.connector_gateway.contract.generate_rust`.
+`test_contract_table.py` in the contract package fails when the file is stale.
+
+The router reads everything about the contract from it (`src/contract.rs`):
+
+- the action names; the router refuses any other action,
+- the idempotent flag of each action, for the retries,
+- the default timeout and the hard cap of each action, for the deadline,
+- the accepted contract versions, the current one and the one before it,
+- the size limits: `MAX_REQUEST_BYTES` and `MAX_RESPONSE_BYTES` must not be above the table's,
+- the header names.
+
+The action's hard cap can be above `MAX_DEADLINE_MS` (60 s by default), and then `MAX_DEADLINE_MS` wins.
+`MAX_DEADLINE_MS` is bound by the drain timeout and the graceful shutdown.
 
 ## Authentication
 
@@ -132,7 +150,7 @@ A call above the cap gets `RESOURCE_EXHAUSTED` with `x-connector-attempt: bounce
 | `RESOURCE_EXHAUSTED` | `bounced`             | The team is at its cap, or the last worker tried was busy.                              |
 | `RESOURCE_EXHAUSTED` | `possibly_applied`    | The response is above `MAX_RESPONSE_BYTES`.                                             |
 | `RESOURCE_EXHAUSTED` | none                  | The worker's own answer, without the refusal marker.                                     |
-| `INVALID_ARGUMENT`   | none                  | The request body is above `MAX_REQUEST_BYTES`.                                          |
+| `INVALID_ARGUMENT`   | none                  | The request body is above `MAX_REQUEST_BYTES`, the action is not in the contract table, or the contract version is not accepted. |
 | `UNAVAILABLE`        | `bounced`             | No worker took the call after the retries. Safe to send again.                          |
 | `UNAVAILABLE`        | `possibly_applied`    | A worker may have started the call, and the action is not idempotent, or no other worker took it. |
 | `DEADLINE_EXCEEDED`  | `bounced` or `possibly_applied` | The deadline passed before or after the send.                                 |
@@ -180,11 +198,11 @@ Without it, the probe is `GET http://{worker ip}:{HEALTH_PROBE_PORT}{HEALTH_PROB
 | `WORKER_CONNECT_TIMEOUT_MS`       | `1000`                     | Connect timeout to a worker.                                        |
 | `WORKER_KEEPALIVE_INTERVAL_SECS`  | `0`                        | HTTP/2 keepalive to workers, 0 to turn it off. Off because a gRPC C++ server answers frequent pings on a quiet call with `GOAWAY: too_many_pings`; TCP keepalive stays on. |
 | `WORKER_KEEPALIVE_TIMEOUT_SECS`   | `10`                       |                                                                     |
-| `DEFAULT_DEADLINE_MS`             | `30000`                    | Budget of a call without a deadline header.                         |
+| `DEFAULT_DEADLINE_MS`             | `30000`                    | Budget of a `ListActions` call without a deadline header. `DoAction` uses the action's default timeout. |
 | `MAX_DEADLINE_MS`                 | `60000`                    | Largest budget the router accepts. At most the drain timeout and the graceful shutdown. |
 | `DEADLINE_MARGIN_MS`              | `50`                       | Time kept back from the caller's budget.                            |
-| `MAX_REQUEST_BYTES`               | `1048576`                  | Request body limit.                                                 |
-| `MAX_RESPONSE_BYTES`              | `16777216`                 | Response limit, summed over the stream.                             |
+| `MAX_REQUEST_BYTES`               | `1048576`                  | Request body limit. At most the contract table's.                   |
+| `MAX_RESPONSE_BYTES`              | `16777216`                 | Response limit, summed over the stream. At most the contract table's. |
 | `GRPC_MAX_CONNECTION_AGE_SECS`    | `300`                      | Close caller connections after this long, so callers rebalance.     |
 | `GRPC_KEEPALIVE_INTERVAL_SECS`    | `30`                       | HTTP/2 keepalive to callers, 0 to turn it off.                      |
 | `GRPC_KEEPALIVE_TIMEOUT_SECS`     | `10`                       |                                                                     |
@@ -205,7 +223,7 @@ In EndpointSlice mode the pod's service account needs `get`, `list` and `watch` 
 ## Metrics
 
 - `connector_router_requests_total{method,action,outcome}` and `connector_router_request_duration_seconds{method,action,outcome}`.
-  `action` is one of the contract's actions or `health`, else `unknown` (`KNOWN_ACTIONS` in `src/metrics.rs`).
+  `action` is one of the actions of the contract table or `health`, else `unknown`.
 - `connector_router_ready_backends`: workers that can take a call.
 - `connector_router_transport_tls{side}`: 1 when the listener or the upstream side uses TLS, 0 for plaintext.
 - `connector_router_backend_calls_total{worker}` and `connector_router_backend_in_flight{worker}`.
@@ -218,7 +236,7 @@ In EndpointSlice mode the pod's service account needs `get`, `list` and `watch` 
 
 ## Tests
 
-`cargo test -p connector-gateway-router` runs the unit tests and the tests that drive the router against fake Rust Flight workers: `tests/router.rs`, `tests/retries.rs`, `tests/gate.rs` and `tests/tls.rs`.
+`cargo test -p connector-gateway-router` runs the unit tests and the tests that drive the router against fake Rust Flight workers: `tests/router.rs`, `tests/retries.rs`, `tests/gate.rs`, `tests/contract.rs` and `tests/tls.rs`.
 The TLS tests make a throwaway CA at run time.
 
 `tests/pyarrow.rs` drives the router against a real pyarrow Flight server (`tests/pyarrow_worker.py`). It is ignored by default:

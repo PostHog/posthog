@@ -18,7 +18,7 @@ use tonic::{Code, Request};
 
 const KEY: &str = "integration-test-key";
 const ONE_SECOND: Duration = Duration::from_secs(1);
-const BODY: &[u8] = br#"{"action":"source.get_schemas"}"#;
+const BODY: &[u8] = br#"{"contract_version":1,"action":"source.discover_schemas"}"#;
 
 fn sign(claims: &Value, key: &str) -> String {
     encode(
@@ -32,7 +32,7 @@ fn sign(claims: &Value, key: &str) -> String {
 fn claims(team_id: i64) -> Value {
     json!({
         "team_id": team_id,
-        "action": "source.get_schemas",
+        "action": "source.discover_schemas",
         "request_id": "req-123",
         "body_sha256": body_sha256(BODY),
         "exp": unix_now() as i64 + 60,
@@ -42,14 +42,17 @@ fn claims(team_id: i64) -> Value {
 
 fn request(token: Option<&str>, body: &[u8]) -> Request<Action> {
     let mut request = Request::new(Action {
-        r#type: "source.get_schemas".to_string(),
+        r#type: "source.discover_schemas".to_string(),
         body: body.to_vec(),
     });
     let md = request.metadata_mut();
     if let Some(token) = token {
         md.insert("authorization", format!("Bearer {token}").parse().unwrap());
     }
-    md.insert("x-connector-action", "source.get_schemas".parse().unwrap());
+    md.insert(
+        "x-connector-action",
+        "source.discover_schemas".parse().unwrap(),
+    );
     md.insert("x-connector-idempotent", "true".parse().unwrap());
     md.insert("x-request-id", "req-123".parse().unwrap());
     request
@@ -173,7 +176,10 @@ async fn test_refused_tokens_never_reach_a_worker() {
         ),
         (
             "body hash",
-            request(Some(&valid), br#"{"action":"source.get_schemas","x":1}"#),
+            request(
+                Some(&valid),
+                br#"{"contract_version":1,"action":"source.discover_schemas","x":1}"#,
+            ),
             unchanged,
         ),
         (

@@ -295,7 +295,7 @@ mod tests {
     fn valid() -> Value {
         json!({
             "team_id": 7,
-            "action": "source.get_schemas",
+            "action": "source.discover_schemas",
             "request_id": "req-1",
             "body_sha256": body_sha256(b"{}"),
             "exp": NOW as i64 + 60,
@@ -326,7 +326,7 @@ mod tests {
             verifier(&[KEY]).verify_at(&token, NOW),
             Ok(RequestClaims {
                 team_id: 7,
-                action: "source.get_schemas".to_string(),
+                action: "source.discover_schemas".to_string(),
                 request_id: "req-1".to_string(),
                 body_sha256: body_sha256(b"{}"),
             })

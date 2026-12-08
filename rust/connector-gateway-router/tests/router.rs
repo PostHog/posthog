@@ -55,7 +55,7 @@ async fn test_draining_worker_gets_no_new_calls_and_finishes_its_call() {
 
     let held = {
         let router = Arc::clone(&router);
-        tokio::spawn(async move { router.call(router.action(b"{}".to_vec())).await })
+        tokio::spawn(async move { router.call(router.action(support::body())).await })
     };
     assert!(eventually(ONE_SECOND, || a.call_count() == 1).await);
 
@@ -96,7 +96,7 @@ async fn test_erroring_worker_is_skipped_until_its_probe_passes() {
 
     let mut a_errors = 0;
     for _ in 0..50 {
-        match router.call(router.action(b"{}".to_vec())).await {
+        match router.call(router.action(support::body())).await {
             Err(status) => {
                 assert_eq!(status.code(), Code::Internal);
                 a_errors += 1;
@@ -145,7 +145,7 @@ async fn test_only_allowlisted_headers_reach_the_worker() {
     let a = FakeWorker::start("a").await;
     let router = Harness::start(&[&a]).await;
 
-    let mut request = router.action(b"{}".to_vec());
+    let mut request = router.action(support::body());
     request.set_timeout(Duration::from_secs(2));
     request
         .metadata_mut()
@@ -161,7 +161,7 @@ async fn test_only_allowlisted_headers_reach_the_worker() {
     let seen = a.calls().pop().unwrap();
     for (key, expected) in [
         ("authorization", "Bearer service-token"),
-        ("x-connector-action", "source.get_schemas"),
+        ("x-connector-action", support::DEFAULT_ACTION),
         ("x-connector-idempotent", "true"),
         ("x-request-id", "req-123"),
     ] {
@@ -210,7 +210,7 @@ async fn test_slow_worker_yields_deadline_exceeded_at_the_deadline() {
         let router = Harness::start_with(&[&a], options).await;
         a.set(behavior.clone());
 
-        let mut request = router.action(b"{}".to_vec());
+        let mut request = router.action(support::body());
         if budget_header == "grpc-timeout" {
             request.set_timeout(Duration::from_millis(450));
         } else {
@@ -247,7 +247,7 @@ async fn test_no_healthy_worker_is_unavailable_and_bounced() {
     assert!(!router.pool.is_ready());
 
     let status = router
-        .call(router.action(b"{}".to_vec()))
+        .call(router.action(support::body()))
         .await
         .unwrap_err();
     assert_eq!(status.code(), Code::Unavailable);
@@ -307,7 +307,7 @@ async fn test_worker_refusals_and_failures_are_classified() {
         a.set(behavior.clone());
         for _ in 0..4 {
             let status = router
-                .call(router.action(b"{}".to_vec()))
+                .call(router.action(support::body()))
                 .await
                 .unwrap_err();
             assert_eq!(status.code(), code, "{behavior:?}");
@@ -331,7 +331,7 @@ async fn test_refused_connection_is_bounced() {
     let router = Harness::start(&[]).await;
     router.set_member_urls(&[&url]);
     let status = router
-        .call(router.action(b"{}".to_vec()))
+        .call(router.action(support::body()))
         .await
         .unwrap_err();
     assert_eq!(status.code(), Code::Unavailable, "{status:?}");
@@ -344,7 +344,7 @@ async fn test_size_limits() {
     let router = Harness::start(&[&a]).await;
 
     let status = router
-        .call(router.action(vec![b'x'; 1024 * 1024 + 1]))
+        .call(router.action(support::padded_body(1024 * 1024 + 1)))
         .await
         .unwrap_err();
     assert_eq!(status.code(), Code::InvalidArgument);
@@ -355,7 +355,7 @@ async fn test_size_limits() {
     );
 
     router
-        .call(router.action(vec![b'x'; 1024 * 1024]))
+        .call(router.action(support::padded_body(1024 * 1024)))
         .await
         .unwrap();
 
@@ -365,7 +365,7 @@ async fn test_size_limits() {
         size: 1024 * 1024,
     });
     let status = router
-        .call(router.action(b"{}".to_vec()))
+        .call(router.action(support::body()))
         .await
         .unwrap_err();
     assert_eq!(status.code(), Code::ResourceExhausted);
@@ -376,7 +376,7 @@ async fn test_size_limits() {
     });
     assert_eq!(
         router
-            .call(router.action(b"{}".to_vec()))
+            .call(router.action(support::body()))
             .await
             .unwrap()
             .len(),
@@ -395,7 +395,7 @@ async fn test_p2c_prefers_the_worker_with_fewer_calls_in_flight() {
     for _ in 0..3 {
         let router = Arc::clone(&router);
         held.push(tokio::spawn(async move {
-            router.call(router.action(b"{}".to_vec())).await
+            router.call(router.action(support::body())).await
         }));
     }
     assert!(eventually(ONE_SECOND, || a.call_count() == 3).await);
@@ -434,7 +434,7 @@ async fn test_gate_rejection_never_reaches_a_worker() {
     let router = Harness::start_with(&[&a], options).await;
 
     let status = router
-        .call(router.action(b"{}".to_vec()))
+        .call(router.action(support::body()))
         .await
         .unwrap_err();
     assert_eq!(status.code(), Code::PermissionDenied);
@@ -496,7 +496,7 @@ async fn test_caller_that_stops_reading_frees_the_worker_at_the_deadline() {
         let router = Harness::start_with(&[&a], options).await;
         a.set(behavior.clone());
 
-        let mut request = router.action(b"{}".to_vec());
+        let mut request = router.action(support::body());
         request
             .metadata_mut()
             .insert("x-connector-deadline-ms", "2000".parse().unwrap());

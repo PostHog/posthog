@@ -1,11 +1,11 @@
 {
-  "about": "Minted by products/warehouse_sources/backend/connector_gateway/minting.py mint_request_token (PR #149329) with CONNECTOR_GATEWAY_JWT_SECRETS set to signing_key, for the body below. The key is a test value.",
+  "about": "Minted by mint_request_token in products/warehouse_sources/backend/connector_gateway/minting.py (PR #149329) for a request built with the reworked contract of PR #149258, with CONNECTOR_GATEWAY_JWT_SECRETS set to signing_key, for the body below. The key is a test value.",
   "signing_key": "router-fixture-key-not-a-secret",
-  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0ZWFtX2lkIjo0MjQyLCJhY3Rpb24iOiJzb3VyY2UuZ2V0X3NjaGVtYXMiLCJyZXF1ZXN0X2lkIjoicmVxLWZpeHR1cmUtMSIsImJvZHlfc2hhMjU2IjoiNGJkOGIwNjE0OTJjM2JmNzlhY2JjYzhhZjRkMTE0YzEzZWRlNmIxYTIwNDg1YzI4NTRiYTdlOTJjMGJlMGY2NyIsImV4cCI6MTc5NjY2ODg2MCwiYXVkIjoicG9zdGhvZzpjb25uZWN0b3JfZ2F0ZXdheSJ9.aOCUqSEl4V-tFv8V1vpSDee9IKFM_GDFBmg8jbHgii8",
-  "body": "{\"contract_version\":1,\"request_id\":\"req-fixture-1\",\"action\":\"source.get_schemas\",\"team\":{\"team_id\":4242,\"organization_id\":\"org-fixture\",\"region\":\"us\",\"managed_warehouse_target\":null},\"config\":{\"source_type\":\"Stripe\",\"job_inputs\":{},\"integrations\":[],\"api_version\":null},\"args\":{},\"deadline_seconds\":10}",
-  "body_sha256": "4bd8b061492c3bf79acbcc8af4d114c13ede6b1a20485c2854ba7e92c0be0f67",
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0ZWFtX2lkIjo0MjQyLCJhY3Rpb24iOiJzb3VyY2UuZGlzY292ZXJfc2NoZW1hcyIsInJlcXVlc3RfaWQiOiJyZXEtZml4dHVyZS0xIiwiYm9keV9zaGEyNTYiOiI5NTU2NmY1ZmE2NTk2YTBlOGU0NjMzNTVkNmY4ZjA3ZjhlZDBjYzViODlhOWYzZTNjOGRkNTAwZTI1ZTYzOTU5IiwiZXhwIjoxNzk2NzM1ODU0LCJhdWQiOiJwb3N0aG9nOmNvbm5lY3Rvcl9nYXRld2F5In0.7lsxfH3NlP13A_Qde0F_L4wdrBXZege_9NuZElAtdo0",
+  "body": "{\"contract_version\":1,\"request_id\":\"req-fixture-1\",\"action\":\"source.discover_schemas\",\"team\":{\"team_id\":4242,\"organization_id\":\"org-fixture\",\"region\":\"us\",\"managed_warehouse_target\":null},\"config\":{\"source_type\":\"Stripe\",\"job_inputs\":{},\"integrations\":[],\"api_version\":null,\"custom_oauth2_integrations\":[]},\"args\":{\"names\":null,\"force_refresh\":false},\"deadline_seconds\":10.0}",
+  "body_sha256": "95566f5fa6596a0e8e463355d6f8f07f8ed0cc5b89a9f3e3c8dd500e25e63959",
   "team_id": 4242,
-  "action": "source.get_schemas",
+  "action": "source.discover_schemas",
   "request_id": "req-fixture-1",
-  "exp": 1796668860
+  "exp": 1796735854
 }

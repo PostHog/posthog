@@ -28,7 +28,8 @@ class HeadersFactory(flight.ServerMiddlewareFactory):
 
 class Worker(flight.FlightServerBase):
     def do_action(self, context, action):
-        kind = action.type
+        # The router only forwards contract actions, so the test puts the behavior in the body.
+        kind = json.loads(action.body.to_pybytes())["test_behavior"]
         if kind == "echo":
             headers = context.get_middleware("headers").headers
             yield flight.Result(pyarrow.py_buffer(json.dumps(headers).encode()))

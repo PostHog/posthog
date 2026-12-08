@@ -1,16 +1,16 @@
 //! The Flight service: `DoAction` and `ListActions` pass through to a worker,
 //! every other method answers `UNIMPLEMENTED`.
 //!
-//! Per call: size check, [`CallGate`], deadline, one [`attempt`], then the
-//! worker's stream is relayed with the deadline and the response size limit
-//! applied to each item.
+//! Per call: size check, [`CallGate`], deadline, up to [`MAX_ATTEMPTS`]
+//! [`attempt`]s, then the worker's stream is relayed with the deadline and the
+//! response size limit applied to each item.
 
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common_worker_routing::WorkerRegistry;
+use common_worker_routing::{WorkerId, WorkerRegistry};
 use futures::Stream;
 use metrics::{counter, histogram};
 use prost::Message;
@@ -22,10 +22,13 @@ use tonic::transport::Channel;
 use tonic::{Code, Request, Response, Status};
 
 use crate::attempt::{attempt, classify_stream_error, AttemptOutcome, BounceReason, Upstream};
+use crate::contract;
 use crate::deadline::DeadlinePolicy;
 use crate::gate::{Admission, CallContext, CallGate, FlightMethod, OpenGate};
 use crate::headers::{outgoing_metadata, ACTION};
-use crate::metrics::{action_label, REQUESTS_TOTAL, REQUEST_DURATION_SECONDS, RESPONSE_BYTES};
+use crate::metrics::{
+    action_label, REQUESTS_TOTAL, REQUEST_DURATION_SECONDS, RESPONSE_BYTES, RETRIES_TOTAL,
+};
 use crate::pool::{Lease, WorkerPool};
 use crate::proto::flight_service_client::FlightServiceClient;
 use crate::proto::flight_service_server::{FlightService, FlightServiceServer};
@@ -38,6 +41,9 @@ use crate::proto::{
 /// a worker: `bounced` (no worker started it) or `possibly_applied` (it was
 /// sent, and a worker may have run it).
 pub const ATTEMPT_HEADER: &str = "x-connector-attempt";
+
+/// Attempts per call, the first one included.
+pub const MAX_ATTEMPTS: usize = 3;
 
 /// Limits the router applies to every call.
 #[derive(Clone, Copy, Debug)]
@@ -55,8 +61,8 @@ impl Default for RouterSettings {
                 max: Duration::from_secs(60),
                 margin: Duration::from_millis(50),
             },
-            max_request_bytes: 1024 * 1024,
-            max_response_bytes: 16 * 1024 * 1024,
+            max_request_bytes: contract::MAX_REQUEST_BYTES,
+            max_response_bytes: contract::MAX_RESPONSE_BYTES,
         }
     }
 }
@@ -94,24 +100,104 @@ impl ConnectorRouter {
             .max_encoding_message_size(s.max_response_bytes + 64 * 1024)
     }
 
-    /// The forward of one call. The router makes a single attempt.
-    async fn forward<T, F, Fut>(&self, deadline: Instant, send: F) -> AttemptOutcome<T>
+    /// The forward of one call, with its retries. This is the only place that
+    /// may send a call twice.
+    ///
+    /// - `Delivered` and `Refused` end the call: the worker answered, and an
+    ///   application error is never sent again.
+    /// - `Bounced` goes to another worker: no worker started the call.
+    /// - `PossiblyApplied` goes to another worker only when `idempotent`.
+    ///
+    /// Every attempt goes to a worker not tried before, with the time left
+    /// before `deadline`, and at most [`MAX_ATTEMPTS`] are made. When no other
+    /// worker is left, the caller gets the last worker's outcome.
+    ///
+    /// Once an attempt may have run the call, the call stays possibly applied:
+    /// a later bounce returns that earlier outcome, and a later worker error
+    /// carries `x-connector-attempt: possibly_applied`.
+    async fn forward<T, F, Fut>(&self, deadline: Instant, idempotent: bool, send: F) -> Forwarded<T>
     where
         F: Fn(FlightServiceClient<Channel>, Duration) -> Fut,
         Fut: std::future::Future<Output = Result<Response<Streaming<T>>, Status>>,
     {
-        // R2: retry here. Send a `Bounced` call whose reason is retryable to
-        // another worker, and a `PossiblyApplied` one only when the call is
-        // idempotent, while the deadline allows. This is the only place that
-        // may send a call twice.
-        attempt(&self.pool, deadline, &send).await
+        let mut tried: Vec<WorkerId> = Vec::with_capacity(MAX_ATTEMPTS);
+        let mut outcome = attempt(&self.pool, deadline, &mut tried, &send).await;
+        let mut earlier_possibly_applied: Option<AttemptOutcome<T>> = None;
+        while tried.len() < MAX_ATTEMPTS && may_retry(&outcome, idempotent) {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let next = attempt(&self.pool, deadline, &mut tried, &send).await;
+            if matches!(
+                next,
+                AttemptOutcome::Bounced {
+                    reason: BounceReason::NoWorker,
+                    ..
+                }
+            ) {
+                break;
+            }
+            counter!(RETRIES_TOTAL, "reason" => outcome.label()).increment(1);
+            let previous = std::mem::replace(&mut outcome, next);
+            if earlier_possibly_applied.is_none()
+                && matches!(previous, AttemptOutcome::PossiblyApplied { .. })
+            {
+                earlier_possibly_applied = Some(previous);
+            }
+        }
+        let may_have_run = earlier_possibly_applied.is_some();
+        let outcome = match (outcome, earlier_possibly_applied) {
+            (
+                AttemptOutcome::Bounced {
+                    reason: BounceReason::DeadlineExhausted,
+                    ..
+                },
+                Some(AttemptOutcome::PossiblyApplied { worker, .. }),
+            ) => AttemptOutcome::PossiblyApplied {
+                worker,
+                status: Status::deadline_exceeded("the worker did not answer before the deadline"),
+            },
+            (AttemptOutcome::Bounced { .. }, Some(earlier)) => earlier,
+            (outcome, _) => outcome,
+        };
+        Forwarded {
+            outcome,
+            may_have_run,
+        }
+    }
+
+    /// Forward the call and build the response in a task of its own, so a
+    /// caller that goes away before the first result does not cancel the
+    /// attempt. The response then has no reader, and the relay keeps the
+    /// call's admission until the worker's stream ends or the deadline.
+    #[allow(clippy::result_large_err)] // tonic's handler signature returns `Status`.
+    async fn run_detached<T, F, Fut>(
+        &self,
+        call: CallRecord,
+        admission: Admission,
+        deadline: Instant,
+        idempotent: bool,
+        send: F,
+    ) -> Result<Response<ResponseStream<T>>, Status>
+    where
+        T: Message + Send + 'static,
+        F: Fn(FlightServiceClient<Channel>, Duration) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<Response<Streaming<T>>, Status>> + Send,
+    {
+        let router = self.clone();
+        let task = tokio::spawn(async move {
+            let forwarded = router.forward(deadline, idempotent, send).await;
+            router.respond(forwarded, call, admission, deadline)
+        });
+        task.await
+            .unwrap_or_else(|e| Err(Status::internal(format!("the call failed: {e}"))))
     }
 
     /// Turn the outcome of the forward into the caller's response.
     #[allow(clippy::result_large_err)] // tonic's handler signature returns `Status`.
     fn respond<T>(
         &self,
-        outcome: AttemptOutcome<T>,
+        forwarded: Forwarded<T>,
         call: CallRecord,
         admission: Admission,
         deadline: Instant,
@@ -119,6 +205,10 @@ impl ConnectorRouter {
     where
         T: Message + Send + 'static,
     {
+        let Forwarded {
+            outcome,
+            may_have_run,
+        } = forwarded;
         let label = outcome.label();
         match outcome {
             AttemptOutcome::Delivered(upstream) => {
@@ -134,7 +224,12 @@ impl ConnectorRouter {
             }
             AttemptOutcome::Refused { status, .. } => {
                 call.finish(label);
-                Err(worker_status(&status))
+                let status = worker_status(&status);
+                Err(if may_have_run {
+                    possibly_applied(status)
+                } else {
+                    status
+                })
             }
             AttemptOutcome::Bounced { reason, .. } => {
                 call.finish(label);
@@ -150,6 +245,36 @@ impl ConnectorRouter {
                     _ => Status::unavailable("the call to the connector worker failed"),
                 }))
             }
+        }
+    }
+}
+
+/// The outcome of a call's attempts, and whether an attempt before the last
+/// one may have run it.
+struct Forwarded<T> {
+    outcome: AttemptOutcome<T>,
+    may_have_run: bool,
+}
+
+/// Whether the call may go to another worker after `outcome`.
+fn may_retry<T>(outcome: &AttemptOutcome<T>, idempotent: bool) -> bool {
+    match outcome {
+        AttemptOutcome::Delivered(_) | AttemptOutcome::Refused { .. } => false,
+        // A bounce proves that no worker started the call: the connection
+        // failed, the stream was refused, or the worker refused the call with
+        // the refusal marker. So any action may go again. With no routable
+        // worker there is nothing else to try.
+        AttemptOutcome::Bounced { reason, .. } => {
+            reason.retryable() && *reason != BounceReason::NoWorker
+        }
+        // A timed-out attempt has used up the deadline, and a response above
+        // the size limit is as large on another worker.
+        AttemptOutcome::PossiblyApplied { status, .. } => {
+            idempotent
+                && !matches!(
+                    status.code(),
+                    Code::DeadlineExceeded | Code::ResourceExhausted
+                )
         }
     }
 }
@@ -353,11 +478,12 @@ impl<T> Queue<T> {
     }
 }
 
-/// The caller's response body. Holds the call's [`Admission`], so a limit
-/// counts the call until the body is gone.
+/// The caller's response body. Shares the call's [`Admission`] with the
+/// relay, so a limit counts the call until both the body and the relay are
+/// gone: the caller has its results, and the worker has finished.
 struct ResponseBody<T> {
     queue: Arc<Queue<T>>,
-    _admission: Admission,
+    _admission: Arc<Admission>,
 }
 
 impl<T> ResponseBody<T> {
@@ -410,7 +536,8 @@ where
 {
     fn spawn(self, admission: Admission) -> ResponseStream<T> {
         let queue = Arc::new(Queue::new());
-        tokio::spawn(self.run(Arc::clone(&queue)));
+        let admission = Arc::new(admission);
+        tokio::spawn(self.run(Arc::clone(&queue), Arc::clone(&admission)));
         let body = ResponseBody {
             queue,
             _admission: admission,
@@ -421,14 +548,12 @@ where
         }))
     }
 
-    async fn run(mut self, queue: Arc<Queue<T>>) {
+    /// Holds `_admission` until the relay ends.
+    async fn run(mut self, queue: Arc<Queue<T>>, _admission: Arc<Admission>) {
         loop {
             let next = tokio::select! {
                 next = self.next_item() => next,
-                () = queue.caller_gone() => {
-                    self.end("cancelled", false);
-                    return;
-                }
+                () = queue.caller_gone() => return self.abandon().await,
             };
             let item = match next {
                 None => {
@@ -454,10 +579,7 @@ where
             };
             match timeout_at(self.deadline, queue.push(item)).await {
                 Ok(true) => {}
-                Ok(false) => {
-                    self.end("cancelled", false);
-                    return;
-                }
+                Ok(false) => return self.abandon().await,
                 Err(_) => {
                     self.end("deadline_exceeded", false);
                     return queue.finish(Some(possibly_applied(Status::deadline_exceeded(
@@ -523,6 +645,17 @@ where
         }
     }
 
+    /// The caller went away. The worker may still run the call, so read and
+    /// drop its results until its stream ends or the deadline passes. Only
+    /// then the relay frees the worker and the call's admission.
+    async fn abandon(&mut self) {
+        if let Some(rest) = self.upstream.as_mut().and_then(|u| u.rest.as_mut()) {
+            let drain = async { while let Ok(Some(_)) = rest.message().await {} };
+            let _ = timeout_at(self.deadline, drain).await;
+        }
+        self.end("cancelled", false);
+    }
+
     /// Report the worker's outcome to the registry and release the worker.
     /// Runs once; later calls do nothing.
     fn release_worker(&mut self, worker_error: bool) {
@@ -579,10 +712,31 @@ impl FlightService for ConnectorRouter {
             )));
         }
 
+        // An action that the contract table does not list never reaches a
+        // worker, and neither does a contract version outside the window.
+        let Some(spec) = contract::action_spec(&action.r#type) else {
+            call.finish("bad_request");
+            return Err(Status::invalid_argument(format!(
+                "unknown connector action {:?}",
+                action.r#type
+            )));
+        };
+        if let Some(header) = header_action.filter(|h| contract::action_spec(h).is_none()) {
+            call.finish("bad_request");
+            return Err(Status::invalid_argument(format!(
+                "unknown connector action {header:?} in {ACTION}"
+            )));
+        }
+        if let Err(error) = contract::check_version(&action.body) {
+            call.finish("bad_request");
+            return Err(Status::invalid_argument(error.message()));
+        }
+
         let context = CallContext {
             method: FlightMethod::DoAction,
             metadata: &metadata,
             action_type: Some(&action.r#type),
+            body: Some(&action.body),
         };
         let admission = match self.gate.admit(&context).await {
             Ok(admission) => admission,
@@ -592,16 +746,32 @@ impl FlightService for ConnectorRouter {
             }
         };
 
-        let deadline = self.settings.deadline.deadline(start, &metadata);
-        let outcome = self
-            .forward(deadline, |mut client, remaining| {
+        // The action's default budget when the caller sends none, and never
+        // more than the action's hard cap.
+        let deadline = self
+            .settings
+            .deadline
+            .for_action(spec)
+            .deadline(start, &metadata);
+        // The contract decides for the action that the gate verified. The
+        // unsigned `x-connector-idempotent: false` can only lower it.
+        let idempotent = admission
+            .verified_action()
+            .and_then(contract::action_spec)
+            .is_some_and(|spec| contract::is_idempotent(spec, &metadata));
+        self.run_detached(
+            call,
+            admission,
+            deadline,
+            idempotent,
+            move |mut client, remaining| {
                 let mut request = Request::new(action.clone());
                 *request.metadata_mut() = outgoing_metadata(&metadata, remaining);
                 request.set_timeout(remaining);
                 async move { client.do_action(request).await }
-            })
-            .await;
-        self.respond(outcome, call, admission, deadline)
+            },
+        )
+        .await
     }
 
     async fn list_actions(
@@ -616,6 +786,7 @@ impl FlightService for ConnectorRouter {
             method: FlightMethod::ListActions,
             metadata: &metadata,
             action_type: None,
+            body: None,
         };
         let admission = match self.gate.admit(&context).await {
             Ok(admission) => admission,
@@ -626,15 +797,20 @@ impl FlightService for ConnectorRouter {
         };
 
         let deadline = self.settings.deadline.deadline(start, &metadata);
-        let outcome = self
-            .forward(deadline, |mut client, remaining| {
+        // Listing the actions changes nothing on the worker.
+        self.run_detached(
+            call,
+            admission,
+            deadline,
+            true,
+            move |mut client, remaining| {
                 let mut request = Request::new(Empty {});
                 *request.metadata_mut() = outgoing_metadata(&metadata, remaining);
                 request.set_timeout(remaining);
                 async move { client.list_actions(request).await }
-            })
-            .await;
-        self.respond(outcome, call, admission, deadline)
+            },
+        )
+        .await
     }
 
     async fn handshake(
