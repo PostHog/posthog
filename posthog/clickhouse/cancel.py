@@ -42,7 +42,7 @@ def cancel_query_on_cluster(team_id: int, client_query_id: str | None) -> None:
         _kill_query_on_cluster(team_id, client_query_id, query_id_prefix)
 
 
-def _kill_query_on_cluster(team_id: int, client_query_id: str, query_id_prefix: str) -> None:
+def _kill_query_on_cluster(team_id: int, client_query_id: str | None, query_id_prefix: str) -> None:
     initiator_host = None
     clusters = _clusters_that_may_own_the_query()
 
