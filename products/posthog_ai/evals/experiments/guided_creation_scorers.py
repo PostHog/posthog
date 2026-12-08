@@ -204,6 +204,19 @@ def _question_text(tool_input: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+def _failed_tool_call_ids(messages: list[dict[str, Any]]) -> set[str]:
+    return {
+        block["tool_use_id"]
+        for message in messages
+        if isinstance(message.get("content"), list)
+        for block in message["content"]
+        if isinstance(block, dict)
+        and block.get("type") == "tool_result"
+        and block.get("is_error")
+        and block.get("tool_use_id")
+    }
+
+
 def opening(output: dict[str, Any] | None, *, mark_flag_creation: bool = False) -> Opening:
     """What the agent wrote before the user had to answer it, or before the draft if it asked nothing.
 
@@ -216,7 +229,9 @@ def opening(output: dict[str, Any] | None, *, mark_flag_creation: bool = False) 
     raw_log = first_turn if isinstance(first_turn, str) and first_turn else (output or {}).get("raw_log")
     parts: list[str] = []
     if raw_log:
-        for message in parse_log(raw_log).messages:
+        messages = parse_log(raw_log).messages
+        failed_calls = _failed_tool_call_ids(messages) if mark_flag_creation else set()
+        for message in messages:
             content = message.get("content")
             if message.get("role") != "assistant" or not isinstance(content, list):
                 continue
@@ -232,7 +247,7 @@ def opening(output: dict[str, Any] | None, *, mark_flag_creation: bool = False) 
                     )
                     if name == CREATE_TOOL:
                         return Opening(text="\n\n".join(parts), boundary="the agent creating the draft experiment")
-                    if mark_flag_creation and name == FLAG_CREATE_TOOL:
+                    if mark_flag_creation and name == FLAG_CREATE_TOOL and block.get("id") not in failed_calls:
                         parts.append(f"[Created a feature flag with {FLAG_CREATE_TOOL}]")
                     if name == QUESTION_TOOL:
                         parts.append(f"[Asked with the question tool: {_question_text(tool_input)}]")

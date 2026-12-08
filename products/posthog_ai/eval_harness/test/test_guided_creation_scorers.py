@@ -268,6 +268,16 @@ def test_flag_offer_judge_reads_the_opening_of_the_decided_case_only() -> None:
     assert skipped.score is None
 
 
+def test_flag_offer_judge_skips_a_flag_create_that_failed() -> None:
+    failed = _tool("mcp__posthog__create-feature-flag", {"key": "new-homepage"}, "key already exists", failed=True)
+    offer = "That key is taken. Want a flag with another key instead of an experiment?"
+    output = _output(failed, _text(offer), _create(), _text("Draft ready."), last_message="Draft ready.")
+
+    prepared = FlagOfferedWhenDecided()._prepare(output, {"flag_offered_when_decided": True})
+
+    assert prepared["output"]["opening"] == offer
+
+
 def test_flag_offer_judge_sees_a_flag_created_without_an_offer() -> None:
     flag = _tool("mcp__posthog__create-feature-flag", {"key": "new-homepage"}, "id: 7")
     output = _output(_text("Setting it up."), flag, _create(), _text("Draft ready."), last_message="Draft ready.")
