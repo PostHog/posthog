@@ -33,7 +33,7 @@ from posthog.dataclasses import frozen
 from .engines.types import CaseResult, ExperimentResult, ScorerResult
 
 logger = logging.getLogger(__name__)
-_TOOL_NAME_RE = re.compile(r"[\w.:/@-]{1,200}")
+_TOOL_NAME_RE = re.compile(r"[\w:-]{1,100}(?:/[\w:-]{1,100})?")
 _COMMAND_PLACEHOLDER = "(command)"
 TAG_TIMEOUT_SECONDS = 5.0
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})

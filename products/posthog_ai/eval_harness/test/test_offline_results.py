@@ -292,14 +292,22 @@ def test_prepare_uploads_the_transcript_without_tool_inputs_or_results() -> None
 def test_prepare_keeps_shell_commands_out_of_the_tool_chain_summary() -> None:
     case = _case()
     case.metadata = {
-        "tool_chain": {"tool_count": 2, "distinct_tools": ["curl -H 'Authorization: x' /api", "query-trends"]}
+        "tool_chain": {
+            "tool_count": 4,
+            "distinct_tools": [
+                "/Users/riley@example.com/app/flags.ts",
+                "curl -H 'Authorization: x' /api",
+                "posthog/exec",
+                "query-trends",
+            ],
+        }
     }
 
     payload = _items(_prepare(_publisher(), [case]))[0].to_dict()["payload"]
 
     assert payload["metadata"]["case"]["tool_chain"] == {
-        "tool_count": 2,
-        "distinct_tools": ["(command)", "query-trends"],
+        "tool_count": 4,
+        "distinct_tools": ["(command)", "posthog/exec", "query-trends"],
     }
     assert "metadata.case.tool_chain.distinct_tools.commands" in payload["metadata"]["omitted_fields"]
 
