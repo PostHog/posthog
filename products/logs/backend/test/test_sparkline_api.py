@@ -52,3 +52,24 @@ class TestSparklineApi(ClickhouseTestMixin, APIBaseTest):
         # local time when comparing against the (UTC) live_logs_checkpoint.
         for bucket in buckets:
             self.assertIsNotNone(datetime.fromisoformat(bucket["time"]).tzinfo)
+
+    def test_sparkline_rejects_unsupported_nested_filter_group(self):
+        nested_log_filter = {
+            "type": "AND",
+            "values": [
+                {
+                    "type": "AND",
+                    "values": [
+                        {
+                            "type": "OR",
+                            "values": [{"key": "message", "operator": "icontains", "type": "log", "value": "error"}],
+                        }
+                    ],
+                }
+            ],
+        }
+        response = self._sparkline(
+            {"dateRange": _FIXTURE_WINDOW, "filterGroup": nested_log_filter},
+            expected_status=status.HTTP_400_BAD_REQUEST,
+        )
+        self.assertIn("support only log_attribute filters", response.json()["error"])

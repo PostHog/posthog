@@ -1841,10 +1841,13 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
 
         runner = SparklineQueryRunner(team=self.team, query=query)
         query_started_at = monotonic()
-        response = runner.run(
-            ExecutionMode.CALCULATE_BLOCKING_ALWAYS,
-            analytics_props=get_request_analytics_properties(request),
-        )
+        try:
+            response = runner.run(
+                ExecutionMode.CALCULATE_BLOCKING_ALWAYS,
+                analytics_props=get_request_analytics_properties(request),
+            )
+        except (QueryError, ExposedCHQueryError) as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         duration_ms = round((monotonic() - query_started_at) * 1000)
         assert isinstance(response, LogsQueryResponse | CachedLogsQueryResponse)
 
