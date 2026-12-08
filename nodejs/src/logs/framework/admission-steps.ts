@@ -5,6 +5,7 @@ import {
     recordLogMessageDropped,
     recordLogsAllowed,
     recordLogsDropped,
+    recordLogsDroppedByReason,
     recordLogsReceived,
 } from '../ingestion-otel-metrics'
 import {
@@ -17,6 +18,7 @@ import {
     logsBytesDroppedCounter,
     logsBytesReceivedCounter,
     logsRecordsAllowedCounter,
+    logsRecordsDroppedByReasonCounter,
     logsRecordsDroppedCounter,
     logsRecordsReceivedCounter,
 } from '../logs-ingestion-consumer'
@@ -62,6 +64,13 @@ function countMessagesDropped(reason: string, countByTeam: Map<number, number>):
     }
 }
 
+function countRecordsDropped(reason: string, records: number): void {
+    if (records > 0) {
+        logsRecordsDroppedByReasonCounter.inc({ reason }, records)
+    }
+    recordLogsDroppedByReason(reason, records)
+}
+
 /** Verified internal logs are never quota or rate limited, so counting them would show as drops. */
 export function createTrackIncomingTrafficStep<T extends LogsAdmissionInput>(): ChunkProcessingStep<T, T> {
     return function trackIncomingTrafficStep(values) {
@@ -102,7 +111,9 @@ export function createBackfillGateStep<T extends LogsAdmissionInput>(
             return drop('backfill_not_enabled')
         })
 
+        let recordsDropped = 0
         for (const [teamId, dropped] of droppedByTeam) {
+            recordsDropped += dropped.records
             logMessageDroppedCounter.inc(
                 { reason: 'backfill_not_enabled', team_id: teamId.toString() },
                 dropped.messages
@@ -112,6 +123,7 @@ export function createBackfillGateStep<T extends LogsAdmissionInput>(
                 context.usageMetrics.queueUsageMetric(teamId, 'records_dropped_backfill_not_enabled', dropped.records)
             }
         }
+        countRecordsDropped('backfill_not_enabled', recordsDropped)
         return Promise.resolve(results)
     }
 }
@@ -138,15 +150,18 @@ export function createQuotaLimitStep<T extends LogsAdmissionInput>(
         )
 
         const droppedByTeam = new Map<number, number>()
+        let recordsDropped = 0
         const results = values.map((value): PipelineResult<T> => {
             if (isUnbilledInternal(value) || !limited.has(value.token)) {
                 return ok(value)
             }
             droppedByTeam.set(value.teamId, (droppedByTeam.get(value.teamId) ?? 0) + 1)
+            recordsDropped += value.recordCount
             value.usage.recordDropped(value)
             return drop('quota_limited')
         })
         countMessagesDropped('quota_limited', droppedByTeam)
+        countRecordsDropped('quota_limited', recordsDropped)
         return results
     }
 }
@@ -160,15 +175,18 @@ export function createRateLimitStep<T extends LogsAdmissionInput>(
         const droppedSet = new Set<LogsIngestionMessage>(dropped)
 
         const droppedByTeam = new Map<number, number>()
+        let recordsDropped = 0
         const results = values.map((value): PipelineResult<T> => {
             if (!droppedSet.has(value)) {
                 return ok(value)
             }
             droppedByTeam.set(value.teamId, (droppedByTeam.get(value.teamId) ?? 0) + 1)
+            recordsDropped += value.recordCount
             value.usage.recordDropped(value)
             return drop('rate_limited')
         })
         countMessagesDropped('rate_limited', droppedByTeam)
+        countRecordsDropped('rate_limited', recordsDropped)
         return results
     }
 }

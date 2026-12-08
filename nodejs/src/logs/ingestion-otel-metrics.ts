@@ -22,6 +22,7 @@ interface LogsIngestionInstruments {
     recordsAllowed: Counter
     bytesDropped: Counter
     recordsDropped: Counter
+    recordsDroppedByReason: Counter
     internalBytes: Counter
     internalRecords: Counter
     messagesDropped: Counter
@@ -63,6 +64,14 @@ function getInstruments(): LogsIngestionInstruments {
             recordsDropped: createCounterWithExemplars(meter, 'logs_ingestion_records_dropped_total', {
                 description: 'Total log records dropped due to quota or rate limiting',
             }),
+            recordsDroppedByReason: createCounterWithExemplars(
+                meter,
+                'logs_ingestion_records_dropped_by_reason_total',
+                {
+                    description:
+                        'Log records dropped at admission, by reason: backfill_not_enabled, quota_limited or rate_limited',
+                }
+            ),
             internalBytes: createCounterWithExemplars(meter, 'logs_ingestion_internal_bytes_total', {
                 description:
                     'Uncompressed bytes of verified internal logs, which stay out of the received and allowed counters',
@@ -114,6 +123,10 @@ export const recordLogsDropped = swallowing((teamId: number, bytes: number, reco
     const attributes = { team_id: teamId.toString() }
     addPositive(bytesDropped, bytes, attributes)
     addPositive(recordsDropped, records, attributes)
+})
+
+export const recordLogsDroppedByReason = swallowing((reason: string, records: number): void => {
+    addPositive(getInstruments().recordsDroppedByReason, records, { reason })
 })
 
 export const recordInternalLogs = swallowing((teamId: number, bytes: number, records: number): void => {

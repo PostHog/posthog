@@ -15,6 +15,7 @@ import {
     recordLogProcessingDuration,
     recordLogsAllowed,
     recordLogsDropped,
+    recordLogsDroppedByReason,
     recordLogsReceived,
     resetLogsIngestionInstrumentsForTests,
 } from './ingestion-otel-metrics'
@@ -88,6 +89,13 @@ describe('ingestion-otel-metrics', () => {
             'logs_ingestion_records_dropped_total',
             () => recordLogsDropped(42, 2048, 10),
             { team_id: '42' },
+            10,
+        ],
+        [
+            'recordLogsDroppedByReason',
+            'logs_ingestion_records_dropped_by_reason_total',
+            () => recordLogsDroppedByReason('quota_limited', 10),
+            { reason: 'quota_limited' },
             10,
         ],
         [
