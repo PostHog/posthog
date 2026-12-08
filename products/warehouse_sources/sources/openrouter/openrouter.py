@@ -17,6 +17,7 @@ from products.warehouse_sources.sources.openrouter.settings import (
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
+    frozen,
     make_tracked_session,
     retry_with_deadline,
 )
@@ -225,13 +226,19 @@ def _get_offset_rows(
         logger.warning(f"OpenRouter: hit the {MAX_PAGES}-page cap for {config.name}; stopping pagination")
 
 
+@frozen
+class _DateWindow:
+    start: date
+    end: date
+
+
 def _date_windows(
     window_days: int,
     should_use_incremental_field: bool,
     db_incremental_field_last_value: Any,
     resume_after: date | None,
-) -> Iterator[tuple[date, date]]:
-    """Yield consecutive inclusive (start, end) windows up to the last completed UTC day, oldest first.
+) -> Iterator[_DateWindow]:
+    """Yield consecutive inclusive date windows up to the last completed UTC day, oldest first.
 
     An incremental sync re-fetches the watermark day, which can have been partial when first synced;
     merge dedupes the re-pulled rows on the primary key.
@@ -247,7 +254,7 @@ def _date_windows(
 
     while start <= yesterday:
         end = min(start + timedelta(days=window_days - 1), yesterday)
-        yield start, end
+        yield _DateWindow(start=start, end=end)
         start = end + timedelta(days=1)
 
 
@@ -264,12 +271,12 @@ def _get_date_window_rows(
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     resume_after = _to_date(resume.date) if resume is not None and resume.date else None
 
-    for start, end in _date_windows(
+    for window in _date_windows(
         window_days, should_use_incremental_field, db_incremental_field_last_value, resume_after
     ):
-        params = {**config.params, "start_date": start.isoformat(), "end_date": end.isoformat()}
+        params = {**config.params, "start_date": window.start.isoformat(), "end_date": window.end.isoformat()}
         rows = _fetch(session, _build_url(config.path, params), headers, logger).get("data") or []
-        resumable_source_manager.save_state(OpenRouterResumeConfig(date=end.isoformat()))
+        resumable_source_manager.save_state(OpenRouterResumeConfig(date=window.end.isoformat()))
         if rows:
             yield rows
         else:
