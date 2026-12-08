@@ -27,6 +27,7 @@ from posthog.models.user import User
 from products.access_control.backend.models.access_control import AccessControl
 from products.mcp_store.backend.facade.run_scope_hooks import get_run_installation_allowlist_resolvers
 from products.signals.backend.models import SignalTeamConfig
+from products.slack_app.backend.models import SlackThreadTaskMapping
 from products.tasks.backend.facade import (
     api as facade,
     contracts,
@@ -1109,11 +1110,16 @@ class TestFacadeReadsAndMappers(TestCase):
     def test_get_in_progress_runs_for_github_integration_scopes_to_live_runs_of_that_integration(self):
         integration = Integration.objects.create(team=self.team, kind="github", config={}, sensitive_config={})
         other_integration = Integration.objects.create(team=self.team, kind="github", config={}, sensitive_config={})
-        colleague = User.objects.create(email="colleague@test.com", distinct_id="colleague-distinct")
+        colleague = User.objects.create(email="colleague@test.com", first_name="Jane", distinct_id="colleague-distinct")
         outsider = User.objects.create(email="outsider@test.com", distinct_id="outsider-distinct")
 
-        colleague_task = self._make_task(github_integration=integration, title="Colleague's task", created_by=colleague)
-        TaskRun.objects.create(task=colleague_task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
+        colleague_task = self._make_task(
+            github_integration=integration,
+            title="Colleague's task",
+            created_by=colleague,
+            origin_product=Task.OriginProduct.SLACK,
+        )
+        colleague_run = TaskRun.objects.create(task=colleague_task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
         TaskRun.objects.create(task=colleague_task, team=self.team, status=TaskRun.Status.COMPLETED)
         own_task = self._make_task(github_integration=integration, title="Own task")
         TaskRun.objects.create(task=own_task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
@@ -1132,7 +1138,29 @@ class TestFacadeReadsAndMappers(TestCase):
         )
         self.assertEqual(
             facade.get_in_progress_runs_for_github_integration(self.team.id, integration.id, outsider.id),
-            contracts.InProgressGithubRunsDTO(count=2),
+            contracts.InProgressGithubRunsDTO(
+                count=2,
+                hidden_run_started_by="Jane (colleague@test.com)",
+                hidden_run_started_at=colleague_run.created_at,
+                hidden_run_origin_product=Task.OriginProduct.SLACK,
+            ),
+        )
+        SlackThreadTaskMapping.objects.create(
+            team=self.team,
+            integration=Integration.objects.create(team=self.team, kind="slack", integration_id="T_SLACK", config={}),
+            slack_workspace_id="T_SLACK",
+            channel="C123",
+            thread_ts="1234.5678",
+            task=colleague_task,
+            task_run=colleague_run,
+            mentioning_slack_user_id="U123",
+            conversation_type="public_channel",
+        )
+        self.assertEqual(
+            facade.get_in_progress_runs_for_github_integration(self.team.id, integration.id, outsider.id),
+            contracts.InProgressGithubRunsDTO(
+                count=2, oldest_task_id=colleague_task.id, oldest_task_title="Colleague's task"
+            ),
         )
         self.assertEqual(
             facade.get_in_progress_runs_for_github_integration(self.team.id + 999, integration.id, self.user.id),
