@@ -145,8 +145,8 @@ end
 -- on top would throw that credit away (the pool caps at capacity). Behind someone:
 -- take the slot after theirs, one full token interval later.
 local slotAt
-if rawResv ~= false and tonumber(rawResv) > now then
-    slotAt = math.max(tonumber(rawResv), storedTs) + (requested / refillPerSecond) * 1000
+if rawResv ~= false and tonumber(rawResv) > storedTs then
+    slotAt = tonumber(rawResv) + (requested / refillPerSecond) * 1000
 else
     local deficit = requested - available
     if deficit < 0 then

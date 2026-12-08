@@ -394,7 +394,7 @@ const sesCopyTokensTotal = new Counter({
 
 const sesCopyDebtRatio = new Histogram({
     name: 'cdp_email_ses_copy_debt_ratio',
-    help: 'Debt on the global SES bucket right after a cc and bcc copy charge, as a share of the bucket capacity. 0 means the charge left the bucket at or above empty, and 1 means it reached the floor of one full bucket of debt. Above 1 means an older charge left the debt deeper than the floor.',
+    help: 'Debt on the global SES bucket right after a cc and bcc copy charge, as a share of the bucket capacity. 0 means the charge left the bucket at or above empty, and 1 means it reached the floor of one full bucket of debt. Above 1 means an older charge, or a charge under a higher capacity, left the debt deeper than the floor.',
     buckets: [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1],
 })
 
