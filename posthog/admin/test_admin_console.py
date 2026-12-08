@@ -2639,10 +2639,57 @@ class TestAdminConsoleApiKeys(BaseTest):
         assert PersonalAPIKey.objects.filter(secure_value__in=[key.secure_value for key in keys]).count() == 2
 
     @patch("posthog.admin.console.api_key_panels.send_personal_api_key_exposed")
-    def test_rolling_all_keys_continues_when_an_email_cannot_be_queued(self, exposed: MagicMock) -> None:
+    def test_rolling_all_of_a_users_keys_rolls_only_the_previewed_keys_once(self, exposed: MagicMock) -> None:
+        other_user = User.objects.create_and_join(self.organization, "other@example.com", None)
+        keys = [self._personal_key(label=f"Key {index}") for index in range(2)]
+        untouched = [self._personal_key(label="Other user key", user=other_user)]
+        url = f"/admin/console/users/{self.user.pk}/personal-api-keys/roll-all/"
+
+        preview = self.client.post(url, {"exposed_at": "https://example.com/leak", "reason": "Keys leaked"})
+        assert preview.status_code == 200
+        untouched.append(self._personal_key(label="Created after the preview key"))
+        confirmed = self.client.post(url, {"confirm_token": preview.context["confirm_token"]})
+        rolled_values = set(
+            PersonalAPIKey.objects.filter(pk__in=[key.pk for key in keys]).values_list("secure_value", flat=True)
+        )
+        replayed = self.client.post(url, {"confirm_token": preview.context["confirm_token"]})
+
+        assert confirmed.status_code == 302 and replayed.status_code == 302
+        table = next(block for block in preview.context["page"].blocks if isinstance(block, Table))
+        assert {row.cells[0].text for row in table.rows if isinstance(row, Row)} == {"Key 0", "Key 1"}
+        assert rolled_values.isdisjoint(key.secure_value for key in keys)
+        assert (
+            set(PersonalAPIKey.objects.filter(pk__in=[key.pk for key in keys]).values_list("secure_value", flat=True))
+            == rolled_values
+        )
+        assert [PersonalAPIKey.objects.get(pk=key.pk).secure_value for key in untouched] == [
+            key.secure_value for key in untouched
+        ]
+        assert exposed.delay.call_count == 2
+        exposed.delay.assert_any_call(
+            self.user.id, keys[0].id, keys[0].mask_value, "This key was detected at https://example.com/leak."
+        )
+        assert [str(message) for message in messages.get_messages(replayed.wsgi_request)] == [
+            "Rolled 2 personal API keys and notified the user.",
+            "Skipped 2 keys that changed since the preview.",
+        ]
+
+    @parameterized.expand(
+        [
+            ("organization", "Could not email these owners: {email}. Tell them that their keys changed."),
+            ("user", "Could not email the user about 1 key. Tell them that their keys changed."),
+        ]
+    )
+    @patch("posthog.admin.console.api_key_panels.send_personal_api_key_exposed")
+    def test_rolling_all_keys_continues_when_an_email_cannot_be_queued(
+        self, record: str, warning: str, exposed: MagicMock
+    ) -> None:
         exposed.delay.side_effect = [OperationalError("broker unavailable"), None]
         keys = [self._personal_key(label=f"Key {index}") for index in range(2)]
-        url = f"/admin/console/organizations/{self.organization.pk}/personal-api-keys/roll-all/"
+        if record == "organization":
+            url = f"/admin/console/organizations/{self.organization.pk}/personal-api-keys/roll-all/"
+        else:
+            url = f"/admin/console/users/{self.user.pk}/personal-api-keys/roll-all/"
 
         preview = self.client.post(url, {"reason": "Keys leaked"})
         confirmed = self.client.post(url, {"confirm_token": preview.context["confirm_token"]})
@@ -2654,7 +2701,7 @@ class TestAdminConsoleApiKeys(BaseTest):
         )
         assert [str(message) for message in messages.get_messages(confirmed.wsgi_request)] == [
             "Rolled 2 personal API keys.",
-            f"Could not email these owners: {self.user.email}. Tell them that their keys changed.",
+            warning.format(email=self.user.email),
         ]
 
     @patch("posthog.api.project_secret_api_key.send_project_secret_api_key_exposed")
