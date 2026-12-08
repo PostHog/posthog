@@ -342,10 +342,10 @@ SOURCE_METHOD_NAMES = {
 }
 
 # (case name, args after the source type, kwargs, expected source args, expected source kwargs, result)
-OAUTH_ACCOUNTS_CASES: list[tuple[str, tuple[Any, ...], dict[str, Any], tuple[Any, ...], dict[str, Any], Any]] = [
-    ("defaults", (55,), {}, (55, TEAM_ID), {"search": None}, [ACCOUNT]),
-    ("search", (55,), {"search": "main"}, (55, TEAM_ID), {"search": "main"}, [ACCOUNT]),
-    ("empty_result", (55,), {}, (55, TEAM_ID), {"search": None}, []),
+OAUTH_ACCOUNTS_CASES: list[tuple[str, int, dict[str, Any], tuple[Any, ...], dict[str, Any], Any]] = [
+    ("defaults", 55, {}, (55, TEAM_ID), {"search": None}, [ACCOUNT]),
+    ("search", 55, {"search": "main"}, (55, TEAM_ID), {"search": "main"}, [ACCOUNT]),
+    ("empty_result", 55, {}, (55, TEAM_ID), {"search": None}, []),
 ]
 
 
@@ -384,7 +384,7 @@ class TestLocalExecutor:
     def test_list_oauth_accounts_delegates_to_registered_source(
         self,
         _name: str,
-        args: tuple[Any, ...],
+        integration_id: int,
         kwargs: dict[str, Any],
         expected_args: tuple[Any, ...],
         expected_kwargs: dict[str, Any],
@@ -392,7 +392,7 @@ class TestLocalExecutor:
     ) -> None:
         source = _RecordingSource(result=result)
         with patch.dict(SourceRegistry._sources, {SOURCE_TYPE: source}):
-            returned = LocalExecutor().list_oauth_accounts(SOURCE_TYPE, *args, TEAM_ID, **kwargs)
+            returned = LocalExecutor().list_oauth_accounts(SOURCE_TYPE, integration_id, TEAM_ID, **kwargs)
 
         assert returned is result
         assert source.calls == [("get_oauth_accounts", expected_args, expected_kwargs)]
