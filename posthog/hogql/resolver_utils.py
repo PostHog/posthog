@@ -35,6 +35,18 @@ from posthog.hogql.escape_sql import backquote_clickhouse_identifier, escape_hog
 MAX_LISTED_FIELD_NAMES = 30
 
 
+def behind_hidden_alias(expr: ast.Expr) -> ast.Expr:
+    """`expr` without the hidden aliases the resolver wraps around a field.
+
+    An alias written in the query is kept, because other parts of the query can read it. A rewrite that replaces the
+    expression around such an alias removes its definition, and ClickHouse then resolves the remaining uses of the name
+    to a table column.
+    """
+    while isinstance(expr, ast.Alias) and expr.hidden:
+        expr = expr.expr
+    return expr
+
+
 def lookup_field_by_name(
     scope: ast.SelectQueryType | ast.SelectSetQueryType, name: str, context: HogQLContext
 ) -> Optional[ast.Type]:

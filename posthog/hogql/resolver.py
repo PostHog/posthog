@@ -80,6 +80,7 @@ from posthog.hogql.join_sources import JoinSources
 from posthog.hogql.parser import parse_select
 from posthog.hogql.resolver_utils import (
     available_fields_suffix,
+    behind_hidden_alias,
     expand_hogqlx_query,
     lookup_field_by_name,
     lookup_table_by_name,
@@ -2963,15 +2964,13 @@ class Resolver(CloningVisitor):
         node.type = ast.StringType(nullable=True)
         return node
 
-    def visit_array_access(self, node: ast.ArrayAccess):
+    def visit_array_access(self, node: ast.ArrayAccess) -> ast.Expr:
         node = super().visit_array_access(node)
 
         if self.dialect == "clickhouse" and isinstance(node.property, ast.Constant) and node.property.value == 0:
             raise QueryError("SQL indexes start from one, not from zero. E.g: array[1]")
 
-        array = node.array
-        while isinstance(array, ast.Alias):
-            array = array.expr
+        array = behind_hidden_alias(node.array)
 
         if (
             isinstance(array, ast.Field)
@@ -2997,15 +2996,13 @@ class Resolver(CloningVisitor):
         )
         return node
 
-    def visit_tuple_access(self, node: ast.TupleAccess):
+    def visit_tuple_access(self, node: ast.TupleAccess) -> ast.Expr:
         node = super().visit_tuple_access(node)
 
         if self.dialect == "clickhouse" and node.index == 0:
             raise QueryError("SQL indexes start from one, not from zero. E.g: array.1")
 
-        tuple = node.tuple
-        while isinstance(tuple, ast.Alias):
-            tuple = tuple.expr
+        tuple = behind_hidden_alias(node.tuple)
 
         if isinstance(tuple, ast.Field) and (
             (isinstance(tuple.type, ast.PropertyType))

@@ -359,7 +359,8 @@ String, floating-point and Boolean extraction skip the serialization as well: th
 Integer extraction keeps ClickHouse's JSON parser on the serialized value, because its coercion rules cost more SQL than the parse saves.
 `JSONHas` with a constant first key reads the stored value as well, also through `toString(properties)`, except after grouping, where it still rebuilds the whole document.
 A key computed per row and a call with no key rebuild the whole document for every row they read.
-On the native table HogQL therefore rejects a calculation on the whole document: a filter, a sort key, DISTINCT, an aggregate, or a function such as `toString(properties)`, a JSON function with no key and a JSON function with a key computed per row.
+So does a call whose document carries an alias, such as `JSONHas(properties AS p, 'plan')`, because the rest of the query can read the whole document as `p`.
+On the native table HogQL therefore rejects a calculation on the whole document: a filter, a sort key, DISTINCT, an aggregate, or a function such as `toString(properties)`, a JSON function with no key, a JSON function with a key computed per row and a JSON function whose document carries an alias.
 A query can still return the document: as a column, under an alias or inside a tuple, and through a subquery, a CTE, a view or `UNION ALL`.
 The check follows the document through aliases, tuples and subqueries.
 A calculation in the select around a subquery that returns the document is rejected as well, and so is a column number in ORDER BY or LIMIT BY that points at the document.

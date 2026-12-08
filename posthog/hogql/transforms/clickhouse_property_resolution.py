@@ -46,6 +46,7 @@ from posthog.hogql.functions.clickhouse.json import JSON_KEY_PATH_FUNCTIONS, JSO
 from posthog.hogql.functions.mapping import HOGQL_COMPARISON_MAPPING
 from posthog.hogql.printer.base import resolve_field_type
 from posthog.hogql.printer.clickhouse import AI_BLOOM_FILTER_COLUMNS, AI_BLOOM_FILTER_PROPERTIES
+from posthog.hogql.resolver_utils import behind_hidden_alias
 from posthog.hogql.restricted_properties import (
     key_read_overlaps_restriction,
     mirrored_properties_for_column,
@@ -309,8 +310,7 @@ def _blob_field_type_of(node: ast.PropertyAccess) -> ast.FieldType | None:
 
 def _exported_json_text_read(expr: ast.Expr) -> ast.Field | None:
     """The field behind `expr` if it reads a column the wrapper around a joined table filled with a property's JSON text."""
-    while isinstance(expr, ast.Alias):
-        expr = expr.expr
+    expr = behind_hidden_alias(expr)
     if isinstance(expr, ast.Field) and isinstance(expr.type, ast.PropertyType) and expr.type.joined_subquery_json_text:
         return expr
     return None
@@ -391,10 +391,21 @@ def _document_behind_to_string(document: ast.Expr) -> ast.Expr:
     On the legacy table `toString(properties)` is the stored document itself, so queries pass it to JSON functions in
     place of `properties`.
     """
-    unwrapped = document.expr if isinstance(document, ast.Alias) else document
+    unwrapped = behind_hidden_alias(document)
     if isinstance(unwrapped, ast.Call) and unwrapped.name == "toString" and len(unwrapped.args) == 1:
         return unwrapped.args[0]
     return document
+
+
+def _replaceable_field_type(expr: ast.Expr) -> ast.Type | None:
+    """`resolve_field_type(expr)`, or None when `expr` is an alias written in the query.
+
+    `resolve_field_type` reads through an alias to the field behind it, and a rewrite that replaces the expression
+    would remove that alias while other parts of the query still read it.
+    """
+    if isinstance(behind_hidden_alias(expr), ast.Alias):
+        return None
+    return resolve_field_type(expr)
 
 
 def _temporary_properties_document(field_type: ast.FieldType) -> ast.Field:
@@ -1296,8 +1307,7 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
 
         After lowering, such an operand is a `PropertyAccess` (often wrapped in an `Alias`).
         """
-        if isinstance(expr, ast.Alias):
-            expr = expr.expr
+        expr = behind_hidden_alias(expr)
         if isinstance(expr, ast.PropertyAccess):
             return expr
         return None
@@ -1322,7 +1332,7 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
         # be confused with it (its type points at whatever it actually aliases). Skip joined-subquery properties
         # (lowering skips them too: they print as `alias.field`) and properties whose table is not in the current
         # FROM (a transform moved the read behind a subquery; the bare column would be out of scope).
-        prop_type = resolve_field_type(expr)
+        prop_type = _replaceable_field_type(expr)
         if (
             isinstance(prop_type, ast.PropertyType)
             and len(prop_type.chain) == 1
@@ -1349,7 +1359,7 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
         )
 
     def _single_key_property_from_boolean_conversion(self, expr: ast.Expr) -> tuple[ast.FieldType, str] | None:
-        expr = expr.expr if isinstance(expr, ast.Alias) else expr
+        expr = behind_hidden_alias(expr)
         if not isinstance(expr, ast.Call) or len(expr.args) == 0:
             return self._single_key_property(expr)
 
@@ -1686,7 +1696,7 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
             return None
 
         document = _document_behind_to_string(node.args[0])
-        field_type = resolve_field_type(document)
+        field_type = _replaceable_field_type(document)
         if not isinstance(field_type, ast.FieldType) or not _is_events_properties(field_type, self.context):
             return None
 
@@ -1770,7 +1780,7 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
         first_member = _json_path_first_member(node.args[1].value)
         if first_member is None or not is_temporary_event_property(first_member):
             return None
-        field_type = resolve_field_type(node.args[0])
+        field_type = _replaceable_field_type(node.args[0])
         if not isinstance(field_type, ast.FieldType) or not _is_events_properties(field_type, self.context):
             return None
         return ast.Call(
@@ -1789,7 +1799,7 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
             or not isinstance(node.args[1], ast.Constant)
         ):
             return None
-        field_type = resolve_field_type(node.args[0])
+        field_type = _replaceable_field_type(node.args[0])
         if not isinstance(field_type, ast.FieldType) or not _is_events_properties(field_type, self.context):
             return None
         first_key = node.args[1].value
@@ -1913,7 +1923,7 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
         if not self.context.uses_new_events_schema() or node.name != "JSONHas":
             return None
 
-        field_type = resolve_field_type(_document_behind_to_string(node.args[0]))
+        field_type = _replaceable_field_type(_document_behind_to_string(node.args[0]))
         if not isinstance(field_type, ast.FieldType):
             return None
         table_type = _unwrap_to_table_type(field_type)
@@ -2023,6 +2033,9 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
 
     def _reads_json_text(self, expr: ast.Expr) -> bool:
         """Whether `expr` is a single-key property of the JSON events table that HogQL reads as text."""
+        # The caller replaces the constant on the other side and keeps `expr`, so an alias written on it stays defined.
+        while isinstance(expr, ast.Alias):
+            expr = expr.expr
         single = self._property_operand(expr)
         if single is None:
             return False
@@ -2258,7 +2271,7 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
     def _active_feature_flags_operand(
         self, expr: ast.Expr, *, allow_to_string: bool = False
     ) -> tuple[ast.JsonSubcolumnAccess, list[str]] | None:
-        unwrapped = expr.expr if isinstance(expr, ast.Alias) else expr
+        unwrapped = behind_hidden_alias(expr)
         if (
             allow_to_string
             and isinstance(unwrapped, ast.Call)
@@ -2325,7 +2338,7 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
             # JSONHas(blob, key): the key is the literal second arg, and the first arg is the blob Field. Resolve the
             # property group for that key off the blob's FieldType.
             field_expr = node.args[0]
-            field_type = resolve_field_type(field_expr)
+            field_type = _replaceable_field_type(field_expr)
             if not isinstance(field_type, ast.FieldType):
                 return None
             key = str(node.args[1].value)

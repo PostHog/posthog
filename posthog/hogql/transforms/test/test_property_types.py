@@ -211,6 +211,31 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
         assert "JSONExtractKeysAndValuesRaw(events.properties)" not in printed
         assert "events.temporary_properties" not in printed
 
+    @parameterized.expand(
+        [
+            ("equals", "(properties.value AS kept) = 'a'", True),
+            ("active_flags", "(properties.$active_feature_flags AS kept) = 'a'", True),
+            ("has", "JSONHas(properties AS kept, 'value')", True),
+            ("has_flag", "JSONHas(properties AS kept, '$feature/flag')", True),
+            ("extract_flag", "JSONExtractString(properties AS kept, '$feature/flag')", True),
+            ("json_value_temporary", "JSON_VALUE(properties AS kept, '$.\"$set\".email')", True),
+            ("has_on_aliased_text", "JSONHas(toString(properties) AS kept, 'value')", True),
+            ("extract_on_aliased_text", "JSONExtractString(toString(properties) AS kept, 'value')", True),
+            ("bracket_key", "(properties AS kept)['value']", True),
+            ("tuple_index", "(properties AS kept).1", True),
+            ("legacy_has", "JSONHas(properties AS kept, 'value')", False),
+        ]
+    )
+    def test_rewrites_keep_an_alias_written_on_their_operand(
+        self, _name: str, expression: str, use_new_events_schema: bool
+    ) -> None:
+        printed = self._print_select(
+            f"SELECT {expression} AS result, kept FROM events",
+            use_new_events_schema=use_new_events_schema,
+            property_groups_mode=PropertyGroupsMode.OPTIMIZED,
+        )
+        assert " AS kept" in printed
+
     def test_json_string_functions_ignore_property_metadata(self) -> None:
         context = self._context(use_new_events_schema=True, event_properties={"value": {"type": "Numeric"}})
         with patch("posthog.hogql.printer.utils.build_property_swapper"):
@@ -671,6 +696,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ("computed_key", "SELECT JSONExtractString(properties, event) FROM events"),
             ("json_path_function", "SELECT JSON_VALUE(properties, '$.plan') FROM events"),
             ("alias_reference", "SELECT properties AS p FROM events WHERE p ILIKE '%pricing%'"),
+            ("key_read_on_aliased_document", "SELECT count() FROM events WHERE JSONHas(properties AS p, 'plan')"),
             (
                 "document_in_filter_tuple",
                 "SELECT uuid FROM events WHERE (uuid, properties) IN (SELECT uuid, properties FROM events)",
@@ -784,7 +810,6 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
                 "SELECT JSONExtractString(toString(properties), '$feature/beta') AS beta, count() FROM events GROUP BY beta",
             ),
             ("aggregated_key_read", "SELECT countIf(properties.plan = 'free') FROM events"),
-            ("key_function_on_aliased_document", "SELECT JSONHas(properties AS p, 'plan'), p FROM events"),
             (
                 "computed_key_below_a_named_key",
                 "SELECT JSONExtractString(properties, 'address', concat('ci', 'ty')) FROM events",
