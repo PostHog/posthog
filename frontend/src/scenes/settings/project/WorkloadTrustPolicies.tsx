@@ -11,6 +11,7 @@ import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
 import type { WorkloadProvidersResponseApi, WorkloadTrustPolicyApi } from '~/generated/core/api.schemas'
 
 import { QuillWorkloadTrustPolicies } from './QuillWorkloadTrustPolicies'
+import { conditionLabel } from './workloadConditionPresets'
 import { workloadTrustPoliciesLogic } from './workloadTrustPoliciesLogic'
 import { WorkloadTrustPolicyModal } from './WorkloadTrustPolicyModal'
 
@@ -99,9 +100,11 @@ export function WorkloadTrustPolicies(): JSX.Element {
                                 render: (_, policy) => (
                                     <div className="flex flex-col">
                                         <span className="font-mono">{policy.subject_name}</span>
-                                        <span className="text-secondary text-xs">
-                                            {policy.claim_labels.subject} {policy.subject}
-                                        </span>
+                                        {policy.subject !== policy.subject_name ? (
+                                            <span className="text-secondary text-xs">
+                                                {policy.claim_labels.subject} {policy.subject}
+                                            </span>
+                                        ) : null}
                                     </div>
                                 ),
                             },
@@ -112,7 +115,7 @@ export function WorkloadTrustPolicies(): JSX.Element {
                                     <span className="flex flex-wrap gap-1">
                                         {Object.entries(policy.conditions ?? {}).map(([claim, value]) => (
                                             <LemonTag key={claim}>
-                                                {policy.claim_labels.conditions[claim] ?? claim}: {value}
+                                                {conditionLabel(policy.claim_labels.conditions, claim)}: {value}
                                             </LemonTag>
                                         ))}
                                     </span>

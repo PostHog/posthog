@@ -34,7 +34,7 @@ from posthog.api.oauth.cimd import (
 from posthog.dataclasses import frozen
 from posthog.jwt import ASYMMETRIC_SIGNING_ALGORITHMS
 from posthog.models.oauth import OAuthApplication
-from posthog.security.json_documents import JSONDocumentError, fetch_json_document
+from posthog.security.json_documents import JSONDocumentError, fetch_json_document, url_without_query
 
 logger = structlog.get_logger(__name__)
 
@@ -212,13 +212,7 @@ def load_jwks(jwks_uri: str, *, force_refresh: bool = False, max_keys: int = JWK
     Failures are cached too (briefly), so a client with a broken or hostile jwks_uri can't
     turn each of its requests into an outbound fetch.
     """
-    # A row stored before its host was listed still names it until the next metadata refresh,
-    # so the host is refused here too, before the cache and before PostHog sends it a request.
-    # This is not a JWKSUnavailableError, because a retry cannot succeed.
-    if is_throwaway_host(jwks_uri):
-        logger.warning("client_assertion_jwks_throwaway_host_refused", jwks_uri=jwks_uri)
-        raise ClientAssertionError(f"{THROWAWAY_JWKS_HOST_MESSAGE} Then call client_registration to apply the change.")
-
+    _refuse_throwaway_host(jwks_uri)
     cache_key = _jwks_cache_key(jwks_uri, max_keys)
     cached = None if force_refresh else cache.get(cache_key)
     if cached is not None:
@@ -236,7 +230,47 @@ def load_jwks(jwks_uri: str, *, force_refresh: bool = False, max_keys: int = JWK
     return PyJWKSet.from_dict(parsed)
 
 
-def _fetch_jwks_document(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> dict:
+def fetch_jwks(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> dict:
+    """Fetch and validate a key set for a caller that caches it itself, bypassing this module's cache. An empty
+    `keys` list is a valid answer here: it is how an issuer withdraws every key, and the caller must cache it."""
+    _refuse_throwaway_host(jwks_uri)
+    return _fetch_jwks_document(jwks_uri, max_keys=max_keys, allow_empty=True)
+
+
+def select_key_from_jwks(jwks: dict, assertion: str) -> PyJWK:
+    """Select the assertion's signing key from a key set `fetch_jwks` returned, without fetching. Only the selected
+    key is parsed, so an assertion naming an unknown key costs no more than one from an untrusted issuer."""
+    keys = jwks.get("keys") or []
+    try:
+        kid = jwt.get_unverified_header(assertion).get("kid")
+    except jwt.PyJWTError as e:
+        raise ClientAssertionError("Client assertion header is malformed") from e
+    if kid:
+        selected = next((key for key in keys if isinstance(key, dict) and key.get("kid") == kid), None)
+    elif len(keys) == 1:
+        selected = keys[0]
+    elif keys:
+        raise ClientAssertionError("Client assertion must carry a kid when the JWKS holds several keys")
+    else:
+        selected = None
+    if selected is None:
+        raise UnknownSigningKeyError("Client assertion is signed by an unknown key")
+    try:
+        return PyJWK.from_dict(selected)
+    except Exception as e:
+        raise ClientAssertionError(f"JWKS could not be parsed: {e}") from e
+
+
+def _refuse_throwaway_host(jwks_uri: str) -> None:
+    # A row stored before its host was listed still names it until the next metadata refresh,
+    # so the host is refused here too, before the cache and before PostHog sends it a request.
+    # This is not a JWKSUnavailableError, because a retry cannot succeed.
+    if is_throwaway_host(jwks_uri):
+        logger.warning("client_assertion_jwks_throwaway_host_refused", jwks_uri=url_without_query(jwks_uri))
+        raise ClientAssertionError(f"{THROWAWAY_JWKS_HOST_MESSAGE} Then call client_registration to apply the change.")
+
+
+def _fetch_jwks_document(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS, allow_empty: bool = False) -> dict:
     """Fetch and validate the JWKS, raising ClientAssertionError on any rejection so the
     caller has a single place to record the negative cache entry."""
     try:
@@ -248,7 +282,7 @@ def _fetch_jwks_document(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> dic
             user_agent="PostHog-OAuth-JWKS/1.0",
         )
     except JSONDocumentError as e:
-        logger.warning("client_assertion_jwks_fetch_failed", jwks_uri=jwks_uri, error=str(e))
+        logger.warning("client_assertion_jwks_fetch_failed", jwks_uri=url_without_query(jwks_uri), error=str(e))
         raise JWKSUnavailableError("Client keys could not be retrieved") from e
 
     # Capping the key count keeps a hostile JWKS from making each verification walk a huge
@@ -258,7 +292,14 @@ def _fetch_jwks_document(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> dic
         raise ClientAssertionError(f"JWKS must not contain more than {max_keys} keys")
     if isinstance(keys, list) and any(isinstance(key, dict) and key.get("kty") == "oct" for key in keys):
         raise ClientAssertionError('JWKS contains a symmetric key (kty "oct"). Publish only RSA or EC public keys.')
+    # Refused before parsing, because the cached set is parsed on every load, and parsing an RSA private key
+    # without its primes recovers them, which takes seconds for a large key.
+    if isinstance(keys, list) and any(isinstance(key, dict) and "d" in key for key in keys):
+        raise ClientAssertionError("JWKS contains a private key. Publish only RSA or EC public keys.")
 
+    # PyJWKSet refuses a set with no keys.
+    if allow_empty and keys == []:
+        return parsed
     try:
         PyJWKSet.from_dict(parsed)
     except Exception as e:
@@ -300,7 +341,8 @@ def select_signing_key(jwks_uri: str, assertion: str, *, max_keys: int = JWKS_MA
     try:
         return _select_key(load_jwks(jwks_uri, max_keys=max_keys), assertion)
     except UnknownSigningKeyError:
-        marker = f"{JWKS_CACHE_PREFIX}rotation-refresh:{jwks_uri}"
+        # Per cap like the cache entry it refreshes, so a caller with another cap can't use up this one's refresh.
+        marker = f"{JWKS_CACHE_PREFIX}rotation-refresh:{max_keys}:{jwks_uri}"
         if not cache.add(marker, True, timeout=JWKS_ROTATION_REFRESH_MIN_INTERVAL_SECONDS):
             raise
         # Fetched directly rather than through load_jwks(force_refresh=True), whose failure

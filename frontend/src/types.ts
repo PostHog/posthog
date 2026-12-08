@@ -198,6 +198,7 @@ export enum AvailableFeature {
     SCIM = 'scim',
     SSO_ENFORCEMENT = 'sso_enforcement',
     XAA_AUTHENTICATION = 'xaa_authentication',
+    CUSTOM_OIDC_ISSUERS = 'custom_oidc_issuers',
     WHITE_LABELLING = 'white_labelling',
     COMMUNITY_SUPPORT = 'community_support',
     DEDICATED_SUPPORT = 'dedicated_support',

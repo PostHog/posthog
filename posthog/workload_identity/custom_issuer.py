@@ -1,0 +1,276 @@
+"""Custom OIDC issuers: an organization admin trusts their own issuer for trusted workloads, so internal tools
+can get short-lived project tokens without the curated providers.
+
+PostHog reads the issuer's OpenID Connect discovery document for its JWKS URL and caches the URL and the key
+set as one entry. A policy save reads them, so an admin learns about a broken issuer when they save. The token
+exchange doesn't accept custom issuer tokens yet. Every fetch goes through `fetch_json_document`.
+"""
+
+import ipaddress
+from http import HTTPStatus
+from urllib.parse import urlparse
+
+from django.core.cache import cache
+from django.db.models import QuerySet
+
+import structlog
+
+from posthog.constants import AvailableFeature
+from posthog.models import Team, User
+from posthog.models.workload_trust_policy import WorkloadTrustPolicy
+from posthog.permissions import posthog_feature_flag_enabled
+from posthog.security.json_documents import (
+    JSONDocumentError,
+    JSONDocumentFetchError,
+    fetch_json_document,
+    https_document_url_error,
+    url_without_query,
+)
+from posthog.security.pinned_requests import SSRFBlockedError
+from posthog.security.url_validation import UNRESOLVED_HOST_REASON
+from posthog.workload_identity.providers import CUSTOM_OIDC, get_workload_provider_by_issuer, normalize_issuer
+
+CUSTOM_OIDC_ISSUERS_FLAG = "workload-custom-oidc-issuers"
+ISSUER_MAX_LENGTH = 255
+DISCOVERY_PATH = "/.well-known/openid-configuration"
+DISCOVERY_MAX_DOCUMENT_SIZE = 64 * 1024
+DISCOVERY_FETCH_TIMEOUT_SECONDS = 5
+# How often the refresh reads every trusted issuer, so a key the issuer adds starts verifying, and a key it
+# removes stops verifying, within this long.
+REFRESH_INTERVAL_SECONDS = 5 * 60
+# Rides out one missed refresh. After that the exchange refuses the issuer's tokens until a read succeeds, so a
+# key the issuer withdrew can't keep verifying while the issuer is unreachable.
+ISSUER_CACHE_TTL_SECONDS = 2 * REFRESH_INTERVAL_SECONDS
+_ISSUER_CACHE_PREFIX = "workload_custom_issuer:"
+# Apart from the cache entries, so no issuer URL's entry can share a key with another issuer's lock.
+_READ_LOCK_PREFIX = "workload_custom_issuer_read_lock:"
+# A save reads the issuer synchronously, so these cap how many request workers saves can hold, failed ones too.
+SAVE_READS_PER_ORGANIZATION_PER_MINUTE = 10
+SAVE_READS_PER_MINUTE = 100
+_SAVE_READS_PREFIX = "workload_custom_issuer_save_reads:"
+# The refresh reads every trusted issuer every few minutes, so this caps the refresh work one organization causes.
+MAX_ISSUERS_PER_ORGANIZATION = 10
+
+logger = structlog.get_logger(__name__)
+
+
+class CustomIssuerError(Exception):
+    """The issuer can't be trusted as configured. The message is safe to show to the admin and the caller.
+    `transient` marks a read that got no answer from the issuer, as opposed to an answer PostHog refused."""
+
+    def __init__(self, message: str, *, transient: bool = False) -> None:
+        super().__init__(message)
+        self.transient = transient
+
+
+def custom_issuer_url_error(issuer: str) -> str | None:
+    """Why `issuer` can't be a custom issuer, or None. A string-only check, with no DNS lookup."""
+    error = https_document_url_error(issuer, what="Issuer")
+    if error:
+        return error
+    if len(issuer) > ISSUER_MAX_LENGTH:
+        return f"Issuer can be at most {ISSUER_MAX_LENGTH} characters long."
+    # Postgres refuses a NUL in a query parameter, so one would turn the policy lookup into a server error.
+    if not issuer.isprintable():
+        return "Issuer must not contain control characters."
+    parsed = urlparse(issuer)
+    # Checked on the text, because urlparse reports an empty query or fragment for a trailing "?" or "#", which
+    # would swallow the discovery path appended to the issuer.
+    if "?" in issuer or "#" in issuer or parsed.params:
+        return "Issuer must not contain a query string or a fragment."
+    host = parsed.hostname or ""
+    if not host:
+        return "Issuer must name a host."
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        return "Issuer must name a host, not an IP address."
+    # Deferred because `posthog.api.oauth` imports its views, which import the token exchange, which imports this
+    # module.
+    from posthog.api.oauth.cimd import is_throwaway_host  # noqa: PLC0415
+
+    # Whoever can write to the host serves the discovery document, which picks the keys PostHog trusts.
+    if is_throwaway_host(issuer):
+        return "Issuer must be on a domain you control, not a tunnel, paste or public storage host."
+    provider = get_workload_provider_by_issuer(issuer)
+    if provider is not None:
+        # The registry provider pins the claims that keep other accounts' workloads out.
+        return f"This is {provider.name}'s issuer. Choose {provider.name} as the provider instead."
+    return None
+
+
+def custom_issuers_unavailable_reason(team: Team, distinct_id: str) -> str | None:
+    """Why the project can't add or change custom issuer policies, or None when it can."""
+    if not team.organization.is_feature_available(AvailableFeature.CUSTOM_OIDC_ISSUERS):
+        return "Custom OIDC issuers aren't included in this organization's plan."
+    if not posthog_feature_flag_enabled(
+        CUSTOM_OIDC_ISSUERS_FLAG, distinct_id, organization_id=team.organization_id, team_id=team.id
+    ):
+        return "Custom OIDC issuers aren't available for this organization yet."
+    return None
+
+
+def _issuer_cache_key(issuer: str) -> str:
+    return f"{_ISSUER_CACHE_PREFIX}{issuer}"
+
+
+def _no_answer(error: BaseException) -> bool:
+    """Whether a document fetch failed before the issuer answered, so a retry can succeed. A DNS lookup that
+    timed out or failed counts, unlike one that found no such host. HTTP 410 says the document is gone for good."""
+    if isinstance(error, JSONDocumentFetchError):
+        return error.status_code != HTTPStatus.GONE
+    cause = error.__cause__
+    return isinstance(cause, SSRFBlockedError) and str(cause) == UNRESOLVED_HOST_REASON and not cause.host_not_found
+
+
+def _fetch_jwks_uri(issuer: str) -> str:
+    try:
+        document, _ = fetch_json_document(
+            f"{issuer}{DISCOVERY_PATH}",
+            what="The issuer's discovery document",
+            max_size=DISCOVERY_MAX_DOCUMENT_SIZE,
+            timeout_seconds=DISCOVERY_FETCH_TIMEOUT_SECONDS,
+            user_agent="PostHog-Workload-Identity/1.0",
+        )
+    except JSONDocumentError as e:
+        raise CustomIssuerError(f"{e}.", transient=_no_answer(e)) from e
+
+    # OpenID Connect Discovery requires the document to name exactly the issuer it was fetched for, so a
+    # document copied from another issuer can't lend that issuer's keys to this one.
+    if normalize_issuer(str(document.get("issuer") or "")) != issuer:
+        raise CustomIssuerError(f"The issuer's discovery document must set issuer to {issuer}.")
+    jwks_uri = document.get("jwks_uri")
+    if not isinstance(jwks_uri, str):
+        raise CustomIssuerError("The issuer's discovery document has no jwks_uri.")
+    error = https_document_url_error(jwks_uri, what="The discovery document's jwks_uri")
+    if error:
+        raise CustomIssuerError(f"{error}.")
+    return jwks_uri
+
+
+def _read_issuer(issuer: str) -> dict | None:
+    """Read the issuer's discovery document and keys, cache both as one entry, and return it. Returns None without
+    reading when another read of the issuer is running. An empty key set is a successful read, so an issuer can
+    withdraw every key. A read the issuer didn't answer raises and leaves the cached entry to expire on its own.
+    A read the issuer answered with a document PostHog refuses raises too, and replaces the cached keys with an
+    empty set, because PostHog no longer knows which keys the issuer stands behind."""
+    # Deferred because `posthog.api.oauth` imports its views, which import the token exchange, which imports this
+    # module.
+    from posthog.api.oauth.client_assertion import (  # noqa: PLC0415
+        JWKS_FETCH_TIMEOUT_SECONDS,
+        ClientAssertionError,
+        JWKSUnavailableError,
+        fetch_jwks,
+    )
+
+    # One read per issuer at a time, and the entry is written before the lock is released, so an older read
+    # can't overwrite a newer one. The lock outlasts both fetches' total deadlines, each twice its timeout.
+    lock = f"{_READ_LOCK_PREFIX}{issuer}"
+    if not cache.add(lock, True, timeout=(DISCOVERY_FETCH_TIMEOUT_SECONDS + JWKS_FETCH_TIMEOUT_SECONDS) * 3):
+        return None
+    try:
+        try:
+            jwks_uri = _fetch_jwks_uri(issuer)
+            try:
+                jwks = fetch_jwks(jwks_uri, max_keys=CUSTOM_OIDC.jwks_max_keys)
+            except ClientAssertionError as e:
+                # A key set fetch wraps every document error, so the cause tells a refused answer from no answer.
+                raise CustomIssuerError(
+                    f"PostHog couldn't use the issuer's signing keys at {url_without_query(jwks_uri)}: {e}.",
+                    transient=isinstance(e, JWKSUnavailableError)
+                    and e.__cause__ is not None
+                    and _no_answer(e.__cause__),
+                ) from e
+        except CustomIssuerError as e:
+            if not e.transient:
+                cache.set(
+                    _issuer_cache_key(issuer), {"jwks_uri": "", "jwks": {"keys": []}}, timeout=ISSUER_CACHE_TTL_SECONDS
+                )
+            raise
+        entry = {"jwks_uri": jwks_uri, "jwks": jwks}
+        cache.set(_issuer_cache_key(issuer), entry, timeout=ISSUER_CACHE_TTL_SECONDS)
+    finally:
+        cache.delete(lock)
+    return entry
+
+
+def _within_budget(key: str, limit: int) -> bool:
+    """Count one use against a budget that resets every minute."""
+    for _ in range(2):
+        cache.add(key, 0, timeout=60)
+        try:
+            return cache.incr(key) <= limit
+        except ValueError:
+            # The minute ended between the two calls. Start the next minute with `add` again rather than `set`,
+            # which would overwrite uses another save already counted.
+            continue
+    return True
+
+
+def _trusted_policies() -> QuerySet[WorkloadTrustPolicy]:
+    return WorkloadTrustPolicy.objects.unscoped().filter(provider=CUSTOM_OIDC.key, enabled=True)
+
+
+def custom_issuer_policy_live(team: Team, author: User | None) -> bool:
+    """Whether the exchange would accept tokens for a policy by `author` in `team`: the organization has the plan
+    feature and the rollout reaches the author."""
+    return team.organization.is_feature_available(
+        AvailableFeature.CUSTOM_OIDC_ISSUERS
+    ) and custom_issuer_rollout_reaches_author(team, author)
+
+
+def check_issuer_quota(issuer: str, *, organization_id: str, policy_id: str | None = None) -> None:
+    """Refuse an issuer that would take the organization past its limit. `policy_id` names the policy being
+    edited, whose old issuer doesn't count."""
+    organization_policies = _trusted_policies().filter(team__organization_id=organization_id)
+    if policy_id is not None:
+        organization_policies = organization_policies.exclude(pk=policy_id)
+    others = set(organization_policies.order_by().values_list("issuer", flat=True).distinct())
+    if issuer not in others and len(others) >= MAX_ISSUERS_PER_ORGANIZATION:
+        raise CustomIssuerError(
+            f"Your organization already trusts {MAX_ISSUERS_PER_ORGANIZATION} issuers, the most it can. Turn off "
+            "the policies for an issuer you no longer use, then save again."
+        )
+
+
+def check_custom_issuer(issuer: str, *, organization_id: str, policy_id: str | None = None) -> None:
+    """Read the issuer's discovery document and keys now, past the cache. An admin learns about a broken issuer
+    when they save the policy rather than when a workload first asks for a token, and a key the issuer removed
+    stops verifying once the policy is saved."""
+    check_issuer_quota(issuer, organization_id=organization_id, policy_id=policy_id)
+    if not _within_budget(f"{_SAVE_READS_PREFIX}{organization_id}", SAVE_READS_PER_ORGANIZATION_PER_MINUTE):
+        raise CustomIssuerError(
+            "Your organization checked too many issuers in the last minute. Wait a minute, then save again."
+        )
+    if not _within_budget(f"{_SAVE_READS_PREFIX}all", SAVE_READS_PER_MINUTE):
+        raise CustomIssuerError("PostHog is checking too many issuers right now. Wait a minute, then save again.")
+    entry = _read_issuer(issuer)
+    if entry is None:
+        raise CustomIssuerError(
+            "PostHog is reading this issuer's signing keys right now. Wait a minute, then save again."
+        )
+    if not entry["jwks"]["keys"]:
+        raise CustomIssuerError(
+            f"The issuer publishes no signing keys at {url_without_query(entry['jwks_uri'])}. Publish a key, then save "
+            "again."
+        )
+
+
+def _cached_issuer(issuer: str) -> dict | None:
+    cached = cache.get(_issuer_cache_key(issuer))
+    return cached if isinstance(cached, dict) else None
+
+
+def custom_issuer_rollout_reaches_author(team: Team, author: User | None) -> bool:
+    """Whether the rollout flag is on for a policy author. Evaluated locally, so an exchange makes no network
+    call."""
+    return posthog_feature_flag_enabled(
+        CUSTOM_OIDC_ISSUERS_FLAG,
+        str(author.distinct_id) if author else str(team.organization_id),
+        organization_id=team.organization_id,
+        team_id=team.id,
+        person_properties={"email": author.email} if author else None,
+        only_evaluate_locally=True,
+    )

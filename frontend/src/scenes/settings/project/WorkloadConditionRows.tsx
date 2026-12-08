@@ -21,6 +21,8 @@ export function WorkloadConditionRows(): JSX.Element {
     const { setConditionRows } = useActions(workloadTrustPoliciesLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
+    // A custom issuer's claims are unknown to PostHog, so each row names its claim.
+    const freeClaims = !!editingProvider?.free_condition_claims
     const presets = editingProvider?.condition_presets ?? []
     const claims = editingProvider?.condition_claims ?? []
     // A stored condition on a claim the provider no longer offers still shows, so it can be removed.
@@ -54,10 +56,15 @@ export function WorkloadConditionRows(): JSX.Element {
     const add = (): void =>
         setConditionRows([
             ...conditionRows,
-            presets[0] ? rowForPreset(presets[0]) : { preset: CUSTOM_CONDITION, claim: claims[0]?.name, value: '' },
+            presets[0]
+                ? rowForPreset(presets[0])
+                : { preset: CUSTOM_CONDITION, claim: claims[0]?.name ?? '', value: '' },
         ])
 
     const describe = (row: WorkloadConditionRow): { takesValue: boolean; placeholder?: string; helpText: string } => {
+        if (freeClaims) {
+            return { takesValue: true, placeholder: 'Value', helpText: '' }
+        }
         const preset = presets.find((candidate) => candidate.key === row.preset)
         const claim = claims.find((candidate) => candidate.name === row.claim)
         return {
@@ -75,6 +82,7 @@ export function WorkloadConditionRows(): JSX.Element {
             <QuillWorkloadConditionRows
                 rows={conditionRows.map((row) => ({ row, value: selectValue(row), ...describe(row) }))}
                 options={options}
+                freeClaims={freeClaims}
                 onChoose={choose}
                 onUpdate={update}
                 onRemove={remove}
@@ -90,13 +98,23 @@ export function WorkloadConditionRows(): JSX.Element {
                 return (
                     <div key={index} className="flex flex-col gap-1">
                         <div className="flex flex-wrap gap-2 items-start">
-                            <LemonSelect
-                                value={selectValue(row)}
-                                onChange={(value) => choose(index, value)}
-                                options={options}
-                                className="min-w-60 flex-1"
-                                data-attr="workload-trust-policy-condition-preset"
-                            />
+                            {freeClaims ? (
+                                <LemonInput
+                                    value={row.claim ?? ''}
+                                    onChange={(claim) => update(index, { ...row, claim })}
+                                    placeholder="Claim name"
+                                    className="min-w-40 flex-1"
+                                    data-attr="workload-trust-policy-condition-claim"
+                                />
+                            ) : (
+                                <LemonSelect
+                                    value={selectValue(row)}
+                                    onChange={(value) => choose(index, value)}
+                                    options={options}
+                                    className="min-w-60 flex-1"
+                                    data-attr="workload-trust-policy-condition-preset"
+                                />
+                            )}
                             {takesValue ? (
                                 <LemonInput
                                     value={row.value}
@@ -113,7 +131,7 @@ export function WorkloadConditionRows(): JSX.Element {
                                 data-attr="workload-trust-policy-condition-remove"
                             />
                         </div>
-                        <div className="text-secondary text-xs">{helpText}</div>
+                        {helpText ? <div className="text-secondary text-xs">{helpText}</div> : null}
                     </div>
                 )
             })}

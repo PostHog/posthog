@@ -26,6 +26,7 @@ import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
 
 import type { WorkloadTrustPolicyApi } from '~/generated/core/api.schemas'
 
+import { conditionLabel } from './workloadConditionPresets'
 import { workloadTrustPoliciesLogic } from './workloadTrustPoliciesLogic'
 import { WorkloadTrustPolicyModal } from './WorkloadTrustPolicyModal'
 
@@ -76,9 +77,11 @@ export function QuillWorkloadTrustPolicies({
                 cell: ({ row }) => (
                     <div className="flex flex-col">
                         <span className="font-mono">{row.original.subject_name}</span>
-                        <Text size="xs" variant="muted" render={<span />}>
-                            {row.original.claim_labels.subject} {row.original.subject}
-                        </Text>
+                        {row.original.subject !== row.original.subject_name ? (
+                            <Text size="xs" variant="muted" render={<span />}>
+                                {row.original.claim_labels.subject} {row.original.subject}
+                            </Text>
+                        ) : null}
                     </div>
                 ),
             },
@@ -90,7 +93,7 @@ export function QuillWorkloadTrustPolicies({
                     <span className="flex flex-wrap gap-1">
                         {Object.entries(row.original.conditions ?? {}).map(([claim, value]) => (
                             <Badge key={claim}>
-                                {row.original.claim_labels.conditions[claim] ?? claim}: {value}
+                                {conditionLabel(row.original.claim_labels.conditions, claim)}: {value}
                             </Badge>
                         ))}
                     </span>

@@ -29,9 +29,10 @@ from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import action
 from posthog.auth import OAuthAccessTokenAuthentication, SessionAuthentication, WorkloadAccessTokenAuthentication
 from posthog.helpers.impersonation import is_impersonated
-from posthog.models import OrganizationMembership, Team, User
+from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.oauth import OAuthApplication
 from posthog.models.workload_trust_policy import (
+    CLAIM_NAME_MAX_LENGTH,
     CONDITION_VALUE_MAX_LENGTH,
     CONDITIONS_MAX_BYTES,
     WorkloadTrustPolicy,
@@ -55,7 +56,19 @@ from posthog.rate_limit import (
 from posthog.scopes.catalog import translate_renamed_scopes
 from posthog.scopes.exposure import RISKY_SCOPE_WARNINGS
 from posthog.tasks.email import WorkloadTrustPolicyChange, send_workload_trust_policy_changed
+from posthog.workload_identity.custom_issuer import (
+    CustomIssuerError,
+    check_custom_issuer,
+    check_issuer_quota,
+    custom_issuer_policy_live,
+    custom_issuer_url_error,
+    custom_issuers_unavailable_reason,
+)
 from posthog.workload_identity.providers import (
+    CUSTOM_OIDC,
+    GITHUB_ACTIONS,
+    GITLAB,
+    RESERVED_CONDITION_CLAIMS,
     SNIPPET_HOST,
     ConditionPreset,
     WorkloadProvider,
@@ -76,6 +89,23 @@ WILDCARD_CHARACTERS = frozenset("*?[]")
 DUPLICATE_POLICY_MESSAGE = "A policy for this workload with the same conditions already exists."
 UNSUPPORTED_ISSUER_MESSAGE = "This issuer isn't a supported workload provider."
 PROVIDER_MISMATCH_MESSAGE = "This issuer doesn't belong to the policy's workload provider."
+PROVIDER_CHANGE_MESSAGE = "A policy's provider can't change. Add a new policy instead."
+CONCURRENT_EDIT_FIELDS = ("enabled", "issuer", "subject", "conditions", "scopes")
+CHANGED_WHILE_SAVING_MESSAGE = "Someone else changed this policy while you were saving it. Reload it and try again."
+# CI issuers that put a path in `sub`, which another account can claim after a rename or deletion: self-managed
+# GitLab, and GitHub Enterprise Server or a customized GitHub Enterprise Cloud issuer. Their tokens carry the same
+# claims as the built-in provider's, so a policy follows that provider's rules: it pins the immutable ID claim, and
+# sets the condition companions that keep fork and merge request runs out.
+PATH_SUBJECT_PROVIDERS = (("project_path:", GITLAB), ("repo:", GITHUB_ACTIONS))
+# Many issuers build `sub` from names that can be freed and claimed again, and PostHog can't tell which, so a
+# custom issuer policy pins another claim too.
+CUSTOM_ISSUER_CONDITION_MESSAGE = (
+    "Add at least one condition. Prefer an ID claim that can't be reused after a rename, like a project or "
+    "repository ID."
+)
+# An exchange loads every enabled policy for the token's issuer and subject before it picks one, so this bounds
+# the work one token can cause.
+MAX_CUSTOM_POLICIES_PER_SUBJECT = 20
 FALLBACK_SUBJECT_LABEL = "Subject"
 FALLBACK_SUBJECT_NAME_LABEL = "Name"
 
@@ -113,6 +143,26 @@ def supported_provider_for(issuer: str, provider_key: str | None = None) -> Work
     return provider
 
 
+def _validate_free_claim_name(claim: Any) -> None:
+    if not isinstance(claim, str) or not claim or len(claim) > CLAIM_NAME_MAX_LENGTH:
+        raise serializers.ValidationError(
+            {"conditions": f"A claim name must be 1 to {CLAIM_NAME_MAX_LENGTH} characters long."}
+        )
+    if claim in RESERVED_CONDITION_CLAIMS:
+        raise serializers.ValidationError(
+            {"conditions": f"A condition can't use the {claim} claim, which PostHog checks on every token itself."}
+        )
+    # The settings page keeps conditions in a plain JavaScript object, where this key sets the prototype.
+    if claim == "__proto__":
+        raise serializers.ValidationError({"conditions": "A condition can't use a claim named __proto__."})
+    if not claim.isprintable() or any(character.isspace() for character in claim):
+        raise serializers.ValidationError(
+            {
+                "conditions": f"The claim name {claim[:CLAIM_NAME_MAX_LENGTH]!r} can't contain spaces or control characters."
+            }
+        )
+
+
 def normalize_workload_conditions(conditions: Any, provider: WorkloadProvider) -> dict[str, str]:
     """The only form a policy or a request stores: the provider's condition claims, each with a non-empty
     exact string value, and the keys sorted. An empty value means the condition is not set, so it is
@@ -122,14 +172,16 @@ def normalize_workload_conditions(conditions: Any, provider: WorkloadProvider) -
     labels = condition_claim_labels(provider)
     normalized: dict[str, str] = {}
     for claim, value in conditions.items():
-        if claim not in labels:
+        if provider.free_condition_claims:
+            _validate_free_claim_name(claim)
+        elif claim not in labels:
             allowed = ", ".join(labels) or "none"
             raise serializers.ValidationError(
                 {
                     "conditions": f"{provider.name} doesn't support a condition on {str(claim)[:100]!r}. Allowed: {allowed}."
                 }
             )
-        label = labels[claim]
+        label = labels[claim] if claim in labels else str(claim)
         if not isinstance(value, str):
             raise serializers.ValidationError({"conditions": f"{label} must be text."})
         if not value:
@@ -157,17 +209,33 @@ def validate_condition_companions(conditions: dict[str, str], provider: Workload
             raise serializers.ValidationError({"conditions": f"{labels[alone]} needs {needed} too. {rule.reason}"})
 
 
+def _provider_for_write(attrs: dict[str, Any], instance: Any | None) -> WorkloadProvider:
+    requested = attrs.get("provider")
+    if instance is not None and requested is not None and requested != instance.provider:
+        raise serializers.ValidationError({"provider": PROVIDER_CHANGE_MESSAGE})
+    key = requested or getattr(instance, "provider", None)
+    issuer = attrs.get("issuer", getattr(instance, "issuer", ""))
+    if key == CUSTOM_OIDC.key:
+        issuer = normalize_issuer(issuer)
+        error = custom_issuer_url_error(issuer)
+        if error:
+            raise serializers.ValidationError({"issuer": error})
+        attrs["issuer"] = issuer
+        return CUSTOM_OIDC
+    # A request names no provider, so it gets the one the issuer belongs to. An update keeps the stored one.
+    provider = supported_provider_for(issuer, key)
+    attrs["issuer"] = normalize_issuer(provider.issuer)
+    return provider
+
+
 def validate_workload_trust_conditions(attrs: dict[str, Any], *, instance: Any | None = None) -> dict[str, Any]:
     """Shared by policies and policy requests, so both enforce the same conditions. Sets `attrs["provider"]`
-    from the issuer and normalizes `attrs["conditions"]` against that provider whenever the issuer or the
-    conditions change."""
-    if instance is not None and "issuer" not in attrs and "conditions" not in attrs:
+    from the issuer, or keeps a custom OIDC issuer, and normalizes `attrs["conditions"]` against that
+    provider whenever the issuer or the conditions change."""
+    if instance is not None and not {"issuer", "conditions", "provider"} & attrs.keys():
         # Disabling or renaming a policy stays possible after its provider leaves the registry.
         return attrs
-    if instance is None or "issuer" in attrs:
-        provider = supported_provider_for(attrs["issuer"])
-    else:
-        provider = supported_provider_for(instance.issuer, instance.provider)
+    provider = _provider_for_write(attrs, instance)
     attrs["provider"] = provider.key
     raw_conditions = attrs["conditions"] if "conditions" in attrs else getattr(instance, "conditions", {})
     attrs["conditions"] = normalize_workload_conditions(raw_conditions, provider)
@@ -276,9 +344,6 @@ class WorkloadConditionsSerializerMixin(serializers.Serializer):
         help_text="How the provider names the subject, the subject name and each condition claim, for display."
     )
 
-    def validate_issuer(self, value: str) -> str:
-        return validate_supported_issuer(value)
-
     def validate_subject_name(self, value: str) -> str:
         return _validate_exact_value(value, FALLBACK_SUBJECT_NAME_LABEL)
 
@@ -292,6 +357,29 @@ class WorkloadConditionsSerializerMixin(serializers.Serializer):
 
 class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serializers.ModelSerializer):
     name = serializers.CharField(max_length=200, help_text="A name that says what the policy is for.")
+    issuer = serializers.CharField(
+        max_length=255,
+        help_text=(
+            "The OIDC issuer: a supported provider's issuer, or for a custom_oidc policy the HTTPS URL of your "
+            "own issuer, which must serve an OpenID Connect discovery document."
+        ),
+    )
+    provider = serializers.ChoiceField(
+        choices=WorkloadProviderKey.choices,
+        required=False,
+        help_text=(
+            "The workload provider. Set custom_oidc to trust your own OIDC issuer. Otherwise PostHog sets it from "
+            "the issuer. It can't change once the policy exists."
+        ),
+    )
+    subject_name = serializers.CharField(
+        max_length=255,
+        required=False,
+        help_text=(
+            "The workload's human-readable name, from the provider's subject name claim, for example a repository's "
+            "full name. Matched exactly. Required except for custom_oidc, where PostHog copies the subject."
+        ),
+    )
     scopes = CIScopeListField(
         help_text=(
             "The scopes every token minted under this policy carries. Scopes that manage credentials or access "
@@ -320,11 +408,16 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "provider", "claim_labels", "created_by", "created_at", "updated_at"]
+        read_only_fields = ["id", "claim_labels", "created_by", "created_at", "updated_at"]
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         attrs = validate_workload_trust_conditions(attrs, instance=self.instance)
         team = cast(Team, self.context["get_team"]())
+        is_custom = attrs.get("provider", getattr(self.instance, "provider", None)) == CUSTOM_OIDC.key
+        if is_custom:
+            self._check_custom_issuers_allowed(attrs, team)
+        elif self.instance is None and "subject_name" not in attrs:
+            raise serializers.ValidationError({"subject_name": "This field is required."})
         identity = {
             field: attrs.get(field, getattr(self.instance, field, None))
             for field in ("issuer", "subject", "conditions")
@@ -334,19 +427,132 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
             clash = clash.exclude(pk=self.instance.pk)
         if clash.exists():
             raise serializers.ValidationError(DUPLICATE_POLICY_MESSAGE)
+        # Last, because it fetches from the issuer. Any edit to what the policy trusts or grants fetches too, and
+        # so does enabling it, so a key the issuer removed stops verifying once the save succeeds.
+        reads_issuer = (
+            self.instance is None
+            or any(
+                attrs.get(field, getattr(self.instance, field)) != getattr(self.instance, field)
+                for field in ("issuer", "subject", "conditions", "scopes")
+            )
+            or (attrs.get("enabled") is True and not self.instance.enabled)
+        )
+        # The read follows the exchange, which checks the plan and the rollout for the policy's author, not for
+        # whoever saves it. When the exchange would refuse the issuer's tokens anyway, the save makes no outbound
+        # request, and the refresh reads the issuer once access returns.
+        author = self.instance.created_by if self.instance is not None else cast(User, self.context["request"].user)
+        if is_custom and reads_issuer and custom_issuer_policy_live(team, author):
+            try:
+                check_custom_issuer(
+                    cast(str, identity["issuer"]),
+                    organization_id=str(team.organization_id),
+                    policy_id=str(self.instance.pk) if self.instance is not None else None,
+                )
+            except CustomIssuerError as e:
+                raise serializers.ValidationError({"issuer": str(e)})
         attrs["team"] = team
         return attrs
 
+    def _check_custom_issuers_allowed(self, attrs: dict[str, Any], team: Team) -> None:
+        """Adding a custom issuer policy, or changing what it trusts, needs the plan feature and the rollout
+        flag. Renaming, enabling, disabling and changing scopes stay possible without them, and the exchange
+        refuses every custom issuer token once the plan lacks the feature."""
+        attrs["subject_name"] = attrs.get("subject", getattr(self.instance, "subject", None))
+        # The form sends every field on an edit, so a field counts as changed only when its value differs.
+        if self.instance is not None and all(
+            attrs.get(field, getattr(self.instance, field)) == getattr(self.instance, field)
+            for field in ("issuer", "subject", "conditions")
+        ):
+            return
+        user = cast(User, self.context["request"].user)
+        reason = custom_issuers_unavailable_reason(team, str(user.distinct_id))
+        if reason:
+            raise serializers.ValidationError({"provider": reason})
+        subject = str(attrs.get("subject", getattr(self.instance, "subject", "")) or "")
+        conditions = attrs.get("conditions", getattr(self.instance, "conditions", None)) or {}
+        if not conditions:
+            raise serializers.ValidationError({"conditions": CUSTOM_ISSUER_CONDITION_MESSAGE})
+        for prefix, provider in PATH_SUBJECT_PROVIDERS:
+            # A subject template can put other claims first, so the path counts wherever a segment starts it.
+            if f":{prefix}" not in f":{subject}":
+                continue
+            id_claim = provider.subject_claim.name
+            if id_claim not in conditions:
+                raise serializers.ValidationError(
+                    {
+                        "conditions": "This subject names a project or repository by its path, which someone else "
+                        f"can take over after a rename. Add a {id_claim} condition with its ID."
+                    }
+                )
+            job_claim = provider.subject_also_in_claim
+            if job_claim is not None and conditions.get(job_claim) != conditions[id_claim]:
+                raise serializers.ValidationError(
+                    {
+                        "conditions": f"Add a {job_claim} condition with the same ID as {id_claim}. In a merge "
+                        f"request pipeline, {id_claim} names the merge request's source project, which can differ "
+                        "from the project the job runs in."
+                    }
+                )
+            validate_condition_companions(conditions, provider)
+
+    def _hold_issuer_quota(self, validated_data: dict[str, Any]) -> None:
+        """Check the organization's issuer limit and the per-subject policy limit with its row locked, so two saves
+        can't both pass them. Runs on every save that leaves the policy enabled, re-enabling included."""
+        instance = self.instance
+        if validated_data.get("provider", getattr(instance, "provider", None)) != CUSTOM_OIDC.key:
+            return
+        if not validated_data.get("enabled", getattr(instance, "enabled", True)):
+            return
+        team = cast(Team, validated_data["team"])
+        Organization.objects.only("id").select_for_update(no_key=True).filter(pk=team.organization_id).first()
+        issuer = cast(str, validated_data.get("issuer", getattr(instance, "issuer", None)))
+        try:
+            check_issuer_quota(
+                issuer,
+                organization_id=str(team.organization_id),
+                policy_id=str(instance.pk) if instance is not None else None,
+            )
+        except CustomIssuerError as e:
+            raise serializers.ValidationError({"issuer": str(e)})
+        subject = validated_data.get("subject", getattr(instance, "subject", None))
+        same_subject = WorkloadTrustPolicy.objects.for_team(team.id).filter(
+            provider=CUSTOM_OIDC.key, issuer=issuer, subject=subject, enabled=True
+        )
+        if instance is not None:
+            same_subject = same_subject.exclude(pk=instance.pk)
+        if same_subject.count() >= MAX_CUSTOM_POLICIES_PER_SUBJECT:
+            raise serializers.ValidationError(
+                {
+                    "subject": f"This project already has {MAX_CUSTOM_POLICIES_PER_SUBJECT} enabled policies for "
+                    "this subject from this issuer, the most it can. Turn one off, then save again."
+                }
+            )
+
     def create(self, validated_data: dict[str, Any]) -> WorkloadTrustPolicy:
         try:
-            return super().create(validated_data)
+            with transaction.atomic():
+                self._hold_issuer_quota(validated_data)
+                return super().create(validated_data)
         except IntegrityError:
             # Two writes with the same conditions can both pass the check in `validate`.
             raise serializers.ValidationError(DUPLICATE_POLICY_MESSAGE)
 
     def update(self, instance: WorkloadTrustPolicy, validated_data: dict[str, Any]) -> WorkloadTrustPolicy:
         try:
-            return super().update(instance, validated_data)
+            with transaction.atomic():
+                # A custom issuer save fetches before it writes. Writing the instance loaded before the fetch would
+                # undo another admin's disable, delete or narrowing that landed meanwhile.
+                current = (
+                    WorkloadTrustPolicy.objects.unscoped()
+                    .select_for_update()
+                    .filter(pk=instance.pk)
+                    .values_list(*CONCURRENT_EDIT_FIELDS)
+                    .first()
+                )
+                if current != tuple(getattr(instance, field) for field in CONCURRENT_EDIT_FIELDS):
+                    raise serializers.ValidationError(CHANGED_WHILE_SAVING_MESSAGE)
+                self._hold_issuer_quota(validated_data)
+                return super().update(instance, validated_data)
         except IntegrityError:
             raise serializers.ValidationError(DUPLICATE_POLICY_MESSAGE)
 
@@ -424,6 +630,13 @@ class WorkloadProviderSerializer(serializers.Serializer):
     setup_snippet = serializers.SerializerMethodField(
         help_text="The CI config a job needs to get a token for PostHog, empty when the provider has none."
     )
+    free_condition_claims = serializers.BooleanField(
+        help_text="Whether a policy can require any claim of the token by name, instead of only condition_claims."
+    )
+    max_token_lifetime_seconds = serializers.IntegerField(
+        allow_null=True,
+        help_text="The longest a token may live from iat to exp, or null when the provider sets no limit.",
+    )
 
     def get_can_resolve_subject(self, provider: WorkloadProvider) -> bool:
         return provider.resolve_subject is not None
@@ -447,6 +660,12 @@ class WorkloadJobSettingsSerializer(serializers.Serializer):
 
 class WorkloadProvidersResponseSerializer(serializers.Serializer):
     supported = WorkloadProviderSerializer(many=True, help_text="Providers a policy can trust.")
+    custom_issuer = WorkloadProviderSerializer(
+        help_text=(
+            "How a policy that trusts your own OIDC issuer works: its subject claim and its conditions. The issuer "
+            "is empty, because each such policy names its own. Needs a plan that includes custom OIDC issuers."
+        )
+    )
     job_settings = WorkloadJobSettingsSerializer(
         help_text="Where a job's host and project come from: posthog.json first, or HOG_HOST and HOG_PROJECT_ID."
     )
@@ -469,6 +688,7 @@ def workload_providers_data(project_id: int) -> ReturnDict:
     host = workload_site_url()
     payload = {
         "supported": get_supported_workload_providers(),
+        "custom_issuer": CUSTOM_OIDC,
         "job_settings": {"host": host, "project_id": project_id, "host_in_posthog_json": host in POSTHOG_JSON_HOSTS},
         "grantable_scopes": sorted(grantable),
         "risky_scopes": {scope: warning for scope, warning in RISKY_SCOPE_WARNINGS.items() if scope in grantable},

@@ -1,6 +1,7 @@
 import type { WorkloadProviderApi } from '~/generated/core/api.schemas'
 
 import {
+    conditionLabel,
     CUSTOM_CONDITION,
     conditionsError,
     conditionsFromRows,
@@ -56,6 +57,8 @@ const PROVIDER = {
     default_presets: ['branch_push'],
     subject_lookup_conditions: {},
     setup_snippet: 'HOG_HOST: {host}',
+    free_condition_claims: false,
+    max_token_lifetime_seconds: null,
 } as WorkloadProviderApi
 
 describe('workload condition presets', () => {
@@ -154,5 +157,46 @@ describe('workload condition presets', () => {
         } as WorkloadProviderApi
 
         expect(conditionsError(conditions, provider)).toEqual(expected)
+    })
+})
+
+describe('conditionsFromRows with free claims', () => {
+    it.each(['constructor', 'toString'])('keeps a claim named %s, which plain objects inherit', (claim) => {
+        const rows: WorkloadConditionRow[] = [{ preset: CUSTOM_CONDITION, claim, value: 'production' }]
+
+        expect(conditionsFromRows(rows, null)).toEqual({ conditions: { [claim]: 'production' } })
+    })
+
+    it.each<[string, WorkloadConditionRow]>([
+        ['a claim without a value', { preset: CUSTOM_CONDITION, claim: 'environment', value: ' ' }],
+        ['a value without a claim', { preset: CUSTOM_CONDITION, claim: '', value: 'production' }],
+    ])('refuses %s rather than dropping the row', (_name, row) => {
+        expect(conditionsFromRows([row], null).conflict).toBe(
+            'Fill in both the claim and its value, or remove the condition.'
+        )
+    })
+
+    it('asks a custom issuer policy for at least one condition', () => {
+        const provider = { ...PROVIDER, free_condition_claims: true, condition_claims: [] } as WorkloadProviderApi
+
+        expect(conditionsError({}, provider)).toMatch(/^Add at least one condition\./)
+        expect(conditionsError({ 'https://acme.example.com/env': 'production' }, provider)).toBeUndefined()
+    })
+
+    it('refuses a claim named __proto__ rather than dropping it', () => {
+        const rows: WorkloadConditionRow[] = [{ preset: CUSTOM_CONDITION, claim: '__proto__', value: 'production' }]
+
+        expect(conditionsFromRows(rows, null).conflict).toBe("A condition can't use a claim named __proto__.")
+    })
+})
+
+describe('conditionLabel', () => {
+    it.each([
+        ['a labelled claim', { env: 'Environment' }, 'env', 'Environment'],
+        ['an unlabelled claim', {}, 'env', 'env'],
+        ['a claim named like an Object property', {}, 'constructor', 'constructor'],
+        ['a claim named __proto__', {}, '__proto__', '__proto__'],
+    ])('shows %s as text', (_name, labels: Record<string, string>, claim, expected) => {
+        expect(conditionLabel(labels, claim)).toBe(expected)
     })
 })
