@@ -170,7 +170,8 @@ The pod's memory limit must hold the Flight process, each forkserver and `CONNEC
 4. The Flight process sends SIGTERM to each forkserver. A forkserver stops taking calls, waits for its children, and exits.
 5. The Flight process exits with 0.
 
-Set `terminationGracePeriodSeconds` to about the longest action hard cap + 30 seconds (140 today), so that Kubernetes does not kill a draining pod.
+After the drain, the forkservers and the Flight server get up to 5 seconds each to stop, 10 seconds in total.
+Set `terminationGracePeriodSeconds` to at least `CONNECTOR_GATEWAY_DRAIN_SECONDS` + 10 seconds (125 with the default), so that Kubernetes does not kill a draining pod.
 When a forkserver dies, the worker drains and exits with 1, so Kubernetes restarts the container.
 
 ## Layout
@@ -217,7 +218,7 @@ python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://12
 | `CONNECTOR_GATEWAY_HTTP_HOST`                | `0.0.0.0`       | The probe server's bind address                                                                                            |
 | `CONNECTOR_GATEWAY_HTTP_PORT`                | `8001`          | The probe server's port                                                                                                    |
 | `CONNECTOR_GATEWAY_CAPACITY`                 | `4`             | Calls that run at the same time. A call over the limit fails with gRPC `UNAVAILABLE` and `connector-gateway-refused:busy`. |
-| `CONNECTOR_GATEWAY_DRAIN_SECONDS`            | `110`           | How long the worker waits for calls in flight after SIGTERM. The default is the longest action hard cap.                   |
+| `CONNECTOR_GATEWAY_DRAIN_SECONDS`            | `115`           | How long the worker waits for calls in flight after SIGTERM. The default is the longest action hard cap + 5 seconds.       |
 | `CONNECTOR_GATEWAY_TLS_CERT_FILE`            | none            | The listener's PEM certificate chain. With the key, the listener serves TLS. Without both, it serves plaintext gRPC.       |
 | `CONNECTOR_GATEWAY_TLS_KEY_FILE`             | none            | The listener's PEM private key. Required with the certificate.                                                             |
 | `CONNECTOR_GATEWAY_TLS_CLIENT_CA_FILE`       | none            | When set, require a client certificate signed by this CA.                                                                  |

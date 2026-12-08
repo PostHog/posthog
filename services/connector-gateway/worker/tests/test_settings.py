@@ -2,7 +2,7 @@ import pytest
 
 from products.warehouse_sources.backend.facade.connector_gateway import ACTIONS
 
-from ..settings import SettingsError, WorkerSettings
+from ..settings import DRAIN_MARGIN_SECONDS, SettingsError, WorkerSettings
 
 TLS_ENV = {
     "CONNECTOR_GATEWAY_JWT_SECRETS": "key",
@@ -71,8 +71,9 @@ def test_from_env_defaults(warmups: str | None, expected: tuple[str, ...]) -> No
     assert settings.warmups == expected
     # Plaintext gRPC unless the TLS files are set.
     assert not settings.tls_enabled
-    # Draining waits for the longest deadline that any action accepts.
-    assert settings.drain_seconds == max(spec.max_timeout_seconds for spec in ACTIONS.values())
+    # Draining waits for the longest deadline that any action accepts, plus the margin for the kill and the answer.
+    assert settings.drain_seconds == max(spec.max_timeout_seconds for spec in ACTIONS.values()) + DRAIN_MARGIN_SECONDS
+    assert settings.drain_seconds == 115
 
 
 KEYS_ENV = {"CONNECTOR_GATEWAY_JWT_SECRETS": "key"}
