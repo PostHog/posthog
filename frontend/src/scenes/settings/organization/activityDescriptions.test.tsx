@@ -98,7 +98,13 @@ describe('organizationActivityDescriber', () => {
             detail: {
                 ...logItem.detail,
                 changes: [
-                    { type: 'OrganizationMembership', action: 'changed', field: 'name', before: 'CI', after: 'Deploy' },
+                    {
+                        type: ActivityScope.ORGANIZATION_MEMBERSHIP,
+                        action: 'changed',
+                        field: 'name',
+                        before: 'CI',
+                        after: 'Deploy',
+                    },
                 ],
             },
         })

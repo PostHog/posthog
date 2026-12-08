@@ -325,7 +325,6 @@ class ServiceAccountViewSet(
         return Response(self.get_serializer(membership).data, status=status.HTTP_201_CREATED)
 
     @validated_request(ServiceAccountWriteSerializer, responses={200: ServiceAccountSerializer})
-    @transaction.atomic
     def partial_update(self, request: ValidatedRequest, **kwargs) -> Response:
         membership = self.get_object()
         previous_name = membership.user.first_name
