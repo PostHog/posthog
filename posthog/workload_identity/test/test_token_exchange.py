@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from oauth2_provider.utils import jwk_from_pem
 from parameterized import parameterized
+from prometheus_client import REGISTRY
 from rest_framework import status
 
 from posthog.auth import WorkloadAccessTokenAuthentication
@@ -664,6 +665,10 @@ def _custom_token(*, key_pem: str = _PROVIDER_KEY_PEM, kid: str = _PROVIDER_KEY_
     return jwt.encode(claims, key_pem, algorithm="RS256", headers={"kid": kid})
 
 
+def _sample(name: str, **labels: str) -> float:
+    return REGISTRY.get_sample_value(name, labels) or 0.0
+
+
 def _blocked_host(*, host_not_found: bool) -> JSONDocumentRejectedError:
     """What the document fetcher raises when the SSRF check can't resolve the host."""
     error = JSONDocumentRejectedError("The issuer's discovery document host name does not resolve")
@@ -870,11 +875,17 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
         self, _name: str, document: str, error: Exception, still_verifies: bool
     ) -> None:
         (self.discovery if document == "discovery" else self.keys_fetch).side_effect = error
+        outcome = "no_answer" if still_verifies else "refused"
+        refreshes_before = _sample("posthog_workload_custom_issuer_refresh_total", outcome=outcome)
+        keyless_before = _sample("posthog_workload_custom_issuer_exchange_without_keys_total", reason="no_keys")
 
         refresh_workload_custom_issuers()
         response = self._exchange(_custom_token())
 
         assert (response.status_code == status.HTTP_200_OK) == still_verifies, response.json()
+        assert _sample("posthog_workload_custom_issuer_refresh_total", outcome=outcome) == refreshes_before + 1
+        keyless = _sample("posthog_workload_custom_issuer_exchange_without_keys_total", reason="no_keys")
+        assert keyless == keyless_before + (0 if still_verifies else 1)
 
     def test_a_claim_name_postgres_cant_store_stays_out_of_the_policy_lookup(self) -> None:
         response = self._exchange(_custom_token(**{"note\x00": "x"}))

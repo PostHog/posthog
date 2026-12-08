@@ -1999,12 +1999,19 @@ def star_default_products_for_new_team(team_id: int) -> None:
     logger.info("star_default_products_for_new_team: Completed", team_id=team_id)
 
 
-@shared_task(ignore_result=True)
-def refresh_workload_custom_issuers() -> None:
+# PushGatewayTask pushes the time of the last successful run, which an alert can watch to see that the refresh stopped.
+@shared_task(bind=True, base=PushGatewayTask, ignore_result=True)
+def refresh_workload_custom_issuers(self: PushGatewayTask) -> None:
     from posthog.workload_identity.custom_issuer import REFRESH_INTERVAL_SECONDS, trusted_custom_issuers
 
+    issuers = trusted_custom_issuers()
+    Gauge(
+        "posthog_workload_custom_issuers_trusted",
+        "Custom OIDC issuers that a live, enabled trust policy trusts, which each refresh reads.",
+        registry=self.metrics_registry,
+    ).set(len(issuers))
     # One task per issuer, so a slow issuer delays only its own read, not every other organization's.
-    for issuer in trusted_custom_issuers():
+    for issuer in issuers:
         refresh_workload_custom_issuer.apply_async((issuer,), expires=REFRESH_INTERVAL_SECONDS)
 
 

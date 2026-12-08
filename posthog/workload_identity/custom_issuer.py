@@ -17,6 +17,7 @@ from django.core.cache import cache
 from django.db.models import QuerySet
 
 import structlog
+from prometheus_client import Counter
 
 from posthog.constants import AvailableFeature
 from posthog.models import Team, User
@@ -61,6 +62,20 @@ _SAVE_READS_PREFIX = "workload_custom_issuer_save_reads:"
 MAX_ISSUERS_PER_ORGANIZATION = 10
 
 logger = structlog.get_logger(__name__)
+
+# No issuer label, because each organization picks its own issuer URLs. The refresh_failed log names the issuer.
+REFRESH_OUTCOME_COUNTER = Counter(
+    "posthog_workload_custom_issuer_refresh_total",
+    "Reads of a trusted custom OIDC issuer by the refresh job. no_answer keeps the cached keys, refused drops them, "
+    "and busy means another read of the issuer was running.",
+    labelnames=["outcome"],
+)
+EXCHANGE_WITHOUT_KEYS_COUNTER = Counter(
+    "posthog_workload_custom_issuer_exchange_without_keys_total",
+    "Token exchanges for a trusted custom OIDC issuer that had no keys to verify with. not_read means no read is "
+    "cached, and no_keys means the last read refused the issuer's documents or found no keys.",
+    labelnames=["reason"],
+)
 
 
 class CustomIssuerError(Exception):
@@ -290,9 +305,12 @@ def refresh_custom_issuer(issuer: str) -> None:
     if not _issuer_is_trusted(issuer):
         return
     try:
-        _read_issuer(issuer)
+        entry = _read_issuer(issuer)
     except CustomIssuerError as e:
+        REFRESH_OUTCOME_COUNTER.labels(outcome="no_answer" if e.transient else "refused").inc()
         logger.warning("workload_custom_issuer_refresh_failed", issuer=issuer, error=str(e))
+        return
+    REFRESH_OUTCOME_COUNTER.labels(outcome="busy" if entry is None else "ok").inc()
 
 
 def _cached_issuer(issuer: str) -> dict | None:
@@ -350,5 +368,8 @@ def custom_issuer_provider_for(team: Team, issuer: str) -> WorkloadProvider | No
     if not trusted:
         return None
     if cached is None:
+        EXCHANGE_WITHOUT_KEYS_COUNTER.labels(reason="not_read").inc()
         raise CustomIssuerError("PostHog hasn't read this issuer's signing keys yet.")
+    if not cached["jwks"]["keys"]:
+        EXCHANGE_WITHOUT_KEYS_COUNTER.labels(reason="no_keys").inc()
     return custom_oidc_provider(issuer, cached["jwks_uri"], cached["jwks"])
