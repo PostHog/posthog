@@ -201,8 +201,8 @@ export function AccountMenu({ trigger, ...props }: AccountMenuProps): JSX.Elemen
                     <DropdownMenuItem asChild>
                         <ButtonPrimitive
                             onClick={() => {
-                                showInviteModal()
-                                reportInviteMembersButtonClicked()
+                                showInviteModal('account_menu')
+                                reportInviteMembersButtonClicked('account_menu')
                             }}
                             menuItem
                             tooltip="Invite members"

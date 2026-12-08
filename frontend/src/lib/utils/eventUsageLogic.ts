@@ -8,6 +8,7 @@ import type {
     IntegrationStateMismatchDetails,
 } from 'lib/integrations/utils'
 import { TimeToSeeDataPayload } from 'lib/internalMetrics'
+import type { InviteSource } from 'lib/logic/inviteLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { objectClean } from 'lib/utils/objects'
 import { retryImport } from 'lib/utils/retryImport'
@@ -1230,8 +1231,8 @@ export interface eventUsageLogicActions {
         details: IntegrationStateMismatchDetails
         kind: string
     }
-    reportInviteMembersButtonClicked: () => {
-        value: true
+    reportInviteMembersButtonClicked: (source: InviteSource) => {
+        source: InviteSource
     }
     reportMCPHintShown: (surfaceKey: string) => {
         surfaceKey: string
@@ -1722,7 +1723,7 @@ export const eventUsageLogic = kea<eventUsageLogicType>([
             restoredCount,
             failedCount,
         }),
-        reportInviteMembersButtonClicked: true,
+        reportInviteMembersButtonClicked: (source: InviteSource) => ({ source }),
         reportAxisUnitsChanged: (properties: Record<string, any>) => ({ ...properties }),
         reportFlagsCodeExampleInteraction: (optionType: string) => ({
             optionType,
@@ -2336,8 +2337,8 @@ export const eventUsageLogic = kea<eventUsageLogicType>([
                 failed_count: failedCount,
             })
         },
-        reportInviteMembersButtonClicked: () => {
-            posthog.capture('invite members button clicked')
+        reportInviteMembersButtonClicked: ({ source }) => {
+            posthog.capture('invite members button clicked', { invite_source: source })
         },
         reportResourceAccessLevelUpdated: ({ resourceType, roleName, accessLevel }) => {
             posthog.capture('resource access level updated', {

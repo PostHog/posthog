@@ -153,7 +153,7 @@ export function Invites(): JSX.Element {
         return (
             <QuillInvites
                 emailServiceAvailable={!!preflight?.email_service_available}
-                onInvite={showInviteModal}
+                onInvite={() => showInviteModal('org_settings')}
                 inviteDisabledReason={userCannotInvite ? "You can't invite other members or view invites" : undefined}
             />
         )
@@ -165,7 +165,7 @@ export function Invites(): JSX.Element {
             <InvitesTable />
             <LemonButton
                 type="primary"
-                onClick={showInviteModal}
+                onClick={() => showInviteModal('org_settings')}
                 data-attr="invite-teammate-button"
                 disabledReason={userCannotInvite && "You can't invite other members or view invites"}
             >

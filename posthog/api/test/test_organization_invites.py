@@ -17,6 +17,7 @@ from django.utils.timezone import now
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.api.organization_invite import parse_invite_source
 from posthog.constants import AvailableFeature
 from posthog.invite_analytics import invite_distinct_id
 from posthog.models import User
@@ -698,7 +699,7 @@ class TestOrganizationInvitesAPI(APIBaseTest):
 
         with self.settings(EMAIL_ENABLED=True, SITE_URL="http://test.posthog.com"):
             response = self.client.post(
-                "/api/organizations/@current/invites/bulk/",
+                "/api/organizations/@current/invites/bulk/?source=dashboard_sharing&access_configured=false",
                 payload,
                 format="json",
                 headers={"X-Posthog-Session-Id": "123", "Referer": "http://test.posthog.com/my-url"},
@@ -733,6 +734,8 @@ class TestOrganizationInvitesAPI(APIBaseTest):
                 "email_available": True,
                 "$session_id": "123",
                 "$current_url": "http://test.posthog.com/my-url",
+                "invite_source": "dashboard_sharing",
+                "invite_access_configured": False,
             },
             groups={
                 "instance": ANY,
@@ -740,6 +743,10 @@ class TestOrganizationInvitesAPI(APIBaseTest):
                 "project": str(self.team.uuid),
             },
         )
+
+        team_member_invited = next(c for c in mock_capture.call_args_list if c.kwargs["event"] == "team member invited")
+        self.assertEqual(team_member_invited.kwargs["properties"]["invite_source"], "dashboard_sharing")
+        self.assertIs(team_member_invited.kwargs["properties"]["invite_access_configured"], False)
 
         # Assert capture call for invitee
         mock_capture.assert_any_call(
@@ -754,6 +761,17 @@ class TestOrganizationInvitesAPI(APIBaseTest):
             },
             groups={"instance": ANY, "organization": str(self.team.organization_id)},
         )
+
+    @parameterized.expand(
+        [
+            ("snake_case_key", "dashboard_sharing", "dashboard_sharing"),
+            ("free_text", "Dashboard sharing!", None),
+            ("too_long", "a" * 65, None),
+            ("missing", None, None),
+        ]
+    )
+    def test_parse_invite_source(self, _name, source, expected):
+        self.assertEqual(parse_invite_source(source), expected)
 
     def test_maximum_20_invites_per_request(self):
         count = OrganizationInvite.objects.count()
