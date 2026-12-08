@@ -193,6 +193,7 @@ describe('Hog Inputs', () => {
                 'memory',
                 'output',
                 'parse_length',
+                'tag_budget',
                 'time',
             ])
         })

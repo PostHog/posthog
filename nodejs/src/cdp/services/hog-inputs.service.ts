@@ -208,7 +208,9 @@ export class HogInputsService {
             let inputsResult = await _formatInput(
                 input,
                 key,
-                emailInputSchema && emailInput && key === emailInputSchema.key ? 'off' : undefined
+                emailInputSchema && emailInput && key === emailInputSchema.key && input === emailInput
+                    ? 'off'
+                    : undefined
             )
 
             // Safety net: coerce string results to booleans for boolean schema fields.
