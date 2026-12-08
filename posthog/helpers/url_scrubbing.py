@@ -67,7 +67,6 @@ _ASSIGNMENT = re.compile(
 _CREDENTIAL_VALUE = re.compile(rf"(?P<scheme>(?i:bearer|basic|token|digest)\s++)?+{_VALUE}")
 _SECOND_WORD = re.compile(rf"[ \t]++({_VALUE})")
 _SCHEME_WORD = re.compile(r"(?i:bearer|basic|token|digest)\Z")
-# A scheme word followed by `name:` or `name=` has no credential after it.
 _FIELD_START = re.compile(r"\s++[\w.-]++[:=]")
 _AMBIGUOUS_PARAM = re.compile(rf"{_PARAM_START}((?i:{_AMBIGUOUS_NAMES})(?:=|%3[Dd])){_VALUE}")
 _BEARER = re.compile(rf"({_WORD_START}(?i:bearer)(?:\s++|%20|\+))([A-Za-z0-9._~+/=%-]{{16,}}+)")
