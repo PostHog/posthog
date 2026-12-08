@@ -430,6 +430,14 @@ class TestCertificationAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert [row["id"] for row in response.json()["results"]] == [str(readable.id)]
 
+    def test_a_member_cannot_certify_the_backing_table_of_a_view_they_cannot_read(self) -> None:
+        backing_table = self._unreadable_target("backing_table_of_view")["table"]
+
+        response = self.client.post(self.url, {"table_id": str(backing_table.id)}, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert not TableCertification.objects.for_team(self.team.id).exists()
+
     @parameterized.expand([("certify", "post"), ("deprecate", "post"), ("destroy", "delete")])
     def test_a_member_cannot_review_a_certification_of_a_target_they_cannot_read(
         self, review_action: str, method: str

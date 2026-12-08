@@ -148,7 +148,10 @@ def _certifications_group(
 
 
 def build_team_pending_review(
-    team: Team, sample_size: int = DEFAULT_SAMPLE_SIZE, new_since: datetime | None = None
+    team: Team,
+    sample_size: int = DEFAULT_SAMPLE_SIZE,
+    new_since: datetime | None = None,
+    user_access_control: UserAccessControl | None = None,
 ) -> TeamPendingReview | None:
     """What a team still has to review, or None when every queue is empty.
 
@@ -158,8 +161,8 @@ def build_team_pending_review(
         group
         for group in (
             _metrics_group(_proposed_metrics(team), sample_size, new_since),
-            _relationships_group(_proposed_relationships(team), sample_size, new_since),
-            _certifications_group(_proposed_certifications(team), sample_size, new_since),
+            _relationships_group(_proposed_relationships(team, user_access_control), sample_size, new_since),
+            _certifications_group(_proposed_certifications(team, user_access_control), sample_size, new_since),
         )
         if group.count
     ]

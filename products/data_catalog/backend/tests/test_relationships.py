@@ -270,11 +270,17 @@ class TestRelationshipAPI(APIBaseTest):
         assert [row["id"] for row in response.json()["results"]] == [str(matches[status_filter].id)]
 
     def _unreadable_target_name(self, target: str) -> str:
-        if target == "model_alias":
+        if target in ("model_alias", "backing_table"):
             view = DataWarehouseSavedQuery.objects.create(
                 team=self.team, name="revenue", query={"kind": "HogQLQuery", "query": "select 1"}, columns=_COLUMNS
             )
             resource, resource_id, name = "warehouse_view", view.id, "models.revenue"
+            if target == "backing_table":
+                view.table = DataWarehouseTable.objects.create(
+                    team=self.team, name="orders_storage", format="Parquet", url_pattern="s3://bucket/y"
+                )
+                view.save()
+                name = "orders_storage"
         else:
             table = DataWarehouseTable.objects.create(
                 team=self.team,
@@ -303,6 +309,7 @@ class TestRelationshipAPI(APIBaseTest):
             ("joining_table_name", "table"),
             ("joining_table_name", "model_alias"),
             ("joining_table_name", "deleted_table"),
+            ("joining_table_name", "backing_table"),
         ]
     )
     def test_list_hides_a_proposal_naming_a_target_the_member_cannot_read(self, denied_side: str, target: str) -> None:

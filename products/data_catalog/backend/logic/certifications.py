@@ -74,6 +74,25 @@ def _visible_targets(
     return [target for target in targets if uac.check_access_level_for_object(target, "viewer")]
 
 
+def _readable_tables(
+    uac: Optional[UserAccessControl], team: Team, tables: list[DataWarehouseTable]
+) -> list[DataWarehouseTable]:
+    tables = _visible_targets(uac, team, tables, "warehouse_table")
+    if uac is None or not tables:
+        return tables
+    hidden = set(_backing_tables_of_unreadable_views(team, uac).filter(table_id__in=[table.id for table in tables]))
+    return [table for table in tables if table.id not in hidden]
+
+
+def _backing_tables_of_unreadable_views(team: Team, uac: UserAccessControl) -> QuerySet:
+    return (
+        DataWarehouseSavedQuery.objects.filter(team_id=team.id, table__isnull=False)
+        .exclude(deleted=True)
+        .exclude(id__in=allowed_saved_query_ids(team.id, uac))
+        .values_list("table_id", flat=True)
+    )
+
+
 def _resolve_table(
     team: Team, uac: Optional[UserAccessControl], table_id: str | UUID | None, table_name: str | None
 ) -> DataWarehouseTable:
@@ -82,7 +101,7 @@ def _resolve_table(
     live = DataWarehouseTable.raw_objects.queryable().filter(team_id=team.id).select_related("external_data_source")
     if table_id:
         table = live.filter(id=table_id).first()
-        if table is None or not _visible_targets(uac, team, [table], "warehouse_table"):
+        if table is None or not _readable_tables(uac, team, [table]):
             raise ValidationError({"table_id": "Table not found."})
         return table
     matches = list(live.filter(name=table_name).defer("columns"))
@@ -93,7 +112,7 @@ def _resolve_table(
             for table in live.exclude(name=table_name).filter(name__iendswith=suffix).defer("columns")
             if get_data_warehouse_table_name(table.external_data_source, table.name) == table_name
         ]
-    matches = _visible_targets(uac, team, matches, "warehouse_table")
+    matches = _readable_tables(uac, team, matches)
     if not matches:
         raise ValidationError({"table_name": f"No table named '{table_name}'."})
     if len(matches) > 1:
@@ -243,15 +262,10 @@ def certifications_for_team(
     )
     if user_access_control is None:
         return certifications
-    readable_views = allowed_saved_query_ids(team.id, user_access_control)
-    backing_tables_of_unreadable_views = (
-        DataWarehouseSavedQuery.objects.filter(team_id=team.id, table__isnull=False)
-        .exclude(deleted=True)
-        .exclude(id__in=readable_views)
-        .values("table_id")
-    )
     return (
         certifications.exclude(table_id__in=denied_table_ids(team.id, user_access_control))
-        .exclude(table_id__in=backing_tables_of_unreadable_views)
-        .filter(Q(saved_query_id__isnull=True) | Q(saved_query_id__in=readable_views))
+        .exclude(table_id__in=_backing_tables_of_unreadable_views(team, user_access_control))
+        .filter(
+            Q(saved_query_id__isnull=True) | Q(saved_query_id__in=allowed_saved_query_ids(team.id, user_access_control))
+        )
     )

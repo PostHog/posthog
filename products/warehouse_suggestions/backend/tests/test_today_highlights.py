@@ -14,13 +14,16 @@ from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
 from posthog.models import User
+from posthog.test.warehouse_access import deny_warehouse_object_to_member
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.data_catalog.backend.facade.api import PendingGroup, PendingKind, TeamPendingReview
+from products.data_catalog.backend.facade.models import RelationshipProposal, TableCertification
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.highlights.backend.facade.contracts import HighlightContext
 from products.highlights.backend.facade.enums import HighlightLabel
 from products.today.backend.facade.testing import highlight_context
+from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 from products.warehouse_suggestions.backend import today_highlights
 from products.warehouse_suggestions.backend.facade.contracts import SuggestionDraft
 from products.warehouse_suggestions.backend.facade.enums import WarehouseSuggestionKind, WarehouseSuggestionStatus
@@ -232,6 +235,28 @@ class TestModelSuggestionsHighlight(BaseTest):
             found = today_highlights.find_catalog_approvals(self._context())
 
         assert [item.title for item in found.items] == ["1 certification waits for approval"]
+
+    def test_catalog_approvals_leave_out_reviews_of_a_table_the_viewer_cannot_read(self) -> None:
+        table = DataWarehouseTable.objects.create(
+            team=self.team, name="stripe_customers", format="Parquet", url_pattern="s3://bucket/x"
+        )
+        deny_warehouse_object_to_member(
+            self.organization, self.team, self.user, resource="warehouse_table", resource_id=str(table.id)
+        )
+        TableCertification.objects.unscoped().create(team=self.team, table=table)
+        RelationshipProposal.objects.unscoped().create(
+            team=self.team,
+            source_table_name="events",
+            source_table_key="distinct_id",
+            joining_table_name="persons",
+            joining_table_key="id",
+            field_name="linked_person",
+            undirected_fingerprint="fp_readable",
+        )
+
+        found = today_highlights.find_catalog_approvals(self._context())
+
+        assert [item.title for item in found.items] == ["1 relationship waits for approval"]
 
     def _context(self, scopes: frozenset[str] | None = None) -> HighlightContext:
         return highlight_context(team=self.team, user=self.user, today=date(2026, 10, 27), scopes=scopes)

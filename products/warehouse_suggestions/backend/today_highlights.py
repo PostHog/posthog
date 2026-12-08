@@ -65,7 +65,7 @@ def find_catalog_approvals(context: HighlightContext) -> HighlightFindings:
         return HighlightFindings()
     counts = context.guard(SUGGESTION_COUNT_GUARD, lambda: _catalog_open_counts(context), NO_OPEN_SUGGESTIONS)
     return HighlightFindings(
-        items=_assigned_to_viewer(CATALOG_SURFACE, counts) + _team_approvals(_pending_groups(context, counts))
+        items=_assigned_to_viewer(CATALOG_SURFACE, counts) + _team_approvals(_pending_groups(context, counts, access))
     )
 
 
@@ -137,8 +137,8 @@ def _row(
     )
 
 
-def _pending_groups(context: HighlightContext, counts: OpenCounts) -> list[PendingGroup]:
-    review = build_team_pending_review(context.team, sample_size=0)
+def _pending_groups(context: HighlightContext, counts: OpenCounts, access: UserAccessControl) -> list[PendingGroup]:
+    review = build_team_pending_review(context.team, sample_size=0, user_access_control=access)
     groups = list(review.groups) if review else []
     if counts.unassigned:
         groups.append(

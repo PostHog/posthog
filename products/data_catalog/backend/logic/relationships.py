@@ -324,7 +324,7 @@ def relationships_for_team(
 def _unreadable_target_names(team: Team, user_access_control: UserAccessControl) -> set[str]:
     return (
         denied_warehouse_names(team, user_access_control)
-        | _unreadable_model_aliases(team, user_access_control)
+        | _unreadable_view_names(team, user_access_control)
         | _deleted_denied_table_names(team, user_access_control)
     )
 
@@ -336,18 +336,18 @@ class _ViewRow:
     managed_viewset_id: UUID | None
 
 
-def _unreadable_model_aliases(team: Team, user_access_control: UserAccessControl) -> set[str]:
+def _unreadable_view_names(team: Team, user_access_control: UserAccessControl) -> set[str]:
     unreadable_views = (
         DataWarehouseSavedQuery.objects.filter(team_id=team.id)
         .exclude(deleted=True)
         .exclude(id__in=allowed_saved_query_ids(team.id, user_access_control))
-        .values_list("name", "origin", "managed_viewset_id")
+        .values_list("name", "origin", "managed_viewset_id", "table__name")
     )
-    return {
-        ".".join(chain)
-        for name, origin, managed_viewset_id in unreadable_views
-        if (chain := models_namespace_chain(_ViewRow(name=name, origin=origin, managed_viewset_id=managed_viewset_id)))
-    }
+    names: set[str] = set()
+    for name, origin, managed_viewset_id, backing_table_name in unreadable_views:
+        chain = models_namespace_chain(_ViewRow(name=name, origin=origin, managed_viewset_id=managed_viewset_id))
+        names.update(found for found in (name, backing_table_name, chain and ".".join(chain)) if found)
+    return names
 
 
 def _deleted_denied_table_names(team: Team, user_access_control: UserAccessControl) -> set[str]:
