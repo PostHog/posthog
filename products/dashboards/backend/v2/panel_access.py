@@ -73,9 +73,10 @@ class _GatedTile:
     key: str
 
 
-# Bytes of shared panel content walked for tiles that point at one. Many tiles can point at one large shared panel,
-# so without a cap a small document could cost far more than its own size.
-_MAX_REF_BYTES = 32 * 1024 * 1024
+# Bytes of panel content walked for all tiles. A panel nested in another is walked once per level, and many tiles can
+# point at one large shared panel, so without a cap a small document could cost far more than its own size.
+# The check runs while the board row is locked.
+_MAX_WALKED_BYTES = 8 * 1024 * 1024
 
 
 def _gated_panels(spec: Any, *, capped: bool = True) -> Counter[_GatedTile]:
@@ -96,7 +97,7 @@ def _gated_panels(spec: Any, *, capped: bool = True) -> Counter[_GatedTile]:
             panel_key = json.dumps(["panels", key, shared_digests[key][0]])
             found.update(_GatedTile(product=product, project=project, key=panel_key) for product, project in products)
     ref_products: dict[str, set[tuple[str, int | None]]] = {}
-    ref_bytes = 0
+    walked_bytes = 0
     # Tiles nest inside sections, so the whole document is walked.
     stack: list[Any] = [spec]
     while stack:
@@ -114,14 +115,16 @@ def _gated_panels(spec: Any, *, capped: bool = True) -> Counter[_GatedTile]:
             continue
         # A saved tile can point at a panel in the document's `panels` instead of carrying it.
         ref = panel.get("ref")
-        own_json = sha256(json.dumps(panel, sort_keys=True, default=str).encode()).hexdigest()
+        own_text = json.dumps(panel, sort_keys=True, default=str)
+        own_json = sha256(own_text.encode()).hexdigest()
+        walked_bytes += len(own_text)
+        if capped and walked_bytes > _MAX_WALKED_BYTES:
+            raise BoardSpecInvalid("The document nests or repeats panels too many times.")
         if isinstance(ref, str) and ref in shared_digests:
             digest, size = shared_digests[ref]
             memo_key = f"{digest}:{own_json}"
             if memo_key not in ref_products:
-                ref_bytes += size
-                if capped and ref_bytes > _MAX_REF_BYTES:
-                    raise BoardSpecInvalid("The document's tiles point at shared panels too many times.")
+                walked_bytes += size
                 ref_products[memo_key] = _panel_products({**shared[ref], **panel})
             products = ref_products[memo_key]
             tile_key = json.dumps(["tile", node.get("id"), own_json, digest])
