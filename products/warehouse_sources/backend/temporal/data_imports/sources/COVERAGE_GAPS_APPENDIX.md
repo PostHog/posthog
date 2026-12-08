@@ -5085,8 +5085,8 @@ Diffed against: <https://spec.speakeasy.com/dub/dub/dub-with-code-samples>
 - [x] `GET /analytics` — Dub's headline metric endpoint - clicks/leads/sales aggregated by timeseries, countries, cities, regions, continents, devices, browsers, os, referers, top_links, top_urls, trigger; none of these breakdown dimensions are reachable from the raw event tables today (high)
 - [x] `GET /partners/analytics` — per-partner clicks/leads/sales/earnings rollup, the core affiliate-program metric (medium)
 - [x] `GET /partners/applications` — pending partner applications for partner-acquisition funnel analysis (medium)
-- [ ] `GET /bounties/{bountyId}/submissions` — bounty submission records and their approval state (low)
-- [ ] `GET /links/count` — link counts grouped by domain/tag/folder/userId without paging all links (low)
+- [ ] `GET /bounties/{bountyId}/submissions` — bounty submission records and their approval state (low) Skipped: no endpoint lists bounties, so there are no bounty IDs to fan out over.
+- [ ] `GET /links/count` — link counts grouped by domain/tag/folder/userId without paging all links (low) Skipped: returns a count that the synced `links` table already gives.
 
 Note: api.dub.co/openapi.json 404s; the live spec is served from spec.speakeasy.com. Coverage of the object model (links, tags, folders, domains, customers, partners, commissions, payouts, and the three event types) is essentially complete - the gap is the aggregation layer.
 
@@ -10400,14 +10400,14 @@ Note: The help center is behind a Cloudflare challenge and returns 403 to curl, 
 
 ## NewsData — gaps
 
-Today (5): `archive`, `crypto`, `latest`, `market`, `sources`
+Today (7): `archive`, `crypto`, `crypto_count`, `latest`, `market`, `market_count`, `sources`
 
 Diffed against: <https://newsdata.io/llms.txt>
 
 - [x] `/api/1/market` — stock-market and financial news with ticker-symbol filtering - a distinct corpus from latest/crypto and the obvious peer of the crypto table already synced (high)
-- [ ] `/api/1/count` — pre-aggregated article counts per hour/day for a query, useful for coverage/share-of-voice trends without paging every article (low)
-- [ ] `/api/1/crypto/count` — same aggregation over the crypto corpus already synced (low)
-- [ ] `/api/1/market/count` — same aggregation over the market corpus (low)
+- [ ] `/api/1/count` — pre-aggregated article counts per hour/day for a query, useful for coverage/share-of-voice trends without paging every article (low) Skipped: the endpoint needs a content filter (`q`, `country`, `language` and similar) and the source has no filter inputs.
+- [x] `/api/1/crypto/count` — same aggregation over the crypto corpus already synced (low). Added as `crypto_count` (daily buckets, incremental on `dateTime`).
+- [x] `/api/1/market/count` — same aggregation over the market corpus (low). Added as `market_count` (daily buckets, incremental on `dateTime`).
 
 Note: newsdata.io/documentation is a client-rendered SPA that returns no endpoint text to curl; the vendor publishes a machine-readable llms.txt at the domain root which enumerates all 8 endpoints. PostHog covers 4 of 8. /news is documented as a legacy alias of /latest, so it is not a gap.
 
