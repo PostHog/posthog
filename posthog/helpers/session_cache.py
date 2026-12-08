@@ -7,6 +7,8 @@ from typing import Any, Optional
 from django.contrib.sessions.backends.base import SessionBase
 from django.core.cache import cache
 
+from posthog.session.keys import hashed_session_key
+
 
 class SessionCache:
     """
@@ -22,7 +24,9 @@ class SessionCache:
         self.session_key = session.session_key
 
     def _get_cache_key(self, key: str) -> str:
-        return f"{self.CACHE_KEY_PREFIX}:{self.session_key}:{key}"
+        # The cache key carries a digest of the session key, as the session table does.
+        session_part = hashed_session_key(self.session_key) if self.session_key else None
+        return f"{self.CACHE_KEY_PREFIX}:{session_part}:{key}"
 
     def set(
         self,

@@ -1028,7 +1028,7 @@ def post_login(sender, user, request: HttpRequest, **kwargs):
     # logout→re-login so the next request re-establishes from the real location instead of oscillating.
     # Only the security baseline is cleared (not last_activity, which is display-only).
     if request.session.session_key:
-        Session.objects.filter(session_key=request.session.session_key).update(
+        Session.objects.for_cookie_key(request.session.session_key).update(
             latitude=None, longitude=None, country_code=None, ua_signature=None, baseline_at=None
         )
 

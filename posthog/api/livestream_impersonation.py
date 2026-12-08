@@ -40,11 +40,16 @@ class LivestreamImpersonation:
 
     @classmethod
     def from_session(cls, session_key: str, user_id: int, impersonated_by_id: int) -> "LivestreamImpersonation | None":
-        session = (
-            Session.objects.using(router.db_for_write(Session))
-            .filter(session_key=session_key, expire_date__gt=timezone.now())
-            .first()
-        )
+        return cls._from_row(cls._live_rows().for_cookie_key(session_key).first(), user_id, impersonated_by_id)
+
+    @staticmethod
+    def _live_rows():
+        return Session.objects.using(router.db_for_write(Session)).filter(expire_date__gt=timezone.now())
+
+    @classmethod
+    def _from_row(
+        cls, session: Session | None, user_id: int, impersonated_by_id: int
+    ) -> "LivestreamImpersonation | None":
         if session is None:
             return None
         data = session.get_decoded()
@@ -83,7 +88,7 @@ class LivestreamImpersonation:
         return cls(
             impersonated_by_id=impersonated_by_id,
             source_type="session",
-            source_id=str(session_public_id(session_key)),
+            source_id=str(session_public_id(session.session_key)),
             expires_at=expires_at,
         )
 
@@ -120,9 +125,13 @@ class LivestreamImpersonation:
 
     def bind_session(self, session_key: str) -> bool:
         # Keep the login credential server-side; viewer claims carry only its opaque public reference.
+        # The cache holds the column value of the row, and `verify` reads the row back by it.
+        stored_key = self._live_rows().for_cookie_key(session_key).values_list("session_key", flat=True).first()
+        if stored_key is None:
+            return False
         cache_key = f"livestream_impersonation_session:{self.source_id}"
-        safe_cache_set(cache_key, session_key, timeout=int((self.expires_at - timezone.now()).total_seconds()))
-        return get_safe_cache(cache_key) == session_key
+        safe_cache_set(cache_key, stored_key, timeout=int((self.expires_at - timezone.now()).total_seconds()))
+        return get_safe_cache(cache_key) == stored_key
 
     @classmethod
     def verify(cls, claims: Mapping[str, object], user_id: int, impersonated_by_id: int) -> bool:
@@ -132,9 +141,9 @@ class LivestreamImpersonation:
         if claims.get("impersonation_source_type") == "oauth":
             return cls.from_oauth(source_id, user_id, impersonated_by_id) is not None
         if claims.get("impersonation_source_type") == "session":
-            session_key = get_safe_cache(f"livestream_impersonation_session:{source_id}")
-            if not isinstance(session_key, str):
+            stored_key = get_safe_cache(f"livestream_impersonation_session:{source_id}")
+            if not isinstance(stored_key, str):
                 return False
-            source = cls.from_session(session_key, user_id, impersonated_by_id)
+            source = cls._from_row(cls._live_rows().filter(session_key=stored_key).first(), user_id, impersonated_by_id)
             return source is not None and source.source_id == source_id
         return False

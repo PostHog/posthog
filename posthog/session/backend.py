@@ -1,5 +1,6 @@
 from typing import TYPE_CHECKING, Any, cast
 
+from django.conf import settings
 from django.contrib.auth import SESSION_KEY
 from django.contrib.sessions.backends.base import CreateError, UpdateError
 from django.contrib.sessions.backends.db import SessionStore as DBStore
@@ -8,6 +9,8 @@ from django.utils import timezone
 
 from asgiref.sync import sync_to_async
 from loginas.settings import USER_SESSION_FLAG
+
+from posthog.session.keys import hashed_session_key, is_hashed_stored_key, stored_key_candidates
 
 if TYPE_CHECKING:
     from posthog.session.models import Session
@@ -31,9 +34,15 @@ def _auth_user_id(data: dict[str, Any]) -> int | None:
 class SessionStore(DBStore):
     """Database session store that keeps `user_id` on the session row in sync with `_auth_user_id`.
 
-    The only behavioural change from Django's `db` store is that `user_id` is stamped on every save
-    and that updates touch only the session-owned columns, leaving middleware-written display
-    metadata intact.
+    It differs from Django's `db` store in two ways. `user_id` is stamped on every save, and updates
+    touch only the session-owned columns, leaving middleware-written display metadata intact. The
+    `session_key` column holds a hash of the cookie key (`posthog.session.keys`), while
+    `self.session_key` stays the cookie key, as Django and the cookie expect.
+
+    The store reads a row under the hash or under the cookie key itself, and saves a loaded row
+    under the column value it has. A new session gets a hashed row only when
+    `SESSION_STORE_HASHED_KEYS` is on. Until then every pod, also one on older code, finds every row.
+    `manage.py hash_session_keys` converts the rows that still hold the cookie key.
     """
 
     @classmethod
@@ -45,18 +54,60 @@ class SessionStore(DBStore):
     # Row this store loaded for the current request, or None when it never loaded one. Risk scoring
     # reads the baseline columns off it instead of issuing a second SELECT for a row already fetched.
     loaded_row: "Session | None" = None
+    # Cookie key that `loaded_row` was loaded for. `cycle_key` gives the store a new cookie key and
+    # leaves `loaded_row` in place, so the row is only this session's row while the two keys agree.
+    _loaded_cookie_key: str | None = None
+
+    def _stored_key(self, cookie_key: str) -> str:
+        if self.loaded_row is not None and self._loaded_cookie_key == cookie_key:
+            return self.loaded_row.session_key
+        return hashed_session_key(cookie_key) if settings.SESSION_STORE_HASHED_KEYS else cookie_key
+
+    def _pick_row(self, rows: list["Session"]) -> "Session | None":
+        if not rows:
+            self._session_key = None
+            return None
+        hashed_key = hashed_session_key(cast(str, self.session_key))
+        row = next((row for row in rows if row.session_key == hashed_key), rows[0])
+        self.loaded_row = row
+        self._loaded_cookie_key = self.session_key
+        return row
+
+    def _live_rows(self):
+        if self.session_key is None:
+            return self.model.objects.none()
+        return self.model.objects.for_cookie_key(self.session_key).filter(expire_date__gt=timezone.now())
+
+    def _get_session_from_db(self) -> "Session | None":
+        return self._pick_row(list(self._live_rows()))
+
+    async def _aget_session_from_db(self) -> "Session | None":
+        return self._pick_row([row async for row in self._live_rows()])
+
+    def exists(self, session_key: str) -> bool:
+        return self.model.objects.for_cookie_key(session_key).exists()
+
+    async def aexists(self, session_key: str) -> bool:
+        return await self.model.objects.for_cookie_key(session_key).aexists()
+
+    def delete(self, session_key: str | None = None) -> None:
+        session_key = session_key or self.session_key
+        if session_key is None:
+            return
+        self.model.objects.filter(session_key__in=stored_key_candidates(session_key)).delete()
+
+    async def adelete(self, session_key: str | None = None) -> None:
+        session_key = session_key or self.session_key
+        if session_key is None:
+            return
+        await self.model.objects.filter(session_key__in=stored_key_candidates(session_key)).adelete()
 
     def create_model_instance(self, data: dict[str, Any]) -> "Session":
         obj = cast("Session", super().create_model_instance(data))
+        obj.session_key = self._stored_key(obj.session_key)
         obj.user_id = _auth_user_id(data)
         # Only persisted on INSERT (see `save`); for existing rows the middleware owns last_activity.
         obj.last_activity = timezone.now()
-        return obj
-
-    def _get_session_from_db(self) -> "Session | None":
-        # Private DBStore method, not declared in django-stubs — same gap as `save` works around below.
-        obj = cast("Session | None", super()._get_session_from_db())  # type: ignore[misc]
-        self.loaded_row = obj
         return obj
 
     def save(self, must_create: bool = False) -> None:
@@ -79,6 +130,7 @@ class SessionStore(DBStore):
 
     async def acreate_model_instance(self, data: dict[str, Any]) -> "Session":
         obj = cast("Session", await super().acreate_model_instance(data))
+        obj.session_key = self._stored_key(obj.session_key)
         obj.user_id = _auth_user_id(data)
         obj.last_activity = timezone.now()
         return obj
@@ -110,5 +162,15 @@ class SessionStore(DBStore):
         # On UPDATE, touch only the session-owned columns so middleware-written metadata survives.
         if must_create:
             obj.save(force_insert=True, using=using)
-        else:
+            return
+        try:
+            # Its own savepoint, so that an update of no rows leaves the outer transaction usable.
+            with transaction.atomic(using=using):
+                obj.save(force_update=True, using=using, update_fields=_SESSION_OWNED_FIELDS)
+        except DatabaseError:
+            if is_hashed_stored_key(obj.session_key):
+                raise
+            # `hash_session_keys` can convert a row between the load and the save of one request.
+            # The row then lives under the hashed key. An update cannot bring back a deleted session.
+            obj.session_key = hashed_session_key(obj.session_key)
             obj.save(force_update=True, using=using, update_fields=_SESSION_OWNED_FIELDS)

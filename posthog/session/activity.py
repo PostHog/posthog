@@ -17,6 +17,7 @@ from posthog.ip_restrictions import get_restriction_client_ip
 from posthog.models import User
 from posthog.models.activity_logging.utils import ActivityCredential
 from posthog.ph_client import self_hosted_capture_reaches_posthog
+from posthog.session.keys import hashed_session_key, is_hashed_stored_key, stored_key_candidates
 from posthog.session.models import Session
 from posthog.utils import _is_valid_ip_address, get_ip_address, get_short_user_agent
 
@@ -35,7 +36,9 @@ _METADATA_SYNC_CACHE_PREFIX = "auth_session_synced:"
 
 
 def session_public_id(session_key: str) -> uuid.UUID:
-    return uuid.uuid5(SESSION_PUBLIC_ID_NAMESPACE, session_key)
+    """Takes the cookie key or the stored key of a session and gives the same id for both."""
+    stored_key = session_key if is_hashed_stored_key(session_key) else hashed_session_key(session_key)
+    return uuid.uuid5(SESSION_PUBLIC_ID_NAMESPACE, stored_key)
 
 
 def session_activity_credential(request: HttpRequest, impersonated_by_id: int | None) -> ActivityCredential:
@@ -145,7 +148,7 @@ def sync_current_session_metadata(request: HttpRequest, force: bool = False) -> 
     # autocommit (no open transaction) on_commit runs immediately; mark the throttle only once the
     # write actually commits, so a rollback lets the next request retry.
     def _write() -> None:
-        Session.objects.filter(session_key=session_key).update(**fields)
+        Session.objects.for_cookie_key(session_key).update(**fields)
         cache.set(cache_key, True, timeout=METADATA_SYNC_INTERVAL_SECONDS)
 
     transaction.on_commit(_write)
@@ -155,7 +158,7 @@ def revoke_other_sessions(user: User, keep_session_key: Optional[str]) -> int:
     """Revoke every login session for `user` except `keep_session_key`. Returns the count revoked."""
     queryset = Session.objects.filter(user_id=user.pk)
     if keep_session_key:
-        queryset = queryset.exclude(session_key=keep_session_key)
+        queryset = queryset.exclude(session_key__in=stored_key_candidates(keep_session_key))
     count, _ = queryset.delete()
     return count
 

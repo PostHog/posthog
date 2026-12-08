@@ -145,7 +145,7 @@ class TestLivestreamAuthorization(APIBaseTest):
             staff.save(update_fields=["is_staff"])
         elif ending == "revoked":
             if credential == "session":
-                Session.objects.filter(session_key=request.session.session_key).delete()
+                Session.objects.for_cookie_key(request.session.session_key).delete()
             else:
                 assert authenticator is not None
                 OAuthAccessToken.objects.filter(pk=authenticator.access_token.pk).delete()

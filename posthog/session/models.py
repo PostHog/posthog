@@ -1,5 +1,18 @@
-from django.contrib.sessions.base_session import AbstractBaseSession
+from django.contrib.sessions.base_session import AbstractBaseSession, BaseSessionManager
 from django.db import models
+
+from posthog.session.keys import stored_key_candidates
+
+
+class SessionQuerySet(models.QuerySet["Session"]):
+    def for_cookie_key(self, cookie_key: str) -> "SessionQuerySet":
+        """The row of the session whose cookie carries `cookie_key`. The column holds a hash of the
+        cookie key, so a filter on `session_key=<cookie key>` finds nothing."""
+        return self.filter(session_key__in=stored_key_candidates(cookie_key))
+
+
+class SessionManager(BaseSessionManager.from_queryset(SessionQuerySet)):  # type: ignore[misc]
+    pass
 
 
 class Session(AbstractBaseSession):
@@ -9,6 +22,9 @@ class Session(AbstractBaseSession):
     (`posthog.session.backend`). Beyond the base columns (`session_key`, `session_data`,
     `expire_date`) it adds a queryable `user_id` plus best-effort display metadata so a user can
     see where they're logged in and revoke a session remotely.
+
+    `session_key` holds a digest of the key in the cookie (`posthog.session.keys`), as the other
+    stored credentials do. Find a row from a cookie key with `Session.objects.for_cookie_key`.
 
     `user_id` is stamped by the store from the session's `_auth_user_id` on every save, so it stays
     in sync with the authenticated user with no separate index table. Impersonation sessions are
@@ -34,6 +50,8 @@ class Session(AbstractBaseSession):
     # Distinct from last_activity (display "last seen", rolls every request): the baseline advances
     # only on low-risk requests, so the geo and its timestamp stay a matched pair for velocity scoring.
     baseline_at = models.DateTimeField(null=True)
+
+    objects = SessionManager()
 
     class Meta:
         db_table = "django_session"

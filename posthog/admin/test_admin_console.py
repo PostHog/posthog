@@ -2315,8 +2315,8 @@ class TestAdminConsoleUserSignIn(BaseTest):
         response = self.client.post(self._url("revoke-sessions"), {"reason": "Account compromised"})
 
         assert response.status_code == 302
-        assert not Session.objects.filter(session_key__in=target_keys).exists()
-        assert Session.objects.filter(session_key=other_key).exists()
+        assert not any(Session.objects.for_cookie_key(key).exists() for key in target_keys)
+        assert Session.objects.for_cookie_key(other_key).exists()
 
 
 class TestAdminConsoleLogInAsUser(BaseTest):

@@ -55,7 +55,7 @@ class TestEvaluateSessionRisk(BaseTest):
         return request
 
     def _seed_baseline(self, session_key: str) -> None:
-        Session.objects.filter(session_key=session_key).update(
+        Session.objects.for_cookie_key(session_key).update(
             latitude=40.7,
             longitude=-74.0,
             country_code="US",
@@ -330,7 +330,7 @@ class TestEvaluateSessionRisk(BaseTest):
     def test_missing_baseline_row_returns_none(self, _flags, mock_capture, _ctx):
         user = self._make_user()
         key = self._login_session(user)
-        Session.objects.filter(session_key=key).delete()
+        Session.objects.for_cookie_key(key).delete()
         request = self._request(user, key)
 
         self.assertEqual(evaluate_session_risk(request), RiskTier.NONE)
@@ -345,7 +345,7 @@ class TestEvaluateSessionRisk(BaseTest):
 
         self.assertEqual(evaluate_session_risk(self._request(user, key)), RiskTier.NONE)
 
-        row = Session.objects.get(session_key=key)
+        row = Session.objects.for_cookie_key(key).get()
         self.assertEqual(row.latitude, 41.0)
         self.assertEqual(row.country_code, "US")
         self.assertIsNotNone(row.baseline_at)
@@ -358,7 +358,7 @@ class TestEvaluateSessionRisk(BaseTest):
 
         self.assertEqual(evaluate_session_risk(request), RiskTier.NONE)
 
-        row = Session.objects.get(session_key=request.session.session_key)
+        row = Session.objects.for_cookie_key(request.session.session_key).get()
         self.assertEqual(row.latitude, 41.0)
         self.assertEqual(row.longitude, -74.5)
 
@@ -371,7 +371,7 @@ class TestEvaluateSessionRisk(BaseTest):
 
         evaluate_session_risk(request)
 
-        row = Session.objects.get(session_key=request.session.session_key)
+        row = Session.objects.for_cookie_key(request.session.session_key).get()
         self.assertEqual(row.latitude, 40.7)  # still NYC, not poisoned to Tokyo
         self.assertEqual(row.country_code, "US")
 
@@ -394,13 +394,13 @@ class TestEvaluateSessionRisk(BaseTest):
         user = self._make_user()
         key = self._login_session(user)
         recent = timezone.now() - timedelta(seconds=30)  # within RISK_BASELINE_REFRESH_S (300)
-        Session.objects.filter(session_key=key).update(
+        Session.objects.for_cookie_key(key).update(
             latitude=40.7, longitude=-74.0, country_code="US", ua_signature="chrome|mac os x|pc", baseline_at=recent
         )
 
         self.assertEqual(evaluate_session_risk(self._request(user, key)), RiskTier.NONE)
 
-        row = Session.objects.get(session_key=key)
+        row = Session.objects.for_cookie_key(key).get()
         assert row.baseline_at is not None
         self.assertAlmostEqual(row.baseline_at.timestamp(), recent.timestamp(), delta=1)  # not refreshed to now
 
@@ -413,7 +413,7 @@ class TestEvaluateSessionRisk(BaseTest):
 
         self.assertEqual(evaluate_session_risk(request), RiskTier.NONE)
 
-        row = Session.objects.get(session_key=request.session.session_key)
+        row = Session.objects.for_cookie_key(request.session.session_key).get()
         self.assertEqual(row.latitude, 40.7)
 
 
@@ -457,7 +457,7 @@ class TestSessionRiskMiddleware(BaseTest):
         self.assertFalse(sentinel_called)  # request short-circuited
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.url, "/login?reason=session_risk")
-        self.assertFalse(Session.objects.filter(session_key=key).exists())  # flushed server-side
+        self.assertFalse(Session.objects.for_cookie_key(key).exists())  # flushed server-side
 
     @patch("posthog.session.middleware.evaluate_session_risk", return_value=RiskTier.HIGH)
     def test_high_only_ends_current_session_other_sessions_survive(self, _evaluate):
@@ -468,8 +468,8 @@ class TestSessionRiskMiddleware(BaseTest):
 
         SessionRiskMiddleware(lambda _req: HttpResponse("ok"))(request)
 
-        self.assertFalse(Session.objects.filter(session_key=current_key).exists())
-        self.assertTrue(Session.objects.filter(session_key=other_key).exists())
+        self.assertFalse(Session.objects.for_cookie_key(current_key).exists())
+        self.assertTrue(Session.objects.for_cookie_key(other_key).exists())
 
     @patch("posthog.session.middleware.evaluate_session_risk", return_value=RiskTier.NONE)
     def test_non_high_passes_through(self, _evaluate):
@@ -481,7 +481,7 @@ class TestSessionRiskMiddleware(BaseTest):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.content, b"ok")
-        self.assertTrue(Session.objects.filter(session_key=key).exists())
+        self.assertTrue(Session.objects.for_cookie_key(key).exists())
 
     def test_unauthenticated_request_skips_evaluation(self):
         from django.contrib.auth.models import AnonymousUser
@@ -507,7 +507,7 @@ class TestSessionRiskMiddleware(BaseTest):
         # it sets step_up_required and passes the request through rather than flushing.
         user = self._make_user()
         key = self._login_session(user)
-        Session.objects.filter(session_key=key).update(
+        Session.objects.for_cookie_key(key).update(
             latitude=40.7,
             longitude=-74.0,
             country_code="US",
@@ -523,4 +523,4 @@ class TestSessionRiskMiddleware(BaseTest):
 
         self.assertEqual(response.status_code, 200)
         self.assertTrue(request.session.get("step_up_required"))
-        self.assertTrue(Session.objects.filter(session_key=key).exists())
+        self.assertTrue(Session.objects.for_cookie_key(key).exists())

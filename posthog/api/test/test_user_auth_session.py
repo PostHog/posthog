@@ -31,7 +31,7 @@ class TestSessionEngineActivity(APIBaseTest):
     def test_authenticated_request_attributes_session_to_user(self):
         self.client.get("/api/users/@me/")
 
-        row = Session.objects.get(session_key=self.client.session.session_key)
+        row = Session.objects.for_cookie_key(self.client.session.session_key).get()
         self.assertEqual(row.user_id, self.user.pk)
 
     def test_anonymous_request_attributes_nothing(self):
@@ -44,11 +44,11 @@ class TestSessionEngineActivity(APIBaseTest):
     def test_logout_removes_the_session_row(self):
         self.client.get("/api/users/@me/")
         key = self.client.session.session_key
-        self.assertTrue(Session.objects.filter(session_key=key).exists())
+        self.assertTrue(Session.objects.for_cookie_key(key).exists())
 
         self.client.post("/logout")
 
-        self.assertFalse(Session.objects.filter(session_key=key).exists())
+        self.assertFalse(Session.objects.for_cookie_key(key).exists())
 
 
 class TestUserAuthSessionAPI(APIBaseTest):
@@ -62,7 +62,7 @@ class TestUserAuthSessionAPI(APIBaseTest):
         store[SESSION_KEY] = str(user.pk)
         store[BACKEND_SESSION_KEY] = "django.contrib.auth.backends.ModelBackend"
         store.create()
-        return Session.objects.get(session_key=store.session_key)
+        return Session.objects.for_cookie_key(store.session_key).get()
 
     def _revoke_url(self, session: Session) -> str:
         return f"/api/users/@me/login_sessions/{session_public_id(session.session_key)}/"
@@ -79,10 +79,12 @@ class TestUserAuthSessionAPI(APIBaseTest):
         self.assertTrue(data[0]["is_current"])  # current session listed first
 
     def test_list_includes_created_at_from_session_payload(self):
-        session = self._other_session()
-        store = self.engine.SessionStore(session_key=session.session_key)
+        store = self.engine.SessionStore()
+        store[SESSION_KEY] = str(self.user.pk)
+        store[BACKEND_SESSION_KEY] = "django.contrib.auth.backends.ModelBackend"
         store[settings.SESSION_COOKIE_CREATED_AT_KEY] = 1_700_000_000  # 2023-11-14T22:13:20+00:00
-        store.save()
+        store.create()
+        session = Session.objects.for_cookie_key(store.session_key).get()
 
         data = self.client.get("/api/users/@me/login_sessions/").json()
         entry = next(s for s in data if s["id"] == str(session_public_id(session.session_key)))
@@ -279,7 +281,7 @@ class TestUserAuthSessionAPI(APIBaseTest):
         # geoip DB and flag service (true boundaries) are mocked — evaluate_session_risk,
         # current_request_context, and evaluate_signals run for real.
         key = self.client.session.session_key
-        Session.objects.filter(session_key=key).update(
+        Session.objects.for_cookie_key(key).update(
             latitude=40.7,
             longitude=-74.0,
             country_code="US",
@@ -296,7 +298,7 @@ class TestUserAuthSessionAPI(APIBaseTest):
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], "/login?reason=session_risk")
-        self.assertFalse(Session.objects.filter(session_key=key).exists())
+        self.assertFalse(Session.objects.for_cookie_key(key).exists())
 
     def test_last_reauth_at_refreshes_window(self):
         other = self._other_session()
@@ -358,7 +360,7 @@ class TestPostLoginReauthBaseline(APIBaseTest):
         SessionMiddleware(lambda r: r).process_request(request)
         request.session[BACKEND_SESSION_KEY] = "django.contrib.auth.backends.ModelBackend"
         request.session.save()
-        Session.objects.filter(session_key=request.session.session_key).update(
+        Session.objects.for_cookie_key(request.session.session_key).update(
             latitude=12.34,
             longitude=56.78,
             country_code="US",
@@ -369,7 +371,7 @@ class TestPostLoginReauthBaseline(APIBaseTest):
 
         post_login(None, self.user, request)
 
-        row = Session.objects.get(session_key=request.session.session_key)
+        row = Session.objects.for_cookie_key(request.session.session_key).get()
         self.assertIsNone(row.latitude)
         self.assertIsNone(row.longitude)
         self.assertIsNone(row.country_code)
@@ -431,7 +433,7 @@ class TestRevokeOnCredentialChange(APIBaseTest):
         store[SESSION_KEY] = str(self.user.pk)
         store[BACKEND_SESSION_KEY] = "django.contrib.auth.backends.ModelBackend"
         store.create()
-        return Session.objects.get(session_key=store.session_key)
+        return Session.objects.for_cookie_key(store.session_key).get()
 
     @patch("posthog.tasks.email.send_password_changed_email.delay")
     def test_password_change_revokes_other_sessions(self, _mock_email):

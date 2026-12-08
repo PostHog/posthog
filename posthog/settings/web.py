@@ -399,6 +399,9 @@ LICENSE_SECRET_KEY = os.getenv("LICENSE_SECRET_KEY", "license-so-secret")
 
 # Cookie age in seconds (default 2 weeks) - these are the standard defaults for Django but having it here to be explicit
 SESSION_ENGINE = "posthog.session.backend"
+# Rollout step 2 of hashed session keys. Turn it on only when every pod runs code that reads hashed
+# rows, because older code cannot find them. Then run `manage.py hash_session_keys` once.
+SESSION_STORE_HASHED_KEYS = get_from_env("SESSION_STORE_HASHED_KEYS", False, type_cast=str_to_bool)
 SESSION_COOKIE_AGE = get_from_env("SESSION_COOKIE_AGE", 60 * 60 * 24 * 14, type_cast=int)
 
 # For sensitive actions we have an additional permission (default 2 hour)

@@ -210,7 +210,7 @@ def _baseline_for_session(session: SessionBase, session_key: str) -> Optional[Ba
             baseline_at=loaded.baseline_at,
         )
     row = (
-        Session.objects.filter(session_key=session_key)
+        Session.objects.for_cookie_key(session_key)
         .values("latitude", "longitude", "country_code", "ua_signature", "baseline_at")
         .first()
     )
@@ -235,7 +235,7 @@ def advance_baseline(session_key: str, baseline: Baseline, ctx: Context, *, now:
         and (now - baseline.baseline_at).total_seconds() < settings.RISK_BASELINE_REFRESH_S
     ):
         return
-    Session.objects.filter(session_key=session_key).update(
+    Session.objects.for_cookie_key(session_key).update(
         latitude=ctx.latitude,
         longitude=ctx.longitude,
         country_code=ctx.country_code,

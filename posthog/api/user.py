@@ -156,6 +156,7 @@ from posthog.session.activity import (
     session_public_id,
     sync_current_session_metadata,
 )
+from posthog.session.keys import stored_key_candidates
 from posthog.session.models import Session
 from posthog.session.reauth import (
     fresh_reauth_expires_at,
@@ -1156,7 +1157,8 @@ class UserAuthSessionSerializer(serializers.ModelSerializer):
     @extend_schema_field({"type": "boolean"})
     def get_is_current(self, obj: Session) -> bool:
         request = self.context.get("request")
-        return bool(request and obj.session_key == request.session.session_key)
+        current_key = request.session.session_key if request else None
+        return bool(current_key and obj.session_key in stored_key_candidates(current_key))
 
 
 class RevokeOtherSessionsResponseSerializer(serializers.Serializer):
@@ -1358,8 +1360,8 @@ class UserViewSet(
         # (the activity middleware otherwise only records it after this response is sent).
         sync_current_session_metadata(request, force=True)
         rows = list_user_sessions(user)
-        current_key = request.session.session_key
-        rows.sort(key=lambda row: row.session_key != current_key)  # current first, stable on -last_activity
+        current_keys = stored_key_candidates(request.session.session_key) if request.session.session_key else []
+        rows.sort(key=lambda row: row.session_key not in current_keys)  # current first, stable on -last_activity
         serializer = UserAuthSessionSerializer(rows, many=True, context=self.get_serializer_context())
         return Response(serializer.data)
 

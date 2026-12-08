@@ -117,7 +117,7 @@ class TestSessionActivity(BaseTest):
 
         key = request.session.session_key
         assert key
-        self.assertTrue(Session.objects.filter(session_key=key).exists())
+        self.assertTrue(Session.objects.for_cookie_key(key).exists())
         self.assertEqual(properties["session_public_id"], str(session_public_id(key)))
 
     def test_list_returns_only_the_users_live_sessions(self):
@@ -128,12 +128,12 @@ class TestSessionActivity(BaseTest):
 
         sessions = list_user_sessions(user)
 
-        self.assertEqual([s.session_key for s in sessions], [key])
+        self.assertEqual([s.session_key for s in sessions], [Session.objects.for_cookie_key(key).get().session_key])
 
     def test_list_excludes_expired_sessions(self):
         user = self._make_user()
         key = self._login_session(user)
-        Session.objects.filter(session_key=key).update(expire_date=timezone.now() - timedelta(days=1))
+        Session.objects.for_cookie_key(key).update(expire_date=timezone.now() - timedelta(days=1))
 
         self.assertEqual(list_user_sessions(user), [])
 
@@ -143,12 +143,15 @@ class TestSessionActivity(BaseTest):
         user = self._make_user()
         active = self._login_session(user)
         idle = self._login_session(user)
-        Session.objects.filter(session_key=idle).update(last_activity=None)
-        Session.objects.filter(session_key=active).update(last_activity=timezone.now())
+        Session.objects.for_cookie_key(idle).update(last_activity=None)
+        Session.objects.for_cookie_key(active).update(last_activity=timezone.now())
 
         ordered = [s.session_key for s in list_user_sessions(user)]
 
-        self.assertLess(ordered.index(active), ordered.index(idle))
+        def stored(key: str) -> str:
+            return Session.objects.for_cookie_key(key).get().session_key
+
+        self.assertLess(ordered.index(stored(active)), ordered.index(stored(idle)))
 
     def test_revoke_other_sessions_keeps_current(self):
         user = self._make_user()
@@ -158,8 +161,8 @@ class TestSessionActivity(BaseTest):
         count = revoke_other_sessions(user, keep_session_key=current)
 
         self.assertEqual(count, 1)
-        self.assertTrue(Session.objects.filter(session_key=current).exists())
-        self.assertFalse(Session.objects.filter(session_key=other).exists())
+        self.assertTrue(Session.objects.for_cookie_key(current).exists())
+        self.assertFalse(Session.objects.for_cookie_key(other).exists())
 
     def test_revoke_other_sessions_does_not_touch_other_users(self):
         user = self._make_user()
@@ -169,14 +172,14 @@ class TestSessionActivity(BaseTest):
 
         revoke_other_sessions(user, keep_session_key=current)
 
-        self.assertTrue(Session.objects.filter(session_key=victim).exists())
+        self.assertTrue(Session.objects.for_cookie_key(victim).exists())
 
     def test_revoke_user_auth_session_deletes_by_public_id(self):
         user = self._make_user()
         key = self._login_session(user)
 
         self.assertTrue(revoke_user_auth_session(user, str(session_public_id(key))))
-        self.assertFalse(Session.objects.filter(session_key=key).exists())
+        self.assertFalse(Session.objects.for_cookie_key(key).exists())
 
     def test_revoke_user_auth_session_will_not_revoke_another_users_session(self):
         user = self._make_user()
@@ -184,7 +187,7 @@ class TestSessionActivity(BaseTest):
         victim_key = self._login_session(other_user)
 
         self.assertFalse(revoke_user_auth_session(user, str(session_public_id(victim_key))))
-        self.assertTrue(Session.objects.filter(session_key=victim_key).exists())
+        self.assertTrue(Session.objects.for_cookie_key(victim_key).exists())
 
     def test_revoke_user_auth_session_returns_false_for_invalid_id(self):
         user = self._make_user()
@@ -199,7 +202,7 @@ class TestSessionActivity(BaseTest):
         with self.captureOnCommitCallbacks(execute=True):
             sync_current_session_metadata(request, force=True)
 
-        row = Session.objects.get(session_key=key)
+        row = Session.objects.for_cookie_key(key).get()
         self.assertIsNotNone(row.last_activity)
         self.assertEqual(row.login_method, "password")
 
@@ -214,7 +217,7 @@ class TestSessionActivity(BaseTest):
         with self.captureOnCommitCallbacks(execute=True):
             sync_current_session_metadata(request, force=True)
 
-        row = Session.objects.get(session_key=key)
+        row = Session.objects.for_cookie_key(key).get()
         self.assertIsNotNone(row.last_activity)  # display metadata written
         self.assertIsNone(row.latitude)  # security baseline left alone
         self.assertIsNone(row.country_code)
@@ -229,11 +232,11 @@ class TestSessionActivity(BaseTest):
         with self.captureOnCommitCallbacks(execute=True):
             sync_current_session_metadata(request)  # first write sets the throttle cache key
         marker = timezone.now() - timedelta(hours=1)
-        Session.objects.filter(session_key=key).update(last_activity=marker)
+        Session.objects.for_cookie_key(key).update(last_activity=marker)
 
         sync_current_session_metadata(request)  # throttled — must not overwrite
 
-        self.assertEqual(Session.objects.get(session_key=key).last_activity, marker)
+        self.assertEqual(Session.objects.for_cookie_key(key).get().last_activity, marker)
 
     def test_sync_metadata_skips_impersonation(self):
         user = self._make_user()
@@ -243,7 +246,7 @@ class TestSessionActivity(BaseTest):
 
         sync_current_session_metadata(request, force=True)
 
-        self.assertIsNone(Session.objects.get(session_key=key).short_user_agent)
+        self.assertIsNone(Session.objects.for_cookie_key(key).get().short_user_agent)
 
     def test_sync_metadata_is_deferred_to_commit(self):
         # The write is deferred to transaction.on_commit so it never adds a query inside the caller's
@@ -266,11 +269,11 @@ class TestSessionActivity(BaseTest):
         # ip / location / user-agent — would otherwise linger until the session expires.
         user = self._make_user()
         key = self._login_session(user)
-        self.assertTrue(Session.objects.filter(session_key=key).exists())
+        self.assertTrue(Session.objects.for_cookie_key(key).exists())
 
         user.delete()
 
-        self.assertFalse(Session.objects.filter(session_key=key).exists())
+        self.assertFalse(Session.objects.for_cookie_key(key).exists())
 
     def test_revoke_other_sessions_for_request_keeps_current(self):
         user = self._make_user()
@@ -280,8 +283,8 @@ class TestSessionActivity(BaseTest):
         revoked = revoke_other_sessions_for_request(self._request(user, current), user)
 
         self.assertEqual(revoked, 1)
-        self.assertTrue(Session.objects.filter(session_key=current).exists())
-        self.assertFalse(Session.objects.filter(session_key=other).exists())
+        self.assertTrue(Session.objects.for_cookie_key(current).exists())
+        self.assertFalse(Session.objects.for_cookie_key(other).exists())
 
     def test_revoke_other_sessions_for_request_noop_when_impersonated(self):
         user = self._make_user()
@@ -305,5 +308,5 @@ class TestSessionActivity(BaseTest):
         user.is_active = False
         user.save()
 
-        self.assertFalse(Session.objects.filter(session_key=key).exists())
-        self.assertTrue(Session.objects.filter(session_key=other_key).exists())  # other users untouched
+        self.assertFalse(Session.objects.for_cookie_key(key).exists())
+        self.assertTrue(Session.objects.for_cookie_key(other_key).exists())  # other users untouched

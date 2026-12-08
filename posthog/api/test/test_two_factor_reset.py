@@ -219,7 +219,7 @@ class TestTwoFactorReset(APIBaseTest):
         response = self.client.post(f"/api/reset_2fa/{self.user.uuid}/", {"token": token})
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
-        self.assertFalse(Session.objects.filter(session_key=other.session_key).exists())
+        self.assertFalse(Session.objects.for_cookie_key(other.session_key).exists())
 
     def test_cannot_reset_2fa_without_token(self):
         """Test that 2FA reset fails without a token."""
