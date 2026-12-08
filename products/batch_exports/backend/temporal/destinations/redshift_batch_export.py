@@ -40,6 +40,7 @@ from posthog.models.integration import (
     parse_redshift_host,
     redshift_integration_from_record,
 )
+from posthog.psycopg_helpers import BinaryResultRefusedError, UserServerAsyncClientCursor, UserServerAsyncCursor
 from posthog.storage.customer_s3 import (
     AWSCredentials,
     PolicyStatement,
@@ -295,12 +296,12 @@ class RedshiftClient(PostgreSQLClient):
 
     @contextlib.asynccontextmanager
     async def async_client_cursor(self) -> collections.abc.AsyncIterator[psycopg.AsyncClientCursor]:
-        """Yield a AsyncClientCursor from a psycopg.AsyncConnection.
+        """Yield a guarded AsyncClientCursor from a psycopg.AsyncConnection.
 
         Keeps track of the current cursor_factory to set it after we are done.
         """
         current_factory = self.connection.cursor_factory
-        self.connection.cursor_factory = psycopg.AsyncClientCursor
+        self.connection.cursor_factory = UserServerAsyncClientCursor
 
         try:
             async with self.connection.cursor() as cursor:
@@ -495,6 +496,9 @@ class RedshiftClient(PostgreSQLClient):
                         (self.database,),
                     )
                     row = await cursor.fetchone()
+        except BinaryResultRefusedError:
+            # Reading the refusal as an unknown isolation level would merge without the table lock.
+            raise
         except Exception as e:
             if isinstance(e, psycopg.errors.InsufficientPrivilege):
                 self.logger.warning("Insufficient privileges to get isolation level")
@@ -590,7 +594,7 @@ class RedshiftClient(PostgreSQLClient):
         # Closing the cursor or committing the transaction can also raise, so the redaction covers both.
         try:
             async with self.connection.transaction():
-                async with psycopg.AsyncCursor(self.connection) as cursor:
+                async with UserServerAsyncCursor(self.connection) as cursor:
                     try:
                         with TRACER.start_as_current_span(
                             "COPY",

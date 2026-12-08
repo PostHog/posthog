@@ -1,3 +1,4 @@
+import re
 import socket
 import asyncio
 import threading
@@ -9,6 +10,8 @@ import psycopg
 from parameterized import parameterized
 
 from posthog.psycopg_helpers import (
+    BINARY_RESULT_ERROR,
+    UNEXPECTED_FETCH_RESULT_ERROR,
     BinaryResultRefusedError,
     UserServerAsyncCursor,
     UserServerCursor,
@@ -91,20 +94,23 @@ def _pg_message(tag: bytes, body: bytes) -> bytes:
     return tag + (len(body) + 4).to_bytes(4, "big") + body
 
 
-def _row_description(format_code: int) -> bytes:
-    body = (1).to_bytes(2, "big")
-    body += b"a\x00"  # column name
-    body += (0).to_bytes(4, "big")  # table oid
-    body += (0).to_bytes(2, "big")  # column attnum
-    body += (25).to_bytes(4, "big")  # text oid
-    body += (-1).to_bytes(2, "big", signed=True)  # typlen
-    body += (-1).to_bytes(4, "big", signed=True)  # typmod
-    body += format_code.to_bytes(2, "big")
+def _row_description(format_codes: list[int]) -> bytes:
+    body = len(format_codes).to_bytes(2, "big")
+    for format_code in format_codes:
+        body += b"a\x00"  # column name
+        body += (0).to_bytes(4, "big")  # table oid
+        body += (0).to_bytes(2, "big")  # column attnum
+        body += (25).to_bytes(4, "big")  # text oid
+        body += (-1).to_bytes(2, "big", signed=True)  # typlen
+        body += (-1).to_bytes(4, "big", signed=True)  # typmod
+        body += format_code.to_bytes(2, "big")
     return _pg_message(b"T", body)
 
 
-def _data_row(value: bytes) -> bytes:
-    body = (1).to_bytes(2, "big") + len(value).to_bytes(4, "big") + value
+def _data_row(values: list[bytes]) -> bytes:
+    body = len(values).to_bytes(2, "big")
+    for value in values:
+        body += len(value).to_bytes(4, "big") + value
     return _pg_message(b"D", body)
 
 
@@ -112,6 +118,12 @@ def _copy_out_response(overall_format: int) -> bytes:
     body = overall_format.to_bytes(1, "big") + (1).to_bytes(2, "big")
     body += (0).to_bytes(2, "big")  # the column format stays text
     return _pg_message(b"H", body)
+
+
+def _error_response(message: str) -> bytes:
+    # SQLSTATE 57P01 is admin_shutdown, which psycopg raises as an `OperationalError`.
+    fields = [b"SERROR", b"VERROR", b"C57P01", b"M" + message.encode()]
+    return _pg_message(b"E", b"".join(field + b"\x00" for field in fields) + b"\x00")
 
 
 def _startup_ok() -> list[bytes]:
@@ -133,11 +145,24 @@ _CANCEL_REQUEST_CODE = 80877102
 class _FakeUserDatabaseServer:
     """Answer every query on a loopback socket with one row in the given column format.
 
-    A COPY gets the format as its overall format only, and its column stays text.
+    A COPY to STDOUT gets the format as its overall format only, and its column stays text. A FETCH
+    gets one column per entry of `fetch_column_formats`, so it can differ from the DESCRIBE of its
+    cursor. With `binary_query_prefix`, only the queries that start with it get the given format,
+    and the rest get text. A query that starts with `error_query_prefix` gets an error.
     """
 
-    def __init__(self, binary_column_format: int) -> None:
+    def __init__(
+        self,
+        binary_column_format: int,
+        fetch_column_formats: list[int] | None = None,
+        *,
+        binary_query_prefix: bytes | None = None,
+        error_query_prefix: bytes | None = None,
+    ) -> None:
         self._binary_column_format = binary_column_format
+        self._fetch_column_formats = fetch_column_formats or [binary_column_format]
+        self._binary_query_prefix = binary_query_prefix
+        self._error_query_prefix = error_query_prefix
         self._socket = socket.socket()
         self._socket.bind(("127.0.0.1", 0))
         self._socket.listen()
@@ -178,63 +203,71 @@ class _FakeUserDatabaseServer:
         if int.from_bytes(payload[:4], "big") == _CANCEL_REQUEST_CODE:
             return
         self._send_all(connection, _startup_ok())
-        declaring = False
+        # psycopg reads the transaction status in ReadyForQuery to decide between BEGIN and SAVEPOINT.
+        status = b"I"
+        parsed_query = b""
         while True:
             header = self._recv_exact(connection, 5)
             tag = header[0:1]
             length = int.from_bytes(header[1:5], "big")
             body = self._recv_exact(connection, length - 4) if length > 4 else b""
             if tag == b"Q":
-                if body.lstrip().upper().startswith(b"COPY"):
-                    self._answer_copy(connection)
-                else:
-                    self._answer_query(connection)
+                query = body.rstrip(b"\x00").lstrip().upper()
+                status = self._answer_query(connection, query, status)
             elif tag == b"P":  # Parse: a statement name, then the query text
-                declaring = body.split(b"\x00")[1].lstrip().upper().startswith(b"DECLARE")
+                parsed_query = body.split(b"\x00")[1].lstrip().upper()
                 self._send_all(connection, _pg_message(b"1", b""))
             elif tag == b"B":  # Bind
                 self._send_all(connection, _pg_message(b"2", b""))
             elif tag == b"D":  # Describe
                 describes_cursor = body[1:] != b"\x00"
-                if declaring and not describes_cursor:
+                if parsed_query.startswith(b"DECLARE") and not describes_cursor:
                     self._send_all(connection, _pg_message(b"n", b""))  # NoData
                 else:
-                    self._send_all(connection, _row_description(self._binary_column_format))
+                    self._send_all(connection, _row_description([self._format_for(parsed_query)]))
             elif tag == b"E":  # Execute
-                if declaring:
+                if parsed_query.startswith(b"DECLARE"):
                     self._send_all(connection, _pg_message(b"C", b"DECLARE CURSOR\x00"))
                 else:
-                    self._send_all(connection, [_data_row(self._value()), _pg_message(b"C", b"SELECT 1\x00")])
+                    row = _data_row([self._value(self._format_for(parsed_query))])
+                    self._send_all(connection, [row, _pg_message(b"C", b"SELECT 1\x00")])
             elif tag == b"S":  # Sync
-                self._send_all(connection, _pg_message(b"Z", b"I"))
+                self._send_all(connection, _pg_message(b"Z", status))
             elif tag == b"X":  # Terminate
                 return
 
-    def _value(self) -> bytes:
-        return b"refused" if self._binary_column_format else b"hello"
+    def _format_for(self, query: bytes) -> int:
+        if self._binary_query_prefix is None or query.startswith(self._binary_query_prefix):
+            return self._binary_column_format
+        return 0
 
-    def _answer_query(self, connection: socket.socket) -> None:
-        self._send_all(
-            connection,
-            [
-                _row_description(self._binary_column_format),
-                _data_row(self._value()),
-                _pg_message(b"C", b"SELECT 1\x00"),
-                _pg_message(b"Z", b"I"),
-            ],
-        )
+    def _value(self, format_code: int) -> bytes:
+        return b"refused" if format_code else b"hello"
 
-    def _answer_copy(self, connection: socket.socket) -> None:
-        self._send_all(
-            connection,
-            [
+    def _answer_query(self, connection: socket.socket, query: bytes, status: bytes) -> bytes:
+        if self._error_query_prefix is not None and query.startswith(self._error_query_prefix):
+            status = b"E" if status == b"T" else status
+            messages = [_error_response("the server is shutting down")]
+        elif query.startswith(b"COPY") and query.endswith(b"TO STDOUT"):
+            messages = [
                 _copy_out_response(self._binary_column_format),
-                _pg_message(b"d", self._value() + b"\n"),
+                _pg_message(b"d", self._value(self._binary_column_format) + b"\n"),
                 _pg_message(b"c", b""),
                 _pg_message(b"C", b"COPY 1\x00"),
-                _pg_message(b"Z", b"I"),
-            ],
-        )
+            ]
+        else:
+            if query.startswith(b"BEGIN") or query.startswith(b"ROLLBACK TO"):
+                status = b"T"
+            elif query.startswith((b"COMMIT", b"ROLLBACK")):
+                status = b"I"
+            format_codes = self._fetch_column_formats if query.startswith(b"FETCH") else [self._format_for(query)]
+            messages = [
+                _row_description(format_codes),
+                _data_row([self._value(format_code) for format_code in format_codes]),
+                _pg_message(b"C", b"SELECT 1\x00"),
+            ]
+        self._send_all(connection, [*messages, _pg_message(b"Z", status)])
+        return status
 
     def _send_all(self, connection: socket.socket, messages: bytes | list[bytes]) -> None:
         connection.sendall(b"".join(messages if isinstance(messages, list) else [messages]))
@@ -262,6 +295,12 @@ def _copy_out(cursor: psycopg.Cursor) -> bytes:
         return b"".join(copy)
 
 
+def _server_cursor_fetch(cursor: psycopg.Cursor) -> list[tuple]:
+    with UserServerServerCursor(cursor.connection, "example") as server_cursor:
+        server_cursor.execute("SELECT a FROM example")
+        return server_cursor.fetchmany(1)
+
+
 class TestRefuseBinaryResults:
     @parameterized.expand([("execute", _execute), ("stream", _stream), ("copy", _copy_out)])
     def test_user_server_cursor_refuses_a_binary_format_result(self, _name, read) -> None:
@@ -280,17 +319,33 @@ class TestRefuseBinaryResults:
             connection.close()
             server.close()
 
-    def test_user_server_server_cursor_refuses_a_binary_format_description(self) -> None:
-        server = _FakeUserDatabaseServer(binary_column_format=1)
+    @parameterized.expand(
+        [
+            ("binary_description", 1, None, BINARY_RESULT_ERROR),
+            ("wider_fetch", 0, [0, 0, 0], UNEXPECTED_FETCH_RESULT_ERROR),
+            ("binary_fetch", 0, [1], BINARY_RESULT_ERROR),
+        ]
+    )
+    def test_user_server_server_cursor_refuses_a_result_it_cannot_load_safely(
+        self, _name, binary_column_format, fetch_column_formats, message
+    ) -> None:
+        server = _FakeUserDatabaseServer(binary_column_format, fetch_column_formats)
         try:
             with psycopg.connect(host="127.0.0.1", port=server.port, sslmode="disable") as connection:
                 with UserServerServerCursor(connection, "example") as cursor:
-                    with pytest.raises(BinaryResultRefusedError, match="binary-format result"):
+                    with pytest.raises(BinaryResultRefusedError, match=re.escape(message)):
                         cursor.execute("SELECT a FROM example")
+                        cursor.fetchmany(1)
         finally:
             server.close()
 
-    @parameterized.expand([("execute", _execute, [("hello",)]), ("copy", _copy_out, b"hello\n")])
+    @parameterized.expand(
+        [
+            ("execute", _execute, [("hello",)]),
+            ("copy", _copy_out, b"hello\n"),
+            ("server_cursor", _server_cursor_fetch, [("hello",)]),
+        ]
+    )
     def test_user_server_cursor_accepts_a_text_format_result(self, _name, read, expected) -> None:
         server = _FakeUserDatabaseServer(binary_column_format=0)
         try:

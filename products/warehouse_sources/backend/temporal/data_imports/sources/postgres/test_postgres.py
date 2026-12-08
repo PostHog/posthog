@@ -32,6 +32,7 @@ from posthog.psycopg_helpers import (
     BINARY_RESULT_ERROR,
     HOST_RESOLUTION_TIMEOUT_ERROR,
     TEMPORARY_HOST_RESOLUTION_ERROR,
+    UNEXPECTED_FETCH_RESULT_ERROR,
     UserServerCursor,
     UserServerServerCursor,
 )
@@ -553,6 +554,7 @@ class TestPostgresSourceNonRetryableErrors:
             "found in the database",
             'connection failed: connection to server at "203.0.113.20", port 5432 failed: FATAL:  (EAUTHQUERY) unsupported or invalid secret format',
             str(psycopg.errors.ProtocolViolation(BINARY_RESULT_ERROR)),
+            str(psycopg.errors.ProtocolViolation(UNEXPECTED_FETCH_RESULT_ERROR)),
         ],
     )
     def test_permanent_connection_errors_are_non_retryable(self, source, error_msg):

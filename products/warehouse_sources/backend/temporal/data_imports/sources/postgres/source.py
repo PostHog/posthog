@@ -16,7 +16,12 @@ if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 
 from posthog.exceptions_capture import capture_exception
-from posthog.psycopg_helpers import BINARY_RESULT_ERROR, HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
+from posthog.psycopg_helpers import (
+    BINARY_RESULT_ERROR,
+    HOST_RESOLUTION_TIMEOUT_ERROR,
+    TEMPORARY_HOST_RESOLUTION_ERROR,
+    UNEXPECTED_FETCH_RESULT_ERROR,
+)
 
 from products.data_warehouse.backend.facade.api import reconcile_postgres_schemas
 from products.warehouse_sources.backend.facade.source_config import (
@@ -941,6 +946,7 @@ class PostgresSource(
             "XminUnsupportedError": None,
             # A server that breaks the wire protocol does so on every run, so a retry only connects to it again.
             BINARY_RESULT_ERROR: None,
+            UNEXPECTED_FETCH_RESULT_ERROR: None,
             "is already the name of another table of this source": (
                 "The history table for this table would have the same name as another table of this source. "
                 "Choose the consolidated table only for this table, or rename the other table on your database."

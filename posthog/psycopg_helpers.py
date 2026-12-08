@@ -9,7 +9,9 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 import psycopg
+from psycopg import sql
 from psycopg.pq import Format
+from psycopg.rows import TupleRow
 
 if TYPE_CHECKING:
     from psycopg.abc import PQGen
@@ -155,8 +157,9 @@ def resolve_psycopg_hostaddr_with_timeout(
     return prefer_routable_addresses(addresses)
 
 
-# The warehouse sources match error text to decide what retries. Keep this message stable.
+# The warehouse sources match error text to decide what retries. Keep these messages stable.
 BINARY_RESULT_ERROR = "the database server sent a binary-format result that PostHog did not request"
+UNEXPECTED_FETCH_RESULT_ERROR = "the database server sent a FETCH result that does not match its cursor description"
 
 
 class BinaryResultRefusedError(psycopg.errors.ProtocolViolation):
@@ -164,6 +167,14 @@ class BinaryResultRefusedError(psycopg.errors.ProtocolViolation):
 
     Retry policies that match on class name use this type: psycopg also raises a plain
     `ProtocolViolation` for transient failures, such as a pooler dropping the connection.
+    """
+
+
+class UnexpectedFetchResultError(BinaryResultRefusedError):
+    """A FETCH result has a different column count from the DESCRIBE of its server cursor.
+
+    It subclasses the binary-result refusal, so the `isinstance` checks that treat that refusal as
+    permanent, such as the CDC error classifier, treat this one the same way.
     """
 
 
@@ -192,7 +203,8 @@ class RefuseBinaryResultsMixin:
       before `stream()` parses the first row. A later fetch on the cursor still fails, because
       `_check_result_for_fetch` accepts only a complete result.
 
-    A server cursor binds text loaders once, at the DESCRIBE, and each FETCH reuses them.
+    A server cursor binds its loaders once, at the DESCRIBE, and each FETCH reuses them.
+    `UserServerServerCursor` checks that each FETCH matches the DESCRIBE.
     """
 
     _results: list[PGresult]
@@ -216,5 +228,38 @@ class UserServerAsyncCursor(RefuseBinaryResultsMixin, psycopg.AsyncCursor):
     """Async cursor for a connection to a database server that a user controls."""
 
 
+class UserServerAsyncClientCursor(RefuseBinaryResultsMixin, psycopg.AsyncClientCursor):
+    """Async client-side binding cursor for a connection to a database server that a user controls."""
+
+
 class UserServerServerCursor(RefuseBinaryResultsMixin, psycopg.ServerCursor):
-    """Server cursor for a connection to a database server that a user controls."""
+    """Server cursor for a connection to a database server that a user controls.
+
+    psycopg decodes each FETCH with the loaders bound at the DESCRIBE, but it takes the column count
+    from the FETCH result. A server that sends more columns than it described makes the C row loader
+    read past the end of its loader list. `_fetch_gen` is a copy of psycopg's own that refuses such a
+    FETCH, and a binary-format one, before it loads a row. The wire tests in
+    `posthog/test/test_psycopg_helpers.py` fail if a psycopg upgrade changes the original.
+    """
+
+    def _fetch_gen(self, num: int | None) -> PQGen[list[TupleRow]]:
+        if self.closed:
+            raise psycopg.InterfaceError("the cursor is closed")
+        if not self._described:
+            yield from self._start_query()
+            yield from self._describe_gen()
+
+        query = sql.SQL("FETCH FORWARD {} FROM {}").format(
+            sql.SQL("ALL") if num is None else sql.Literal(num),
+            sql.Identifier(self._name),
+        )
+        result = yield from self._conn._exec_command(query, result_format=self._format)
+        assert result is not None
+
+        _reject_binary_result_formats(result)
+        if self.pgresult is None or result.nfields != self.pgresult.nfields:
+            raise UnexpectedFetchResultError(UNEXPECTED_FETCH_RESULT_ERROR)
+
+        self.pgresult = result
+        self._tx.set_pgresult(result, set_loaders=False)
+        return self._tx.load_rows(0, result.ntuples, self._make_row)

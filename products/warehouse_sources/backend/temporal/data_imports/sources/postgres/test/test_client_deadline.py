@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import psycopg
 
-from posthog.psycopg_helpers import BinaryResultRefusedError
+from posthog.psycopg_helpers import BinaryResultRefusedError, UnexpectedFetchResultError
 from posthog.test.test_psycopg_helpers import _FakeUserDatabaseServer
 
 from products.warehouse_sources.backend.temporal.data_imports.external_data_job import Any_Source_Errors
@@ -207,5 +207,17 @@ def test_the_deadline_cursor_refuses_a_binary_format_result(read) -> None:
                     read(cursor)
                 with pytest.raises(psycopg.ProgrammingError):
                     cursor.fetchall()
+    finally:
+        server.close()
+
+
+def test_the_deadline_server_cursor_refuses_a_fetch_wider_than_its_description() -> None:
+    server = _FakeUserDatabaseServer(binary_column_format=0, fetch_column_formats=[0, 0, 0])
+    try:
+        with psycopg.connect(host="127.0.0.1", port=server.port, sslmode="disable") as connection:
+            with deadline_server_cursor_factory(30)(connection, "example") as cursor:
+                cursor.execute("SELECT a FROM example")
+                with pytest.raises(UnexpectedFetchResultError):
+                    cursor.fetchmany(1)
     finally:
         server.close()

@@ -17,7 +17,7 @@ import psycopg
 import structlog
 from psycopg.abc import Params, Query
 
-from posthog.psycopg_helpers import RefuseBinaryResultsMixin
+from posthog.psycopg_helpers import RefuseBinaryResultsMixin, UserServerServerCursor
 
 logger = structlog.get_logger(__name__)
 
@@ -152,7 +152,7 @@ def deadline_server_cursor_factory(timeout_seconds: float) -> type[psycopg.Serve
     and not on the read as a whole, so a long read that keeps returning rows never reaches it.
     """
 
-    class DeadlineServerCursor(RefuseBinaryResultsMixin, psycopg.ServerCursor):
+    class DeadlineServerCursor(UserServerServerCursor):
         def execute(
             self,
             query: Query,

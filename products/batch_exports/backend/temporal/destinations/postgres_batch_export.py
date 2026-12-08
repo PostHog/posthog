@@ -24,7 +24,12 @@ from temporalio.common import RetryPolicy
 
 from posthog.integrations import IntegrationManager, IntegrationNotFound
 from posthog.models.integration import MISSING_CERT_PATH, TLS, Authority, Credentials, PostgreSQLIntegration
-from posthog.psycopg_helpers import UserServerAsyncCursor, is_resolvable_hostname, resolve_psycopg_hostaddr_with_timeout
+from posthog.psycopg_helpers import (
+    BinaryResultRefusedError,
+    UserServerAsyncCursor,
+    is_resolvable_hostname,
+    resolve_psycopg_hostaddr_with_timeout,
+)
 from posthog.security.url_validation import (
     INVALID_HOST_MESSAGE,
     UNREACHABLE_HOST_MESSAGE,
@@ -581,11 +586,21 @@ class PostgreSQLClient:
                 schema, table_name, fields, exists_ok, primary_key=primary_key, log_statements=log_statements
             )
 
+        refused = False
         try:
             yield table_name
+        except BinaryResultRefusedError:
+            refused = True
+            raise
         finally:
             if delete is True:
-                await self.adelete_table(schema, table_name, not_found_ok)
+                try:
+                    await self.adelete_table(schema, table_name, not_found_ok)
+                except psycopg.Error:
+                    # A cleanup error would replace the refusal, which is the error that stops the retries.
+                    if not refused:
+                        raise
+                    self.logger.warning("Failed to delete table after a refused result", exc_info=True)
 
     @staticmethod
     def _build_merge_query(
@@ -651,6 +666,9 @@ class PostgreSQLClient:
                         await cursor.execute(
                             sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(f"{int(lock_timeout * 1000)}ms"))
                         )
+                except BinaryResultRefusedError:
+                    # The fallback is for a server that rejects the SET, not for one that sends a refused result.
+                    raise
                 except psycopg.Error:
                     self.logger.warning("Failed to set lock_timeout for merge", exc_info=True)
 
@@ -1115,6 +1133,7 @@ async def insert_into_postgres_activity_from_stage(inputs: PostgresInsertInputs)
                     max_file_size_bytes=settings.BATCH_EXPORT_POSTGRES_UPLOAD_CHUNK_SIZE_BYTES,
                 )
 
+                upload_refused = False
                 try:
                     result = await run_consumer_from_stage(
                         queue=queue,
@@ -1135,9 +1154,13 @@ async def insert_into_postgres_activity_from_stage(inputs: PostgresInsertInputs)
                         inputs.table_name,
                     )
                     raise
+                except BinaryResultRefusedError:
+                    # The merge goes to the same server, and an error from it would replace the refusal.
+                    upload_refused = True
+                    raise
 
                 finally:
-                    if requires_merge:
+                    if requires_merge and not upload_refused:
                         merge_query_timeout = get_query_timeout(
                             dt.datetime.fromisoformat(inputs.data_interval_start)
                             if inputs.data_interval_start
