@@ -135,6 +135,16 @@ class Group:
 
 
 class CohortManager(RootTeamManager):
+    def exclude_test_users_cohorts_without_data(self) -> QuerySet:
+        # Every new project gets this cohort, and it stays empty until data arrives. Its first calculation still runs.
+        # Demo projects hold data but never set ingested_event.
+        return self.exclude(
+            kind=CohortKind.INTERNAL_TEST_USERS,
+            last_calculation__isnull=False,
+            team__ingested_event=False,
+            team__is_demo=False,
+        )
+
     def create(self, *args: Any, **kwargs: Any):
         if kwargs.get("groups"):
             kwargs["groups"] = [Group(**group).to_dict() for group in kwargs["groups"]]

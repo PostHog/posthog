@@ -1084,6 +1084,37 @@ class TestCohortCalculationTasks(APIBaseTest):
         self.assertEqual(REGISTRY.get_sample_value("cohorts_total"), 2)
         self.assertEqual(REGISTRY.get_sample_value("cohorts_stale", {"hours": "48"}), 2)
 
+    @parameterized.expand(
+        [
+            ("no_data", "internal_test_users", False, False, True, False),
+            ("no_data_never_calculated", "internal_test_users", False, False, False, True),
+            ("has_data", "internal_test_users", True, False, True, True),
+            ("demo_project", "internal_test_users", False, True, True, True),
+            ("user_created_cohort", None, False, False, True, True),
+        ]
+    )
+    def test_skips_calculated_internal_test_users_cohort_until_project_has_data(
+        self,
+        _name: str,
+        kind: str | None,
+        ingested_event: bool,
+        is_demo: bool,
+        calculated: bool,
+        expected_candidate: bool,
+    ) -> None:
+        team = Team.objects.create(organization=self.organization, ingested_event=ingested_event, is_demo=is_demo)
+        last_calculation = timezone.now() - relativedelta(days=3) if calculated else None
+        cohort = Cohort.objects.create(team_id=team.pk, kind=kind, last_calculation=last_calculation)
+
+        candidates = get_cohort_calculation_candidates_queryset().filter(pk=cohort.pk)
+        self.assertEqual(candidates.exists(), expected_candidate)
+
+        update_cohort_metrics()
+
+        # The metrics only count cohorts that were calculated at least once.
+        expected_stale = int(expected_candidate and calculated)
+        self.assertEqual(REGISTRY.get_sample_value("cohorts_stale", {"hours": "48"}), expected_stale)
+
     def _backfillable_cohort(self) -> Cohort:
         return Cohort.objects.create(
             team=self.team,

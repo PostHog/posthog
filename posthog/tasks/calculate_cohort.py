@@ -217,7 +217,8 @@ def static_cohort_has_supported_population_source(cohort: Cohort) -> bool:
 
 def _recalculable_dynamic_cohorts() -> QuerySet:
     return (
-        Cohort.objects.filter(
+        Cohort.objects.exclude_test_users_cohorts_without_data()
+        .filter(
             deleted=False,
             is_calculating=False,
             errors_calculating__lte=MAX_ERRORS_CALCULATING,
