@@ -1218,6 +1218,13 @@ class TestValidatedReportTemplate:
                 "Use exactly this format:\n\n**Signups: ``name``{total}**\n🆓 Free: {free}\nSplit: {web}{app}",
             ),
             (
+                "a_sparse_table_that_expands_past_the_cell_limit",
+                True,
+                "Signups: {{total}}\n|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|\n|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x",
+                False,
+                "Use exactly this format:\n\nSignups: {total}\n|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|\n|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x\n|x",
+            ),
+            (
                 "a_gap_inside_the_users_code_span",
                 True,
                 "**Signups: `{{total}}`**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",

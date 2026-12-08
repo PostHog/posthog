@@ -979,6 +979,8 @@ def validated_report_template(compiled: CompiledTemplate, cleaned_prompt: str) -
     # A reused id would show one value in two gaps the user may have meant as different values.
     if not slot_ids or len(slot_ids) > MAX_TEMPLATE_SLOTS or len(set(slot_ids)) != len(slot_ids):
         return None
+    if _table_cell_bound(template.layout) > _MAX_TEMPLATE_TABLE_CELLS:
+        return None
     # Event values fill slots, so a slot in a URL would let anyone who can send events choose where a link goes.
     if slot_markdown_contexts(template.layout).in_link_destination or any(
         TEMPLATE_SLOT_TOKEN.search(url) for url in _BARE_URL.findall(template.layout)
@@ -991,6 +993,17 @@ def validated_report_template(compiled: CompiledTemplate, cleaned_prompt: str) -
     if matched is None or _drops_a_template_line(prompt_lines, matched, slot_ids):
         return None
     return template
+
+
+# The parser pads every table row to the header's width, so a short layout can still expand into
+# millions of tokens.
+_MAX_TEMPLATE_TABLE_CELLS = 2000
+
+
+def _table_cell_bound(layout: str) -> int:
+    """An upper bound on the cells a parse of the layout's tables could produce."""
+    lines = [line for line in layout.splitlines() if "|" in line]
+    return len(lines) * max((line.count("|") + 1 for line in lines), default=0)
 
 
 def _slot_code_spans_hold(layout: str) -> bool:
@@ -1139,7 +1152,7 @@ def compile_report_template(
         try:
             compiled = structured_llm.invoke(messages, config=config)
         except Exception:
-            logger.warning("ai_subscription.template_compile_failed", team_id=team.id, exc_info=True)
+            logger.warning("ai_subscription.template_compile_failed", team_id=team.id)
             return TemplateCompilation(template=None, retry=True)
         if not isinstance(compiled, CompiledTemplate):
             logger.warning("ai_subscription.template_compile_malformed", team_id=team.id)
