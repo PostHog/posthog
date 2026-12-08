@@ -481,10 +481,11 @@ def _passes(
                 issue=_IssueRef(created_at=inputs.first_seen or inputs.event_timestamp),
             ),
         )
-    if exception_properties is not None and inputs.status is None:
-        # The sender of the exception controls its properties, and the evaluator reads `status` from them
-        # when the change has none. A filter on status must then see it unset, not the sender's value.
-        exception_properties = {key: value for key, value in exception_properties.items() if key != "status"}
+    if exception_properties is not None:
+        # The sender of the exception controls its properties, and the evaluator reads these keys from them
+        # when the change has no value. A filter on one must then see it unset, not the sender's value.
+        unset = {key for key in ("status", "assignee") if getattr(inputs, key) is None}
+        exception_properties = {key: value for key, value in exception_properties.items() if key not in unset}
     outcome = evaluate_lifecycle_filters(
         filters, inputs, exception_properties, log_context={"change_id": str(row.id), "source": "platform_alert"}
     )

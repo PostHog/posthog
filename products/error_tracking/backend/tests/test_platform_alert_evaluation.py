@@ -189,6 +189,7 @@ class TestErrorTrackingAlertEvaluation(BaseTest):
             ("above_the_filter", 100, {"key": "current_bucket_value", "value": 20, "operator": "gt"}, True),
             ("below_the_filter", 5, {"key": "current_bucket_value", "value": 20, "operator": "gt"}, False),
             ("status_sent_on_the_exception", 100, {"key": "status", "value": ["Resolved"], "operator": "exact"}, False),
+            ("assignee_sent_on_the_exception", 100, {"key": "assignee", "operator": "is_set"}, False),
         ]
     )
     def test_a_spike_fires_when_it_passes_the_filters(
@@ -203,7 +204,7 @@ class TestErrorTrackingAlertEvaluation(BaseTest):
         self._change("created", at=DUE_AT - dt.timedelta(seconds=90))
 
         fetch = "products.error_tracking.backend.platform_alerts.evaluation.fetch_event_properties"
-        with patch(fetch, return_value={"status": "Resolved"}):
+        with patch(fetch, return_value={"status": "Resolved", "assignee": "user:1"}):
             [outcome] = self._outcomes(
                 {
                     "condition": {"triggers": ["issue_spiking"]},
