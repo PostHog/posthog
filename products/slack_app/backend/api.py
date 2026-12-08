@@ -178,6 +178,7 @@ from products.slack_app.backend.services.slack_settings import (
     set_untagged_question_mode,
 )
 from products.slack_app.backend.services.slack_user_info import (
+    cached_slack_email_confirmed,
     clear_workspace_profile_cache,
     get_cached_bot_user_id,
     get_cached_workspace_bot_user_id,
@@ -5250,6 +5251,9 @@ def _report_slack_mention_received(
             # "im" marks an assistant DM; channel mentions carry "channel"/"group" or no type at all.
             "slack_channel_type": event.get("channel_type"),
             "posthog_user_identified": identified_distinct_id is not None,
+            "slack_user_email_confirmed": cached_slack_email_confirmed(integration, slack_user_id)
+            if slack_user_id
+            else None,
             "is_internal": is_internal_install(integration),
             **_slack_attachment_props(event),
         }
