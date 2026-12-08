@@ -22,6 +22,9 @@ from posthog.models import Team, User
 from posthog.rbac.query_access import assert_user_can_read_sql
 
 from products.access_control.backend.facade.api import get_restricted_properties_with_group_type_index_for_team
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 from products.data_modeling.backend.facade.contracts import MaterializationEngine
 
 from ..models.datawarehouse_saved_query import DataWarehouseSavedQuery
@@ -87,7 +90,7 @@ def _assert_reads_nothing_hidden_from(
     user_sql = _clickhouse_sql(sql, user_context)
     if user_context.access_control_restricted_resources:
         raise exceptions.PermissionDenied(ROWS_DENIED)
-    if reads_catalog_rows(user_context) and not _is_organization_admin(database):
+    if reads_catalog_rows(user_context) and not _is_organization_admin(user, team):
         raise exceptions.PermissionDenied(CATALOG_DENIED)
     if denied_properties and user_sql != _clickhouse_sql(
         sql, _print_context(team.pk, user, database, modifiers, set())
@@ -95,8 +98,10 @@ def _assert_reads_nothing_hidden_from(
         raise exceptions.PermissionDenied(PROPERTY_DENIED)
 
 
-def _is_organization_admin(database: Database) -> bool:
-    return database.user_access_control is not None and database.user_access_control.is_organization_admin
+def _is_organization_admin(user: User, team: Team) -> bool:
+    return authorization.check(
+        resource=Resource.organization(team.organization_id), action=Action.EDIT, subject=Subject(user_id=user.pk)
+    )
 
 
 def _stored_query_text(saved_query: DataWarehouseSavedQuery) -> str:
