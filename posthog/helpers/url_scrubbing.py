@@ -44,9 +44,7 @@ _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 # A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
 # any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string.
 # A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
-_COOKIE_QUOTED = (
-    r"(?:\"[^\"\\;,\r\n]*+(?:\\(?:[0-7]{3}|[\"\\])[^\"\\;,\r\n]*+)*+\"|\\\"[^\"\\;,\r\n]*+\\\"|\\?\"(?=[^\s;,\"'\\]))"
-)
+_COOKIE_QUOTED = r"(?:\"[^\"\\;,\r\n]*+(?:\\(?:[0-7]{3}|[\"\\])[^\"\\;,\r\n]*+)*+\"(?![^\s;,\"'\\])|\\\"[^\"\\;,\r\n]*+\\\"(?![^\s;,\"'\\])|\\?\"(?=[^\s;,\"'\\]))"
 _COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?![\s,;:)\]}]|\Z))*+"
 _COOKIE_REST = re.compile(
     rf"(?:(?<==){_COOKIE_QUOTED})?+{_COOKIE_UNQUOTED}(?:(?:;[ \t]*+)++[^\s;=,\"'<>\\]++={_COOKIE_QUOTED}?+{_COOKIE_UNQUOTED})*+"
@@ -145,7 +143,10 @@ def _open_pair_start(text: str, value_start: int, end: int) -> int | None:
         return None
     separator = text.rfind(";", value_start, end)
     pair_start = value_start if separator < 0 else separator + 1
-    name, equals, value = text[pair_start:end].lstrip(" \t").partition("=")
+    if separator < 0 and text[value_start - 1 : value_start] == "=":
+        name, equals, value = "cookie", "=", text[pair_start:end]
+    else:
+        name, equals, value = text[pair_start:end].lstrip(" \t").partition("=")
     if not equals or (
         value
         and value != REDACTED
