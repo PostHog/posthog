@@ -1197,10 +1197,10 @@ describe('ToolExecutor', () => {
             },
             {
                 caller: 'an unknown Claude product on a connection without wizard-install-start',
-                vendorClient: 'ExampleAgent',
+                vendorClient: 'PersonalAgent',
                 tools: [],
-                includes: [hogSteps, '`phc_example`'],
-                excludes: ['wizard-install-start', githubConnectUrl],
+                includes: ['`phc_example`'],
+                excludes: ['hog setup', 'wizard-install-start', githubConnectUrl],
             },
             {
                 caller: 'Codex through the ChatGPT app, known only by its User-Agent',

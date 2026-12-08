@@ -157,13 +157,10 @@ export const ANTHROPIC_UI_HOST_VENDOR_FRAGMENTS = [ANTHROPIC_VENDOR.CLAUDE_AI, A
 // is not a chat host even though it is a UI host.
 export const ANTHROPIC_CHAT_HOST_VENDOR_FRAGMENTS = [ANTHROPIC_VENDOR.CLAUDE_AI] as const
 
-// Claude desktop chat also reports `Cowork`, so Cowork and any unlisted Anthropic product answer `maybe`.
+// Claude desktop chat also reports `Cowork`, so that header answers `maybe`. Any other Anthropic product
+// answers `no`, so a product nobody has checked gets no install commands.
 const ANTHROPIC_SHELL_VENDOR_FRAGMENTS = [ANTHROPIC_VENDOR.CLAUDE_CODE] as const
-const ANTHROPIC_NO_SHELL_VENDOR_FRAGMENTS = [
-    ANTHROPIC_VENDOR.CLAUDE_AI,
-    ANTHROPIC_VENDOR.CLAUDE_DESIGN,
-    ANTHROPIC_VENDOR.CLAUDE_ARTIFACTS,
-] as const
+const ANTHROPIC_MAYBE_SHELL_VENDOR_FRAGMENTS = [ANTHROPIC_VENDOR.COWORK] as const
 
 const CLAUDE_CODE_CLIENT_NAMES = [CLAUDE_CODE_CLIENT_NAME] as const
 
@@ -385,7 +382,7 @@ export class MCPClientProfile {
             if (matchesAnyFragment(this.vendorClient, ANTHROPIC_SHELL_VENDOR_FRAGMENTS)) {
                 return 'yes'
             }
-            return matchesAnyFragment(this.vendorClient, ANTHROPIC_NO_SHELL_VENDOR_FRAGMENTS) ? 'no' : 'maybe'
+            return matchesAnyFragment(this.vendorClient, ANTHROPIC_MAYBE_SHELL_VENDOR_FRAGMENTS) ? 'maybe' : 'no'
         }
         if (this.isAnthropicConnector() || this.isArtifactRuntime()) {
             return 'no'

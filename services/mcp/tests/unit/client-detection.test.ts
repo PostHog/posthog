@@ -391,6 +391,11 @@ describe('MCPClientProfile', () => {
                 expected: 'no',
             },
             {
+                client: 'an unlisted Anthropic product',
+                input: { vendorClient: 'ExampleAgent', clientName: 'claude-code', userAgent: 'Claude-User' },
+                expected: 'no',
+            },
+            {
                 client: 'ChatGPT',
                 input: { clientName: 'openai-mcp', userAgent: 'openai-mcp/1.0.0' },
                 expected: 'no',
@@ -403,11 +408,6 @@ describe('MCPClientProfile', () => {
             {
                 client: 'Claude desktop, which may be chat or Cowork',
                 input: { vendorClient: 'Cowork', clientName: 'claude-code', userAgent: 'Claude-User' },
-                expected: 'maybe',
-            },
-            {
-                client: 'an Anthropic product with no known shell',
-                input: { vendorClient: 'ExampleAgent', clientName: 'claude-code', userAgent: 'Claude-User' },
                 expected: 'maybe',
             },
             {
