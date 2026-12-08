@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from django.utils import timezone
 
+from django_otp.plugins.otp_totp.models import TOTPDevice
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
@@ -222,11 +223,15 @@ class TestOAuthToken(StripeProvisioningTestBase):
             "error_description": "Authorization code was not issued for the Stripe Projects app",
         }
 
-    def test_refresh_rejected_when_user_deactivated(self):
+    @parameterized.expand([("deactivated",), ("enrolled_totp_after_linking",)])
+    def test_refresh_rejected_when_user_can_no_longer_get_a_token(self, change: str):
         first = self._request_bearer_token().json()
 
-        self.user.is_active = False
-        self.user.save()
+        if change == "deactivated":
+            self.user.is_active = False
+            self.user.save()
+        else:
+            TOTPDevice.objects.create(user=self.user, name="default", confirmed=True)
 
         res = self._post_token({"grant_type": "refresh_token", "refresh_token": first["refresh_token"]})
         assert res.status_code == 400

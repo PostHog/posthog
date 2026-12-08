@@ -77,6 +77,7 @@ from ee.partners.stripe.api.provisioning.core import (
     remove_team_from_token_scopes,
     resolve_or_create_project_team,
     set_provisioning_service_id,
+    token_refusal_reason,
     user_can_access_team,
 )
 from ee.partners.stripe.api.provisioning.exceptions import Envelope, PreRenderedError, SpecError, render_spec_error
@@ -511,6 +512,11 @@ class OAuthTokenView(StripeProvisioningAPIView):
             if not user.is_active:
                 capture_provisioning_event("token_exchange", "user_inactive", grant_type="refresh_token")
                 raise SpecError("invalid_grant", "User is not active; re-authorize.")
+            # The account may have enrolled 2FA or come under SSO after it was linked.
+            refusal_reason = token_refusal_reason(user)
+            if refusal_reason is not None:
+                capture_provisioning_event("token_exchange", refusal_reason.value, grant_type="refresh_token")
+                raise SpecError("invalid_grant", "This account must sign in to PostHog; re-authorize.")
 
             scoped_teams = compute_partner_scoped_teams(oauth_app, user, base_team_id)
             # Same fail-closed rule as issuance: an empty scoped_teams is unrestricted under the

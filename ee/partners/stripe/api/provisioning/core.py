@@ -279,6 +279,18 @@ def resolve_team_for_existing_user(user: User, requested_team_id: int | None = N
     return Team.objects.create_with_data(initiating_user=user, organization=organization)
 
 
+def token_refusal_reason(user: User) -> NormalLoginRequiredReason | None:
+    """Return why `user` must not get a token from this namespace, or None when it may.
+
+    These tokens are issued without a login, so they must not skip the second factor or SSO the account would
+    face there. An organization that enforces 2FA counts even before the user enrolls a device.
+    """
+    reason = normal_login_required_reason(user)
+    if reason is None and user.organizations.filter(enforce_2fa=True).exists():
+        return NormalLoginRequiredReason.TWO_FACTOR_REQUIRED
+    return reason
+
+
 def handle_existing_user(
     request_id: str,
     user: User,
@@ -312,11 +324,7 @@ def handle_existing_user(
             "account_request", "user_inactive", region=region, kyc_email_verified=kyc_email_verified
         )
         raise SpecError("forbidden", ACCOUNT_NOT_LINKABLE_MESSAGE, request_id=request_id, status=403)
-    # The code becomes a long-lived token without a login, so it must not skip the second factor or SSO the
-    # account would face there. An organization that enforces 2FA counts even before the user enrolls a device.
-    normal_login_reason = normal_login_required_reason(user)
-    if normal_login_reason is None and user.organizations.filter(enforce_2fa=True).exists():
-        normal_login_reason = NormalLoginRequiredReason.TWO_FACTOR_REQUIRED
+    normal_login_reason = token_refusal_reason(user)
     if normal_login_reason is not None:
         capture_provisioning_event(
             "account_request", normal_login_reason.value, region=region, kyc_email_verified=kyc_email_verified
