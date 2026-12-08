@@ -1,3 +1,6 @@
+from collections import defaultdict
+from collections.abc import Iterable
+
 from statshog.defaults.django import statsd
 
 from posthog import settings
@@ -14,8 +17,9 @@ _SEND_RECEIVE_TIMEOUT_SECONDS = 15
 
 _UNTAGGED_CLIENT_QUERY_ID = str(None)
 
-_MATCHES_CLIENT_QUERY_ID = (
-    "startsWith(query_id, %(query_id_prefix)s) AND position(query_id, '_', length(%(query_id_prefix)s) + 1) = 0"
+_MATCHES_CLIENT_QUERY_IDS = (
+    "arrayExists(prefix -> startsWith(query_id, prefix) AND position(query_id, '_', length(prefix) + 1) = 0, "
+    "%(query_id_prefixes)s)"
 )
 
 
@@ -35,54 +39,68 @@ def _query_id_prefix(team_id: int, client_query_id: str | None) -> str | None:
 
 
 def cancel_query_on_cluster(team_id: int, client_query_id: str | None) -> None:
-    query_id_prefix = _query_id_prefix(team_id, client_query_id)
-    if query_id_prefix is None:
+    cancel_queries_on_cluster(team_id, [client_query_id])
+
+
+def cancel_queries_on_cluster(team_id: int, client_query_ids: Iterable[str | None]) -> None:
+    query_id_prefixes = sorted(
+        {prefix for client_query_id in client_query_ids if (prefix := _query_id_prefix(team_id, client_query_id))}
+    )
+    if not query_id_prefixes:
         return
     with tags_context(team_id=team_id, product=Product.INTERNAL, feature=Feature.QUERY_CANCELLATION):
-        _kill_query_on_cluster(team_id, client_query_id, query_id_prefix)
+        _kill_queries_on_cluster(team_id, query_id_prefixes)
 
 
-def _kill_query_on_cluster(team_id: int, client_query_id: str | None, query_id_prefix: str) -> None:
-    initiator_host = None
+def _kill_queries_on_cluster(team_id: int, query_id_prefixes: list[str]) -> None:
     clusters = _clusters_that_may_own_the_query()
+    statsd.incr("clickhouse.query.cancellation.requested", len(query_id_prefixes), tags={"team_id": team_id})
 
-    statsd.incr("clickhouse.query.cancellation.requested", tags={"team_id": team_id})
+    unmatched = set(query_id_prefixes)
+    query_ids_by_host: defaultdict[str, list[str]] = defaultdict(list)
     for cluster, lookup_host in clusters.items():
         try:
             with default_client(
                 host=lookup_host, database=CLICKHOUSE_DATABASE, send_receive_timeout=_SEND_RECEIVE_TIMEOUT_SECONDS
             ) as client:
                 # nosemgrep: clickhouse-fstring-param-audit - the only interpolation is the module constant predicate
-                result = sync_execute(
+                rows = sync_execute(
                     f"""
                     SELECT FQDN(), query_id
                     FROM clusterAllReplicas(%(cluster)s, system.processes)
-                    WHERE {_MATCHES_CLIENT_QUERY_ID}
+                    WHERE {_MATCHES_CLIENT_QUERY_IDS}
                     SETTINGS max_execution_time = 2, skip_unavailable_shards = 1
                     """,
-                    {"cluster": cluster, "query_id_prefix": query_id_prefix},
+                    {"cluster": cluster, "query_id_prefixes": sorted(unmatched)},
                     sync_client=client,
                 )
-            initiator_host, query_id = result[0] if (result and len(result[0]) == 2) else (None, None)
         except Exception as e:
-            logger.info("Failed to find initiator host for query %s: %s", client_query_id, e)
+            logger.info("Failed to find initiator hosts for queries %s: %s", sorted(unmatched), e)
             statsd.incr("clickhouse.query.cancellation.no_initiator_host", tags={"team_id": team_id})
-        if initiator_host:
+            continue
+        for host, query_id in rows:
+            query_ids_by_host[host].append(query_id)
+            unmatched.discard(query_id[: query_id.rindex("_") + 1])
+        if not unmatched:
             break
 
-    if initiator_host:
-        logger.debug("Found initiator host %s for query %s, cancelling query on host", initiator_host, client_query_id)
-        with default_client(host=initiator_host, send_receive_timeout=_SEND_RECEIVE_TIMEOUT_SECONDS) as client:
-            result = sync_execute(
-                "KILL QUERY WHERE query_id=%(query_id)s SETTINGS max_execution_time = 5",
-                {"query_id": query_id},
-                sync_client=client,
-            )
-        logger.info("Cancelled query %s for team %s, result: %s", client_query_id, team_id, result)
-        statsd.incr("clickhouse.query.cancellation.ok", tags={"team_id": team_id})
-    elif settings.CLICKHOUSE_FALLBACK_CANCEL_QUERY_ON_CLUSTER:
-        logger.debug("No initiator host found for query %s, cancelling query on cluster", client_query_id)
-        cancellation_error: Exception | None = None
+    cancellation_error: Exception | None = None
+    for host, query_ids in query_ids_by_host.items():
+        try:
+            with default_client(host=host, send_receive_timeout=_SEND_RECEIVE_TIMEOUT_SECONDS) as client:
+                result = sync_execute(
+                    "KILL QUERY WHERE query_id IN %(query_ids)s SETTINGS max_execution_time = 5",
+                    {"query_ids": tuple(query_ids)},
+                    sync_client=client,
+                )
+        except Exception as exc:
+            cancellation_error = exc
+            continue
+        logger.info("Cancelled queries %s for team %s, result: %s", query_ids, team_id, result)
+        statsd.incr("clickhouse.query.cancellation.ok", len(query_ids), tags={"team_id": team_id})
+
+    if unmatched and settings.CLICKHOUSE_FALLBACK_CANCEL_QUERY_ON_CLUSTER:
+        logger.debug("No initiator host found for queries %s, cancelling them on cluster", sorted(unmatched))
         for cluster, lookup_host in clusters.items():
             try:
                 with default_client(
@@ -90,14 +108,15 @@ def _kill_query_on_cluster(team_id: int, client_query_id: str | None, query_id_p
                 ) as client:
                     # nosemgrep: clickhouse-fstring-param-audit - cluster is a cluster name from settings and the predicate a module constant
                     result = sync_execute(
-                        f"KILL QUERY ON CLUSTER '{cluster}' WHERE {_MATCHES_CLIENT_QUERY_ID} SETTINGS max_execution_time = 10, skip_unavailable_shards=1",
-                        {"query_id_prefix": query_id_prefix},
+                        f"KILL QUERY ON CLUSTER '{cluster}' WHERE {_MATCHES_CLIENT_QUERY_IDS} SETTINGS max_execution_time = 10, skip_unavailable_shards=1",
+                        {"query_id_prefixes": sorted(unmatched)},
                         sync_client=client,
                     )
             except Exception as exc:
                 cancellation_error = exc
                 continue
-            logger.info("Cancelled query %s for team %s, result: %s", client_query_id, team_id, result)
+            logger.info("Cancelled queries %s for team %s, result: %s", sorted(unmatched), team_id, result)
             statsd.incr("clickhouse.query.cancellation.on_cluster", tags={"team_id": team_id})
-        if cancellation_error is not None:
-            raise cancellation_error
+
+    if cancellation_error is not None:
+        raise cancellation_error
