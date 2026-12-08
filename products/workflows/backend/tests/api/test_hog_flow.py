@@ -9190,6 +9190,25 @@ class TestHogFlowSecretInputs(APIBaseTest):
         sent_inputs = next(a for a in sent_actions if a["type"] == "function")["config"]["inputs"]
         assert sent_inputs["api_key"]["value"] == "SUPER-SECRET"
 
+    def test_test_of_the_live_workflow_never_fills_a_secret_from_the_draft(self):
+        flow_id = self._create()
+        flow = HogFlow.objects.get(id=flow_id)
+        flow.encrypted_inputs = {}
+        flow.draft_encrypted_inputs = {"action_1": {"api_key": {"value": "DRAFT-ONLY"}}}
+        flow.save(update_fields=["encrypted_inputs", "draft_encrypted_inputs"])
+
+        with patch(
+            "products.workflows.backend.presentation.views.hog_flow.create_hog_flow_invocation_test"
+        ) as mock_invoke:
+            mock_invoke.return_value = MagicMock(status_code=200, json=lambda: {"status": "success"})
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations/",
+                data={"globals": {"event": {"event": "$pageview", "distinct_id": "d"}}, "mock_async_functions": True},
+                format="json",
+            )
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert "DRAFT-ONLY" not in json.dumps(mock_invoke.call_args.kwargs["payload"])
+
     def test_function_shaped_trigger_secret_is_masked_on_read(self):
         # A legacy row (pre-encryption) with a webhook trigger carrying a plaintext secret in both the
         # trigger action and the derived `trigger` field. Read-back must mask it on the trigger field,
