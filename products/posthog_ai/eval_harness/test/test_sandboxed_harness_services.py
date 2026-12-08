@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import sys
 import json
-import time
 import asyncio
 import logging
 import zipfile
@@ -611,22 +610,23 @@ def test_url_credentials_are_redacted(line: str, expected: str) -> None:
     assert redact_url_credentials(line) == expected
 
 
-def test_support_subprocess_logs_hide_url_credentials(caplog: pytest.LogCaptureFixture) -> None:
+def test_support_subprocess_logs_hide_url_credentials(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def inline_thread(target, args, daemon):
+        return SimpleNamespace(start=lambda: target(*args))
+
+    monkeypatch.setattr(long_lived_subprocess.threading, "Thread", inline_thread)
     proc = subprocess.Popen(
         [sys.executable, "-c", "print('Failed to connect to redis://:run-password@127.0.0.1:16379/0')"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    expected = "[feature-flags] Failed to connect to redis://***@127.0.0.1:16379/0"
     with caplog.at_level(logging.INFO, logger=long_lived_subprocess.__name__):
         LongLivedSubprocessManager()._pipe_output(proc, "feature-flags")
-        proc.wait(timeout=10)
-        deadline = time.monotonic() + 10
-        while expected not in caplog.messages and time.monotonic() < deadline:
-            time.sleep(0.01)
+    proc.wait(timeout=10)
 
-    assert expected in caplog.messages
-    assert not any("run-password" in message for message in caplog.messages)
+    assert caplog.messages == ["[feature-flags] Failed to connect to redis://***@127.0.0.1:16379/0"]
 
 
 @pytest.mark.parametrize("credit_status", [200, 503])
