@@ -27,7 +27,6 @@ class TestOAuthSetupTabPage(APIBaseTest):
             authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
             redirect_uris="https://example.com/callback",
             algorithm="RS256",
-            logo_uri="https://example.com/logo.png",
         )
 
     def _connect(self, user: User, record: str) -> None:
@@ -73,9 +72,7 @@ class TestOAuthSetupTabPage(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(
             response.context["posthog_app_context"].get("oauth_setup_tab_application"),
-            {"name": "Example Agent", "client_id": "setup_tab_client", "logo_uri": "https://example.com/logo.png"}
-            if expect_name
-            else None,
+            {"name": "Example Agent", "client_id": "setup_tab_client"} if expect_name else None,
         )
 
     @parameterized.expand([("own_project", "own", True), ("project_in_another_organization", "other", False)])

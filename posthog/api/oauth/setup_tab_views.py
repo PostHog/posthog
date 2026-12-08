@@ -40,7 +40,6 @@ def oauth_setup_tab(request: HttpRequest) -> HttpResponse:
         context["oauth_setup_tab_application"] = {
             "name": application.name,
             "client_id": application.client_id,
-            "logo_uri": application.logo_uri,
         }
     if project:
         context["oauth_setup_tab_project"] = {

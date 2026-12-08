@@ -11,7 +11,7 @@ import { OAuthAuthorize } from './OAuthAuthorize'
 import { oauthAuthorizeLogic } from './oauthAuthorizeLogic'
 import { LazyOAuthSetupTab } from './setupTab/LazyOAuthSetupTab'
 
-const SETUP_OPTIONS_TITLE = 'Add PostHog to your app'
+const SETUP_OPTIONS_TITLE = 'Example app is connected'
 
 describe('OAuthAuthorize once access is granted', () => {
     beforeEach(async () => {

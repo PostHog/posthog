@@ -105,6 +105,7 @@ export interface setupStepGitHubLogicValues {
     repository: string
     setupProject: SetupProject | null
     showFindGitHubInstallation: boolean
+    surface: SetupStepGitHubSurface
     waitingForGitHub: boolean
 }
 
@@ -218,6 +219,7 @@ export interface setupStepGitHubLogicActions {
 export interface setupStepGitHubLogicMeta {
     key: SetupStepGitHubSurface
     __keaTypeGenInternalSelectorTypes: {
+        surface: (surface: SetupStepGitHubSurface) => SetupStepGitHubSurface
         setupProject: (setupProject: SetupProject | null) => SetupProject | null
         oauthClientEventProperties: (
             oauthClientEventProperties: OAuthClientEventProperties
@@ -367,6 +369,7 @@ export const setupStepGitHubLogic: LogicWrapper<setupStepGitHubLogicType> = kea<
         ],
     }),
     selectors({
+        surface: [(_, p) => [p.surface], (surface: SetupStepGitHubSurface) => surface],
         setupProject: [(_, p) => [p.setupProject], (setupProject: SetupProject | null) => setupProject],
         oauthClientEventProperties: [
             (_, p) => [p.oauthClientEventProperties],

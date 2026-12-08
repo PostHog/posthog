@@ -3,6 +3,7 @@ import { Suspense } from 'react'
 
 import { PostHogErrorBoundary } from '@posthog/react'
 
+import { OAuthAuthorizeLayout } from './OAuthAuthorizeLayout'
 import { oauthAuthorizeLogic } from './oauthAuthorizeLogic'
 import { LazyOAuthSetupTab } from './setupTab/LazyOAuthSetupTab'
 
@@ -16,19 +17,22 @@ export function OAuthAuthorizeSetupTab({ fallback }: { fallback: JSX.Element }):
         redirectUrl,
     } = useValues(oauthAuthorizeLogic)
 
+    const fallbackPage = <OAuthAuthorizeLayout>{fallback}</OAuthAuthorizeLayout>
     if (connectSetupTabPlacement !== 'same_tab' || !authorizationGranted) {
-        return fallback
+        return fallbackPage
     }
     return (
-        <PostHogErrorBoundary fallback={fallback}>
-            <Suspense fallback={fallback}>
-                <LazyOAuthSetupTab.Component
-                    placement="same_tab"
-                    appName={appName}
-                    setupProject={setupProject}
-                    oauthClientEventProperties={oauthClientEventProperties}
-                    redirectUrl={redirectUrl}
-                />
+        <PostHogErrorBoundary fallback={fallbackPage}>
+            <Suspense fallback={fallbackPage}>
+                <OAuthAuthorizeLayout showLogos={false}>
+                    <LazyOAuthSetupTab.Component
+                        placement="same_tab"
+                        appName={appName}
+                        setupProject={setupProject}
+                        oauthClientEventProperties={oauthClientEventProperties}
+                        redirectUrl={redirectUrl}
+                    />
+                </OAuthAuthorizeLayout>
             </Suspense>
         </PostHogErrorBoundary>
     )

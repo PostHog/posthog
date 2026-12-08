@@ -32,10 +32,23 @@ async function clickWhenEnabled(container: HTMLElement, dataAttr: string): Promi
 const GRANTED_PROJECT_ID = 4242
 
 const SURFACES = [
-    { surface: 'setup step', dataAttrPrefix: 'oauth-setup-step', options: () => <OAuthConnectSetupStep /> },
+    {
+        surface: 'setup step',
+        dataAttrPrefix: 'oauth-setup-step',
+        options: () => <OAuthConnectSetupStep />,
+        openPullRequestOption: (container: HTMLElement) =>
+            clickWhenEnabled(container, 'oauth-setup-step-option-github'),
+    },
     {
         surface: 'setup tab',
         dataAttrPrefix: 'oauth-setup-tab',
+        openPullRequestOption: async (container: HTMLElement) => {
+            const otherWays = container.querySelector('[data-attr="oauth-setup-tab-other-ways"]')
+            if (otherWays?.getAttribute('aria-expanded') !== 'true') {
+                await clickWhenEnabled(container, 'oauth-setup-tab-other-ways')
+            }
+            await clickWhenEnabled(container, 'oauth-setup-tab-option-github')
+        },
         options: () => (
             <OAuthSetupTab
                 placement="new_tab"
@@ -103,16 +116,16 @@ describe('setup options', () => {
 
     it.each(SURFACES)(
         'on the $surface, keeps a started run after the person goes back and opens the pull request option again',
-        async ({ dataAttrPrefix, options }) => {
+        async ({ dataAttrPrefix, options, openPullRequestOption }) => {
             await waitFor(() => expect(preflightLogic.values.preflight?.wizard_cloud_run_available).toBe(true))
             const { container } = render(<Provider>{options()}</Provider>)
 
-            await clickWhenEnabled(container, `${dataAttrPrefix}-option-github`)
+            await openPullRequestOption(container)
             await clickWhenEnabled(container, 'oauth-setup-step-open-pull-request')
             await screen.findByText(/The setup agent started on example\/sample-project/)
 
             await clickWhenEnabled(container, `${dataAttrPrefix}-back`)
-            await clickWhenEnabled(container, `${dataAttrPrefix}-option-github`)
+            await openPullRequestOption(container)
 
             expect(await screen.findByText(/The setup agent started on example\/sample-project/)).toBeInTheDocument()
         }
@@ -120,7 +133,7 @@ describe('setup options', () => {
 
     it.each(SURFACES)(
         'on the $surface, looks up the GitHub installations once the person chooses the pull request option',
-        async ({ dataAttrPrefix, options }) => {
+        async ({ options, openPullRequestOption }) => {
             const installationLookups: string[] = []
             useMocks({
                 get: {
@@ -144,7 +157,7 @@ describe('setup options', () => {
             await waitFor(() => expect(preflightLogic.values.preflight?.wizard_cloud_run_available).toBe(true))
             const { container } = render(<Provider>{options()}</Provider>)
 
-            await clickWhenEnabled(container, `${dataAttrPrefix}-option-github`)
+            await openPullRequestOption(container)
 
             await waitFor(() => expect(installationLookups).toEqual([String(MOCK_TEAM_ID)]))
         }

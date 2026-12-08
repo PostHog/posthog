@@ -232,20 +232,14 @@ export const OAuthAuthorize = (): JSX.Element => {
     }
 
     if (authorizationComplete) {
-        return (
-            <OAuthAuthorizeLayout>
-                <OAuthAuthorizeSetupTab fallback={<OAuthAuthorizeSuccess appName={appName} />} />
-            </OAuthAuthorizeLayout>
-        )
+        return <OAuthAuthorizeSetupTab fallback={<OAuthAuthorizeSuccess appName={appName} />} />
     }
 
     if (isRedirecting) {
         return (
-            <OAuthAuthorizeLayout>
-                <OAuthAuthorizeSetupTab
-                    fallback={<OAuthAuthorizeRedirecting appName={appName} redirectUrl={redirectUrl} />}
-                />
-            </OAuthAuthorizeLayout>
+            <OAuthAuthorizeSetupTab
+                fallback={<OAuthAuthorizeRedirecting appName={appName} redirectUrl={redirectUrl} />}
+            />
         )
     }
 

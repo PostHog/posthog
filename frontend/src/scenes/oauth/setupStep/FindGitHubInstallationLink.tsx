@@ -5,7 +5,7 @@ import { Link } from 'lib/lemon-ui/Link'
 import { setupStepGitHubLogic } from './setupStepGitHubLogic'
 
 export function FindGitHubInstallationLink(): JSX.Element | null {
-    const { showFindGitHubInstallation, findingGitHubInstallation } = useValues(setupStepGitHubLogic)
+    const { surface, showFindGitHubInstallation, findingGitHubInstallation } = useValues(setupStepGitHubLogic)
     const { findGitHubInstallation } = useActions(setupStepGitHubLogic)
 
     if (!showFindGitHubInstallation) {
@@ -14,7 +14,9 @@ export function FindGitHubInstallationLink(): JSX.Element | null {
 
     return (
         <span className="text-xs text-secondary">
-            <span>Already installed the PostHog GitHub App?</span>{' '}
+            <span>
+                {surface === 'oauth_setup_tab' ? 'Already installed?' : 'Already installed the PostHog GitHub App?'}
+            </span>{' '}
             <Link
                 onClick={() => findGitHubInstallation()}
                 disabled={findingGitHubInstallation}

@@ -1,8 +1,6 @@
 import { decode } from 'he'
 import { useMemo } from 'react'
 
-import { Logo } from 'lib/brand'
-import { OAuthConnectionLogos } from 'lib/components/OAuthConnectionLogos/OAuthConnectionLogos'
 import { getAppContext } from 'lib/utils/getAppContext'
 import { AuthSceneBackdrop } from 'scenes/authentication/shared/authScene/AuthSceneBackdrop'
 import { SceneExport } from 'scenes/sceneTypes'
@@ -31,13 +29,6 @@ export function OAuthSetupTabScene(): JSX.Element {
     return (
         <AuthSceneBackdrop className="flex flex-col h-full max-h-full overflow-hidden py-4 px-4 sm:px-6">
             <div className="flex flex-col min-h-0 w-full max-w-2xl mx-auto">
-                {application ? (
-                    <OAuthConnectionLogos appName={appName} logoUri={application.logo_uri} />
-                ) : (
-                    <span className="AuthScene__logo shrink-0 block mx-auto mb-4">
-                        <Logo size="lg" />
-                    </span>
-                )}
                 <OAuthSetupTab
                     placement="new_tab"
                     appName={appName}

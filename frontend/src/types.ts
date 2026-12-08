@@ -7880,7 +7880,7 @@ export type OAuthScopeResolution = {
 // pinned: the server's `SetupTabPlacement` values in posthog/api/oauth/connect_setup_step.py
 export type OAuthSetupTabPlacement = 'new_tab' | 'same_tab'
 
-export type OAuthSetupTabApplication = Pick<OAuthApplicationPublicMetadata, 'name' | 'client_id' | 'logo_uri'>
+export type OAuthSetupTabApplication = Pick<OAuthApplicationPublicMetadata, 'name' | 'client_id'>
 
 export type OAuthSetupTabProject = {
     id: number

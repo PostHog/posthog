@@ -16,6 +16,7 @@ import { setupStepGitHubLogic } from './setupStepGitHubLogic'
 
 export function GitHubPullRequestPanel(): JSX.Element {
     const {
+        surface,
         setupProject,
         connectGitHubUrl,
         panelState,
@@ -134,7 +135,9 @@ export function GitHubPullRequestPanel(): JSX.Element {
                             </LemonButton>
                         </div>
                     ) : (
-                        <span className="text-xs text-secondary">GitHub opens in a new tab.</span>
+                        surface === 'oauth_setup_step' && (
+                            <span className="text-xs text-secondary">GitHub opens in a new tab.</span>
+                        )
                     )}
                     <FindGitHubInstallationLink />
                 </div>

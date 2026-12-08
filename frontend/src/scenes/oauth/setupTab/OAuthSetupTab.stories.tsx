@@ -1,6 +1,8 @@
 import { MOCK_TEAM_ID } from 'lib/api.mock'
 
 import { Decorator, Meta, StoryObj } from '@storybook/react'
+import { waitFor } from '@testing-library/dom'
+import userEvent from '@testing-library/user-event'
 
 import { App } from 'scenes/App'
 import { AuthSceneBackdrop } from 'scenes/authentication/shared/authScene/AuthSceneBackdrop'
@@ -16,7 +18,7 @@ const SETUP_PROJECT = { id: MOCK_TEAM_ID, name: 'Default project', organizationN
 
 const withSetupTabContext: Decorator = function SetupTabContextDecorator(Story): JSX.Element {
     useAppContextOverride(['oauth_setup_tab_application', 'oauth_setup_tab_project'], (appContext) => {
-        appContext.oauth_setup_tab_application = { name: 'Claude', client_id: 'example-client', logo_uri: null }
+        appContext.oauth_setup_tab_application = { name: 'Claude', client_id: 'example-client' }
         appContext.oauth_setup_tab_project = {
             id: SETUP_PROJECT.id,
             name: SETUP_PROJECT.name,
@@ -39,8 +41,7 @@ const meta: Meta = {
         layout: 'fullscreen',
         viewMode: 'story',
         mockDate: '2023-02-01',
-        // The pull request option appears only once preflight loads, so the snapshot waits for the loaded page.
-        testOptions: { waitForSelector: '[data-attr="oauth-setup-tab-option-github"]' },
+        testOptions: { waitForSelector: '[data-attr="oauth-setup-tab-option-hog_setup"]' },
     },
     decorators: [
         mswDecorator({
@@ -84,4 +85,17 @@ export const SameTab: Story = {
             </div>
         </AuthSceneBackdrop>
     ),
+    // The pull request option appears only once preflight loads, so the snapshot waits for it.
+    parameters: { testOptions: { waitForSelector: '[data-attr="oauth-setup-tab-option-github"]' } },
+    play: async ({ canvasElement }) => {
+        const otherWays = await waitFor(() => {
+            const button = canvasElement.querySelector<HTMLElement>('[data-attr="oauth-setup-tab-other-ways"]')
+            if (!button) {
+                throw new Error('Other ways to install is not rendered yet')
+            }
+            return button
+        })
+        await userEvent.click(otherWays)
+        otherWays.blur()
+    },
 }
