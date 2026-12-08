@@ -123,7 +123,6 @@ import {
 } from 'products/feature_flags/frontend/generated/api'
 import type {
     CopyFlagsDependencyRequirementsResponseApi,
-    FeatureFlagApi,
     FeatureFlagStatusResponseApi,
 } from 'products/feature_flags/frontend/generated/api.schemas'
 import {
@@ -1019,13 +1018,10 @@ export const variantKeyToIndexFeatureFlagPayloads = (loadedFlag: FeatureFlagType
     }
 }
 
-// FeatureFlagType doesn't carry the replication fields, so the condition IDs are read through the generated type.
-type WithConditionIds = Pick<FeatureFlagApi, 'condition_ids'>
-
 // A flag that replicates has one ID per release condition. Each condition keeps its ID as its sort key in the
 // editor, so a save after a reorder, an edit or a new condition sends each ID with its own condition.
 function keyConditionsByConditionId(flag: FeatureFlagType): FeatureFlagType {
-    const conditionIds = (flag as WithConditionIds).condition_ids
+    const conditionIds = flag.condition_ids
     if (!conditionIds || !isV1FeatureFlagConfig(flag.filters) || conditionIds.length !== flag.filters.groups?.length) {
         return flag
     }
@@ -1256,8 +1252,8 @@ function cleanFlag(flag: Partial<FeatureFlagType>): Partial<FeatureFlagType> {
     const { created_at, id, created_by, last_modified_by, ...cleanedFlag } = flag
     // The loaded flag carries its condition IDs in the stored order. Sent after a reorder in the editor, they would
     // move rollouts between conditions in the projects the flag replicates to, so they are rebuilt from the groups.
-    const loadedConditionIds = (cleanedFlag as WithConditionIds).condition_ids
-    delete (cleanedFlag as WithConditionIds).condition_ids
+    const loadedConditionIds = cleanedFlag.condition_ids
+    delete cleanedFlag.condition_ids
     if (cleanedFlag.filters && !isV1FeatureFlagConfig(cleanedFlag.filters)) {
         return cleanedFlag
     }
@@ -1394,6 +1390,12 @@ function rebaseEditsOntoServerFlag(
         rebasedFilters = filtersRecord(serverFlag)
         keptParts = keptParts.filter((part) => !part.startsWith('filters.'))
         replacedParts = [...replacedParts.filter((part) => !part.startsWith('filters.')), 'filters']
+    }
+    // Kept groups carry the form's condition IDs as their sort keys, so the save sends the form's IDs. A form loaded
+    // before the flag started to replicate has none, so the save sends none and the server matches the conditions
+    // by content. Server IDs would match none of the sort keys, and each condition would get a new ID.
+    if (rebasedFilters.groups === workingFilters.groups) {
+        rebased.condition_ids = featureFlag.condition_ids
     }
     rebased.filters = rebasedFilters
     return { flag: rebased as unknown as FeatureFlagType, keptParts, replacedParts }

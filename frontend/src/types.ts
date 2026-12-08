@@ -4338,6 +4338,8 @@ export interface FeatureFlagType extends Omit<FeatureFlagBasicType, 'id' | 'team
     bucketing_identifier?: FeatureFlagBucketingIdentifier | null
     last_called_at?: string | null
     is_used_in_replay_settings?: boolean
+    /** One ID per release condition, in order, while the flag replicates to other projects. */
+    condition_ids?: (string | null)[] | null
 }
 
 export type FeatureFlagWithV1Config = FeatureFlagType & { filters: FeatureFlagFilters }

@@ -32,7 +32,7 @@ from products.feature_flags.backend.facade.replication import TAKE_OVER_REQUIRED
 from products.feature_flags.backend.flag_copy import write_flag_to_project
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.replication import FeatureFlagReplica, FeatureFlagReplicationLink
-from products.feature_flags.backend.replication.blockers import flag_replication_blockers
+from products.feature_flags.backend.replication.blockers import EARLY_ACCESS_BLOCKER, flag_replication_blockers
 from products.feature_flags.backend.replication.replica_data import replicated_flag_data
 from products.feature_flags.backend.replication.sync import RETRIES_EXHAUSTED_ERROR, sync_replicas
 from products.feature_flags.backend.tasks import SYNC_REPLICAS_MAX_RETRIES, sync_feature_flag_replicas
@@ -307,7 +307,7 @@ class TestFlagReplication(APIBaseTest):
             ("editing a condition", "the source project", status.HTTP_403_FORBIDDEN),
         ]
     )
-    def test_key_scoped_to_the_source_project_cannot_reach_a_target(
+    def test_a_scoped_key_writes_only_the_targets_in_its_scope(
         self, _enabled: Any, case: str, scope: str, expected_status: int
     ) -> None:
         if case == "editing a condition":
@@ -553,14 +553,15 @@ class TestFlagReplication(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("sending projects to a replica",),
-            ("taking over a replica of another flag",),
-            ("sending projects from a flag in early access",),
-            ("taking over a flag in early access",),
-            ("sending projects from a flag in the new rules format",),
+            ("sending projects to a replica", "A replica can't replicate to other projects."),
+            ("taking over a replica of another flag", "already replicates another flag"),
+            ("sending projects from a flag in early access", EARLY_ACCESS_BLOCKER),
+            ("taking over a flag in early access", EARLY_ACCESS_BLOCKER),
+            # The new rules format takes its own write path, which refuses the field itself.
+            ("sending projects from a flag in the new rules format", "cannot be updated on this flag: replicate_to"),
         ]
     )
-    def test_replicate_to_refuses_flags_that_cannot_replicate(self, _enabled: Any, case: str) -> None:
+    def test_replicate_to_refuses_flags_that_cannot_replicate(self, _enabled: Any, case: str, message: str) -> None:
         if case == "sending projects to a replica":
             self._patch(self.source, {"replicate_to": [self.production.id]})
             response = self._patch(self._replica(), {"replicate_to": [self.team.id]})
@@ -586,8 +587,7 @@ class TestFlagReplication(APIBaseTest):
             )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
-        # The new rules format takes its own write path, which names the field in the message.
-        assert "replicate_to" in (response.json()["attr"] or response.json()["detail"])
+        assert message in response.json()["detail"]
 
     def test_turning_remote_configuration_on_reaches_the_replica(self, _enabled: Any) -> None:
         self.source.filters = {**self.source.filters, "payloads": {"true": '"config"'}}

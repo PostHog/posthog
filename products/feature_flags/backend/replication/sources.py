@@ -315,18 +315,8 @@ def apply_source_save(flag: FeatureFlag, plan: SourceSavePlan, *, user: User | N
                 )
                 if linked != set(plan.added):
                     raise ValidationError({"replicate_to": TARGETS_CHANGED_ERROR})
-            if plan.removed:
-                # A save that replaces every project still replicates, so the source keeps its condition IDs.
-                detach_rows(plan.removed, release_sources=not plan.added)
-            changed: list[int] = []
-            if plan.replicated_parts is not None:
-                rows = (
-                    FeatureFlagReplica.objects.unscoped().filter(source_flag_id=flag.pk).exclude(replicated_parts=parts)
-                )
-                changed = list(
-                    rows.exclude(status=FeatureFlagReplicaStatus.DETACHED).values_list("id", flat=True).order_by("id")
-                )
-                rows.update(replicated_parts=parts)
+            # The new rows come first, so a save that replaces every project still has targets when the detach
+            # checks them, and the source keeps its condition IDs.
             new_rows = [
                 FeatureFlagReplica.objects.unscoped().create(
                     team_id=flag.team_id,
@@ -338,6 +328,17 @@ def apply_source_save(flag: FeatureFlag, plan: SourceSavePlan, *, user: User | N
                 )
                 for target_id, existing_flag_id in plan.added.items()
             ]
+            if plan.removed:
+                detach_rows(plan.removed)
+            changed: list[int] = []
+            if plan.replicated_parts is not None:
+                rows = (
+                    FeatureFlagReplica.objects.unscoped().filter(source_flag_id=flag.pk).exclude(replicated_parts=parts)
+                )
+                changed = list(
+                    rows.exclude(status=FeatureFlagReplicaStatus.DETACHED).values_list("id", flat=True).order_by("id")
+                )
+                rows.update(replicated_parts=parts)
     except IntegrityError as error:
         # Another save added the same project at the same time.
         raise ValidationError({"replicate_to": TARGETS_CHANGED_ERROR}) from error

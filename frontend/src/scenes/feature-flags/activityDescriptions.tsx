@@ -496,6 +496,7 @@ const featureFlagActionsMapping: Record<
     last_called_at: excludedFieldHandler,
     is_used_in_replay_settings: excludedFieldHandler,
     _create_in_folder: excludedFieldHandler,
+    condition_ids: excludedFieldHandler,
 }
 
 const EXCLUDED_FLAG_FIELDS = new Set(

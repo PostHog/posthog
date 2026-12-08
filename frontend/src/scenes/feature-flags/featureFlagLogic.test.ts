@@ -1265,13 +1265,13 @@ describe('featureFlagLogic', () => {
                         payloads: {},
                     },
                 } as unknown as FeatureFlagType)
-                const [email, country] = loaded.filters.groups ?? []
+                const [email, country] = v1Filters(loaded).groups
                 const added = { properties: [], rollout_percentage: 0, variant: null, sort_key: 'new-uuid' }
 
                 await expectLogic(logic, () => {
                     logic.actions.saveFeatureFlag({
                         ...loaded,
-                        filters: { ...loaded.filters, groups: [country, email, added] },
+                        filters: { ...v1Filters(loaded), groups: [country, email, added] },
                     })
                 }).toDispatchActions(['saveFeatureFlagSuccess'])
 
@@ -1510,6 +1510,37 @@ describe('featureFlagLogic', () => {
                     },
                 ],
             ])
+        })
+
+        it('sends no condition IDs for kept release conditions when the flag started to replicate meanwhile', async () => {
+            await editOnFlagPage('test-name')
+            const localGroups = [{ properties: [], rollout_percentage: 30, variant: null }]
+            logic.actions.setFeatureFlag({
+                ...logic.values.featureFlag,
+                filters: { ...v1Filters(logic.values.featureFlag), groups: localGroups },
+            })
+            const options = await conflictOnSave()
+            const serverConditionIds = (MOCK_FEATURE_FLAG.filters.groups ?? []).map((_, index) => `id-${index}`)
+            useMocks({
+                get: {
+                    [FLAG_URL]: () => [200, { ...MOCK_FEATURE_FLAG, version: 4, condition_ids: serverConditionIds }],
+                },
+            })
+            await reloadWith(options)
+
+            const update = jest.spyOn(api, 'update').mockResolvedValueOnce({ ...logic.values.featureFlag })
+            await expectLogic(logic, () => {
+                logic.actions.saveFeatureFlag(logic.values.featureFlag)
+            })
+                .toDispatchActions(['saveFeatureFlagSuccess'])
+                .toFinishAllListeners()
+
+            const sent = update.mock.calls.at(-1)?.[1]
+            expect(sent).toMatchObject({
+                version: 4,
+                filters: partial({ groups: [partial({ rollout_percentage: 30 })] }),
+            })
+            expect(sent).not.toHaveProperty('condition_ids')
         })
 
         it('shows the newer value of a top-level field that both the edit and the newer flag changed', async () => {
