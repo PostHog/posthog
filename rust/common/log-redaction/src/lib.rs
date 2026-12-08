@@ -305,15 +305,12 @@ fn next_line(text: &str, line_end: usize) -> usize {
 }
 
 fn cookie_end(text: &str, name_end: usize, value_start: usize) -> Option<usize> {
+    if value_start >= text.len() {
+        return None;
+    }
     let mut end = header_end(text, name_end);
     if end <= value_start {
-        if end == text.len() {
-            return None;
-        }
-        end = header_end(text, next_line(text, end));
-        if end <= value_start {
-            return None;
-        }
+        end = header_end(text, value_start);
     }
     while end < text.len() {
         let tail = value_start + text[value_start..end].trim_end_matches([' ', '\t']).len();

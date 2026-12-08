@@ -173,15 +173,12 @@ const headerEnd = (text: string, from: number): number => {
 const nextLine = (text: string, lineEnd: number): number => lineEnd + (text.startsWith('\r\n', lineEnd) ? 2 : 1)
 
 const cookieEnd = (text: string, nameEnd: number, valueStart: number): number => {
+    if (valueStart >= text.length) {
+        return -1
+    }
     let end = headerEnd(text, nameEnd)
     if (end <= valueStart) {
-        if (end === text.length) {
-            return -1
-        }
-        end = headerEnd(text, nextLine(text, end))
-        if (end <= valueStart) {
-            return -1
-        }
+        end = headerEnd(text, valueStart)
     }
     while (end < text.length) {
         let tail = end

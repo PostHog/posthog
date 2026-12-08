@@ -144,13 +144,11 @@ def _next_line(text: str, line_end: int) -> int:
 
 
 def _cookie_end(text: str, name_end: int, value_start: int) -> int | None:
+    if value_start >= len(text):
+        return None
     end = _header_end(text, name_end)
     if end <= value_start:
-        if end == len(text):
-            return None
-        end = _header_end(text, _next_line(text, end))
-        if end <= value_start:
-            return None
+        end = _header_end(text, value_start)
     while end < len(text):
         tail = end
         while tail > value_start and text[tail - 1] in " \t":
