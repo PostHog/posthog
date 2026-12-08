@@ -2,7 +2,7 @@ import json
 import asyncio
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Optional
 
@@ -163,6 +163,7 @@ _PATCH_ID_SHARED_STARTUP_TIMING = "tasks-shared-startup-timing"
 _PATCH_ID_BACKGROUND_SLACK_AND_TRACK = "tasks-background-slack-and-track"
 _PATCH_ID_CHECKOUT_BRANCH_ON_UNRESTORED_RESUME = "tasks-checkout-branch-on-unrestored-resume"
 _PATCH_ID_CREDENTIAL_REFRESH_READ_ACCESS = "tasks-credential-refresh-read-access"
+_CREDENTIAL_REFRESH_READ_ACCESS_UNPATCHED_SINCE = datetime(2026, 12, 8, 13, 28, tzinfo=UTC)
 
 
 class _TaskCompletedDuringSandboxCreation(Exception):
@@ -3321,12 +3322,21 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         )
 
     def _spawn_credential_refresh(self, sandbox_id: str) -> asyncio.Task[None] | None:
-        refresh_for_read_access = self.context.github_read_access and workflow.patched(
-            _PATCH_ID_CREDENTIAL_REFRESH_READ_ACCESS
-        )
-        if not (self.context.has_github_credentials or refresh_for_read_access or self._git_egress_required()):
+        if not (
+            self.context.has_github_credentials
+            or self._read_access_credential_refresh_enabled()
+            or self._git_egress_required()
+        ):
             return None
         return asyncio.ensure_future(self._run_credential_refresh_until_sandbox_gone(sandbox_id))
+
+    def _read_access_credential_refresh_enabled(self) -> bool:
+        if not self.context.github_read_access:
+            return False
+        started_on_unpatched_build = workflow.info().start_time >= _CREDENTIAL_REFRESH_READ_ACCESS_UNPATCHED_SINCE
+        if started_on_unpatched_build:
+            return True
+        return workflow.patched(_PATCH_ID_CREDENTIAL_REFRESH_READ_ACCESS)
 
     async def _restore_sandbox_connection_state(
         self, sandbox_id: str, sandbox_url: str, connect_token: str | None, jwt_kid: str | None
