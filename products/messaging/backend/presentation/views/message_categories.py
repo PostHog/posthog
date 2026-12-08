@@ -14,6 +14,7 @@ from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import SessionAuthentication
 from posthog.exceptions import Conflict
+from posthog.permissions import TeamMemberStrictManagementPermission
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
@@ -234,6 +235,10 @@ class MessageCategoryViewSet(
             return Response(
                 {"error": "You need edit access to integrations to save a Customer.io key."},
                 status=status.HTTP_403_FORBIDDEN,
+            )
+        if app_api_key and not TeamMemberStrictManagementPermission().has_permission(request, self):
+            return Response(
+                {"error": "Only project admins can save a Customer.io key."}, status=status.HTTP_403_FORBIDDEN
             )
         spend_person_key_check(
             request.user.id,
