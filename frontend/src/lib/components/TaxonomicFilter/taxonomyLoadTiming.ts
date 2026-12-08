@@ -31,6 +31,11 @@ export function taxonomyLoadKind(groupType: TaxonomicFilterGroupType | string): 
     return KIND_OF_GROUP[groupType as TaxonomicFilterGroupType]
 }
 
+// A coarse size instead of the exact count, so the event does not carry a project's real totals.
+function sizeBucket(count: number): '0' | '1-9' | '10-99' | '100+' {
+    return count === 0 ? '0' : count < 10 ? '1-9' : count < 100 ? '10-99' : '100+'
+}
+
 export function captureTaxonomyLoad({ picker, kind, phase, cache, durationMs, resultCount }: TaxonomyLoad): void {
     posthog.capture(TAXONOMY_LIST_LOADED_EVENT, {
         picker,
@@ -38,6 +43,6 @@ export function captureTaxonomyLoad({ picker, kind, phase, cache, durationMs, re
         phase,
         cache,
         time_to_see_data_ms: Math.round(durationMs),
-        result_count: resultCount,
+        result_size: sizeBucket(resultCount),
     })
 }

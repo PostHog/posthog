@@ -475,6 +475,7 @@ export interface infiniteListLogicActions {
         remoteItems:
             | ListStorage
             | {
+                  cacheHit: boolean
                   count: any
                   loadDurationMs: number | undefined
                   queryChanged: boolean
@@ -486,6 +487,7 @@ export interface infiniteListLogicActions {
         remoteItems:
             | ListStorage
             | {
+                  cacheHit: boolean
                   count: any
                   loadDurationMs: number | undefined
                   queryChanged: boolean
