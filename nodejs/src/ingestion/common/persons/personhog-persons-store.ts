@@ -67,6 +67,12 @@ export const personhogStorePrefetchFailedCounter = new Counter({
     help: 'Batch prefetches that failed, degrading the batch to resolving each distinct id on first touch',
 })
 
+export const personhogStorePrefetchRefusedReadsCounter = new Counter({
+    name: 'personhog_store_prefetch_refused_reads_total',
+    help: 'Reads of a distinct id whose batch prefetch the service refused: failed_fast when the read threw the refusal, shared_retry when it started the one batched re-read',
+    labelNames: ['action'],
+})
+
 export const personhogStorePrefetchAnswerCounter = new Counter({
     name: 'personhog_store_prefetch_answers_total',
     help: 'What became of each distinct id a prefetch resolved, by outcome',
@@ -148,6 +154,20 @@ function isTransientTransportError(error: unknown): error is ConnectError & { is
     )
 }
 
+/** The client spent its own attempts on an error that it classifies as transient, such as a refusal for capacity. */
+function isClientRetriable(error: unknown): error is ConnectError {
+    return error instanceof ConnectError && (error as { isRetriable?: boolean }).isRetriable === true
+}
+
+type PrefetchKey = { teamId: number; distinctId: string; batchId: number }
+
+interface RefusedPrefetch {
+    /** The ids of the refused read, which the one shared re-read sends again. */
+    keys: PrefetchKey[]
+    error: ConnectError
+    retry?: Promise<void>
+}
+
 /** A redirect failure that already incremented its own flush outcome. */
 class CountedRedirectError extends Error {}
 
@@ -225,6 +245,11 @@ export class PersonhogPersonsStore implements PersonsStore {
     private prefetchingBatches: Set<number> = new Set()
     /** Prefetches still resolving, by distinct key. */
     private pendingPrefetches: Map<string, Promise<void>> = new Map()
+    /**
+     * Batched resolves that the service refused, by distinct key. A read of one of these ids must not resolve
+     * the id alone: one read per event multiplies the load on a service that just refused one read per batch.
+     */
+    private refusedPrefetches: Map<string, RefusedPrefetch> = new Map()
 
     // `projections` holds a whole projected person (the diffs live in the
     // lanes as raw ops for the leader), and `resolutions` is tri-state
@@ -596,9 +621,9 @@ export class PersonhogPersonsStore implements PersonsStore {
             return cached
         }
         // A prefetch still resolving this id answers it; resolving alone would duplicate that call.
-        const pending = this.pendingPrefetches.get(`${teamId}:${distinctId}`)
-        if (pending) {
-            await pending
+        const prefetch = this.prefetchCovering(`${teamId}:${distinctId}`)
+        if (prefetch) {
+            await prefetch
             const prefetched = this.getCachedPerson(teamId, distinctId, 'check')
             if (prefetched !== undefined) {
                 return prefetched
@@ -621,9 +646,9 @@ export class PersonhogPersonsStore implements PersonsStore {
             return cached
         }
         // As in fetchForChecking: the prefetch caches an update-grade answer.
-        const pending = this.pendingPrefetches.get(`${teamId}:${distinctId}`)
-        if (pending) {
-            await pending
+        const prefetch = this.prefetchCovering(`${teamId}:${distinctId}`)
+        if (prefetch) {
+            await prefetch
             const prefetched = this.getCachedPerson(teamId, distinctId, 'update')
             if (prefetched !== undefined) {
                 return prefetched
@@ -1174,20 +1199,65 @@ export class PersonhogPersonsStore implements PersonsStore {
         }
     }
 
+    /** Undefined when no batched resolve covers this id, so that a read with nothing to wait for does not yield. */
+    private prefetchCovering(distinctKey: string): Promise<void> | undefined {
+        return this.pendingPrefetches.has(distinctKey) || this.refusedPrefetches.has(distinctKey)
+            ? this.waitForPrefetch(distinctKey)
+            : undefined
+    }
+
+    /**
+     * Waits for the batched resolve that covers this id. When the service refused that resolve, the ids it
+     * covered share one batched re-read. A read that waited on a refused resolve throws the refusal, so the
+     * step retry paces the next re-read.
+     */
+    private async waitForPrefetch(distinctKey: string): Promise<void> {
+        const pending = this.pendingPrefetches.get(distinctKey)
+        if (pending) {
+            await pending
+        }
+        let refused = this.refusedPrefetches.get(distinctKey)
+        if (refused === undefined) {
+            return
+        }
+        if (!pending) {
+            if (refused.retry === undefined) {
+                personhogStorePrefetchRefusedReadsCounter.inc({ action: 'shared_retry' })
+                refused.retry = this.prefetchPersons(refused.keys)
+            }
+            const retried = refused
+            await refused.retry
+            refused = this.refusedPrefetches.get(distinctKey)
+            // The same record means that the re-read sent nothing, because another read cached every id first.
+            if (refused === retried) {
+                this.refusedPrefetches.delete(distinctKey)
+                return
+            }
+            if (refused === undefined) {
+                return
+            }
+        }
+        personhogStorePrefetchRefusedReadsCounter.inc({ action: 'failed_fast' })
+        throw refused.error
+    }
+
     /** Resolves and reads the batch's unresolved ids, caching what it finds. Never rejects. */
-    private async prefetchUnresolved(
-        unresolved: { teamId: number; distinctId: string; batchId: number }[]
-    ): Promise<void> {
+    private async prefetchUnresolved(unresolved: PrefetchKey[]): Promise<void> {
         for (const entry of unresolved) {
             this.prefetchingBatches.add(entry.batchId)
         }
         const read = this.beginRead()
         let tasks: Promise<void>[] = []
+        let answered = false
         try {
             const resolved = await this.resolvePersonIds(
                 'prefetch',
                 unresolved.map((entry) => ({ teamId: entry.teamId, distinctId: entry.distinctId }))
             )
+            answered = true
+            for (const entry of unresolved) {
+                this.refusedPrefetches.delete(`${entry.teamId}:${entry.distinctId}`)
+            }
             const limit = pLimit(this.options.maxConcurrentUpdates)
             tasks = resolved.map((entry, i) =>
                 limit(async () => {
@@ -1229,6 +1299,19 @@ export class PersonhogPersonsStore implements PersonsStore {
             // Counted because the degradation reads as latency.
             personhogStorePrefetchFailedCounter.inc()
             logger.warn('personhog prefetch failed; resolution falls back to first touch', { error })
+            // A failed leader read leaves the resolve answered, and a deterministic error can belong to one id,
+            // so both keep the read per id. A released batch has no reads left to hold back.
+            if (!answered && isClientRetriable(error)) {
+                const keys = unresolved.filter((entry) => this.prefetchingBatches.has(entry.batchId))
+                const refused: RefusedPrefetch = { keys, error }
+                for (const entry of keys) {
+                    this.refusedPrefetches.set(`${entry.teamId}:${entry.distinctId}`, refused)
+                }
+            } else if (!answered) {
+                for (const entry of unresolved) {
+                    this.refusedPrefetches.delete(`${entry.teamId}:${entry.distinctId}`)
+                }
+            }
             // The first failure releases the waiters, so that they do not wait for every remaining leader read.
             // The read stays open until those reads settle, because an answer that lands after it ends is never recorded.
             void Promise.allSettled(tasks).then(() => this.endRead(read))
@@ -1243,7 +1326,7 @@ export class PersonhogPersonsStore implements PersonsStore {
      * not await it, so reads of an id it covers wait for it instead of
      * resolving the id alone.
      */
-    async prefetchPersons(teamDistinctIds: { teamId: number; distinctId: string; batchId: number }[]): Promise<void> {
+    async prefetchPersons(teamDistinctIds: PrefetchKey[]): Promise<void> {
         const seen = new Set<string>()
         const unresolved = teamDistinctIds.filter((entry) => {
             const key = `${entry.teamId}:${entry.distinctId}:${entry.batchId}`
@@ -1696,6 +1779,11 @@ export class PersonhogPersonsStore implements PersonsStore {
     releaseBatch(batchId: number): void {
         // Any prefetch still on the wire answers into nothing from here on.
         this.prefetchingBatches.delete(batchId)
+        for (const [distinctKey, refused] of this.refusedPrefetches) {
+            if (refused.keys.some((entry) => entry.batchId === batchId)) {
+                this.refusedPrefetches.delete(distinctKey)
+            }
+        }
         const keys = this.batchEntryKeys.get(batchId)
         this.batchEntryKeys.delete(batchId)
         for (const personKey of keys ?? []) {

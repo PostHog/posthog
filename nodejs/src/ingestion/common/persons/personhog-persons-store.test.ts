@@ -444,6 +444,30 @@ describe('PersonhogPersonsStore', () => {
         expect(fetched?.id).toBe('7')
     })
 
+    it('reads behind a refused prefetch share one batched re-read instead of resolving each id alone', async () => {
+        const ids = ['d1', 'd2', 'd3']
+        const refusal = Object.assign(new ConnectError('Server at capacity', Code.ResourceExhausted), {
+            isRetriable: true as const,
+        })
+        repository.resolvePersonsByDistinctIds.mockRejectedValue(refusal)
+        const bound = new BatchBoundPersonsStore(store, 0)
+        await store.prefetchPersons(ids.map((distinctId) => ({ teamId: 1, distinctId, batchId: 0 })))
+
+        // While the service still refuses, every read throws the refusal and the batch sends one more call.
+        const refused = await Promise.allSettled(ids.map((distinctId) => bound.fetchForUpdate(1, distinctId)))
+        expect(refused.map((read) => read.status === 'rejected' && read.reason)).toEqual([refusal, refusal, refusal])
+        expect(repository.resolvePersonsByDistinctIds).toHaveBeenCalledTimes(2)
+
+        // Once the service answers, one batched call serves every read.
+        repository.resolvePersonsByDistinctIds.mockImplementation(((keys: { distinctId: string }[]) =>
+            Promise.resolve(keys.map(({ distinctId }) => ({ teamId: 1, distinctId, person: { ...person } })))) as never)
+        repository.fetchPersonById.mockResolvedValue({ ...person } as never)
+        const served = await Promise.all(ids.map((distinctId) => bound.fetchForUpdate(1, distinctId)))
+        expect(served.map((fetched) => fetched?.id)).toEqual(['7', '7', '7'])
+        expect(repository.resolvePersonsByDistinctIds).toHaveBeenCalledTimes(3)
+        expect(repository.resolvePersonsByDistinctIds.mock.calls[2][0]).toHaveLength(ids.length)
+    })
+
     it.each([
         ['is recorded when nothing purged its person', (): void => {}, '1:9'],
         [
