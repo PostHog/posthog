@@ -210,6 +210,9 @@ class TestMailtrapImport(_MailtrapTestCase):
             ("tab", "\tdan@example.com"),
             ("carriage_return", "dan@example.com\r"),
             ("no_break_space", "\u00a0dan@example.com"),
+            ("next_line", "\u0085dan@example.com"),
+            ("line_separator", "dan@example.com\u2028"),
+            ("file_separator", "\x1cdan@example.com"),
         ]
     )
     def test_someone_opted_back_in_in_posthog_is_reported_not_counted_as_already_opted_out(

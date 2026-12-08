@@ -625,15 +625,20 @@ def _opted_in(team_id: int, emails: Iterable[str], padded: frozenset[str]) -> se
     return {by_normalized[normalized] for normalized in {*matched, *(padded & by_normalized.keys())}}
 
 
-# Postgres's `\s` misses the no-break space, so it is listed too.
-_PADDED = r"^[\s\u00a0]|[\s\u00a0]$"
+# Any address that starts or ends with something other than a letter or digit. Postgres's idea of whitespace differs
+# from Python's, which `normalized_email` strips, so this is wider than either and Python decides.
+_PADDED = r"^[^[:alnum:]]|[^[:alnum:]]$"
 
 
 def _padded_opt_ins(team_id: int) -> frozenset[str]:
     """The team's opt-ins to all email stored with whitespace around the address, such as a tab or a no-break space,
     normalized. Usually none, and a step reads them once rather than on every page."""
     identifiers = _opted_in_preferences(team_id).filter(identifier__regex=_PADDED).values_list("identifier", flat=True)
-    return frozenset(normalized for identifier in identifiers if (normalized := normalized_email(identifier)))
+    return frozenset(
+        normalized
+        for identifier in identifiers
+        if (normalized := normalized_email(identifier)) and normalized != identifier.lower()
+    )
 
 
 def _opted_in_preferences(team_id: int) -> QuerySet[MessageRecipientPreference]:
