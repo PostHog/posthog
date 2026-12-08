@@ -248,16 +248,22 @@ def validate_workload_trust_conditions(attrs: dict[str, Any], *, instance: Any |
             }
         )
     validate_condition_companions(attrs["conditions"], provider)
-    account_claims = {*provider.required_condition_claims, *provider.account_condition_claims}
-    run_claims = [claim for claim in provider.condition_claims if claim.name not in account_claims]
-    if run_claims and not any(claim.name in attrs["conditions"] for claim in run_claims):
+    validate_run_condition(attrs["conditions"], provider)
+    return attrs
+
+
+def validate_run_condition(conditions: dict[str, str], provider: WorkloadProvider, pins: tuple[str, ...] = ()) -> None:
+    """Require a condition that limits which runs match. Account claims and `pins`, the claims that name the
+    workload itself, are the same on every run, so they don't count."""
+    excluded = {*provider.required_condition_claims, *provider.account_condition_claims, *pins}
+    run_claims = [claim for claim in provider.condition_claims if claim.name not in excluded]
+    if run_claims and not any(claim.name in conditions for claim in run_claims):
         labels = ", ".join(claim.label for claim in run_claims)
         raise serializers.ValidationError(
             {
                 "conditions": f"Set at least one condition ({labels}) so the policy doesn't match every token for this workload."
             }
         )
-    return attrs
 
 
 @extend_schema_field(serializers.DictField(child=serializers.CharField()))
@@ -494,6 +500,7 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
                     }
                 )
             validate_condition_companions(conditions, provider)
+            validate_run_condition(conditions, provider, pins=(id_claim, *([job_claim] if job_claim else [])))
 
     def _hold_issuer_quota(self, validated_data: dict[str, Any]) -> None:
         """Check the organization's issuer limit and the per-subject policy limit with its row locked, so two saves
