@@ -20,10 +20,10 @@ export function TaskHistoryPreview(): JSX.Element | null {
 }
 
 function LemonTaskHistoryPreview(): JSX.Element | null {
-    const { history, historyLoading } = useValues(taskHistoryLogic)
+    const { previewTasks, previewRowCount } = useValues(taskHistoryLogic)
     const { toggleHistory, openExistingTask } = useActions(taskTrackerSceneLogic)
 
-    if (!history.length && !historyLoading) {
+    if (previewRowCount === 0) {
         return null
     }
 
@@ -41,16 +41,12 @@ function LemonTaskHistoryPreview(): JSX.Element | null {
                     View all
                 </LemonButton>
             </div>
-            {historyLoading && !history.length ? (
-                <>
-                    <LemonSkeleton className="h-5 w-full" />
-                    <LemonSkeleton className="h-5 w-full" />
-                    <LemonSkeleton className="h-5 w-full" />
-                </>
+            {previewTasks === null ? (
+                <LemonSkeleton className="h-5 w-full" repeat={previewRowCount} />
             ) : (
-                history
-                    .slice(0, 3)
-                    .map((task) => <TaskHistoryPreviewRow key={task.id} task={task} onOpen={openExistingTask} />)
+                previewTasks.map((task) => (
+                    <TaskHistoryPreviewRow key={task.id} task={task} onOpen={openExistingTask} />
+                ))
             )}
         </div>
     )

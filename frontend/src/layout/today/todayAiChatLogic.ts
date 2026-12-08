@@ -48,11 +48,12 @@ export interface todayAiChatLogicValues {
     onAiPage: boolean // todayShellLogic
     allRecentItems: TodayWorkItem[] // todaySpacesLogic
     pinnedItems: TodayWorkItem[] // todaySpacesLogic
+    pinnedTasksLoading: boolean // todaySpacesLogic
     recentLoading: boolean // todaySpacesLogic
     taskActivity: TaskActivityDTOApi[] // todaySpacesLogic
     unreadSessionIds: Set<string> // todaySpacesLogic
     activeItemId: string | null
-    chatTitle: string
+    chatTitle: string | null
     fullScreenUrl: string | null
     onTaskRunner: boolean
     recentGroups: TodayWorkGroup[]
@@ -149,8 +150,10 @@ export interface todayAiChatLogicMeta {
             activeItemId: string | null,
             allRecentItems: TodayWorkItem[],
             pinnedItems: TodayWorkItem[],
-            legacyChatTitle: string | null
-        ) => string
+            legacyChatTitle: string | null,
+            recentLoading: boolean,
+            pinnedTasksLoading: boolean
+        ) => string | null
         onTaskRunner: (effectivePhaiView: PhaiViewMode, selectedTabOptions: string | null) => boolean
         fullScreenUrl: (
             onTaskRunner: boolean,
@@ -199,7 +202,14 @@ export const todayAiChatLogic = kea<todayAiChatLogicType>([
     connect(() => ({
         values: [
             todaySpacesLogic,
-            ['allRecentItems', 'pinnedItems', 'unreadSessionIds', 'recentLoading', 'taskActivity'],
+            [
+                'allRecentItems',
+                'pinnedItems',
+                'unreadSessionIds',
+                'recentLoading',
+                'pinnedTasksLoading',
+                'taskActivity',
+            ],
             aiShellLogic,
             ['effectivePhaiView'],
             maxLogic({ panelId: SIDE_PANEL_PANEL_ID }),
@@ -253,15 +263,26 @@ export const todayAiChatLogic = kea<todayAiChatLogicType>([
                 conversationId: string | null
             ): string | null => (effectivePhaiView === 'new' ? (activeCreation?.taskId ?? null) : conversationId),
         ],
+        // Null while the open chat's title is not known yet, so the header can hold its place with a skeleton.
         chatTitle: [
-            (s) => [s.effectivePhaiView, s.activeItemId, s.allRecentItems, s.pinnedItems, s.legacyChatTitle],
+            (s) => [
+                s.effectivePhaiView,
+                s.activeItemId,
+                s.allRecentItems,
+                s.pinnedItems,
+                s.legacyChatTitle,
+                s.recentLoading,
+                s.pinnedTasksLoading,
+            ],
             (
                 effectivePhaiView: PhaiViewMode,
                 activeItemId: string | null,
                 allRecentItems: TodayWorkItem[],
                 pinnedItems: TodayWorkItem[],
-                legacyChatTitle: string | null
-            ): string => {
+                legacyChatTitle: string | null,
+                recentLoading: boolean,
+                pinnedTasksLoading: boolean
+            ): string | null => {
                 if (effectivePhaiView === 'legacy') {
                     return legacyChatTitle || 'PostHog AI'
                 }
@@ -269,6 +290,9 @@ export const todayAiChatLogic = kea<todayAiChatLogicType>([
                     return 'New chat'
                 }
                 const item = [...pinnedItems, ...allRecentItems].find((recent) => recent.id === activeItemId)
+                if (!item && (recentLoading || pinnedTasksLoading)) {
+                    return null
+                }
                 return item?.title || 'Untitled chat'
             },
         ],

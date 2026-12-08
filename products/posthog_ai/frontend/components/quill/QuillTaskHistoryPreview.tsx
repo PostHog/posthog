@@ -9,10 +9,10 @@ import { compactTimeAgo, isTaskInProgress } from '../../scenes/TaskTracker/compo
 import { taskTrackerSceneLogic } from '../../scenes/TaskTracker/taskTrackerSceneLogic'
 
 export function QuillTaskHistoryPreview(): JSX.Element | null {
-    const { history, historyLoading } = useValues(taskHistoryLogic)
+    const { previewTasks, previewRowCount } = useValues(taskHistoryLogic)
     const { toggleHistory, openExistingTask } = useActions(taskTrackerSceneLogic)
 
-    if (!history.length && !historyLoading) {
+    if (previewRowCount === 0) {
         return null
     }
 
@@ -26,15 +26,25 @@ export function QuillTaskHistoryPreview(): JSX.Element | null {
                     View all
                 </Button>
             </div>
-            {historyLoading && !history.length ? (
-                <div className="flex flex-col gap-2">
-                    <Skeleton className="h-5" />
-                    <Skeleton className="h-5" />
-                    <Skeleton className="h-5" />
-                </div>
+            {previewTasks === null ? (
+                // The same rows as the loaded list, so nothing moves when the tasks arrive.
+                <ButtonGroup orientation="vertical" className="w-full" aria-hidden>
+                    {Array.from({ length: previewRowCount }, (_, index) => (
+                        <Button
+                            key={index}
+                            variant="outline"
+                            nativeButton={false}
+                            className="pointer-events-none w-full justify-between gap-2"
+                            render={<div />}
+                        >
+                            <Skeleton className="h-3.5 w-2/3 rounded-sm" />
+                            <Skeleton className="h-3 w-6 rounded-sm" />
+                        </Button>
+                    ))}
+                </ButtonGroup>
             ) : (
                 <ButtonGroup orientation="vertical" className="w-full">
-                    {history.slice(0, 3).map((task) => (
+                    {previewTasks.map((task) => (
                         <Button
                             key={task.id}
                             variant="outline"
