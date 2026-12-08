@@ -911,7 +911,11 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
 
         # Compare parsed configs, because the probe below opens the tunnel the parser builds from either the
         # nested or the flat `ssh_tunnel_*` keys. A new tunnel could send the preserved login elsewhere (VERIA-311).
-        if credentials_preserved and helpers.ssh_tunnel_target_changed(stored_config, source_config):
+        if (
+            requested_reference is None
+            and credentials_preserved
+            and helpers.ssh_tunnel_target_changed(stored_config, source_config)
+        ):
             raise ValidationError("Changing the SSH tunnel requires re-entering your database credentials.")
 
         # Clearing a multi-schema source's namespace migrates legacy rows to qualified naming.

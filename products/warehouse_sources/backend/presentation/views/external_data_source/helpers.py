@@ -420,17 +420,18 @@ def connection_target_changed(existing: Any, incoming: Any) -> bool:
     return _coerce_connection_target(existing) != _coerce_connection_target(incoming)
 
 
-def _enabled_ssh_tunnel(config: Config | None) -> Any | None:
-    if config is None or not uses_ssh_tunnel(config):
-        return None
-    return getattr(config, "ssh_tunnel", None)
+def _enabled_ssh_tunnel(config: Config) -> Any | None:
+    return getattr(config, "ssh_tunnel", None) if uses_ssh_tunnel(config) else None
 
 
 def ssh_tunnel_target_changed(existing: Config | None, incoming: Config) -> bool:
     """True if the tunnel the connection uses is switched on or off, or moves to a new host or port.
 
     Takes parsed configs because `job_inputs` can spell the tunnel nested or as flat `ssh_tunnel_*` keys.
+    A stored config that does not parse (`None`) has an unknown route, so it counts as a change.
     """
+    if existing is None:
+        return hasattr(incoming, "ssh_tunnel")
     existing_tunnel, incoming_tunnel = _enabled_ssh_tunnel(existing), _enabled_ssh_tunnel(incoming)
     if existing_tunnel is None or incoming_tunnel is None:
         return existing_tunnel is not incoming_tunnel

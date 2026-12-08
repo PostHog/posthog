@@ -9900,6 +9900,23 @@ class TestExternalDataSource(APIBaseTest):
                 None,
                 {"ssh_tunnel_enabled": True, "ssh_tunnel_host": "attacker.example.com", "ssh_tunnel_port": 22},
             ),
+            (
+                "unparseable_stored_tunnel_switched_off",
+                {
+                    "enabled": "True",
+                    "host": "ssh.example.com",
+                    "port": "not-a-port",
+                    "auth": {"type": "password", "username": "sshuser", "password": "ssh_secret_password"},
+                },
+                {
+                    "ssh_tunnel": {
+                        "enabled": False,
+                        "host": "ssh.example.com",
+                        "port": 22,
+                        "auth": {"selection": "password", "username": "sshuser", "password": "new_ssh_password"},
+                    },
+                },
+            ),
         ]
     )
     @patch(
@@ -17133,19 +17150,39 @@ class TestSourceUpdateCredentialsRow(APIBaseTest):
         assert self._reference(source) == reference
         assert len(IntegrationManager.source("postgresql").credentials.list(self.team.pk)) == 1
 
-    @parameterized.expand([("unshared", False), ("shared", True)])
+    @parameterized.expand(
+        [
+            ("unshared", False, {}),
+            ("shared", True, {}),
+            (
+                "other_row_tunnels",
+                False,
+                {
+                    "ssh_tunnel": {
+                        "enabled": "True",
+                        "host": "ssh.example.com",
+                        "port": "22",
+                        "auth": {"type": "password", "username": "sshuser", "password": "fake-ssh"},
+                    }
+                },
+            ),
+        ]
+    )
     def test_an_edit_that_points_the_source_at_another_row_adopts_its_credentials(
-        self, _validate: MagicMock, _name: str, shared: bool
+        self, _validate: MagicMock, _name: str, shared: bool, other_tunnel: dict[str, Any]
     ) -> None:
         source = self._create(self.INPUTS)
-        other = self._create({**self.INPUTS, "password": "fake-other"})
+        other_inputs = {**self.INPUTS, "password": "fake-other", **other_tunnel}
+        other = self._create(other_inputs)
         if shared:
-            self._sharing(other, {**self.INPUTS, "password": "fake-other"})
+            self._sharing(other, other_inputs)
         target = int(self._reference(other))
         rows = IntegrationManager.source("postgresql").credentials
         before = rows.get(self.team.pk, target).sensitive_config
+        # The settings form resubmits every field except the secrets, which the API never returns.
+        form_inputs = {key: value for key, value in self.INPUTS.items() if key != "password"}
 
-        response = self._patch(source, {**self.INPUTS, CREDENTIALS_REFERENCE_INPUT_KEY: target})
+        response = self._patch(source, {**form_inputs, CREDENTIALS_REFERENCE_INPUT_KEY: target})
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert self._reference(source) == str(target)
