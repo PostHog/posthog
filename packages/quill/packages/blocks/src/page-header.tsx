@@ -47,8 +47,7 @@ export const PageHeader = React.forwardRef<HTMLElement, React.ComponentProps<'he
         [ref]
     )
 
-    // The header folds by its own width, not the viewport's, so it folds the same way beside a side panel.
-    // It measures before paint, so a narrow header never shows unfolded first.
+    // It measures its own width before paint, so it folds the same way beside a side panel and never flashes unfolded.
     React.useLayoutEffect(() => {
         if (!element) {
             return
@@ -181,7 +180,6 @@ export const PageHeaderTabs = React.forwardRef<HTMLDivElement, PageHeaderTabsPro
     },
     ref
 ) {
-    // The list is the tablist, so its name and keyboard options go there rather than on the root.
     return (
         <Tabs ref={ref} data-slot="page-header-tabs" className={cn('me-auto min-w-0', className)} {...props}>
             <TabsScroller>
@@ -250,9 +248,8 @@ export interface PageHeaderActionProps extends Omit<
 }
 
 /**
- * A tab action. It forwards its ref and props to its `Button`, so it can be the `render` of a menu or popover
- * trigger. In the narrow ⋮ menu, `label`, `icon`, `onClick`, `variant`, `disabledReason`, `render` and `data-attr`
- * carry over, and `disabled` or `loading` disables the item. Other props apply to the button only.
+ * A tab action that forwards its ref, so it can be a menu trigger's `render`. The narrow ⋮ menu keeps only `label`,
+ * `icon`, `onClick`, `variant`, `disabledReason`, `render` and `data-attr`, and `disabled` or `loading` disables it.
  */
 export const PageHeaderAction = React.forwardRef<HTMLButtonElement, PageHeaderActionProps>(function PageHeaderAction(
     {

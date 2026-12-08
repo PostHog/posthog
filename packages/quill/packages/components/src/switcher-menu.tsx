@@ -130,7 +130,6 @@ export function SwitcherMenu({
             }}
         >
             <ComboboxTrigger ref={triggerRef} id={triggerId} render={trigger} />
-            {/* The trigger's label names the popup and the list, and the placeholder names the search. */}
             <ComboboxContent
                 anchor={triggerRef}
                 align="start"
@@ -148,9 +147,8 @@ export function SwitcherMenu({
                         <SearchIcon />
                     </InputGroupAddon>
                 </ComboboxInput>
-                {/* The actions never hide, so `ComboboxEmpty` never shows while there are any. This status row sits
-                    outside the list, where a live region may go, and stays mounted, so a screen reader hears it fill.
-                    Its margin matches the list's padding, so its text lines up with the rows below it. */}
+                {/* `ComboboxEmpty` never shows beside actions, so this status row stays mounted outside the list, where
+                    a live region may go, and a screen reader hears it fill. Its margin lines it up with the rows. */}
                 {actions.length > 0 && (
                     <MenuEmpty className="mx-1 w-auto empty:hidden">{shownGroups.length === 0 && emptyText}</MenuEmpty>
                 )}

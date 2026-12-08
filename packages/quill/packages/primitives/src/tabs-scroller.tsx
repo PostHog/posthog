@@ -12,9 +12,8 @@ const TabsScroller = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'
 ) {
     const viewportRef = React.useRef<HTMLDivElement>(null)
     const [edges, setEdges] = React.useState({ start: false, end: false })
-    // The list fades out under an arrow, so an edge that gains an arrow can hide the selected tab, and so can a list
-    // that narrows or gains tabs. The scroller keeps the selected tab in view until the person scrolls, and starts
-    // again when the selection changes.
+    // A new arrow, a narrower list or more tabs can push the selected tab under a fade, so the scroller keeps it in
+    // view until the person scrolls, and starts again when the selection changes.
     const followSelected = React.useRef(true)
 
     // CSS cannot tell whether a scroll container has more content past an edge, so this measures it. In a
@@ -98,9 +97,8 @@ const TabsScroller = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'
         viewport.scrollBy({ left: distance, behavior: reduceMotion ? 'auto' : 'smooth' })
     }
 
-    // The arrows are for a pointer. The keyboard moves through the tabs with the arrow keys, which scroll the list
-    // too, so the arrows stay out of the tab order. A press does not focus an arrow either, so focus is never lost
-    // to the page when an arrow disappears at an edge.
+    // The arrows stay out of the tab order, because the arrow keys already move through the tabs and scroll the list.
+    // A press does not focus an arrow either, so focus is not lost to the page when an arrow disappears at an edge.
     return (
         <div
             ref={ref}

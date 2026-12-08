@@ -50,8 +50,7 @@ export function EditableText({
     const canEdit = !!onSave && !disabledReason
     const fieldOpen = canEdit && (editing || forceEdit)
 
-    // A field closed by a new disabled reason drops its draft, so it does not reopen and take focus when the reason
-    // clears.
+    // A new disabled reason closes the field and drops its draft, so it does not reopen and take focus later.
     React.useLayoutEffect(() => {
         if (!canEdit) {
             setEditing(false)
@@ -159,9 +158,8 @@ export function EditableText({
                 data-attr={dataAttr}
                 className={cn(
                     boxClasses,
-                    // The box keeps its transparent border so the text lines up with the field, and the wrapper clips
-                    // anything outside the box. So focus colors the border and draws Button's halo inside it. Pressing
-                    // does not dip the box, and a disabled name keeps full strength, because it is the page's title.
+                    // The transparent border lines the text up with the field, and the wrapper clips outside it, so
+                    // focus colors the border and insets the halo. A title does not dip on press or fade when disabled.
                     'shrink cursor-text focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-inset active:translate-none aria-disabled:cursor-not-allowed aria-disabled:opacity-100',
                     !value && 'text-muted-foreground'
                 )}
@@ -169,9 +167,8 @@ export function EditableText({
                 {text}
             </Button>
         )
-        // The hint sits beside the button, not in it, so a heading's text is still only the name. It is hidden, so
-        // only the button's description reads it. `aria-description` would say the same, but fewer screen readers
-        // support it.
+        // The hint is a hidden sibling of the button, so a heading's text is still only the name, and the button
+        // reads it as its description. `aria-description` would do the same, but fewer screen readers support it.
         content = (
             <>
                 {content}

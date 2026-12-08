@@ -39,11 +39,7 @@ export const Default: Story = {
     ),
 }
 
-/**
- * Crumbs with icons, and a long trail in a narrow box. Every crumb shrinks, and each crumb's words sit in a
- * `BreadcrumbText`, so they truncate and the icons stay. Turn on `collapsed` and the `collapsible` crumb keeps only its
- * icon, while the other keeps its words.
- */
+/** A long trail with icons in a narrow box, where words truncate. Turn on `collapsed` to fold `collapsible` crumbs. */
 export const WithIcons: Story = {
     args: { collapsed: false },
     render: (args) => (

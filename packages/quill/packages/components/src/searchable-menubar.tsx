@@ -23,12 +23,9 @@ import {
     MenubarTrigger,
 } from '@posthog/quill-primitives'
 
-/*
- * Menu items only mount while their menu is open, so a search cannot read them from the open popups. Each menu
- * therefore renders its children a second time into a hidden index. There, every item renders nothing and registers
- * its label, state and handler in the bar's registry instead. The search reads the registry, and picking a result runs
- * the item's own handler.
- */
+// Menu items mount only while their menu is open, so a search cannot read closed menus. Each menu renders its
+// children again into a hidden index, where every item renders nothing and registers its label, state and handler
+// in the bar's registry. The search reads the registry, and picking a result runs the item's own handler.
 
 type EntryKind = 'item' | 'checkbox' | 'radio'
 
@@ -107,9 +104,8 @@ const IndexScopeContext = React.createContext<IndexScope | null>(null)
 
 const FoldContext = React.createContext(false)
 
-// Whether the bar shows one "Menu" or a trigger per menu. The bar mounts only the triggers it shows, because the
-// menubar's tab stop moves only when a trigger mounts or unmounts. A trigger hidden with CSS keeps the tab stop, and
-// Tab then skips the whole bar.
+// Whether the bar shows one "Menu". It mounts only the triggers it shows, because the menubar moves its tab stop only
+// when a trigger mounts or unmounts. A trigger hidden with CSS would keep the tab stop, and Tab would skip the bar.
 const BarFoldedContext = React.createContext(false)
 
 function textOf(node: React.ReactNode): string {

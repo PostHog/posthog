@@ -213,10 +213,7 @@ export const Default: StoryObj<PlaygroundArgs> = {
     ),
 }
 
-/**
- * The header folds by its own width. Below 768px the menus fold into one "Menu". Below 576px the title row keeps only
- * its primary action beside an icon-only "Menu", and the tab actions move into a ⋮ menu.
- */
+/** The same header at full width, 720px and 480px, to compare how it folds. */
 export const Folds: StoryObj<typeof meta> = {
     render: () => (
         <div className="flex flex-col gap-6 p-4">

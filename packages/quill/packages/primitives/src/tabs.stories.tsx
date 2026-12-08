@@ -176,10 +176,7 @@ export const Line: Story = {
 
 const MANY_TABS = ['Overview', 'Usage', 'Variants', 'Projects', 'Schedule', 'Permissions', 'Feedback', 'History']
 
-/**
- * More tabs than the space holds. `TabsScroller` scrolls the list sideways, shows an arrow at each edge with more
- * tabs past it, and keeps the selected tab in view.
- */
+/** More tabs than fit. It scrolls, shows an arrow at each edge with more tabs, and keeps the selection in view. */
 export const Scrolling = {
     render: () => {
         return (
