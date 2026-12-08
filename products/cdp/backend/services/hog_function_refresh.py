@@ -454,10 +454,17 @@ def refresh_templates(out: RefreshOutput, dry_run: bool) -> None:
         if template.bytecode is not None and template.bytecode_sig:
             # Not save(): it recomputes the sha, and older versions of a template would then
             # collide with the current one. Functions keep pointing at the sha they were made from.
-            HogFunctionTemplate.objects.filter(pk=template.pk).update(
+            # Matching on the code read keeps a concurrent template sync from getting this older bytecode.
+            updated = HogFunctionTemplate.objects.filter(pk=template.pk, sha=template.sha, code=template.code).update(
                 bytecode=template.bytecode, bytecode_sig=template.bytecode_sig
             )
-            signed += 1
+            if updated:
+                signed += 1
+            else:
+                unsigned += 1
+                out.warning(
+                    f"Template changed during the refresh, run it again: {template.template_id} ({template.sha})"
+                )
         else:
             unsigned += 1
             out.warning(f"Template bytecode left unsigned: {template.template_id} ({template.sha})")
