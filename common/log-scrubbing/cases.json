@@ -13,6 +13,8 @@
         ["Cookie: theme=\"cut\"password\": fake-secret sent", "Cookie: [REDACTED]\"password\": [REDACTED] sent"],
         ["Cookie: theme=\"cut\"|Authorization: Basic ZmFrZTpmYWtl", "Cookie: [REDACTED]\"|Authorization: Basic [REDACTED]"],
         ["Cookie: a=x; b=\\\"x,", "Cookie: [REDACTED],"],
+        ["Cookie: theme=\"light\"|password= fake-secret", "Cookie: [REDACTED]\"|password= [REDACTED]"],
+        ["Cookie: theme=O'|Neil:admin; JSESSIONID=fake-session", "Cookie: [REDACTED]"],
         ["Cookie: a=x'Authorization: Basic ZmFrZTpmYWtl", "Cookie: [REDACTED]'Authorization: Basic [REDACTED]"],
         ["Cookie: theme=\"compact\"Authorization:Basic ZmFrZTpmYWtl", "Cookie: [REDACTED]\"Authorization:Basic [REDACTED]"],
         ["Cookie: user=O'Neil:admin; JSESSIONID=fake-session", "Cookie: [REDACTED]"],

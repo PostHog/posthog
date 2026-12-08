@@ -329,7 +329,7 @@ fn assignment(
         && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len)
     {
         // A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
-        let scanned = cookie_pairs_end(text, end);
+        let scanned = cookie_pairs_end(text, end, text[..name.start()].ends_with('\''));
         end = if value_start >= *rewound_end {
             open_pair_start(text, value_start, scanned).unwrap_or(scanned)
         } else {
@@ -420,14 +420,15 @@ fn starts_field(rest: &str) -> bool {
 }
 
 // A cookie header holds several cookies, so the pairs after the first value go too. A `'` before
-// a space, punctuation, a `name:` field or the end closes a quoted log string.
-fn cookie_pairs_end(text: &str, from: usize) -> usize {
+// a space, punctuation, a `name: ` field or the end closes a quoted log string. Inside a
+// `'`-quoted header, a `'` before a `name:` field closes it too.
+fn cookie_pairs_end(text: &str, from: usize, quoted: bool) -> usize {
     let bytes = text.as_bytes();
     let mut at = from;
     if at > 0 && bytes[at - 1] == b'=' {
-        at = quoted_cookie_end(bytes, at).unwrap_or_else(|| open_quote_end(text, at));
+        at = quoted_cookie_end(bytes, at).unwrap_or_else(|| open_quote_end(text, at, quoted));
     }
-    at = cookie_value_end(text, at);
+    at = cookie_value_end(text, at, quoted);
     loop {
         let mut next = at;
         while bytes.get(next) == Some(&b';') {
@@ -444,18 +445,18 @@ fn cookie_pairs_end(text: &str, from: usize) -> usize {
             return at;
         }
         next += 1;
-        next = quoted_cookie_end(bytes, next).unwrap_or_else(|| open_quote_end(text, next));
-        at = cookie_value_end(text, next);
+        next = quoted_cookie_end(bytes, next).unwrap_or_else(|| open_quote_end(text, next, quoted));
+        at = cookie_value_end(text, next, quoted);
     }
 }
 
-fn cookie_value_end(text: &str, from: usize) -> usize {
+fn cookie_value_end(text: &str, from: usize, quoted: bool) -> usize {
     let mut chars = text[from..].char_indices().peekable();
     while let Some((offset, ch)) = chars.next() {
         let closes_quote = ch == '\''
             && (chars.peek().is_none_or(|&(_, after)| {
                 after.is_whitespace() || matches!(after, ',' | ';' | ':' | ')' | ']' | '}')
-            }) || starts_field_name(&text.as_bytes()[from + offset + 1..], true));
+            }) || starts_field_name(&text.as_bytes()[from + offset + 1..], !quoted));
         if closes_quote || ch.is_whitespace() || matches!(ch, ';' | ',' | '"' | '\\') {
             return from + offset;
         }
@@ -463,7 +464,7 @@ fn cookie_value_end(text: &str, from: usize) -> usize {
     text.len()
 }
 
-fn starts_field_name(rest: &[u8], bare_needs_space: bool) -> bool {
+fn starts_field_name(rest: &[u8], spaced: bool) -> bool {
     let lead = rest
         .iter()
         .take(9)
@@ -484,22 +485,21 @@ fn starts_field_name(rest: &[u8], bare_needs_space: bool) -> bool {
         .count();
     name < 49
         && rest.get(lead + name) == Some(&b':')
-        && (lead > 0
-            || !bare_needs_space
+        && (lead > 0 && !spaced
             || rest
                 .get(lead + name + 1)
                 .is_some_and(u8::is_ascii_whitespace))
 }
 
 // A quote that never closes, as in a cut header, counts as part of the value.
-fn open_quote_end(text: &str, from: usize) -> usize {
+fn open_quote_end(text: &str, from: usize, quoted: bool) -> usize {
     let bytes = text.as_bytes();
     let after = match bytes.get(from..from + 2) {
         Some(b"\\\"") => from + 2,
         _ if bytes.get(from) == Some(&b'"') => from + 1,
         _ => return from,
     };
-    if cookie_value_end(text, after) > after {
+    if cookie_value_end(text, after, quoted) > after {
         after
     } else {
         from
@@ -537,11 +537,10 @@ fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
         after.is_ascii_whitespace() || matches!(after, b';' | b',' | b'"' | b'\'' | b'\\')
     });
     let unspaced = !bytes[from..at].iter().any(u8::is_ascii_whitespace)
-        && !starts_field_name(&bytes[end..], false)
         && bytes[end..]
             .iter()
-            .find(|&&b| b.is_ascii_whitespace() || matches!(b, b';' | b',' | b'"' | b'\\'))
-            .is_none_or(|&b| b != b'"');
+            .find(|&&b| !b.is_ascii_alphanumeric() && !matches!(b, b'_' | b'.' | b'-'))
+            .is_none_or(|&b| b.is_ascii_whitespace() || matches!(b, b';' | b','));
     (ends_value || unspaced).then_some(end)
 }
 

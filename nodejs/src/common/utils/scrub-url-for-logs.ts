@@ -76,15 +76,19 @@ const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
 // A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
-// any character RFC 6265 allows. A `'` before a space, punctuation, a `name:` field or the end closes a quoted log string.
-const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$|[^\s\w;,"']{1,8}[A-Za-z][\w.-]{0,47}:|[A-Za-z][\w.-]{0,47}:\s))*`
+// any character RFC 6265 allows. A `'` before a space, punctuation, a `name: ` field or the end closes a quoted log
+// string. Inside a `'`-quoted header, a `'` before a `name:` field closes it too.
+const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$|[^\s\w;,"']{0,8}[A-Za-z][\w.-]{0,47}:\s))*`
+const QUOTED_COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$|[^\s\w;,"']{1,8}[A-Za-z][\w.-]{0,47}:|[A-Za-z][\w.-]{0,47}:\s))*`
 // A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
-const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\(?:[0-7]{3}|["\\])[^"\\;,\r\n]*)*"(?![^\s;,"'\\])|\\"[^"\\;,\r\n]*\\"(?![^\s;,"'\\])|(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\")(?![^\s;,"\\]*"|[^\s\w;,"']{0,8}[A-Za-z][\w.-]{0,47}:)|\\?"(?=[^\s;,"'\\]))`
-const COOKIE_VALUE = String.raw`${COOKIE_QUOTED}?${COOKIE_UNQUOTED}`
-const COOKIE_REST = new RegExp(
-    String.raw`(?:(?<==)${COOKIE_QUOTED})?${COOKIE_UNQUOTED}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
-    'y'
-)
+const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\(?:[0-7]{3}|["\\])[^"\\;,\r\n]*)*"(?![^\s;,"'\\])|\\"[^"\\;,\r\n]*\\"(?![^\s;,"'\\])|(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\")(?=[A-Za-z0-9_.-]*(?:[\s;,]|$))|\\?"(?=[^\s;,"'\\]))`
+const cookieRest = (unquoted: string): RegExp =>
+    new RegExp(
+        String.raw`(?:(?<==)${COOKIE_QUOTED})?${unquoted}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_QUOTED}?${unquoted})*`,
+        'y'
+    )
+const COOKIE_REST = cookieRest(COOKIE_UNQUOTED)
+const QUOTED_COOKIE_REST = cookieRest(QUOTED_COOKIE_UNQUOTED)
 const URL_PARAMETER_START = /(?:[?&#;]|%3F|%26|%23)$/i
 const URL_SEPARATOR = /=|%3D/i
 // A session replay id is a UUID, which on-call needs to find the recording. A Django session key never is.
@@ -169,10 +173,17 @@ const secondWordEnd = (text: string, valueStart: number, from: number): number =
     return assignment && isCredentialName(assignment[1]) ? from : SECOND_WORD.lastIndex
 }
 
-const cookieEnd = (text: string, valueStart: number, from: number, rewind: boolean): [number, number] => {
-    COOKIE_REST.lastIndex = from
-    COOKIE_REST.test(text)
-    const end = COOKIE_REST.lastIndex
+const cookieEnd = (
+    text: string,
+    valueStart: number,
+    from: number,
+    rewind: boolean,
+    quoted: boolean
+): [number, number] => {
+    const rest = quoted ? QUOTED_COOKIE_REST : COOKIE_REST
+    rest.lastIndex = from
+    rest.test(text)
+    const end = rest.lastIndex
     return [(rewind ? openPairStart(text, valueStart, end) : null) ?? end, end]
 }
 
@@ -260,7 +271,13 @@ const redactAssignments = (text: string): string => {
             valueEnd = secondWordEnd(text, end, VALUE.lastIndex)
         } else if (COOKIE_NAME.test(name) && !isUrlParameter(text, start, runEnd, end)) {
             // A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
-            const [cookieValueEnd, scanned] = cookieEnd(text, end, VALUE.lastIndex, end >= rewoundEnd)
+            const [cookieValueEnd, scanned] = cookieEnd(
+                text,
+                end,
+                VALUE.lastIndex,
+                end >= rewoundEnd,
+                text[start - 1] === "'"
+            )
             if (cookieValueEnd < scanned) {
                 rewoundEnd = scanned
             }

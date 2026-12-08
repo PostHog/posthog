@@ -42,14 +42,17 @@ _PUBLIC_TOKEN_FORMS = re.compile(r"phc_[A-Za-z0-9]+|[A-Za-z0-9_-]{4}\.\.\.[A-Za-
 _REPLAY_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 # A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
-# any character RFC 6265 allows. A `'` before a space, punctuation, a `name:` field or the end closes a quoted log string.
+# any character RFC 6265 allows. A `'` before a space, punctuation, a `name: ` field or the end closes a quoted log
+# string. Inside a `'`-quoted header, a `'` before a `name:` field closes it too.
 # A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
-_COOKIE_QUOTED = r"(?:\"[^\"\\;,\r\n]*+(?:\\(?:[0-7]{3}|[\"\\])[^\"\\;,\r\n]*+)*+\"(?![^\s;,\"'\\])|\\\"[^\"\\;,\r\n]*+\\\"(?![^\s;,\"'\\])|(?:\"[^\"\s;,\\]*+\"|\\\"[^\"\s;,\\]*+\\\")(?![^\s;,\"\\]*+\"|[^\s\w;,\"']{0,8}+[A-Za-z][\w.-]{0,47}+:)|\\?\"(?=[^\s;,\"'\\]))"
-_COOKIE_UNQUOTED = (
+_COOKIE_QUOTED = r"(?:\"[^\"\\;,\r\n]*+(?:\\(?:[0-7]{3}|[\"\\])[^\"\\;,\r\n]*+)*+\"(?![^\s;,\"'\\])|\\\"[^\"\\;,\r\n]*+\\\"(?![^\s;,\"'\\])|(?:\"[^\"\s;,\\]*+\"|\\\"[^\"\s;,\\]*+\\\")(?=[A-Za-z0-9_.-]*+(?:[\s;,]|\Z))|\\?\"(?=[^\s;,\"'\\]))"
+_COOKIE_UNQUOTED = r"(?:[^\s;,\"'\\]|'(?![\s,;:)\]}]|\Z|[^\s\w;,\"']{0,8}+[A-Za-z][\w.-]{0,47}+:\s))*+"
+_QUOTED_COOKIE_UNQUOTED = (
     r"(?:[^\s;,\"'\\]|'(?![\s,;:)\]}]|\Z|[^\s\w;,\"']{1,8}+[A-Za-z][\w.-]{0,47}+:|[A-Za-z][\w.-]{0,47}+:\s))*+"
 )
-_COOKIE_REST = re.compile(
-    rf"(?:(?<==){_COOKIE_QUOTED})?+{_COOKIE_UNQUOTED}(?:(?:;[ \t]*+)++[^\s;=,\"'<>\\]++={_COOKIE_QUOTED}?+{_COOKIE_UNQUOTED})*+"
+_COOKIE_REST, _QUOTED_COOKIE_REST = (
+    re.compile(rf"(?:(?<==){_COOKIE_QUOTED})?+{u}(?:(?:;[ \t]*+)++[^\s;=,\"'<>\\]++={_COOKIE_QUOTED}?+{u})*+")
+    for u in (_COOKIE_UNQUOTED, _QUOTED_COOKIE_UNQUOTED)
 )
 _URL_PARAMETER_START = re.compile(r"(?:[?&#;]|%3[Ff]|%2[36])\Z")
 _URL_SEPARATOR = re.compile(r"=|%3[Dd]")
@@ -126,7 +129,8 @@ def _redact_assignments(text: str) -> str:
             end = _second_word_end(text, value.end())
         elif name in _COOKIE_NAMES and not _is_url_parameter(text, match):
             # A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
-            rest = _COOKIE_REST.match(text, value.end())
+            quoted = text[match.start("name") - 1 : match.start("name")] == "'"
+            rest = (_QUOTED_COOKIE_REST if quoted else _COOKIE_REST).match(text, value.end())
             scanned = rest.end() if rest else value.end()
             pair_start = _open_pair_start(text, position, scanned) if position >= rewound_end else None
             end = scanned if pair_start is None else pair_start
