@@ -987,6 +987,15 @@ def _compose_synthesis_human_message(spec: EnrichedPromptSpec, rendered_results:
     )
 
 
+def _slot_row(
+    columns: Sequence[str], results: Sequence[Sequence[Any]], slot_columns: frozenset[str]
+) -> Optional[dict[str, Any]]:
+    if len(results) > 1:
+        return None
+    row = results[0] if results else [None] * len(columns)
+    return {column: value for column, value in zip(columns, row) if column in slot_columns}
+
+
 async def _run_steps(
     spec: EnrichedPromptSpec,
     team: Team,
@@ -996,6 +1005,8 @@ async def _run_steps(
     charts_enabled_for_team: bool = False,
 ) -> PlanExecution:
     executor = AssistantQueryExecutor(team, datetime.now(tz=UTC), user=user)
+    # Only slot columns are kept, so a wide single row is not held in memory until the report finishes.
+    slot_columns = frozenset(spec.template.slot_ids()) if spec.template else frozenset()
     # Cap simultaneous ClickHouse scans per report; excess steps queue until a slot frees.
     step_semaphore = asyncio.Semaphore(_MAX_CONCURRENT_STEPS)
 
@@ -1072,13 +1083,7 @@ async def _run_steps(
                     has_rows=has_rows,
                     values=StepValues(
                         columns=tuple(columns),
-                        single_row=(
-                            dict(zip(columns, results[0]))
-                            if len(results) == 1
-                            else dict.fromkeys(columns)
-                            if not results
-                            else None
-                        ),
+                        single_row=_slot_row(columns, results, slot_columns),
                         rewritten=rewritten,
                     ),
                     source_urls=tuple(

@@ -1204,6 +1204,13 @@ class TestValidatedReportTemplate:
                 "Use exactly this format:\n\n**Signups: `{total}**\n🆓 Free: {free}\nSplit: {web}{app}",
             ),
             (
+                "a_stray_backtick_between_two_gaps",
+                True,
+                "**Signups: {{total}}`{{free}}**\n🆓 Free: {{web}}\nSplit: {{app}}",
+                False,
+                "Use exactly this format:\n\n**Signups: {total}`{free}**\n🆓 Free: {web}\nSplit: {app}",
+            ),
+            (
                 "a_gap_inside_the_users_code_span",
                 True,
                 "**Signups: `{{total}}`**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
