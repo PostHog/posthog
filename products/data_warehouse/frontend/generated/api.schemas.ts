@@ -2840,7 +2840,7 @@ export interface DataWarehouseSavedQueryApi {
     readonly sync_frequency_bounds: SyncFrequencyBoundsApi
     /** Set when a scheduled run slowed this view's refresh interval to the fastest one the organization's plan allows. Saving a different interval clears it. Null when no such rewrite stands. */
     readonly plan_clamp: SavedQueryPlanClampApi | null
-    /** Set when the schedule skipped refreshes between this view's last two scheduled runs in the last day, which happens when a run is still going at the next refresh. Null once two scheduled runs in a row are on time. */
+    /** Set when the schedule skipped refreshes between this view's last two scheduled runs because the earlier run was still going when the next refresh was due. Null once two scheduled runs in a row are on time, when the last run was due more than a day ago, or when the view's refresh interval has changed since. */
     readonly schedule_overrun: SavedQueryScheduleOverrunApi | null
     readonly columns: readonly DataWarehouseSavedQueryApiColumnsItem[]
     readonly status: DataWarehouseSavedQueryStatusEnumApi | null
@@ -2972,7 +2972,7 @@ export interface PatchedDataWarehouseSavedQueryApi {
     readonly sync_frequency_bounds?: SyncFrequencyBoundsApi
     /** Set when a scheduled run slowed this view's refresh interval to the fastest one the organization's plan allows. Saving a different interval clears it. Null when no such rewrite stands. */
     readonly plan_clamp?: SavedQueryPlanClampApi | null
-    /** Set when the schedule skipped refreshes between this view's last two scheduled runs in the last day, which happens when a run is still going at the next refresh. Null once two scheduled runs in a row are on time. */
+    /** Set when the schedule skipped refreshes between this view's last two scheduled runs because the earlier run was still going when the next refresh was due. Null once two scheduled runs in a row are on time, when the last run was due more than a day ago, or when the view's refresh interval has changed since. */
     readonly schedule_overrun?: SavedQueryScheduleOverrunApi | null
     readonly columns?: readonly PatchedDataWarehouseSavedQueryApiColumnsItem[]
     readonly status?: DataWarehouseSavedQueryStatusEnumApi | null

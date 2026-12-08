@@ -61,9 +61,9 @@ class SavedQueryScheduleOverrunSerializer(serializers.Serializer):
 
 
 SCHEDULE_OVERRUN_HELP_TEXT = (
-    "Set when the schedule skipped refreshes between this view's last two scheduled runs in the last day, "
-    "which happens when a run is still going at the next refresh. Null once two scheduled runs in a row "
-    "are on time."
+    "Set when the schedule skipped refreshes between this view's last two scheduled runs because the earlier "
+    "run was still going when the next refresh was due. Null once two scheduled runs in a row are on time, "
+    "when the last run was due more than a day ago, or when the view's refresh interval has changed since."
 )
 
 

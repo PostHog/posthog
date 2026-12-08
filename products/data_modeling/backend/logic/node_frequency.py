@@ -751,6 +751,20 @@ def _latest_materialized_at(team_id: int, saved_queries: Mapping[str, Any]) -> d
     return result
 
 
+def finest_scheduled_cadences(team_id: int, saved_query_ids: Iterable[str]) -> dict[str, timedelta]:
+    nodes = list(Node.objects.filter(team_id=team_id, saved_query_id__in=list(saved_query_ids)))
+    cadences = scheduled_cadences_by_node(team_id, {node.dag_id for node in nodes})
+    finest: dict[str, timedelta] = {}
+    for node in nodes:
+        cadence = cadences.get(str(node.id))
+        query_id = str(node.saved_query_id)
+        if cadence is None or is_node_suspended(node, DataModelingJobEngine.CLICKHOUSE):
+            continue
+        if query_id not in finest or cadence < finest[query_id]:
+            finest[query_id] = cadence
+    return finest
+
+
 def saved_query_schedules(team_id: int, saved_queries: Iterable[Any]) -> dict[str, SavedQuerySchedule]:
     """The cadence and next due time of each materialized saved query, keyed by saved query id.
 
@@ -763,17 +777,7 @@ def saved_query_schedules(team_id: int, saved_queries: Iterable[Any]) -> dict[st
     if not materialized:
         return {}
 
-    nodes = list(Node.objects.filter(team_id=team_id, saved_query_id__in=materialized.keys()))
-    cadences = scheduled_cadences_by_node(team_id, {node.dag_id for node in nodes})
-    finest: dict[str, timedelta] = {}
-    for node in nodes:
-        cadence = cadences.get(str(node.id))
-        query_id = str(node.saved_query_id)
-        if cadence is None or is_node_suspended(node, DataModelingJobEngine.CLICKHOUSE):
-            continue
-        if query_id not in finest or cadence < finest[query_id]:
-            finest[query_id] = cadence
-
+    finest = finest_scheduled_cadences(team_id, materialized.keys())
     materialized_at = _latest_materialized_at(team_id, {query_id: materialized[query_id] for query_id in finest})
     return {
         query_id: SavedQuerySchedule(

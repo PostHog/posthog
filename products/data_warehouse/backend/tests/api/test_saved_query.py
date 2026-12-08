@@ -1,5 +1,5 @@
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import time_machine
@@ -1665,33 +1665,85 @@ class TestSavedQuery(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("a_run_overran", [":900-2026-12-08T00:00:00Z", ":900-2026-12-08T00:45:00Z"], 2),
+            (
+                "a_run_overran",
+                [(":900-2026-12-08T09:00:00Z", "09:05", "09:40"), (":900-2026-12-08T09:45:00Z", "09:50", "09:50")],
+                timedelta(minutes=15),
+                2,
+            ),
             (
                 "the_next_run_was_on_time",
-                [":900-2026-12-08T00:00:00Z", ":900-2026-12-08T00:45:00Z", ":900-2026-12-08T01:00:00Z"],
+                [
+                    (":900-2026-12-08T08:00:00Z", "08:05", "08:40"),
+                    (":900-2026-12-08T08:45:00Z", "08:50", "08:50"),
+                    (":900-2026-12-08T09:00:00Z", "09:05", "09:05"),
+                ],
+                timedelta(minutes=15),
                 None,
             ),
-            ("a_manual_run_came_between", [":900-2026-12-08T00:00:00Z", None, ":900-2026-12-08T00:45:00Z"], 2),
-            ("the_cadence_changed", [":900-2026-12-08T00:00:00Z", ":3600-2026-12-08T01:00:00Z"], None),
-            ("an_anchored_tier", [":86400:540-2026-12-06T09:00:00Z", ":86400:540-2026-12-08T09:00:00Z"], 1),
+            (
+                "a_manual_run_came_between",
+                [
+                    (":900-2026-12-08T09:00:00Z", "09:05", "09:40"),
+                    (None, "09:42", "09:42"),
+                    (":900-2026-12-08T09:45:00Z", "09:50", "09:50"),
+                ],
+                timedelta(minutes=15),
+                2,
+            ),
+            (
+                "the_run_before_the_gap_ended_on_time",
+                [(":900-2026-12-08T08:00:00Z", "08:05", "08:05"), (":900-2026-12-08T08:45:00Z", "08:50", "08:50")],
+                timedelta(minutes=15),
+                None,
+            ),
+            (
+                "the_cadence_changed_after_the_overrun",
+                [(":900-2026-12-08T09:00:00Z", "09:05", "09:40"), (":900-2026-12-08T09:45:00Z", "09:50", "09:50")],
+                timedelta(hours=1),
+                None,
+            ),
+            (
+                "a_12_hour_tier_whose_model_finished_early",
+                [
+                    (":43200:540-2026-12-07T09:00:00Z", "2026-12-07T09:20", "2026-12-07T22:00"),
+                    (":43200:540-2026-12-08T09:00:00Z", "09:20", "09:20"),
+                ],
+                timedelta(hours=12),
+                1,
+            ),
         ]
     )
     def test_retrieve_reports_refreshes_the_schedule_skipped(
-        self, _name: str, scheduled_runs: list[str | None], expected_skipped: int | None
+        self,
+        _name: str,
+        scheduled_runs: list[tuple[str | None, str, str]],
+        cadence: timedelta,
+        expected_skipped: int | None,
     ):
-        saved_query = self._create_saved_query_for_frequency_tests()
-        dag_id = Node.objects.get(saved_query_id=saved_query["id"]).dag_id
-        for runs_ago, scheduled_run in enumerate(reversed(scheduled_runs)):
-            DataModelingJob.objects.create(
-                team=self.team,
-                saved_query_id=saved_query["id"],
-                engine=DataModelingJobEngine.CLICKHOUSE,
-                status=DataModelingJob.Status.COMPLETED,
-                parent_workflow_id=f"execute-dag-{dag_id}{scheduled_run}" if scheduled_run else None,
-                last_run_at=timezone.now() - timedelta(minutes=runs_ago),
-            )
+        from products.data_modeling.backend.facade.api import set_declared_target
 
-        response = self.client.get(f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved_query['id']}")
+        saved_query = self._create_saved_query_for_frequency_tests()
+        node = Node.objects.get(saved_query_id=saved_query["id"])
+        set_declared_target(node, cadence)
+
+        def at(clock: str) -> datetime:
+            return datetime.fromisoformat(clock if "T" in clock else f"2026-12-08T{clock}").replace(tzinfo=UTC)
+
+        with time_machine.travel("2026-12-08T10:00:00Z", tick=False):
+            for scheduled_run, model_ended, run_ended in scheduled_runs:
+                parent_workflow_id = f"execute-dag-{node.dag_id}{scheduled_run}" if scheduled_run else None
+                for job_saved_query_id, ended in ((saved_query["id"], model_ended), (None, run_ended)):
+                    DataModelingJob.objects.create(
+                        team=self.team,
+                        saved_query_id=job_saved_query_id,
+                        engine=DataModelingJobEngine.CLICKHOUSE,
+                        status=DataModelingJob.Status.COMPLETED,
+                        parent_workflow_id=parent_workflow_id,
+                        last_run_at=at(ended),
+                    )
+
+            response = self.client.get(f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved_query['id']}")
 
         self.assertEqual(response.status_code, 200, response.json())
         overrun = response.json()["schedule_overrun"]
