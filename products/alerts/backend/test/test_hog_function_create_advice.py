@@ -52,9 +52,9 @@ def _advice(payload: dict[str, Any], **overrides: Any) -> str | None:
 class TestStockInsightAlertDestinationAdvice(SimpleTestCase):
     @parameterized.expand(
         [
-            ("slack", SLACK, "destinations "),
-            ("webhook", WEBHOOK, "destinations/webhook "),
-            ("discord", DISCORD, "destinations/webhook "),
+            ("slack", SLACK, "destinations."),
+            ("webhook", WEBHOOK, "destinations/webhook."),
+            ("discord", DISCORD, "destinations/webhook."),
         ]
     )
     def test_points_a_stock_destination_at_its_native_endpoint(

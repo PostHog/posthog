@@ -60,9 +60,11 @@ def stock_insight_alert_destination_advice(
     if spec.template_id == WebhookDestination.template_id and input_value(inputs, "body") != ALERT_WEBHOOK_BODY:
         return None
     return (
-        f"This {spec.type.label} destination sends the standard insight alert message, which the alert can send "
-        f"itself. Create it with POST /api/projects/{team_id}/alerts/{alert_id}/{_NATIVE_PATH_BY_TYPE[spec.type]} "
-        "instead. Destinations created here keep working, but this endpoint may refuse them in the future."
+        f"This {spec.type.label} destination was created. It sends the standard insight alert message, which the "
+        "alert can send itself. Next time, create it with "
+        f"POST /api/projects/{team_id}/alerts/{alert_id}/{_NATIVE_PATH_BY_TYPE[spec.type]}. To move this one, "
+        "delete this function first, then POST there, because the alert refuses a second destination at the same "
+        "address. This endpoint may refuse such destinations in the future."
     )
 
 

@@ -318,7 +318,7 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
         warnings = response.json()["warnings"]
         self.assertEqual(len(warnings), int(advised))
         if advised:
-            self.assertIn(f"/alerts/{alert_id}/destinations ", warnings[0])
+            self.assertIn(f"/alerts/{alert_id}/destinations.", warnings[0])
 
     def _create_internal_destination(self, filters: dict, deleted: bool = False) -> HogFunction:
         return HogFunction.objects.create(

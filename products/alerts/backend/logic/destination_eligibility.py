@@ -223,7 +223,7 @@ def unsaved_hold_backs(
     spec = SPEC_BY_TEMPLATE_ID.get(template_id)
     if spec is None:
         return (DestinationHoldBack.OTHER_TEMPLATE,)
-    found = _config_hold_backs(spec, masking=masking, mappings=mappings, inputs=inputs, encrypted_inputs={})
+    found = _config_hold_backs(spec, masking=masking, mappings=mappings, inputs=inputs, encrypted_inputs=inputs)
     stock = _template_stock(_source_stock_input_values(allowed_event_ids), template_id)
     if stock is not None:
         found.extend(_stock_hold_backs(template_id, inputs, stock))
