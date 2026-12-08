@@ -8,6 +8,8 @@ public link.
 """
 
 import copy
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from django.db.models import Q
@@ -138,21 +140,10 @@ def check_can_add_insight_to_dashboard(
     control entitlement, or the editor is an org admin."""
     if not isinstance(query, dict):
         return
-    team = _dashboard_team(dashboard)
-    if not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
-        return
-    uac = user_access_control or UserAccessControl(user=user, team=team)
-    # org admins have full access, so skip the gate for a faster write
-    if uac.is_organization_admin:
-        return
-    exposure = dashboard_shared_or_subscribed(dashboard)
-    if exposure is None:
-        return
-    denied_resources = denied_query_resources(user, team, _as_dashboard_renders([query], dashboard.variables, team))
-    if denied_resources:
-        denied_names = ", ".join(f"`{name}`" for name in denied_resources)
+    denial = _dashboard_render_denial(user, dashboard, lambda: [query], dashboard.variables, user_access_control)
+    if denial is not None:
         raise serializers.ValidationError(
-            f"Can't add this insight: you don't have access to {denied_names}, and this dashboard is {exposure}."
+            f"Can't add this insight: you don't have access to {denial.denied_names}, and this dashboard is {denial.exposure}."
         )
 
 
@@ -162,16 +153,48 @@ def check_can_save_dashboard_variables(
     """Raise if the dashboard's tiles, rendered with these variable values, read what the editor can't, while the
     dashboard is shared or delivered by a subscription. No-op in the cases `check_can_add_insight_to_dashboard`
     skips."""
+    denial = _dashboard_render_denial(
+        user, dashboard, lambda: _dashboard_tile_queries(dashboard), variables, user_access_control
+    )
+    if denial is not None:
+        raise serializers.ValidationError(
+            f"Can't save these variables: you don't have access to {denial.denied_names}, and this dashboard is {denial.exposure}."
+        )
+
+
+@dataclass(frozen=True)
+class _DashboardDenial:
+    denied_names: str
+    exposure: str
+
+
+def _dashboard_render_denial(
+    user: User,
+    dashboard: GatedDashboard,
+    queries: Callable[[], list[dict[str, Any]]],
+    variables: Any,
+    user_access_control: UserAccessControl | None,
+) -> "_DashboardDenial | None":
+    """Why the dashboard may not show the queries rendered with these variable values: the editor can't read what
+    they read, and the dashboard is shared or subscribed. None when the check doesn't apply or passes."""
     team = _dashboard_team(dashboard)
     if not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
-        return
+        return None
     uac = user_access_control or UserAccessControl(user=user, team=team)
+    # org admins have full access, so skip the gate for a faster write
     if uac.is_organization_admin:
-        return
+        return None
     exposure = dashboard_shared_or_subscribed(dashboard)
     if exposure is None:
-        return
-    queries = [
+        return None
+    denied_resources = denied_query_resources(user, team, _as_dashboard_renders(queries(), variables, team))
+    if not denied_resources:
+        return None
+    return _DashboardDenial(denied_names=", ".join(f"`{name}`" for name in denied_resources), exposure=exposure)
+
+
+def _dashboard_tile_queries(dashboard: GatedDashboard) -> list[dict[str, Any]]:
+    return [
         query
         for query in Insight.objects.filter(
             Q(dashboard_tiles__deleted__isnull=True) | Q(dashboard_tiles__deleted=False),
@@ -180,12 +203,6 @@ def check_can_save_dashboard_variables(
         ).values_list("query", flat=True)
         if isinstance(query, dict)
     ]
-    denied_resources = denied_query_resources(user, team, _as_dashboard_renders(queries, variables, team))
-    if denied_resources:
-        denied_names = ", ".join(f"`{name}`" for name in denied_resources)
-        raise serializers.ValidationError(
-            f"Can't save these variables: you don't have access to {denied_names}, and this dashboard is {exposure}."
-        )
 
 
 def _as_dashboard_renders(
