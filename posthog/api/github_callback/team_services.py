@@ -491,12 +491,10 @@ def _org_linked_github_installation_ids(organization: Organization) -> set[str]:
     org_github = IntegrationManager.github.oauth.list_across_teams(
         CrossTeamFilter(team_ids=tuple(organization.teams.values_list("id", flat=True)))
     )
-    # Older rows keep the installation id only in `integration_id`.
     return {
         str(installation_id)
         for integration in org_github
-        for installation_id in ((integration.config or {}).get("installation_id"), integration.integration_id)
-        if installation_id
+        if (installation_id := (integration.config or {}).get("installation_id"))
     }
 
 
@@ -512,7 +510,10 @@ def is_installation_held_only_by_inaccessible_projects(
         team_ids=_accessible_org_team_ids(user, organization), external_id=installation_id
     ):
         return False
-    return installation_id in _org_linked_github_installation_ids(organization)
+    # `external_id` also matches older rows that keep the installation id only in `integration_id`.
+    return IntegrationManager.github.oauth.exists(
+        team_ids=organization.teams.values_list("id", flat=True), external_id=installation_id
+    ) or installation_id in _org_linked_github_installation_ids(organization)
 
 
 def link_existing_team_github_integration(
