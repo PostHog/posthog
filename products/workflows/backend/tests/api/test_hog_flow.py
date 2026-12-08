@@ -10001,6 +10001,7 @@ _WEBHOOK_FIRST_EDGES = _edges("trigger_node", "webhook_1", "action_1", "exit_nod
 _TWO_TASK_EDGES = _edges("trigger_node", "action_1", "action_2", "exit_node")
 _CHAIN_EDGES = _edges("trigger_node", "webhook_1", "webhook_2", "action_1", "exit_node")
 _SUMMARY_TASK = _task_step(inputs={"prompt": {"value": "Summarize {variables.summary}"}})
+_EVENT = {"event": "$pageview", "distinct_id": "d", "properties": {}}
 _TONE_CHANGE = {"variables": [_TASK_VARIABLES[0], {**_TASK_VARIABLES[1], "default": "export everything"}]}
 
 
@@ -10385,7 +10386,7 @@ class TestCreateTaskStepAuthority(APIBaseTest):
             "configuration",
             {"actions": [_TRIGGER, _task_step(inputs=_CHANGED_PROMPT), _EXIT], "edges": _TASK_EDGES},
         )
-        event = {"event": "$pageview", "distinct_id": "d"}
+        event = _EVENT
         worker_result = _worker_step_result(step_id, mocked, {"prompt": prompt, "event": event})
 
         def runs_the_selected_step(request: Any) -> tuple[bool, str]:
@@ -10395,7 +10396,11 @@ class TestCreateTaskStepAuthority(APIBaseTest):
                 for action in sent["configuration"]["actions"]
                 if action["id"] == "action_1"
             ]
-            return (sent["current_action_id"], sent["mock_async_functions"], prompts) == (step_id, mocked, [prompt]), ""
+            return (
+                isinstance(sent["globals"]["event"].get("properties"), dict)
+                and (sent["current_action_id"], sent["mock_async_functions"], prompts) == (step_id, mocked, [prompt]),
+                "",
+            )
 
         with responses.RequestsMock(assert_all_requests_are_fired=False) as cdp:
             cdp.post(
@@ -10425,6 +10430,75 @@ class TestCreateTaskStepAuthority(APIBaseTest):
         else:
             assert response.status_code == status.HTTP_200_OK, response.json()
             assert response.json() == worker_result
+
+    @parameterized.expand(
+        [
+            ("a_string", "evil", False),
+            ("a_list", ["evil"], False),
+            ("a_number", 123, False),
+            ("null", None, True),
+            ("an_object", {}, True),
+        ]
+    )
+    def test_a_test_run_takes_variables_only_as_an_object(self, _name: str, variables: Any, accepted: bool):
+        flow_id = self._create_flow([_TRIGGER, _task_step(), _EXIT], edges=_TASK_EDGES)
+        self.client.force_login(self.teammate)
+
+        response = self._run_task_step(self.client, flow_id, {}, variables, mocked=False)
+
+        if accepted:
+            assert response.status_code == status.HTTP_200_OK, response.json()
+            return
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "invalid_variables", response.json()
+
+    @parameterized.expand(
+        [
+            ("live_without_task_write", ["hog_flow:write", "group:read"], "read_only", False, "actions"),
+            ("live_read_key_on_a_full_access_step", _TASK_READ_KEY, "full", False, "actions"),
+            ("mocked_without_task_write", ["hog_flow:write", "group:read"], "read_only", True, None),
+        ]
+    )
+    def test_the_creators_key_needs_the_task_scopes_to_preview_a_changed_task_step(
+        self, _name: str, scopes: list[str], access: str, mocked: bool, field: str | None
+    ):
+        scoped = {"posthog_mcp_scopes": {"value": access}}
+        flow_id = self._create_flow([_TRIGGER, _task_step(inputs=scoped), _EXIT], edges=_TASK_EDGES)
+        configuration = {
+            "actions": [_TRIGGER, _task_step(inputs={**scoped, **_CHANGED_PROMPT}), _EXIT],
+            "edges": _TASK_EDGES,
+        }
+
+        response = self._run_task_step(
+            self._key_client(scopes), flow_id, {"configuration": configuration}, {}, mocked=mocked
+        )
+
+        if field is None:
+            assert response.status_code == status.HTTP_200_OK, response.json()
+            return
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == field
+        assert "scope" in response.json()["detail"], response.json()
+
+    def _run_task_step(self, client: Any, flow_id: str, body: dict, variables: Any, mocked: bool):
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as cdp:
+            cdp.post(
+                f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations",
+                json={
+                    **_worker_step_result("action_1", mocked, {"prompt": _PROMPT, "event": _EVENT}),
+                    "request_origins": [],
+                },
+            )
+            return client.post(
+                f"/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations/",
+                {
+                    **body,
+                    "globals": {"event": _EVENT, "variables": variables},
+                    "mock_async_functions": mocked,
+                    "current_action_id": "action_1",
+                },
+                format="json",
+            )
 
     def test_a_teammate_cannot_publish_a_restored_task_change(self):
         flow_id = self._create_flow([_TRIGGER, _task_step(), _EXIT], edges=_TASK_EDGES, status="active")

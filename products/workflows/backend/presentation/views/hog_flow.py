@@ -1607,7 +1607,10 @@ def _task_step_fingerprints(
         if isinstance(variable, dict)
     }
     values = {key: definition.get("default") or None for key, definition in definitions.items()}
-    values.update(overrides if isinstance(overrides, dict) else {})
+    if overrides is not None and not isinstance(overrides, dict):
+        raise TypeError("variable overrides must be a dict")
+    values.update(overrides or {})
+    variable_values = tuple(values.items())
     result: dict[str, TaskStepFingerprint] = {}
     for task_id, inputs in _task_steps_by_action(steps).items():
         upstream = _upstream_step_ids(edges, task_id) if producers else set()
@@ -1621,7 +1624,7 @@ def _task_step_fingerprints(
         result[task_id] = TaskStepFingerprint(
             inputs=inputs,
             writes=own_writes + fed_writes,
-            variable_values=tuple(values.items()),
+            variable_values=variable_values,
             output_fields={
                 write.key: [definitions.get(write.key, {}).get(field) for field in ("type", "description")]
                 for write in own_writes
@@ -1653,7 +1656,7 @@ def _task_step_authority_error(
     if owner_id is None or isinstance(user, SyntheticUser) or getattr(user, "id", None) != owner_id:
         return {
             first.field: (
-                "Only the workflow's creator can change a Create AI task step or the variables it reads, "
+                "Only the workflow's creator can change a Create AI task step or workflow variables, "
                 "because the task runs as them. Ask them to make this change."
             )
         }
@@ -5654,6 +5657,12 @@ class HogFlowInvocationSerializer(serializers.Serializer):
                 "globals.event is required for every trigger type: an object like {event, distinct_id, properties}. "
                 "For an event trigger, use an event that matches the trigger filters.",
                 code="missing_event",
+            )
+        variables = value.get("variables")
+        if variables is not None and not isinstance(variables, dict):
+            raise serializers.ValidationError(
+                "globals.variables must be an object.",
+                code="invalid_variables",
             )
         return value
 
