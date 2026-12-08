@@ -894,6 +894,13 @@
                 "version": {
                     "description": "Incremented every time the live config changes. See the revisions endpoint.",
                     "type": "number"
+                },
+                "warnings": {
+                    "description": "Advice about the function just created, such as a better endpoint for it. Set only on the create response, and the create still succeeded. Empty when there is none.",
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
                 }
             },
             "type": "object"
