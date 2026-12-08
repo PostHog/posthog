@@ -6,6 +6,9 @@ All parameters go inside `query` — top-level fields are rejected:
 { "query": { "metricName": "m", "aggregation": "rate", "dateFrom": "2026-01-01T00:00:00Z" } }
 ```
 
+This tool has no `dateRange` or `kind`, unlike insight queries such as `query-trends`.
+Put `promql` or the builder fields, `dateFrom` and `dateTo` directly inside `query`, as an object, not a string.
+
 Three request forms:
 
 - **Single metric (shorthand):** set `metricName` (+ `aggregation`, `filters`, `groupBy`).
