@@ -148,7 +148,7 @@ export class HogFlowInvocationPipeline {
         invocations: CyclotronJobInvocation[]
         release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
     }> {
-        const admittedGlobals = await this.deps.organizationAdmission.admitted(
+        const admittedGlobals = this.deps.organizationAdmission.admitted(
             invocationGlobals,
             (globals) => globals.project.id,
             'hog_flow_trigger'

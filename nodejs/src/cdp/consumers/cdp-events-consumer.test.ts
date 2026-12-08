@@ -358,6 +358,7 @@ describe('CdpEventsConsumer', () => {
                         { hogQueue: jobQueue, hogflowQueue: jobQueue }
                     )
 
+                    await consumer.organizationAdmission.refreshSnapshot()
                     const { invocations } = await consumer.processBatch([globals])
                     await consumer.organizationAdmission.settled()
 

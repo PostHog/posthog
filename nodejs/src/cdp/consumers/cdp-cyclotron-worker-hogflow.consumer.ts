@@ -13,6 +13,8 @@ import {
 import { applyPendingWake } from '~/cdp/services/hogflows/pending-wake'
 import { instrumented } from '~/common/tracing/tracing-utils'
 import { logger } from '~/common/utils/logger'
+import { PromiseScheduler } from '~/common/utils/promise-scheduler'
+import { delay } from '~/common/utils/utils'
 import { PluginsServerConfig, Team } from '~/types'
 
 import { JobQueue } from '../services/job-queue/job-queue.interface'
@@ -22,6 +24,9 @@ import { createCanceledInvocationResult } from '../utils/invocation-utils'
 import { CdpConsumerBaseDeps } from './cdp-base.consumer'
 import { CdpCyclotronWorker } from './cdp-cyclotron-worker.consumer'
 
+const SKIPPED_RUN_RETRY_DELAYS_MS = [1_000, 2_000]
+const SKIPPED_RUN_REQUEUE_DELAY_MS = 60_000
+
 type LoadHogFlowsResult = {
     loadedInvocations: CyclotronJobInvocationHogFlow[]
     canceledResults: CyclotronJobInvocationResult[]
@@ -29,6 +34,8 @@ type LoadHogFlowsResult = {
 
 export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
     protected override name = 'CdpCyclotronWorkerHogFlow'
+    protected skippedRunRetryDelaysMs = SKIPPED_RUN_RETRY_DELAYS_MS
+    private readonly skippedRuns = new PromiseScheduler()
 
     constructor(config: PluginsServerConfig, deps: CdpConsumerBaseDeps, jobQueue: JobQueue) {
         super(config, deps, jobQueue, 'hogflow')
@@ -59,15 +66,13 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
         const failedInvocations: CyclotronJobInvocation[] = []
         const canceledResults: CyclotronJobInvocationResult[] = []
         const dispatchedTeams: Team[] = []
-        const deactivatedRuns: CyclotronJobInvocationHogFlow[] = []
+        const deactivatedRuns: CyclotronJobInvocation[] = []
         const toRun = invocations.filter((item) => !item.cancelRequestedAt)
-        const [hogFlows, deactivatedTeams] = await Promise.all([
-            this.hogFlowsFor(toRun),
-            this.organizationAdmission.deactivatedTeams(
-                toRun.map((item) => item.teamId),
-                'hog_flow_dispatch'
-            ),
-        ])
+        const hogFlows = await this.hogFlowsFor(toRun)
+        const deactivatedTeams = this.organizationAdmission.deactivatedTeams(
+            toRun.map((item) => item.teamId),
+            'hog_flow_dispatch'
+        )
 
         const loadedOrSkipped = await Promise.all(
             invocations.map(async (item): Promise<CyclotronJobInvocationHogFlow | undefined> => {
@@ -113,7 +118,7 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
                 }
 
                 if (this.organizationAdmission.skips(deactivatedTeams.has(item.teamId), 'hog_flow_dispatch')) {
-                    deactivatedRuns.push({ ...item, hogFlow } as CyclotronJobInvocationHogFlow)
+                    deactivatedRuns.push(item)
                     return
                 }
 
@@ -214,28 +219,70 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
         )
 
         await this.cyclotronJobQueue.dequeueInvocations(failedInvocations)
-        await this.endDeactivatedRuns(deactivatedRuns)
+        if (deactivatedRuns.length) {
+            void this.skippedRuns.schedule(this.endDeactivatedRuns(deactivatedRuns))
+        }
         dispatchedTeams.forEach((team) => this.organizationAdmission.countTeam(team, 'hog_flow_dispatch'))
 
         const loadedInvocations = loadedOrSkipped.filter((item) => item !== undefined)
         return { loadedInvocations, canceledResults }
     }
 
-    private async endDeactivatedRuns(runs: CyclotronJobInvocationHogFlow[]): Promise<void> {
-        if (!runs.length) {
-            return
+    public async skippedRunsSettled(): Promise<void> {
+        await this.skippedRuns.waitForAllSettled()
+    }
+
+    public override async stop(): Promise<void> {
+        await this.skippedRunsSettled()
+        await super.stop()
+    }
+
+    private async endDeactivatedRuns(runs: CyclotronJobInvocation[]): Promise<void> {
+        try {
+            let pending = runs
+            for (const delayMs of [0, ...this.skippedRunRetryDelaysMs]) {
+                if (delayMs) {
+                    await delay(delayMs)
+                    await this.cyclotronJobQueue.heartbeatInvocations(pending)
+                }
+                const recorded = await Promise.all(pending.map((run) => this.recordDeactivatedRun(run)))
+                await this.cyclotronJobQueue.dequeueInvocations(pending.filter((_, i) => recorded[i]))
+                pending = pending.filter((_, i) => !recorded[i])
+                if (!pending.length) {
+                    return
+                }
+            }
+            const scheduledAt = new Date(Date.now() + SKIPPED_RUN_REQUEUE_DELAY_MS)
+            await this.cyclotronJobQueue.deferInvocations(pending.map((invocation) => ({ invocation, scheduledAt })))
+        } catch (error) {
+            logger.error('⚠️', 'Could not end the runs of deactivated organizations', { error: String(error) })
         }
-        const recorded = await Promise.all(
-            runs.map((run) =>
-                this.invocationResultsService.invocationResultsRowsService.recordTerminalFailureDurably(run, {
-                    errorKind: 'organization_deactivated',
-                    error: 'The organization is deactivated, so this run was skipped.',
-                })
-            )
-        )
-        const ended = runs.filter((_, i) => recorded[i] || !this.config.HOG_INVOCATION_RESULTS_ENABLED)
-        ended.forEach((run) => this.invocationResultsService.emailStatusService.queueUnavailableRun(run))
-        await this.invocationResultsService.emailStatusService.flush()
-        await this.cyclotronJobQueue.dequeueInvocations(ended)
+    }
+
+    private async recordDeactivatedRun(run: CyclotronJobInvocation): Promise<boolean> {
+        const state = run.state as CyclotronJobInvocationHogFlow['state'] | undefined
+        const minimalRun = {
+            id: run.id,
+            teamId: run.teamId,
+            functionId: run.functionId,
+            parentRunId: run.parentRunId,
+            queue: run.queue,
+            queuePriority: run.queuePriority,
+            queueScheduledAt: run.queueScheduledAt,
+            hogFlow: { id: run.functionId },
+            state: {
+                event: { uuid: state?.event?.uuid, distinct_id: state?.event?.distinct_id, event: state?.event?.event },
+                personId: state?.personId,
+                sensitive: state?.sensitive,
+            },
+        } as unknown as CyclotronJobInvocationHogFlow
+        const [row, emailStatus] = await Promise.all([
+            this.invocationResultsService.invocationResultsRowsService.recordTerminalFailure(minimalRun, {
+                errorKind: 'organization_deactivated',
+                error: 'The organization is deactivated, so this run was skipped.',
+            }),
+            this.invocationResultsService.emailStatusService.recordUnavailableRun(run),
+        ])
+        return row !== 'produce_failed' && emailStatus
     }
 }

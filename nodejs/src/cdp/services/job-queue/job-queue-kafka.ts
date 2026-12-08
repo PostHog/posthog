@@ -259,6 +259,10 @@ export function migrateKafkaCyclotronInvocation(invocation: CyclotronJobInvocati
         }
     }
 
+    if (typeof unknownInvocation.queueScheduledAt === 'string') {
+        unknownInvocation.queueScheduledAt = DateTime.fromISO(unknownInvocation.queueScheduledAt)
+    }
+
     return invocation
 }
 

@@ -1154,6 +1154,7 @@ describe('Workflows E2E (postgres-v2)', () => {
                 .withWorkflow(workflow('https://example.com/active'))
                 .build()
             await insertHogFlow(hub.postgres, activeFlow)
+            await hogflowWorker.organizationAdmission.refreshSnapshot()
 
             const skippedId = await queueTransactionalRun(deactivatedFlow, team)
             const ranId = await queueTransactionalRun(activeFlow, activeTeam)

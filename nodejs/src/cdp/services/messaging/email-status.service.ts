@@ -246,6 +246,15 @@ export const jobTriggerEvent = (job: CyclotronJobInvocation): { event?: string; 
 const isTransactionalEmailJob = (job: CyclotronJobInvocation): boolean =>
     jobTriggerEvent(job)?.event === TRANSACTIONAL_EMAIL_EVENT
 
+const unavailableRunUpdate = (job: CyclotronJobInvocation): EmailStatusUpdate => ({
+    teamId: job.teamId,
+    messageId: job.id,
+    status: 'failed',
+    reason: 'workflow_unavailable',
+    runOutcome: true,
+    messageCreatedAt: messageCreatedAtOf(jobTriggerEvent(job)),
+})
+
 /**
  * Records each status change of a transactional email for the email_status ClickHouse table.
  *
@@ -388,14 +397,15 @@ export class EmailStatusService {
         if (!isTransactionalEmailJob(job)) {
             return
         }
-        this.queue({
-            teamId: job.teamId,
-            messageId: job.id,
-            status: 'failed',
-            reason: 'workflow_unavailable',
-            runOutcome: true,
-            messageCreatedAt: messageCreatedAtOf(jobTriggerEvent(job)),
-        })
+        this.queue(unavailableRunUpdate(job))
+    }
+
+    async recordUnavailableRun(job: CyclotronJobInvocation): Promise<boolean> {
+        if (!this.config.EMAIL_STATUS_ENABLED || !isTransactionalEmailJob(job)) {
+            return true
+        }
+        const row = this.build(unavailableRunUpdate(job))
+        return row ? await this.produce([row]) : true
     }
 
     private dispatchQueuedMessages(): Promise<void> | null {
@@ -458,7 +468,7 @@ export class EmailStatusService {
         }
     }
 
-    private async produce(rows: EmailStatusRow[]): Promise<void> {
+    private async produce(rows: EmailStatusRow[]): Promise<boolean> {
         const [{ message_id }] = rows
         try {
             await this.outputs.produce(EMAIL_STATUS_OUTPUT, {
@@ -469,10 +479,12 @@ export class EmailStatusService {
             for (const row of rows) {
                 counterEmailStatusRowsProduced.inc({ status: row.status, reason: row.reason })
             }
+            return true
         } catch {
             for (const row of rows) {
                 counterEmailStatusWriteFailed.inc({ status: row.status })
             }
+            return false
         }
     }
 }

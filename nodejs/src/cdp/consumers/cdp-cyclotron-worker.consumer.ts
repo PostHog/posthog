@@ -100,7 +100,7 @@ export class CdpCyclotronWorker<
             errorKind: string
             error: string
         }[] = []
-        const deactivatedTeams = await this.organizationAdmission.deactivatedTeams(
+        const deactivatedTeams = this.organizationAdmission.deactivatedTeams(
             invocations.map((x) => x.teamId),
             'hog_function_dispatch'
         )

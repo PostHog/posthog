@@ -673,6 +673,7 @@ describe('CdpCyclotronWorker', () => {
             const { hogFunction: _unloaded, ...rest } = createExampleInvocation(fn, globals)
 
             const worker = workerIn(mode)
+            await worker.organizationAdmission.refreshSnapshot()
 
             const results = await worker.processInvocations([
                 { ...rest, queueSource: 'postgres' } as CyclotronJobInvocationHogFunction,
@@ -821,7 +822,10 @@ describe('CdpCyclotronWorker', () => {
             const active = queuedFor(activeFn)
             const countBefore = await deactivatedWorkCount()
 
-            const results = await workerIn('enforce').processInvocations([...skipped, active])
+            const worker = workerIn('enforce')
+            await worker.organizationAdmission.refreshSnapshot()
+
+            const results = await worker.processInvocations([...skipped, active])
 
             expect(results.map((x) => [x.invocation.id, x.finished, x.error])).toEqual([[active.id, true, undefined]])
             expect(mockFetch).toHaveBeenCalledTimes(1)
