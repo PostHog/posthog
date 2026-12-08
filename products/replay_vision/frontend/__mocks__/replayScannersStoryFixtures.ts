@@ -54,8 +54,8 @@ export const scanner = (overrides: Partial<ReplayScannerApi> = {}): ReplayScanne
         created_at: '2026-04-01T00:00:00Z',
         updated_at: '2026-05-12T00:00:00Z',
         created_by: null,
-        credits_this_month: 0,
-        observations_this_month: 0,
+        credits_this_period: 0,
+        observations_this_period: 0,
         credits_per_observation: 1,
         estimated_monthly_observations: null,
         estimated_monthly_credits: null,
@@ -76,9 +76,9 @@ export const scanners = {
         scanner({
             id: '00000000-0000-0000-0000-00000000000a',
             name: 'Confused checkout',
-            credits_this_month: 1250,
+            credits_this_period: 1250,
             prompt_question: 'Did the user hesitate at checkout?',
-            observations_this_month: 1250,
+            observations_this_period: 1250,
             estimated_monthly_observations: 3100,
             estimated_monthly_credits: 3100,
             estimated_at: '2026-05-10T00:00:00Z',
@@ -92,7 +92,7 @@ export const scanners = {
             id: '00000000-0000-0000-0000-00000000000b',
             name: 'Frustration tags',
             prompt_question: 'Which frustration patterns appear in this session?',
-            credits_this_month: 0,
+            credits_this_period: 0,
             scanner_type: 'classifier',
             scanner_config: { prompt: 'Tag this session.', tags: ['rage-click', 'dead-end'], multi_label: true },
             enabled: false,
@@ -103,8 +103,8 @@ export const scanners = {
             id: '00000000-0000-0000-0000-00000000000c',
             name: 'Session summary',
             prompt_question: 'What happened in this session?',
-            credits_this_month: 5,
-            observations_this_month: 5,
+            credits_this_period: 5,
+            observations_this_period: 5,
             estimated_monthly_observations: 40,
             estimated_monthly_credits: 40,
             estimated_at: '2026-05-10T00:00:00Z',
@@ -117,8 +117,8 @@ export const scanners = {
             id: '00000000-0000-0000-0000-00000000000d',
             name: 'Intent score',
             prompt_question: 'How strong is the buying intent in this session?',
-            credits_this_month: 320,
-            observations_this_month: 160,
+            credits_this_period: 320,
+            observations_this_period: 160,
             credits_per_observation: 2,
             estimated_monthly_observations: 1000,
             estimated_monthly_credits: 2000,
@@ -594,7 +594,7 @@ export const experimentScanner: ReplayScannerApi = scanner({
         variants: null,
         balance_variants: true,
     },
-    observations_this_month: 71,
+    observations_this_period: 71,
 })
 
 /**
@@ -611,7 +611,7 @@ export const scopedSummarizerScanner: ReplayScannerApi = scanner({
         length: 'medium',
     },
     scope: { kind: 'experiment', experiment_id: 11, variants: ['control', 'test'] },
-    observations_this_month: 71,
+    observations_this_period: 71,
 })
 
 const experimentObservation = (

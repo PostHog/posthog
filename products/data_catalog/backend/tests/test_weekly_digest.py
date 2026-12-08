@@ -292,11 +292,11 @@ class TestBuildAndSendForOrg(APIBaseTest):
         super().tearDown()
 
     @parameterized.expand([("hidden", {"payroll"}, 0), ("readable", set(), 1)])
-    @patch("products.data_catalog.backend.logic.metrics.Database.create_for")
+    @patch("products.data_catalog.backend.logic.metrics.denied_table_names")
     def test_a_new_metric_counts_only_for_people_who_can_read_its_tables(
-        self, _name: str, denied_tables: set[str], expected_sent: int, create_database: MagicMock
+        self, _name: str, denied_tables: set[str], expected_sent: int, denied_table_names: MagicMock
     ) -> None:
-        create_database.return_value = MagicMock(_denied_tables=denied_tables)
+        denied_table_names.return_value = denied_tables
         Metric.objects.unscoped().filter(team=self.team).update(created_at=timezone.now() - timedelta(days=8))
         Metric.objects.unscoped().create(
             team=self.team, name="median_salary_by_level", description="d", referenced_table_names=["payroll"]

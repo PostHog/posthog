@@ -17,6 +17,8 @@ export { dayjs }
 export interface Dayjs extends DayjsOriginal {}
 
 const PARSED_DATES_LIMIT = 5_000
+// No date is written this long, and the timezone matcher takes quadratic time on a long padded string.
+const MAX_DATE_STRING_LENGTH = 64
 const parsedDates = new Map<string, Dayjs>()
 
 /** Parse a date string into a Dayjs in the given timezone, browser-tz-independent.
@@ -26,6 +28,9 @@ const parsedDates = new Map<string, Dayjs>()
  * - Strings with explicit timezone info (trailing "Z" or "±HH:MM") are real instants;
  *   parse them as such and convert into the requested timezone. */
 export function parseDateInTimezone(dateStr: string, tz: string): Dayjs {
+    if (dateStr.length > MAX_DATE_STRING_LENGTH) {
+        return dayjs(null)
+    }
     // Timezone parsing goes through Intl and is slow. Charts on one dashboard share most labels,
     // and a chart parses all of them again each time it mounts. Dayjs instances are immutable,
     // so a cached instance is safe to share.

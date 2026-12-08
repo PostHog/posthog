@@ -1,3 +1,4 @@
+import functools
 import dataclasses
 from typing import Any, Optional
 
@@ -145,15 +146,23 @@ def _base_params(config: RoarkEndpointConfig) -> dict[str, Any]:
     return params
 
 
-def _explode_transcript(item: dict[str, Any]) -> list[dict[str, Any]]:
-    """Reshape one call transcript into one row per entry, in spoken order."""
+# Transcript endpoints, keyed to the parent id column each row carries.
+_TRANSCRIPT_PARENT_COLUMNS = {"call_transcript": "callId", "chat_transcript": "chatId"}
+
+
+def _explode_transcript(item: dict[str, Any], parent_column: str = "callId") -> list[dict[str, Any]]:
+    """Reshape one call or chat transcript into one row per entry, in spoken order."""
     participants = {p.get("id"): p for p in item.get("participants") or [] if isinstance(p, dict)}
+    # Only call transcripts name a transcription source; chat transcripts have none.
+    shared: dict[str, Any] = {}
+    if "transcriptionSource" in item:
+        shared["transcriptionSource"] = item.get("transcriptionSource")
     return [
         {
             **entry,
-            "callId": item.get("callId"),
+            parent_column: item.get(parent_column),
             "entryIndex": index,
-            "transcriptionSource": item.get("transcriptionSource"),
+            **shared,
             "participant": participants.get(entry.get("participantId")),
         }
         for index, entry in enumerate(item.get("entries") or [])
@@ -219,8 +228,9 @@ def _fanout_source(
         resume_hook=save_checkpoint,
         initial_paginator_state=initial_state,
     )
-    if config.name == "call_transcript":
-        resource = resource.add_map(_explode_transcript)
+    parent_column = _TRANSCRIPT_PARENT_COLUMNS.get(config.name)
+    if parent_column is not None:
+        resource = resource.add_map(functools.partial(_explode_transcript, parent_column=parent_column))
 
     return _source_response(config, resource)
 

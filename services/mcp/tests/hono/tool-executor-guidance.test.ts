@@ -17,10 +17,11 @@ vi.mock('@/lib/posthog', async () => {
     return { getPostHogClient: () => client }
 })
 
+import { ApiClient } from '@/api/client'
 import { GuidanceEngine } from '@/hono/guidance/engine'
 import type { GuidanceRule } from '@/hono/guidance/rule-schema'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
-import { MCP_GUIDANCE_REPLAY_VISION_FLAG, MCP_GUIDANCE_SQL_SCHEMA_FLAG } from '@/hono/guidance/rules/sql'
+import { MCP_GUIDANCE_REPLAY_VISION_FLAG } from '@/hono/guidance/rules/sql'
 import { withSelfDrivingStatusNotes } from '@/hono/guidance/self-driving-status-note'
 import { InstructionsBuilder } from '@/hono/instructions'
 import type { ResolvedState } from '@/hono/request-state-resolver'
@@ -74,7 +75,7 @@ describe('ToolExecutor guidance notices', () => {
     function setup(
         mode: string,
         sqlHandler: (args: unknown) => unknown,
-        flag: string,
+        flag: string | undefined,
         callFlags = '',
         toolResultTokenLimit?: number
     ): {
@@ -106,7 +107,7 @@ describe('ToolExecutor guidance notices', () => {
             useSingleExec: mode === 'exec',
             suppressAnalytics: false,
             aiConsentGiven: true,
-            toolFeatureFlags: { [flag]: true },
+            toolFeatureFlags: flag ? { [flag]: true } : {},
             ...(toolResultTokenLimit
                 ? {
                       clientProfile: {
@@ -197,7 +198,8 @@ describe('ToolExecutor guidance notices', () => {
             flagValue: boolean | string | undefined,
             exposures: string[] = [],
             args: Record<string, unknown> = cohort,
-            received: unknown[] = []
+            received: unknown[] = [],
+            mcpSessionId = 'sess-1'
         ): Promise<CohortCall> {
             const tools = [
                 withCasingAliases({
@@ -230,6 +232,12 @@ describe('ToolExecutor guidance notices', () => {
                 suppressAnalytics: false,
                 toolFeatureFlags: { 'xpm-mcp-placement': flagValue },
                 reportFlagExposure: (flag) => exposures.push(flag),
+            })
+            state.requestContext = { ...state.requestContext, mcpSessionId }
+            state.context.api = new ApiClient({
+                apiToken: 'synthetic-credential',
+                baseUrl: 'https://us.example.com',
+                publicBaseUrl: 'https://us.example.com',
             })
             const result = (await executor.handleToolCall(
                 mode === 'exec'
@@ -276,6 +284,29 @@ describe('ToolExecutor guidance notices', () => {
             })
         })
 
+        it.each(['direct', 'exec'])(
+            'returns the plain result and stamps already_shown to a user who saw the hint in an earlier session in %s mode',
+            async (mode) => {
+                const redis = makeGuidanceRedis()
+                const engine = new GuidanceEngine(redis)
+                await callCohortsCreate(mode, engine, 'after_cohorts_create', [], cohort, [], 'sess-1')
+                redis.advance(60 * 60)
+                const withoutRules = await callCohortsCreate(
+                    mode,
+                    new GuidanceEngine(makeGuidanceRedis(), []),
+                    'after_cohorts_create'
+                )
+                const repeat = await callCohortsCreate(mode, engine, 'after_cohorts_create', [], cohort, [], 'sess-2')
+
+                expect(repeat.result).toEqual(withoutRules.result)
+                expect(repeat.properties).toMatchObject({
+                    mcp_guidance_rule: 'cohorts-create-messaging',
+                    mcp_guidance_outcome: 'already_shown',
+                })
+                expect(repeat.properties).not.toHaveProperty('mcp_guidance_attempt_id')
+            }
+        )
+
         it('adds the hint in exec mode when the static flag arrives in camelCase', async () => {
             const exposures: string[] = []
             const received: unknown[] = []
@@ -301,7 +332,7 @@ describe('ToolExecutor guidance notices', () => {
             () => {
                 throw new Error('Unknown column')
             },
-            MCP_GUIDANCE_SQL_SCHEMA_FLAG
+            undefined
         )
         await callSql('select a from b')
         await callSql('select a from b')
@@ -323,7 +354,7 @@ describe('ToolExecutor guidance notices', () => {
                 ? { build: () => issuesList, meta: undefined, rawInputSchema: undefined, definition: undefined }
                 : undefined
         )
-        const emptyRule: GuidanceRule = {
+        const emptyRule: GuidanceRule & { flag: string } = {
             id: 'empty-result-rule',
             flag: 'mcp-guidance-empty-result',
             trigger: { tool: issuesList.name, resultEmpty: true, outcome: 'success', presets: ['user'] },

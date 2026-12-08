@@ -118,6 +118,14 @@ CHARTMOGUL_ENDPOINTS: dict[str, ChartMogulEndpointConfig] = {
         # The only date filters are on `due_date`, which a user can move in either direction,
         # so it cannot serve as an incremental cursor.
     ),
+    "customer_notes": ChartMogulEndpointConfig(
+        name="customer_notes",
+        path="/v1/customer_notes",
+        data_key="entries",
+        partition_key="created_at",
+        # The list filters only by customer, type and author, with no date filter, so there is
+        # no server-side cursor.
+    ),
     "invoices": ChartMogulEndpointConfig(
         name="invoices",
         path="/v1/invoices",

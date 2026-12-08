@@ -168,34 +168,30 @@ def test_an_agent_run_is_counted_once_with_its_final_outcome(workspace_integrati
 
 
 @pytest.mark.parametrize(
-    "linked, slack_mcp, daily_flag, link_flags, expected",
+    "linked, slack_mcp, link_connects, daily_flag, expected",
     [
         (True, True, True, True, DailyFocusAccess.READY),
         (True, False, True, True, DailyFocusAccess.RELINK),
-        # A new link asks for no Slack MCP scopes, so it would not connect one and there is nothing to prompt.
-        (True, False, True, False, DailyFocusAccess.NONE),
-        (True, True, False, True, DailyFocusAccess.NONE),
+        # A new link would not connect a Slack MCP, so there is nothing to prompt.
+        (True, False, False, True, DailyFocusAccess.NONE),
+        (True, True, True, False, DailyFocusAccess.NONE),
         (False, True, True, True, DailyFocusAccess.NONE),
     ],
     ids=["slack mcp works", "needs relink", "relink would not help", "flag off", "not linked"],
 )
 @pytest.mark.django_db
 def test_daily_focus_access_tells_a_relink_from_no_access(
-    org_team_user, workspace_integration, link_user, linked, slack_mcp, daily_flag, link_flags, expected
+    org_team_user, workspace_integration, link_user, linked, slack_mcp, link_connects, daily_flag, expected
 ) -> None:
     _, _, user = org_team_user
     if linked:
         link_user(user, user_scopes="users:read")
-    flags = {
-        "slack-app-daily-focus-agent": daily_flag,
-        "slack-app-link-search-scopes": link_flags,
-        "slack-app-slack-mcp": True,
-    }
+    flags = {"slack-app-daily-focus-agent": daily_flag}
 
     with (
         patch("posthoganalytics.feature_enabled", side_effect=lambda key, *a, **k: flags[key]),
         patch(f"{AGENT}.slack_mcp_installation_id", return_value="slack-installation" if slack_mcp else None),
-        patch(f"{AGENT}.slack_link_connects_slack_mcp", return_value=True),
+        patch(f"{AGENT}.slack_link_connects_slack_mcp", return_value=link_connects),
     ):
         assert daily_focus_access(workspace_integration, SLACK_USER_ID) is expected
 

@@ -1,9 +1,10 @@
-from collections.abc import Mapping, Sequence
+import re
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-from posthog.schema import AnyPropertyFilterDiscriminated, EventPropertyFilter
+from posthog.schema import AnyPropertyFilterDiscriminated, EventPropertyFilter, PersonsOnEventsMode
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
@@ -13,6 +14,7 @@ from posthog.hogql.errors import NotImplementedError as HogQLNotImplementedError
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.query import execute_hogql_query
+from posthog.hogql.visitor import CloningVisitor
 
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.query_tagging import Product, tag_queries, tags_context
@@ -25,14 +27,18 @@ from posthog.models.group_type_mapping import get_group_types_for_project
 from .trace_expression_queries import (
     EVENTS_COLUMNS,
     TRACE_EVENT_NAMES,
+    Aggregate,
     error_message,
     event_anonymous,
     event_errored,
     grouped,
+    grouped_within,
     names_session,
     not_impersonated,
     tool_names,
     trace_errored,
+    trace_first_timestamp,
+    trace_has,
 )
 from .trace_paging import AroundTakes, RowsAfter, RowsAround, RowsBefore
 from .trace_queries import FEEDBACK_EVENT_NAMES
@@ -55,9 +61,14 @@ AROUND_QUERY_SUFFIX = "_around"
 SEARCH_CANDIDATE_TRACE_LIMIT = 100_000
 AI_TRACE_EVENTS = (*TRACE_EVENT_NAMES, *FEEDBACK_EVENT_NAMES)
 _SELECTION_QUERY_SECONDS = 30
-_QUICK_FILTER_FACTS: dict[QuickFilter, str] = {"errors": "has_error", "feedback": "has_feedback"}
+_QUICK_FILTER_FACTS: dict[QuickFilter, str] = {
+    "errors": "has_error",
+    "feedback": "has_feedback",
+    "needs_review": "has_issue",
+}
 _QUERY_SCOPED_FILTER_TYPES = frozenset(cls.model_fields["type"].default for cls in QUERY_SCOPED_FILTERS)
 _VIRTUAL_PROPERTY_PREFIX = "$virt_"
+_GROUP_TABLE = re.compile(r"group_(\d+)")
 
 
 @frozen
@@ -65,6 +76,7 @@ class SelectionCounts:
     total: int
     errors: int
     feedback: int
+    needs_review: int
 
 
 @frozen
@@ -136,13 +148,82 @@ def _events_in(names: Sequence[str]) -> ast.Tuple:
     return ast.Tuple(exprs=[ast.Constant(value=name) for name in names])
 
 
+_OVERRIDDEN_PERSON_MODES = frozenset(
+    {
+        PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS,
+        PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_JOINED,
+    }
+)
+
+
+def reads_person_overrides(team: Team) -> bool:
+    """Whether HogQL reads an event's person as the override of its distinct id when there is one, else as the person
+    the event stored, through a join on `person_distinct_id_overrides`."""
+    return team.person_on_events_mode in _OVERRIDDEN_PERSON_MODES
+
+
+class _JoinFreeFilters(CloningVisitor):
+    """Rewrites the filter reads that join a table onto every event into reads of the event's own columns and a set,
+    with the same answers. A group's key is the event's `$group_N` when the groups table holds that group, else empty,
+    as through the `group_N` join. A cohort holds the event's person when it holds the override of the event's distinct
+    id, or, with no override, the person the event stored."""
+
+    def __init__(self, reads_person_overrides: bool) -> None:
+        super().__init__()
+        self._reads_person_overrides = reads_person_overrides
+
+    def visit_field(self, node: ast.Field) -> ast.Expr:
+        match node.chain:
+            case [str(table), "key"] if (group := _GROUP_TABLE.fullmatch(table)) is not None:
+                index = int(group.group(1))
+                return parse_expr(
+                    "if({key} IN (SELECT key FROM groups WHERE index = {index}), {key}, '')",
+                    placeholders={"key": ast.Field(chain=[f"$group_{index}"]), "index": ast.Constant(value=index)},
+                )
+        return super().visit_field(node)
+
+    def visit_compare_operation(self, node: ast.CompareOperation) -> ast.Expr:
+        cohort_ops = (ast.CompareOperationOp.InCohort, ast.CompareOperationOp.NotInCohort)
+        if not (
+            self._reads_person_overrides
+            and node.op in cohort_ops
+            and isinstance(node.left, ast.Field)
+            and node.left.chain == ["person_id"]
+        ):
+            return super().visit_compare_operation(node)
+
+        def in_cohort(person: str) -> ast.CompareOperation:
+            return ast.CompareOperation(
+                op=ast.CompareOperationOp.InCohort, left=ast.Field(chain=[person]), right=self.visit(node.right)
+            )
+
+        member = parse_expr(
+            """
+            if(
+                distinct_id IN (SELECT distinct_id FROM person_distinct_id_overrides),
+                distinct_id IN (SELECT distinct_id FROM person_distinct_id_overrides WHERE {overridden_in_cohort}),
+                {stored_in_cohort}
+            )
+            """,
+            placeholders={
+                "overridden_in_cohort": in_cohort("person_id"),
+                "stored_in_cohort": in_cohort("event_person_id"),
+            },
+        )
+        return member if node.op == ast.CompareOperationOp.InCohort else ast.Not(expr=member)
+
+
 def _filter_expr(team: Team, prop: AnyPropertyFilterDiscriminated) -> ast.Expr:
+    # A join under the per-trace grouping makes ClickHouse gather every shard's events on one node before it groups
+    # them, so a long range runs out of memory. Group properties other than the key, and person properties a project
+    # joins rather than reads from the event, still join.
     try:
-        return property_to_expr(prop, team)
+        expr = property_to_expr(prop, team)
     except HogQLNotImplementedError as error:
         raise InvalidTraceSelectionError(
             "One of the property filters can't be applied to traces. Change its operator or remove it."
         ) from error
+    return _JoinFreeFilters(reads_person_overrides(team)).visit(expr)
 
 
 def _property_filters(team: Team, selection: TraceSelection) -> list[ast.Expr]:
@@ -226,43 +307,113 @@ def _membership_events(team: Team, selection: TraceSelection, window: TraceWindo
     return counted_events(team, replace(selection, window=window))
 
 
+def trace_hash() -> ast.Expr:
+    """A 64-bit hash of the event's trace id."""
+    return parse_expr("cityHash64(properties.$ai_trace_id)")
+
+
 def _in_traces_holding(events: ast.Expr, holding: ast.Expr) -> ast.Expr:
     """The events of the traces with an event that both `events` and `holding` match, matched by a hash of the trace
     id, so a trace whose hash collides with a matching trace's passes too."""
     # A trace's events can sit on several shards, so the shards all match against one set the initiator reads.
     # Probing every event against a hash set costs far less than against a set of trace id strings.
-    trace_hash = parse_expr("cityHash64(properties.$ai_trace_id)")
     return ast.CompareOperation(
         op=ast.CompareOperationOp.GlobalIn,
-        left=trace_hash,
+        left=trace_hash(),
         right=parse_select(
             "SELECT DISTINCT {trace_hash} FROM events WHERE {events} AND {holding}",
-            placeholders={"trace_hash": trace_hash, "events": events, "holding": holding},
+            placeholders={"trace_hash": trace_hash(), "events": events, "holding": holding},
         ),
     )
 
 
 def _in_period(team: Team, selection: TraceSelection, window: TraceWindow, in_bounds: ast.Expr) -> ast.Expr:
-    def any_event(condition: ast.Expr) -> ast.Expr:
-        return parse_expr(
-            "countIf({in_bounds} AND {condition}) > 0", placeholders={"in_bounds": in_bounds, "condition": condition}
-        )
-
+    aggregate = grouped_within(in_bounds)
+    filters = _property_filters(team, selection)
     return _all(
         [
-            any_event(parse_expr("event IN {events}", placeholders={"events": _events_in(TRACE_EVENT_NAMES)})),
-            any_event(_all(_property_filters(team, selection))),
-            *(any_event(event) for event in _trace_scope_events(selection)),
+            trace_has(
+                aggregate, parse_expr("event IN {events}", placeholders={"events": _events_in(TRACE_EVENT_NAMES)})
+            ),
+            *([trace_has(aggregate, _all(filters))] if filters else []),
+            *(trace_has(aggregate, event) for event in _trace_scope_events(selection)),
             parse_expr(
-                "minIf(timestamp, {in_bounds}) <= {end} AND maxIf(timestamp, {in_bounds}) >= {start}",
+                "{first} <= {end} AND {last} >= {start}",
                 placeholders={
-                    "in_bounds": in_bounds,
+                    "first": trace_first_timestamp(EVENTS_COLUMNS, aggregate),
+                    "last": aggregate("maxIf", [EVENTS_COLUMNS.timestamp, ast.Constant(value=True)]),
                     "start": ast.Constant(value=window.start),
                     "end": ast.Constant(value=window.end),
                 },
             ),
         ]
     )
+
+
+def _in_current_read(window: TraceWindow) -> ast.Expr:
+    return parse_expr("timestamp >= {start}", placeholders={"start": ast.Constant(value=window.read_bounds().start)})
+
+
+def _in_previous_read(previous: TraceWindow) -> ast.Expr:
+    return parse_expr("timestamp <= {end}", placeholders={"end": ast.Constant(value=previous.read_bounds().end)})
+
+
+def period_traces(
+    team: Team,
+    selection: TraceSelection,
+    previous: TraceWindow | None,
+    *,
+    key: ast.Alias,
+    holding: ast.Expr | None,
+    values: Callable[[Aggregate], Mapping[str, ast.Expr]] = lambda _aggregate: {},
+) -> ast.SelectQuery:
+    """One row per trace of the selection's window or of `previous`, grouped by `key`, with `in_current`,
+    `in_previous` and the trace's `values`, each over the events of the one period it counts for, the current period
+    when it is in both. Each period holds its traces under the traces list's rules. With `holding`, only the traces with
+    an event `holding` matches, matched by a hash of the trace id.
+
+    The test account filters and the support rule drop events before anything else, as in the traces list, so only
+    the events the list keeps set a trace's span and match its filters. Leaves out the trace search."""
+    window = selection.window
+    span = window if previous is None else TraceWindow(start=previous.start, end=window.end)
+    events = [_membership_events(team, selection, span)]
+    if holding is not None:
+        events.append(_in_traces_holding(events[0], holding))
+    current_read = _in_current_read(window)
+    query = parse_select(
+        """
+        SELECT {key}, {in_current} AS in_current, {in_previous} AS in_previous
+        FROM events
+        WHERE {events}
+        GROUP BY {key_name}
+        HAVING in_current OR in_previous
+        """,
+        placeholders={
+            "key": key,
+            "key_name": ast.Field(chain=[key.alias]),
+            "in_current": _in_period(team, selection, window, current_read),
+            "in_previous": ast.Constant(value=False)
+            if previous is None
+            else _in_period(team, selection, previous, _in_previous_read(previous)),
+            "events": _all(events),
+        },
+    )
+    assert isinstance(query, ast.SelectQuery)
+    current_values = values(grouped_within(current_read))
+    previous_values = {} if previous is None else values(grouped_within(_in_previous_read(previous)))
+    query.select.extend(
+        ast.Alias(
+            alias=name,
+            expr=parse_expr(
+                "if(in_current, {current}, {previous})",
+                placeholders={"current": value, "previous": previous_values[name]},
+            )
+            if previous_values
+            else value,
+        )
+        for name, value in current_values.items()
+    )
+    return query
 
 
 def period_membership(
@@ -273,53 +424,24 @@ def period_membership(
     holding: ast.Expr | None,
     with_persons: bool = False,
 ) -> ast.SelectQuery:
-    """One row per trace of the selection's window or of `previous`, with `trace_id`, `in_current` and
-    `in_previous`, under the traces list's rules for each window. With `holding`, only the traces with an event
-    `holding` matches, matched by a hash of the trace id, so a caller joins the rows back by the trace id itself.
-    `with_persons` adds `persons`: the identified persons with an event of the trace in the selection's window, the
-    persons the person scope holds the trace for.
-
-    The test account filters and the support rule drop events before anything else, as in the traces list, so only
-    the events the list keeps set a trace's span and match its filters. Leaves out the trace search."""
-    window = selection.window
-    span = window if previous is None else TraceWindow(start=previous.start, end=window.end)
-    events = [_membership_events(team, selection, span)]
-    if holding is not None:
-        # A trace kept by a hash collision adds nothing, because its rows are joined back by the trace id itself.
-        events.append(_in_traces_holding(events[0], holding))
-    after_current_start = parse_expr(
-        "timestamp >= {start}", placeholders={"start": ast.Constant(value=window.read_bounds().start)}
+    """`period_traces` by trace id, so a caller joins the rows back by the trace id itself. `with_persons` adds
+    `persons`: the identified persons with an event of the trace in the selection's window, the persons the person
+    scope holds the trace for."""
+    query = period_traces(
+        team,
+        selection,
+        previous,
+        key=ast.Alias(alias="trace_id", expr=ast.Field(chain=["properties", "$ai_trace_id"])),
+        holding=holding,
     )
-    query = parse_select(
-        """
-        SELECT properties.$ai_trace_id AS trace_id, {in_current} AS in_current, {in_previous} AS in_previous
-        FROM events
-        WHERE {events}
-        GROUP BY trace_id
-        HAVING in_current OR in_previous
-        """,
-        placeholders={
-            "in_current": _in_period(team, selection, window, after_current_start),
-            "in_previous": ast.Constant(value=False)
-            if previous is None
-            else _in_period(
-                team,
-                selection,
-                previous,
-                parse_expr("timestamp <= {end}", placeholders={"end": ast.Constant(value=previous.read_bounds().end)}),
-            ),
-            "events": _all(events),
-        },
-    )
-    assert isinstance(query, ast.SelectQuery)
     if with_persons:
         query.select.append(
             ast.Alias(
                 alias="persons",
                 expr=parse_expr(
-                    "groupUniqArrayIf(person_id, {after_current_start} AND NOT {anonymous})",
+                    "groupUniqArrayIf(person_id, {in_current_read} AND NOT {anonymous})",
                     placeholders={
-                        "after_current_start": after_current_start,
+                        "in_current_read": _in_current_read(selection.window),
                         "anonymous": event_anonymous(EVENTS_COLUMNS),
                     },
                 ),
@@ -385,7 +507,7 @@ def load_trace_count(team: Team, user: User | None, selection: TraceSelection) -
     return count
 
 
-def _page_source(team: Team, selection: TraceSelection) -> ast.SelectQuery:
+def _page_source(team: Team, selection: TraceSelection, reviewed_trace_ids: frozenset[str]) -> ast.SelectQuery:
     if selection.session_id is not None:
         return grouped_traces(team, selection, {})
     return grouped_traces(
@@ -396,6 +518,11 @@ def _page_source(team: Team, selection: TraceSelection) -> ast.SelectQuery:
             "has_feedback": parse_expr(
                 "countIf(event IN {feedback_events}) > 0",
                 placeholders={"feedback_events": _events_in(FEEDBACK_EVENT_NAMES)},
+            ),
+            # Not named `needs_review`: the outer query's count alias of that name would shadow this column in ClickHouse.
+            "has_issue": parse_expr(
+                "has_error AND trace_id NOT IN {reviewed}",
+                placeholders={"reviewed": ast.Constant(value=sorted(reviewed_trace_ids))},
             ),
         },
     )
@@ -434,7 +561,11 @@ def _counted(selection: TraceSelection) -> bool:
 
 
 def _rows_after_query(
-    team: Team, selection: TraceSelection, after: TracePosition | None, take: int
+    team: Team,
+    selection: TraceSelection,
+    after: TracePosition | None,
+    take: int,
+    reviewed_trace_ids: frozenset[str],
 ) -> ast.SelectQuery | ast.SelectSetQuery:
     counted = _counted(selection)
     in_page = _quick_filter_fact(selection)
@@ -452,6 +583,7 @@ def _rows_after_query(
             {total} AS total,
             {errors} AS errors,
             {feedback} AS feedback,
+            {needs_review} AS needs_review,
             argMaxIf(tuple(trace_id, first_timestamp), {key}, {at_or_before_bound}) AS previous,
             countIf({at_or_before_bound}) > 0 AS has_previous
         FROM {traces}
@@ -464,13 +596,16 @@ def _rows_after_query(
             "total": parse_expr("count()") if counted else ast.Constant(value=None),
             "errors": parse_expr("countIf(has_error)") if counted else ast.Constant(value=None),
             "feedback": parse_expr("countIf(has_feedback)") if counted else ast.Constant(value=None),
+            "needs_review": parse_expr("countIf(has_issue)") if counted else ast.Constant(value=None),
             "at_or_before_bound": at_or_before_bound,
-            "traces": _page_source(team, selection),
+            "traces": _page_source(team, selection, reviewed_trace_ids),
         },
     )
 
 
-def _rows_before_query(team: Team, selection: TraceSelection, before: TracePosition, take: int) -> ast.SelectQuery:
+def _rows_before_query(
+    team: Team, selection: TraceSelection, before: TracePosition, take: int, reviewed_trace_ids: frozenset[str]
+) -> ast.SelectQuery:
     query = parse_select(
         """
         SELECT trace_id, first_timestamp
@@ -480,7 +615,7 @@ def _rows_before_query(team: Team, selection: TraceSelection, before: TracePosit
         LIMIT {take}
         """,
         placeholders={
-            "traces": _page_source(team, selection),
+            "traces": _page_source(team, selection, reviewed_trace_ids),
             "before_bound": _all(
                 [
                     *_quick_filter_fact(selection),
@@ -495,12 +630,12 @@ def _rows_before_query(team: Team, selection: TraceSelection, before: TracePosit
     return query
 
 
-def _keyed_traces(team: Team, selection: TraceSelection) -> ast.SelectQuery:
+def _keyed_traces(team: Team, selection: TraceSelection, reviewed_trace_ids: frozenset[str]) -> ast.SelectQuery:
     query = parse_select(
         "SELECT trace_id, first_timestamp, {sort_key_ms} AS sort_key FROM {traces} WHERE {quick_filter}",
         placeholders={
             "sort_key_ms": _sort_key_ms(selection),
-            "traces": _page_source(team, selection),
+            "traces": _page_source(team, selection, reviewed_trace_ids),
             "quick_filter": _all(_quick_filter_fact(selection)),
         },
     )
@@ -508,13 +643,15 @@ def _keyed_traces(team: Team, selection: TraceSelection) -> ast.SelectQuery:
     return query
 
 
-def _rows_around_query(team: Team, selection: TraceSelection, trace_id: str, takes: AroundTakes) -> ast.SelectQuery:
+def _rows_around_query(
+    team: Team, selection: TraceSelection, trace_id: str, takes: AroundTakes, reviewed_trace_ids: frozenset[str]
+) -> ast.SelectQuery:
     # The anchor's key is read first, so each side is a top-N read and no side sorts the whole selection. A missing
     # anchor has a null key, which leaves the before side empty.
     anchor = ast.Constant(value=trace_id)
     anchor_sort_key = parse_select(
         "SELECT sort_key FROM {keyed} WHERE trace_id = {anchor}",
-        placeholders={"keyed": _keyed_traces(team, selection), "anchor": anchor},
+        placeholders={"keyed": _keyed_traces(team, selection, reviewed_trace_ids), "anchor": anchor},
     )
     query = parse_select(
         """
@@ -539,7 +676,7 @@ def _rows_around_query(team: Team, selection: TraceSelection, trace_id: str, tak
         LIMIT {both_sides}
         """,
         placeholders={
-            "keyed": _keyed_traces(team, selection),
+            "keyed": _keyed_traces(team, selection, reviewed_trace_ids),
             "anchor_sort_key": anchor_sort_key,
             "anchor": anchor,
             "before": ast.Constant(value=takes.before),
@@ -610,38 +747,63 @@ def _position(trace_id: str, first_timestamp: datetime) -> TracePosition:
 
 
 def load_rows_after(
-    team: Team, user: User | None, selection: TraceSelection, *, after: TracePosition | None, take: int
+    team: Team,
+    user: User | None,
+    selection: TraceSelection,
+    *,
+    after: TracePosition | None,
+    take: int,
+    reviewed_trace_ids: frozenset[str] = frozenset(),
 ) -> SelectionRead:
     """Up to `take` of the selection's rows after `after` in its order, or from its first row, with the nearest row at
-    or before `after` and the selection's counts. One session's selection reads no counts."""
-    [[page, total, errors, feedback, (previous_id, previous_first), has_previous]] = execute_selection(
-        team, user, selection, _rows_after_query(team, selection, after, take), _query_name(selection)
+    or before `after` and the selection's counts. One session's selection reads no counts. Needs review, as a view and
+    as a count, leaves out the traces in `reviewed_trace_ids`."""
+    [[page, total, errors, feedback, needs_review, (previous_id, previous_first), has_previous]] = execute_selection(
+        team,
+        user,
+        selection,
+        _rows_after_query(team, selection, after, take, reviewed_trace_ids),
+        _query_name(selection),
     )
     return SelectionRead(
         rows=RowsAfter(
             positions=tuple(_position(trace_id, first_timestamp) for _, trace_id, first_timestamp in page),
             previous=_position(previous_id, previous_first) if has_previous else None,
         ),
-        counts=SelectionCounts(total=total, errors=errors, feedback=feedback) if _counted(selection) else None,
+        counts=SelectionCounts(total=total, errors=errors, feedback=feedback, needs_review=needs_review)
+        if _counted(selection)
+        else None,
     )
 
 
 def load_rows_before(
-    team: Team, user: User | None, selection: TraceSelection, *, before: TracePosition, take: int
+    team: Team,
+    user: User | None,
+    selection: TraceSelection,
+    *,
+    before: TracePosition,
+    take: int,
+    reviewed_trace_ids: frozenset[str] = frozenset(),
 ) -> RowsBefore:
     """Up to `take` of the selection's rows before `before` in its order, the nearest first."""
     results = execute_selection(
         team,
         user,
         selection,
-        _rows_before_query(team, selection, before, take),
+        _rows_before_query(team, selection, before, take, reviewed_trace_ids),
         _query_name(selection, BEFORE_QUERY_SUFFIX),
     )
     return RowsBefore(positions=tuple(_position(trace_id, first_timestamp) for trace_id, first_timestamp in results))
 
 
 def load_rows_around(
-    team: Team, user: User | None, selection: TraceSelection, *, trace_id: str, takes: AroundTakes
+    team: Team,
+    user: User | None,
+    selection: TraceSelection,
+    *,
+    trace_id: str,
+    takes: AroundTakes,
+    reviewed_trace_ids: frozenset[str] = frozenset(),
 ) -> RowsAround:
     """Up to `takes.before` of the selection's rows before the trace, the nearest first, and up to `takes.from_anchor`
     rows from the trace on, in one read that finds the trace by its id. Without the trace in the selection, the rows
@@ -650,7 +812,7 @@ def load_rows_around(
         team,
         user,
         selection,
-        _rows_around_query(team, selection, trace_id, takes),
+        _rows_around_query(team, selection, trace_id, takes, reviewed_trace_ids),
         _query_name(selection, AROUND_QUERY_SUFFIX),
     )
     # Rows arrive in no set order, so each side is put back in key order.

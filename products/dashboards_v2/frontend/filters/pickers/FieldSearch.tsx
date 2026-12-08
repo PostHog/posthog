@@ -38,6 +38,7 @@ export function FieldSearch<Option extends FieldOption>({
 }: FieldSearchProps<Option>): JSX.Element {
     const [search, setSearch] = useState('')
     const { options, loading, failed, retry } = useSearchedOptions(load, search)
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [highlighted, setHighlighted] = useState<Option | undefined>()
 
     return (
@@ -76,7 +77,7 @@ export function FieldSearch<Option extends FieldOption>({
                 <AutocompleteList className="FieldSearch__list">
                     {(option: Option) => (
                         <AutocompleteItem
-                            key={option.key}
+                            key={`${option.key}:${option.label}`}
                             value={option}
                             onClick={() => onPick(option)}
                             data-attr="dashboard-v2-field-option"

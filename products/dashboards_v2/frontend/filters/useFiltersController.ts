@@ -2,11 +2,14 @@ import { useCallback, useMemo, useState } from 'react'
 
 import type { FilterDefinition } from './filterDefinition'
 import { withFilterValue } from './filtersContext'
+import type { FilterPreset } from './presets/filterPresets'
 
 export type FiltersController = {
     kinds: FilterDefinition[]
     values: Record<string, unknown>
     onValueChange: (id: string, value: unknown) => void
+    /** The presets the filter bar offers. Left out, it offers none. */
+    presets?: FilterPreset[]
 }
 
 /**

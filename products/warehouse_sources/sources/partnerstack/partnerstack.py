@@ -124,9 +124,9 @@ def partnerstack_source(
                 "endpoint": {
                     "path": config.path,
                     "params": {"limit": PAGE_SIZE} if config.paginated else {},
-                    "data_selector": "data.items",
-                    # A 200 whose body isn't the expected `{"data": {"items": [...]}}` envelope is
-                    # treated as transient and reissued, matching the hand-rolled source's retry.
+                    "data_selector": config.data_selector,
+                    # A 200 whose body has no list at the endpoint's data selector is treated as transient
+                    # and reissued, matching the hand-rolled source's retry.
                     "data_selector_malformed_retryable": True,
                     **({} if config.paginated else {"paginator": "single_page"}),
                 },

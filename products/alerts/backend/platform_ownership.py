@@ -125,6 +125,7 @@ def create_native_alert(
             datapoints_to_alarm=upsert.datapoints_to_alarm,
             cooldown_minutes=upsert.cooldown_minutes,
             check_interval_minutes=upsert.check_interval_minutes,
+            send_resolved=upsert.send_resolved,
         ),
         created_by_id=alert.created_by_id,
         natively=True,

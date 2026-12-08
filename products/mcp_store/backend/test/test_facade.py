@@ -729,6 +729,7 @@ class TestGetInstallationsForSandbox(BaseTest):
         principal = resolve_gateway_agent_token(owned[0].proxy_token or "")
         assert principal is not None
         assert principal.credential_owner_id == self.user.id
+        assert principal.may_run_write_tools is False
 
     @parameterized.expand([("deactivated",), ("removed_from_org",)])
     def test_built_in_agent_mounts_nothing_once_credential_owner_loses_eligibility(self, revocation: str) -> None:
@@ -763,7 +764,7 @@ class TestGetInstallationsForSandbox(BaseTest):
 
     def test_agent_token_stops_resolving_once_credential_owner_loses_eligibility(self) -> None:
         account = self._support_agent()
-        token = create_gateway_agent_token(account, credential_owner_id=self.user.id)
+        token = create_gateway_agent_token(account, credential_owner_id=self.user.id, may_run_write_tools=True)
         assert resolve_gateway_agent_token(token) is not None
 
         User.objects.filter(id=self.user.id).update(is_active=False)

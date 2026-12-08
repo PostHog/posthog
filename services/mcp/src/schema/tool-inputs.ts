@@ -4,6 +4,7 @@ import {
     AiObservabilityOfflineExperimentsUploadCreateBody,
     aiObservabilityOfflineExperimentsUploadCreateBodyItemsMax,
     aiObservabilityOfflineExperimentsUploadCreateBodyResultsMax,
+    LlmPromptsListQueryParams,
 } from '../generated/ai_observability/api'
 import { BillingUsageRetrieveQueryParams } from '../generated/billing/api'
 import { FeatureFlagsPartialUpdateBody, FeatureFlagsPartialUpdateParams } from '../generated/feature_flags/api'
@@ -11,11 +12,162 @@ import {
     IntegrationsDomainConnectApplyUrlCreateBody,
     IntegrationsEmailPartialUpdateBody,
 } from '../generated/integrations/api'
+import { platformAlertsCreateBodyOneSourceConfigOneFiltersPropertiesMax as MAX_ERROR_TRACKING_ALERT_FILTERS } from '../generated/platform_alerts/api'
 import { HogFlowsActionsEmailPartialUpdateBody } from '../generated/workflows/api'
 // Relative (not `@/`) imports: this module is loaded by the tsx schema-generation
 // script, and both modules are pure constants/functions — no `.md` imports to choke on.
 import { castStringToInt, normalizeParamAliases } from '../tools/cast-helpers'
 import { HogQLFilters } from './query'
+
+const MAX_ERROR_TRACKING_ALERT_SOURCE_CONFIG_BYTES = 32 * 1024
+
+export const ErrorTrackingPlatformAlertSourceKindSchema = z.literal('error_tracking').default('error_tracking')
+const ErrorTrackingPlatformAlertSourceConfigSchema = z
+    .strictObject({
+        condition: z.strictObject({
+            triggers: z
+                .array(z.enum(['issue_created', 'issue_reopened', 'issue_assigned']))
+                .min(1)
+                .max(3)
+                .describe('Issue changes to notify about. Spiking and resolution notifications are not supported.'),
+        }),
+        filters: z
+            .strictObject({
+                properties: z
+                    .array(z.record(z.string(), z.unknown()))
+                    .max(MAX_ERROR_TRACKING_ALERT_FILTERS)
+                    .default([])
+                    .describe(
+                        'Exception-event and supported issue-snapshot property filters. Every filter must match. Issue description and fingerprint filters are not supported.'
+                    ),
+            })
+            .optional(),
+    })
+    .refine(
+        (config) =>
+            new TextEncoder().encode(JSON.stringify(config)).byteLength <= MAX_ERROR_TRACKING_ALERT_SOURCE_CONFIG_BYTES,
+        'Alert configuration must be at most 32768 bytes. Use fewer filters or shorter values.'
+    )
+    .describe(
+        'Issue changes and filters to watch, with at most 20 property filters and 32768 UTF-8 bytes. On update this replaces the whole source_config, so retain every setting you need.'
+    )
+const ErrorTrackingPlatformAlertSettings = {
+    source_kind: ErrorTrackingPlatformAlertSourceKindSchema,
+    name: z.string().trim().min(1).max(255).describe('A descriptive name for this Error tracking alert.'),
+    enabled: z
+        .boolean()
+        .optional()
+        .describe('Set true to enable the alert, or false to pause it. New alerts default to enabled.'),
+    source_config: ErrorTrackingPlatformAlertSourceConfigSchema,
+    cooldown_minutes: z
+        .number()
+        .int()
+        .min(0)
+        .max(2147483647)
+        .optional()
+        .describe('Minimum minutes between notifications for the same issue. 0 means no cooldown.'),
+}
+const ErrorTrackingPlatformAlertIdSchema = z
+    .string()
+    .uuid()
+    .describe(
+        'Configuration ID from error-tracking-platform-alerts-list or error-tracking-platform-alerts-create. Not a legacy HogFunction alert ID.'
+    )
+
+export const ErrorTrackingPlatformAlertCreateInputSchema = z.object({
+    ...ErrorTrackingPlatformAlertSettings,
+    grouping: z
+        .object({
+            mode: z.literal('by_result_labels'),
+            keys: z.array(z.literal('issue_id')).length(1),
+        })
+        .default({ mode: 'by_result_labels', keys: ['issue_id'] })
+        .describe('Always group by issue_id so each issue has its own notification state.'),
+})
+
+export const ErrorTrackingPlatformAlertUpdateInputSchema = z.object({
+    id: ErrorTrackingPlatformAlertIdSchema,
+    ...ErrorTrackingPlatformAlertSettings,
+    name: ErrorTrackingPlatformAlertSettings.name.optional(),
+    source_config: ErrorTrackingPlatformAlertSourceConfigSchema.optional(),
+})
+
+export const ErrorTrackingPlatformAlertIdInputSchema = z.object({ id: ErrorTrackingPlatformAlertIdSchema })
+
+export const ErrorTrackingPlatformAlertDestinationCreateSchema = z
+    .object({
+        id: ErrorTrackingPlatformAlertIdSchema,
+        type: z
+            .enum(['slack', 'teams', 'discord', 'webhook'])
+            .describe(
+                'Notification destination. Email, in-app, PagerDuty, and incident.io are not supported by this tool.'
+            ),
+        slack_workspace_id: z
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .describe('For Slack: the integration ID from integrations-list.'),
+        slack_channel_id: z
+            .string()
+            .min(1)
+            .optional()
+            .describe('For Slack: the channel ID from integrations-channels-retrieve.'),
+        slack_channel_name: z.string().optional().describe('Optional Slack channel name, without the # prefix.'),
+        webhook_url: z
+            .url()
+            .refine((value) => {
+                try {
+                    const url = new URL(value)
+                    return url.protocol === 'https:' && !url.username && !url.password
+                } catch {
+                    return false
+                }
+            }, 'Use an https URL without a username or password.')
+            .optional()
+            .describe(
+                'For Teams, Discord, or webhook: the URL supplied by the user. It can contain credentials; do not echo it in summaries.'
+            ),
+    })
+    .superRefine((data, ctx) => {
+        if (data.type === 'slack') {
+            if (!data.slack_workspace_id || !data.slack_channel_id) {
+                ctx.addIssue({
+                    code: 'custom',
+                    message: 'A Slack destination needs slack_workspace_id and slack_channel_id.',
+                })
+            }
+            if (data.webhook_url) {
+                ctx.addIssue({
+                    code: 'custom',
+                    path: ['webhook_url'],
+                    message: 'Slack uses a workspace and channel, not a webhook URL.',
+                })
+            }
+        } else {
+            if (!data.webhook_url) {
+                ctx.addIssue({
+                    code: 'custom',
+                    path: ['webhook_url'],
+                    message: 'This destination needs a webhook URL.',
+                })
+            }
+            if (data.slack_workspace_id || data.slack_channel_id || data.slack_channel_name) {
+                ctx.addIssue({ code: 'custom', message: 'Slack fields apply only to Slack destinations.' })
+            }
+        }
+    })
+
+export const ErrorTrackingPlatformAlertDestinationDeleteSchema = z.object({
+    id: ErrorTrackingPlatformAlertIdSchema,
+    destination_ids: z
+        .array(z.string().uuid())
+        .min(1)
+        .max(100)
+        .describe(
+            'Destination IDs from error-tracking-platform-alerts-destinations-list. These are not configuration IDs.'
+        ),
+})
 
 export const CanvasStateReadLimitSchema = z.number().int().min(1).max(100).default(20)
 export const CanvasStateKeysOnlySchema = z.boolean().default(true)
@@ -413,6 +565,10 @@ export const PromptListInputSchema = z.object({
         .describe(
             "Controls how much prompt content is included in list results. 'full' includes the full prompt, 'preview' includes a short prompt_preview, and 'none' omits prompt content entirely."
         ),
+    // Without these, the parsed params drop limit and offset before the request, so an
+    // agent could never read past the first page of prompts.
+    limit: LlmPromptsListQueryParams().shape.limit,
+    offset: LlmPromptsListQueryParams().shape.offset,
 })
 
 export const FeedbackSubmitSchema = z
@@ -1820,4 +1976,64 @@ export const ScannerUpdateRecordingsFilterSchema = ScannerRecordingsFilterFields
 
 export const ScannerEstimateRecordingsFilterSchema = ScannerRecordingsFilterFields.optional().describe(
     'Which recordings to count, as a `RecordingsQuery`. Omit every filter to count every recording. The date range is ignored, because the estimate counts a recent window (`window_days` in the response) and scales it to 30 days.'
+)
+
+// Mirrors `AnyScannerConfig` in products/replay_vision/backend/api/schema_fields.py, strict so no variant strips another's keys.
+const ScannerConfigPrompt = z.string().min(1).max(20000).describe('What the scanner looks for, in plain language.')
+const ScannerSummaryLength = z.enum(['short', 'medium', 'long']).optional().describe('How long the summary runs.')
+
+const ScannerConfigFields = z.union([
+    z.strictObject({
+        prompt: ScannerConfigPrompt,
+        experiment_id: z.number().int().min(1).describe('The experiment the scanner watches.'),
+        variants: z.array(z.string()).min(1).nullish().describe('Variant keys to watch; null watches every variant.'),
+        balance_variants: z
+            .boolean()
+            .optional()
+            .describe('Sample each watched variant about evenly instead of in proportion to its rollout.'),
+        start_on_launch: z
+            .boolean()
+            .optional()
+            .describe('Save disabled on a draft experiment and turn on when it launches.'),
+        length: ScannerSummaryLength,
+    }),
+    z.strictObject({
+        prompt: ScannerConfigPrompt,
+        scale: z
+            .strictObject({
+                min: z.number().describe('Lowest score; must be below `max`.'),
+                max: z.number().describe('Highest score.'),
+                label: z.string().nullish().describe('What the score measures, e.g. `buying intent`.'),
+            })
+            .describe('The range scores fall in.'),
+    }),
+    z.strictObject({
+        prompt: ScannerConfigPrompt,
+        tags: z
+            .array(z.string().max(100))
+            .min(1)
+            .max(100)
+            .describe('The categories to pick from, unique after slugifying.'),
+        multi_label: z.boolean().optional().describe('Allow more than one category per session. Defaults to true.'),
+        allow_freeform_tags: z
+            .boolean()
+            .optional()
+            .describe('Let the model add its own tags alongside the fixed categories.'),
+    }),
+    z.strictObject({ prompt: ScannerConfigPrompt, length: ScannerSummaryLength }),
+    z.strictObject({
+        prompt: ScannerConfigPrompt,
+        allow_inconclusive: z
+            .boolean()
+            .optional()
+            .describe("Let the model answer `inconclusive` when the session can't settle the question."),
+    }),
+])
+
+export const ScannerConfigInputSchema = ScannerConfigFields.describe(
+    'Type-specific configuration, shaped by `scanner_type`: monitors take `prompt` and optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`, and experiment scanners add `experiment_id`. Unknown keys are rejected.'
+)
+
+export const ScannerUpdateConfigInputSchema = ScannerConfigFields.optional().describe(
+    "The configuration that replaces the scanner's current one, shaped by its `scanner_type`. It is not merged, so send every key you want to keep."
 )

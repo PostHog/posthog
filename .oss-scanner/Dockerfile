@@ -2,7 +2,7 @@
 #
 # The scanner uses the repository root as the build context and audits /src with no network. This file
 # installs the Python environment, the Node workspace and the Rust crates while the network is available.
-# It also builds the Node services and the Rust capture and feature-flags services.
+# It also builds the Node services and the Rust services that posthog-app starts.
 #
 # PostgreSQL, Redis, ClickHouse and Redpanda are installed, but nothing starts them. `posthog-test-services
 # start` starts the first three for the test suites. `posthog-app start` also runs PostHog itself, with the
@@ -14,6 +14,7 @@ FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
 FROM node:26.13.1-bookworm-slim AS node
 FROM ghcr.io/posthog/clickhouse-posthog:26.9.5.2-posthog-c73aad4ad67d AS clickhouse
 FROM docker.io/redpandadata/redpanda:v25.1.9 AS redpanda
+FROM quay.io/coreos/etcd:v3.6.8 AS etcd
 
 # Ubuntu 24.04 is the release that the repository's CI runs the Python and the Node suites on. The Node
 # services load a native module that needs its C library version.
@@ -45,6 +46,7 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 COPY --from=clickhouse /usr/bin/clickhouse /usr/bin/clickhouse
 COPY --from=redpanda /opt/redpanda /opt/redpanda
+COPY --from=etcd /usr/local/bin/etcd /usr/local/bin/etcdctl /usr/local/bin/
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
     && node --version && npm --version && clickhouse local --version && /opt/redpanda/bin/rpk version
@@ -84,7 +86,9 @@ RUN for package in hogvm-node replay-anonymizer ai-research-v4-native nodejs; do
 # Every crate in rust/Cargo.lock, so that `cargo build --offline` and `cargo test --offline` work. Then debug
 # builds of the Rust services that posthog-app starts.
 RUN cd rust && cargo fetch --locked \
-    && cargo build --locked --bin capture --bin feature-flags --bin personhog-replica --bin personhog-router
+    && cargo build --locked --bin capture --bin feature-flags --bin personhog-replica --bin personhog-router \
+        --bin personhog-identity --bin personhog-publisher --bin personhog-leader --bin personhog-writer \
+        --bin personhog-changelog-relay --bin ingestion-consumer
 
 # The GeoLite2 database that Django, the Node services and the flags service load for IP geolocation, fetched as in the root Dockerfile.
 RUN mkdir -p share \

@@ -56,10 +56,22 @@ class TestLoadTraceMetrics(BaseTest):
         assert metrics.bucket_size == contracts.TraceMetricBucketSize.HOUR
         assert (metrics.previous_date_from, metrics.previous_date_to) == (DAY - timedelta(hours=3), DAY)
         assert metrics.bucket_starts == [DAY + timedelta(hours=hour) for hour in range(3)]
+        assert metrics.last_bucket_partial is False
         tiles = {tile.key: tile for tile in metrics.tiles}
         assert set(tiles) == set(contracts.TraceMetricKey)
         traces = tiles[contracts.TraceMetricKey.TRACES]
         assert (traces.value, traces.series, traces.insight_query) == (4, [0, 4, 0], "SELECT 'traces'")
+
+    def test_load_trace_metrics_flags_the_last_bucket_partial_when_the_range_ends_inside_it(self) -> None:
+        selection = selection_between(DAY, DAY + timedelta(hours=2, minutes=30))
+
+        with (
+            patch(READ, return_value=rows_with({})),
+            patch.object(api, "metrics_insight_queries", return_value={key: f"SELECT '{key}'" for key in MetricKey}),
+        ):
+            metrics = api.load_trace_metrics(self.team, self.user, selection)()
+
+        assert metrics.last_bucket_partial is True
 
     def test_load_trace_metrics_reads_once_within_cache_ttl(self) -> None:
         selection = selection_between(DAY, DAY + timedelta(hours=3))

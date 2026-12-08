@@ -11,11 +11,17 @@ from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
 
-from products.tasks.backend.exceptions import ProcessTaskError, SandboxExecutionError, SandboxProvisionError
+from products.tasks.backend.exceptions import (
+    ProcessTaskError,
+    ProcessTaskFatalError,
+    SandboxExecutionError,
+    SandboxProvisionError,
+)
 from products.tasks.backend.logic.services import sandbox as sandbox_module
 from products.tasks.backend.logic.services.agent_server_launcher import (
     AGENT_SERVER_LAUNCH_CAPABILITIES,
     AGENT_SERVER_PREFLIGHT_CAPABILITY_PREFIX,
+    AGENT_SERVER_PREFLIGHT_REUSE_MARKER,
     AgentServerPreflight,
 )
 from products.tasks.backend.logic.services.docker_sandbox import (
@@ -657,6 +663,36 @@ class TestDockerSandboxUnit:
                 "task-123",
                 "run-456",
                 agent_runtime="pi",
+            )
+
+    @parameterized.expand(
+        [
+            ("fresh", ""),
+            ("reused", AGENT_SERVER_PREFLIGHT_REUSE_MARKER),
+        ]
+    )
+    def test_start_agent_server_refuses_a_tool_only_run_on_an_agent_without_it(self, _name: str, stdout: str) -> None:
+        sandbox = DockerSandbox.__new__(DockerSandbox)
+        sandbox._container_id = "abc123"
+        sandbox.id = "abc123"
+        sandbox.config = SandboxConfig(name="test")
+        sandbox._host_port = 12345
+
+        with (
+            patch.object(sandbox, "is_running", return_value=True),
+            patch.object(
+                sandbox, "write_file", return_value=ExecutionResult(stdout="", stderr="", exit_code=0, error=None)
+            ),
+            patch.object(
+                sandbox, "execute", return_value=ExecutionResult(stdout=stdout, stderr="", exit_code=0, error=None)
+            ),
+            pytest.raises(ProcessTaskFatalError, match="tool-only"),
+        ):
+            sandbox.start_agent_server(
+                "posthog/posthog",
+                "task-123",
+                "run-456",
+                run_policy='{"tool_only":true,"run_id":"run-456"}',
             )
 
     def test_parse_repo_mount_map_empty(self):

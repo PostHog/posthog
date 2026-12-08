@@ -99,10 +99,9 @@ def _build_docker_compose_shell(profiles: list[str]) -> str:
 
 # bin/mprocs.yaml has no intent resolution: every proc in it autostarts, so it
 # needs every profile those procs depend on (temporal-worker and
-# recording-rasterizer wait on `temporal`; personhog-etcd-init docker-execs
-# into `etcd`; session replay needs `replay`) — this reproduces master's
-# unprofiled `docker-compose.dev.yml` service set exactly.
-_STATIC_MPROCS_PROFILES = ["dev_tools", "dynamodb", "etcd", "observability", "replay", "temporal"]
+# recording-rasterizer wait on `temporal`) — this reproduces master's unprofiled
+# `docker-compose.dev.yml` service set exactly.
+_STATIC_MPROCS_PROFILES = ["dev_tools", "dynamodb", "observability", "temporal"]
 
 
 def build_static_docker_compose_shell() -> str:
@@ -112,9 +111,13 @@ def build_static_docker_compose_shell() -> str:
 
 def build_e2e_docker_compose_shell() -> str:
     """bin/mprocs-e2e.yaml's docker-compose shell: never sandboxed, plus an explicit
-    `up` for personhog-replica/router under the ingestion profile."""
+    `up` for the personhog services under the ingestion profile."""
     up_cmd = build_docker_compose_command([], "up --pull always -d")
-    personhog_cmd = build_docker_compose_command(["ingestion"], "up -d personhog-replica personhog-router")
+    personhog_cmd = build_docker_compose_command(
+        ["ingestion"],
+        "up -d personhog-replica personhog-router personhog-router-leader personhog-leader personhog-identity"
+        " personhog-writer personhog-publisher personhog-changelog-relay",
+    )
     logs_cmd = build_docker_compose_command([], "logs --tail=100 -f")
     return f'{up_cmd} && {personhog_cmd} && echo "{_READY_MARKER}" && {logs_cmd}'
 

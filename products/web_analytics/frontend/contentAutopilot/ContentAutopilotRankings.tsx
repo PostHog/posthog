@@ -21,19 +21,25 @@ import type {
 import { pageReportPath } from '../pageReports/pageReportsUtils'
 import { AiVisibilityBanner } from './AiVisibilityBanner'
 import { AiVisibilityCard } from './AiVisibilityCard'
+import { AiVisibilityDataCta } from './AiVisibilityDataCta'
 import { AiVisibilityTable } from './AiVisibilityTable'
 import { REPORT_TABLE_PAGE_SIZE } from './aiVisibilityTablePaging'
+import { aiVisibilityTrafficCtasLogic } from './aiVisibilityTrafficCtasLogic'
 import { contentAutopilotBrandDetailLogic } from './contentAutopilotBrandDetailLogic'
 import { ContentAutopilotBrandTopicMatrix } from './ContentAutopilotBrandTopicMatrix'
 import { ContentAutopilotCitationsLink } from './ContentAutopilotCitationsLink'
+import { ContentAutopilotHeadToHead } from './ContentAutopilotHeadToHead'
+import { contentAutopilotHeadToHeadModalLogic } from './contentAutopilotHeadToHeadModalLogic'
 import { ContentAutopilotKpiDelta } from './ContentAutopilotKpiDelta'
 import { contentAutopilotLogic } from './contentAutopilotLogic'
 import { ContentAutopilotPromptsDisabled } from './ContentAutopilotPromptsDisabled'
 import { contentAutopilotRankingsLogic } from './contentAutopilotRankingsLogic'
 import { ContentAutopilotRankingsSkeleton } from './ContentAutopilotRankingsSkeleton'
 import { ContentAutopilotRateBar } from './ContentAutopilotRateBar'
+import { ContentAutopilotSentimentShareBar } from './ContentAutopilotSentimentShareBar'
 import { ContentAutopilotSiteLabel } from './ContentAutopilotSiteLabel'
 import { contentAutopilotTopicBrandModalLogic } from './contentAutopilotTopicBrandModalLogic'
+import { competitorsShownNote } from './rankingsReport'
 import { formatShare, shareChange } from './shares'
 import { segmentPrompts, windowRange } from './utils'
 import { DAY_POINTS } from './visibilityChart'
@@ -76,7 +82,15 @@ const VisibilityChart = (): JSX.Element | null => {
             className={cn('flex min-h-64 min-w-0 flex-1 flex-col', rankingsLoading && 'opacity-50')}
             aria-busy={rankingsLoading}
         >
-            <TimeSeriesLineChart series={series} labels={chart.labels} theme={theme} config={CHART_CONFIG} />
+            {chart.hasData ? (
+                <TimeSeriesLineChart series={series} labels={chart.labels} theme={theme} config={CHART_CONFIG} />
+            ) : (
+                <Empty className="flex-1" data-attr="content-autopilot-rankings-chart-empty">
+                    <EmptyHeader>
+                        <EmptyDescription>No answer in this date range names a brand you track.</EmptyDescription>
+                    </EmptyHeader>
+                </Empty>
+            )}
         </div>
     )
 }
@@ -114,8 +128,10 @@ const TopicMatrix = (): JSX.Element | null => {
 }
 
 export const ContentAutopilotRankings = (): JSX.Element => {
-    const { rankings, rankingsLoading, rankingsError } = useValues(contentAutopilotRankingsLogic)
-    const { loadRankings } = useActions(contentAutopilotRankingsLogic)
+    const { rankings, rankingsLoading, rankingsError, expandedCompetitor } = useValues(contentAutopilotRankingsLogic)
+    const { ctas: dataCtas } = useValues(aiVisibilityTrafficCtasLogic)
+    const { loadRankings, toggleCompetitor } = useActions(contentAutopilotRankingsLogic)
+    const { openHeadToHead } = useActions(contentAutopilotHeadToHeadModalLogic)
     const { setWorkspaceTab } = useActions(contentAutopilotLogic)
     const { openBrandDetail } = useActions(contentAutopilotBrandDetailLogic)
 
@@ -183,6 +199,7 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                 <AiVisibilityCard
                     title="Brands"
                     className="h-full"
+                    footer={competitorsShownNote(rankings)}
                     actions={
                         <Button
                             variant="outline"
@@ -204,6 +221,45 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                         dataSource={rankings.brands}
                         rowKey="domain"
                         rowStatus={(brand) => (brand.is_target ? 'highlighted' : null)}
+                        onRow={(brand) =>
+                            brand.head_to_head
+                                ? {
+                                      onClick: (event) => {
+                                          // The brand's own link and buttons keep their click.
+                                          if (!(event.target as HTMLElement).closest('a, button')) {
+                                              toggleCompetitor(brand.domain)
+                                          }
+                                      },
+                                  }
+                                : {}
+                        }
+                        expandable={{
+                            noIndent: true,
+                            rowExpandable: (brand) => brand.head_to_head !== null,
+                            isRowExpanded: (brand) => brand.domain === expandedCompetitor,
+                            onRowExpand: (brand) => toggleCompetitor(brand.domain),
+                            onRowCollapse: (brand) => toggleCompetitor(brand.domain),
+                            expandedRowRender: (brand) =>
+                                brand.head_to_head ? (
+                                    <ContentAutopilotHeadToHead
+                                        headToHead={brand.head_to_head}
+                                        ownName={rankings.brands.find((ranked) => ranked.is_target)?.name ?? 'You'}
+                                        name={rankings.competitors_confirmed ? brand.name : brand.domain}
+                                        domain={brand.domain}
+                                        onOpenTopic={(topic) =>
+                                            openHeadToHead({
+                                                domain: brand.domain,
+                                                name: rankings.competitors_confirmed ? brand.name : brand.domain,
+                                                topic,
+                                                dateFrom: rankings.window_from,
+                                                dateTo: rankings.window_to,
+                                                branded: rankings.branded,
+                                                engine: rankings.engine,
+                                            })
+                                        }
+                                    />
+                                ) : null,
+                        }}
                         columns={[
                             {
                                 title: '#',
@@ -307,15 +363,15 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                                 align: 'right',
                                 className: FROM_XL,
                                 tooltip:
-                                    'Share of the answers naming the brand that speak about it positively. Blank until those answers are scored.',
-                                render: (_, brand) => <ContentAutopilotRateBar rate={brand.positive_share} />,
+                                    'How the answers naming the brand speak about it: positive in green, neutral in gray and negative in red. The number is the positive share. Blank until those answers are scored.',
+                                render: (_, brand) => <ContentAutopilotSentimentShareBar brand={brand} />,
                             },
                         ]}
                     />
                 </AiVisibilityCard>
             </div>
             <TopicMatrix />
-            <div className="grid grid-cols-1 @3xl/rankings:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 items-start @3xl/rankings:grid-cols-2 gap-4">
                 <AiVisibilityCard title="Sites the engines cite most">
                     <AiVisibilityTable<AEORankedDomainApi>
                         size="small"
@@ -370,85 +426,90 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                         ]}
                     />
                 </AiVisibilityCard>
-                <AiVisibilityCard title="Pages the engines cite most">
-                    <AiVisibilityTable<AEORankedPageApi>
-                        size="small"
-                        embedded
-                        loading={rankingsLoading}
-                        data-attr="content-autopilot-rankings-pages"
-                        pagination={{ pageSize: REPORT_TABLE_PAGE_SIZE }}
-                        emptyState="No answer cited a page in this window."
-                        dataSource={rankings.top_pages}
-                        rowKey="url"
-                        columns={[
-                            {
-                                title: 'Page',
-                                key: 'url',
-                                className: FILL,
-                                render: (_, page) => (
-                                    <ContentAutopilotSiteLabel
-                                        domain={parseWebAnalyticsURL(page.url).host ?? page.url}
-                                        isTarget={page.is_target}
-                                    >
-                                        <ContentAutopilotCitationsLink
-                                            lookup={{
-                                                kind: 'url',
-                                                value: page.url,
-                                                dateFrom: rankings.window_from,
-                                                dateTo: rankings.window_to,
-                                                branded: rankings.branded,
-                                                isOwnPage: page.is_target,
-                                            }}
-                                            source="rankings-pages"
-                                            title={page.url}
+                <div className="flex flex-col gap-4">
+                    <AiVisibilityCard title="Pages the engines cite most">
+                        <AiVisibilityTable<AEORankedPageApi>
+                            size="small"
+                            embedded
+                            loading={rankingsLoading}
+                            data-attr="content-autopilot-rankings-pages"
+                            pagination={{ pageSize: REPORT_TABLE_PAGE_SIZE }}
+                            emptyState="No answer cited a page in this window."
+                            dataSource={rankings.top_pages}
+                            rowKey="url"
+                            columns={[
+                                {
+                                    title: 'Page',
+                                    key: 'url',
+                                    className: FILL,
+                                    render: (_, page) => (
+                                        <ContentAutopilotSiteLabel
+                                            domain={parseWebAnalyticsURL(page.url).host ?? page.url}
+                                            isTarget={page.is_target}
                                         >
-                                            {page.url.replace(/^https?:\/\//, '')}
-                                        </ContentAutopilotCitationsLink>
-                                    </ContentAutopilotSiteLabel>
-                                ),
-                            },
-                            {
-                                title: 'Cited in',
-                                key: 'share_of_answers',
-                                align: 'right',
-                                tooltip: 'Share of answers that link to this page.',
-                                render: (_, page) => <ContentAutopilotRateBar rate={page.share_of_answers} />,
-                            },
-                            {
-                                key: 'page_report',
-                                width: 0,
-                                // Only your own pages have traffic in web analytics to report on, and the external
-                                // button comes last so it lines up on every row.
-                                render: (_, page) => (
-                                    <span className="flex items-center justify-end gap-1">
-                                        {page.is_target ? (
-                                            <Button
-                                                variant="outline"
-                                                size="sm"
-                                                nativeButton={false}
-                                                render={<LinkPrimitive to={pageReportPath(page.url)} />}
-                                                tooltip="See this page's traffic, including visits from AI assistants"
-                                                data-attr="content-autopilot-rankings-page-report"
+                                            <ContentAutopilotCitationsLink
+                                                lookup={{
+                                                    kind: 'url',
+                                                    value: page.url,
+                                                    dateFrom: rankings.window_from,
+                                                    dateTo: rankings.window_to,
+                                                    branded: rankings.branded,
+                                                    isOwnPage: page.is_target,
+                                                }}
+                                                source="rankings-pages"
+                                                title={page.url}
                                             >
-                                                Page report
+                                                {page.url.replace(/^https?:\/\//, '')}
+                                            </ContentAutopilotCitationsLink>
+                                        </ContentAutopilotSiteLabel>
+                                    ),
+                                },
+                                {
+                                    title: 'Cited in',
+                                    key: 'share_of_answers',
+                                    align: 'right',
+                                    tooltip: 'Share of answers that link to this page.',
+                                    render: (_, page) => <ContentAutopilotRateBar rate={page.share_of_answers} />,
+                                },
+                                {
+                                    key: 'page_report',
+                                    width: 0,
+                                    // Only your own pages have traffic in web analytics to report on, and the external
+                                    // button comes last so it lines up on every row.
+                                    render: (_, page) => (
+                                        <span className="flex items-center justify-end gap-1">
+                                            {page.is_target ? (
+                                                <Button
+                                                    variant="outline"
+                                                    size="sm"
+                                                    nativeButton={false}
+                                                    render={<LinkPrimitive to={pageReportPath(page.url)} />}
+                                                    tooltip="See this page's traffic, including visits from AI assistants"
+                                                    data-attr="content-autopilot-rankings-page-report"
+                                                >
+                                                    Page report
+                                                </Button>
+                                            ) : null}
+                                            <Button
+                                                size="icon-sm"
+                                                nativeButton={false}
+                                                render={<LinkPrimitive to={page.url} target="_blank" />}
+                                                aria-label="Open the page"
+                                                tooltip="Open the page"
+                                                data-attr="content-autopilot-rankings-page-open"
+                                            >
+                                                <IconExternal />
                                             </Button>
-                                        ) : null}
-                                        <Button
-                                            size="icon-sm"
-                                            nativeButton={false}
-                                            render={<LinkPrimitive to={page.url} target="_blank" />}
-                                            aria-label="Open the page"
-                                            tooltip="Open the page"
-                                            data-attr="content-autopilot-rankings-page-open"
-                                        >
-                                            <IconExternal />
-                                        </Button>
-                                    </span>
-                                ),
-                            },
-                        ]}
-                    />
-                </AiVisibilityCard>
+                                        </span>
+                                    ),
+                                },
+                            ]}
+                        />
+                    </AiVisibilityCard>
+                    {dataCtas.map((cta) => (
+                        <AiVisibilityDataCta key={cta} cta={cta} />
+                    ))}
+                </div>
             </div>
         </section>
     )

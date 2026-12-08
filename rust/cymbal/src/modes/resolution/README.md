@@ -149,7 +149,7 @@ The server inherits the narrow subset of cymbal's env-var surface needed by `bui
 | `FRAME_MISS_BREAKER_MIN_LOOKUPS` | `1000` | Postgres frame lookups the window must hold before the breaker can open. |
 | `FRAME_MISS_BREAKER_MISS_RATIO` | `0.9` | Share of those lookups that must find no stored frame, or fail, for the breaker to open. |
 | `FRAME_MISS_BREAKER_COOLDOWN_SECONDS` | `300` | Time the breaker stays open. A probe with no result by the next cooldown counts as failed. |
-| `FRAME_MISS_BREAKER_PROBE_LOOKUPS` | `100` | Cache misses let through to Postgres after the cooldown. Their miss ratio closes the breaker or opens it again. |
+| `FRAME_MISS_BREAKER_PROBE_LOOKUPS` | `100` | Cache misses let through to Postgres after the cooldown. Their miss ratio closes the breaker or opens it again. A probe with fewer results is decided on those results at the next cooldown, and a probe with no result counts as failed. |
 
 Shared-secret callers are service-scoped today, so authenticated cymbal pods are permitted to resolve all teams. If future callers carry a team-scoped identity, the `Resolve` handler must reject any `ResolveItem.team_id` outside the caller's allowed team set before scheduling resolution work.
 

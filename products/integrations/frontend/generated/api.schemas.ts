@@ -268,6 +268,7 @@ export interface PaginatedIntegrationConfigListApi {
  * * `linkedin-ads` - Linkedin Ads
  * * `meta-ads` - Meta Ads
  * * `motherduck` - Motherduck
+ * * `notion` - Notion
  * * `pardot` - Pardot
  * * `pinterest-ads` - Pinterest Ads
  * * `postgresql` - Postgresql
@@ -326,6 +327,7 @@ export const IntegrationKindEnumApi = {
     LinkedinAds: 'linkedin-ads',
     MetaAds: 'meta-ads',
     Motherduck: 'motherduck',
+    Notion: 'notion',
     Pardot: 'pardot',
     PinterestAds: 'pinterest-ads',
     Postgresql: 'postgresql',
@@ -389,6 +391,7 @@ export interface IntegrationConfigCreateApi {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -683,7 +686,7 @@ export interface EmailDomainStatusApi {
     status: EmailDomainSetupStatusEnumApi
     /** Whether the sender can send email. Set by email/verify once SES verifies the domain. */
     verified: boolean
-    /** When SES and DNS were read. Responses are cached for 10 seconds unless refresh is set. */
+    /** When SES and DNS were read. Responses are cached for 10 seconds unless refresh is set. When the project has checked too often, this is the time of the last recorded status. */
     checked_at: string
     /** The three setup steps, in order. */
     steps: EmailDomainStatusStepApi[]
@@ -1249,6 +1252,7 @@ export interface IntegrationAccessRequestApi {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -1421,6 +1425,7 @@ export type IntegrationsListParams = {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -1490,6 +1495,7 @@ export const IntegrationsListKind = {
     LinkedinAds: 'linkedin-ads',
     MetaAds: 'meta-ads',
     Motherduck: 'motherduck',
+    Notion: 'notion',
     Pardot: 'pardot',
     PinterestAds: 'pinterest-ads',
     Postgresql: 'postgresql',
@@ -1538,7 +1544,7 @@ export type IntegrationsChannelsRetrieveParams = {
 
 export type IntegrationsEmailStatusRetrieveParams = {
     /**
-     * Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records.
+     * Skip the 10 second status cache and read SES and DNS again. Use it after changing DNS records. When the project has checked too often, it answers with the last recorded status.
      */
     refresh?: boolean
 }

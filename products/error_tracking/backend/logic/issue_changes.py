@@ -272,7 +272,7 @@ class ChangeOperation:
         )
 
     @classmethod
-    def for_automation(cls, team_id: int, automation_id: UUID) -> "ChangeOperation | None":
+    def for_automation(cls, team_id: int, automation_id: UUID, *, bulk: bool = False) -> "ChangeOperation | None":
         """Start an operation that no person made, or return None when the change log is off for the team."""
         if not issue_change_log_enabled(team_id):
             return None
@@ -282,7 +282,7 @@ class ChangeOperation:
             actor_type=ErrorTrackingIssueChange.ActorType.AUTOMATION,
             actor_user_id=None,
             actor_automation_id=automation_id,
-            bulk=False,
+            bulk=bulk,
         )
 
 

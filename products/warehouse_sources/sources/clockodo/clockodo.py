@@ -1,14 +1,17 @@
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional
 
 from products.warehouse_sources.sources.clockodo.settings import (
     ENTRIES_TIME_SINCE,
     NONBUSINESS_DAYS_FIRST_YEAR,
+    USER_ACCESS_PATH_PARAM,
+    USER_CUSTOMER_PROJECT_ACCESS_TYPES,
     USER_REPORTS_FIRST_YEAR,
     USER_REPORTS_TYPE,
     USER_REPORTS_YEAR_FIELD,
+    USER_SERVICE_ACCESS_TYPES,
     WORK_TIMES_FIRST_DATE,
     WORK_TIMES_WINDOW_DAYS,
     ClockodoEndpointConfig,
@@ -46,6 +49,8 @@ REQUEST_TIMEOUT_SECONDS = (10.0, 120.0)
 WORK_TIMES_ENDPOINT = "work_times"
 USER_REPORTS_ENDPOINT = "user_reports"
 NONBUSINESS_DAYS_ENDPOINT = "nonbusiness_days"
+USER_CUSTOMER_PROJECT_ACCESS_ENDPOINT = "user_customer_project_access"
+USER_SERVICE_ACCESS_ENDPOINT = "user_service_access"
 
 
 @dataclasses.dataclass(frozen=False)
@@ -192,6 +197,78 @@ def _nonbusiness_day_pages(
             resumable_source_manager.safe_point()
 
 
+def _granted_ids(grant: Any) -> list[int]:
+    # A selected-items grant maps each id to true. PHP encodes an empty map as [].
+    return sorted(int(item_id) for item_id in grant) if isinstance(grant, dict) else []
+
+
+def _customer_project_access_rows(users_id: Any, body: dict[str, Any]) -> list[dict[str, Any]]:
+    """One row per access type. A grant is true or false for general access, or a map of the
+    selected customers, where a customer maps to true or to the map of its selected projects."""
+    rows = []
+    for access_type in USER_CUSTOMER_PROJECT_ACCESS_TYPES:
+        if access_type not in body:
+            continue
+        grant = body[access_type]
+        customers_ids: list[int] = []
+        projects_ids: list[int] = []
+        if isinstance(grant, dict):
+            for customers_id, scope in grant.items():
+                if isinstance(scope, dict):
+                    projects_ids.extend(_granted_ids(scope.get("projects")))
+                elif scope is True:
+                    customers_ids.append(int(customers_id))
+        rows.append(
+            {
+                "users_id": users_id,
+                "access_type": access_type,
+                "general_access": grant is True,
+                "customers_ids": sorted(customers_ids),
+                "projects_ids": sorted(projects_ids),
+            }
+        )
+    return rows
+
+
+def _service_access_rows(users_id: Any, body: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "users_id": users_id,
+            "access_type": access_type,
+            "general_access": body[access_type] is True,
+            "services_ids": _granted_ids(body[access_type]),
+        }
+        for access_type in USER_SERVICE_ACCESS_TYPES
+        if access_type in body
+    ]
+
+
+def _user_access_pages(
+    client: RESTClient,
+    users_config: ClockodoEndpointConfig,
+    config: ClockodoEndpointConfig,
+    shape_rows: Callable[[Any, dict[str, Any]], list[dict[str, Any]]],
+    resumable_source_manager: ResumableSourceManager[ClockodoResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    """Walk every co-worker and read the access of that co-worker, one request each."""
+    for user in _rows_for(client, users_config):
+        users_id = user.get("id")
+        if users_id is None:
+            continue
+        rows: list[dict[str, Any]] = []
+        for page in client.paginate(
+            path=config.path.format(**{USER_ACCESS_PATH_PARAM: users_id}),
+            paginator=SinglePagePaginator(),
+        ):
+            for body in page:
+                if isinstance(body, dict):
+                    rows.extend(shape_rows(users_id, body))
+        if rows:
+            yield rows
+        else:
+            resumable_source_manager.safe_point()
+
+
 def clockodo_source(
     api_user: str,
     api_key: str,
@@ -229,6 +306,18 @@ def clockodo_source(
         return SourceResponse(
             name=endpoint,
             items=lambda: _nonbusiness_day_pages(client, config, resumable_source_manager),
+            primary_keys=config.primary_keys,
+        )
+
+    if endpoint in (USER_CUSTOMER_PROJECT_ACCESS_ENDPOINT, USER_SERVICE_ACCESS_ENDPOINT):
+        client = _rest_client(api_user, api_key)
+        users_config = endpoints["users"]
+        shape_rows = (
+            _customer_project_access_rows if endpoint == USER_CUSTOMER_PROJECT_ACCESS_ENDPOINT else _service_access_rows
+        )
+        return SourceResponse(
+            name=endpoint,
+            items=lambda: _user_access_pages(client, users_config, config, shape_rows, resumable_source_manager),
             primary_keys=config.primary_keys,
         )
 

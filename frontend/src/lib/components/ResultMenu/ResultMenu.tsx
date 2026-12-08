@@ -62,6 +62,7 @@ export function ResultMenu({
         element?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true })
     }, [])
 
+    // oxlint-disable-next-line react-doctor/advanced-event-handler-refs
     useEffect(() => {
         const onScroll = (event: Event): void => {
             if (!(event.target instanceof Element && event.target.closest('[data-attr="bi-result-menu"]'))) {

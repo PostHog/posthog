@@ -140,14 +140,118 @@ describe('sourceConnectSceneLogic', () => {
         unmountAvailableSources()
     })
 
+    // Links from before the form moved under the index carry `?kind=`, and agents hand them out for a day.
     it.each([
-        ['Postgres', 'Postgres'],
-        ['postgres', 'Postgres'],
-        ['HUBSPOT', 'Hubspot'],
-    ])('resolves kind=%s to source config %s case-insensitively', (kind, expectedName) => {
-        router.actions.push(`/data-warehouse/connect?kind=${kind}`)
+        ['/data-warehouse/connect/Postgres', 'Postgres', 'Postgres'],
+        ['/data-warehouse/connect/HUBSPOT', 'HUBSPOT', 'Hubspot'],
+        ['/data-warehouse/connect?kind=postgres&utm_source=wizard', 'postgres', 'Postgres'],
+    ])('opens %s on the form of source config %s', (url, kind, expectedName) => {
+        router.actions.push(url)
+
+        expect(router.values.location.pathname).toMatch(new RegExp(`/data-warehouse/connect/${kind}$`))
         expect(sourceConnectSceneLogic.values.kind).toEqual(kind)
         expect(sourceConnectSceneLogic.values.sourceConfig?.name).toEqual(expectedName)
+    })
+
+    it.each([
+        ['creates the source and returns to the index', 201, /\/data-warehouse\/connect$/],
+        ['stays on the form when PostHog cannot create the source', 400, /\/data-warehouse\/connect\/Postgres$/],
+    ])('opened from the index, %s', async (_name, setupStatus, expectedPath) => {
+        const setupBodies: unknown[] = []
+        useMocks({
+            post: {
+                '/api/projects/:team_id/external_data_sources/store_credentials/': () => [
+                    201,
+                    {
+                        credential_id: 'ba07775f-8eaf-4d09-aa6f-50e37f17f243',
+                        source_type: 'Postgres',
+                        created_at: '2026-06-10T00:00:00Z',
+                        expires_at: '2026-06-11T00:00:00Z',
+                    },
+                ],
+                '/api/projects/:team_id/external_data_sources/setup/': async ({ request }) => {
+                    setupBodies.push(await request.json())
+                    return setupStatus === 201
+                        ? [201, { id: 'new-source' }]
+                        : [400, { message: 'Could not reach the database.', code: 'credential_validation_failed' }]
+                },
+            },
+        })
+        router.actions.push('/data-warehouse/connect/Postgres?return_to=index')
+        sourceConnectSceneLogic.actions.setCredentialsFormValue('payload', { host: 'db.example.com' })
+
+        await expectLogic(sourceConnectSceneLogic, () => {
+            sourceConnectSceneLogic.actions.submitCredentialsForm()
+        }).toFinishAllListeners()
+
+        expect(setupBodies).toEqual([
+            {
+                source_type: 'Postgres',
+                payload: { credential_id: 'ba07775f-8eaf-4d09-aa6f-50e37f17f243' },
+                created_via: 'web',
+            },
+        ])
+        expect(router.values.location.pathname).toMatch(expectedPath)
+        expect(router.values.searchParams).not.toHaveProperty('credential_id')
+    })
+
+    it('opens the next source from the index without the values typed into the last one', () => {
+        router.actions.push('/data-warehouse/connect/Postgres?return_to=index')
+        sourceConnectSceneLogic.actions.setCredentialsFormValue('payload', { host: 'db.example.com' })
+
+        router.actions.push('/data-warehouse/connect')
+        router.actions.push('/data-warehouse/connect/MySQL?return_to=index')
+
+        expect(sourceConnectSceneLogic.values.credentialsForm.payload).toEqual({})
+    })
+
+    it('drops the result of a submit once the person has opened another source', async () => {
+        let release: () => void = () => {}
+        const stored = new Promise<void>((resolve) => {
+            release = resolve
+        })
+        const setupBodies: unknown[] = []
+        useMocks({
+            post: {
+                '/api/projects/:team_id/external_data_sources/store_credentials/': async () => {
+                    await stored
+                    return [
+                        201,
+                        {
+                            credential_id: 'ba07775f-8eaf-4d09-aa6f-50e37f17f243',
+                            source_type: 'Postgres',
+                            created_at: '2026-06-10T00:00:00Z',
+                            expires_at: '2026-06-11T00:00:00Z',
+                        },
+                    ]
+                },
+                '/api/projects/:team_id/external_data_sources/setup/': async ({ request }) => {
+                    setupBodies.push(await request.json())
+                    return [201, { id: 'new-source' }]
+                },
+            },
+        })
+        router.actions.push('/data-warehouse/connect/Postgres?return_to=index')
+        sourceConnectSceneLogic.actions.setCredentialsFormValue('payload', { host: 'db.example.com' })
+
+        sourceConnectSceneLogic.actions.submitCredentialsForm()
+        router.actions.push('/data-warehouse/connect')
+        router.actions.push('/data-warehouse/connect/MySQL?return_to=index')
+        release()
+        await expectLogic(sourceConnectSceneLogic).toFinishAllListeners()
+
+        expect(setupBodies).toEqual([])
+        expect(router.values.location.pathname).toMatch(/\/data-warehouse\/connect\/MySQL$/)
+    })
+
+    it.each([
+        ['Hubspot', 'oauth'],
+        ['Postgres', 'credentials'],
+        ['Stripe', 'both'],
+    ])('tells the person how to connect %s: %s', (kind, expected) => {
+        router.actions.push(`/data-warehouse/connect/${kind}`)
+
+        expect(sourceConnectSceneLogic.values.sourceConnectMethod).toEqual(expected)
     })
 
     it('returns no source config for an unknown or missing kind', () => {

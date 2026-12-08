@@ -21,7 +21,6 @@ from posthog.schema import RecordingsQuery
 
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.client import async_connect
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import read_stuck_session_ids
 
 from products.replay_vision.backend.capacity import backfill_dispatch_budget, count_in_flight, count_in_flight_rows
 from products.replay_vision.backend.core.constants import build_apply_scanner_workflow_id
@@ -69,6 +68,7 @@ from products.replay_vision.backend.temporal.schedule import (
 )
 from products.replay_vision.backend.temporal.snapshots import BackfillScannerSnapshot
 from products.replay_vision.backend.temporal.sweep_types import CandidateSessionPayload
+from products.session_replay.backend.facade.api import read_stuck_session_ids
 
 logger = structlog.get_logger(__name__)
 

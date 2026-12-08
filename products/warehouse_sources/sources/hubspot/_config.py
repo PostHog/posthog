@@ -28,6 +28,7 @@ class HubspotCustomPropertiesConfig(config.Config):
     commerce_payments_properties: str | None = None
     forecasts_properties: str | None = None
     users_properties: str | None = None
+    goal_targets_properties: str | None = None
 
 
 @config.config

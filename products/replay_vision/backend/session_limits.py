@@ -8,9 +8,6 @@ The values live in `shared/session_limits.json`, which the frontend also reads t
 import json
 from pathlib import Path
 
-# Capped so `replay-vision-apply-scanner-{scanner_uuid:36}-{session_id}` fits the 255-char `ReplayObservation.workflow_id` column.
-MAX_SESSION_ID_LENGTH = 128
-
 _LIMITS = json.loads((Path(__file__).parents[1] / "shared" / "session_limits.json").read_text())
 
 # Sessions shorter than this don't carry enough signal for the LLM to analyze.

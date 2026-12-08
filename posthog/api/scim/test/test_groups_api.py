@@ -1,4 +1,10 @@
 import uuid
+from collections.abc import Callable
+
+from unittest.mock import patch
+
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 from rest_framework import status
@@ -12,6 +18,7 @@ from posthog.models.identity_provider_config import IdentityProviderConfig
 from posthog.models.linked_identity_provider_config import LinkedIdentityProviderConfig
 from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.user import UserType
+from posthog.models.utils import hash_key_value
 
 from products.access_control.backend.models.role import Role, RoleMembership
 
@@ -848,17 +855,99 @@ class TestSCIMGroupsAPI(APILicensedTest):
     def _create_groups(self, count: int) -> list[Role]:
         return [Role.objects.create(name=f"PagGroup{i}", organization=self.organization) for i in range(count)]
 
-    def test_groups_list_pagination_with_count(self):
-        self._create_groups(5)
+    def test_groups_list_pagination_with_count(self) -> None:
+        first_role, second_role, third_role, *_ = sorted(self._create_groups(5), key=lambda role: role.id)
+        RoleMembership.objects.create(role=first_role, user=self.user)
+        second_member = User.objects.create_and_join(self.organization, "second-member@example.com", None)
+        RoleMembership.objects.create(role=second_role, user=second_member)
 
-        response = self.client.get(f"/scim/v2/{self.config.scim_slug}/Groups", {"count": "2"})
+        service_account = User.objects.create_and_join(
+            self.organization, "deploys@example.com", None, type=UserType.SERVICE_ACCOUNT
+        )
+        RoleMembership.objects.create(role=third_role, user=service_account)
 
+        other_org = Organization.objects.create(name="Other Org")
+        other_user = User.objects.create_and_join(other_org, "member@example.org", None)
+        RoleMembership.objects.create(
+            role=third_role,
+            user=other_user,
+            organization_member=OrganizationMembership.objects.get(user=other_user, organization=other_org),
+        )
+
+        self.config.scim_token_digest = hash_key_value(self.plain_token)
+        self.config.save(update_fields=["scim_token_digest"])
+        url = "/scim/v2/Groups"
+        assert self.client.get(url, {"count": "0"}).status_code == status.HTTP_200_OK
+
+        with CaptureQueriesContext(connection) as small_page_queries:
+            small_page = self.client.get(url, {"count": "1"})
+        with CaptureQueriesContext(connection) as larger_page_queries:
+            response = self.client.get(url, {"count": "3"})
+
+        assert small_page.status_code == status.HTTP_200_OK
         assert response.status_code == status.HTTP_200_OK
         data = response.json()
         assert data["totalResults"] == 5
-        assert data["itemsPerPage"] == 2
+        assert data["itemsPerPage"] == 3
         assert data["startIndex"] == 1
-        assert len(data["Resources"]) == 2
+        assert [group["id"] for group in data["Resources"]] == [
+            str(first_role.id),
+            str(second_role.id),
+            str(third_role.id),
+        ]
+        members = [
+            [
+                {
+                    "value": str(user.id),
+                    "$ref": f"/scim/v2/{self.config.scim_slug}/Users/{user.id}",
+                    "display": user.email,
+                }
+            ]
+            for user in (self.user, second_member)
+        ]
+        assert [group["members"] for group in data["Resources"]] == [*members, []]
+        assert len(larger_page_queries) == len(small_page_queries)
+
+    def test_groups_list_reads_a_split_roster_from_one_snapshot(self) -> None:
+        first_role, second_role = sorted(self._create_groups(2), key=lambda role: role.id)
+        second_member = User.objects.create_and_join(self.organization, "second-member@example.com", None)
+        third_member = User.objects.create_and_join(self.organization, "third-member@example.com", None)
+        replacement = User.objects.create_and_join(self.organization, "replacement@example.com", None)
+        role_members = {
+            first_role.id: (self.user, second_member, third_member),
+            second_role.id: (self.user, second_member),
+        }
+        RoleMembership.objects.bulk_create(
+            [RoleMembership(role_id=role_id, user=user) for role_id, users in role_members.items() for user in users]
+        )
+
+        membership_query = f'FROM "{RoleMembership._meta.db_table}"'
+        replaced = False
+
+        def replace_member_after_first_read(
+            execute: Callable[..., object], sql: str, params: object, many: bool, context: object
+        ) -> object:
+            nonlocal replaced
+            result = execute(sql, params, many, context)
+            if not replaced and membership_query in sql:
+                replaced = True
+                RoleMembership.objects.filter(role=first_role, user=self.user).update(user=replacement)
+            return result
+
+        with (
+            patch("posthog.api.scim.group.MEMBERSHIP_QUERY_BATCH_SIZE", 2),
+            CaptureQueriesContext(connection) as queries,
+            connection.execute_wrapper(replace_member_after_first_read),
+        ):
+            response = self.client.get(f"/scim/v2/{self.config.scim_slug}/Groups")
+
+        assert response.status_code == status.HTTP_200_OK
+        role_members[first_role.id] = (second_member, third_member, replacement)
+        assert {
+            group["id"]: sorted(member["value"] for member in group["members"])
+            for group in response.json()["Resources"]
+        } == {str(role_id): sorted(str(user.id) for user in users) for role_id, users in role_members.items()}
+        assert sum(membership_query in query["sql"] for query in queries) == 3
 
     def test_groups_list_pagination_with_start_index(self):
         self._create_groups(5)

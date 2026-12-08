@@ -34,7 +34,7 @@
         "@testcontainers/postgresql": "^12.2.1",
         "@types/node": "^22.17.2",
         "@types/pg": "^8.15.6",
-        "esbuild": "^0.25.11",
+        "esbuild": "^0.28.2",
         "oxfmt": "catalog:",
         "oxlint": "^1.78.0",
         "pino-pretty": "^13.2.0",

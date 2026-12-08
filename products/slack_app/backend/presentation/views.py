@@ -456,7 +456,7 @@ class SlackAppChannelSettingsSerializer(serializers.Serializer):
     untagged_question_mode = serializers.ChoiceField(
         choices=SlackChannelQuestionMode.choices,
         allow_null=True,
-        help_text="What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.",
+        help_text="What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. Any other value replaces each person's mode. Only project admins can change it.",
     )
     task_instructions = serializers.CharField(
         allow_null=True,
@@ -504,7 +504,7 @@ class SlackAppChannelSettingsUpdateSerializer(serializers.Serializer):
     untagged_question_mode = serializers.ChoiceField(
         choices=SlackChannelQuestionMode.choices,
         allow_null=True,
-        help_text="What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.",
+        help_text="What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. Any other value replaces each person's mode. Only project admins can change it.",
     )
     task_instructions = serializers.CharField(
         allow_null=True,
@@ -688,4 +688,6 @@ class SlackAppSettingsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             raise NotFound() from error
         except SlackSettingsInvalid as error:
             raise ValidationError(str(error)) from error
+        except WorkspaceSettingsError as error:
+            raise PermissionDenied(str(error)) from error
         return Response(SlackAppChannelSettingsSerializer(channel).data)

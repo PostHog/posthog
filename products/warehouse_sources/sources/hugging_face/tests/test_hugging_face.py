@@ -176,6 +176,82 @@ class TestCommits:
         assert result.response.primary_keys == ["repo_type", "repo_name", "id"]
 
 
+class TestRefs:
+    def test_fans_out_and_splits_refs_grouped_by_kind(self) -> None:
+        def ref(name: str, ref: str) -> dict[str, str]:
+            return {"name": name, "ref": ref, "targetCommit": f"sha-{name}"}
+
+        routes = {
+            "/api/models": [ScriptedResponse(json=[{"id": "acme/m1"}, {"id": "acme/gone"}])],
+            "/api/datasets": [ScriptedResponse(json=[{"id": "acme/d1"}])],
+            "/api/spaces": [ScriptedResponse(json=[])],
+            "/api/models/acme/m1/refs": [
+                ScriptedResponse(
+                    json={
+                        "branches": [ref("main", "refs/heads/main")],
+                        "tags": [ref("v1", "refs/tags/v1")],
+                        "converts": [],
+                        "pullRequests": [ref("3", "refs/pr/3")],
+                    }
+                )
+            ],
+            "/api/models/acme/gone/refs": [ScriptedResponse(json={"error": "not found"}, status=404)],
+            "/api/datasets/acme/d1/refs": [
+                ScriptedResponse(
+                    json={
+                        "branches": [ref("main", "refs/heads/main")],
+                        "tags": [],
+                        "converts": [ref("parquet", "refs/convert/parquet")],
+                    }
+                )
+            ],
+        }
+
+        result = _driver().run("refs", route(routes))
+
+        assert result.raised is None
+        assert [(row["repo_type"], row["repo_name"], row["ref_type"], row["ref"]) for row in result.rows] == [
+            ("model", "acme/m1", "branch", "refs/heads/main"),
+            ("model", "acme/m1", "tag", "refs/tags/v1"),
+            ("model", "acme/m1", "pull_request", "refs/pr/3"),
+            ("dataset", "acme/d1", "branch", "refs/heads/main"),
+            ("dataset", "acme/d1", "convert", "refs/convert/parquet"),
+        ]
+        assert not any(key.startswith("_repos_") for row in result.rows for key in row)
+        ref_requests = [request for request in result.requests if request.path.endswith("/refs")]
+        assert {request.param("include_prs") for request in ref_requests} == {"1"}
+
+
+class TestJobs:
+    def test_walks_cursor_pages_and_drops_environment_values(self) -> None:
+        def job(job_id: str) -> dict[str, Any]:
+            return {
+                "id": job_id,
+                "createdAt": "2026-01-01T00:00:00.000Z",
+                "flavor": "cpu-basic",
+                "environment": {"API_KEY": "plain-value"},
+                "secrets": ["HF_TOKEN"],
+                "status": {"stage": "COMPLETED", "message": None},
+            }
+
+        result = _driver().run(
+            "jobs",
+            [
+                ScriptedResponse(
+                    json=[job("j1")],
+                    headers={"Link": '<https://huggingface.co/api/jobs/acme?cursor=c1>; rel="next"'},
+                ),
+                ScriptedResponse(json=[job("j2")]),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/api/jobs/acme"] * 2
+        assert result.params("cursor") == [None, "c1"]
+        assert [row["id"] for row in result.rows] == ["j1", "j2"]
+        assert all("environment" not in row and row["secrets"] == ["HF_TOKEN"] for row in result.rows)
+
+
 class TestOrganizationMembers:
     @parameterized.expand(
         [

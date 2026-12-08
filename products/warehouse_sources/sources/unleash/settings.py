@@ -24,9 +24,12 @@ class UnleashEndpointConfig:
     # Endpoints gated on the ADMIN root permission (verified against a live instance: a
     # non-admin personal access token gets a 403 PermissionError here).
     requires_admin: bool = False
-    # Fan-out children: fields of each `features` row that fill the path placeholders. They are
-    # also copied onto the child rows.
+    # Fan-out children: the listing they walk, and the fields of each parent row that fill the
+    # path placeholders. The fields are also copied onto the child rows.
+    parent: str = "features"
     parent_fields: tuple[str, ...] = ()
+    # A fan-out child whose response is one object, which its row map splits into rows.
+    object_response: bool = False
     partition_key: Optional[str] = None
     incremental_fields: list[IncrementalField] = field(default_factory=list)
 
@@ -98,6 +101,16 @@ UNLEASH_ENDPOINTS: dict[str, UnleashEndpointConfig] = {
         path="/api/admin/addons",
         data_selector="addons",
     ),
+    # SDK applications that registered with the instance, with the projects and environments
+    # each one reads. Sorted by appName, with a server-side maximum of 1000 per page.
+    "applications": UnleashEndpointConfig(
+        name="applications",
+        path="/api/admin/metrics/applications",
+        data_selector="applications",
+        primary_keys=["appName"],
+        paginated=True,
+        page_size=1000,
+    ),
     "users": UnleashEndpointConfig(
         name="users",
         path="/api/admin/user-admin",
@@ -150,6 +163,25 @@ UNLEASH_ENDPOINTS: dict[str, UnleashEndpointConfig] = {
                 field_type=IncrementalFieldType.DateTime,
             )
         ],
+    ),
+    # The stage history of each flag, oldest first. Unleash stores one row per flag and stage.
+    "feature_lifecycle": UnleashEndpointConfig(
+        name="feature_lifecycle",
+        path="/api/admin/projects/{project}/features/{name}/lifecycle",
+        data_selector=None,
+        primary_keys=["featureName", "stage"],
+        parent_fields=("name", "project"),
+        partition_key="enteredStageAt",
+    ),
+    # Enterprise only. One row per user or group with access to a project, with its project roles.
+    "project_access": UnleashEndpointConfig(
+        name="project_access",
+        path="/api/admin/projects/{id}/access",
+        data_selector=None,
+        primary_keys=["project", "principalType", "id"],
+        parent="projects",
+        parent_fields=("id",),
+        object_response=True,
     ),
 }
 

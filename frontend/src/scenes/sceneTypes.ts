@@ -72,6 +72,7 @@ export enum Scene {
     ErrorTracking = 'ErrorTracking',
     ErrorTrackingFingerprint = 'ErrorTrackingFingerprint',
     ErrorTrackingIssue = 'ErrorTrackingIssue',
+    // pinned: posthog/hogql_queries/utils/event_usage.py matches this value, so a rename makes the page count as usage again
     EventDefinition = 'EventDefinition',
     EventDefinitions = 'EventDefinitions',
     EventDefinitionEdit = 'EventDefinitionEdit',
@@ -131,7 +132,6 @@ export enum Scene {
     McpGatewayAgent = 'McpGatewayAgent',
     McpGatewayMember = 'McpGatewayMember',
     McpGatewayServer = 'McpGatewayServer',
-    Models = 'Models',
     NodeDetail = 'NodeDetail',
     MoveToPostHogCloud = 'MoveToPostHogCloud',
     NewTab = 'NewTab',
@@ -157,6 +157,7 @@ export enum Scene {
     PreflightCheck = 'PreflightCheck',
     ProjectCreateFirst = 'ProjectCreate',
     ProjectHomepage = 'ProjectHomepage',
+    // pinned: posthog/hogql_queries/utils/event_usage.py matches this value, so a rename makes the page count as usage again
     PropertyDefinition = 'PropertyDefinition',
     PropertyDefinitions = 'PropertyDefinitions',
     PropertyDefinitionEdit = 'PropertyDefinitionEdit',
@@ -195,6 +196,7 @@ export enum Scene {
     Survey = 'Survey',
     SurveyWizard = 'SurveyWizard',
     SurveyFormBuilder = 'SurveyFormBuilder',
+    SupportAiHandoffs = 'SupportAiHandoffs',
     SupportTickets = 'SupportTickets',
     Surveys = 'Surveys',
     SystemStatus = 'SystemStatus',
@@ -465,6 +467,7 @@ export const sceneToAccessControlResourceType: Partial<
 
     // Support (conversations)
     [Scene.SupportTickets]: AccessControlResourceType.Ticket,
+    [Scene.SupportAiHandoffs]: AccessControlResourceType.Ticket,
     [Scene.SupportOverview]: AccessControlResourceType.Ticket,
     [Scene.SupportTicketDetail]: AccessControlResourceType.Ticket,
 

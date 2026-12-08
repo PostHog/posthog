@@ -7,14 +7,13 @@ export interface WarehouseLoginActions {
     canReset: boolean
 }
 
-// Project logins belong to PostHog's console: they can be rotated, switched off and deleted.
-// The root login only has its password reset. Any other login is listed read-only.
+// Every login except root can be rotated, switched off and deleted. The root login only has its password reset.
 export function warehouseLoginActions(kind: LoginKindEnumApi): WarehouseLoginActions {
-    const isProjectLogin = kind === 'project_reader' || kind === 'project_user'
+    const isRoot = kind === 'root'
     return {
-        canRotate: isProjectLogin,
-        canDisable: isProjectLogin,
-        canDelete: isProjectLogin,
-        canReset: kind === 'root',
+        canRotate: !isRoot,
+        canDisable: !isRoot,
+        canDelete: !isRoot,
+        canReset: isRoot,
     }
 }

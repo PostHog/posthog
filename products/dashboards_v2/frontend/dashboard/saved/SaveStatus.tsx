@@ -19,7 +19,7 @@ export function SaveStatus(): JSX.Element | null {
     }
     if (saveState === 'failed') {
         return (
-            <span className="flex items-center gap-1 text-sm text-destructive-foreground">
+            <span className="flex items-center gap-1 text-xs text-destructive-foreground">
                 Couldn't save your changes.
                 <Button size="sm" variant="outline" onClick={saveBoard} data-attr="dashboard-v2-save-retry">
                     Retry
@@ -28,7 +28,7 @@ export function SaveStatus(): JSX.Element | null {
         )
     }
     return (
-        <span role="status" className="text-sm text-muted-foreground">
+        <span role="status" className="text-xs text-muted-foreground">
             {LABELS[saveState]}
         </span>
     )

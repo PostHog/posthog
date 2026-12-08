@@ -21,7 +21,7 @@ from products.managed_warehouse.backend.facade.contracts import (
     WarehouseNotFoundError,
 )
 from products.managed_warehouse.backend.logic import console_pricing, console_queries, console_usage
-from products.managed_warehouse.backend.logic.console_labels import principal_label
+from products.managed_warehouse.backend.logic.console_labels import principal_label, source_label
 from products.managed_warehouse.backend.presentation.hogtower import TranslatedResponse
 
 TIB = console_pricing.TIB
@@ -196,7 +196,7 @@ class TestBuildUsageSummary(BaseTest):
         summary = self._build(by_day, _usage_body("source", rows))
 
         labels = [r.label for r in summary.breakdown]
-        assert labels[:2] == ["SQL editor", "trino-cli"]
+        assert labels[:2] == ["SQL editor", "Trino CLI"]
         assert len(summary.breakdown) == 21
         assert summary.breakdown[-1].key == "other" and summary.breakdown[-1].queries == 2
         total_billable = 8 * TIB + 20 * (TIB // 100)
@@ -261,11 +261,24 @@ class TestPrincipalLabels(BaseTest):
             ("posthog:import:team:2", "Data imports · Project 2"),
             ("posthog:trino-model-aliases:team:3", "PostHog model aliases · Project 3"),
             ("posthog:sql-editor-schema-discovery:team:1", "SQL editor schema discovery · Project 1"),
+            ("posthog:sql-editor-schema-discovery:team:1:user:9", "SQL editor schema discovery · Project 1"),
             ("posthog:something-new", "PostHog"),
         ]
     )
     def test_principal_labels_by_prefix(self, principal: str, expected: str) -> None:
         assert principal_label(principal, {}) == expected
+
+    @parameterized.expand(
+        [
+            ("standard", "No source recorded"),
+            ("trino-jdbc", "Trino JDBC driver"),
+            ("posthog-batch-export", "PostHog batch export"),
+            ("dbt-core", "dbt-core"),
+            ("", "Unknown"),
+        ]
+    )
+    def test_source_labels(self, source: str, expected: str) -> None:
+        assert source_label(source) == expected
 
     def test_project_principals_are_named_by_project(self) -> None:
         rows = [

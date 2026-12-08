@@ -112,6 +112,7 @@ import type {
     TaskRunLivingArtifactOpenResponseApi,
     TaskRunLivingArtifactResponseApi,
     TaskRunLivingArtifactsResponseApi,
+    TaskRunLogPageResponseApi,
     TaskRunPostHogReferencesRequestApi,
     TaskRunPostHogReferencesResponseApi,
     TaskRunRelayMessageRequestApi,
@@ -145,7 +146,7 @@ import type {
     TasksRunsArtifactsPreviewRetrieveParams,
     TasksRunsListParams,
     TasksRunsLivingArtifactsVersionContentParams,
-    TasksRunsSessionLogsRetrieveParams,
+    TasksRunsLogEntriesRetrieveParams,
     TasksRunsStreamRetrieveParams,
     TasksRunsStreamTokenRetrieveParams,
     TasksSearchRetrieveParams,
@@ -2072,6 +2073,44 @@ export const tasksRunsHeartbeatCreate = async (
     })
 }
 
+export const getTasksRunsLogEntriesRetrieveUrl = (
+    projectId: string,
+    taskId: string,
+    id: string,
+    params?: TasksRunsLogEntriesRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/tasks/${taskId}/runs/${id}/log_entries/?${stringifiedParams}`
+        : `/api/projects/${projectId}/tasks/${taskId}/runs/${id}/log_entries/`
+}
+
+/**
+ * Fetch the logs for a task run as JSONL. If the run resumes from another (state.resume_from_run_id), each ancestor's log is concatenated first (oldest ancestor → ... → this run) so resume consumers see a single continuous history. A resumed Pi run includes the earlier runs of its task session the same way, each preceded by a pi_run_started entry that names its run. For a live presence-gated run, the request marks the stream as watched before it reads the log, so events after the snapshot reach the live stream. A read with limit, after, event_types, exclude_types or output=json does not mark it. Pass tail_bytes to read only the latest turns first, add before to page back through older turns, or add start to read every entry after the ones a client holds. X-Log-Origin names the first run of the chain: indexes from responses with different origins do not match. With tail_bytes, a Pi run returns its full log without the X-Log headers. Without tail_bytes, pass start and limit to read the log in pages of entries, and after, event_types or exclude_types to read only the matching entries. The type of an entry is the sessionUpdate of a session/update notification, or else its notification method. Pass output=json to read a page as a JSON object. Pass view=thread to drop the duplicate tool response copy that a rendered conversation does not use. Pass scope=run to read only this run's own log.
+ * @summary Get task run log entries
+ */
+export const tasksRunsLogEntriesRetrieve = async (
+    projectId: string,
+    taskId: string,
+    id: string,
+    params?: TasksRunsLogEntriesRetrieveParams,
+    options?: RequestInit
+): Promise<TaskRunLogPageResponseApi> => {
+    return apiMutator<TaskRunLogPageResponseApi>(getTasksRunsLogEntriesRetrieveUrl(projectId, taskId, id, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getTasksRunsPreviewRetrieveUrl = (projectId: string, taskId: string, id: string) => {
     return `/api/projects/${projectId}/tasks/${taskId}/runs/${id}/preview/`
 }
@@ -2132,44 +2171,6 @@ export const tasksRunsResumeInCloudCreate = async (
     return apiMutator<TaskRunDetailDTOApi>(getTasksRunsResumeInCloudCreateUrl(projectId, taskId, id), {
         ...options,
         method: 'POST',
-    })
-}
-
-export const getTasksRunsSessionLogsRetrieveUrl = (
-    projectId: string,
-    taskId: string,
-    id: string,
-    params?: TasksRunsSessionLogsRetrieveParams
-) => {
-    const normalizedParams = new URLSearchParams()
-
-    Object.entries(params || {}).forEach(([key, value]) => {
-        if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : String(value))
-        }
-    })
-
-    const stringifiedParams = normalizedParams.toString()
-
-    return stringifiedParams.length > 0
-        ? `/api/projects/${projectId}/tasks/${taskId}/runs/${id}/session_logs/?${stringifiedParams}`
-        : `/api/projects/${projectId}/tasks/${taskId}/runs/${id}/session_logs/`
-}
-
-/**
- * Fetch session log entries for a task run with optional filtering by timestamp, event type, and limit.
- * @summary Get filtered task run session logs
- */
-export const tasksRunsSessionLogsRetrieve = async (
-    projectId: string,
-    taskId: string,
-    id: string,
-    params?: TasksRunsSessionLogsRetrieveParams,
-    options?: RequestInit
-): Promise<void> => {
-    return apiMutator<void>(getTasksRunsSessionLogsRetrieveUrl(projectId, taskId, id, params), {
-        ...options,
-        method: 'GET',
     })
 }
 
@@ -2837,7 +2838,7 @@ export const getTasksModelsRetrieveUrl = (projectId: string) => {
 }
 
 /**
- * Return the models a task run may use, with the reasoning efforts each one supports. Read from the PostHog model catalog, narrowed to the models a PostHog Code token may call. Each model is marked with whether the project's plan allows it.
+ * Return the models a task run may use, with the reasoning efforts each one supports. Derived from the live LLM gateway catalogue, so a newly released model appears without a client change. An empty list means the gateway is unreachable — clients should fall back to their own default rather than treating it as 'no models exist'. Each model is marked with whether the project's plan allows it.
  * @summary List available models
  */
 export const tasksModelsRetrieve = async (

@@ -14,6 +14,8 @@ pub struct LogsIngestionConsumerConfig {
     pub metrics_rules_enabled_teams: String,
     pub metrics_rules_killswitch: bool,
     pub default_metric_rules_enabled_teams: String,
+    pub metrics_rules_window_teams: String,
+    pub metrics_rules_window_ms: f64,
     pub retention_enabled_teams: String,
     pub retention_killswitch: bool,
     pub backfill_enabled_teams: String,
@@ -67,6 +69,9 @@ impl LogsIngestionConsumerConfig {
                 c,
                 "LOGS_DEFAULT_METRIC_RULES_ENABLED_TEAMS",
             ),
+            // The traces consumer keeps the logs keys, as `TracesIngestionConsumer` does not override them.
+            metrics_rules_window_teams: string(c, "LOGS_METRICS_RULES_WINDOW_TEAMS"),
+            metrics_rules_window_ms: number(c, "LOGS_METRICS_RULES_WINDOW_MS"),
             retention_enabled_teams: string(c, "LOGS_RETENTION_ENABLED_TEAMS"),
             retention_killswitch: boolean(c, "LOGS_RETENTION_KILLSWITCH"),
             backfill_enabled_teams: string(c, "LOGS_BACKFILL_ENABLED_TEAMS"),

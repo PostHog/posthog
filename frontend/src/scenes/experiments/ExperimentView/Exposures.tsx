@@ -3,12 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { IconCheckCircle, IconCorrelationAnalysis, IconInfo, IconPencil, IconWarning } from '@posthog/icons'
 import { LemonButton, LemonCollapse, LemonTable, LemonTag, Spinner, Tooltip } from '@posthog/lemon-ui'
-import {
-    LineChart,
-    type LineChartConfig,
-    TimeSeriesLineChart,
-    type TimeSeriesLineChartConfig,
-} from '@posthog/quill-charts'
+import { TimeSeriesLineChart, type TimeSeriesLineChartConfig } from '@posthog/quill-charts'
 
 import { useChartConfig, useChartTheme } from 'lib/charts/hooks'
 import { humanFriendlyLargeNumber, humanFriendlyNumber } from 'lib/utils/numbers'
@@ -25,11 +20,16 @@ import {
     serverSampleRatioFinding,
 } from 'products/experiments/frontend/health/exposureHealth'
 import { useHealthFindingReporting } from 'products/experiments/frontend/health/useHealthFindingReporting'
+import { zeroExposureCause } from 'products/experiments/frontend/health/zeroExposureCause'
+import { ZeroExposureCauseHeader } from 'products/experiments/frontend/health/ZeroExposureCauseHeader'
+import { ZeroExposureCauseState } from 'products/experiments/frontend/health/ZeroExposureCauseState'
 import { filterLowMultipleVariant, resolveMultipleVariantHandling } from 'products/experiments/frontend/utils'
 
 import { experimentLogic } from '../experimentLogic'
+import { experimentSceneLogic } from '../experimentSceneLogic'
 import { exposureCriteriaModalLogic } from './exposureCriteriaModalLogic'
 import { buildExposureSeries, getExposureCriteriaLabel } from './exposuresTransforms'
+import { MicroChart } from './MicroChart'
 import { VariantTag } from './VariantTag'
 
 // Below this, a load looks like any other; above it, the user has no way to tell a slow query
@@ -63,36 +63,6 @@ function useElapsedSeconds(active: boolean): number {
     return elapsed
 }
 
-interface MicroChartProps {
-    exposures: ExperimentExposureQueryResponse
-}
-
-const CHART_CONFIG: LineChartConfig = {
-    hideXAxis: true,
-    hideYAxis: true,
-    showGrid: false,
-    showCrosshair: false,
-    curve: 'monotone',
-    margins: { top: 1, right: 0, bottom: 1, left: 0 },
-    tooltip: { enabled: false },
-}
-
-export function MicroChart({ exposures }: MicroChartProps): JSX.Element | null {
-    const theme = useChartTheme()
-    const timeseries = exposures?.timeseries
-    const { labels, series } = useMemo(() => buildExposureSeries(timeseries ?? []), [timeseries])
-
-    if (!timeseries?.length) {
-        return null
-    }
-
-    return (
-        <div className="inline-flex flex-col w-[60px] h-[20px] pointer-events-none border-b border-r border-primary">
-            <LineChart series={series} labels={labels} theme={theme} config={CHART_CONFIG} />
-        </div>
-    )
-}
-
 interface ExposuresChartProps {
     exposures: ExperimentExposureQueryResponse
 }
@@ -123,9 +93,11 @@ export function Exposures(): JSX.Element {
         excludedVariants,
         resolvedExposureEvent,
         healthUi,
+        healthFindings,
     } = useValues(experimentLogic)
     const { openExposureCriteriaModal } = useActions(exposureCriteriaModalLogic)
-    const { refreshExperimentResults } = useActions(experimentLogic)
+    const { refreshExperimentResults, reportHealthChecksOpened } = useActions(experimentLogic)
+    const { setActiveTabKey } = useActions(experimentSceneLogic)
 
     const [isCollapsed, setIsCollapsed] = useState(true)
     const exposuresElapsedSeconds = useElapsedSeconds(exposuresLoading)
@@ -177,9 +149,23 @@ export function Exposures(): JSX.Element {
             : null,
         !srmFinding
     )
-    // The collapsed header shows the total only, so the zero-exposure state is on screen in the open panel alone.
+    // With the health findings, the card names the cause the server found, in the collapsed header too. Without them,
+    // the collapsed header shows the total only, so the zero-exposure state is on screen in the open panel alone.
+    const zeroCause = hasZeroExposures && healthUi === 'panel' ? zeroExposureCause(healthFindings) : null
     const { reportOpened: reportZeroExposuresOpened, reportActedOn: reportZeroExposuresActedOn } =
-        useHealthFindingReporting(hasZeroExposures ? { code: 'zero_exposures' } : null, !isCollapsed)
+        useHealthFindingReporting(
+            zeroCause
+                ? {
+                      code: zeroCause.code,
+                      subcode: zeroCause.subcode ?? undefined,
+                      severity: zeroCause.severity,
+                      reason: zeroCause.reason ?? undefined,
+                  }
+                : hasZeroExposures && healthUi === 'warnings'
+                  ? { code: 'zero_exposures' }
+                  : null,
+            !!zeroCause || !isCollapsed
+        )
 
     const handleCollapseChange = useCallback(
         (activeKey: string | null) => {
@@ -224,6 +210,8 @@ export function Exposures(): JSX.Element {
                                     </span>
                                 )}
                             </div>
+                        ) : zeroCause ? (
+                            <ZeroExposureCauseHeader cause={zeroCause} />
                         ) : (
                             <>
                                 <span>
@@ -305,6 +293,16 @@ export function Exposures(): JSX.Element {
                                         </div>
                                     )}
                                 </div>
+                            ) : zeroCause ? (
+                                <ZeroExposureCauseState
+                                    cause={zeroCause}
+                                    exposures={exposures}
+                                    onActedOn={reportZeroExposuresActedOn}
+                                    onShowWhy={() => {
+                                        setActiveTabKey('health')
+                                        reportHealthChecksOpened('exposures_card')
+                                    }}
+                                />
                             ) : totalExposures === 0 ? (
                                 <div className="relative border rounded h-[200px] flex justify-center items-center">
                                     <div className="text-center">

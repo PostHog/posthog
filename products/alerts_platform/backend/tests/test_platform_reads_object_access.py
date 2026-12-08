@@ -12,8 +12,13 @@ from posthog.models.scoping import team_scope
 
 from products.alerts_platform.backend.facade import testing as platform_testing
 from products.alerts_platform.backend.facade.api import get_configuration, list_configurations
-from products.alerts_platform.backend.facade.contracts import PlatformAlertReader, SourceKind, SourceObjectAccess
-from products.alerts_platform.backend.facade.enums import PlatformAlertOwner
+from products.alerts_platform.backend.facade.contracts import (
+    PlatformAlertReader,
+    SourceConfigSpec,
+    SourceKind,
+    SourceObjectAccess,
+)
+from products.alerts_platform.backend.facade.enums import PlatformAlertKind, PlatformAlertOwner
 from products.alerts_platform.backend.logic import source_configs
 
 _READER = PlatformAlertReader(user_id=1, key_scopes=None)
@@ -34,9 +39,15 @@ class TestObjectAccessOnReads(APIBaseTest):
                 object_access=SourceObjectAccess(source_config_key="watched_id", viewable=self._viewable_odd_ids),
             )
         }
-        patcher = patch.object(
-            source_configs, "spec", side_effect=lambda kind: self.specs.get(kind) or registered(kind)
-        )
+
+        def spec(
+            kind: SourceKind, alert_kind: PlatformAlertKind | str = PlatformAlertKind.THRESHOLD
+        ) -> SourceConfigSpec | None:
+            if PlatformAlertKind(alert_kind) == PlatformAlertKind.THRESHOLD and kind in self.specs:
+                return self.specs[kind]
+            return registered(kind, alert_kind)
+
+        patcher = patch.object(source_configs, "spec", side_effect=spec)
         patcher.start()
         self.addCleanup(patcher.stop)
         with team_scope(self.team.id):

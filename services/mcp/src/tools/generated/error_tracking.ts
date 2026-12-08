@@ -4,6 +4,9 @@ import { z } from 'zod'
 import type { Schemas } from '@/api/generated'
 import * as orvalSchemas from '@/generated/error_tracking/api'
 import { withUiApp } from '@/resources/ui-apps'
+import hooks_queryErrorTrackingIssue from '@/tools/signals/errorTrackingIssueReportsHooks'
+import hooks_queryErrorTrackingIssueEvents from '@/tools/signals/errorTrackingIssueReportsHooks'
+import { transformRequestBody, withToolHooks } from '@/tools/tool-hooks'
 import {
     withPostHogUrl,
     omitResponseFields,
@@ -629,6 +632,9 @@ const errorTrackingSettingsUpdate = (): ToolBase<
         if (params.ai_issue_summaries_enabled !== undefined) {
             body['ai_issue_summaries_enabled'] = params.ai_issue_summaries_enabled
         }
+        if (params.auto_resolve_after_days !== undefined) {
+            body['auto_resolve_after_days'] = params.auto_resolve_after_days
+        }
         const result = await context.api.request<Schemas.ErrorTrackingSettings>({
             method: 'PATCH',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/settings/update_settings/`,
@@ -932,8 +938,14 @@ const errorTrackingTagRulesCreate = (): ToolBase<
         if (params.color !== undefined) {
             body['color'] = params.color
         }
+        if (params.kind !== undefined) {
+            body['kind'] = params.kind
+        }
         if (params.filters !== undefined) {
             body['filters'] = params.filters
+        }
+        if (params.question !== undefined) {
+            body['question'] = params.question
         }
         if (params.order_key !== undefined) {
             body['order_key'] = params.order_key
@@ -1009,6 +1021,9 @@ const errorTrackingTagRulesUpdate = (): ToolBase<ReturnType<typeof ErrorTracking
         if (params.filters !== undefined) {
             body['filters'] = params.filters
         }
+        if (params.question !== undefined) {
+            body['question'] = params.question
+        }
         const result = await context.api.request<unknown>({
             method: 'PATCH',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/tag_rules/${encodeURIComponent(String(params.id))}/`,
@@ -1030,34 +1045,37 @@ const queryErrorTrackingIssue = (): ToolBase<
     withUiApp('error-issue', {
         name: 'query-error-tracking-issue',
         schema: QueryErrorTrackingIssueSchema(),
-        handler: async (context: Context, params: z.infer<ReturnType<typeof QueryErrorTrackingIssueSchema>>) => {
-            const projectId = await context.stateManager.getProjectId()
-            const body: Record<string, unknown> = {}
-            if (params.issueId !== undefined) {
-                body['issueId'] = params.issueId
+        handler: withToolHooks(
+            hooks_queryErrorTrackingIssue,
+            async (context: Context, params: z.infer<ReturnType<typeof QueryErrorTrackingIssueSchema>>) => {
+                const projectId = await context.stateManager.getProjectId()
+                const body: Record<string, unknown> = {}
+                if (params.issueId !== undefined) {
+                    body['issueId'] = params.issueId
+                }
+                if (params.dateRange !== undefined) {
+                    body['dateRange'] = params.dateRange
+                }
+                if (params.filterTestAccounts !== undefined) {
+                    body['filterTestAccounts'] = params.filterTestAccounts
+                }
+                if (params.volumeResolution !== undefined) {
+                    body['volumeResolution'] = params.volumeResolution
+                }
+                if (params.includeSparkline !== undefined) {
+                    body['includeSparkline'] = params.includeSparkline
+                }
+                if (params.includeBreakdown !== undefined) {
+                    body['includeBreakdown'] = params.includeBreakdown
+                }
+                const result = await context.api.request<Schemas.ErrorTrackingIssueDetail>({
+                    method: 'POST',
+                    path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/query/issue/`,
+                    body: await transformRequestBody(hooks_queryErrorTrackingIssue, context, params, body),
+                })
+                return await withPostHogUrl(context, result, `/error-tracking/${params.issueId}`)
             }
-            if (params.dateRange !== undefined) {
-                body['dateRange'] = params.dateRange
-            }
-            if (params.filterTestAccounts !== undefined) {
-                body['filterTestAccounts'] = params.filterTestAccounts
-            }
-            if (params.volumeResolution !== undefined) {
-                body['volumeResolution'] = params.volumeResolution
-            }
-            if (params.includeSparkline !== undefined) {
-                body['includeSparkline'] = params.includeSparkline
-            }
-            if (params.includeBreakdown !== undefined) {
-                body['includeBreakdown'] = params.includeBreakdown
-            }
-            const result = await context.api.request<Schemas.ErrorTrackingIssueDetail>({
-                method: 'POST',
-                path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/query/issue/`,
-                body,
-            })
-            return await withPostHogUrl(context, result, `/error-tracking/${params.issueId}`)
-        },
+        ),
     })
 
 const QueryErrorTrackingIssueEventsSchema = () => {
@@ -1072,46 +1090,49 @@ const queryErrorTrackingIssueEvents = (): ToolBase<
     withUiApp('error-details', {
         name: 'query-error-tracking-issue-events',
         schema: QueryErrorTrackingIssueEventsSchema(),
-        handler: async (context: Context, params: z.infer<ReturnType<typeof QueryErrorTrackingIssueEventsSchema>>) => {
-            const projectId = await context.stateManager.getProjectId()
-            const body: Record<string, unknown> = {}
-            if (params.issueId !== undefined) {
-                body['issueId'] = params.issueId
+        handler: withToolHooks(
+            hooks_queryErrorTrackingIssueEvents,
+            async (context: Context, params: z.infer<ReturnType<typeof QueryErrorTrackingIssueEventsSchema>>) => {
+                const projectId = await context.stateManager.getProjectId()
+                const body: Record<string, unknown> = {}
+                if (params.issueId !== undefined) {
+                    body['issueId'] = params.issueId
+                }
+                if (params.dateRange !== undefined) {
+                    body['dateRange'] = params.dateRange
+                }
+                if (params.filterTestAccounts !== undefined) {
+                    body['filterTestAccounts'] = params.filterTestAccounts
+                }
+                if (params.filterGroup !== undefined) {
+                    body['filterGroup'] = params.filterGroup
+                }
+                if (params.searchQuery !== undefined) {
+                    body['searchQuery'] = params.searchQuery
+                }
+                if (params.orderDirection !== undefined) {
+                    body['orderDirection'] = params.orderDirection
+                }
+                if (params.limit !== undefined) {
+                    body['limit'] = params.limit
+                }
+                if (params.offset !== undefined) {
+                    body['offset'] = params.offset
+                }
+                if (params.include !== undefined) {
+                    body['include'] = params.include
+                }
+                if (params.onlyAppFrames !== undefined) {
+                    body['onlyAppFrames'] = params.onlyAppFrames
+                }
+                const result = await context.api.request<Schemas.ErrorTrackingIssueEventsResponse>({
+                    method: 'POST',
+                    path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/query/issue_events/`,
+                    body: await transformRequestBody(hooks_queryErrorTrackingIssueEvents, context, params, body),
+                })
+                return await withPostHogUrl(context, result, `/error-tracking/${params.issueId}`)
             }
-            if (params.dateRange !== undefined) {
-                body['dateRange'] = params.dateRange
-            }
-            if (params.filterTestAccounts !== undefined) {
-                body['filterTestAccounts'] = params.filterTestAccounts
-            }
-            if (params.filterGroup !== undefined) {
-                body['filterGroup'] = params.filterGroup
-            }
-            if (params.searchQuery !== undefined) {
-                body['searchQuery'] = params.searchQuery
-            }
-            if (params.orderDirection !== undefined) {
-                body['orderDirection'] = params.orderDirection
-            }
-            if (params.limit !== undefined) {
-                body['limit'] = params.limit
-            }
-            if (params.offset !== undefined) {
-                body['offset'] = params.offset
-            }
-            if (params.include !== undefined) {
-                body['include'] = params.include
-            }
-            if (params.onlyAppFrames !== undefined) {
-                body['onlyAppFrames'] = params.onlyAppFrames
-            }
-            const result = await context.api.request<Schemas.ErrorTrackingIssueEventsResponse>({
-                method: 'POST',
-                path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/query/issue_events/`,
-                body,
-            })
-            return await withPostHogUrl(context, result, `/error-tracking/${params.issueId}`)
-        },
+        ),
     })
 
 const QueryErrorTrackingIssuesListSchema = () => {

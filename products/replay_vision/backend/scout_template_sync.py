@@ -14,6 +14,7 @@ import structlog
 from posthog.models import Team
 
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+from products.replay_vision.backend.scope.load import experiment_id_of
 from products.replay_vision.backend.scout_template_history import LEGACY_TEMPLATE_BODY_HASHES
 from products.replay_vision.backend.scout_templates import (
     SYNCED_TEMPLATE_KEYS,
@@ -58,13 +59,23 @@ def claim_template_scout(
 ) -> bool:
     """Claim a new scout for template sync when its text is exactly what the template renders for the scanner."""
     key = _synced_key(template_key)
-    if key is None or render_template_body(key, str(scanner.id), scanner.scanner_type) != body:
+    watches_experiment = experiment_id_of(scanner) is not None
+    if (
+        key is None
+        or render_template_body(key, str(scanner.id), scanner.scanner_type, watches_experiment=watches_experiment)
+        != body
+    ):
         return False
     return _claim(team_id=team_id, skill_name=skill_name, version=1, key=key)
 
 
-def _scanner_type(team_id: int, scanner_id: str) -> str | None:
-    """The scanner's type, when it sits on the scout's team or one of that team's environments."""
+def _scanner_shape(team_id: int, scanner_id: str) -> tuple[str, bool] | None:
+    """The scanner's type and whether it watches an experiment, when it sits on the scout's team
+    or one of that team's environments.
+
+    The experiment comes with the type because a scope puts variant analysis on an answer format,
+    and a body rendered without it would read as "no such template" and stop following edits.
+    """
     try:
         scanner_uuid = uuid.UUID(scanner_id)
     except ValueError:
@@ -72,11 +83,13 @@ def _scanner_type(team_id: int, scanner_id: str) -> str | None:
     team_ids = [team_id, *Team.objects.filter(parent_team_id=team_id).values_list("id", flat=True)]
     # Scoped to the scout's team and its environments, which the single-team rule can't express.
     # nosemgrep: idor-lookup-without-team
-    scanners = ReplayScanner.objects.filter(id=scanner_uuid, team_id__in=team_ids)
-    return scanners.values_list("scanner_type", flat=True).first()
+    scanner = ReplayScanner.objects.filter(id=scanner_uuid, team_id__in=team_ids).first()
+    if scanner is None or not scanner.scanner_type:
+        return None
+    return scanner.scanner_type, experiment_id_of(scanner) is not None
 
 
-def _refresh(skill: signals_facade.SourceScoutSkill, scanner_type: str) -> str | None:
+def _refresh(skill: signals_facade.SourceScoutSkill, scanner_type: str, watches_experiment: bool) -> str | None:
     """Bring one scout up to date, returning what happened to it, or None when nothing did."""
     scanner_id = skill.source_id.lower()
     key = _key_from_record(skill.template)
@@ -85,7 +98,7 @@ def _refresh(skill: signals_facade.SourceScoutSkill, scanner_type: str) -> str |
         # A scout created before claiming existed: claim it when its text is a template's, untouched.
         key = template_key_from_skill_name(skill.skill_name)
         if key not in SYNCED_TEMPLATE_KEYS or not (
-            skill.body == render_template_body(key, scanner_id, scanner_type)
+            skill.body == render_template_body(key, scanner_id, scanner_type, watches_experiment=watches_experiment)
             or _is_legacy_template_body(key, skill.body, scanner_id)
         ):
             return None
@@ -94,7 +107,7 @@ def _refresh(skill: signals_facade.SourceScoutSkill, scanner_type: str) -> str |
         template_hash = signals_facade.source_scout_body_hash(skill.body)
     if signals_facade.source_scout_body_hash(skill.body) != template_hash:
         return "edited"
-    body = render_template_body(key, scanner_id, scanner_type)
+    body = render_template_body(key, scanner_id, scanner_type, watches_experiment=watches_experiment)
     if body is None or body == skill.body:
         return None
     published = signals_facade.publish_source_scout_body(
@@ -109,10 +122,10 @@ def _refresh(skill: signals_facade.SourceScoutSkill, scanner_type: str) -> str |
 
 def refresh_template_scout(team_id: int, skill_name: str, scanner_id: str) -> None:
     """Signals calls this right before a scanner scout runs, so the run reads the latest template text."""
-    scanner_type = _scanner_type(team_id, scanner_id)
-    skill = signals_facade.source_scout_skill(team_id, skill_name) if scanner_type else None
-    if skill is None or scanner_type is None:
+    shape = _scanner_shape(team_id, scanner_id)
+    skill = signals_facade.source_scout_skill(team_id, skill_name) if shape else None
+    if skill is None or shape is None:
         return
-    outcome = _refresh(skill, scanner_type)
+    outcome = _refresh(skill, *shape)
     if outcome == "updated":
         logger.info("replay_vision_scout_template_updated", team_id=team_id, skill_name=skill_name)

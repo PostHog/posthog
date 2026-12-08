@@ -37,7 +37,6 @@ function createServer(): NodeServer {
 
     switch (defaultConfig.PLUGIN_SERVER_MODE) {
         case PluginServerMode.ingestion_v2:
-        case PluginServerMode.ingestion_v2_combined:
             return new IngestionGeneralServer()
 
         case PluginServerMode.ingestion_api:

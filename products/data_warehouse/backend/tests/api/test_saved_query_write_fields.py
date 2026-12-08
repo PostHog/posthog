@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 
+from posthog.hogql.errors import QueryError, TableAccessDeniedError
+
 from products.data_modeling.backend.facade.api import get_declared_target
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Node
 
@@ -33,14 +35,31 @@ class TestSavedQueryWriteFields(APIBaseTest):
 
     @parameterized.expand([("plain", {}), ("with_frequency", {"sync_frequency": "6hour"})])
     def test_create_gives_a_view_whose_dag_sync_fails_a_marked_node(self, _name: str, fields: dict[str, Any]) -> None:
-        with patch("products.data_modeling.backend.facade.api.sync_saved_query_to_dag", side_effect=RuntimeError):
+        with (
+            patch(
+                "products.data_modeling.backend.facade.api.sync_saved_query_to_dag",
+                side_effect=TableAccessDeniedError("system.example"),
+            ),
+            patch(
+                "products.data_warehouse.backend.presentation.views.saved_query.editing.capture_exception"
+            ) as capture_exception,
+        ):
             response = self._create_view(**fields)
         self.assertEqual(response.status_code, 201, response.content)
         self._assert_marked_sync_failed(response.json()["id"])
+        capture_exception.assert_not_called()
 
     def test_update_keeps_a_query_whose_dag_sync_fails_and_marks_its_node(self) -> None:
         created = self._create_view().json()
-        with patch("products.data_modeling.backend.facade.api.sync_saved_query_to_dag", side_effect=RuntimeError):
+        with (
+            patch(
+                "products.data_modeling.backend.facade.api.sync_saved_query_to_dag",
+                side_effect=QueryError("Field not found: example_field"),
+            ),
+            patch(
+                "products.data_warehouse.backend.presentation.views.saved_query.editing.capture_exception"
+            ) as capture_exception,
+        ):
             response = self.client.patch(
                 f"/api/environments/{self.team.id}/warehouse_saved_queries/{created['id']}",
                 {
@@ -50,6 +69,7 @@ class TestSavedQueryWriteFields(APIBaseTest):
             )
         self.assertEqual(response.status_code, 200, response.content)
         self._assert_marked_sync_failed(created["id"])
+        capture_exception.assert_not_called()
 
     def test_create_places_the_view_in_the_default_dag_with_its_cadence(self) -> None:
         other = DAG.objects.create(team=self.team, name="Other")

@@ -43,6 +43,7 @@ export function ExperimentFlagKeyInput({
     showReuseFlag,
     onToggleReuseFlag,
 }: ExperimentFlagKeyInputProps): JSX.Element {
+    // oxlint-disable-next-line react-doctor/rendering-hoist-jsx
     const resetAnalysisLink = (
         <Link to="https://posthog.com/docs/experiments/managing-lifecycle" target="_blank">
             Reset analysis

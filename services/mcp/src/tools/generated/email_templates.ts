@@ -256,7 +256,6 @@ const WorkflowsSendEmailSchema = () => {
         headers: true,
         tags: true,
         scheduled_at: true,
-        category: true,
     }).extend({
         template_key: MessagingSendEmailCreateBody.shape['template_key'].nonoptional(),
         subject: MessagingSendEmailCreateBody.shape['subject'].nonoptional(),
@@ -381,7 +380,6 @@ const WorkflowsSendEmailTemplateSchema = () => {
         tags: true,
         scheduled_at: true,
         sensitive: true,
-        category: true,
         from: true,
     }).extend({
         template_id: MessagingSendEmailCreateBody.shape['template_id']

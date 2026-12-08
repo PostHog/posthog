@@ -18,6 +18,8 @@ from rest_framework.exceptions import ErrorDetail, PermissionDenied
 from rest_framework.test import APIRequestFactory
 
 from posthog.auth import (
+    CONNECTION_MARKER_HEADER,
+    CONNECTION_SCOPES_HEADER,
     DelegatedPersonalAPIKeyAuthentication,
     ExportRendererAuthentication,
     IDJagAccessTokenAuthentication,
@@ -50,7 +52,7 @@ from posthog.permissions import (
     resource_for_ref,
 )
 from posthog.scopes.catalog import APIScopeObject
-from posthog.scopes.checks import scopes_not_covered
+from posthog.scopes.checks import scopes_held_by_both, scopes_not_covered
 from posthog.test.authentication_checks import covers_authentication
 
 from products.access_control.backend.facade.contracts import FallbackParent, ObjectAccessRef
@@ -287,6 +289,26 @@ class TestExtractOrganizationForRef(BaseTest):
         view = Mock(team_id=self.team.id, organization=self.organization)
 
         assert extract_organization(ref, view) == ref_team.organization
+
+
+class TestScopesHeldByBoth(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("same_scope", ["insight:read"], ["insight:read"], ["insight:read"]),
+            ("write_meets_read", ["insight:write"], ["insight:read"], ["insight:read"]),
+            ("write_on_both_sides", ["insight:write"], ["insight:write"], ["insight:read", "insight:write"]),
+            ("disjoint", ["insight:read"], ["query:read"], []),
+            ("empty_side", ["insight:read"], [], []),
+            ("legacy_task_on_first_side", ["task:write"], ["inbox:write"], ["inbox:read", "inbox:write"]),
+            ("legacy_task_on_second_side", ["inbox:write"], ["task:write"], ["inbox:read", "inbox:write"]),
+            ("wildcard_keeps_the_other_side", ["*"], ["insight:write"], ["insight:read", "insight:write"]),
+            ("wildcard_on_second_side", ["insight:write"], ["*"], ["insight:read", "insight:write"]),
+            ("wildcard_skips_internal_scopes", ["*"], ["signal_scout_internal:write", "query:read"], ["query:read"]),
+            ("wildcard_on_both_sides", ["*"], ["*"], ["*"]),
+        ]
+    )
+    def test_scopes_held_by_both(self, _name: str, first: list[str], second: list[str], expected: list[str]):
+        assert scopes_held_by_both(first, second) == expected
 
 
 class TestProjectSecretAPIKeyAPIScopePermission(SimpleTestCase):
@@ -821,6 +843,69 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
             return self.client.patch(
                 url, data or {}, format="json", headers={"authorization": f"Bearer {self.access_token.token}"}
             )
+
+    @parameterized.expand(
+        [
+            ("no_limit", "feature_flag:read", {}, "flags_get", 200),
+            (
+                "limit_keeps_the_scope",
+                "feature_flag:read",
+                {CONNECTION_SCOPES_HEADER: "feature_flag:read"},
+                "flags_get",
+                200,
+            ),
+            (
+                "limit_drops_the_scope",
+                "feature_flag:read",
+                {CONNECTION_SCOPES_HEADER: "insight:read"},
+                "flags_get",
+                403,
+            ),
+            ("empty_limit", "feature_flag:read", {CONNECTION_SCOPES_HEADER: ""}, "flags_get", 403),
+            ("forward_without_limit", "feature_flag:read", {CONNECTION_MARKER_HEADER: "1"}, "flags_get", 403),
+            (
+                "limit_keeps_read_of_a_write_token",
+                "feature_flag:write",
+                {CONNECTION_SCOPES_HEADER: "feature_flag:read"},
+                "flags_get",
+                200,
+            ),
+            (
+                "limit_drops_write_of_a_write_token",
+                "feature_flag:write",
+                {CONNECTION_SCOPES_HEADER: "feature_flag:read"},
+                "flags_post",
+                403,
+            ),
+            ("limit_skips_a_wildcard_token", "*", {CONNECTION_SCOPES_HEADER: "insight:read"}, "flags_get", 200),
+            (
+                "limit_keeps_internal_markers",
+                "signal_scratchpad_internal:write",
+                {CONNECTION_SCOPES_HEADER: "insight:read"},
+                "scratchpad_forget",
+                200,
+            ),
+        ]
+    )
+    def test_connection_scopes_header_limits_the_token(
+        self, _name: str, token_scope: str, extra_headers: dict[str, str], request_kind: str, expected_status: int
+    ):
+        self.access_token.scope = token_scope
+        self.access_token.save()
+        headers = {"authorization": f"Bearer {self.access_token.token}", **extra_headers}
+        flags_url = f"/api/projects/{self.team.id}/feature_flags/"
+        if request_kind == "flags_get":
+            response = self.client.get(flags_url, headers=headers)
+        elif request_kind == "flags_post":
+            response = self.client.post(flags_url, {"key": "limited-flag"}, format="json", headers=headers)
+        else:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/signals/scout/scratchpad/forget/",
+                {"key": "noop"},
+                format="json",
+                headers=headers,
+            )
+        assert response.status_code == expected_status, response.content
 
     def test_denies_token_with_no_scopes(self):
         """OAuth tokens with empty scopes should not have access"""

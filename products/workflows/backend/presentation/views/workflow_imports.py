@@ -17,7 +17,9 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.event_usage import report_user_action
 from posthog.models import User
 
-from products.access_control.backend.facade.contracts import ObjectAccessRef
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.workflows.backend.facade.contracts import ImportOptions, WorkflowImportRecord
 from products.workflows.backend.facade.enums import (
     WorkflowImportNoteLevel,
@@ -97,7 +99,7 @@ class CustomerioSegmentSerializer(serializers.Serializer):
         help_text=(
             "The segment's rules: the `conditions` object from `GET /v1/environments/{environment_id}/segments/"
             "{segment_id}`. Never its members. With rules, a real import turns a dynamic segment the automations "
-            "check into a realtime cohort when every rule has an exact cohort condition, and uses that cohort."
+            "check into a real-time cohort when every rule has an exact cohort condition, and uses that cohort."
         ),
     )
 
@@ -171,7 +173,7 @@ class WorkflowImportRequestSerializer(serializers.Serializer):
         help_text=(
             "Customer.io segments, without members: ids, names and types, so the notes can name each segment and "
             "flag static ones, and the rules of each segment the automations check, so the import can turn it into "
-            "a realtime cohort."
+            "a real-time cohort."
         ),
     )
     dry_run = serializers.BooleanField(
@@ -219,7 +221,7 @@ class WorkflowImportSegmentCohortSerializer(serializers.Serializer):
     status = serializers.ChoiceField(
         choices=WorkflowImportSegmentCohortStatus.choices,
         help_text=(
-            "`created`: the import made a realtime cohort from the segment's rules. `reused`: an earlier import "
+            "`created`: the import made a real-time cohort from the segment's rules. `reused`: an earlier import "
             "made it. `would_create`: a real import makes one, in a preview. `not_converted`: no cohort is used, "
             "see `reason`."
         ),
@@ -334,10 +336,10 @@ class WorkflowImportViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         return Response(WorkflowImportRecordSerializer(record).data)
 
     def _can_view(self, record: WorkflowImportRecord) -> bool:
-        ref = ObjectAccessRef(
-            resource="hog_flow",
+        ref = Resource(
+            type=ResourceType.HOG_FLOW,
             id=str(record.hog_flow_id),
-            team_id=self.team.id,
+            project_id=self.team.id,
             created_by_id=record.hog_flow_created_by_id,
         )
-        return self.user_access_control.check_access_level_for_ref(ref, "viewer")
+        return authorization.check(resource=ref, action=Action.VIEW)

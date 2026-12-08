@@ -2,6 +2,10 @@ import { useActions, useValues } from 'kea'
 
 import {
     Button,
+    Callout,
+    CalloutContent,
+    CalloutDescription,
+    CalloutIcon,
     Dialog,
     DialogBody,
     DialogClose,
@@ -10,26 +14,17 @@ import {
     DialogFooter,
     DialogHeader,
     DialogTitle,
+    Input,
     Label,
-    RadioGroup,
-    RadioGroupItem,
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
     Text,
 } from '@posthog/quill'
-
-import type { LoginModeEnumApi } from 'products/data_warehouse/frontend/generated/api.schemas'
 
 import { warehouseLoginsLogic } from './warehouseLoginsLogic'
 
 export function WarehouseNewLoginDialog(): JSX.Element {
-    const { newLoginOpen, newLoginMode, effectiveNewLoginTeamId, projects, isCreating, existingLogin } =
-        useValues(warehouseLoginsLogic)
-    const { closeNewLogin, setNewLoginTeamId, setNewLoginMode, createLogin } = useActions(warehouseLoginsLogic)
-    const items = projects.map((project) => ({ label: project.name, value: project.id }))
+    const { newLoginOpen, newLoginName, newLoginNameError, isCreating } = useValues(warehouseLoginsLogic)
+    const { closeNewLogin, setNewLoginName, createLogin } = useActions(warehouseLoginsLogic)
+    const canCreate = newLoginName !== '' && newLoginNameError === null
 
     return (
         <Dialog
@@ -44,62 +39,55 @@ export function WarehouseNewLoginDialog(): JSX.Element {
                 <DialogHeader>
                     <DialogTitle>New login</DialogTitle>
                     <DialogDescription>
-                        A project login can query that project's tables through Trino.
-                        {existingLogin
-                            ? ` This project already has a login with this access. Its current password stops working when you rotate it.`
-                            : ''}
+                        Create a named login to connect a tool to the warehouse through Trino.
                     </DialogDescription>
                 </DialogHeader>
                 <DialogBody className="flex flex-col gap-4">
-                    <div className="flex flex-col gap-1">
-                        <Label>Project</Label>
-                        <Select
-                            items={items}
-                            value={effectiveNewLoginTeamId}
-                            onValueChange={(value) => typeof value === 'number' && setNewLoginTeamId(value)}
-                        >
-                            <SelectTrigger className="w-full">
-                                <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                                {items.map((item) => (
-                                    <SelectItem key={item.value} value={item.value}>
-                                        {item.label}
-                                    </SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                        <Label>Access</Label>
-                        <RadioGroup
-                            value={newLoginMode}
-                            onValueChange={(value) => setNewLoginMode(value as LoginModeEnumApi)}
-                        >
-                            <div className="flex items-center gap-2">
-                                <RadioGroupItem value="reader" id="new-login-reader" />
-                                <Label htmlFor="new-login-reader">Read only</Label>
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <RadioGroupItem value="user" id="new-login-user" />
-                                <Label htmlFor="new-login-user">Read and write</Label>
-                            </div>
-                        </RadioGroup>
-                        <Text size="xs" variant="muted">
-                            Read only can only read the project's data. Read and write can also write to it.
+                    <Callout tone="warning">
+                        <CalloutIcon />
+                        <CalloutContent>
+                            <CalloutDescription>
+                                A full-access login can read and write every project in the warehouse.
+                            </CalloutDescription>
+                        </CalloutContent>
+                    </Callout>
+                    <form
+                        className="flex flex-col gap-1"
+                        onSubmit={(event) => {
+                            event.preventDefault()
+                            if (canCreate && !isCreating) {
+                                createLogin()
+                            }
+                        }}
+                    >
+                        <Label htmlFor="new-login-name">Name</Label>
+                        <Input
+                            id="new-login-name"
+                            className="font-mono"
+                            placeholder="analytics_tool"
+                            autoComplete="off"
+                            autoFocus
+                            value={newLoginName}
+                            aria-invalid={newLoginNameError !== null}
+                            onChange={(event) => setNewLoginName(event.target.value)}
+                            data-attr="warehouse-access-login-name"
+                        />
+                        <Text size="xs" variant={newLoginNameError ? 'destructive' : 'muted'}>
+                            {newLoginNameError ??
+                                'Letters, numbers, underscores and hyphens, up to 63 characters. The password is shown once.'}
                         </Text>
-                    </div>
+                    </form>
                 </DialogBody>
                 <DialogFooter>
                     <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
                     <Button
                         variant="primary"
                         loading={isCreating}
-                        disabled={effectiveNewLoginTeamId === null}
+                        disabled={!canCreate}
                         onClick={() => createLogin()}
                         data-attr="warehouse-access-login-create"
                     >
-                        {existingLogin ? 'Rotate password' : 'Create login'}
+                        Create login
                     </Button>
                 </DialogFooter>
             </DialogContent>

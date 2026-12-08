@@ -336,7 +336,8 @@ def test_raw_target_rejects_unauthorized_callers_before_cached_results(
 
 
 @pytest.mark.parametrize(
-    "sql", ['SELECT CAST(JSON \'{"ratio": "100%"}\' AS JSON) AS value', "DELETE FROM example_table"]
+    "sql",
+    ['SELECT CAST(JSON \'{"ratio": "100%"}\' AS JSON) AS value', "SHOW CATALOGS", "DELETE FROM example_table"],
 )
 @pytest.mark.django_db
 def test_raw_query_passes_native_sql_without_compilation(team: Team, sql: str) -> None:

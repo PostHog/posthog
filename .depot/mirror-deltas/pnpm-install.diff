@@ -32,7 +32,7 @@
            if: inputs.cache == 'true'
 +          timeout-minutes: 2
            continue-on-error: true
-           uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+           uses: actions/cache/restore@<pin>
 @@
          # on every install, and the check fetches registry metadata even when the store is warm.
          # pnpm records a passed check in lockfile-verified.jsonl, keyed by lockfile path, content
@@ -47,7 +47,7 @@
            if: inputs.cache == 'true'
 +          timeout-minutes: 2
            continue-on-error: true
-           uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+           uses: actions/cache/restore@<pin>
 @@
            run: eval "$INSTALL_COMMAND"
  
@@ -57,7 +57,7 @@
 +        # `depot ci run` (event `api`) runs a local patch on the master ref, so it must not save.
 +        - name: Save pnpm store
 +          if: inputs.cache == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.restore.outputs.cache-hit != 'true'
-+          uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
++          uses: actions/cache/save@<pin>
 +          with:
 +              path: ${{ steps.pnpm-store.outputs.path }}
 +              key: ${{ inputs.store-key-prefix }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -65,7 +65,7 @@
 +        # On a verdict miss the install above ran the check itself, so the record is pnpm's own.
 +        - name: Save pnpm lockfile verdict
 +          if: inputs.cache == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.restore-verdict.outputs.cache-hit != 'true'
-+          uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
++          uses: actions/cache/save@<pin>
 +          with:
 +              path: ${{ steps.pnpm-cache.outputs.path }}/lockfile-verified.jsonl
 +              key: pnpm-verdict-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json') }}

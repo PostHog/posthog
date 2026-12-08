@@ -175,4 +175,39 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "creation_date": "When the responder was added.",
         },
     },
+    "custom_roles": {
+        "description": "Custom roles defined for your Zenduty account, each with the set of permissions it grants. Resolves the custom role ids assigned to account members.",
+        "docs_url": _DOCS,
+        "columns": {
+            "unique_id": "Unique identifier for the custom role.",
+            "name": "Name of the custom role.",
+            "description": "Description of the custom role.",
+            "permissions": "The permissions the role grants, for example team_read or incident_read.",
+        },
+    },
+    "incident_notes": {
+        "description": "Notes that users added to each incident's timeline.",
+        "docs_url": _DOCS,
+        "columns": {
+            "unique_id": "Unique identifier for the note.",
+            "incident": "Incident number of the incident the note belongs to.",
+            "user": "The user who wrote the note.",
+            "user_name": "Name of the user who wrote the note.",
+            "note": "Text of the note.",
+            "creation_date": "When the note was added.",
+        },
+    },
+    "incident_tags": {
+        "description": "The team tags applied to each incident.",
+        "docs_url": _DOCS,
+        "columns": {
+            "unique_id": "Unique identifier for the incident tag assignment.",
+            "incident": "Incident number of the tagged incident.",
+            "tag_id": "The unique_id of the team tag applied to the incident.",
+            "team_tag": "The unique_id of the team tag applied to the incident.",
+            "name": "Name of the tag.",
+            "color": "Display color of the tag.",
+            "creation_date": "When the tag was applied to the incident.",
+        },
+    },
 }

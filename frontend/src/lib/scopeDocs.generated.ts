@@ -612,6 +612,14 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/mcp-analytics',
     },
+    messaging: {
+        name: 'Transactional messages',
+        plural: 'transactional messages',
+        description: 'Sending push notifications and reading their status with a project secret key.',
+        group: 'Messaging',
+        actions: ['read', 'write'],
+        docsUrl: 'https://posthog.com/docs/workflows/push-notifications',
+    },
     metrics: {
         name: 'Metrics',
         plural: 'metrics',
@@ -688,13 +696,6 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         description: 'Turning on products such as Session replay, Error tracking, and Conversations for a project.',
         group: 'Setup & data management',
         actions: ['write'],
-    },
-    product_tour: {
-        name: 'Product tour',
-        plural: 'product tours',
-        description: 'Product tours, including their steps, targeting, drafts, and publishing.',
-        group: 'Feature flags, experiments & surveys',
-        actions: ['read', 'write'],
     },
     project: {
         name: 'Project',

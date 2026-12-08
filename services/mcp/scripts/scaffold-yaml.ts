@@ -37,6 +37,7 @@ const DEFINITIONS_DIR = path.resolve(MCP_ROOT, 'definitions')
 
 const productAliases: Record<string, string> = {
     llm_analytics: 'ai_observability',
+    replay: 'session_replay',
 }
 
 // ------------------------------------------------------------------
@@ -405,7 +406,7 @@ function productDefinitionFiles(product: string): string[] {
         files.push(...fs.readdirSync(mcpDir).map((file) => path.join(mcpDir, file)))
     }
     files.push(path.join(DEFINITIONS_DIR, `${product}.yaml`), path.join(DEFINITIONS_DIR, `${product}.yml`))
-    return files.filter((file) => /\.ya?ml$/.test(file) && fs.existsSync(file)).sort()
+    return files.filter((file) => /\.ya?ml$/.test(file) && fs.existsSync(file) && !isQueryWrappersFile(file)).sort()
 }
 
 function formatCandidates(
@@ -773,7 +774,15 @@ function main(): void {
     formatWithPrettier([resolvedOutput])
 }
 
-export { buildAddedTool, findCandidates, formatAddNextSteps, formatCandidates, mergeWithExisting, renderCategoryYaml }
+export {
+    buildAddedTool,
+    findCandidates,
+    formatAddNextSteps,
+    formatCandidates,
+    mergeWithExisting,
+    productDefinitionFiles,
+    renderCategoryYaml,
+}
 export type { Claims, OpenApiSpec }
 
 function stripExt(filePath: string): string {

@@ -89,6 +89,12 @@ export function ScoutInstructionsVersionLine({
                     </span>
                 </div>
             </div>
+            {config.run_billing === 'included' && (
+                <LemonBanner type="info">
+                    PostHog runs this scout at no charge. If you edit it in the skill store, its runs are charged like a
+                    custom scout's.
+                </LemonBanner>
+            )}
             {skill.version_description ? (
                 <p className="m-0 text-sm text-secondary italic">{skill.version_description}</p>
             ) : null}

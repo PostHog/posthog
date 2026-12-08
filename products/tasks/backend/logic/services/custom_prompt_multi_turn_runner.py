@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 from posthog.temporal.common.client import async_connect
 
 from products.tasks.backend.logic.services.custom_prompt_internals import (
+    AgentTurnRefused,
     CustomPromptSandboxContext,
     EmptyAgentTurnError,
     OutputFn,
@@ -53,6 +54,8 @@ def _required_model_keys(model: type[BaseModel]) -> set[str]:
 def turn_failure_error_type(error: BaseException) -> str | None:
     if isinstance(error, TurnPollTimeout):
         return "poll_timeout"
+    if isinstance(error, AgentTurnRefused):
+        return error.category
     if isinstance(error, (EmptyAgentTurnError, ValidationError, ValueError)):
         return "output_parse_failed"
     return None
@@ -78,6 +81,7 @@ class MultiTurnSession:
     max_poll_seconds: int | None = None
     poll_deadline: float | None = None
     _workflow_handle: WorkflowHandle | None = field(default=None, repr=False)
+    _last_turn_error_type: str | None = field(default=None, repr=False)
 
     @classmethod
     async def start(
@@ -411,6 +415,7 @@ class MultiTurnSession:
     async def _send_and_poll(self, message: str, *, label: str, attempt: int) -> str | None:
         """Signal the followup and poll for the next turn. Returns None on empty end_turn."""
         assert self._workflow_handle is not None
+        self._last_turn_error_type = None
         if self.poll_deadline is not None and time.monotonic() >= self.poll_deadline:
             raise TimeoutError("The case time budget expired before the next turn")
         await self._workflow_handle.signal(ProcessTaskWorkflow.send_followup_message, message)
@@ -435,6 +440,11 @@ class MultiTurnSession:
             self.printed_lines = turn.printed_lines
             self.last_full_log = turn.full_log or ""
             return turn.last_message
+        except AgentTurnRefused as e:
+            self.log_lines_seen = e.total_lines
+            self.printed_lines = e.printed_lines
+            self._last_turn_error_type = turn_failure_error_type(e)
+            raise
         # Catch empty turns, raise everything else
         except EmptyAgentTurnError as e:
             # Advance log offsets to read from the current tail instead of re-reading the empty-turn lines
@@ -476,6 +486,8 @@ class MultiTurnSession:
         """
         if not self._workflow_handle:
             raise RuntimeError("Workflow handle is not available in this session.")
+        if error_type is None and status == "failed":
+            error_type = self._last_turn_error_type
         try:
             if error_type is not None:
                 await asyncio.to_thread(record_run_failure_cause, self.task_run.id, error_type)

@@ -6,7 +6,12 @@ A story that renders two different pictures for the same code blocks unrelated P
 
 ## Shard scheduling
 
-CI balances story files across shards using measured durations in `storybook-timings.json`.
+CI balances story files across shards using measured durations from a timing manifest.
+`ci-storybook-update-test-timing.yml` refreshes the manifest several times a day from recent master runs, and publishes it to the CI cache and as an artifact.
+Each Storybook CI run pins one copy in its build job, so every shard of the run, and every re-run of a shard, uses the same manifest.
+When neither the cache nor the artifact has a valid manifest, CI uses the committed `storybook-timings.json` from the base branch.
+Local sharded runs use the committed file too.
+Nothing refreshes the committed file automatically. Run `common/storybook/update-storybook-timings.sh` to refresh it by hand.
 For new files, the sequencer estimates duration from the built index’s runnable story count and the median measured duration per story.
 Without an index or comparable measured stories, it uses the median file duration instead.
 The estimate changes scheduling only; every selected file still runs.
@@ -119,7 +124,7 @@ A fragment-only URL change can reach the timeout because the browser keeps the c
 
 - Baselines are hashes in `frontend/snapshots.yml`, one entry per `<story-id>[--<width>]--<theme>`, signed by visual review. The PNGs under `frontend/__snapshots__/` are not the baseline, and CI deletes them before each run.
 - On a PR, CI runs only the stories that the diff can affect, in Chromium. Master and the merge queue run every story in Chromium. A nightly run on master renders every story in WebKit and Firefox, which take no snapshots and only catch stories that fail to render.
-- The `run-ci-frontend` label runs every story on a PR. Use it to bring back a baseline for a story that the diff doesn't touch. The label takes effect on the next push or ready-for-review, not when you add it.
+- The `run-ci-frontend` label runs every story on the next push or ready-for-review that renders stories, not when you add it. Use it to bring back a baseline for a story that the diff doesn't touch. The first push or ready-for-review that runs the frontend Jest matrix removes the label, so add it again if that event rendered no stories.
 - Each changed snapshot shows up in the visual review run for the PR. A person approves it there, and finalizing the run commits the new hashes to the PR branch.
 - A finalized run pushes a commit to the branch. In a stack, that forces a restack of every layer above it, so put the stories that change in the top layer.
 - New and changed story files run up to three more times. A story that renders two different pictures across those runs fails as flaky before anyone approves it.

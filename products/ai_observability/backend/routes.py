@@ -33,6 +33,7 @@ from products.ai_observability.backend.api import (
     ScoreDefinitionViewSet,
     TraceReviewViewSet,
 )
+from products.ai_observability.backend.presentation.views.cluster_runs_latest import ClusterRunsLatestViewSet
 from products.ai_observability.backend.presentation.views.error_first_seen import ErrorFirstSeenViewSet
 from products.ai_observability.backend.presentation.views.error_new_count import ErrorNewCountViewSet
 from products.ai_observability.backend.presentation.views.errors import ErrorViewSet
@@ -171,6 +172,12 @@ def register_routes(routers: RouterRegistry) -> None:
         ["team_id"],
     )
     routers.projects.register(r"ai_observability/tools", ToolViewSet, "project_ai_observability_tools", ["team_id"])
+    routers.projects.register(
+        r"ai_observability/cluster_runs/latest",
+        ClusterRunsLatestViewSet,
+        "project_ai_observability_cluster_runs_latest",
+        ["team_id"],
+    )
     routers.root.register(r"llm_proxy", LLMProxyViewSet, "llm_proxy")
     # @me/spend is only useful where billing data is available; mirrors the
     # CLOUD/DEBUG/TEST gate the registration carried inline.

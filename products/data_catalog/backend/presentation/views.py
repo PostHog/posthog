@@ -66,6 +66,8 @@ from .serializers import (
     PendingReviewCountsSerializer,
     RelationshipProposalSerializer,
     RelationshipRejectSerializer,
+    SuggestedMetricsPageSerializer,
+    SuggestedMetricsQuerySerializer,
     UsageSnapshotSerializer,
     UsageSnapshotSummarySerializer,
 )
@@ -643,7 +645,7 @@ class UsageSnapshotViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
     scope_object = "data_catalog"
     # A plain ViewSet maps no actions to scopes by default, so API-key reads would 403 without these.
-    scope_object_read_actions = ["list", "latest"]
+    scope_object_read_actions = ["list", "latest", "suggested_metrics"]
     scope_object_write_actions = ["recompute"]
 
     def initial(self, request: Request, *args, **kwargs) -> None:
@@ -663,6 +665,27 @@ class UsageSnapshotViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if snapshot is None:
             raise NotFound(_NO_USAGE_SCAN)
         return Response(UsageSnapshotSerializer(snapshot).data)
+
+    @extend_schema(
+        parameters=[SuggestedMetricsQuerySerializer],
+        responses={200: SuggestedMetricsPageSerializer, 404: _USAGE_404},
+    )
+    @drf_action(detail=False, methods=["GET"], url_path="suggested_metrics")
+    @validated_request(
+        query_serializer=SuggestedMetricsQuerySerializer,
+        responses={200: SuggestedMetricsPageSerializer, 404: _USAGE_404},
+    )
+    def suggested_metrics(self, request: ValidatedRequest, **kwargs) -> Response:
+        """One page of the newest finished scan's Suggested list: proposals and measures that no metric covers,
+        ranked, without the rows that the reader may not see."""
+        query = request.validated_query_data
+        reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control)
+        page = api.suggested_metrics_page(
+            self.team_id, reader, limit=query["limit"], offset=query["offset"], search=query["search"]
+        )
+        if page is None:
+            raise NotFound(_NO_USAGE_SCAN)
+        return Response(SuggestedMetricsPageSerializer(page).data)
 
     @action(
         detail=False,

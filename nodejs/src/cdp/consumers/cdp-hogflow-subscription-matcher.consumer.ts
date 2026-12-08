@@ -510,7 +510,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         // an empty person, so a negative filter such as "is not set" would match. Such a change is judged
         // only by event entries that do not read the person.
         const eventsOnly = source === 'cohort_membership'
-        const hogFlowsByTeam = await this.hogFlowManager.getHogFlowsForTeams(teamIds)
+        const hogFlowsByTeam = await this.loadHogFlowsForTeams(teamIds)
 
         // Looked up before the parked-job work and independently of it: a watcher's run may have
         // finished long ago, so gating this on the flow still having something parked would put back
@@ -1220,11 +1220,24 @@ export class CdpHogflowSubscriptionMatcherConsumer<
      * the point of pinning the goal to the run in the first place.
      */
     private async teamIsActionable(teamId: number): Promise<boolean> {
-        const teamHogFlows = await this.hogFlowManager.getHogFlowsForTeam(teamId)
-        if (teamHogFlows.some(hasWaitUntilOrConversion)) {
-            return true
+        if (this.config.CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED) {
+            const ids = await this.hogFlowManager.getHogFlowIdsWithWaitOrConversionForTeams([teamId])
+            if (ids[teamId]?.length) {
+                return true
+            }
+        } else {
+            const teamHogFlows = await this.hogFlowManager.getHogFlowsForTeam(teamId)
+            if (teamHogFlows.some(hasWaitUntilOrConversion)) {
+                return true
+            }
         }
         return this.hasPinnedGoals(teamId)
+    }
+
+    private async loadHogFlowsForTeams(teamIds: number[]): Promise<Record<number, HogFlow[]>> {
+        return this.config.CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED
+            ? await this.hogFlowManager.getHogFlowsWithWaitOrConversionForTeams(teamIds)
+            : await this.hogFlowManager.getHogFlowsForTeams(teamIds)
     }
 
     private hasPinnedGoals(teamId: number): boolean {
@@ -1670,7 +1683,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         // function_id filter to them so the cyclotron query stays index-friendly and skips repoints for
         // teams with no such flow.
         const teamIds = [...new Set(moves.map((m) => m.teamId))]
-        const hogFlowsByTeam = await this.hogFlowManager.getHogFlowsForTeams(teamIds)
+        const hogFlowsByTeam = await this.loadHogFlowsForTeams(teamIds)
         const hogflows: Record<string, HogFlow> = {}
         for (const flows of Object.values(hogFlowsByTeam)) {
             for (const flow of flows) {
@@ -2004,6 +2017,8 @@ function exitsOnConversion(hogflow: HogFlow): boolean {
 // The hogflow cache keeps one object per flow version, so the answer is kept per object.
 const actionableFlows = new WeakMap<HogFlow, boolean>()
 
+// HogFlowManagerService.fetchTeamWaitOrConversionHogFlowIds selects flows by the same rule in SQL. With
+// CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED on, a flow this accepts but that query leaves out is never loaded.
 function hasWaitUntilOrConversion(hogflow: HogFlow): boolean {
     let actionable = actionableFlows.get(hogflow)
     if (actionable === undefined) {

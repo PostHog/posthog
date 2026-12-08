@@ -1,5 +1,5 @@
 import types
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 import time_machine
@@ -560,3 +560,186 @@ def test_status_page_incident_updates_carry_their_incident_id() -> None:
     ]
     assert result.response is not None
     assert result.response.primary_keys == ["incidentId", "id"]
+
+
+@time_machine.travel(NOW, tick=False)
+@pytest.mark.parametrize(
+    "incremental,watermark,expected_from",
+    [
+        (False, NOW - timedelta(hours=2), None),
+        (True, None, None),
+        (True, "2026-05-31T22:00:00Z", str(int((NOW - timedelta(hours=2)).timestamp()))),
+        (True, NOW - timedelta(days=3), str(int((NOW - timedelta(days=3)).timestamp()))),
+    ],
+)
+def test_test_sessions_follow_cursor_with_creation_filter(
+    incremental: bool, watermark: object, expected_from: str | None
+) -> None:
+    session = {
+        "id": "session-a",
+        "status": "PASSED",
+        "branchName": "main",
+        "repoUrl": "https://user:secret@github.example.com/acme/app.git",
+        "created_at": "2026-05-31T23:00:00Z",
+        "stoppedAt": None,
+        "futureField": "secret",
+    }
+    result = DRIVER.run(
+        "test_sessions",
+        [
+            ScriptedResponse(json={"length": 1, "entries": [session], "nextId": "cursor-a"}),
+            ScriptedResponse(json={"length": 1, "entries": [{"id": "session-b"}], "nextId": None}),
+        ],
+        incremental_field="created_at" if incremental else None,
+        db_incremental_field_last_value=watermark,
+    )
+    assert result.raised is None
+    assert result.rows == [
+        {
+            "id": "session-a",
+            "status": "PASSED",
+            "branchName": "main",
+            "created_at": NOW - timedelta(hours=1),
+            "stoppedAt": None,
+        },
+        {"id": "session-b"},
+    ]
+    assert result.paths == ["/v1/test-sessions"] * 2
+    assert result.params("nextId") == [None, "cursor-a"]
+    assert result.params("from") == [expected_from] * 2
+    assert result.params("to") == [str(int(NOW.timestamp()))] * 2
+    assert [state.paginator_state for state in result.saved_states] == [{"cursor": "cursor-a"}]
+    assert result.response is not None
+    assert result.response.sort_mode is None
+
+
+@time_machine.travel(NOW, tick=False)
+def test_test_sessions_resume_keeps_the_saved_window() -> None:
+    result = DRIVER.run(
+        "test_sessions",
+        [ScriptedResponse(json={"length": 1, "entries": [{"id": "session-b"}], "nextId": None})],
+        incremental_field="created_at",
+        db_incremental_field_last_value=NOW - timedelta(hours=2),
+        resume_state=ChecklyResumeConfig(
+            paginator_state={"cursor": "saved-cursor"}, from_timestamp=1700000000, to_timestamp=1700010000
+        ),
+    )
+    assert result.raised is None
+    assert result.rows == [{"id": "session-b"}]
+    assert result.queries[0]["nextId"] == ("saved-cursor",)
+    assert result.queries[0]["from"] == ("1700000000",)
+    assert result.queries[0]["to"] == ("1700010000",)
+
+
+@time_machine.travel(NOW, tick=False)
+@pytest.mark.parametrize(
+    "incremental,watermark,expected_from",
+    [
+        (False, None, None),
+        (True, None, None),
+        (True, date(2026, 5, 29), "2026-05-29"),
+        (True, "2026-05-29", "2026-05-29"),
+    ],
+)
+def test_usage_series_rows_carry_dimensions_unit_and_runs(
+    incremental: bool, watermark: object, expected_from: str | None
+) -> None:
+    result = DRIVER.run(
+        "usage_series",
+        [
+            ScriptedResponse(
+                json={
+                    "unit": "credits",
+                    "data": [
+                        {
+                            "periodStart": "2026-05-30",
+                            "periodEnd": "2026-05-30",
+                            "dimensions": {
+                                "accountId": "account-a",
+                                "usageTermsId": "terms-a",
+                                "pricingRuleKey": "apiChecks",
+                                "checkType": None,
+                            },
+                            "creditsUsed": 1.5,
+                            "unitsUsed": 1.5,
+                            "contributions": [{"pricingRule": {"method": "per_unit"}}],
+                            "monitorDays": None,
+                            "runs": {"totalRuns": 10, "failedRuns": 2},
+                        }
+                    ],
+                    "nextId": "cursor-a",
+                }
+            ),
+            ScriptedResponse(json={"unit": "credits", "data": [], "nextId": "cursor-b"}),
+            ScriptedResponse(
+                json={
+                    "unit": "usdCents",
+                    "data": [{"periodStart": "2026-05-31", "periodEnd": "2026-05-31", "dimensions": {}, "runs": None}],
+                    "nextId": None,
+                }
+            ),
+        ],
+        incremental_field="periodStart" if incremental else None,
+        db_incremental_field_last_value=watermark,
+    )
+    assert result.raised is None
+    first, second = result.rows
+    assert first == {
+        "periodStart": date(2026, 5, 30),
+        "periodEnd": date(2026, 5, 30),
+        "accountId": "account-a",
+        "usageTermsId": "terms-a",
+        "pricingRuleKey": "apiChecks",
+        "checkType": None,
+        "unit": "credits",
+        "unitsUsed": 1.5,
+        "monitorDays": None,
+        "totalRuns": 10,
+        "finalRuns": None,
+        "retryRuns": None,
+        "cancelledRuns": None,
+        "degradedRuns": None,
+        "failedRuns": 2,
+        "errorRuns": None,
+        "abortedRuns": None,
+        "overMaxResponseTimeRuns": None,
+    }
+    assert (second["periodStart"], second["unit"], second["totalRuns"]) == (date(2026, 5, 31), "usdCents", None)
+    assert result.paths == ["/v2/usage/series"] * 3
+    assert result.params("nextId") == [None, "cursor-a", "cursor-b"]
+    for query in result.queries:
+        assert query.get("from") == (None if expected_from is None else (expected_from,))
+        assert query["to"] == ("2026-06-01",)
+        assert query["interval"] == ("day",)
+        assert query["groupBy"] == ("account", "usageTerm", "pricingRule", "checkType")
+        assert query["include"] == ("runs", "monitorDays")
+    assert [state.paginator_state for state in result.saved_states] == [{"cursor": "cursor-a"}, {"cursor": "cursor-b"}]
+    assert result.response is not None
+    assert result.response.primary_keys == ["periodStart", "accountId", "usageTermsId", "pricingRuleKey", "checkType"]
+
+
+@time_machine.travel(NOW, tick=False)
+def test_usage_series_resume_keeps_the_saved_query() -> None:
+    result = DRIVER.run(
+        "usage_series",
+        [ScriptedResponse(json={"unit": "credits", "data": [], "nextId": None})],
+        incremental_field="periodStart",
+        db_incremental_field_last_value=date(2026, 5, 31),
+        resume_state=ChecklyResumeConfig(
+            paginator_state={"cursor": "saved-cursor"},
+            from_timestamp=int(datetime(2026, 5, 1, tzinfo=UTC).timestamp()),
+            to_timestamp=int(datetime(2026, 5, 20, tzinfo=UTC).timestamp()),
+        ),
+    )
+    assert result.raised is None
+    assert result.queries == [
+        {
+            "nextId": ("saved-cursor",),
+            "from": ("2026-05-01",),
+            "to": ("2026-05-20",),
+            "interval": ("day",),
+            "groupBy": ("account", "usageTerm", "pricingRule", "checkType"),
+            "include": ("runs", "monitorDays"),
+            "limit": ("500",),
+        }
+    ]

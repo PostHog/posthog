@@ -6,11 +6,14 @@ import { createCellReader } from './cellReader'
 // A kea logic's `cache`, which holds the reader's params, its refresh flag, the cell reader's latest reads and the
 // disposables manager that aborts the reads of params no longer current.
 type PageCellReaderCache = Record<string, any>
+type PageCellReaderState = Record<string, any>
 
 export type CellEntry<T> = [key: string, value: T]
 
 export interface PageCellReaderOptions<Params, T> {
     cache: PageCellReaderCache
+    /** Keeps this reader's state apart from another page cell reader's in the same logic, since both use its cache. */
+    name?: string
     /** The loads on screen, so a key in flight or already read is not asked for again. */
     loads: () => CellLoads<T>
     /** Drops every load, because new params ask every key a new question. */
@@ -39,6 +42,7 @@ export interface PageCellReader<Params> {
  */
 export function createPageCellReader<Params, T>({
     cache,
+    name,
     loads,
     paramsChanged,
     requested,
@@ -46,9 +50,12 @@ export function createPageCellReader<Params, T>({
     loaded,
     request,
 }: PageCellReaderOptions<Params, T>): PageCellReader<Params> {
+    const state: PageCellReaderState = name ? (cache[`pageCellReader:${name}`] ??= {}) : cache
+    const scope = name ? `${name}:` : ''
     // Each change of params starts a new generation. The cell reader keys its latest reads by it, so a read for old
     // params never counts as the latest read of a key under the new ones.
-    const isCurrent = (generation: string): boolean => generation === String(cache.paramsGeneration ?? 0)
+    const currentGeneration = (): string => `${scope}${state.paramsGeneration ?? 0}`
+    const isCurrent = (generation: string): boolean => generation === currentGeneration()
     const readCells = createCellReader<string, string, CellEntry<T>>({
         cache,
         idOf: (key) => key,
@@ -62,17 +69,17 @@ export function createPageCellReader<Params, T>({
     })
 
     const scopeTo = (params: Params): void => {
-        if (!objectsEqual(params, cache.params)) {
-            cache.params = params
-            cache.paramsGeneration = (cache.paramsGeneration ?? 0) + 1
+        if (!objectsEqual(params, state.params)) {
+            state.params = params
+            state.paramsGeneration = (state.paramsGeneration ?? 0) + 1
             // Adding under the same key disposes the previous controller, which aborts the reads of the old params.
             cache.disposables.add(
                 () => {
                     const controller = new AbortController()
-                    cache.paramsReads = controller
+                    state.paramsReads = controller
                     return () => controller.abort()
                 },
-                'pageCellReads',
+                `${scope}pageCellReads`,
                 { pauseOnPageHidden: false }
             )
             paramsChanged()
@@ -81,8 +88,8 @@ export function createPageCellReader<Params, T>({
 
     const readKeys = async (keys: string[], params: Params, refresh: boolean): Promise<void> => {
         scopeTo(params)
-        const generation = String(cache.paramsGeneration ?? 0)
-        const { signal } = cache.paramsReads
+        const generation = currentGeneration()
+        const { signal } = state.paramsReads
         // A refresh asks again for keys still in flight too, and the cell reader lets only its newer read fill them.
         const toRead = refresh
             ? keys
@@ -107,14 +114,14 @@ export function createPageCellReader<Params, T>({
         scopeTo,
         read: (keys, params) => readKeys(keys, params, false),
         pageReloading: () => {
-            cache.refreshOnNextPage = true
+            state.refreshOnNextPage = true
         },
         pageFailed: () => {
-            cache.refreshOnNextPage = false
+            state.refreshOnNextPage = false
         },
         pageLoaded: (keys, params) => {
-            const refresh = !!cache.refreshOnNextPage
-            cache.refreshOnNextPage = false
+            const refresh = !!state.refreshOnNextPage
+            state.refreshOnNextPage = false
             return readKeys(keys, params, refresh)
         },
     }

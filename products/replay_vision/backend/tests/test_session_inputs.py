@@ -17,9 +17,6 @@ from asgiref.sync import sync_to_async
 from temporalio.exceptions import ApplicationError
 
 from posthog.redis import get_async_client
-from posthog.session_recordings.queries.session_replay_events import SessionEventsPage, SessionReplayEvents
-from posthog.session_recordings.recordings.errors import RecordingDeletedError
-from posthog.session_recordings.session_recording_v2_service import RecordingBlock
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.temporal.activities.ensure_session_asset import ensure_session_asset
@@ -46,11 +43,18 @@ from products.replay_vision.backend.temporal.types import (
     SessionMetadata,
 )
 from products.replay_vision.backend.tests.helpers import _make_observation, make_scanner
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.contracts import (
+    RecordingBlock,
+    RecordingDeletedError,
+    ReplayMetadata,
+    SessionEventsPage,
+)
 
 
 @pytest.mark.django_db(transaction=True)
 class TestFetchSessionEventsActivity:
-    def _make_session_replay_events_mock(
+    def _mock_session_replay_api(
         self,
         metadata: dict | None,
         pages: list[tuple],
@@ -60,9 +64,9 @@ class TestFetchSessionEventsActivity:
             SessionEventsPage(columns=page[0], rows=page[1], has_more=page[2] if len(page) == 3 else False)
             for page in pages
         ]
-        mock_obj = MagicMock(spec=SessionReplayEvents)
-        mock_obj.get_metadata.return_value = metadata
-        mock_obj.get_events.side_effect = normalized
+        mock_obj = MagicMock(spec=session_replay_api)
+        mock_obj.recording_metadata.return_value = ReplayMetadata(**metadata) if metadata is not None else None
+        mock_obj.recording_events_page.side_effect = normalized
         return mock_obj
 
     @pytest.mark.asyncio
@@ -73,14 +77,14 @@ class TestFetchSessionEventsActivity:
         end = dt.datetime(2026, 5, 12, 10, 5, 0, tzinfo=dt.UTC)
         metadata = {"start_time": start, "end_time": end, "duration": 300, "active_seconds": 200}
 
-        mock_obj = self._make_session_replay_events_mock(
+        mock_obj = self._mock_session_replay_api(
             metadata,
             [(["event", "timestamp", "$session_id"], [("$pageview", start, "sess-1")])],
         )
 
         with patch(
-            "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-            return_value=mock_obj,
+            "products.replay_vision.backend.temporal.activities.fetch_session_events.session_replay_api",
+            mock_obj,
         ):
             await fetch_session_events(
                 FetchSessionEventsInputs(
@@ -104,7 +108,10 @@ class TestFetchSessionEventsActivity:
         assert stored.events.rows[0][1:] == ["$pageview", "2026-05-12T10:00:00Z", "sess-1"]
 
     @pytest.mark.asyncio
-    async def test_resolved_identity_reaches_both_the_payload_and_the_observation_row(self) -> None:
+    @pytest.mark.parametrize("stale_attempt", [False, True])
+    async def test_resolved_identity_reaches_both_the_payload_and_the_observation_row(
+        self, stale_attempt: bool
+    ) -> None:
         # The row's `recording_subject_email` and the prompt's identity block are fed by one resolution step.
         # If it stops populating, the email silently goes NULL — breaking the pinned properties, the
         # `recording_subject` filter, and the `order_by` — while every scan still succeeds.
@@ -113,15 +120,15 @@ class TestFetchSessionEventsActivity:
         start = dt.datetime(2026, 5, 12, 10, 0, 0, tzinfo=dt.UTC)
         end = dt.datetime(2026, 5, 12, 10, 5, 0, tzinfo=dt.UTC)
         metadata = {"start_time": start, "end_time": end, "duration": 300, "active_seconds": 200}
-        mock_obj = self._make_session_replay_events_mock(
+        mock_obj = self._mock_session_replay_api(
             metadata,
             [(["event", "timestamp", "$session_id"], [("$pageview", start, "sess-1")])],
         )
 
         with (
             patch(
-                "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-                return_value=mock_obj,
+                "products.replay_vision.backend.temporal.activities.fetch_session_events.session_replay_api",
+                mock_obj,
             ),
             patch(
                 "products.replay_vision.backend.temporal.activities.fetch_session_events.fetch_session_person_properties",
@@ -134,12 +141,25 @@ class TestFetchSessionEventsActivity:
                 },
             ),
         ):
+            # A fetch from an attempt a retry has since replaced must leave the retry's row alone.
+            attempt = observation.created_at - dt.timedelta(minutes=1) if stale_attempt else observation.created_at
             await fetch_session_events(
-                FetchSessionEventsInputs(observation_id=observation.id, team_id=scanner.team_id, session_id="sess-1")
+                FetchSessionEventsInputs(
+                    observation_id=observation.id,
+                    team_id=scanner.team_id,
+                    session_id="sess-1",
+                    attempt_created_at=attempt,
+                )
             )
 
         redis_client = get_async_client(settings.REPLAY_VISION_REDIS_URL)
         key = generate_state_key(label=StateActivitiesEnum.SESSION_EVENTS, state_id=str(observation.id))
+        await sync_to_async(observation.refresh_from_db)()
+        if stale_attempt:
+            # The Redis key is shared by every attempt, so the stale payload must not reach the retry's model call.
+            assert not await redis_client.exists(key)
+            assert observation.recording_subject_email is None
+            return
         stored = await get_data_class_from_redis(redis_client, key, target_class=ScannerLlmInputs)
         assert stored is not None
         assert stored.identity.person_email == "rene@customer.example"
@@ -147,7 +167,6 @@ class TestFetchSessionEventsActivity:
         assert stored.identity.person_organization == "Customer Co"
         assert stored.session_geoip == {"$geoip_country_code": "US", "$geoip_subdivision_1_code": "CA"}
 
-        await sync_to_async(observation.refresh_from_db)()
         assert observation.recording_subject_email == "rene@customer.example"
         assert observation.session_geoip == {"$geoip_country_code": "US", "$geoip_subdivision_1_code": "CA"}
 
@@ -170,10 +189,10 @@ class TestFetchSessionEventsActivity:
         )
         await store_data_in_redis(redis_client, key, existing.model_dump_json())
 
-        mock_obj = MagicMock(spec=SessionReplayEvents)
+        mock_obj = MagicMock(spec=session_replay_api)
         with patch(
-            "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-            return_value=mock_obj,
+            "products.replay_vision.backend.temporal.activities.fetch_session_events.session_replay_api",
+            mock_obj,
         ):
             await fetch_session_events(
                 FetchSessionEventsInputs(
@@ -183,8 +202,8 @@ class TestFetchSessionEventsActivity:
                 )
             )
 
-        mock_obj.get_metadata.assert_not_called()
-        mock_obj.get_events.assert_not_called()
+        mock_obj.recording_metadata.assert_not_called()
+        mock_obj.recording_events_page.assert_not_called()
 
     @pytest.mark.parametrize(
         "metadata,expected_kind,expected_substring",
@@ -228,11 +247,11 @@ class TestFetchSessionEventsActivity:
     ) -> None:
         scanner = await sync_to_async(make_scanner)()
         observation_id = uuid.uuid4()
-        mock_obj = self._make_session_replay_events_mock(metadata, [(["event"], [("$pageview",)])])
+        mock_obj = self._mock_session_replay_api(metadata, [(["event"], [("$pageview",)])])
 
         with patch(
-            "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-            return_value=mock_obj,
+            "products.replay_vision.backend.temporal.activities.fetch_session_events.session_replay_api",
+            mock_obj,
         ):
             with pytest.raises(IneligibleSessionError) as exc_info:
                 await fetch_session_events(
@@ -259,11 +278,11 @@ class TestFetchSessionEventsActivity:
             "active_seconds": 200,
         }
         # Empty columns + no rows triggers `fetch_session_payload` to return None.
-        mock_obj = self._make_session_replay_events_mock(metadata, [([], [])])
+        mock_obj = self._mock_session_replay_api(metadata, [([], [])])
 
         with patch(
-            "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-            return_value=mock_obj,
+            "products.replay_vision.backend.temporal.activities.fetch_session_events.session_replay_api",
+            mock_obj,
         ):
             with pytest.raises(IneligibleSessionError) as exc_info:
                 await fetch_session_events(
@@ -282,17 +301,17 @@ class TestFetchSessionEventsActivity:
         observation_id = uuid.uuid4()
         start = dt.datetime(2026, 5, 12, 10, 0, 0, tzinfo=dt.UTC)
         metadata = {"start_time": start, "end_time": start, "duration": 60, "active_seconds": 30}
-        mock_obj = self._make_session_replay_events_mock(metadata, [(["event"], [("$pageview",)])])
+        mock_obj = self._mock_session_replay_api(metadata, [(["event"], [("$pageview",)])])
 
         with patch(
-            "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-            return_value=mock_obj,
+            "products.replay_vision.backend.temporal.activities.fetch_session_events.session_replay_api",
+            mock_obj,
         ):
             await fetch_session_events(
                 FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
             )
 
-        kwargs = mock_obj.get_events.call_args_list[0].kwargs
+        kwargs = mock_obj.recording_events_page.call_args_list[0].kwargs
         # A first page other than 0 would silently skip the session's first events.
         assert kwargs["page"] == 0
         assert kwargs["limit"] == 2000
@@ -309,7 +328,7 @@ class TestFetchSessionEventsActivity:
         metadata = {"start_time": start, "end_time": start, "duration": 60, "active_seconds": 30}
         long_url = "https://app.example.com/very/long/path?with=querystring&that=repeats"
         win = "01931abc-1234-7890-abcd-ef0123456789"
-        mock_obj = self._make_session_replay_events_mock(
+        mock_obj = self._mock_session_replay_api(
             metadata,
             [
                 (
@@ -324,8 +343,8 @@ class TestFetchSessionEventsActivity:
         )
 
         with patch(
-            "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-            return_value=mock_obj,
+            "products.replay_vision.backend.temporal.activities.fetch_session_events.session_replay_api",
+            mock_obj,
         ):
             await fetch_session_events(
                 FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
@@ -351,7 +370,7 @@ class TestFetchSessionEventsActivity:
         observation_id = uuid.uuid4()
         start = dt.datetime(2026, 5, 12, 10, 0, 0, tzinfo=dt.UTC)
         metadata = {"start_time": start, "end_time": start, "duration": 60, "active_seconds": 30}
-        mock_obj = self._make_session_replay_events_mock(
+        mock_obj = self._mock_session_replay_api(
             metadata,
             [
                 (
@@ -367,8 +386,8 @@ class TestFetchSessionEventsActivity:
         )
 
         with patch(
-            "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-            return_value=mock_obj,
+            "products.replay_vision.backend.temporal.activities.fetch_session_events.session_replay_api",
+            mock_obj,
         ):
             await fetch_session_events(
                 FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
@@ -388,7 +407,7 @@ class TestFetchSessionEventsActivity:
 
     @pytest.mark.asyncio
     async def test_session_metadata_round_trips_to_payload(self) -> None:
-        # `RecordingMetadata` uses `first_url` (not `start_url`) and has no `inactive_seconds` — we derive it from duration.
+        # `ReplayMetadata` uses `first_url` (not `start_url`) and has no `inactive_seconds` — we derive it from duration.
         scanner = await sync_to_async(make_scanner)()
         observation_id = uuid.uuid4()
         start = dt.datetime(2026, 5, 12, 10, 0, 0, tzinfo=dt.UTC)
@@ -403,11 +422,11 @@ class TestFetchSessionEventsActivity:
             "first_url": "https://app.example.com/dashboard",
             "console_error_count": 3,
         }
-        mock_obj = self._make_session_replay_events_mock(metadata, [(["event"], [("$pageview",)])])
+        mock_obj = self._mock_session_replay_api(metadata, [(["event"], [("$pageview",)])])
 
         with patch(
-            "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-            return_value=mock_obj,
+            "products.replay_vision.backend.temporal.activities.fetch_session_events.session_replay_api",
+            mock_obj,
         ):
             await fetch_session_events(
                 FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
@@ -432,7 +451,7 @@ class TestFetchSessionEventsActivity:
         start = dt.datetime(2026, 5, 12, 10, 0, 0, tzinfo=dt.UTC)
         metadata = {"start_time": start, "end_time": start, "duration": 60, "active_seconds": 30}
         cols = ["event", "timestamp", "$session_id"]
-        mock_obj = self._make_session_replay_events_mock(
+        mock_obj = self._mock_session_replay_api(
             metadata,
             [
                 (cols, [("$pageview", start, "a"), ("$autocapture", start, "b")], True),
@@ -441,8 +460,8 @@ class TestFetchSessionEventsActivity:
         )
 
         with patch(
-            "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-            return_value=mock_obj,
+            "products.replay_vision.backend.temporal.activities.fetch_session_events.session_replay_api",
+            mock_obj,
         ):
             await fetch_session_events(
                 FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
@@ -452,7 +471,7 @@ class TestFetchSessionEventsActivity:
         key = generate_state_key(label=StateActivitiesEnum.SESSION_EVENTS, state_id=str(observation_id))
         stored = await get_data_class_from_redis(redis_client, key, target_class=ScannerLlmInputs)
         assert stored is not None
-        assert mock_obj.get_events.call_count == 2  # paged through both, not capped at one page
+        assert mock_obj.recording_events_page.call_count == 2  # paged through both, not capped at one page
         assert len(stored.events.rows) == 3  # every event from both pages
         assert stored.events_truncated is False
 
@@ -471,14 +490,14 @@ class TestFetchSessionEventsActivity:
         def _page(offset: int) -> list[tuple]:
             return [("$autocapture", start, f"s-{offset + i}") for i in range(4)]
 
-        mock_obj = self._make_session_replay_events_mock(
+        mock_obj = self._mock_session_replay_api(
             metadata, [(cols, _page(0), True), (cols, _page(4), True), (cols, _page(8), True)]
         )
 
         with (
             patch(
-                "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
-                return_value=mock_obj,
+                "products.replay_vision.backend.temporal.activities.fetch_session_events.session_replay_api",
+                mock_obj,
             ),
             patch("products.replay_vision.backend.temporal.activities.fetch_session_events._MAX_TOTAL_EVENT_ROWS", 6),
         ):
@@ -491,7 +510,7 @@ class TestFetchSessionEventsActivity:
         stored = await get_data_class_from_redis(redis_client, key, target_class=ScannerLlmInputs)
         assert stored is not None
         # Two pages of 4 reach 8 rows, past the cap of 6: it stops there rather than draining the source.
-        assert mock_obj.get_events.call_count == 2
+        assert mock_obj.recording_events_page.call_count == 2
         assert len(stored.events.rows) == 6
         assert stored.events_truncated is True
 
@@ -519,7 +538,7 @@ class TestFetchSessionNetworkActivity:
             for i in range(700)
         ]
         with (
-            patch.object(mod, "list_blocks_async", AsyncMock(return_value=blocks)),
+            patch.object(mod, "list_recording_blocks", AsyncMock(return_value=blocks)),
             patch.object(mod, "_collect", AsyncMock(return_value=SessionNetworkPayload(captured=True))) as collect,
         ):
             payload = await mod._load_payload(team_id=1, session_id="sess-1")
@@ -549,7 +568,7 @@ class TestFetchSessionNetworkActivity:
 
         started = time.monotonic()
         with (
-            patch.object(mod, "recording_api_client", _client),
+            patch.object(mod, "recording_block_reader", _client),
             patch.object(mod, "_READ_BUDGET_SECONDS", 0.2),
         ):
             payload = await mod._collect(blocks, session_id="sess-1", team_id=1)
@@ -601,7 +620,7 @@ class TestFetchSessionNetworkActivity:
             RecordingBlock(key="stalled", start_byte=0, end_byte=16, start_timestamp="", end_timestamp=""),
         ]
         with (
-            patch.object(mod, "recording_api_client", _client),
+            patch.object(mod, "recording_block_reader", _client),
             patch.object(mod, "_READ_BUDGET_SECONDS", 0.3),
         ):
             payload = await mod._collect(blocks, session_id="sess-1", team_id=1)
@@ -633,7 +652,7 @@ class TestFetchSessionNetworkActivity:
             yield _Client()
 
         blocks = [RecordingBlock(key="k", start_byte=0, end_byte=16, start_timestamp="", end_timestamp="")]
-        with patch.object(mod, "recording_api_client", _client):
+        with patch.object(mod, "recording_block_reader", _client):
             payload = await mod._collect(blocks, session_id="sess-1", team_id=1)
 
         assert [r.url for r in payload.requests] == ["https://app.test/boom"]
@@ -660,7 +679,7 @@ class TestFetchSessionNetworkActivity:
         from products.replay_vision.backend.temporal.activities import fetch_session_network as mod
 
         with (
-            patch.object(mod, "list_blocks_async", AsyncMock(side_effect=RecordingDeletedError("deleted"))),
+            patch.object(mod, "list_recording_blocks", AsyncMock(side_effect=RecordingDeletedError("deleted"))),
             patch.object(mod, "_collect", AsyncMock()) as collect,
         ):
             payload = await mod._load_payload(team_id=1, session_id="sess-1")
@@ -678,7 +697,7 @@ class TestFetchSessionNetworkActivity:
             )
         ]
         with (
-            patch.object(mod, "list_blocks_async", AsyncMock(return_value=huge)),
+            patch.object(mod, "list_recording_blocks", AsyncMock(return_value=huge)),
             patch.object(mod, "_collect", AsyncMock()) as collect,
         ):
             payload = await mod._load_payload(team_id=1, session_id="sess-1")

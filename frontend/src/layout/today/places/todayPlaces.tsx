@@ -263,6 +263,10 @@ export function placeLinkMatches(link: TodayPlaceLink, href: string, type?: stri
 export const CHATS_PLACE = 'chats'
 
 export function placeHoldsItems(place: TodayPlace): boolean {
+    return !place.link && !place.builtin
+}
+
+export function placeCanDuplicate(place: TodayPlace): boolean {
     return !place.link && place.builtin !== CHATS_PLACE
 }
 
@@ -386,10 +390,9 @@ export const PLACE_SEEDS: TodayPlaceSeed[] = [
                 ['sqlEditor', 'SQL editor', 'sql_editor'],
             ]),
             section('Behavior'),
-            ...pagesByUrl([
-                ['replay', 'Session replay', 'session_replay'],
-                ['heatmaps', 'Heatmaps', 'heatmap'],
-            ]),
+            ...pagesByUrl([['replay', 'Session replay', 'session_replay']]),
+            ...pagesByIconType(['replay_vision']),
+            ...pagesByUrl([['heatmaps', 'Heatmaps', 'heatmap']]),
             ...pagesByIconType(['revenue_analytics_metadata']),
         ],
     },

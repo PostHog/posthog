@@ -115,6 +115,11 @@ class HogFlowState(LabeledStrEnum):
     ARCHIVED = "archived"
 
 
+class HogFlowABTestMetric(LabeledStrEnum):
+    CONVERSION = "conversion"
+    CLICKS = "clicks"
+
+
 class HogFlowWarningCode(LabeledStrEnum):
     TEST_SENDER_LIVE = "test_sender_live", "Test sender live"
 
@@ -260,3 +265,18 @@ class PushTokenImportRowFailureReason(LabeledStrEnum):
     TOKEN_MISMATCH = "token_mismatch", "The token does not fit this channel"
     NOT_STORED = "not_stored", "The device was not stored"
     PERSON_PROCESSING_DISABLED = "person_processing_disabled", "Person processing is off for this person"
+
+
+class TeamMemberSlackDmOutcome(LabeledStrEnum):
+    SENT = "sent"
+    SKIPPED = "skipped"
+
+
+class MessagingFailureKind(StrEnum):
+    WORKFLOW_FAILING = "workflow_failing"
+
+
+class NoticeSkipReason(StrEnum):
+    FLAG_OFF = "flag_off"
+    DEDUPED = "deduped"
+    NO_RECIPIENTS = "no_recipients"

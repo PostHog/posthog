@@ -17,8 +17,10 @@ from products.warehouse_sources.sources.sdk import (
     SinglePagePaginator,
     SourceResponse,
     build_dependent_resource,
+    format_datetime,
     frozen,
     make_tracked_session,
+    parse_datetime_value,
     rest_api_resource,
     to_epoch,
     validate_via_probe,
@@ -53,7 +55,10 @@ def _to_epoch(value: Any) -> Optional[int]:
     try:
         return int(value)
     except (TypeError, ValueError):
-        return None
+        pass
+    # The transaction check reports carry RFC 3339 times, so their watermark is an ISO string.
+    parsed = parse_datetime_value(value)
+    return to_epoch(parsed) if parsed is not None else None
 
 
 def _paginator(config: PingdomEndpointConfig) -> BasePaginator:
@@ -85,6 +90,10 @@ def _build_endpoint(config: PingdomEndpointConfig, should_use_incremental_field:
         "data_selector": config.data_key,
         "paginator": _paginator(config),
     }
+
+
+def _format_time(epoch_seconds: int, config: PingdomEndpointConfig) -> int | str:
+    return format_datetime(epoch_seconds, "iso_z") if config.time_format == "rfc3339" else epoch_seconds
 
 
 @frozen
@@ -138,9 +147,9 @@ def _fanout_resource(
                     PingdomResumeConfig(fanout_state=state, window_start=window.start, window_end=window_end)
                 )
 
-        child_params: dict[str, Any] = {**config.params, "to": window.end}
+        child_params: dict[str, Any] = {**config.params, "to": _format_time(window.end, config)}
         if window.start is not None:
-            child_params["from"] = window.start
+            child_params["from"] = _format_time(window.start, config)
 
         return build_dependent_resource(
             endpoint_configs=PINGDOM_ENDPOINTS,

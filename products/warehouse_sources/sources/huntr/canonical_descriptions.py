@@ -108,4 +108,51 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "employers": "The employers that performed the action, each with its own count.",
         },
     },
+    "member_groups": {
+        "description": "A member group: a set of members, used to share job posts and limit job post visibility.",
+        "docs_url": "https://docs.huntr.co",
+        "columns": {
+            "id": "The unique ID of the member group.",
+            "name": "The name of the member group.",
+            "description": "The description of the member group.",
+            "createdAt": "When the member group was created (Unix seconds).",
+        },
+    },
+    "member_fields": {
+        "description": "A custom field the organization defined to describe, filter, and group its members.",
+        "docs_url": "https://docs.huntr.co",
+        "columns": {
+            "id": "The unique ID of the member field. Member rows reference it in memberFieldValues.",
+            "name": "The name of the member field.",
+            "fieldType": "The field type: MULTIPLE_CHOICE, MULTIPLE_SELECT, TEXT, NUMBER, or DATE.",
+            "choices": "The allowed values for MULTIPLE_CHOICE and MULTIPLE_SELECT fields.",
+        },
+    },
+    "goals": {
+        "description": "A goal the organization designed for its members, such as a weekly number of applications.",
+        "docs_url": "https://docs.huntr.co",
+        "columns": {
+            "id": "The unique ID of the goal.",
+            "name": "The name of the goal.",
+            "description": "The private internal description of the goal.",
+            "instructions": "The instructions shown to members, in HTML.",
+            "status": "The status of the goal, for example ACTIVE.",
+            "scheduleType": "Whether the goal is RECURRING or ONE_TIME.",
+            "objectiveEntity": "The type of record that counts towards the goal: Activity, Job, or Contact.",
+            "objectiveEntityConditions": "The conditions a record must meet to count, such as activity category IDs.",
+            "objectiveNumericTarget": "The number of records a member must log to complete the goal.",
+            "enrollmentType": "How members are enrolled: MANUAL, ON_SIGNUP, or ON_TRIGGER.",
+            "enrollmentStartDate": "When automatic enrollments start (Unix seconds).",
+        },
+    },
+    "member_notes": {
+        "description": "An internal note that organization staff or advisors wrote on a member's profile.",
+        "docs_url": "https://docs.huntr.co",
+        "columns": {
+            "id": "The unique ID of the note.",
+            "text": "The text of the note.",
+            "htmlText": "The text of the note in HTML.",
+            "memberId": "The ID of the member the note is about.",
+        },
+    },
 }

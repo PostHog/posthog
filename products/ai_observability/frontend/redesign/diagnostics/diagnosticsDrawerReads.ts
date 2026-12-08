@@ -1,6 +1,6 @@
 import { objectsEqual } from 'lib/utils/objects'
 
-import type { AiObservabilityTracesListParams } from '../../generated/api.schemas'
+import type { AiObservabilityTracesListParams, ErrorListItemApi, ToolListItemApi } from '../../generated/api.schemas'
 import { ListRequestScope, listRequestParams } from '../lists/cursorPaging'
 import type { ListFilters } from '../lists/listFiltersLogic'
 import type { TraceCellLoad } from '../shared/cellLoads'
@@ -78,6 +78,16 @@ export function rowWithKey<Item extends { key: string }>(
     rows: (Item | null | undefined)[]
 ): Item | null {
     return rows.find((row): row is Item => !!row && row.key === openKey) ?? null
+}
+
+/** The core drawer logic types its rows for either kind, and only an error's row has a message. */
+export function errorRowOf(row: ErrorListItemApi | ToolListItemApi | null | undefined): ErrorListItemApi | null {
+    return row && 'message' in row ? row : null
+}
+
+/** The core drawer logic types its rows for either kind, and only a tool's row has a name. */
+export function toolRowOf(row: ErrorListItemApi | ToolListItemApi | null | undefined): ToolListItemApi | null {
+    return row && 'name' in row ? row : null
 }
 
 /** Recent traces need the entity's text, so without it they follow the detail read that would give it. */

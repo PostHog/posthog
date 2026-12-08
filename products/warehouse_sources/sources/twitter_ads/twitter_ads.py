@@ -52,7 +52,7 @@ from products.warehouse_sources.sources.twitter_ads.settings import (
 )
 
 if TYPE_CHECKING:
-    from urllib3.response import HTTPResponse
+    from urllib3.response import BaseHTTPResponse
 
 
 # Synchronous analytics has a 15-minute rate window; leave a minute for the request after reset.
@@ -61,7 +61,7 @@ _REQUEST_RETRY_BUDGET_SECONDS = 16 * 60
 
 
 class _TwitterAdsRetry(BoundedRetry):
-    def get_retry_after(self, response: HTTPResponse) -> float | None:
+    def get_retry_after(self, response: BaseHTTPResponse) -> float | None:
         if retry_after := response.headers.get("Retry-After"):
             return self.parse_retry_after(retry_after)
         if response.status == 429:
@@ -74,7 +74,7 @@ class _TwitterAdsRetry(BoundedRetry):
                     return max(0.0, reset_at - datetime.now(UTC).timestamp())
         return None
 
-    def _requested_wait(self, response: HTTPResponse | None) -> float:
+    def _requested_wait(self, response: BaseHTTPResponse | None) -> float:
         # Use the same delay for admission and sleeping, so the deadline rejects an excessive reset.
         if self.respect_retry_after_header and response is not None:
             if retry_after := self.get_retry_after(response):

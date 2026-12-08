@@ -7,17 +7,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.utils import timezone
 
+from asgiref.sync import async_to_sync
 from parameterized import parameterized
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.status import HTTP_429_TOO_MANY_REQUESTS
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 
 from posthog.models import Team
-from posthog.redis import get_client
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import (
-    STUCK_SESSION_THRESHOLD,
-    _stuck_key,
-)
 
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.api.backfills import (
@@ -82,6 +78,8 @@ from products.replay_vision.backend.tests.helpers import (
     unsynced_allowance,
     update_experiment,
 )
+from products.session_replay.backend.facade.api import bump_stuck_counter
+from products.session_replay.backend.facade.contracts import BumpStuckCounterInput
 
 _WINDOW_END = dt.datetime(2026, 5, 1, tzinfo=dt.UTC)
 _WINDOW_START = _WINDOW_END - dt.timedelta(days=30)
@@ -140,7 +138,7 @@ class TestBackfillQuotaCommitment:
         _make_backfill(cancelled_scanner, status=BackfillStatus.CANCELLED, total_count=100, credits_per_observation=5)
 
         assert spend_projection(org_id).backfills_committed_credits == 60 * 5
-        assert compute_quota_snapshot(org_id).projected_monthly_credits == 60 * 5
+        assert compute_quota_snapshot(org_id).projection.total == 60 * 5
 
     def test_free_only_backfill_commits_only_the_free_credits_left(self) -> None:
         scanner = make_scanner()
@@ -179,7 +177,7 @@ class TestCreateObservationForBackfill:
                 backfill_id=backfill.id,
             )
         )
-        assert result.was_created
+        assert result.attempt_created_at is not None
         observation = backfill.observations.get()
         assert observation.scanner_snapshot["scanner_config"] == {"prompt": "frozen prompt"}
         assert observation.triggered_by == ObservationTrigger.BACKFILL
@@ -204,7 +202,7 @@ class TestCreateObservationForBackfill:
             )
         )
         assert result.observation_id is None
-        assert not result.was_created
+        assert result.attempt_created_at is None
         assert not backfill.observations.exists()
 
     def test_capped_retake_counts_as_in_flight_spend_for_the_next_admission(self) -> None:
@@ -235,7 +233,7 @@ class TestCreateObservationForBackfill:
                 backfill_id=backfill.id,
             )
         )
-        assert retake.was_created is True
+        assert retake.attempt_created_at is not None
         assert retake.observation_id == failed.id
         failed.refresh_from_db()
         assert failed.status == ObservationStatus.PENDING
@@ -252,7 +250,7 @@ class TestCreateObservationForBackfill:
                 backfill_id=backfill.id,
             )
         )
-        assert admission.was_created is False
+        assert admission.attempt_created_at is None
         assert not ReplayObservation.objects.filter(scanner=scanner, session_id="sess-b").exists()
 
     @pytest.mark.parametrize(
@@ -292,7 +290,7 @@ class TestCreateObservationForBackfill:
             )
         )
 
-        assert result.was_created is expect_retaken
+        assert (result.attempt_created_at is not None) is expect_retaken
         existing.refresh_from_db()
         assert existing.status == (ObservationStatus.PENDING if expect_retaken else seeded_status)
         assert existing.workflow_id == ("wf-new" if expect_retaken else "wf-old")
@@ -316,7 +314,7 @@ class TestCreateObservationForBackfill:
                 backfill_id=backfill.id,
             )
         )
-        assert not result.was_created
+        assert result.attempt_created_at is None
         assert not backfill.observations.exists()
 
 
@@ -625,9 +623,9 @@ class TestBackfillTickActivities:
             CandidateSession(session_id="keep", session_end=timezone.now() - dt.timedelta(hours=2)),
             CandidateSession(session_id="wedged", session_end=timezone.now() - dt.timedelta(hours=1)),
         ]
-        redis_client = get_client()
-        for _ in range(STUCK_SESSION_THRESHOLD):
-            redis_client.incr(_stuck_key(backfill.team_id, "wedged"))
+        async_to_sync(bump_stuck_counter)(
+            BumpStuckCounterInput(team_id=backfill.team_id, session_id="wedged", killed_worker=True)
+        )
         with (
             patch("products.replay_vision.backend.temporal.activities.backfill.WindowedCandidateQuery") as query_cls,
             patch.object(excluded_sessions, "excluded_session_ids", return_value=set()),

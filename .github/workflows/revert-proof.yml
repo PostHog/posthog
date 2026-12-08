@@ -40,7 +40,7 @@ jobs:
             eligible: ${{ steps.identify.outputs.eligible }}
             refused: ${{ steps.identify.outputs.refused }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: |
@@ -77,7 +77,7 @@ jobs:
         steps:
             # The prover reads the merge base, the head and the reverted commit from the object
             # database, so the working tree only needs the prover itself.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: |
@@ -116,7 +116,7 @@ jobs:
             check_run: ${{ steps.conclude.outputs.check_run }}
             unproved: ${{ steps.conclude.outputs.unproved }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: |
@@ -169,7 +169,7 @@ jobs:
             checks: write
             id-token: write
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: tools/change-prover/publish-check-run.sh

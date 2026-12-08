@@ -218,10 +218,8 @@ import type { CopyFlagsResponseApi } from 'products/feature_flags/frontend/gener
 import type {
     EmailDomainConnectCheckApi,
     GitHubBranchesResponseApi,
-    GitHubReposResponseApi,
 } from 'products/integrations/frontend/generated/api.schemas'
 import type { LogExplanation } from 'products/logs/frontend/components/LogsViewer/LogDetailsModal/Tabs/ExploreWithAI/types'
-import type { TasksRunsLogsRetrieveParams } from 'products/logs/frontend/generated/api.schemas'
 import type { MessagingTemplatesListParams } from 'products/messaging/frontend/generated/api.schemas'
 import type { NotebookCollabCursorApi, NotebookVariableApi } from 'products/notebooks/frontend/generated/api.schemas'
 import type { Task, TaskListParams, TaskRun, TaskUpsertProps } from 'products/posthog_ai/frontend/types/taskTypes'
@@ -240,6 +238,7 @@ import type {
 import type {
     TaskRunBootstrapCreateRequestInitialPermissionModeEnumApi,
     TaskRunCreateRequestSchemaApi,
+    TasksRunsLogEntriesRetrieveParams,
 } from 'products/tasks/frontend/generated/api.schemas'
 import type { SourceConfigMapResponseApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
 import type { MessageTemplate } from 'products/workflows/frontend/TemplateLibrary/types'
@@ -307,6 +306,8 @@ export interface ActivityLogPaginatedResponse<T> extends PaginatedResponse<T> {
 
 export interface ApiMethodOptions {
     parseJSON?: (text: string) => unknown
+    /** `get` resolves a successful response whose Content-Type is set and is not JSON as a Blob. */
+    blobForBinaryResponse?: boolean
     signal?: AbortSignal
     headers?: Record<string, any>
     onRequestTiming?: (timing: ApiRequestTiming) => void
@@ -385,6 +386,17 @@ export async function getJSONOrNull(response: Response, timing?: ApiRequestTimin
         }
         return null
     }
+}
+
+function hasBinaryBody(response: Response): boolean {
+    const contentType = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
+    return (
+        response.ok &&
+        response.status !== 204 &&
+        !!contentType &&
+        contentType !== 'application/json' &&
+        !contentType.endsWith('+json')
+    )
 }
 
 function apiErrorFallback(response: Response, method: string, url: string): string {
@@ -1533,10 +1545,6 @@ export class ApiRequest {
         return this.integrations(teamId).addPathComponent(id).addPathComponent('linear_teams')
     }
 
-    public integrationGitHubRepositories(id: IntegrationType['id'], teamId?: TeamType['id']): ApiRequest {
-        return this.integrations(teamId).addPathComponent(id).addPathComponent('github_repos')
-    }
-
     public integrationGitHubBranches(id: IntegrationType['id'], teamId?: TeamType['id']): ApiRequest {
         return this.integrations(teamId).addPathComponent(id).addPathComponent('github_branches')
     }
@@ -2438,8 +2446,14 @@ const api = {
 
             return (response as FileSystemDeleteResponse) ?? null
         },
-        async move(id: NonNullable<FileSystemEntry['id']>, newPath: string): Promise<FileSystemEntry> {
-            return await new ApiRequest().fileSystemMove(id).create({ data: { new_path: newPath } })
+        async move(
+            id: NonNullable<FileSystemEntry['id']>,
+            newPath: string,
+            options: { rejectMerge?: boolean } = {}
+        ): Promise<FileSystemEntry> {
+            return await new ApiRequest()
+                .fileSystemMove(id)
+                .create({ data: { new_path: newPath, ...(options.rejectMerge ? { reject_merge: true } : {}) } })
         },
         async link(id: NonNullable<FileSystemEntry['id']>, newPath: string): Promise<FileSystemEntry> {
             return await new ApiRequest().fileSystemLink(id).create({ data: { new_path: newPath } })
@@ -2810,6 +2824,7 @@ const api = {
                 serviceNames?: string[]
                 statusCodes?: number[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 orderBy?: 'timestamp' | 'duration'
                 orderDirection?: 'ASC' | 'DESC'
                 limit?: number
@@ -2856,6 +2871,7 @@ const api = {
                 serviceNames?: string[]
                 statusCodes?: number[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 // true counts root spans only (Traces view); false/absent counts every span (Spans view).
                 rootSpans?: boolean
             },
@@ -2871,6 +2887,7 @@ const api = {
                 serviceNames?: string[]
                 statusCodes?: number[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
             },
             signal?: AbortSignal
         ): Promise<{ count: number; traceCount: number }> {
@@ -2882,6 +2899,7 @@ const api = {
                 serviceNames?: string[]
                 statusCodes?: number[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 // true (default) buckets root spans only (a distribution of traces); false buckets
                 // every matching span — pair with a span name filter for operation-scoped pages.
                 rootSpans?: boolean
@@ -2898,6 +2916,7 @@ const api = {
                 serviceNames?: string[]
                 statusCodes?: number[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 // true (default) buckets root spans only (a distribution of traces); false buckets
                 // every matching span — pair with a span name filter for operation-scoped pages.
                 rootSpans?: boolean
@@ -2915,6 +2934,7 @@ const api = {
                 dateRange?: { date_from?: string | null; date_to?: string | null }
                 serviceNames?: string[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 compareFilter?: { compare?: boolean; compare_to?: string | null }
                 limit?: number
                 offset?: number
@@ -2938,6 +2958,7 @@ const api = {
                 dateRange?: { date_from?: string | null; date_to?: string | null }
                 serviceNames?: string[]
                 filterGroup?: PropertyGroupFilter
+                sessionId?: string
                 compareFilter?: { compare?: boolean; compare_to?: string | null }
             },
             signal?: AbortSignal
@@ -5159,7 +5180,7 @@ const api = {
                     tailBytes?: number
                     before?: number
                     start?: number
-                    view?: TasksRunsLogsRetrieveParams['view']
+                    view?: TasksRunsLogEntriesRetrieveParams['view']
                 }
             ): Promise<{
                 entries: Record<string, any>[]
@@ -6026,12 +6047,6 @@ const api = {
         async linearTeams(id: IntegrationType['id']): Promise<{ teams: LinearTeamType[] }> {
             return await new ApiRequest().integrationLinearTeams(id).get()
         },
-        async githubRepositories(
-            id: IntegrationType['id'],
-            params?: { limit?: number; offset?: number; search?: string }
-        ): Promise<GitHubReposResponseApi> {
-            return await new ApiRequest().integrationGitHubRepositories(id).withQueryString(params).get()
-        },
         async githubBranches(
             id: IntegrationType['id'],
             params: { repo: string; limit?: number; offset?: number; search?: string }
@@ -6778,6 +6793,9 @@ const api = {
     async get<T = any>(url: string, options?: ApiMethodOptions): Promise<T> {
         return await withRequestTiming(options, async (timing) => {
             const res = await api.getResponse(url, options, timing)
+            if (options?.blobForBinaryResponse && hasBinaryBody(res)) {
+                return await res.blob()
+            }
             return await getJSONFromSuccessResponse(res, 'GET', url, timing, options?.parseJSON)
         })
     },

@@ -99,4 +99,42 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "updatedAt": "Timestamp when the webhook was last updated.",
         },
     },
+    "users": {
+        "description": "A member of the Formbricks organization, with their organization role and team memberships. Self-hosted Formbricks only.",
+        "docs_url": "https://formbricks.com/docs/api-v2-reference/organizations-api--users/get-users",
+        "columns": {
+            "id": "Unique identifier of the user.",
+            "name": "Name of the user.",
+            "email": "Email address of the user.",
+            "role": "Role of the user in the organization: owner, manager, or member.",
+            "teams": "Names of the teams the user is a member of.",
+            "isActive": "Whether the user is active.",
+            "lastLoginAt": "Timestamp when the user last logged in.",
+            "createdAt": "Timestamp when the user was created.",
+            "updatedAt": "Timestamp when the user was last updated.",
+        },
+    },
+    "teams": {
+        "description": "A team in the Formbricks organization. Teams get access to workspaces through workspace teams.",
+        "docs_url": "https://formbricks.com/docs/api-v2-reference/organizations-api--teams/get-teams",
+        "columns": {
+            "id": "Unique identifier of the team.",
+            "name": "Name of the team.",
+            "organizationId": "Identifier of the organization the team belongs to.",
+            "createdAt": "Timestamp when the team was created.",
+            "updatedAt": "Timestamp when the team was last updated.",
+        },
+    },
+    "workspace_teams": {
+        "description": "The access a team has to a workspace. One row for each team and workspace pair.",
+        "docs_url": "https://formbricks.com/docs/api-v2-reference/organizations-api--workspace-teams/get-workspace-teams",
+        "columns": {
+            "workspaceId": "Identifier of the workspace.",
+            "projectId": "Deprecated alias of workspaceId.",
+            "teamId": "Identifier of the team.",
+            "permission": "Level of access the team has to the workspace: read, readWrite, or manage.",
+            "createdAt": "Timestamp when the team got access to the workspace.",
+            "updatedAt": "Timestamp when the access was last updated.",
+        },
+    },
 }

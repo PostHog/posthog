@@ -24,7 +24,7 @@ runs:
           id: cache-sqlx-cli
           timeout-minutes: 2
           continue-on-error: true
-          uses: actions/cache/restore@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+          uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
           with:
               # The cache version hashes this path string, and runner.temp differs between
               # GitHub Actions and Depot CI. A literal path lets both engines restore the entry master saves.
@@ -59,7 +59,7 @@ runs:
         - name: Save sqlx-cli binary to cache
           # `depot ci run` (event `api`) runs a local patch on the master ref, so it must not save.
           if: steps.cache-sqlx-cli.outputs.cache-hit != 'true' && github.ref == 'refs/heads/master' && github.event_name != 'api'
-          uses: actions/cache/save@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+          uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
           with:
               path: ~/.cache/sqlx-cli
               key: ${{ steps.cache-sqlx-cli.outputs.cache-primary-key }}

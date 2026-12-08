@@ -32,6 +32,7 @@ from products.replay_vision.backend.api.scanners.action_schemas import (
     InlineScanConfigSerializer,
 )
 from products.replay_vision.backend.consent import require_ai_consent
+from products.replay_vision.backend.facade.contracts import MAX_SESSION_ID_LENGTH
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_request import (
     ObservationRequestSource,
@@ -56,7 +57,6 @@ from products.replay_vision.backend.scanner_access import (
 )
 from products.replay_vision.backend.scanning import MAX_SESSIONS_PER_SCAN
 from products.replay_vision.backend.scout_writes import refuse_scout_scanner_scan
-from products.replay_vision.backend.session_limits import MAX_SESSION_ID_LENGTH
 from products.replay_vision.backend.temporal.types import ScannerResult
 
 logger = structlog.get_logger(__name__)

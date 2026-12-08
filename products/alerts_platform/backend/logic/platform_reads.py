@@ -11,7 +11,20 @@ from functools import reduce
 from typing import Any, cast
 from uuid import UUID
 
-from django.db.models import Case, Exists, FloatField, Max, OuterRef, Prefetch, Q, QuerySet, Subquery, Value, When
+from django.db.models import (
+    Case,
+    Count,
+    Exists,
+    FloatField,
+    Max,
+    OuterRef,
+    Prefetch,
+    Q,
+    QuerySet,
+    Subquery,
+    Value,
+    When,
+)
 from django.db.models.fields.json import KeyTransform, KeyTransformIn
 from django.db.models.functions import Coalesce
 
@@ -30,6 +43,8 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertConfigurationPage,
     PlatformAlertConfigurationView,
     PlatformAlertEvents,
+    PlatformAlertFacets,
+    PlatformAlertFacetValue,
     PlatformAlertHistory,
     PlatformAlertListHistory,
     PlatformAlertReader,
@@ -45,12 +60,24 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceKind,
 )
 from products.alerts_platform.backend.facade.enums import (
+    DeliveryPath,
     PlatformAlertCheckStatus,
+    PlatformAlertKind,
     PlatformAlertOwner,
     PlatformAlertState,
 )
-from products.alerts_platform.backend.logic import alert_destinations, platform_alert_events, source_configs
-from products.alerts_platform.backend.models import PlatformAlert, PlatformAlertConfiguration, PlatformAlertThread
+from products.alerts_platform.backend.logic import (
+    alert_destinations,
+    managed_clients,
+    platform_alert_events,
+    source_configs,
+)
+from products.alerts_platform.backend.models import (
+    PlatformAlert,
+    PlatformAlertConfiguration,
+    PlatformAlertDeliveryPath,
+    PlatformAlertThread,
+)
 
 
 def instance_view(alert: PlatformAlert, configuration: PlatformAlertConfiguration) -> PlatformAlertSnapshot:
@@ -84,6 +111,7 @@ def _configuration_view(configuration: PlatformAlertConfiguration) -> PlatformAl
         name=configuration.name,
         enabled=configuration.enabled,
         source_kind=configuration.source_kind,
+        alert_kind=configuration.alert_kind,
         source_config=configuration.source_config,
         check_interval_minutes=configuration.check_interval_minutes,
         recurrence_unit=configuration.recurrence_unit,
@@ -91,6 +119,7 @@ def _configuration_view(configuration: PlatformAlertConfiguration) -> PlatformAl
         evaluation_periods=configuration.evaluation_periods,
         datapoints_to_alarm=configuration.datapoints_to_alarm,
         cooldown_minutes=configuration.cooldown_minutes,
+        send_resolved=configuration.send_resolved,
         schedule_restriction=configuration.schedule_restriction,
         next_check_at=configuration.next_check_at,
         consecutive_failures=configuration.consecutive_failures,
@@ -108,6 +137,7 @@ def _configuration_view(configuration: PlatformAlertConfiguration) -> PlatformAl
         annotations=configuration.annotations,
         created_by_id=configuration.created_by_id,
         first_enabled_at=configuration.first_enabled_at,
+        managed_via=managed_clients.managed_via_of(configuration.managed_via),
     )
 
 
@@ -159,6 +189,22 @@ def _viewable_objects(
         watched_in = Q(KeyTransformIn(KeyTransform(key, "source_config"), list(allowed))) if allowed else Q(pk__in=[])
         viewable &= ~Q(source_kind=source_kind) | watched_in
     return viewable
+
+
+def configuration_facets(
+    *, team_id: int, source_kinds: Sequence[str], reader: PlatformAlertReader | None = None
+) -> PlatformAlertFacets:
+    """The count of readable configurations for each value the list filters on."""
+    kinds = dict(
+        _readable(team_id, source_kinds, Q(), reader)
+        .prefetch_related(None)
+        .order_by()
+        .values_list("source_kind")
+        .annotate(count=Count("pk"))
+    )
+    return PlatformAlertFacets(
+        source_kinds=tuple(PlatformAlertFacetValue(value=kind, count=kinds[kind]) for kind in sorted(kinds))
+    )
 
 
 def list_configurations(
@@ -226,10 +272,12 @@ def owned_copies_by_legacy_id(
 def native_configuration_keys(
     *, team_id: int, source_kind: str, created_by_uuid: UUID | None = None
 ) -> tuple[tuple[datetime, UUID], ...]:
-    """`(created_at, id)` of every configuration of a kind with no source row, newest first, without
-    loading the rest of each row. With `created_by_uuid`, only the ones that user created."""
+    """`(created_at, id)` of every threshold configuration of a kind with no source row, newest first,
+    without loading the rest of each row. With `created_by_uuid`, only the ones that user created.
+
+    A source's own API reads these as its alerts, and an appearance alert has no shape there."""
     rows = PlatformAlertConfiguration.objects.for_team(team_id, canonical=True).filter(
-        source_kind=source_kind, legacy_configuration_id__isnull=True
+        source_kind=source_kind, legacy_configuration_id__isnull=True, alert_kind=PlatformAlertKind.THRESHOLD
     )
     if created_by_uuid is not None:
         rows = rows.filter(created_by__uuid=created_by_uuid)
@@ -311,13 +359,15 @@ def native_configuration_matches(
     source_config_contains: Mapping[str, Any] | None = None,
     created_by_id: int | None = None,
 ) -> tuple[NativeConfigurationMatch, ...]:
-    """Every configuration of a kind with no source row, and with `owned_copies` also the copies the
+    """Every threshold configuration of a kind with no source row, and with `owned_copies` also the copies the
     platform owns, or with `search` only the ones whose name matches it, both tiers included. A source
     decides the tiers across its own rows and these."""
     wanted = Q(legacy_configuration_id__isnull=True)
     if owned_copies:
         wanted |= Q(owner=PlatformAlertOwner.PLATFORM)
-    rows = PlatformAlertConfiguration.objects.for_team(team_id, canonical=True).filter(wanted, source_kind=source_kind)
+    rows = PlatformAlertConfiguration.objects.for_team(team_id, canonical=True).filter(
+        wanted, source_kind=source_kind, alert_kind=PlatformAlertKind.THRESHOLD
+    )
     if source_config_contains:
         rows = rows.filter(source_config__contains=dict(source_config_contains))
     if created_by_id is not None:
@@ -436,6 +486,7 @@ def enabled_native_configurations(
         team_id__in=list(team_ids),
         source_kind=source_kind,
         enabled=True,
+        alert_kind=PlatformAlertKind.THRESHOLD,
     )
     if created_by_id is not None:
         rows = rows.filter(created_by_id=created_by_id)
@@ -569,18 +620,20 @@ def count_configurations(
     exclude_id: UUID | None = None,
     source_config_contains: Mapping[str, Any] | None = None,
     held_only: bool = False,
+    alert_kind: PlatformAlertKind = PlatformAlertKind.THRESHOLD,
 ) -> int:
     """How many alerts of a kind a team has on the platform, whoever owns them. With `held_only`, only
     the ones with no source row and the copies the platform owns. With
     `exclude_id`, the alert an edit is checked for is left out, by its platform id or a copy's source
-    row id. With `source_config_contains`, only the ones whose `source_config` holds that object."""
+    row id. With `source_config_contains`, only the ones whose `source_config` holds that object. Only
+    `alert_kind` alerts count, so a source's caps never count another kind's alerts."""
     configurations = _configurations_matching(
         team_id=team_id,
         source_kind=source_kind,
         enabled_only=enabled_only,
         check_interval_minutes=check_interval_minutes,
         source_config_contains=source_config_contains,
-    )
+    ).filter(alert_kind=alert_kind)
     if exclude_id is not None:
         configurations = configurations.exclude(Q(id=exclude_id) | Q(legacy_configuration_id=exclude_id))
     if held_only:
@@ -690,6 +743,26 @@ def legacy_events_emitted_since(*, team_id: int, public_id: UUID, since: datetim
     )
 
 
+def firing_delivers_through_hog_functions(*, team_id: int, public_id: UUID) -> bool:
+    """Whether a firing the alert is in now stored the HogFunction path when it started."""
+    current_firing = PlatformAlert.objects.for_team(team_id).filter(
+        configuration=OuterRef("configuration"),
+        grouping_key=OuterRef("grouping_key"),
+        firing_started_at=OuterRef("episode_started_at"),
+    )
+    return (
+        PlatformAlertDeliveryPath.objects.for_team(team_id)
+        .filter(
+            configuration__in=PlatformAlertConfiguration.objects.for_team(team_id).filter(
+                PlatformAlertConfiguration.with_destination_alert_ids([public_id])
+            ),
+            path=DeliveryPath.HOG_FUNCTION,
+        )
+        .filter(Exists(current_firing))
+        .exists()
+    )
+
+
 def runtime_by_public_id(*, team_id: int, public_ids: Collection[UUID]) -> dict[UUID, PlatformAlertRuntime]:
     """The runtime state of each named alert the platform owns, keyed by its public id, in one query.
 
@@ -725,6 +798,8 @@ def runtime_by_public_id(*, team_id: int, public_ids: Collection[UUID]) -> dict[
             "grouping",
             "labels",
             "annotations",
+            "send_resolved",
+            "managed_via",
         )
     )
     return {
@@ -743,8 +818,10 @@ def runtime_by_public_id(*, team_id: int, public_ids: Collection[UUID]) -> dict[
             grouping=Grouping.from_stored(grouping),
             labels=labels,
             annotations=annotations,
+            send_resolved=send_resolved,
+            managed_via=managed_clients.managed_via_of(managed_via),
         )
-        for public_id, state, check_status, last_notified_at, consecutive_failures, next_check_at, grouping, labels, annotations in rows
+        for public_id, state, check_status, last_notified_at, consecutive_failures, next_check_at, grouping, labels, annotations, send_resolved, managed_via in rows
     }
 
 

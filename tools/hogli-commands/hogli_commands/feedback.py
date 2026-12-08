@@ -21,7 +21,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 import click
-import requests
 from hogli import telemetry
 from hogli.hooks import telemetry_property_hooks
 from hogli.manifest import get_manifest
@@ -106,24 +105,27 @@ def _send(message: str, category: str | None, context: dict[str, Any]) -> tuple[
     if not api_key:
         return False, "no telemetry API key configured, so there is nowhere to send feedback"
 
-    # context first, then the command's invariants, so no context key can override
-    # the anonymity flag or the message.
-    props: dict[str, Any] = {**context, "$process_person_profile": False, "message": message}
+    # context first, then the message, so no context key can replace it.
+    props: dict[str, Any] = {**context, "message": message}
     if category:
         props["category"] = category
 
     entry = {
         "event": _EVENT,
+        "uuid": str(uuid.uuid4()),
         "distinct_id": _distinct_id(),
         "properties": props,
-        "timestamp": datetime.now(UTC).isoformat(),
+        "options": telemetry.ANONYMOUS_OPTIONS,
+        "timestamp": datetime.now(UTC).isoformat(timespec="milliseconds"),
     }
     try:
-        resp = requests.post(f"{host}/batch/", json={"api_key": api_key, "batch": [entry]}, timeout=10)
+        resp = telemetry.post_events(host, api_key, [entry], timeout=10)
         resp.raise_for_status()
-        return True, ""
     except Exception as exc:
-        return False, str(exc)
+        return False, telemetry.printable(str(exc))
+    if rejected := telemetry.not_stored(resp, [entry["uuid"]]):
+        return False, f"capture did not store it: {rejected[0]}"
+    return True, ""
 
 
 @click.command(name="devex:feedback")

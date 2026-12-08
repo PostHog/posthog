@@ -7,7 +7,7 @@ def get_service_url(service: str = "proxy") -> str:
     """Get the URL for a service."""
     service_urls = {
         "proxy": "http://localhost:8010",
-        "s3": "http://localhost:8333",
+        "s3": "http://localhost:19000",
         "clickhouse": "http://localhost:8123",
     }
 

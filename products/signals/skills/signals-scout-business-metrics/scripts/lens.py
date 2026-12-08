@@ -24,7 +24,12 @@ Modes (request `mode`):
     under a bar of 20% or twice the series' usual swing; drift = the last 3 periods vs the 3
     before, trend-adjusted, at 10% or one and a half times the swing. `long_trend` marks a move
     that continues a visible run; `seasonal_match` marks a period move the same period a year
-    earlier also made.
+    earlier also made. `continuing_since` marks a level shift that began in one of the 2 periods
+    before the latest: the step lens then holds the latest period to the previous period grown at
+    the trend (keeping the stale expectation as `expected_before_onset`). The drift lens does not
+    pass on a step inside its current window, and builds its expectation from the base periods
+    after a step that splits its base; either way it names that step's period as its
+    `continuing_since`.
 
       Invented example, monthly: the 6 prior months are 980, 1,050, 1,120, 1,210, 1,280 and 1,370,
       so the changes are +7%, +7%, +8%, +6% and +7%, growth 7%, swing 7%, bar 20%, level 1,280
@@ -261,6 +266,83 @@ def _seasonal_match(series: list[tuple[date, float]], grain: str, value: float) 
     return (current_change > 0) == (year_ago_change > 0) and abs(year_ago_change) >= abs(current_change) / 2
 
 
+def _period_expectation(base: list[float], value: float, rate: bool) -> dict:
+    """The trend expectation for the period after `base`, its bar, and whether `value` breaks it."""
+    changes = [base[i] / base[i - 1] - 1 for i in range(1, len(base))]
+    growth = _median(changes)
+    swing = _median([abs(c) for c in changes])
+    level = _median(base[-3:])
+    expected = level * (1 + growth) ** 2
+    deviation = value / expected - 1 if expected else 0.0
+    bar = max(RATE_PERIOD_BAR if rate else PERIOD_BAR, STEP_SWING_FACTOR * swing)
+    trend_bar = bar if rate else PERIOD_BAR
+    recent = changes[-3:]
+    long_trend = len(recent) == 3 and all((c >= trend_bar) if deviation > 0 else (c <= -trend_bar) for c in recent)
+    return {
+        "growth": growth,
+        "swing": swing,
+        "level": level,
+        "expected": expected,
+        "deviation": deviation,
+        "bar": bar,
+        "long_trend": long_trend,
+        "moved": abs(deviation) >= bar and not long_trend,
+    }
+
+
+def _prior_steps(grain: str, series: list[tuple[date, float]], rate: bool) -> list[tuple[date, float]]:
+    """The step-lens verdict of each of the 5 periods before the latest, newest first.
+
+    Each pair is the period and its deviation when the step lens moved on it, else 0.0. The walk
+    stops at the first period without enough history.
+    """
+    n_base = BASE_PERIODS[grain]
+    steps = []
+    for back in range(1, 6):
+        prior = series[:-back]
+        base = [v for _, v in prior[-1 - n_base : -1]]
+        if len(base) < 4 or any(b <= 0 for b in base):
+            break
+        check = _period_expectation(base, prior[-1][1], rate)
+        steps.append((prior[-1][0], check["deviation"] if check["moved"] else 0.0))
+    return steps
+
+
+def _same_way(deviation: float, direction: float) -> bool:
+    return deviation != 0 and (deviation > 0) == (direction > 0)
+
+
+def _onset(steps: list[tuple[date, float]], direction: float) -> date | None:
+    """The earliest of the 2 periods just before the latest that already stepped the same way, in a row.
+
+    The level is the median of the 3 prior periods, so it lags a step by up to 2 periods: without
+    this, a level shift reads as a fresh move in each period that follows it.
+    """
+    onset = None
+    for day, deviation in steps[:2]:
+        if not _same_way(deviation, direction):
+            break
+        onset = day
+    return onset
+
+
+def _run_start(steps: list[tuple[date, float]], direction: float, since: date) -> date | None:
+    """The first period of the newest run of same-way steps on or after `since`.
+
+    A step flags the 1 or 2 periods after it too, while the median catches up, so the run's
+    first period is where the level changed.
+    """
+    start = None
+    for day, deviation in steps:
+        if day < since:
+            break
+        if _same_way(deviation, direction):
+            start = day
+        elif start is not None:
+            break
+    return start
+
+
 def judge_period(
     grain: str, series: list[tuple[date, float]], counts: dict[date, float] | None, rate: bool = False
 ) -> dict:
@@ -273,16 +355,17 @@ def judge_period(
         return {**result, **_insufficient(f"{len(base)} positive base periods, 4 needed")}
     base_days = [d for d, _ in base_rows]
 
-    changes = [base[i] / base[i - 1] - 1 for i in range(1, len(base))]
-    growth = _median(changes)
-    swing = _median([abs(c) for c in changes])
-    level = _median(base[-3:])
-    expected = level * (1 + growth) ** 2
-    deviation = value / expected - 1 if expected else 0.0
-    bar = max(RATE_PERIOD_BAR if rate else PERIOD_BAR, STEP_SWING_FACTOR * swing)
-    trend_bar = bar if rate else PERIOD_BAR
-    recent = changes[-3:]
-    long_trend = len(recent) == 3 and all((c >= trend_bar) if deviation > 0 else (c <= -trend_bar) for c in recent)
+    trend = _period_expectation(base, value, rate)
+    growth, swing, level, bar = trend["growth"], trend["swing"], trend["level"], trend["bar"]
+    expected, deviation, long_trend = trend["expected"], trend["deviation"], trend["long_trend"]
+    prior_steps = _prior_steps(grain, series, rate)
+    onset = _onset(prior_steps, deviation) if trend["moved"] else None
+    onset_fields: dict = {}
+    if onset is not None:
+        # The step already happened: hold the latest period to the new level, not to the stale median.
+        onset_fields = {"continuing_since": onset.isoformat(), "expected_before_onset": round(expected, 2)}
+        expected = base[-1] * (1 + growth)
+        deviation = value / expected - 1 if expected else 0.0
     step_pass = abs(deviation) >= bar and not long_trend and _floor_ok(counts, period, base_days)
     step = _lens(
         value,
@@ -296,6 +379,7 @@ def judge_period(
         long_trend=long_trend,
         seasonal_match=_seasonal_match(series, grain, value),
         windows={"cur": _window(period, period, grain), "base": _window(base_days[-3], base_days[-1], grain)},
+        **onset_fields,
     )
 
     # Period drift: the last 3 periods against the 3 before, grown at the trend for 3 periods, so a
@@ -305,6 +389,23 @@ def judge_period(
         last3_avg = (sum(base[-2:]) + value) / 3
         expected_avg = (sum(base[-5:-2]) / 3) * (1 + growth) ** 3
         drift_deviation = last3_avg / expected_avg - 1 if expected_avg else 0.0
+        # A step that splits the drift windows reads as a slide. Inside the current window the step
+        # lens owns it; inside the base, only the base periods after it set the expectation. A step at
+        # the base's first period leaves a base that is all one level, so the drift stands as it is.
+        step_onset = _run_start(prior_steps, drift_deviation, since=base_days[-5])
+        onset_fields: dict = {}
+        if step_onset is not None and step_onset > base_days[-5]:
+            onset_fields = {"continuing_since": step_onset.isoformat()}
+            if step_onset >= base_days[-2]:
+                drift_deviation = 0.0
+            else:
+                onset_fields["expected_before_onset"] = round(expected_avg, 2)
+                position = {day: i for i, (day, _) in enumerate(series)}
+                after = [(position[day], v) for day, v in base_rows if step_onset <= day <= base_days[-3]]
+                after_avg = sum(v for _, v in after) / len(after)
+                periods_ahead = (len(series) - 2) - sum(i for i, _ in after) / len(after)
+                expected_avg = after_avg * (1 + growth) ** periods_ahead
+                drift_deviation = last3_avg / expected_avg - 1 if expected_avg else 0.0
         drift_pass = abs(drift_deviation) >= drift_bar and _floor_ok(counts, period, base_days)
         drift = _lens(
             last3_avg,
@@ -316,6 +417,7 @@ def judge_period(
                 "cur": _window(base_days[-2], period, grain),
                 "base": _window(base_days[-5], base_days[-3], grain),
             },
+            **onset_fields,
         )
     else:
         drift = _insufficient("fewer than 6 periods for the drift lens")

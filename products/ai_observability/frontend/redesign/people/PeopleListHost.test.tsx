@@ -108,7 +108,8 @@ describe('PeopleListHost', () => {
 
         const view = renderHost()
 
-        await view.findByText('Link traces to people')
+        await view.findByText('See who uses your AI')
+        expect(attr(view, 'ai-observability-people-setup-docs').getAttribute('target')).toBe('_blank')
         expect(attr(view, 'ai-observability-people-setup-traces').getAttribute('href')).toContain(
             urls.aiObservabilityTraces()
         )

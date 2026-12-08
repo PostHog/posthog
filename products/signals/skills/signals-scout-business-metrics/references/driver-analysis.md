@@ -4,6 +4,7 @@ The recipes below use placeholders: `<table>`, `<ts>` (the time column), `<measu
 Run every query with `execute-sql`, one at a time, and count each call, and each `data-catalog-metric-run`, against the run's budget of 40.
 Every query here reads a bounded, absolute window and only the columns it names.
 Never widen a window past the grain's cap, and never drop the time predicate.
+Wrap every per-window `sumIf` in `COALESCE(..., 0)` when the result is compared or filtered: on a nullable column, an entity with no row in a window sums to null, and a filter such as `prev_value <= 0` then drops it without an error.
 
 ## Contents
 
@@ -220,6 +221,15 @@ A latest month of 1,880 is 28% above expected: a candidate.
 For a monthly measure with 13 closed months (a quarterly one with 5 quarters), the script also compares with the same period a year earlier (against its neighbour) and sets `seasonal_match` when that period moved the same way by at least half as much: say so in the report and give the finding lower priority, because the move may be the calendar.
 A measure whose changes already ran at 20% or more in the same direction in each of the 3 prior periods is a long trend, not a new move.
 
+The `level` is a median of 3 periods, so it lags a step by up to 2 periods, and without a check a level shift reads as a fresh move in each period after it.
+When the latest period moves and 1 or 2 periods right before it already moved the same way, the script sets `continuing_since` to the earliest of them, keeps the median-based expectation as `expected_before_onset`, and judges the latest period against `previous × (1 + g)` instead.
+Invented example, a quarterly count: 112, 116, then a step to 230, then 240.
+Against the median the latest quarter reads +92%; against the new level it is within, `continuing_since` naming the quarter of the step.
+The drift lens treats a step by where it falls, and names its period as `continuing_since` when it changes the verdict.
+A step inside the current window is the step lens's finding, so the drift does not pass on it.
+A step that splits the base leaves the expectation to the base periods after it, so a later rise on top of the new level still reads as drift.
+A step at the base's first period leaves a base that is all one level, so the drift stands as computed.
+
 ### Period drift lens (weekly, monthly, quarterly)
 
 A rate that slides 4% a month never clears the step bar and still loses a fifth of its value in a quarter, so the script also scores the drift:
@@ -323,6 +333,42 @@ These are the same words `decompose` uses, so `bm_driver_verdict` takes the scri
 Name an entity in the report by the identifier the table carries; do not look up a person's name or email to decorate it.
 For a churn or contraction measure, run it before profiling: losing a few large accounts is the common cause, and profiling cannot find it.
 
+### A bridge flow
+
+A bridge flow (new, expansion, contraction, churn) is not a column: the metric computes it per entity from each period-end value against the previous period-end value, so the query above cannot read it.
+Compute each entity's flow in every period of both comparison windows, each from its own pair of period ends, and attribute the difference: an entity whose flow fell to zero carries a drop as surely as one whose flow appeared carries a rise.
+Write the flow's per-entity rule from the metric's own SQL (read it off `metric-describe`) as `<flow>(prev, cur)`, one flow at a time, for example `if(prev <= 0 AND cur > 0, cur, 0)` for new or `if(prev > 0 AND cur > 0 AND cur < prev, prev - cur, 0)` for contraction.
+For the step lens windows (the latest period against the 3 before it) that takes 5 period ends, `<e0>` (the end before the first base period) to `<e4>` (the latest period's end); the drift windows take 7, in the same pattern:
+
+```sql
+SELECT entity,
+       <flow>(v3, v4) AS cur,
+       (<flow>(v0, v1) + <flow>(v1, v2) + <flow>(v2, v3)) / 3 AS base,
+       cur - base AS delta
+FROM (
+    SELECT <entity> AS entity,
+           COALESCE(sumIf(<measure_column>, <ts> = '<e0>'), 0) AS v0,
+           COALESCE(sumIf(<measure_column>, <ts> = '<e1>'), 0) AS v1,
+           COALESCE(sumIf(<measure_column>, <ts> = '<e2>'), 0) AS v2,
+           COALESCE(sumIf(<measure_column>, <ts> = '<e3>'), 0) AS v3,
+           COALESCE(sumIf(<measure_column>, <ts> = '<e4>'), 0) AS v4
+    FROM <table>
+    WHERE <ts> IN ('<e0>', '<e1>', '<e2>', '<e3>', '<e4>')
+    GROUP BY entity
+)
+WHERE cur != 0 OR base != 0
+ORDER BY abs(delta) DESC
+LIMIT 20
+```
+
+An entity with no row at a period end is a zero there, which is why every sum carries `COALESCE`: without it, every first-time entity drops out of a new flow.
+Feed `concentrate` each entity's `cur` and `base`, and take `total_cur` and `total_base` from the metric's own rows: the flow in the latest period, and its average over the base periods.
+The verdict then reads which entities carry the change in the flow, including one whose contribution disappeared.
+
+For a **new** flow, also ask whether it is new: an entity that had a value before the previous period end and was at zero there returned, it did not arrive.
+Count each entity's earlier periods with a value, `countIf(<ts> < '<previous period end>' AND <measure_column> > 0)`, inside the 13-period window.
+When returning entities carry most of the move, the move comes from how the metric classifies a gap at a period end (a billing pause, an invoice timing), which is a definition question for the metric's owner, not new demand: say so instead of reporting growth.
+
 ## Reading the result
 
 | Shape                                                           | Meaning                                                                                                                                                                                           |
@@ -333,7 +379,7 @@ For a churn or contraction measure, run it before profiling: losing a few large 
 | Ratio: the rate effect is larger                                | The segment itself performs differently. The stronger finding.                                                                                                                                    |
 | Two dimensions both explain the move                            | They are probably the same segment (for example, a currency and a country). Report the more specific one and mention the other.                                                                   |
 | Segments pull both ways (`offsetting`)                          | The net move understates what happened: one segment drove it while another masked part of it. Name both; the one pushing with the move is the finding, the one pulling against it is the context. |
-| No dimension passes                                             | Remember the move. Check it again next run.                                                                                                                                                       |
+| No dimension passes                                             | Remember the move on the watchlist. Re-read it only when a hint, a dimension or new rows arrive; with none of those, a second attempt ends the same way.                                          |
 
 The script returns `offsetting` when the segments' deltas carry both signs and the net move is under half their gross sum.
 Invented example: a sign-up conversion rate falls 1.6 points; a new low-converting channel grew to 15% of sign-ups (pushing the rate down 4.9 points of mix) while the main channel's own rate rose 1.6 points (pulling it back up).

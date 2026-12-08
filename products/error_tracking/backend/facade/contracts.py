@@ -211,6 +211,22 @@ class IssueTagColor(LabeledStrEnum):
     PURPLE = "purple"
 
 
+class IssueTagRuleKind(LabeledStrEnum):
+    # Each label says when a rule of the kind applies its tag. The labels must differ from those of the model's
+    # Kind choices: the OpenAPI schema names an enum after its class only when no other class has the same
+    # (value, label) pairs.
+    PROPERTY = "property", "Properties match"
+    DECISION_MODEL = "decision_model", "Decision model says yes"
+
+
+class DecisionModelRuleAvailability(LabeledStrEnum):
+    """Whether a project can create decision model tag rules."""
+
+    AVAILABLE = "available"
+    AI_DATA_PROCESSING_NOT_APPROVED = "ai_data_processing_not_approved", "AI data processing not approved"
+    UNAVAILABLE = "unavailable"
+
+
 @dataclass(frozen=True)
 class ErrorTrackingIssueTagDefinition:
     key: str
@@ -299,6 +315,7 @@ class ErrorTrackingSettings:
     per_issue_rate_limit_bucket_size_minutes: int | None
     ai_issue_summaries_enabled: bool
     ingestion_enabled: bool
+    auto_resolve_after_days: int | None
 
 
 @dataclass(frozen=True)
@@ -400,12 +417,22 @@ class ErrorTrackingIssueTagRule:
     label: str
     description: str
     color: IssueTagColor | None
+    kind: IssueTagRuleKind
+    # The yes/no question of a decision model rule. Empty for a property rule.
+    question: str
+    # An empty filter group for a decision model rule.
     filters: dict
     version: int
     order_key: int
     disabled_data: dict | None
     created_at: datetime
     updated_at: datetime
+
+
+@dataclass(frozen=True)
+class ErrorTrackingIssueTagRuleList:
+    results: list[ErrorTrackingIssueTagRule]
+    decision_model_rule_availability: DecisionModelRuleAvailability
 
 
 @dataclass(frozen=True)
@@ -558,6 +585,33 @@ class MissingSymbolsExamples:
     # False when the exception lookup failed, so the issues and examples are unknown rather than absent.
     exceptions_loaded: bool
     results: list[MissingSymbolsExample]
+
+
+@dataclass(frozen=True)
+class FrameMissingSymbols:
+    """A stack frame that stays minified or unsymbolicated until its symbols are uploaded."""
+
+    # In the `hash/part` form that events use for frame IDs.
+    raw_id: str
+    platform: SymbolsPlatform
+    reason: MissingSymbolsReason
+
+
+@dataclass(frozen=True)
+class MissingSymbolsReasonCount:
+    reason: MissingSymbolsReason
+    platform: SymbolsPlatform
+    frames: int
+
+
+@dataclass(frozen=True)
+class StackTraceMissingSymbols:
+    """The in-app frames of one event that stay minified or unsymbolicated until symbols are uploaded."""
+
+    frames: int
+    in_app_frames: int
+    # Most frames first.
+    reasons: list[MissingSymbolsReasonCount]
 
 
 @dataclass(frozen=True)

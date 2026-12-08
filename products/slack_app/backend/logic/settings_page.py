@@ -3,14 +3,18 @@
 Who may change what:
 - Personal settings: the person, for the Slack user they linked in this workspace.
 - Workspace settings: the person who last connected Slack, a Slack admin or owner they linked, or a project admin.
-- Channel settings: anyone who can open the project.
+- Channel settings: anyone who can open the project. The question mode overrides each person's own choice, so only
+  people who are a project admin, or who connected Slack, in every project of the organization in this workspace can
+  change it. On a channel with a mode that answers, the same people change the task instructions, because the
+  classifier reads them to decide which messages to pick up.
 """
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 from uuid import UUID
 
+from django.db import transaction
 from django.db.models import Q
 
 from posthog.models import User
@@ -32,10 +36,7 @@ from products.slack_app.backend.facade.types import (
     SlackWorkspaceSettings,
     WorkspaceSettingsError,
 )
-from products.slack_app.backend.feature_flags import (
-    is_slack_app_byos_enabled,
-    is_slack_app_chatgpt_apps_setting_enabled,
-)
+from products.slack_app.backend.feature_flags import is_slack_app_byos_enabled
 from products.slack_app.backend.logic.feature_tips.state import parse_state, set_tips_enabled
 from products.slack_app.backend.logic.workspace_setup import is_installer_or_project_admin, is_linked_slack_admin
 from products.slack_app.backend.models import (
@@ -229,11 +230,8 @@ def _personal_settings(
 def _chatgpt_plan_runs_slack_tasks(integration: WorkspaceIntegration, user: User) -> bool:
     from products.tasks.backend.facade import api as tasks_facade  # noqa: PLC0415 — keeps tasks off this import path
 
-    # The plan check reads one row, so it runs before the two flag calls.
-    return (
-        tasks_facade.can_bill_plan_unattended(user, "codex")
-        and is_slack_app_chatgpt_apps_setting_enabled(integration, user.distinct_id)
-        and is_slack_app_byos_enabled(integration, user.distinct_id)
+    return tasks_facade.can_bill_plan_unattended(user, "codex") and is_slack_app_byos_enabled(
+        integration, user.distinct_id
     )
 
 
@@ -459,6 +457,80 @@ def list_channel_settings(integration: WorkspaceIntegration) -> tuple[SlackChann
     return tuple(_channel_settings(row, approvals.get(row.slack_channel_id)) for row in rows)
 
 
+# Modes that answer untagged messages. With one of these, the channel replaces each author's own choice.
+_ANSWERING_MODES = frozenset({UntaggedFollowupMode.AUTO.value, UntaggedFollowupMode.ASK.value})
+
+
+def _can_change_question_mode(integration: WorkspaceIntegration, user: User) -> bool:
+    """The channel row covers every project of the organization in this workspace, so the person needs the right in
+    each of them, as ``_can_change_workspace_row`` does across organizations."""
+    organization_id = _organization_id(integration)
+    return all(
+        is_installer_or_project_admin(candidate, user)
+        for candidate in workspace_integrations(_workspace_id(integration))
+        if candidate.team.organization_id == organization_id
+    )
+
+
+def _check_protected_channel_changes(
+    integration: WorkspaceIntegration,
+    user: User,
+    *,
+    stored: Mapping[str, object],
+    task_instructions: str | None,
+    untagged_question_mode: str | None,
+    from_agent_task: bool,
+) -> None:
+    instructions_changed = task_instructions != stored["task_instructions"]
+    mode_changed = untagged_question_mode != stored["untagged_question_mode"]
+    # Every later task in the channel follows the instructions, so a task must not change them: text that a task
+    # read would otherwise become a standing instruction for other people's tasks.
+    if from_agent_task and instructions_changed:
+        raise SlackSettingsInvalid("Change the task instructions in PostHog. A task can't change them.")
+    # The same rule as the instructions: text that a task read must not turn on answers to everyone's messages.
+    if from_agent_task and mode_changed:
+        raise SlackSettingsInvalid(
+            "Change how PostHog answers questions in PostHog. A task cannot change this setting."
+        )
+    answering = untagged_question_mode in _ANSWERING_MODES or stored["untagged_question_mode"] in _ANSWERING_MODES
+    if (mode_changed or (instructions_changed and answering)) and not _can_change_question_mode(integration, user):
+        raise WorkspaceSettingsError(
+            "Only a project admin or the person who connected Slack can change how PostHog answers questions "
+            "in a channel. In a channel that answers questions, only they can change the task instructions."
+        )
+
+
+def _save_channel_row(user: User, lookup: dict[str, Any], settings: dict[str, str | None]) -> SlackChannelSettings:
+    """Write the settings, or remove the row when every setting is clear."""
+    slack_workspace_id, slack_channel_id = lookup["slack_workspace_id"], lookup["slack_channel_id"]
+    approval = _approvals(slack_workspace_id, [slack_channel_id]).get(slack_channel_id)
+    if all(value is None for value in settings.values()):
+        SlackChannelSettingsRow.objects.filter(**lookup).delete()
+        return SlackChannelSettings(
+            slack_channel_id=slack_channel_id,
+            default_integration_id=None,
+            default_repository=None,
+            untagged_question_mode=None,
+            task_instructions=None,
+            updated_by_name=None,
+            updated_at=None,
+            approved_at=approval.approved_at if approval else None,
+            approved_by_name=_approver_name(approval),
+        )
+    if (
+        not SlackChannelSettingsRow.objects.filter(**lookup).exists()
+        and SlackChannelSettingsRow.objects.filter(
+            slack_workspace_id=slack_workspace_id, organization_id=lookup["organization_id"]
+        ).count()
+        >= MAX_CHANNEL_SETTINGS
+    ):
+        raise SlackSettingsInvalid(
+            f"Up to {MAX_CHANNEL_SETTINGS} channels can have their own settings. Remove one to add another."
+        )
+    row, _ = SlackChannelSettingsRow.objects.update_or_create(**lookup, defaults={**settings, "updated_by": user})
+    return _channel_settings(row, approval)
+
+
 def update_channel_settings(
     integration: WorkspaceIntegration,
     user: User,
@@ -499,44 +571,24 @@ def update_channel_settings(
         "slack_channel_id": slack_channel_id,
         "organization_id": organization_id,
     }
-    # Every later task in the channel follows the instructions, so a task must not change them: text that a task
-    # read would otherwise become a standing instruction for other people's tasks.
-    if (
-        from_agent_task
-        and instructions
-        != SlackChannelSettingsRow.objects.filter(**lookup).values_list("task_instructions", flat=True).first()
-    ):
-        raise SlackSettingsInvalid("Change the task instructions in PostHog. A task can't change them.")
-    approval = _approvals(slack_workspace_id, [slack_channel_id]).get(slack_channel_id)
-    if all(value is None for value in settings.values()):
-        SlackChannelSettingsRow.objects.filter(**lookup).delete()
-        result = SlackChannelSettings(
-            slack_channel_id=slack_channel_id,
-            default_integration_id=None,
-            default_repository=None,
-            untagged_question_mode=None,
-            task_instructions=None,
-            updated_by_name=None,
-            updated_at=None,
-            approved_at=approval.approved_at if approval else None,
-            approved_by_name=_approver_name(approval),
+    # The lock holds the checked values until the write, so a member's save cannot undo an admin's change made
+    # between the check and the write.
+    with transaction.atomic():
+        stored = (
+            SlackChannelSettingsRow.objects.select_for_update()
+            .filter(**lookup)
+            .values("task_instructions", "untagged_question_mode")
+            .first()
         )
-    else:
-        if (
-            not SlackChannelSettingsRow.objects.filter(**lookup).exists()
-            and SlackChannelSettingsRow.objects.filter(
-                slack_workspace_id=slack_workspace_id, organization_id=organization_id
-            ).count()
-            >= MAX_CHANNEL_SETTINGS
-        ):
-            raise SlackSettingsInvalid(
-                f"Up to {MAX_CHANNEL_SETTINGS} channels can have their own settings. Remove one to add another."
-            )
-        row, _ = SlackChannelSettingsRow.objects.update_or_create(
-            **lookup,
-            defaults={**settings, "updated_by": user},
+        _check_protected_channel_changes(
+            integration,
+            user,
+            stored=stored or {"task_instructions": None, "untagged_question_mode": None},
+            task_instructions=instructions,
+            untagged_question_mode=settings["untagged_question_mode"],
+            from_agent_task=from_agent_task,
         )
-        result = _channel_settings(row, approval)
+        result = _save_channel_row(user, lookup, settings)
     _capture_change(
         integration,
         user,

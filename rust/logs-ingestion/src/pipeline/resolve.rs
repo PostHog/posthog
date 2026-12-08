@@ -62,6 +62,7 @@ struct TransformStage {
     transformer: Arc<dyn LogsTransformer>,
     team_id: i64,
     batch_budget: Option<Arc<TransformationBatchBudget>>,
+    about_internal_logs: bool,
 }
 
 #[async_trait]
@@ -76,7 +77,12 @@ impl FilterStage for TransformStage {
         _batch: &BatchContext,
     ) -> anyhow::Result<FilterResult> {
         self.transformer
-            .transform_records(self.team_id, &mut records, self.batch_budget.clone())
+            .transform_message_records(
+                self.team_id,
+                &mut records,
+                self.batch_budget.clone(),
+                self.about_internal_logs,
+            )
             .await?;
         Ok(FilterResult {
             kept: records,
@@ -127,6 +133,7 @@ async fn build_transform_stage(
         transformer,
         team_id: message.team_id,
         batch_budget,
+        about_internal_logs: message.sent_as_internal_logs(),
     }))))
 }
 

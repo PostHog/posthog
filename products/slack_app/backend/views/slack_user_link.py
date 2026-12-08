@@ -48,11 +48,7 @@ from posthog.views import login_required
 
 from products.mcp_store.backend.facade.api import connect_slack_mcp_from_slack_link, slack_mcp_user_scopes
 from products.slack_app.backend.analytics import alias_slack_user, capture_slack_event
-from products.slack_app.backend.feature_flags import (
-    is_slack_app_link_search_scopes_enabled,
-    is_slack_app_oauth_enabled,
-    is_slack_app_slack_mcp_enabled,
-)
+from products.slack_app.backend.feature_flags import is_slack_app_oauth_enabled
 from products.slack_app.backend.logic.onboarding.dispatch import request_onboarding
 from products.slack_app.backend.logic.onboarding.invite_request import post_org_mismatch_message
 from products.slack_app.backend.logic.onboarding.step import OnboardingContext
@@ -72,8 +68,10 @@ from products.slack_app.backend.services.workspace_integrations import (
 
 logger = structlog.get_logger(__name__)
 
-# pinned: analytics event name, renaming breaks dashboards
+# pinned: analytics event names, renaming breaks dashboards
 LINK_FAILED_EVENT = "slack app user link failed"
+# Past the PostHog login: a click without it stopped at the login, a click with it at the Slack consent screen.
+LINK_SIGNED_IN_EVENT = "slack app user link signed in"
 
 # `PERSONAL_INTEGRATIONS_SETTINGS_PATH` is imported from the github_callback
 # module so a future rename of the settings URL updates both providers'
@@ -183,7 +181,6 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
         return _settings_redirect(error="flag_off")
 
     posthog_user = cast(User, request.user)
-    search_scopes = is_slack_app_link_search_scopes_enabled(workspace_integration, posthog_user.distinct_id)
     callback_state = CallbackState(
         slack_team_id=invite.slack_team_id,
         posthog_team_id=invite.posthog_team_id,
@@ -191,7 +188,7 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
         slack_user_id=invite.slack_user_id,
         channel=invite.channel,
         thread_ts=invite.thread_ts,
-        search_scopes=search_scopes,
+        search_scopes=True,
     ).encode()
 
     try:
@@ -199,16 +196,15 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
             redirect_uri=_callback_redirect_uri(),
             state=callback_state,
             slack_team_id=invite.slack_team_id,
-            search_scopes=search_scopes,
+            search_scopes=True,
             # The same token then connects the person's Slack MCP, so they see one consent screen.
-            mcp_user_scopes=slack_mcp_user_scopes(invite.posthog_team_id, posthog_user.id)
-            if search_scopes and is_slack_app_slack_mcp_enabled(workspace_integration, posthog_user.distinct_id)
-            else (),
+            mcp_user_scopes=slack_mcp_user_scopes(invite.posthog_team_id, posthog_user.id),
         )
     except SlackUserOAuthError:
         logger.exception("slack_app_user_link_authorize_misconfigured")
         return _settings_redirect(error="not_configured")
 
+    _capture_link_drop_off(workspace_integration, LINK_SIGNED_IN_EVENT, invite.slack_user_id)
     return HttpResponseRedirect(authorize_url)
 
 
@@ -227,10 +223,7 @@ def slack_user_link_callback(request: HttpRequest) -> HttpResponse:
     """
     slack_error = request.GET.get("error")
     if slack_error:
-        # Pass Slack's error code straight through — the frontend toast
-        # handler renders known codes (`access_denied`, …) with friendly
-        # copy and falls back to a generic message for anything else.
-        return _settings_redirect(error=slack_error)
+        return _slack_refused(request, slack_error)
 
     state = CallbackState.decode(request.GET.get("state", ""))
     if isinstance(state, SignedStateFailure):
@@ -345,13 +338,48 @@ def slack_user_link_callback(request: HttpRequest) -> HttpResponse:
         thread_ts=state.thread_ts,
     )
     request_onboarding(workspace_integration, identity.slack_user_id, may_start=False)
-    if state.search_scopes and is_slack_app_slack_mcp_enabled(workspace_integration, posthog_user.distinct_id):
+    # A link started before every link asked for the search scopes has a token the Slack MCP cannot use.
+    if state.search_scopes:
         _connect_slack_mcp(workspace_integration, posthog_user, link, identity.slack_user_id)
     # start_work_focus starts nothing without a working Slack MCP, because the agent reads Slack through it. So it
     # runs after the link connected one, and it also covers a Slack MCP that the person connected before.
     start_work_focus(workspace_integration, identity.slack_user_id)
 
     return _settings_redirect()
+
+
+def _capture_link_drop_off(
+    integration: WorkspaceIntegration, event: str, slack_user_id: str | None, *, reason: str | None = None
+) -> None:
+    """Report a step of an unfinished link under the Slack identity, never the PostHog user's.
+
+    The Link account click records under the Slack identity, and ``alias_slack_user`` joins it to the PostHog
+    user only after a successful link. A drop-off keyed to the PostHog user would split one person's funnel in
+    two. Nothing has verified yet that the browser user is this Slack user, and a forwarded invite makes them
+    different people. So the event carries nothing from the browser user's account, and the fresh context keeps the
+    request's tags, such as the signed-in user's email, off it.
+    """
+    with posthoganalytics.new_context(fresh=True, capture_exceptions=False):
+        capture_slack_event(integration, event, slack_user_id=slack_user_id, reason=reason)
+
+
+def _slack_refused(request: HttpRequest, slack_error: str) -> HttpResponseRedirect:
+    """Slack redirects here with ``error`` when the person cancels the consent screen (``access_denied``).
+
+    The error code goes to the settings page unchanged, because the frontend toast handler renders known codes
+    with friendly copy and falls back to a generic message for anything else. The signature covers the state and
+    not ``error``, so the failure is reported only when the requester started this flow, and an unknown code is
+    reported as ``slack_oauth_error``.
+    """
+    redirect_response = _settings_redirect(error=slack_error)
+    state = CallbackState.decode(request.GET.get("state", ""))
+    if isinstance(state, SignedStateFailure) or _requester_if_initiator(request, state.posthog_user_id) is None:
+        return redirect_response
+    integration = _load_workspace_integration(state.posthog_team_id, state.slack_team_id)
+    if integration is not None:
+        reason = slack_error if slack_error == "access_denied" else "slack_oauth_error"
+        _capture_link_drop_off(integration, LINK_FAILED_EVENT, state.slack_user_id, reason=reason)
+    return redirect_response
 
 
 def _connect_slack_mcp(

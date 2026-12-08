@@ -1,10 +1,10 @@
-import { cloudflareTest } from '@cloudflare/vitest-pool-workers'
+import { cloudflareTest } from '@cloudflare/vitest-plugin'
 import tsconfigPaths from 'vite-tsconfig-paths'
 import { defineConfig } from 'vitest/config'
 
 import { dispatchHandlers } from './tests/workers/fixtures/handlers'
 
-// vitest-pool-workers runs tests inside the real workerd runtime. Workerd's
+// @cloudflare/vitest-plugin runs tests inside the real workerd runtime. Workerd's
 // fetch can't be patched from the test process, so MSW's setupServer-style
 // global interception doesn't apply here. Miniflare's `outboundService` is
 // invoked from this Node config whenever the worker makes an outbound HTTP

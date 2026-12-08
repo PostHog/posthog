@@ -8,7 +8,12 @@ from structlog import get_logger
 from posthog.models.github_integration_base import GitHubIntegrationBase
 
 from products.signals.backend.emission.fetchers.data_warehouse import data_warehouse_record_fetcher
-from products.signals.backend.emission.registry import SignalEmitterOutput, SignalSourceTableConfig, redacted_record
+from products.signals.backend.emission.registry import (
+    PreviewRecordDisplay,
+    SignalEmitterOutput,
+    SignalSourceTableConfig,
+    redacted_record,
+)
 
 logger = get_logger(__name__)
 
@@ -243,6 +248,15 @@ GITHUB_ISSUES_CONFIG = SignalSourceTableConfig(
     partition_field="updated_at",
     partition_field_is_datetime_string=True,
     fields=REQUIRED_FIELDS + PASSTHROUGH_FIELDS + AUTHOR_FIELDS,
+    # The emitter skips no record, so the preview needs no `emittable_where`.
+    preview_record=PreviewRecordDisplay(
+        id="id",
+        # The preview mixes the tables of several repositories, so the identifier names the repository
+        # that `html_url` gives. A missing or unexpected URL leaves only `#<number>`.
+        identifier="concat(extract(html_url, '^https?://[^/]+/([^/]+/[^/]+)/issues/'), '#', toString(number))",
+        title="title",
+        url="html_url",
+    ),
     max_records=1000,
     cursor_id_field="id",
     first_sync_lookback_days=1,  # 24 hours

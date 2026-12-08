@@ -40,11 +40,13 @@ from products.data_warehouse.backend.facade.api import (
 )
 from products.warehouse_sources.backend.facade.api import (
     effective_source_status,
+    latest_source_error,
     schema_needs_webhook,
     sources_missing_webhook,
     validate_source_prefix,
     webhook_issues,
 )
+from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor, get_executor
 from products.warehouse_sources.backend.facade.contracts import (
     CREDENTIALS_REFERENCE_INPUT_KEY,
     SharedCredentialsEdit,
@@ -219,8 +221,18 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
     client_secret = serializers.CharField(write_only=True)
     last_run_at = serializers.SerializerMethodField(read_only=True)
     created_by = serializers.SerializerMethodField(read_only=True)
-    latest_error = serializers.SerializerMethodField(read_only=True)
-    status = serializers.SerializerMethodField(read_only=True)
+    latest_error = serializers.SerializerMethodField(
+        read_only=True,
+        help_text="The newest error among the source's enabled tables, with secrets redacted. Null when none has one.",
+    )
+    status = serializers.SerializerMethodField(
+        read_only=True,
+        help_text=(
+            "Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, "
+            "Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never "
+            "count. `system.data_warehouse_sources.status` applies the same rule."
+        ),
+    )
     schemas = serializers.SerializerMethodField(read_only=True)
     engine = serializers.ChoiceField(
         source="connection_metadata.engine",
@@ -566,30 +578,35 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
             return None
         return [schema for schema in prefetched if not schema.deleted]
 
-    def _active_schemas(self, instance: ExternalDataSource) -> list[ExternalDataSchema]:
-        """Schemas that are syncing or carry an error — derived in Python from the single `schemas`
-        prefetch rather than a second DB scan of the same (potentially huge) table."""
+    def _enabled_schemas(self, instance: ExternalDataSource) -> tuple[list[ExternalDataSchema], bool]:
+        """The enabled live schemas and whether the source has any live schema at all.
+
+        Read from the `schemas` prefetch when the list loaded it. Otherwise only the enabled rows are
+        loaded, once for both the status and the error, since a source can discover thousands of tables.
+        """
+        cached = getattr(instance, "_enabled_schemas", None)
+        if cached is not None:
+            return cached
         prefetched = self._prefetched_schemas(instance)
         if prefetched is not None:
-            return [schema for schema in prefetched if schema.should_sync or schema.latest_error is not None]
-        return list(instance.schemas.exclude(deleted=True).filter(Q(should_sync=True) | Q(latest_error__isnull=False)))
+            result = ([schema for schema in prefetched if schema.should_sync], bool(prefetched))
+        else:
+            live = instance.schemas.exclude(deleted=True)
+            enabled = list(live.filter(should_sync=True).only("status", "should_sync", "latest_error", "updated_at"))
+            result = (enabled, bool(enabled) or live.exists())
+        instance._enabled_schemas = result  # type: ignore[attr-defined]
+        return result
 
     def get_status(self, instance: ExternalDataSource) -> str:
-        return effective_source_status(self._active_schemas(instance), fallback=instance.status)
+        enabled, has_schemas = self._enabled_schemas(instance)
+        return effective_source_status(enabled, has_schemas=has_schemas, fallback=instance.status)
 
     @extend_schema_field(serializers.CharField(allow_null=True))
     def get_latest_error(self, instance: ExternalDataSource):
-        prefetched_schemas = self._prefetched_schemas(instance)
-        if prefetched_schemas is not None:
-            schema_with_error = next(
-                (schema for schema in prefetched_schemas if schema.latest_error is not None),
-                None,
-            )
-        else:
-            schema_with_error = instance.schemas.filter(latest_error__isnull=False).first()
-        if schema_with_error is None:
+        latest_error = latest_source_error(self._enabled_schemas(instance)[0])
+        if latest_error is None:
             return None
-        redacted = helpers.redact_error_message(schema_with_error.latest_error, self._error_redaction_values(instance))
+        redacted = helpers.redact_error_message(latest_error, self._error_redaction_values(instance))
         return truncate_error(redacted) if self.context.get(COMPACT_CONTEXT_KEY) else redacted
 
     def _error_redaction_values(self, instance: ExternalDataSource) -> frozenset[str]:
@@ -939,12 +956,14 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
                 raise ValidationError(sync_config_error)
 
             effective_api_version = source.resolve_api_version(instance.api_version)
+            executor = get_executor(instance.team_id)
             try:
                 if isinstance(source, (PostgresSource, MySQLSource)):
-                    credentials_valid, credentials_error = source.validate_credentials_for_access_method(
+                    credentials_valid, credentials_error = executor.validate(
+                        source_type_model,
                         cast(Any, source_config),
                         instance.team_id,
-                        instance.access_method,
+                        access_method=instance.access_method,
                         api_version=effective_api_version,
                     )
                 elif isinstance(source, CustomSource):
@@ -952,7 +971,8 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
                     # with the integration bound to it — not another source's, whose token the probe would
                     # otherwise mint and send to the submitted manifest host. owner_user_id additionally gates
                     # an as-yet-unbound integration to its creator.
-                    credentials_valid, credentials_error = source.validate_credentials(
+                    credentials_valid, credentials_error = executor.validate(
+                        source_type_model,
                         source_config,
                         instance.team_id,
                         source_id=str(instance.pk),
@@ -960,8 +980,8 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
                         api_version=effective_api_version,
                     )
                 else:
-                    credentials_valid, credentials_error = source.validate_credentials(
-                        source_config, instance.team_id, api_version=effective_api_version
+                    credentials_valid, credentials_error = executor.validate(
+                        source_type_model, source_config, instance.team_id, api_version=effective_api_version
                     )
             except Exception as e:
                 credentials_valid, credentials_error = helpers._credentials_validation_failed(
@@ -981,8 +1001,8 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
                     raise ValidationError(credentials_error)
                 connection_warning = helpers.UNVERIFIED_CONNECTION_WARNING.format(error=credentials_error)
             if instance.is_direct_query:
-                discovered_schemas = source.get_schemas(
-                    source_config, instance.team_id, api_version=effective_api_version
+                discovered_schemas = executor.discover_schemas(
+                    source_type_model, source_config, instance.team_id, api_version=effective_api_version
                 )
                 validated_data["connection_metadata"] = helpers.get_direct_connection_metadata(
                     source_impl=source,
@@ -990,6 +1010,8 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
                     team_id=instance.team_id,
                     source_model=instance,
                     fallback=instance.connection_metadata,
+                    executor=executor,
+                    source_type=source_type_model,
                 )
 
         if job_inputs_were_submitted and isinstance(source, CustomSource):
@@ -1608,6 +1630,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         direct_query_enabled: bool = False,
         skip_credential_validation: bool = False,
         destination_ids: list | None = None,
+        executor: ConnectorExecutor | None = None,
     ) -> Response:
         # `skip_credential_validation` is set only by the `setup` action, which has already run the
         # full config + credential gate (including the SSRF host check) before discovering schemas.
@@ -1673,6 +1696,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                     payload[key] = value.strip()
         source_type_model = known_source_key(source_type)
         source = base.SourceRegistry.get_source(source_type_model)
+        executor = executor or get_executor(self.team_id)
         if not is_direct_query and not source.supports_scheduled_sync:
             return setup_error_response(
                 SourceSetupErrorCode.SOURCE_UNAVAILABLE,
@@ -1695,7 +1719,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
             source_config: Config = source.parse_config(payload)
         else:
             error_response, validated_config = self._validate_source_config_and_credentials(
-                source, source_type_model, payload, access_method=access_method
+                source, source_type_model, payload, executor, access_method=access_method
             )
             if error_response is not None or validated_config is None:
                 return error_response or Response(status=status.HTTP_400_BAD_REQUEST)
@@ -1707,8 +1731,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         # Schema discovery and the payload checks run before the insert, so a failure leaves no source and
         # no credentials row. Discovery opens its own connection, so it must not run in a transaction.
         try:
-            source_schemas = source.get_schemas(
-                source_config, self.team_id, api_version=source.resolve_api_version(api_version)
+            source_schemas = executor.discover_schemas(
+                source_type_model, source_config, self.team_id, api_version=source.resolve_api_version(api_version)
             )
         except NotImplementedError:
             # Source doesn't implement schema discovery (e.g. an unreleased scaffold the UI hides).
@@ -1845,6 +1869,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                 source_config=source_config,
                 team_id=self.team_id,
                 source_model=new_source_model,
+                executor=executor,
+                source_type=source_type_model,
             )
             new_source_model.save(update_fields=["connection_metadata", "updated_at"])
 
@@ -2688,6 +2714,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
 
         `webhook_tables`, read after `build_schemas` runs, limits which tables a registered webhook may turn on.
         """
+        # A migration item carries its type in the stored item, not in the request the viewset checks.
+        helpers.refuse_if_source_type_paused(self.team_id, source_type, new_source=True)
         resolved = self._resolve_stored_credential(source_type, payload)
         if resolved.error_response is not None:
             return resolved.error_response
@@ -2696,8 +2724,11 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
 
         source_type_model = known_source_key(source_type)
         source = base.SourceRegistry.get_source(source_type_model)
+        executor = get_executor(self.team_id)
 
-        error_response, source_config = self._validate_source_config_and_credentials(source, source_type_model, payload)
+        error_response, source_config = self._validate_source_config_and_credentials(
+            source, source_type_model, payload, executor
+        )
         if error_response is not None or source_config is None:
             return error_response or Response(status=status.HTTP_400_BAD_REQUEST)
 
@@ -2714,7 +2745,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                     payload.pop(key, None)
 
         try:
-            source_schemas = source.get_schemas(source_config, self.team_id)
+            source_schemas = executor.discover_schemas(source_type_model, source_config, self.team_id)
         except NotImplementedError:
             # Source doesn't implement schema discovery (e.g. an unreleased source) so it can't be
             # set up via this one-shot flow — a caller mistake, not a server error worth capturing.
@@ -2740,8 +2771,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         # enable tables the credentials can only ever 403 on. Transient failure falls back to
         # "available", which is the pre-probe behavior.
         try:
-            setup_permissions = source.get_endpoint_permissions(
-                source_config, self.team_id, [schema.name for schema in source_schemas]
+            setup_permissions = executor.get_endpoint_permissions(
+                source_type_model, source_config, self.team_id, [schema.name for schema in source_schemas]
             )
         except Exception as e:
             base.capture_exception(e, {"source_type": source_type, "team_id": self.team_id})
@@ -2771,6 +2802,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
             direct_query_enabled=direct_query_enabled,
             skip_credential_validation=True,
             destination_ids=destination_ids,
+            executor=executor,
         )
         # Stored credentials are single-use: once the source owns them (in job_inputs), drop the stash.
         if resolved.credential is not None and response.status_code == status.HTTP_201_CREATED:
@@ -2826,7 +2858,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         try:
             # preview_resource runs its own SSRF host check and bounded live read, so no
             # separate validate_credentials probe — the read is the credential check.
-            result = source.preview_resource(
+            result = get_executor(self.team_id).preview_resource(
+                source_type,
                 cast(CustomSourceConfig, source_config),
                 self.team_id,
                 serializer.validated_data["resource_name"],
@@ -2946,6 +2979,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         source: AnySource,
         source_type_model: SourceKey,
         payload: dict,
+        executor: ConnectorExecutor,
         access_method: str = ExternalDataSource.AccessMethod.WAREHOUSE,
     ) -> tuple[Response | None, Config | None]:
         """Run the config + live credential gate (including the SSRF host check) for a source payload."""
@@ -2969,20 +3003,21 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
 
         try:
             if isinstance(source, (PostgresSource, MySQLSource)):
-                credentials_valid, credentials_error = source.validate_credentials_for_access_method(
+                credentials_valid, credentials_error = executor.validate(
+                    source_type_model,
                     cast(Any, source_config),
                     self.team_id,
-                    access_method,
+                    access_method=access_method,
                     require_ssl=new_source_requires_ssl(source_config),
                 )
             elif isinstance(source, CustomSource):
                 # Create-time validation for an integration-backed manifest may only use an unbound integration
                 # owned by the requester, so the probe can't send another source's token to the submitted host.
-                credentials_valid, credentials_error = source.validate_credentials(
-                    source_config, self.team_id, owner_user_id=self.request.user.id
+                credentials_valid, credentials_error = executor.validate(
+                    source_type_model, source_config, self.team_id, owner_user_id=self.request.user.id
                 )
             else:
-                credentials_valid, credentials_error = source.validate_credentials(source_config, self.team_id)
+                credentials_valid, credentials_error = executor.validate(source_type_model, source_config, self.team_id)
         except Exception as e:
             credentials_valid, credentials_error = helpers._credentials_validation_failed(source, self.team_id, e)
         if not credentials_valid:

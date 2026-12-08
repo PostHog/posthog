@@ -22,6 +22,11 @@ DELTAS_DIR = ".depot/mirror-deltas"
 RECORD_COMMAND = "python3 tools/hogli-commands/hogli_commands/depot_mirrors.py --record"
 # Depot resolves both `./.github/actions/<name>` and `./.depot/actions/<name>` from .depot/actions/<name>.
 LOCAL_ACTION_USE = re.compile(r"""uses:\s*['"]?\./\.(?:github|depot)/actions/([A-Za-z0-9_-][A-Za-z0-9_.-]*)""")
+# A delta masks the refs of the actions that both copies pin, so a bump of such a pin in both copies leaves the delta
+# unchanged. The same-version check in `mirror_violations` still sees those refs.
+ACTION_PIN = re.compile(
+    r"""(?P<prefix>uses:\s*['"]?(?P<action>[\w.-]+/[\w.-]+)[^@\s'"]*@)(?P<ref>[^\s'"#]+)(?P<quote>['"]?)(?:[ \t]+#[ \t]*v?\d[\w.-]*)?"""
+)
 
 
 def mirror_names(root: Path) -> set[str]:
@@ -69,15 +74,39 @@ def _mirror_delta(texts: dict[str, str], name: str) -> str:
     Lines split only on `\\n`: `str.splitlines()` also splits on `\\r` and `\\f`, which JavaScript reads differently."""
     canonical_dir, mirror_dir = f".github/actions/{name}/", f".depot/actions/{name}/"
     relative_paths = {path.removeprefix(d) for path in texts for d in (canonical_dir, mirror_dir) if path.startswith(d)}
+    shared = _shared_pins(texts, name)
+
+    def mask(text: str) -> str:
+        return ACTION_PIN.sub(
+            lambda pin: f"{pin['prefix']}<pin>{pin['quote']}" if pin["action"].lower() in shared else pin[0], text
+        )
+
     lines: list[str] = []
     for path in sorted(relative_paths):
         lines += _anchored_diff(
-            texts.get(canonical_dir + path, "").split("\n"),
-            texts.get(mirror_dir + path, "").split("\n"),
+            mask(texts.get(canonical_dir + path, "")).split("\n"),
+            mask(texts.get(mirror_dir + path, "")).split("\n"),
             canonical_dir + path,
             mirror_dir + path,
         )
     return "".join(f"{line}\n" for line in lines)
+
+
+def _shared_pins(texts: dict[str, str], name: str) -> dict[str, set[str]]:
+    """Returns every ref of each action that both copies pin. An action that only one copy pins keeps its ref
+    in the delta, because it has no other copy to stay in sync with."""
+    canonical = _pin_refs(texts, f".github/actions/{name}/")
+    mirror = _pin_refs(texts, f".depot/actions/{name}/")
+    return {action: canonical[action] | mirror[action] for action in canonical.keys() & mirror.keys()}
+
+
+def _pin_refs(texts: dict[str, str], directory: str) -> dict[str, set[str]]:
+    refs: dict[str, set[str]] = {}
+    for path, text in texts.items():
+        if path.startswith(directory):
+            for pin in ACTION_PIN.finditer(text):
+                refs.setdefault(pin["action"].lower(), set()).add(pin["ref"])
+    return refs
 
 
 def mirror_violations(root: Path) -> list[str]:
@@ -102,6 +131,11 @@ def mirror_violations(root: Path) -> list[str]:
                 f"{mirror} differs from {canonical} {delta}. Make the change in both copies, "
                 f"or run `{RECORD_COMMAND} {name}` to record an intended delta."
             )
+        violations += [
+            f"{action} has more than one pin across {canonical} and {mirror}. Pin every use of it to the same version."
+            for action, refs in sorted(_shared_pins(texts, name).items())
+            if len(refs) > 1
+        ]
     return violations
 
 

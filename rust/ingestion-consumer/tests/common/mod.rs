@@ -6,6 +6,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use common_worker_routing::routing::Router;
 use ingestion_consumer::batcher::packer::{PackTargets, Packer};
 use ingestion_consumer::batcher::retry_policy::RetryPolicy;
 use ingestion_consumer::batcher::state_machine::{BatcherStateMachine, RequestBudget};
@@ -13,7 +14,6 @@ use ingestion_consumer::batcher::worker_assigner::WorkerAssigner;
 use ingestion_consumer::batcher::worker_pool::WorkerPoolSource;
 use ingestion_consumer::batcher::{Batcher, BatcherOutputs};
 use ingestion_consumer::grpc_transport::GrpcTransport;
-use ingestion_consumer::routing::Router;
 
 pub const PRODUCTION_PACK_TARGETS: PackTargets = PackTargets {
     events: NonZeroUsize::new(500),

@@ -61,6 +61,7 @@ _BASE = TaskProfile(
     create_pr=True,
     finish_tool=False,
     done_on_turn_close=False,
+    done_when_pull_requests_close=True,
     idle_minutes=30,
     inactivity_minutes=10,
     tool_call_minutes=None,
@@ -87,6 +88,7 @@ USER = replace(
     idle_minutes=60,
     max_wake_minutes=None,
     bills_compute=True,
+    done_when_pull_requests_close=False,
     agent_policy=AgentPolicy(pr_thread_link=True),
 )
 
@@ -167,6 +169,11 @@ WORKFLOW = replace(
     read_without_channel=Read.TEAM,
     drive=DrivePolicy.AUDIENCE,
     mcp_agent="workflow",
+    # Trusted unless the step picks a cloud environment, which can widen it as far as full.
+    network=NetworkPolicy(
+        levels=(NetworkAccess.TRUSTED, NetworkAccess.CUSTOM, NetworkAccess.FULL),
+        picked_environment_network_only=True,
+    ),
     billing_product="workflows",
     agent_policy=AgentPolicy(ends_run=EndsRun.ON_REQUEST, finish_report_required=True),
 )

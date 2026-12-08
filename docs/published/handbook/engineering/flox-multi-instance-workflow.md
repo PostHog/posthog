@@ -413,9 +413,10 @@ Every mode skips a worktree where `cargo` or `rustc` is running.
 Without `--source` or `--repo`, they also offer to delete the old shared `~/.cargo/target` when `CARGO_TARGET_DIR` is not set and no build used it after the cutoff.
 For a Cargo target that several projects share, run `hogli doctor:disk --area cargo-units`. It removes only the build units that no build in the last 7 days needed, directly or through its dependencies.
 Every mode also removes folders of removed worktrees that hold only flox caches.
-`--mode deps` and `--mode build` also act on worktrees that `git worktree list` registers outside these folders, such as ones made by hand. `--mode full` and the daily background run act on those only with `--source other`.
+`--mode deps` and `--mode build` also act on worktrees that `git worktree list` registers outside these folders, such as ones made by hand. `--mode full` acts on those only with `--source other`, and the daily background run only on a devbox.
 
 Flox activation also runs this once a day in the background, through `hogli watch`: `--mode deps,build` on worktrees idle for 7 days and `--mode full` on worktrees idle for 14 days.
+On a devbox the ages are 3 and 7 days, because its disk is smaller and unattended agent work fills it.
 It skips worktrees with uncommitted or unpushed work and keeps every branch.
 Commits that landed through a squash merge do not count as unpushed: hogli matches the branch's diff against the squash commit, and asks the GitHub CLI for the merged pull request when that fails.
 Set `POSTHOG_WORKTREES_AUTOCLEAN=0` to turn it off.
@@ -428,9 +429,20 @@ It runs the daily worktree cleanup above, and it stops the local ClickHouse cont
 A test that needs ClickHouse starts the container again, which takes a few seconds, so ClickHouse runs only while something uses it.
 The watcher exits when it has nothing left to watch.
 
+At flox activation and every 20 minutes while it runs, it also keeps the main checkout current, because worktrees reuse its `node_modules` and venv only while their lockfiles match.
+It fetches the default branch and fast-forwards the main checkout when it is on that branch and has no uncommitted or unpushed changes.
+The dev stack (`hogli start`, `phrocs`, `manage.py runserver`, or the web server or Celery run by hand) stops the refresh while it runs from the main checkout, because it reloads changed code without running new migrations.
+An active devbox sync of the main checkout (`hogli devbox:sync`) stops it too, because it would carry the change to a running devbox.
+Other processes do not, such as agent sessions, shells, editors, or test runs: their files change the same way as after a `git pull`.
+It stops before the first commit that changes `pnpm-lock.yaml` or `uv.lock`, so the code always matches the installed dependencies. To go past that commit, pull and run `flox activate` yourself.
+It runs no git hooks and installs nothing, so nothing from the fetched commits runs without you.
+A main checkout on another branch stays as it is.
+Once a day it sends one anonymous event about the main checkout's state (branch is the default or not, commits behind, days since the last commit), which follows the telemetry settings of hogli.
+
 - `hogli watch --status` shows the watcher, its jobs, and the ClickHouse state.
 - `hogli watch --ensure clickhouse` starts ClickHouse by hand.
 - `POSTHOG_CLICKHOUSE_IDLE_STOP_MINUTES` sets the idle window, and `0` turns the stop off.
+- `POSTHOG_MAIN_CHECKOUT_REFRESH=0` turns off the main checkout refresh and its fetch. The daily event still reports the checkout's state.
 - `POSTHOG_WATCH=0` turns off the whole watcher.
 
 ## Quick Setup Script

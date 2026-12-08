@@ -7,7 +7,7 @@ the recording shows, which also hides a broken flag gate. Which sessions it watc
 never from the persisted recordings query (see `ReplayScanner.experiment_scope`).
 """
 
-from typing import Any, ClassVar, Literal
+from typing import ClassVar, Literal
 
 from pydantic import Field
 
@@ -45,14 +45,3 @@ class ExperimentScanner(SummarizerScanner, frozen=True):
         exclude=True,
         description="Saved disabled on a draft experiment; turned on when the experiment launches.",
     )
-    # Scan-time context rather than persisted config, injected per scan by the apply workflow
-    # (like the classifier's `known_freeform_tags`). `exclude=True` keeps it out of dumps, so it
-    # can never leak into a stored scanner_config or snapshot.
-    experiment_context: dict[str, Any] | None = Field(default=None, exclude=True)
-    session_fields: ClassVar[frozenset[str]] = SummarizerScanner.session_fields | {"experiment_context"}
-
-    def prompt_context(self) -> dict[str, Any]:
-        return {
-            **super().prompt_context(),
-            "experiment": self.experiment_context,
-        }
