@@ -273,6 +273,27 @@ else:
 LOGGER = get_logger(__name__)
 
 
+def otel_plugin_enabled_for_queue(task_queue: str) -> bool:
+    # Max AI, tasks-agent, and wizard traces span the Django request and the Temporal activity that runs
+    # the agent loop. Without the OTel plugin on the worker, every span emitted from an activity
+    # is a root span and the conversation trace splits across disconnected pieces. Force-enable
+    # for these queues so investigations don't depend on an operator flipping
+    # TEMPORAL_OTEL_PLUGIN_ENABLED.
+    # The error tracking lifecycle activities call the embedding service and the LLM gateway, and
+    # their spans are the only per-run view of where that time goes.
+    return (
+        settings.TEMPORAL_OTEL_PLUGIN_ENABLED is True
+        or task_queue
+        in (
+            settings.MAX_AI_TASK_QUEUE,
+            settings.TASKS_TASK_QUEUE,
+            settings.WIZARD_TASK_QUEUE,
+            settings.DATA_MODELING_TASK_QUEUE,
+            settings.ERROR_TRACKING_LIFECYCLE_TASK_QUEUE,
+        )
+    ) and settings.OTEL_SERVICE_NAME is not None
+
+
 class WorkerRole(StrEnum):
     ALL = "all"
     WORKFLOWS = "workflows"
@@ -481,21 +502,7 @@ class Command(BaseCommand):
 
         tag_queries(kind="temporal")
 
-        # Max AI, tasks-agent, and wizard traces span the Django request and the Temporal activity that runs
-        # the agent loop. Without the OTel plugin on the worker, every span emitted from an activity
-        # is a root span and the conversation trace splits across disconnected pieces. Force-enable
-        # for these queues so investigations don't depend on an operator flipping
-        # TEMPORAL_OTEL_PLUGIN_ENABLED.
-        enable_otel = (
-            settings.TEMPORAL_OTEL_PLUGIN_ENABLED is True
-            or task_queue
-            in (
-                settings.MAX_AI_TASK_QUEUE,
-                settings.TASKS_TASK_QUEUE,
-                settings.WIZARD_TASK_QUEUE,
-                settings.DATA_MODELING_TASK_QUEUE,
-            )
-        ) and settings.OTEL_SERVICE_NAME is not None
+        enable_otel = otel_plugin_enabled_for_queue(task_queue)
         if enable_otel is True:
             # Mypy doesn't understand we have already checked settings.OTEL_SERVICE_NAME
             initialize_otel(settings.OTEL_SERVICE_NAME, settings.TEMPORAL_OTEL_LIBRARIES_TO_INSTRUMENT)  # type: ignore

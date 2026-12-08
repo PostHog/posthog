@@ -17,6 +17,7 @@ from posthog.management.commands.start_temporal_worker import (
     WORKFLOWS_DICT,
     _task_queue_specs,
     apply_hogql_shadow_sample_rate_override,
+    otel_plugin_enabled_for_queue,
     preload_data_import_sources,
     workflows_include_data_import_syncs,
 )
@@ -222,6 +223,21 @@ def test_hogql_shadow_sample_rate_override(
     monkeypatch.setattr(hogql_parser, "_SHADOW_SAMPLE_RATE", 0.001)
     apply_hogql_shadow_sample_rate_override()
     assert hogql_parser._SHADOW_SAMPLE_RATE == expected
+
+
+@pytest.mark.parametrize(
+    "task_queue, service_name, expected",
+    [
+        (settings.ERROR_TRACKING_LIFECYCLE_TASK_QUEUE, "temporal-worker-error-tracking-lifecycle", True),
+        (settings.ERROR_TRACKING_LIFECYCLE_TASK_QUEUE, None, False),
+        (settings.BATCH_EXPORTS_TASK_QUEUE, "temporal-worker-batch-exports", False),
+    ],
+)
+def test_otel_plugin_is_forced_on_for_listed_queues_only(
+    task_queue: str, service_name: str | None, expected: bool
+) -> None:
+    with override_settings(TEMPORAL_OTEL_PLUGIN_ENABLED=False, OTEL_SERVICE_NAME=service_name):
+        assert otel_plugin_enabled_for_queue(task_queue) is expected
 
 
 def test_the_worker_hosts_every_binding_that_a_product_declares() -> None:
