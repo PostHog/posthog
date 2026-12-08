@@ -4,6 +4,7 @@ from products.warehouse_sources.sources.mailchimp._config import MailchimpSource
 from products.warehouse_sources.sources.mailchimp.mailchimp import (
     EVENT_TABLE_APPEND_ERROR,
     INVALID_API_KEY_FORMAT_ERROR,
+    MAILCHIMP_CONNECTION_DROPPED_ERROR,
     MailchimpResumeConfig,
     mailchimp_source,
     validate_credentials as validate_mailchimp_credentials,
@@ -134,14 +135,12 @@ The API key format is: `key-dc` (e.g., `abc123def456-us6`), where `dc` is the da
         # A read timeout or dropped connection retries the same way, exhausting urllib3's adapter
         # retries before `_get_with_retry`'s tenacity layer ever sees it. The data-center subdomain
         # varies per account, so match urllib3's stable wrapper text instead of a fixed host.
-        # A response body cut off mid-stream surfaces as urllib3's "Response ended prematurely"
-        # or "Connection broken: ..." (wrapped in `ChunkedEncodingError`) once retries run out.
+        # `MAILCHIMP_CONNECTION_DROPPED_ERROR` covers the same exhaustion for a `ChunkedEncodingError`.
         return {
             "429 Client Error",
             "Server Error",
             "Max retries exceeded with url:",
-            "Response ended prematurely",
-            "Connection broken:",
+            MAILCHIMP_CONNECTION_DROPPED_ERROR,
         }
 
     def get_schemas(
