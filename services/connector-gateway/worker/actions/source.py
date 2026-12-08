@@ -3,7 +3,12 @@
 from collections.abc import Iterable
 from typing import Any
 
-from products.warehouse_sources.backend.facade.connector_gateway import ActionRequest, ConnectorAction, JsonValue
+from products.warehouse_sources.backend.facade.connector_gateway import (
+    ActionRequest,
+    ConnectorAction,
+    GatewayErrorKind,
+    JsonValue,
+)
 
 from . import ActionFailed, ActionRegistry, Deadline
 
@@ -21,6 +26,11 @@ def run_source_action(request: ActionRequest) -> Any:
 
 
 def handle_source_action(request: ActionRequest, deadline: Deadline) -> JsonValue:
+    # A call that waited for the process (the product runs one source call at a time per process) can arrive late.
+    if deadline.expired() or deadline.is_cancelled():
+        raise ActionFailed(
+            f"{request.action} did not start before its deadline", kind=GatewayErrorKind.TIMEOUT, expected=True
+        )
     outcome = run_source_action(request)
     failure = outcome.failure
     if failure is not None:

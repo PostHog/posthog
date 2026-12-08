@@ -103,8 +103,9 @@ class TestSnapshotBackend(SimpleTestCase):
         self._install(_snapshot())
 
         first = IntegrationManager.any.get(TEAM_ID, 11)
-        first.config["expires_in"] = 1  # type: ignore[index]
-        first.sensitive_config["access_token"] = "changed"  # type: ignore[index]
+        assert isinstance(first.config, dict) and isinstance(first.sensitive_config, dict)
+        first.config["expires_in"] = 1
+        first.sensitive_config["access_token"] = "changed"
 
         second = IntegrationManager.any.get(TEAM_ID, 11)
         assert (second.config["expires_in"], second.access_token) == (3600, SECRET_TOKEN)

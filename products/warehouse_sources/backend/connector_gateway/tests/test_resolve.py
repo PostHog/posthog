@@ -1,4 +1,5 @@
 import time
+from dataclasses import replace
 from typing import Any
 
 from posthog.test.base import BaseTest
@@ -196,12 +197,7 @@ class TestRefreshIntegrations(_ProviderRefreshTest):
         first = self._row(external_id="acct-1")
         second = self._row(external_id="acct-2")
         config = self._resolve(_inputs(first.id))
-        config = ResolvedConfig(
-            source_type=config.source_type,
-            job_inputs=config.job_inputs,
-            integrations=[*config.integrations, *self._resolve(_inputs(second.id)).integrations],
-            api_version=config.api_version,
-        )
+        config = replace(config, integrations=[*config.integrations, *self._resolve(_inputs(second.id)).integrations])
 
         refreshed = refresh_integrations(self.team.id, config, integration_ids=[second.id])
 
