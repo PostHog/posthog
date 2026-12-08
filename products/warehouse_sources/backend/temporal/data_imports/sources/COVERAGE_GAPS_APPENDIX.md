@@ -5787,7 +5787,7 @@ Note: Finnworlds publishes no machine-readable spec; the resource list was read 
 
 ## Fintoc — gaps
 
-Today (22): `accounts`, `business_account_movements`, `business_accounts`, `charges`, `checkout_sessions`, `customers`, `disputes`, `entities`, `events`, `fiscal_invoices`, `invoices`, `links`, `movements`, `payment_intents`, `payment_links`, `payment_methods`, `refunds`, `subscriptions`, `tax_returns`, `tax_statements`, `transfer_batches`, `transfers`
+Today (24): `account_numbers`, `accounts`, `business_account_movements`, `business_accounts`, `charges`, `checkout_sessions`, `customers`, `disputes`, `entities`, `events`, `fiscal_invoices`, `invoices`, `links`, `movements`, `payment_intents`, `payment_links`, `payment_methods`, `payout_resources`, `refunds`, `subscriptions`, `tax_returns`, `tax_statements`, `transfer_batches`, `transfers`
 
 Diffed against: <https://docs.fintoc.com/_llms/v2026-02-01/en/api-reference.txt>
 
@@ -5796,8 +5796,8 @@ Diffed against: <https://docs.fintoc.com/_llms/v2026-02-01/en/api-reference.txt>
 - [x] `Business account movements (GET /v2/accounts/{account_id}/movements)` — reconcile transfer activity and business account balances with the complete account ledger (high)
 - [x] `Disputes (GET /v1/disputes)` — measure disputed payment amounts, outcomes, and revenue losses (high)
 - [x] `Events (GET /v2/events)` — analyze payment, subscription, invoice, and transfer state changes over time (medium)
-- [ ] `Account numbers (GET /v2/account_numbers)` — analyze virtual collection accounts, including accounts without transfers and their recent activity (medium)
-- [ ] `Payout resources (GET /v1/payouts/{id}/resources)` — connect settlement payouts to the payments, charges, and refunds they include (medium)
+- [x] `Account numbers (GET /v2/account_numbers)` — analyze virtual collection accounts, including accounts without transfers and their recent activity (medium)
+- [x] `Payout resources (GET /v1/payouts/{id}/resources)` — connect settlement payouts to the payments, charges, and refunds they include (medium)
 - [x] `Entities (GET /v2/entities)` — group business accounts and transfer activity by legal account holder (medium)
 - [x] `Fiscal invoices and tax filings (GET /v1/invoices; GET /v1/tax_returns; GET /v1/tax_statements)` — analyze fiscal sales records and tax filings separately from recurring payment invoices (medium)
 - [x] `Payment links (GET /v1/payment_links)` — track requested payment amounts, link status, and collection activity across payment links (medium)
