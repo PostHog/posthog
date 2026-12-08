@@ -4,12 +4,19 @@ from temporalio.exceptions import ApplicationError
 
 from posthog.sync import database_sync_to_async
 
-from ...logic.metric_suggestions import RunHolder, SuggestionRun, suggest_metrics_for_team
+from ...logic.metric_suggestions import RunHolder, SuggestionRun, delete_expired_suggestions, suggest_metrics_for_team
 from ...logic.proposed_metrics_gate import ComputeListUnavailable, teams_due_for_proposed_metrics
 from ...logic.usage_snapshots import UsageWindow
-from .types import SuggestTeamInput
+from .types import DeleteExpiredInput, SuggestTeamInput
 
 logger = structlog.get_logger(__name__)
+
+
+@activity.defn(name="data-catalog-proposed-metrics-delete-expired")
+async def delete_expired_proposed_metrics(input: DeleteExpiredInput) -> int:
+    deleted = await database_sync_to_async(delete_expired_suggestions, thread_sensitive=False)(input.renewed_before)
+    logger.info("data_catalog_proposed_metrics_expired_deleted", deleted=deleted)
+    return deleted
 
 
 @activity.defn(name="data-catalog-proposed-metrics-list-teams")

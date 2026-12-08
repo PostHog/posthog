@@ -6,13 +6,14 @@ every region. It shares no step with the usage scan.
 
 import asyncio
 import dataclasses
-from collections.abc import Callable, Iterable, Mapping
-from datetime import timedelta
+from collections.abc import Callable, Collection, Iterable, Mapping
+from datetime import datetime, timedelta
 
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import Func, Q, TextField
+from django.db.models import Exists, Func, OuterRef, Q, TextField
 from django.db.models.fields.json import KeyTransform
+from django.utils import timezone
 
 import structlog
 import posthoganalytics
@@ -39,6 +40,7 @@ from ..facade.contracts import ListedSuggestion, ProposedMetric, UncoveredGroup
 from ..facade.enums import PROPOSED_METRICS_UI_FLAG_KEY
 from ..models import MetricSuggestion
 from .agent_query_log import fetch_agent_runs, scout_client_names
+from .credential_redaction import holds_credential, redact_credentials
 from .metric_fingerprint import CatalogIndex
 from .proposed_metrics_gate import project_is_eligible, team_consents, team_may_compute
 from .query_format import readable_sql
@@ -62,6 +64,15 @@ logger = structlog.get_logger(__name__)
 TEAM_RUN_TIMEOUT = timedelta(hours=2)
 # Each run folds the project's query log and can spend model calls.
 MANUAL_RUN_COOLDOWN = timedelta(hours=1)
+# A row holds text from the project's queries, so it lives this long after the last run that listed its measure.
+SUGGESTION_LIFETIME = timedelta(days=30)
+# One delete takes at most a batch, and one cleanup at most this many batches. A row left over waits for the next run.
+_EXPIRY_BATCH = 1000
+_EXPIRY_MAX_BATCHES = 100
+
+_CREDENTIAL_RULE = (
+    'Also call a measure noise ("keep": false) when it depends on the value of a password, a key or a token.'
+)
 
 _PROPOSAL_ADAPTER = TypeAdapter(ProposedMetric)
 
@@ -153,10 +164,13 @@ class SuggestionRun:
 def stored_drafts(team_id: int, digests: Iterable[str]) -> dict[str, ProposalDraft | None]:
     """The stored draft of each measure, or None for a measure the drafter called noise.
 
-    A draft from another model is not reused, so a change of the draft model redrafts every measure once.
+    A draft from another model is not reused, so a change of the draft model redrafts every measure once. An expired
+    draft is not reused either, so a run that sees the measure again drafts it from the current sample.
     """
     rows = MetricSuggestion.objects.for_team(team_id).filter(
-        fingerprint_digest__in=list(digests), draft_model=DRAFT_MODEL
+        fingerprint_digest__in=list(digests),
+        draft_model=DRAFT_MODEL,
+        renewed_at__gte=timezone.now() - SUGGESTION_LIFETIME,
     )
     return {
         row.fingerprint_digest: None
@@ -173,6 +187,9 @@ def store_suggestions(
     drafted: Mapping[str, ProposalDraft | None],
     proposals: list[ProposedMetric],
     samples: Mapping[str, StoredSample],
+    *,
+    renewed: Iterable[str],
+    reused: Collection[str] = (),
 ) -> None:
     """Store the new drafts and replace the team's list with ``proposals`` in one transaction.
 
@@ -181,7 +198,11 @@ def store_suggestions(
     of its query, not the query, because a read of the list checks them against the reader's access. Every stored draft
     with a sample in this run adds the tables of that sample, also when it makes no proposal, so a later run that
     reuses it keeps them.
+    ``renewed`` holds the run's draft candidates, noise rows included, and their rows get a new renewal time.
+    ``reused`` holds the measures whose drafts came from stored rows. Such a row only changes, and a row that the expiry
+    deleted during the run stays deleted, because the tables of the queries that informed its draft went with it.
     """
+    renewed_at = timezone.now()
     canonical_team_id = resolve_effective_team_id(team_id)
     digests = {digest for proposal in proposals for digest in proposal.fingerprint_digests}
     # A missing sample reads as a query that did not parse, so the read fails closed.
@@ -204,7 +225,9 @@ def store_suggestions(
             sample_tables=tables[digest],
         )
         for digest, draft in drafted.items()
+        if digest not in reused
     ]
+    refused = [digest for digest in reused if digest in drafted and drafted[digest] is None]
     with transaction.atomic():
         # Two overlapping runs for one team would each clear the list and write their own rows, which leaves the
         # union of both lists. This lock holds the second run until the first commits, so the later list wins.
@@ -218,6 +241,9 @@ def store_suggestions(
             update_conflicts=True,
             unique_fields=["team", "fingerprint_digest"],
             update_fields=["noise", "name", "description", "definition", "merge_key", "draft_model"],
+        )
+        rows.filter(fingerprint_digest__in=refused).update(
+            noise=True, name="", description="", definition="", merge_key=""
         )
         rows.filter(proposal__isnull=False).update(proposal=None)
         # The first measure of a proposal ranks highest of its measures, so its row holds the proposal.
@@ -235,6 +261,7 @@ def store_suggestions(
             )
             row.sample_insights = insights.get(digest)
         rows.bulk_update(changed, ["proposal", "sample_tables", "sample_insights"])
+        rows.filter(fingerprint_digest__in=list(renewed)).update(renewed_at=renewed_at)
 
 
 def _tables_of(sql: str) -> list[str] | None:
@@ -273,23 +300,25 @@ def _listed(team_id: int) -> tuple[list[ListedSuggestion], dict[str, MeasureSamp
     access data of the next one.
     """
     rows = MetricSuggestion.objects.for_team(team_id)
-    listed_digests = (
-        rows.filter(proposal__isnull=False)
-        .annotate(
-            listed_digest=Func(
-                KeyTransform("fingerprint_digests", "proposal"),
-                function="jsonb_array_elements_text",
-                output_field=TextField(),
-            )
+    # The expiry runs once a day, so a read leaves out an expired row that the expiry has not deleted yet.
+    leads = rows.filter(proposal__isnull=False, renewed_at__gte=timezone.now() - SUGGESTION_LIFETIME)
+    listed_digests = leads.annotate(
+        listed_digest=Func(
+            KeyTransform("fingerprint_digests", "proposal"),
+            function="jsonb_array_elements_text",
+            output_field=TextField(),
         )
-        .values("listed_digest")
-    )
+    ).values("listed_digest")
     suggestions: list[ListedSuggestion] = []
     measures: dict[str, MeasureSample] = {}
-    for row_id, digest, payload, tables, insights, definition in rows.filter(
-        Q(proposal__isnull=False) | Q(fingerprint_digest__in=listed_digests)
-    ).values_list("id", "fingerprint_digest", "proposal", "sample_tables", "sample_insights", "definition"):
-        if payload is not None:
+    for row_id, digest, payload, tables, insights, definition, is_lead in (
+        rows.annotate(is_lead=Exists(leads.filter(pk=OuterRef("pk"))))
+        .filter(Q(is_lead=True) | Q(fingerprint_digest__in=listed_digests))
+        .values_list(
+            "id", "fingerprint_digest", "proposal", "sample_tables", "sample_insights", "definition", "is_lead"
+        )
+    ):
+        if is_lead:
             suggestions.append(ListedSuggestion(id=row_id, proposal=_PROPOSAL_ADAPTER.validate_python(payload)))
         measures[digest] = MeasureSample(
             sample_tables=None if tables is None else tuple(tables),
@@ -378,6 +407,23 @@ def metric_suggestions_for_reader(team_id: int, reader: Callable[[], UsageReader
     ]
 
 
+def delete_expired_suggestions(renewed_before: datetime) -> int:
+    """Delete each row of every team that no run renewed since ``renewed_before``. Returns the number of rows deleted.
+
+    A team that left the compute list or withdrew consent gets no more runs, so this delete is the end of its rows.
+    """
+    # The cleanup crosses teams on purpose, because a team with no more runs has no step of its own to delete its rows.
+    expired = MetricSuggestion.objects.unscoped().filter(renewed_at__lt=renewed_before)
+    deleted = 0
+    for _batch in range(_EXPIRY_MAX_BATCHES):
+        ids = list(expired.values_list("id", flat=True)[:_EXPIRY_BATCH])
+        if not ids:
+            break
+        # The filter runs again in the delete, so a row that a run renewed after the read stays.
+        deleted += expired.filter(id__in=ids).delete()[0]
+    return deleted
+
+
 def _fold_query_log_agents(
     folder: MeasureFolder, team: Team, window: UsageWindow, team_ids: tuple[int, ...]
 ) -> list[UncoveredGroup]:
@@ -390,6 +436,32 @@ def _fold_query_log_agents(
     ):
         folder.add_agent(run.query, runs=run.runs)
     return folder.groups(CatalogIndex.for_team(team))
+
+
+def _redacted(group: UncoveredGroup) -> UncoveredGroup | None:
+    """The group without known credentials, or None when the redaction also removes a table from the query.
+
+    A read of the list checks the stored query against the reader's table access, so the stored query must name every
+    table that the original query names.
+    """
+    sample_sql = redact_credentials(group.sample_sql)
+    # The cached reader keeps each query text as its key, and the original text can hold the credential.
+    if sample_sql != group.sample_sql and tables_named.__wrapped__(sample_sql) != tables_named.__wrapped__(
+        group.sample_sql
+    ):
+        return None
+    return dataclasses.replace(group, sample_sql=sample_sql, measure=redact_credentials(group.measure))
+
+
+def _without_credentials(drafts: Mapping[str, ProposalDraft | None]) -> dict[str, ProposalDraft | None]:
+    """A draft that holds a credential or the marker of one becomes noise, because no metric can use it."""
+    return {
+        digest: None
+        if draft
+        and any(holds_credential(text) for text in (draft.name, draft.description, draft.definition, draft.merge_key))
+        else draft
+        for digest, draft in drafts.items()
+    }
 
 
 def _readable(drafts: Mapping[str, ProposalDraft | None]) -> dict[str, ProposalDraft | None]:
@@ -419,7 +491,7 @@ async def _suggest_metrics_for_team(
     )
     heartbeat()
 
-    candidates = draft_candidates(groups)
+    candidates = [redacted for group in draft_candidates(groups) if (redacted := _redacted(group))]
     stored = await database_sync_to_async(stored_drafts, thread_sensitive=False)(
         team_id, [group.fingerprint_digest for group in candidates]
     )
@@ -442,7 +514,13 @@ async def _suggest_metrics_for_team(
         privacy_mode=True,
     ) as client:
         drafted = await draft_and_merge(
-            client, candidates=candidates, stored=stored, heartbeat=heartbeat, may_continue=may_continue
+            client,
+            candidates=candidates,
+            stored=stored,
+            heartbeat=heartbeat,
+            may_continue=may_continue,
+            extra_rule=_CREDENTIAL_RULE,
+            rejects_reply=holds_credential,
         )
     # A round stops when consent goes away. It can also hold no draft, so this check runs first, and the team is
     # skipped instead of raising DraftsUnavailable.
@@ -453,11 +531,13 @@ async def _suggest_metrics_for_team(
     if drafted.failed and not drafted.drafts:
         raise DraftsUnavailable(f"All {drafted.failed} draft calls failed, and no measure has a stored draft.")
 
+    # The stored drafts pass the check too, so a format added after a row was drafted applies to that row.
+    checked = _without_credentials(drafted.drafts)
     new_drafts = await asyncio.to_thread(
-        _readable, {digest: draft for digest, draft in drafted.drafts.items() if digest not in stored}
+        _readable, {digest: draft for digest, draft in checked.items() if digest not in stored}
     )
     heartbeat()
-    drafts = {**drafted.drafts, **new_drafts}
+    drafts = {**checked, **new_drafts}
     proposals = await database_sync_to_async(proposed_metrics_for, thread_sensitive=False)(
         team=team,
         window=window,
@@ -480,7 +560,15 @@ async def _suggest_metrics_for_team(
         )
         for group in candidates
     }
-    await database_sync_to_async(store_suggestions, thread_sensitive=False)(team_id, new_drafts, proposals, samples)
+    await database_sync_to_async(store_suggestions, thread_sensitive=False)(
+        team_id,
+        # A stored draft that the credential check now refuses becomes noise.
+        drafts,
+        proposals,
+        samples,
+        renewed=[group.fingerprint_digest for group in candidates],
+        reused=stored.keys(),
+    )
     return SuggestionRun(
         skipped=False, drafted=len(new_drafts), proposals=len(proposals), draft_failures=drafted.failed
     )

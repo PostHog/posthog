@@ -7,14 +7,17 @@ from temporalio.exceptions import ActivityError
 from posthog.temporal.common.base import PostHogWorkflow
 
 with workflow.unsafe.imports_passed_through():
-    from ...logic.metric_suggestions import TEAM_RUN_TIMEOUT, SuggestionRun
-    from .activities import list_proposed_metrics_teams, suggest_for_team
-    from .types import ProposedMetricsInput, SuggestTeamInput
+    from ...logic.metric_suggestions import SUGGESTION_LIFETIME, TEAM_RUN_TIMEOUT, SuggestionRun
+    from .activities import delete_expired_proposed_metrics, list_proposed_metrics_teams, suggest_for_team
+    from .types import DeleteExpiredInput, ProposedMetricsInput, SuggestTeamInput
 
 PROPOSED_METRICS_WORKFLOW_NAME = "data-catalog-proposed-metrics"
+PROPOSED_METRICS_EXPIRY_WORKFLOW_NAME = "data-catalog-proposed-metrics-expiry"
 # The weekly run ends long before the next one. A run for one team finishes far inside this limit.
 PROPOSED_METRICS_EXECUTION_TIMEOUT = timedelta(days=6)
 
+_EXPIRY_TIMEOUT = timedelta(minutes=10)
+_EXPIRY_RETRY_POLICY = common.RetryPolicy(maximum_attempts=3, initial_interval=timedelta(seconds=30))
 _LIST_TIMEOUT = timedelta(minutes=5)
 # A database error gets another try. A compute list that cannot be read fails the run at once.
 _LIST_RETRY_POLICY = common.RetryPolicy(maximum_attempts=3, initial_interval=timedelta(seconds=30))
@@ -97,3 +100,20 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
             "failed": failed,
             "draft_failures": draft_failures,
         }
+
+
+@workflow.defn(name=PROPOSED_METRICS_EXPIRY_WORKFLOW_NAME)
+class DataCatalogProposedMetricsExpiryWorkflow(PostHogWorkflow):
+    """Delete the suggestion rows of every team that no run renewed within the lifetime.
+
+    It has its own schedule, because an operator pauses the weekly run to stop the model calls, and the expiry must go on.
+    """
+
+    @workflow.run
+    async def run(self) -> int:
+        return await workflow.execute_activity(
+            delete_expired_proposed_metrics,
+            DeleteExpiredInput(renewed_before=workflow.now() - SUGGESTION_LIFETIME),
+            start_to_close_timeout=_EXPIRY_TIMEOUT,
+            retry_policy=_EXPIRY_RETRY_POLICY,
+        )

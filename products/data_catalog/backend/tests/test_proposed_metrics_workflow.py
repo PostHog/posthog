@@ -18,9 +18,14 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 from products.data_catalog.backend.logic.metric_suggestions import SuggestionRun
 from products.data_catalog.backend.logic.proposed_metrics_gate import ComputeListUnavailable
 from products.data_catalog.backend.temporal.proposed_metrics.activities import list_proposed_metrics_teams
-from products.data_catalog.backend.temporal.proposed_metrics.types import ProposedMetricsInput, SuggestTeamInput
+from products.data_catalog.backend.temporal.proposed_metrics.types import (
+    DeleteExpiredInput,
+    ProposedMetricsInput,
+    SuggestTeamInput,
+)
 from products.data_catalog.backend.temporal.proposed_metrics.workflows import (
     _TEAM_CONCURRENCY,
+    DataCatalogProposedMetricsExpiryWorkflow,
     DataCatalogProposedMetricsWorkflow,
 )
 from products.data_catalog.backend.temporal.schedule import (
@@ -60,6 +65,7 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
 ) -> None:
     windows: set[tuple[datetime, datetime]] = set()
     teams_run: list[int] = []
+    manual: set[bool] = set()
 
     @activity.defn(name="data-catalog-proposed-metrics-list-teams")
     async def list_teams() -> list[int]:
@@ -69,6 +75,7 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
     async def suggest(input: SuggestTeamInput) -> SuggestionRun:
         windows.add((input.window_start, input.window_end))
         teams_run.append(input.team_id)
+        manual.add(input.manual)
         if input.team_id == 1:
             raise ApplicationError("ClickHouse refused the query.", non_retryable=True)
         if input.team_id == 3:
@@ -90,10 +97,41 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
             execution_timeout=timedelta(days=1),
         )
 
-    assert (result, sorted(teams_run)) == (expected, ran)
+    assert (result, sorted(teams_run), manual) == (expected, ran, {team_ids is not None})
     # Every team of one run reads the same window.
     [(start, end)] = windows
     assert end - start == timedelta(days=ProposedMetricsInput().lookback_days)
+
+
+@pytest.mark.asyncio
+async def test_the_expiry_run_deletes_the_rows_that_no_run_renewed_within_the_lifetime(
+    environment: WorkflowEnvironment,
+) -> None:
+    cutoffs: list[datetime] = []
+
+    @activity.defn(name="data-catalog-proposed-metrics-delete-expired")
+    async def delete_expired(input: DeleteExpiredInput) -> int:
+        cutoffs.append(input.renewed_before)
+        return 5
+
+    async with Worker(
+        environment.client,
+        task_queue=QUEUE,
+        workflows=[DataCatalogProposedMetricsExpiryWorkflow],
+        activities=[delete_expired],
+        workflow_runner=UnsandboxedWorkflowRunner(),
+    ):
+        started = await environment.get_current_time()
+        deleted = await environment.client.execute_workflow(
+            DataCatalogProposedMetricsExpiryWorkflow.run,
+            id=f"test-{uuid.uuid4()}",
+            task_queue=QUEUE,
+            execution_timeout=timedelta(hours=1),
+        )
+
+    [cutoff] = cutoffs
+    assert deleted == 5
+    assert abs(cutoff - (started - timedelta(days=30))) < timedelta(minutes=1)
 
 
 @pytest.mark.asyncio
@@ -113,6 +151,10 @@ async def test_an_unreadable_compute_list_fails_the_run_instead_of_taking_no_tea
 async def test_a_proposed_metrics_run_holds_at_most_the_bound_of_teams_at_once(
     environment: WorkflowEnvironment, teams: int, peak: int
 ) -> None:
+    @activity.defn(name="data-catalog-proposed-metrics-delete-expired")
+    async def delete_expired(input: DeleteExpiredInput) -> int:
+        return 0
+
     @activity.defn(name="data-catalog-proposed-metrics-list-teams")
     async def list_teams() -> list[int]:
         return list(range(1, teams + 1))
@@ -125,7 +167,7 @@ async def test_a_proposed_metrics_run_holds_at_most_the_bound_of_teams_at_once(
         environment.client,
         task_queue=QUEUE,
         workflows=[DataCatalogProposedMetricsWorkflow],
-        activities=[list_teams, suggest],
+        activities=[delete_expired, list_teams, suggest],
         workflow_runner=UnsandboxedWorkflowRunner(),
     ):
         handle = await environment.client.start_workflow(
