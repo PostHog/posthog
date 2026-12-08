@@ -41,8 +41,8 @@ async function openNewestRecording(productKey: ProductKey, pathname: string): Pr
         return
     }
 
-    // The user went somewhere else while the request ran - do not pull them back
-    if (router.values.location.pathname !== pathname) {
+    // The user left or picked a recording while the request ran - do not override them
+    if (router.values.location.pathname !== pathname || router.values.searchParams.sessionRecordingId) {
         return
     }
 

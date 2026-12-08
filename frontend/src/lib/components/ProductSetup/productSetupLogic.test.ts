@@ -183,6 +183,22 @@ describe('productSetupLogic', () => {
             expect(router.values.searchParams.sessionRecordingId).toBe('newest')
         })
 
+        it('keeps a recording the user picked while the lookup ran', async () => {
+            useMocks({
+                get: {
+                    '/api/environments/:team_id/session_recordings': () => {
+                        router.actions.replace(router.values.location.pathname, { sessionRecordingId: 'picked' })
+                        return [200, { results: [{ id: 'newest' }], has_next: false }]
+                    },
+                },
+            })
+            await expectLogic(replayLogic, () =>
+                replayLogic.actions.runTask(SetupTaskId.WatchSessionRecording)
+            ).toFinishAllListeners()
+
+            expect(router.values.searchParams.sessionRecordingId).toBe('picked')
+        })
+
         it('points to recording settings when there are no recordings', async () => {
             const shownButtons: (ToastButton | undefined)[] = []
             jest.spyOn(lemonToast, 'info').mockImplementation((_message, options) => {
