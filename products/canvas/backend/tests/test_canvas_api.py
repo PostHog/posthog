@@ -2964,6 +2964,7 @@ class TestCanvasErrorReports(CanvasAPIBaseTest):
         # An agent dispatching fixes to itself is a paid-run loop; the wake is
         # human-initiated only.
         canvas_id, build_id, task = self._authored_canvas()
+        headers: dict[str, Any]
         if forwarded:
             client, headers = self.client, {"HTTP_X_POSTHOG_SANDBOX_ORIGIN": "1"}
         else:
@@ -3418,6 +3419,7 @@ class TestCanvasActions(CanvasAPIBaseTest):
             origin_product=Task.OriginProduct.USER_CREATED,
         )
         Canvas.objects.unscoped().filter(id=canvas_id).update(generation_task_id=task.id)
+        headers: dict[str, Any]
         if forwarded:
             client, headers = self.client, {"HTTP_X_POSTHOG_SANDBOX_ORIGIN": "1"}
         else:
