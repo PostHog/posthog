@@ -166,7 +166,7 @@ const counterHogflowFilterBytecodeError = new Counter({
 
 // Logged as separate fields on a bytecode error so it's filterable by flow/action.
 // actionId is absent for a conversion goal (not an action).
-export type HogFlowBytecodeContext = { hogFlowId: string; actionId?: string }
+export type HogFlowBytecodeContext = { hogFlowId: string; actionId?: string; teamId?: number }
 
 // An "events to wait for" / conversion entry that targets neither events nor actions compiles to
 // always-true bytecode (the UI can leave an empty entry behind when the last event is removed), so
@@ -191,6 +191,7 @@ export async function runFilterBytecode(
     if (!Array.isArray(bytecode) || bytecode.length === 0) {
         return false
     }
+    const { teamId, ...logContext } = context
     const rustShadow = FilterRustShadow.forEvent(filterGlobals, 'hogflow_bytecode_filter')
     try {
         const result = await execHog(bytecode, { globals: filterGlobals })
@@ -199,18 +200,19 @@ export async function runFilterBytecode(
             bytecode,
             node: nodeError === undefined ? { match: isFilterMatch(result.execResult?.result) } : { error: nodeError },
             nodeDurationMs: result.durationMs,
-            source: { id: context.hogFlowId },
+            source: { id: `${context.hogFlowId}:${context.actionId ?? 'conversion'}`, teamId },
         })
         return result.execResult?.result === true
     } catch (err) {
         // A broken filter silently never matches and the workflow falls through to its
         // timeout branch, which is usually the wrong outcome. Surface loudly so we notice.
-        logger.error('🔴', 'Bytecode evaluation error', { ...context, err })
-        captureException(err, { extra: { ...context } })
+        logger.error('🔴', 'Bytecode evaluation error', { ...logContext, err })
+        captureException(err, { extra: { ...logContext } })
         counterHogflowFilterBytecodeError.inc()
         return false
     } finally {
-        rustShadow.flush()
+        // Later, so the shadow's time stays out of the subscription matcher's filter-first budget.
+        setImmediate(() => rustShadow.flush())
     }
 }
 

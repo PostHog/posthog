@@ -1,9 +1,11 @@
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use hogvm::{assert_native_arguments_fit, ExecutionContext, HogVM, Program, StepOutcome};
+use hogvm::{
+    assert_native_arguments_fit, ExecutionContext, HogVM, Program, RegexCache, StepOutcome,
+};
+use napi_derive::napi;
 use serde_json::Value;
-
-use crate::exec::{error_result, HogExecResult};
 
 /// The TypeScript VM's `DEFAULT_TIMEOUT_MS`, which every CDP filter runs under.
 pub const DEFAULT_FILTER_TIMEOUT_MS: f64 = 5000.0;
@@ -13,11 +15,25 @@ pub const FILTER_MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 /// The TypeScript VM reads its clock every 32 ops and on every call.
 const DEADLINE_CHECK_MASK: u64 = 31;
 
+/// Filters build patterns from event text, so their compiled patterns stay out of the process-wide cache.
+static FILTER_REGEXES: LazyLock<Arc<RegexCache>> =
+    LazyLock::new(|| Arc::new(RegexCache::bounded(64, 128 * 1024)));
+
+/// What a comparison needs from one filter. The returned value itself stays in Rust: it can be a large event property.
+#[napi(object)]
+pub struct FilterResult {
+    pub matched: bool,
+    /// The type of the returned value and its length when it has one, such as `String(5)`. Never the value.
+    pub result_type: Option<String>,
+    pub error: Option<String>,
+    pub duration_us: f64,
+}
+
 pub fn run_filters(
     programs: Vec<Result<Program, String>>,
     globals: Value,
     timeout_ms: f64,
-) -> Vec<HogExecResult> {
+) -> Vec<FilterResult> {
     let mut globals = Some(globals);
     // One context for the whole event, so the globals are not copied once per program.
     let mut context: Option<ExecutionContext> = None;
@@ -26,7 +42,7 @@ pub fn run_filters(
         .map(|program| {
             let program = match program {
                 Ok(program) => program,
-                Err(e) => return error_result(&e, 0.0),
+                Err(e) => return failed(e, 0.0),
             };
             let context = match context.as_mut() {
                 Some(context) => {
@@ -49,22 +65,42 @@ fn filter_context(program: Program, globals: Value) -> ExecutionContext {
         .with_globals(globals)
         .with_coercing_comparisons()
         .with_max_heap_size(FILTER_MEMORY_LIMIT_BYTES)
+        .with_regex_cache(FILTER_REGEXES.clone())
         .with_max_steps(usize::MAX)
 }
 
-fn run_bounded(context: &ExecutionContext, timeout_ms: f64) -> HogExecResult {
+fn run_bounded(context: &ExecutionContext, timeout_ms: f64) -> FilterResult {
     let start = Instant::now();
     let outcome = drive(context, start, timeout_ms);
     let duration_us = start.elapsed().as_secs_f64() * 1_000_000.0;
     match outcome {
-        Ok(value) => HogExecResult {
-            result: Some(value),
+        Ok(value) => FilterResult {
+            matched: value == Value::Bool(true),
+            result_type: Some(describe_json(&value)),
             error: None,
             duration_us,
-            logs: Vec::new(),
-            logs_truncated: false,
         },
-        Err(error) => error_result(&error, duration_us),
+        Err(error) => failed(error, duration_us),
+    }
+}
+
+fn failed(error: String, duration_us: f64) -> FilterResult {
+    FilterResult {
+        matched: false,
+        result_type: None,
+        error: Some(error),
+        duration_us,
+    }
+}
+
+fn describe_json(value: &Value) -> String {
+    match value {
+        Value::Null => "Null".to_string(),
+        Value::Bool(_) => "Boolean".to_string(),
+        Value::Number(_) => "Number".to_string(),
+        Value::String(s) => format!("String({})", s.chars().count()),
+        Value::Array(items) => format!("Array({})", items.len()),
+        Value::Object(map) => format!("Object({})", map.len()),
     }
 }
 
@@ -105,9 +141,13 @@ fn drive(context: &ExecutionContext, start: Instant, timeout_ms: f64) -> Result<
                         .execute_native_function_call(&mut vm, &name, args)
                         .map_err(|e| e.to_string())?;
                 }
+                within_deadline(ops)?;
                 within_memory(&vm)?;
             }
-            StepOutcome::Finished(value) => return Ok(value),
+            StepOutcome::Finished(value) => {
+                within_deadline(ops)?;
+                return Ok(value);
+            }
         }
     }
 }
@@ -121,84 +161,4 @@ fn within_memory(vm: &HogVM) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-    use crate::exec::build_program;
-
-    fn program(tokens: Value) -> Result<Program, String> {
-        let Value::Array(tokens) = tokens else {
-            unreachable!("test programs are arrays")
-        };
-        build_program(tokens)
-    }
-
-    fn name_equals(value: &str) -> Result<Program, String> {
-        program(json!(["_H", 1, 32, value, 32, "name", 1, 1, 11, 38]))
-    }
-
-    #[test]
-    fn evaluates_each_program_against_the_same_globals_in_order() {
-        let results = run_filters(
-            vec![
-                name_equals("a"),
-                program(json!(["not bytecode"])),
-                name_equals("b"),
-            ],
-            json!({ "name": "a" }),
-            DEFAULT_FILTER_TIMEOUT_MS,
-        );
-
-        assert_eq!(results[0].result, Some(json!(true)));
-        assert!(results[1]
-            .error
-            .as_deref()
-            .unwrap()
-            .starts_with("invalid program"));
-        assert_eq!(results[2].result, Some(json!(false)));
-    }
-
-    #[test]
-    fn a_program_past_its_deadline_errors_and_the_next_program_still_runs() {
-        let forever = program(json!(["_H", 1, 39, -2]));
-
-        let results = run_filters(
-            vec![forever, name_equals("a")],
-            json!({ "name": "a" }),
-            20.0,
-        );
-
-        let error = results[0].error.as_deref().unwrap();
-        assert!(
-            error.starts_with("Execution timed out after 0.02 seconds."),
-            "{error}"
-        );
-        assert_eq!(results[1].result, Some(json!(true)));
-    }
-
-    #[test]
-    fn strings_on_the_stack_count_against_the_memory_limit() {
-        // loop { push globals.big }: every copy sits on the stack, none on the heap.
-        let pushing = program(json!(["_H", 1, 32, "big", 1, 1, 39, -6]));
-        let big = "x".repeat(1024 * 1024);
-
-        let results = run_filters(vec![pushing], json!({ "big": big }), 60_000.0);
-
-        let error = results[0].error.as_deref().unwrap();
-        assert!(error.starts_with("Memory limit of"), "{error}");
-    }
-
-    #[test]
-    fn print_returns_null_and_the_filter_continues() {
-        let printing = program(json!(["_H", 1, 32, "hello", 2, "print", 1, 35, 29, 38]));
-
-        let results = run_filters(vec![printing], json!({}), DEFAULT_FILTER_TIMEOUT_MS);
-
-        assert_eq!(results[0].error, None);
-        assert_eq!(results[0].result, Some(json!(true)));
-    }
 }

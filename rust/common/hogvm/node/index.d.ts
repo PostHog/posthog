@@ -86,6 +86,14 @@ export function executeRegisteredBatch(
     options?: ExecuteBatchOptions
 ): Promise<HogExecResult[]>
 
+export interface FilterResult {
+    matched: boolean
+    /** The type of the returned value and its length when it has one, such as `String(5)`. Never the value. */
+    resultType?: string | null
+    error?: string | null
+    durationUs: number
+}
+
 export interface ExecuteFiltersOptions {
     /** Wall-clock budget for each program. Defaults to the TypeScript VM's 5 seconds. */
     timeoutMs?: number
@@ -97,4 +105,4 @@ export interface ExecuteFiltersOptions {
  * TypeScript VM's timeout and memory limit, with the STL only. Throws when the globals cannot be
  * converted, such as a NaN number.
  */
-export function executeFilters(handles: number[], globals: unknown, options?: ExecuteFiltersOptions): HogExecResult[]
+export function executeFilters(handles: number[], globals: unknown, options?: ExecuteFiltersOptions): FilterResult[]

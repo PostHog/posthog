@@ -553,7 +553,10 @@ describe('hog-function-filtering', () => {
             'no_filters_data_warehouse_table',
             'pageview_or_autocapture_filter',
         ])
-        const expectedOutcome = (name: string, eventName: string, nodeFailed: boolean): unknown => {
+        const failsOnNode = (name: string, eventName: string): boolean =>
+            name.startsWith('broken_filters') ||
+            (eventName === 'custom' && ['filters_bad_event_json', 'filters_bad_regex'].includes(name))
+        const expectedOutcome = (name: string, eventName: string): unknown => {
             if (legacyHeader.has(name)) {
                 return 'rust_unsupported/legacy'
             }
@@ -561,7 +564,7 @@ describe('hog-function-filtering', () => {
                 // jsonParse(null) is null on the Node VM and an error on the Rust VM.
                 return 'rust_error/data'
             }
-            return nodeFailed ? 'excluded/none' : 'agree/none'
+            return failsOnNode(name, eventName) ? 'excluded/node_error' : 'agree/none'
         }
 
         let sampleRate: number
@@ -596,7 +599,8 @@ describe('hog-function-filtering', () => {
 
                 const outcomes = outcomesSince(before, await shadowOutcomes())
                 expect(Object.values(outcomes)).toEqual([1])
-                expect(Object.keys(outcomes)).toEqual([expectedOutcome(name, eventName, result.error !== undefined)])
+                expect(result.error !== undefined).toBe(failsOnNode(name, eventName))
+                expect(Object.keys(outcomes)).toEqual([expectedOutcome(name, eventName)])
             })
         })
     })

@@ -319,7 +319,7 @@ pub fn execute_filters(
     handles: Vec<u32>,
     globals: Value,
     options: Option<ExecuteFiltersOptions>,
-) -> NapiResult<Vec<HogExecResult>> {
+) -> NapiResult<Vec<filters::FilterResult>> {
     let timeout_ms = options
         .and_then(|o| o.timeout_ms)
         .unwrap_or(filters::DEFAULT_FILTER_TIMEOUT_MS);
@@ -357,6 +357,24 @@ mod tests {
         assert_eq!(catching_panics(|| 7).expect("no panic"), 7);
     }
 
+    fn run_filters(
+        programs: Vec<Value>,
+        globals: Value,
+        timeout_ms: f64,
+    ) -> Vec<filters::FilterResult> {
+        let handles: Vec<u32> = programs.into_iter().map(register_program).collect();
+        let options = ExecuteFiltersOptions {
+            timeout_ms: Some(timeout_ms),
+        };
+        let results = execute_filters(handles.clone(), globals, Some(options)).expect("no panic");
+        handles.into_iter().for_each(release_program);
+        results
+    }
+
+    fn name_equals(value: &str) -> Value {
+        json!(["_H", 1, 32, value, 32, "name", 1, 1, 11, 38])
+    }
+
     #[test]
     fn execute_filters_returns_one_result_per_handle_in_order() {
         let _guard = registry_guard();
@@ -368,15 +386,103 @@ mod tests {
         let results =
             execute_filters(vec![three, released, one], json!({}), None).expect("no panic");
 
-        assert_eq!(results[0].result, Some(json!(3)));
+        assert_eq!(results[0].result_type.as_deref(), Some("Number"));
         assert!(results[1]
             .error
             .as_deref()
             .unwrap()
             .contains("unknown program handle"));
-        assert_eq!(results[2].result, Some(json!(1)));
+        assert_eq!(results[2].result_type.as_deref(), Some("Number"));
         release_program(one);
         release_program(three);
+    }
+
+    #[test]
+    fn a_filter_matches_only_when_it_returns_true_and_its_value_stays_in_rust() {
+        let _guard = registry_guard();
+        let results = run_filters(
+            vec![
+                name_equals("a"),
+                json!(["not bytecode"]),
+                name_equals("b"),
+                json!(["_H", 1, 32, "name", 1, 1, 38]),
+            ],
+            json!({ "name": "abc" }),
+            filters::DEFAULT_FILTER_TIMEOUT_MS,
+        );
+
+        assert!(!results[0].matched);
+        assert!(results[1]
+            .error
+            .as_deref()
+            .unwrap()
+            .starts_with("invalid program"));
+        assert!(!results[2].matched);
+        assert!(!results[3].matched);
+        assert_eq!(results[3].result_type.as_deref(), Some("String(3)"));
+
+        let matching = run_filters(
+            vec![name_equals("a")],
+            json!({ "name": "a" }),
+            filters::DEFAULT_FILTER_TIMEOUT_MS,
+        );
+        assert!(matching[0].matched);
+    }
+
+    #[test]
+    fn a_program_past_its_deadline_errors_and_the_next_program_still_runs() {
+        let _guard = registry_guard();
+        let forever = json!(["_H", 1, 39, -2]);
+
+        let results = run_filters(
+            vec![forever, name_equals("a")],
+            json!({ "name": "a" }),
+            20.0,
+        );
+
+        let error = results[0].error.as_deref().unwrap();
+        assert!(
+            error.starts_with("Execution timed out after 0.02 seconds."),
+            "{error}"
+        );
+        assert!(results[1].matched);
+    }
+
+    #[test]
+    fn a_program_that_finishes_past_its_deadline_is_a_timeout() {
+        let _guard = registry_guard();
+        let results = run_filters(vec![program(1)], json!({}), 0.0);
+
+        let error = results[0].error.as_deref().unwrap();
+        assert!(error.starts_with("Execution timed out"), "{error}");
+    }
+
+    #[test]
+    fn strings_on_the_stack_count_against_the_memory_limit() {
+        let _guard = registry_guard();
+        // loop { push globals.big }: every copy sits on the stack, none on the heap.
+        let pushing = json!(["_H", 1, 32, "big", 1, 1, 39, -6]);
+        let big = "x".repeat(1024 * 1024);
+
+        let results = run_filters(vec![pushing], json!({ "big": big }), 60_000.0);
+
+        let error = results[0].error.as_deref().unwrap();
+        assert!(error.starts_with("Memory limit of"), "{error}");
+    }
+
+    #[test]
+    fn print_returns_null_and_the_filter_continues() {
+        let _guard = registry_guard();
+        let printing = json!(["_H", 1, 31, 32, "hello", 2, "print", 1, 11, 38]);
+
+        let results = run_filters(
+            vec![printing],
+            json!({}),
+            filters::DEFAULT_FILTER_TIMEOUT_MS,
+        );
+
+        assert_eq!(results[0].error, None);
+        assert!(results[0].matched);
     }
 
     #[test]

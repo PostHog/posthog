@@ -34,11 +34,6 @@ export const NOT_IMPLEMENTED_ERROR_PREFIX = 'Not implemented: '
 // (rust/common/hogvm/node/src/exec.rs `MARSHAL_ERROR_PREFIX`).
 export const MARSHAL_ERROR_PREFIX = 'marshal_error:'
 
-/**
- * True when the error means the Rust VM can't run this program (the Node VM can). The executor
- * uses this to hand the invocation to the Node VM. Real execution errors must never match — the
- * caller would otherwise run the program twice.
- */
 // Rust errors whose TypeScript counterparts are `limit` or `contract` errors. Any other one is `data`.
 const LIMIT_ERROR_PREFIXES = ['Execution timed out', 'Memory limit of', 'Out of resource', 'Stack overflow']
 const CONTRACT_ERROR_PREFIXES = [
@@ -64,6 +59,11 @@ export function rustErrorAsHogVMException(error: string): HogVMException {
     return new HogVMException(error, kind)
 }
 
+/**
+ * True when the error means the Rust VM can't run this program (the Node VM can). The executor
+ * uses this to hand the invocation to the Node VM. Real execution errors must never match — the
+ * caller would otherwise run the program twice.
+ */
 export function isUnsupportedByRustVm(error: string): boolean {
     return (
         error.includes(UNSUPPORTED_EXT_FN_ERROR) ||
@@ -87,6 +87,13 @@ export function programKey(bytecode: unknown[]): string {
         programKeys.set(bytecode, key)
     }
     return key
+}
+
+export interface RustFilterResult {
+    matched: boolean
+    resultType?: string | null
+    error?: string | null
+    durationUs: number
 }
 
 export interface RustExecResult {
@@ -120,7 +127,7 @@ export interface HogvmNodeModule {
         events: unknown[],
         options?: { parallel?: boolean; maxSteps?: number }
     ): Promise<RustExecResult[]>
-    executeFilters?(handles: number[], globals: unknown, options?: { timeoutMs?: number }): RustExecResult[]
+    executeFilters?(handles: number[], globals: unknown, options?: { timeoutMs?: number }): RustFilterResult[]
 }
 
 let requiredModule: HogvmNodeModule | null | undefined = undefined
@@ -170,24 +177,4 @@ export function loadHogvmNodeModule(options: { mmdb: MmdbSource }): HogvmNodeMod
 export function resetHogvmNodeModuleCacheForTests(): void {
     requiredModule = undefined
     cachedModule = undefined
-}
-
-/** A value's type, and its length when it has one, named as the Rust binding names them. Never the value. */
-export function describeValue(value: unknown): string {
-    if (value === null || value === undefined) {
-        return 'Null'
-    }
-    if (typeof value === 'string') {
-        return `String(${[...value].length})`
-    }
-    if (Array.isArray(value)) {
-        return `Array(${value.length})`
-    }
-    if (value instanceof Map) {
-        return `Object(${value.size})`
-    }
-    if (typeof value === 'object') {
-        return `Object(${Object.keys(value).length})`
-    }
-    return typeof value === 'number' ? 'Number' : typeof value === 'boolean' ? 'Boolean' : typeof value
 }

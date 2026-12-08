@@ -8,8 +8,7 @@ import { logger } from '~/common/utils/logger'
 
 import {
     HogvmNodeModule,
-    RustExecResult,
-    describeValue,
+    RustFilterResult,
     isUnsupportedByRustVm,
     programKey,
     requireHogvmNodeModule,
@@ -42,7 +41,6 @@ const CALL_SITES: Record<FilterShadowCaller, FilterCallSite> = {
     transformation: 'transformation_filter',
 }
 
-// `excluded`: the Node VM errored, so there is no answer to compare with.
 export type FilterShadowOutcome =
     | 'agree'
     | 'mismatch'
@@ -52,6 +50,9 @@ export type FilterShadowOutcome =
     | 'rust_unavailable'
 
 export type FilterShadowBudget = 'deadline' | 'memory'
+
+/** Why a filter was not compared. Rust does not run it, so it costs nothing. */
+export type FilterShadowExclusion = 'node_error' | 'nondeterministic' | 'batch_cap' | 'too_deep'
 
 export type NodeFilterOutcome = { match: boolean } | { error: unknown }
 
@@ -86,7 +87,7 @@ const shadowBatchDuration = new Histogram({
 
 const shadowFilterDuration = new Histogram({
     name: 'cdp_hog_filter_rust_shadow_filter_duration_ms',
-    help: 'Cost per sampled filter on each VM. For Rust, the batch time over the filters in the batch.',
+    help: 'Cost per sampled filter on each VM, as each VM measures its own run',
     labelNames: ['call_site', 'vm'],
     buckets: DURATION_BUCKETS_MS,
 })
@@ -100,6 +101,12 @@ const shadowFiltersPerEvent = new Histogram({
 
 const MAX_REGISTERED_FILTER_PROGRAMS = 5000
 
+// napi converts the globals recursively, and a few thousand levels overflow the native stack, which aborts the process.
+const MAX_GLOBALS_DEPTH = 128
+
+// The two VMs draw their own random numbers and read the clock at different times.
+const NONDETERMINISTIC_FUNCTIONS = ['randomFloat', 'generateUUIDv4', 'now', 'today']
+
 type FilterBindings = Required<Pick<HogvmNodeModule, 'registerProgram' | 'releaseProgram' | 'executeFilters'>>
 
 const handles = new LRUCache<string, number>({
@@ -109,6 +116,9 @@ const handles = new LRUCache<string, number>({
 
 // One log line per function and outcome an hour, so one popular filter cannot flood the logs.
 const loggedDisagreements = new LRUCache<string, true>({ max: 10_000, ttl: 60 * 60 * 1000 })
+
+// Callers that evaluate several filters for one event share its globals object, so they share its sample.
+const sampledGlobals = new WeakMap<HogFunctionFilterGlobals, boolean>()
 
 export class FilterRustShadow {
     private entries: FilterShadowEntry[] = []
@@ -123,12 +133,23 @@ export class FilterRustShadow {
 
     static forEvent(filterGlobals: HogFunctionFilterGlobals, caller: FilterShadowCaller): FilterRustShadow {
         const sampleRate = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE
-        const sampled = sampleRate > 0 && Math.random() < sampleRate
+        let sampled = sampledGlobals.get(filterGlobals)
+        if (sampled === undefined) {
+            sampled = sampleRate > 0 && Math.random() < sampleRate
+            sampledGlobals.set(filterGlobals, sampled)
+        }
         return new FilterRustShadow(sampled ? filterGlobals : undefined, caller)
     }
 
     record(entry: FilterShadowEntry): void {
-        if (this.filterGlobals && Array.isArray(entry.bytecode)) {
+        if (!this.filterGlobals || !Array.isArray(entry.bytecode)) {
+            return
+        }
+        if ('error' in entry.node) {
+            this.exclude('node_error')
+        } else if (NONDETERMINISTIC_FUNCTIONS.some((name) => entry.bytecode.includes(name))) {
+            this.exclude('nondeterministic')
+        } else {
             this.entries.push(entry)
         }
     }
@@ -156,37 +177,48 @@ export class FilterRustShadow {
             return
         }
 
+        if (!withinDepth(filterGlobals, MAX_GLOBALS_DEPTH)) {
+            this.exclude('too_deep', entries.length)
+            return
+        }
+
         // A batch larger than the handle cache would evict handles that the same call still uses.
         const compared = entries.slice(0, MAX_REGISTERED_FILTER_PROGRAMS)
-        const handleList = compared.map((entry) => handleFor(bindings, entry.bytecode))
+        this.exclude('batch_cap', entries.length - compared.length)
 
         const start = performance.now()
-        let results: RustExecResult[]
+        const handleList = compared.map((entry) => handleFor(bindings, entry.bytecode))
+        let results: RustFilterResult[]
         try {
             results = bindings.executeFilters(handleList, filterGlobals, { timeoutMs: DEFAULT_TIMEOUT_MS })
         } catch (error) {
-            const thrown: RustExecResult = { error: String(error), durationUs: 0 }
+            const thrown: RustFilterResult = { matched: false, error: String(error), durationUs: 0 }
             compared.forEach((entry) => this.count(entry, thrown, { outcome: 'rust_error', errorClass: 'platform' }))
             return
         }
-        const batchMs = performance.now() - start
 
-        shadowBatchDuration.observe({ call_site: this.callSite }, batchMs)
+        shadowBatchDuration.observe({ call_site: this.callSite }, performance.now() - start)
         shadowFiltersPerEvent.observe({ call_site: this.callSite }, compared.length)
         compared.forEach((entry, index) => {
-            shadowFilterDuration.observe({ call_site: this.callSite, vm: 'rust' }, batchMs / compared.length)
+            shadowFilterDuration.observe({ call_site: this.callSite, vm: 'rust' }, results[index].durationUs / 1000)
             shadowFilterDuration.observe({ call_site: this.callSite, vm: 'node' }, entry.nodeDurationMs)
             this.count(entry, results[index], compareFilterOutcomes(entry, results[index]))
         })
     }
 
-    private count(entry: FilterShadowEntry, rust: RustExecResult, comparison: FilterShadowComparison): void {
+    private exclude(reason: FilterShadowExclusion, count = 1): void {
+        if (count > 0) {
+            shadowOutcomes.inc({ call_site: this.callSite, outcome: 'excluded', error_class: reason }, count)
+        }
+    }
+
+    private count(entry: FilterShadowEntry, rust: RustFilterResult, comparison: FilterShadowComparison): void {
         const { outcome, errorClass, budget } = comparison
         shadowOutcomes.inc({ call_site: this.callSite, outcome, error_class: errorClass })
         if (budget) {
             shadowBudgetsExceeded.inc({ call_site: this.callSite, budget })
         }
-        if (outcome === 'agree' || outcome === 'excluded') {
+        if (outcome === 'agree') {
             return
         }
         const logKey = `${entry.source.id}:${outcome}`
@@ -202,7 +234,7 @@ export class FilterRustShadow {
             teamId: entry.source.teamId,
             functionId: entry.source.id,
             node: 'match' in entry.node ? { match: entry.node.match } : undefined,
-            rust: rust.error ? { error: loggableRustError(rust.error) } : { resultType: describeValue(rust.result) },
+            rust: rust.error ? { error: loggableRustError(rust.error) } : { resultType: rust.resultType },
             bytecodeHash: programKey(entry.bytecode),
         })
     }
@@ -268,26 +300,39 @@ function handleFor(bindings: FilterBindings, bytecode: unknown[]): number {
     return handle
 }
 
+/** Walks iteratively, so a deep value cannot overflow the JS stack either. */
+function withinDepth(value: unknown, maxDepth: number): boolean {
+    const pending: [unknown, number][] = [[value, 0]]
+    while (pending.length > 0) {
+        const [current, depth] = pending.pop()!
+        if (current === null || typeof current !== 'object') {
+            continue
+        }
+        if (depth >= maxDepth) {
+            return false
+        }
+        for (const child of Object.values(current)) {
+            pending.push([child, depth + 1])
+        }
+    }
+    return true
+}
+
 export function isFilterMatch(result: unknown): boolean {
     return typeof result === 'boolean' && result
 }
 
-export interface FilterShadowComparison {
+interface FilterShadowComparison {
     outcome: FilterShadowOutcome
     errorClass: HogErrorClass | 'none'
     budget?: FilterShadowBudget
 }
 
-export function compareFilterOutcomes(
-    entry: Pick<FilterShadowEntry, 'node' | 'bytecodeContract'>,
-    rust: RustExecResult
-): FilterShadowComparison {
-    if ('error' in entry.node) {
-        return { outcome: 'excluded', errorClass: 'none' }
-    }
+function compareFilterOutcomes(entry: FilterShadowEntry, rust: RustFilterResult): FilterShadowComparison {
+    const nodeMatch = 'match' in entry.node && entry.node.match
     const rustError = rust.error ?? undefined
     if (rustError === undefined) {
-        return { outcome: isFilterMatch(rust.result) === entry.node.match ? 'agree' : 'mismatch', errorClass: 'none' }
+        return { outcome: rust.matched === nodeMatch ? 'agree' : 'mismatch', errorClass: 'none' }
     }
     const errorClass = classifyHogError(rustErrorAsHogVMException(rustError), {
         bytecodeContract: entry.bytecodeContract,

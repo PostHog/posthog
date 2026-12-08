@@ -677,6 +677,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                         await matchesWaitUntilCondition(action, filterGlobals, {
                             hogFlowId: hogflow.id,
                             actionId: action.id,
+                            teamId: hogflow.team_id,
                         })
                     ) {
                         if (stepMatches[0]?.eventUuid !== globals.event.uuid) {
@@ -873,6 +874,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                     (await matchesWaitUntilCondition(action, filterGlobals, {
                         hogFlowId: flow.id,
                         actionId: action.id,
+                        teamId: flow.team_id,
                     }))
                 ) {
                     return true
@@ -891,7 +893,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         eventsOnly: boolean
     ): Promise<boolean> {
         const conversionEvents = hogflow.conversion?.events ?? []
-        const context = { hogFlowId: hogflow.id }
+        const context = { hogFlowId: hogflow.id, teamId: hogflow.team_id }
         for (const eventConfig of conversionEvents) {
             if (!hasEventOrActionTarget(eventConfig)) {
                 continue

@@ -138,32 +138,54 @@ describe('Invocation utils', () => {
         it('compares all sampled filters of one event in one Rust call', async () => {
             const sampleRate = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE
             defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = 1
-            const shadowCount = async (metricName: string): Promise<number> => {
-                const metric = await register.getSingleMetric(metricName)?.get()
-                return (metric?.values ?? [])
-                    .filter(
-                        (value) =>
-                            value.labels.call_site === 'function_filter' &&
-                            (!('metricName' in value) || String(value.metricName).endsWith('_count'))
-                    )
-                    .reduce((sum, { value }) => sum + value, 0)
+            const functionFilterTotals = async (metricName: string): Promise<Record<string, number>> => {
+                const totals: Record<string, number> = {}
+                for (const value of (await register.getSingleMetric(metricName)?.get())?.values ?? []) {
+                    if (value.labels.call_site !== 'function_filter') {
+                        continue
+                    }
+                    const key =
+                        'metricName' in value
+                            ? String(value.metricName)
+                            : `${value.labels.outcome}/${value.labels.error_class}`
+                    totals[key] = (totals[key] ?? 0) + value.value
+                }
+                return totals
             }
-            const callsBefore = await shadowCount('cdp_hog_filter_rust_shadow_batch_duration_ms')
-            const comparisonsBefore = await shadowCount('cdp_hog_filter_rust_shadow_total')
+            const delta = (before: Record<string, number>, after: Record<string, number>) =>
+                Object.fromEntries(
+                    Object.entries(after)
+                        .map(([key, value]) => [key, value - (before[key] ?? 0)])
+                        .filter(([, value]) => value !== 0)
+                )
+            const outcomesBefore = await functionFilterTotals('cdp_hog_filter_rust_shadow_total')
+            const perEventBefore = await functionFilterTotals('cdp_hog_filter_rust_shadow_filters_per_event')
 
+            let invocations: unknown[]
             try {
                 const fns = [
                     HOG_FILTERS_EXAMPLES.test_account_filter,
                     HOG_FILTERS_EXAMPLES.broken_filters,
                     HOG_FILTERS_EXAMPLES.filters_bad_regex,
                 ].map((filters) => createHogFunction({ ...HOG_EXAMPLES.simple_fetch, ...filters }))
-                await buildHogFunctionInvocations(hogInputsService, fns, pageviewGlobals())
+                invocations = (await buildHogFunctionInvocations(hogInputsService, fns, pageviewGlobals())).invocations
             } finally {
                 defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = sampleRate
             }
 
-            expect(await shadowCount('cdp_hog_filter_rust_shadow_total')).toBe(comparisonsBefore + 3)
-            expect(await shadowCount('cdp_hog_filter_rust_shadow_batch_duration_ms')).toBe(callsBefore + 1)
+            expect(invocations).toHaveLength(0)
+            expect(delta(outcomesBefore, await functionFilterTotals('cdp_hog_filter_rust_shadow_total'))).toEqual({
+                'agree/none': 2,
+                'excluded/node_error': 1,
+            })
+            const perEvent = delta(
+                perEventBefore,
+                await functionFilterTotals('cdp_hog_filter_rust_shadow_filters_per_event')
+            )
+            expect([
+                perEvent.cdp_hog_filter_rust_shadow_filters_per_event_count,
+                perEvent.cdp_hog_filter_rust_shadow_filters_per_event_sum,
+            ]).toEqual([1, 2])
         })
 
         describe('mappings', () => {
