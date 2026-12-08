@@ -183,6 +183,21 @@ class TestFulcrumSource:
             assert result.response.partition_keys == [partition_key]
 
 
+class TestRowShaping:
+    @parameterized.expand(
+        [
+            ("token_set", {"id": "l1", "name": "Topo", "access_token": "fake-tile-token"}),
+            ("token_null", {"id": "l1", "name": "Topo", "access_token": None}),
+            ("token_absent", {"id": "l1", "name": "Topo"}),
+        ]
+    )
+    def test_layers_never_store_access_token(self, _name: str, layer: dict[str, Any]) -> None:
+        result = _driver().run("layers", [_page("layers", [layer])])
+
+        assert result.raised is None
+        assert result.rows == [{"id": "l1", "name": "Topo"}]
+
+
 class TestValidateCredentials:
     @parameterized.expand(
         [
