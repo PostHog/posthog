@@ -831,9 +831,12 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         stored_function = (
             instance if isinstance(instance, HogFunction) and instance.template_id == template_id else None
         )
-        stored_inputs = (
-            [stored_function.inputs or {}, stored_function.encrypted_inputs or {}] if stored_function else []
+        # Only live values count as accepted. Publish copies the draft's staged secrets into
+        # `encrypted_inputs` for secret recovery, so it passes the live secrets in the context.
+        live_encrypted_inputs = self.context.get(
+            "live_encrypted_inputs", getattr(stored_function, "encrypted_inputs", None)
         )
+        stored_inputs = [stored_function.inputs or {}, live_encrypted_inputs or {}] if stored_function else []
         webhook_error = webhook_url_error(template_id, inputs, stored_inputs=stored_inputs)
         if webhook_error:
             raise serializers.ValidationError({"inputs": {"webhookUrl": webhook_error}})
@@ -2056,13 +2059,19 @@ class HogFunctionViewSet(
             # The draft's own staged secrets outrank the live ones while the draft is revalidated: the
             # serializer recovers secret inputs from `instance.encrypted_inputs`, and save() re-splits
             # whatever it recovered back into that column.
+            live_encrypted_inputs = locked.encrypted_inputs or {}
             locked.encrypted_inputs = {
-                **(locked.encrypted_inputs or {}),
+                **live_encrypted_inputs,
                 **(locked.draft_encrypted_inputs or {}),
             }
             # The draft goes back through the normal serializer so publish revalidates strictly and
             # recompiles bytecode — a stored blob is never trusted to be execution-ready.
-            serializer = self.get_serializer(locked, data=dict(locked.draft), partial=True)
+            serializer = self.get_serializer(
+                locked,
+                data=dict(locked.draft),
+                partial=True,
+                context={**self.get_serializer_context(), "live_encrypted_inputs": live_encrypted_inputs},
+            )
             serializer.is_valid(raise_exception=True)
             serializer.save()
             self._record_revision(locked, before_update, before_content)

@@ -1,6 +1,9 @@
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from posthog.hogql import ast
+from posthog.hogql.parser import parse_string_template
+
 from posthog.dataclasses import frozen
 from posthog.security.url_validation import is_discord_webhook_url, is_microsoft_teams_webhook_url
 
@@ -31,6 +34,24 @@ def _webhook_url_input(inputs: dict[str, Any]) -> dict[str, Any]:
     return item if isinstance(item, dict) else {}
 
 
+def _fixed_url(item: dict[str, Any]) -> str | None:
+    """The URL every send uses, or None when each event renders its own.
+
+    Input validation compiles a Hog template to `bytecode` and marks a Liquid one, so an item with
+    neither is a literal, braces included. A Hog template without a placeholder, such as one with
+    an escaped brace, parses to a constant, so it is checked as the text it renders.
+    """
+    url = item.get("value")
+    if not isinstance(url, str) or not url:
+        return None
+    if item.get("templating") == "liquid":
+        return None if "{{" in url or "{%" in url else url
+    if "bytecode" in item:
+        node = parse_string_template(url)
+        return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+    return url
+
+
 def webhook_url_error(
     template_id: str | None, inputs: dict[str, Any], *, stored_inputs: Iterable[dict[str, Any]] = ()
 ) -> str | None:
@@ -41,16 +62,12 @@ def webhook_url_error(
     that were accepted for the same template.
     """
     rule = _WEBHOOK_URL_RULES.get(template_id or "")
+    if rule is None:
+        return None
     item = _webhook_url_input(inputs)
-    url = item.get("value")
-    if rule is None or not isinstance(url, str) or not url:
+    url = _fixed_url(item)
+    if url is None:
         return None
-    # A templated value, such as `{event.properties.webhook}`, is only known when each event renders
-    # it, so a save cannot check it. Input validation compiles Hog templates to `bytecode` and marks
-    # Liquid ones, so an input without either is a literal, braces included.
-    is_template = "bytecode" in item or item.get("templating") == "liquid"
-    if is_template and "{" in url:
-        return None
-    if any(url == _webhook_url_input(stored).get("value") for stored in stored_inputs):
+    if any(item.get("value") == _webhook_url_input(stored).get("value") for stored in stored_inputs):
         return None
     return None if rule.accepts(url) else rule.error

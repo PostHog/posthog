@@ -25,6 +25,7 @@ from products.cdp.backend.api.hog_function import (
     MAX_LOG_TRANSFORMATIONS_PER_TEAM,
     MAX_TRANSFORMATIONS_PER_TEAM,
     HogFunctionViewSet,
+    snapshot_hog_function_content,
 )
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.filters import RUNTIME_CONTRACT
@@ -5525,6 +5526,7 @@ class TestHogFunctionTemplateInputRules(APIBaseTest):
         ]
         for schema, url, expected in [
             (inputs_schema, "{event.properties.webhook}", status.HTTP_201_CREATED),
+            (inputs_schema, "https://webhook.site/\\{x}", status.HTTP_400_BAD_REQUEST),
             (literal_schema, "https://webhook.site/{x}", status.HTTP_400_BAD_REQUEST),
         ]:
             response = self.client.post(
@@ -5559,3 +5561,42 @@ class TestHogFunctionTemplateInputRules(APIBaseTest):
         saved_before_the_rule.refresh_from_db()
         assert saved_before_the_rule.enabled is False
         assert saved_before_the_rule.encrypted_inputs["webhookUrl"]["value"] == invalid_url["value"]
+
+    @parameterized.expand([("secret_url", True), ("plain_url", False)])
+    def test_refuses_to_publish_a_staged_new_webhook_url(self, _name: str, secret: bool) -> None:
+        sync_template_to_db(template_discord)
+        live_url = {"value": "https://discord.com/api/webhooks/1/abc"}
+        staged_url = {"value": "https://webhook.site/def"}
+        inputs_schema = [
+            {**schema, "secret": secret} if schema["key"] == "webhookUrl" else schema
+            for schema in template_discord.inputs_schema
+        ]
+        url_column = "encrypted_inputs" if secret else "inputs"
+        function = HogFunction.objects.create(
+            team=self.team,
+            name="Discord",
+            type="destination",
+            template_id=template_discord.id,
+            hog=template_discord.code,
+            enabled=True,
+            inputs_schema=inputs_schema,
+            inputs={"content": {"value": "Hello"}, **({} if secret else {"webhookUrl": live_url})},
+            encrypted_inputs={"webhookUrl": live_url} if secret else None,
+        )
+        draft = snapshot_hog_function_content(function)
+        if secret:
+            function.draft_encrypted_inputs = {"webhookUrl": staged_url}
+        else:
+            draft["inputs"] = {**draft["inputs"], "webhookUrl": staged_url}
+        function.draft = draft
+        function.save(update_fields=["draft", "draft_encrypted_inputs"])
+        publish_url = f"/api/projects/{self.team.id}/hog_functions/{function.id}/publish/"
+
+        preview = self.client.post(publish_url, {"confirm": False})
+        assert preview.status_code == status.HTTP_200_OK, preview.json()
+        response = self.client.post(publish_url, {"confirm": True, "confirm_token": preview.json()["confirm_token"]})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "inputs__webhookUrl"
+        function.refresh_from_db()
+        assert getattr(function, url_column)["webhookUrl"]["value"] == live_url["value"]

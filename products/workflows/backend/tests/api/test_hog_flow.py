@@ -10893,7 +10893,11 @@ class TestWebhookUrlStepValidation(APIBaseTest):
 
         staged = self.client.patch(flows_url, {"actions": self._actions(OTHER_WEBHOOK_URL), "stage_draft": True})
         assert staged.status_code == status.HTTP_200_OK, staged.json()
-        preview = self.client.post(f"{flows_url}/publish", {"confirm": False})
+        with patch(
+            "products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count",
+            side_effect=Exception("count service down"),
+        ):
+            preview = self.client.post(f"{flows_url}/publish", {"confirm": False})
         assert preview.status_code == status.HTTP_200_OK, preview.json()
         confirm = self.client.post(
             f"{flows_url}/publish", {"confirm": True, "confirm_token": preview.json()["confirm_token"]}
