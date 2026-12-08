@@ -158,6 +158,10 @@ class LoadedSkill:
     # each row's `created_by` is whoever published *that* version, so the pinned (latest)
     # version alone would misattribute the skill to its last editor.
     authors: list[SkillAuthor]
+    # Stricter than `origin == "canonical"`: the row also carries the baseline hash that proves the
+    # team never edited it (`lazy_seed.scout_skill_row_is_proven_canonical`). Anything that replaces
+    # the row's text for a run, such as a skill body experiment, reads this instead of `origin`.
+    proven_canonical: bool = False
 
 
 def is_signals_scout_skill(skill: LLMSkill) -> bool:
@@ -337,7 +341,10 @@ def load_skill_for_run(
     # Lazy imports, both to break cycles: `lazy_seed` imports this module at top level
     # (SIGNALS_SCOUT_SKILL_PREFIX), and `products.skills.backend.api` triggers a temporal module
     # load that this package is itself imported from at temporal-worker boot. Models only is fine.
-    from products.signals.backend.scout_harness.lazy_seed import scout_skill_row_origin
+    from products.signals.backend.scout_harness.lazy_seed import (
+        scout_skill_row_is_proven_canonical,
+        scout_skill_row_origin,
+    )
     from products.skills.backend.api.skill_services import get_skill_by_name_from_db
 
     skill = get_skill_by_name_from_db(team, skill_name, version=version)
@@ -357,6 +364,7 @@ def load_skill_for_run(
         files=[LoadedSkillFile(path=f.path, content_type=f.content_type) for f in file_rows],
         skill_id=str(skill.id),
         origin=origin,
+        proven_canonical=origin == "canonical" and scout_skill_row_is_proven_canonical(skill),
         # Only a custom scout's prompt renders authorship (canonical bodies are PostHog-owned),
         # so skip the extra queries unless the caller builds a prompt and the row is custom.
         authors=resolve_skill_authors(team, skill_name) if include_authors and origin == "custom" else [],
@@ -366,11 +374,3 @@ def load_skill_for_run(
 def load_skill_file_contents(skill: LoadedSkill) -> dict[str, str]:
     """The content of each bundled file on the row `skill` was loaded from, keyed by path."""
     return dict(LLMSkillFile.objects.filter(skill_id=skill.skill_id).values_list("path", "content"))
-
-
-def skill_row_is_proven_canonical(team: Team, skill: LoadedSkill) -> bool:
-    """Whether the row `skill` was loaded from provably holds the text PostHog shipped."""
-    from products.signals.backend.scout_harness.lazy_seed import scout_skill_row_is_proven_canonical
-
-    row = LLMSkill.objects.filter(team=team, id=skill.skill_id).first()
-    return row is not None and scout_skill_row_is_proven_canonical(row)
