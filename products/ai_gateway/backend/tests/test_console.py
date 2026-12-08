@@ -235,6 +235,7 @@ class TestAIGatewayConsole(BaseTest):
             # signals: charged under one cent.
             "&lt;$0.01",
             "2 products with the most spend",
+            f"/admin/console/tools/ai-gateway-change-log/?target={self.organization.pk}",
         ]:
             assert text in content, text
 
@@ -386,6 +387,7 @@ class TestAIGatewayConsole(BaseTest):
         # The totals over every row: price, then cost.
         assert "$1,142.18" in content
         assert "$53.50" in content
+        assert "/admin/console/tools/ai-gateway-change-log/?tool=products" in content
 
     def test_the_products_tool_is_closed_to_staff_without_the_control_plane_flag(self) -> None:
         self.control_plane_flag.return_value = False

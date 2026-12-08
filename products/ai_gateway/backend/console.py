@@ -226,6 +226,12 @@ def _organization_wallet_url(organization_id: object) -> str:
     )
 
 
+def _change_log_url_for(**filters: str) -> str:
+    query = QueryDict(mutable=True)
+    query.update(filters)
+    return f"{reverse('admin_console_tool', kwargs={'tool_key': CHANGE_LOG_TOOL_KEY})}?{query.urlencode()}"
+
+
 def _wallet_balance(wallet: TeamWallet) -> str:
     if not wallet.has_ledger:
         return "This region's gateway has no ledger, so there is no wallet to show."
@@ -482,6 +488,16 @@ class AIGatewayOrganizationWalletTool(ConsoleTool):
                 )
             )
         blocks.extend(self._ledger_blocks(request, str(organization.pk), period))
+        blocks.append(
+            Links(
+                items=(
+                    Link(
+                        label="Staff changes to this organization",
+                        href=_change_log_url_for(target=str(organization.pk)),
+                    ),
+                )
+            )
+        )
         return Page(blocks=tuple(blocks))
 
     def _ledger_blocks(self, request: HttpRequest, organization_id: str, period: str) -> list[Block]:
@@ -641,7 +657,7 @@ class AIGatewayProductsTool(ConsoleTool):
     key = PRODUCTS_TOOL_KEY
     title = "AI gateway products"
     owner = AI_GATEWAY
-    group = "Billing"
+    group = "AI"
     description = "The pricing rule, price and cost of each AI product."
 
     def page(self, request: HttpRequest) -> Page:
@@ -694,6 +710,7 @@ class AIGatewayProductsTool(ConsoleTool):
                     numeric_columns=(2, 3),
                     empty_text="No usage in this period, and no product has a pricing rule.",
                 ),
+                Links(items=(Link(label="Pricing rule changes", href=_change_log_url_for(tool="products")),)),
             )
         )
 
