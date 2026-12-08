@@ -12,7 +12,7 @@ from uuid import UUID
 
 from django.conf import settings
 from django.core import exceptions
-from django.db import models
+from django.db import models, transaction
 from django.db.models.signals import post_delete, post_save
 from django.dispatch.dispatcher import receiver
 
@@ -138,9 +138,10 @@ class PluginManager(models.Manager):
         if kwargs.get("plugin_type", None) != Plugin.PluginType.SOURCE:
             plugin_json = update_validated_data_from_url(kwargs, kwargs["url"])
             raise_if_plugin_installed(kwargs["url"])
-        plugin = Plugin.objects.create(**kwargs)
-        if plugin_json:
-            PluginSourceFile.objects.sync_from_plugin_archive(plugin, plugin_json)
+        with transaction.atomic():
+            plugin = Plugin.objects.create(**kwargs)
+            if plugin_json:
+                PluginSourceFile.objects.sync_from_plugin_archive(plugin, plugin_json)
 
         populate_plugin_capabilities_on_workers(plugin.id)
         return plugin
@@ -349,6 +350,10 @@ class TranspilerError(Exception):
     pass
 
 
+class TranspilerResourceError(TranspilerError):
+    pass
+
+
 def _terminate_process_group(process: subprocess.Popen[bytes]) -> None:
     try:
         os.killpg(process.pid, signal.SIGKILL)
@@ -427,14 +432,33 @@ def _read_output_chunk(
         return
     target.extend(chunk)
     if len(target) > max_output_bytes:
-        raise TranspilerError(f"Transpiler {label} output exceeds maximum allowed size")
+        raise TranspilerResourceError(f"Transpiler {label} output exceeds maximum allowed size")
 
 
 def _remaining_seconds(deadline: float) -> float:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise TranspilerError("Transpiler timed out")
+        raise TranspilerResourceError("Transpiler timed out")
     return remaining
+
+
+def _wait_for_exit_without_reaping(process: subprocess.Popen[bytes], deadline: float) -> None:
+    while os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is None:
+        time.sleep(min(0.01, _remaining_seconds(deadline)))
+
+
+def _reap_exited_process_group(process: subprocess.Popen[bytes], deadline: float) -> int:
+    if not hasattr(os, "waitid"):
+        try:
+            return process.wait(timeout=_remaining_seconds(deadline))
+        except subprocess.TimeoutExpired as exc:
+            raise TranspilerResourceError("Transpiler timed out") from exc
+    _wait_for_exit_without_reaping(process, deadline)
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    return process.wait()
 
 
 def _run_bounded_transpiler(
@@ -451,6 +475,7 @@ def _run_bounded_transpiler(
         start_new_session=True,
     )
     selector: Optional[selectors.BaseSelector] = None
+    reaped = False
     try:
         selector = selectors.DefaultSelector()
         stdout_buf = bytearray()
@@ -473,7 +498,7 @@ def _run_bounded_transpiler(
         while selector.get_map():
             events = selector.select(timeout=_remaining_seconds(deadline))
             if not events:
-                raise TranspilerError("Transpiler timed out")
+                raise TranspilerResourceError("Transpiler timed out")
             for key, _ in events:
                 file_stream = cast(IO[bytes], key.fileobj)
                 if key.data == "stdin":
@@ -482,10 +507,8 @@ def _run_bounded_transpiler(
                     target = stdout_buf if key.data == "stdout" else stderr_buf
                     _read_output_chunk(selector, file_stream, key.fd, key.data, target, max_output_bytes)
 
-        try:
-            returncode = process.wait(timeout=_remaining_seconds(deadline))
-        except subprocess.TimeoutExpired as exc:
-            raise TranspilerError("Transpiler timed out") from exc
+        returncode = _reap_exited_process_group(process, deadline)
+        reaped = True
         return _TranspilerResult(returncode=returncode, stdout=bytes(stdout_buf), stderr=bytes(stderr_buf))
     finally:
         if selector is not None:
@@ -493,7 +516,8 @@ def _run_bounded_transpiler(
         _close_stream_quietly(process.stdin)
         _close_stream_quietly(process.stdout)
         _close_stream_quietly(process.stderr)
-        _terminate_process_group(process)
+        if not reaped:
+            _terminate_process_group(process)
 
 
 def transpile(
@@ -570,6 +594,8 @@ class PluginSourceFileManager(models.Manager):
             try:
                 transpiled = transpile(code.frontend_tsx, type="site")
                 status = PluginSourceFile.Status.TRANSPILED
+            except TranspilerResourceError:
+                raise
             except Exception as e:
                 error = str(e)
                 status = PluginSourceFile.Status.ERROR
@@ -595,6 +621,8 @@ class PluginSourceFileManager(models.Manager):
             try:
                 transpiled = transpile(code.site_ts, type="site")
                 status = PluginSourceFile.Status.TRANSPILED
+            except TranspilerResourceError:
+                raise
             except Exception as e:
                 error = str(e)
                 status = PluginSourceFile.Status.ERROR

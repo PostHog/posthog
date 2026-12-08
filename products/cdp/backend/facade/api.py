@@ -27,6 +27,7 @@ from products.cdp.backend.flag_gated_templates import FLAG_GATED_TEMPLATE_IDS, g
 from products.cdp.backend.internal_events import register_alert_destination_edit_gate
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.models.hog_functions import HogFunction
+from products.cdp.backend.models.plugin import TranspilerResourceError
 
 _B = "products.cdp.backend."
 
@@ -38,6 +39,7 @@ __all__ = [
     "count_hog_functions_referencing_actions",
     "create_hog_functions",
     "has_enabled_hog_function_for_warehouse_table",
+    "is_transpiler_resource_error",
     "hog_functions_referencing_action",
     "HogFunctionTemplateAvailabilityUnknown",
     "is_hog_function_template_available",
@@ -182,6 +184,10 @@ def count_hog_functions_referencing_actions(*, team_id: int, action_ids: Sequenc
             [list(action_ids), team_id],
         )
         return dict(cursor.fetchall())
+
+
+def is_transpiler_resource_error(exc: BaseException) -> bool:
+    return isinstance(exc, TranspilerResourceError)
 
 
 def __getattr__(name: str):

@@ -25,6 +25,7 @@ from posthog.models.team.team import Team
 from posthog.models.utils import UUIDTModel, execute_with_timeout
 from posthog.storage.hypercache import HyperCache, HyperCacheStoreMissing
 
+from products.cdp.backend.facade.api import is_transpiler_resource_error
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.models.plugin import PluginConfig
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
@@ -431,11 +432,15 @@ class RemoteConfig(UUIDTModel):
                         )
                     )
                 except Exception as e:
+                    if is_transpiler_resource_error(e):
+                        raise
                     # Caught exceptions never reach error tracking on their own, and degrading
                     # silently here hides a broken site function from everyone.
                     logger.exception(f"Failed to build JS for site function {site_function.id}")
                     capture_exception(e)
         except Exception as e:
+            if is_transpiler_resource_error(e):
+                raise
             logger.exception(f"Failed to fetch site functions for team {self.team.id}")
             capture_exception(e)
 

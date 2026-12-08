@@ -1,30 +1,72 @@
-import os
+import io
+import json
+import time
+import zipfile
 import textwrap
 from pathlib import Path
 
 import pytest
+from posthog.test.base import BaseTest
 
-from products.cdp.backend.models.plugin import TRANSPILE_MAX_OLD_SPACE_MB, TranspilerError, transpile
+from django.db import transaction
+
+from products.cdp.backend.models.plugin import (
+    Plugin,
+    PluginSourceFile,
+    TranspilerError,
+    TranspilerResourceError,
+    transpile,
+)
 
 
-def _write_fake_transpiler(tmp_path: Path, body: str) -> Path:
+def _use_fake_transpiler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
     script = tmp_path / "common" / "plugin_transpiler" / "dist" / "index.js"
     script.parent.mkdir(parents=True, exist_ok=True)
     script.write_text(textwrap.dedent(body), encoding="utf-8")
-    return tmp_path
+    monkeypatch.setattr("posthog.settings.base_variables.BASE_DIR", str(tmp_path))
+
+
+def _hanging_transpiler_body(ready: Path, pid_file: Path) -> str:
+    return f"""
+        const fs = require('fs');
+        fs.writeFileSync({str(pid_file)!r}, String(process.pid));
+        fs.writeFileSync({str(ready)!r}, '1');
+        process.stderr.write('.');
+        setInterval(() => {{}}, 1000);
+        """
+
+
+def _jump_clock_past_any_deadline_once(ready: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_monotonic = time.monotonic
+    monkeypatch.setattr(time, "monotonic", lambda: real_monotonic() + (3600 if ready.exists() else 0))
+
+
+def _is_running(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return state != "Z"
+
+
+def _wait_until_stopped(pid: int) -> bool:
+    give_up_at = time.monotonic() + 5
+    while _is_running(pid) and time.monotonic() < give_up_at:
+        time.sleep(0.01)
+    return not _is_running(pid)
 
 
 def test_transpile_rejects_input_exceeding_byte_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     marker = tmp_path / "spawned"
-    base_dir = _write_fake_transpiler(
+    _use_fake_transpiler(
         tmp_path,
+        monkeypatch,
         f"""
         const fs = require('fs');
         fs.writeFileSync({str(marker)!r}, '1');
         process.stdout.write('ok');
         """,
     )
-    monkeypatch.setattr("posthog.settings.base_variables.BASE_DIR", str(base_dir))
 
     with pytest.raises(TranspilerError, match="input"):
         transpile("é" * 20, max_input_bytes=30)
@@ -32,87 +74,173 @@ def test_transpile_rejects_input_exceeding_byte_limit(tmp_path: Path, monkeypatc
     assert not marker.exists()
 
 
-def test_transpile_passes_heap_limit_and_returns_stdout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    base_dir = _write_fake_transpiler(
+def test_transpile_runs_frontend_type_under_a_reduced_heap_and_returns_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_fake_transpiler(
         tmp_path,
+        monkeypatch,
         """
+        const v8 = require('v8');
         const chunks = [];
         process.stdin.on('data', (chunk) => chunks.push(chunk));
         process.stdin.on('end', () => {
             process.stdout.write(JSON.stringify({
-                execArgv: process.execArgv,
+                heapLimitBytes: v8.getHeapStatistics().heap_size_limit,
                 argv: process.argv.slice(2),
                 input: Buffer.concat(chunks).toString('utf8'),
             }));
         });
         """,
     )
-    monkeypatch.setattr("posthog.settings.base_variables.BASE_DIR", str(base_dir))
 
     output = transpile("export const x = 1;", type="frontend")
 
     assert output is not None
-    assert f"--max-old-space-size={TRANSPILE_MAX_OLD_SPACE_MB}" in output
-    assert '"--type","frontend"' in output
-    assert "export const x = 1;" in output
+    result = json.loads(output)
+    assert result["heapLimitBytes"] < 512 * 1024 * 1024
+    assert result["argv"][-2:] == ["--type", "frontend"]
+    assert result["input"] == "export const x = 1;"
 
 
-def test_transpile_kills_subprocess_on_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_transpile_kills_subprocess_when_the_deadline_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ready = tmp_path / "ready"
     pid_file = tmp_path / "child.pid"
-    base_dir = _write_fake_transpiler(
+    _use_fake_transpiler(tmp_path, monkeypatch, _hanging_transpiler_body(ready, pid_file))
+    _jump_clock_past_any_deadline_once(ready, monkeypatch)
+
+    with pytest.raises(TranspilerResourceError, match="timed out"):
+        transpile("export const slow = true;")
+
+    assert not _is_running(int(pid_file.read_text(encoding="utf-8")))
+
+
+def test_transpile_kills_the_process_group_after_a_successful_compile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    grandchild_pid_file = tmp_path / "grandchild.pid"
+    _use_fake_transpiler(
         tmp_path,
+        monkeypatch,
         f"""
         const fs = require('fs');
-        fs.writeFileSync({str(pid_file)!r}, String(process.pid));
-        setInterval(() => {{}}, 1000);
+        const {{ spawn }} = require('child_process');
+        const grandchild = spawn(process.execPath, ['-e', 'setInterval(() => {{}}, 1000)'], {{ stdio: 'ignore' }});
+        grandchild.unref();
+        fs.writeFileSync({str(grandchild_pid_file)!r}, String(grandchild.pid));
+        process.stdout.write('compiled');
         """,
     )
-    monkeypatch.setattr("posthog.settings.base_variables.BASE_DIR", str(base_dir))
 
-    with pytest.raises(TranspilerError, match="timed out"):
-        transpile("export const slow = true;", timeout_seconds=0.3)
+    assert transpile("export const x = 1;") == "compiled"
 
-    child_pid = int(pid_file.read_text(encoding="utf-8"))
-    with pytest.raises(ProcessLookupError):
-        os.kill(child_pid, 0)
+    assert _wait_until_stopped(int(grandchild_pid_file.read_text(encoding="utf-8")))
 
 
-def test_transpile_kills_subprocess_on_oversized_stdout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    pid_file = tmp_path / "flood.pid"
-    base_dir = _write_fake_transpiler(
+@pytest.mark.parametrize("extra_bytes", [0, 1])
+def test_transpile_caps_stdout_at_exactly_the_output_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_bytes: int
+) -> None:
+    pid_file = tmp_path / "child.pid"
+    _use_fake_transpiler(
         tmp_path,
+        monkeypatch,
         f"""
         const fs = require('fs');
         fs.writeFileSync({str(pid_file)!r}, String(process.pid));
-        const chunk = 'a'.repeat(4096);
-        const timer = setInterval(() => {{
-            try {{
-                process.stdout.write(chunk);
-            }} catch {{
-                clearInterval(timer);
+        process.stdout.write('a'.repeat(8192 + {extra_bytes}), () => {{
+            if ({extra_bytes} > 0) {{
+                setInterval(() => {{}}, 1000);
             }}
-        }}, 1);
+        }});
         """,
     )
-    monkeypatch.setattr("posthog.settings.base_variables.BASE_DIR", str(base_dir))
 
-    with pytest.raises(TranspilerError, match="output"):
-        transpile("export const big = true;", max_output_bytes=8192, timeout_seconds=5.0)
+    if extra_bytes:
+        with pytest.raises(TranspilerResourceError, match="stdout output exceeds"):
+            transpile("export const big = true;", max_output_bytes=8192)
+    else:
+        assert transpile("export const big = true;", max_output_bytes=8192) == "a" * 8192
 
-    child_pid = int(pid_file.read_text(encoding="utf-8"))
-    with pytest.raises(ProcessLookupError):
-        os.kill(child_pid, 0)
+    assert not _is_running(int(pid_file.read_text(encoding="utf-8")))
 
 
-def test_transpile_raises_transpiler_error_with_bounded_stderr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    base_dir = _write_fake_transpiler(
+def test_transpile_reports_stderr_at_exactly_the_output_limit_as_a_source_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_fake_transpiler(
         tmp_path,
+        monkeypatch,
         """
-        process.stderr.write('syntax error at line 1');
-        process.exit(1);
+        process.stderr.write('e'.repeat(8192), () => process.exit(1));
         """,
     )
-    monkeypatch.setattr("posthog.settings.base_variables.BASE_DIR", str(base_dir))
 
-    with pytest.raises(TranspilerError, match="syntax error at line 1"):
-        transpile("invalid {")
+    with pytest.raises(TranspilerError) as raised:
+        transpile("invalid {", max_output_bytes=8192)
+
+    assert not isinstance(raised.value, TranspilerResourceError)
+    assert str(raised.value) == "e" * 8192
+
+
+def test_transpile_rejects_stderr_one_byte_over_the_output_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_fake_transpiler(
+        tmp_path,
+        monkeypatch,
+        """
+        process.stderr.write('e'.repeat(8193), () => process.exit(1));
+        """,
+    )
+
+    with pytest.raises(TranspilerResourceError, match="stderr output exceeds"):
+        transpile("invalid {", max_output_bytes=8192)
+
+
+class TestSyncFromPluginArchiveOnTranspilerResourceError(BaseTest):
+    @pytest.fixture(autouse=True)
+    def _fixtures(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.tmp_path = tmp_path
+        self.monkeypatch = monkeypatch
+
+    def _plugin_with_site_ts(self, source: str) -> Plugin:
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as zip_file:
+            zip_file.writestr("plugin.json", json.dumps({"name": "Site app"}))
+            zip_file.writestr("site.ts", source)
+        return Plugin.objects.create(
+            organization=self.organization,
+            name="Site app",
+            plugin_type=Plugin.PluginType.CUSTOM,
+            archive=archive.getvalue(),
+        )
+
+    def test_keeps_the_last_compiled_site_ts_when_a_recompile_times_out(self) -> None:
+        _use_fake_transpiler(
+            self.tmp_path,
+            self.monkeypatch,
+            """
+            const chunks = [];
+            process.stdin.on('data', (chunk) => chunks.push(chunk));
+            process.stdin.on('end', () => process.stdout.write('compiled:' + Buffer.concat(chunks).toString('utf8')));
+            """,
+        )
+        plugin = self._plugin_with_site_ts("export function inject() {}")
+        PluginSourceFile.objects.sync_from_plugin_archive(plugin)
+
+        ready = self.tmp_path / "ready"
+        _use_fake_transpiler(
+            self.tmp_path,
+            self.monkeypatch,
+            _hanging_transpiler_body(ready, self.tmp_path / "child.pid"),
+        )
+        _jump_clock_past_any_deadline_once(ready, self.monkeypatch)
+        with pytest.raises(TranspilerResourceError):
+            with transaction.atomic():
+                PluginSourceFile.objects.sync_from_plugin_archive(plugin)
+
+        site_ts = PluginSourceFile.objects.get(plugin=plugin, filename="site.ts")
+        assert site_ts.status == PluginSourceFile.Status.TRANSPILED
+        assert site_ts.transpiled == "compiled:export function inject() {}"
+        assert site_ts.error is None
