@@ -535,9 +535,8 @@ function IntegrationAccountFieldWithDropdown({
                             )}
                         {savedValueMissing && (
                             <p className="m-0 text-xs text-warning">
-                                The currently saved {fieldLabel} <code>{value}</code> isn't in the accessible list for
-                                the connected account. Save anyway if you know it's correct, or pick a different one
-                                from the list.
+                                <code>{value}</code> isn't in the list for your connected account. Choose one from the
+                                list, or keep this value if you know it's correct.
                             </p>
                         )}
                     </div>

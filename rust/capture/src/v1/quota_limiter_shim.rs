@@ -113,6 +113,7 @@ fn over_quota_details(resource: &QuotaResource) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai_event_limits::AI_MAX_EVENT_BYTES_DEFAULT;
     use crate::v1::types::Destination;
     use std::num::NonZeroU32;
     use std::sync::Arc;
@@ -175,6 +176,10 @@ mod tests {
             event_restrictions_redis_url: None,
             event_restrictions_refresh_interval_secs: 30,
             event_restrictions_fail_open_after_secs: 300,
+            quota_limiting_redis_url: None,
+            quota_limiting_redis_read_mode: "disabled".to_string(),
+            quota_limiting_redis_response_timeout_ms: None,
+            quota_limiting_redis_connection_timeout_ms: None,
             overflow_enabled: false,
             ai_events_overflow_enabled: false,
             overflow_preserve_partition_locality: false,
@@ -227,7 +232,7 @@ mod tests {
             s3_fallback_endpoint: None,
             s3_fallback_prefix: String::new(),
             ai_max_sum_of_parts_bytes: 26_214_400,
-            ai_max_event_bytes: 8_388_608,
+            ai_max_event_bytes: AI_MAX_EVENT_BYTES_DEFAULT,
             ai_max_event_bytes_overrides_csv: None,
             ai_gateway_signing_secret: None,
             http1_header_read_timeout_ms: Some(5000),
@@ -325,6 +330,7 @@ mod tests {
             force_disable_person_processing: false,
             spread_partitions: false,
             is_gateway_verified: false,
+            gateway_provenance: None,
         }
     }
 

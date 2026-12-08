@@ -731,7 +731,7 @@ export const QueryDatabase = ({
                         asChild
                         onClick={(e) => {
                             e.stopPropagation()
-                            newInternalTab(urls.models())
+                            newInternalTab(urls.dataCatalog('tables'))
                         }}
                     >
                         <ButtonPrimitive menuItem>Manage views</ButtonPrimitive>

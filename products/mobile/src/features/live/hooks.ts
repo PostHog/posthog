@@ -1,6 +1,7 @@
 import { skipToken, useQuery } from '@tanstack/react-query'
 import { useIsFocused } from 'expo-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AppState } from 'react-native'
 
 import {
     fetchLiveProject,
@@ -21,7 +22,6 @@ import { sessionGeneration } from '@/auth/tokens'
 import { useProjectScope } from '@/auth/useProjectScope'
 import { type DataMode, useDataMode } from '@/demo/demoMode'
 import { LIVE_DEMO_READ_MS, liveDemo, liveDemoState } from '@/demo/live'
-import { useAppActive } from '@/features/handoff/useTaskRun'
 import { reportScopeError } from '@/features/views/useViewsAccess'
 import { useItemErrors } from '@/features/views/viewsCache'
 import { sleep } from '@/lib/sleep'
@@ -234,7 +234,7 @@ function usePoller<T>({ enabled, read, readKey, paused, intervalMs, slowdown, on
     screenActive: boolean
 } {
     const focused = useIsFocused()
-    const active = useAppActive()
+    const [active, setActive] = useState(() => AppState.currentState == null || AppState.currentState === 'active')
     const readRef = useRef(read)
     readRef.current = read
     const onEventRef = useRef(onEvent)
@@ -271,8 +271,20 @@ function usePoller<T>({ enabled, read, readKey, paused, intervalMs, slowdown, on
         if (paused === true) controller?.pause()
         if (paused === false) void controller?.resume()
     }, [controller, paused])
-    // The app state goes first, so a controller made in the background never reads before it knows.
-    useEffect(() => controller?.setForeground(active), [controller, active])
+    useEffect(() => {
+        const onAppStateChange = (next: string): void => {
+            // React can batch both transitions into one render. The poller needs each event to cancel the old read.
+            const state = next === 'active' || next === 'background' ? next : 'inactive'
+            controller?.setAppState(state)
+            setActive(state === 'active')
+        }
+        const subscription = AppState.addEventListener('change', onAppStateChange)
+        const current = AppState.currentState
+        if (current != null) {
+            onAppStateChange(current)
+        }
+        return () => subscription.remove()
+    }, [controller])
     useEffect(() => controller?.setVisible(focused), [controller, focused])
     return {
         state: appliedKey.current === readKey ? state : { ...INITIAL_STATE, paused: state.paused },

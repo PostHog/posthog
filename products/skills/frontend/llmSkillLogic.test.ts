@@ -419,5 +419,23 @@ describe('llmSkillLogic', () => {
             expect(logic.values.isSkillAccessDenied).toBe(false)
             expect(logic.values.hasSkillLoadError).toBe(false)
         })
+
+        // A scout's skill lives on the canonical parent team, so a child environment that asked its own
+        // team would read the scout's skill as missing.
+        it('reads a skill from the team it is given rather than the current one', async () => {
+            mockResolve.mockImplementation(async (projectId) => {
+                if (projectId !== '99') {
+                    throw new ApiError('Not found', 404)
+                }
+                return resolveResponse(mockSkill)
+            })
+
+            logic = llmSkillLogic({ skillName: 'my-test-skill', teamId: 99 })
+            logic.mount()
+            await expectLogic(logic).toDispatchActions(['loadSkillSuccess'])
+
+            expect(logic.values.isSkillMissing).toBe(false)
+            expect(logic.values.skill).toMatchObject({ name: 'my-test-skill', version: 2 })
+        })
     })
 })

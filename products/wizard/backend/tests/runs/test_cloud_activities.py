@@ -1,6 +1,9 @@
+import json
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -29,11 +32,15 @@ from products.wizard.backend.facade.contracts import (
     GitRepositoryWorkspace,
     WizardRunDTO,
     WizardRunGitDiffArtifactDTO,
+    WizardRunNotebookArtifactDTO,
     WizardRunPullRequestArtifactDTO,
+    WizardRunSpendProjectionArtifactDTO,
+    WizardSpendRange,
 )
 from products.wizard.backend.facade.enums import (
     WizardRunArtifactType,
     WizardRunEnvironment,
+    WizardRunStage,
     WizardRunStatus,
     WizardWorkspaceType,
 )
@@ -55,13 +62,14 @@ from products.wizard.backend.temporal.activities.errors import (
     WIZARD_WORKER_EXECUTION_ERROR_TYPE,
     WIZARD_WORKER_TIMEOUT_ERROR_TYPE,
 )
-from products.wizard.backend.temporal.activities.execution import execute_wizard
+from products.wizard.backend.temporal.activities.execution import discover_apps, execute_wizard, settle_app_selection
 from products.wizard.backend.temporal.activities.handoff import create_run_artifacts
 from products.wizard.backend.temporal.activities.local_package import prepare_local_wizard
 from products.wizard.backend.temporal.activities.workspace import clone_repository, provision_worker
 from products.wizard.backend.temporal.contracts import (
     PreparedGitRepositoryWorkspace,
     ProvisionedWizardWorker,
+    WizardAppSelectionStep,
     WizardRunActivityInput,
 )
 
@@ -140,6 +148,10 @@ async def _run_clone_repository(input: ProvisionedWizardWorker) -> PreparedGitRe
 
 async def _run_prepare_local_wizard(input: ProvisionedWizardWorker) -> None:
     await ActivityEnvironment().run(prepare_local_wizard, input)
+
+
+async def _run_activity(activity: Callable[[Any], Any], input: object) -> Any:
+    return await ActivityEnvironment().run(activity, input)
 
 
 async def _run_execute_wizard(input: PreparedGitRepositoryWorkspace) -> None:
@@ -354,6 +366,7 @@ def test_execute_wizard_maps_worker_error(worker_error: Exception, error_type: s
         get_run.return_value.program.command = ()
         get_run.return_value.program.wizard_version = "2.60.0"
         get_run.return_value.program.context_mill_version = None
+        get_run.return_value.app_selection = None
         async_to_sync(_run_traced_execute_wizard)(workspace)
 
     provider.shutdown()
@@ -395,6 +408,97 @@ def test_execute_wizard_maps_worker_error(worker_error: Exception, error_type: s
         assert span.status.status_code == StatusCode.ERROR
     assert span.events
     assert "fake-wizard-api-key-for-test" not in span.to_json()
+
+
+DISCOVERY_RESULT: dict[str, Any] = {
+    "program_id": "posthog-integration",
+    "selection": {
+        "apps": [
+            {
+                "path": ".",
+                "framework": None,
+                "framework_name": None,
+                "eligible": False,
+                "exclusion_reason": "workspace-root",
+                "exclusion_label": "The workspace root",
+                "is_main_app": False,
+                "pickable": False,
+                "is_run_app": True,
+            },
+            {
+                "path": "apps/web",
+                "framework": "nextjs",
+                "framework_name": "Next.js",
+                "eligible": True,
+                "exclusion_reason": None,
+                "exclusion_label": None,
+                "is_main_app": True,
+                "pickable": False,
+                "is_run_app": False,
+            },
+        ],
+        "default_app": "apps/web",
+        "has_choice": True,
+    },
+    "nothing_to_set_up": None,
+}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_discover_apps_skips_a_wizard_release_without_the_step(team, user) -> None:
+    run = _create_cloud_run(team.id, user.id)
+
+    with patch("products.wizard.backend.temporal.activities.execution.cloud_worker.discover_apps") as discover:
+        step = async_to_sync(_run_activity)(discover_apps, _workspace(run))
+
+    assert step == WizardAppSelectionStep()
+    discover.assert_not_called()
+    assert wizard_facade.get_run(team.id, run.id).app_selection is None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_run_works_in_the_app_its_creator_picked(team, user) -> None:
+    run = _create_cloud_run(team.id, user.id)
+    workspace = replace(_workspace(run), use_local_wizard_source=True)
+
+    with patch(
+        "products.wizard.backend.temporal.activities.execution.cloud_worker.discover_apps",
+        return_value=DISCOVERY_RESULT,
+    ):
+        asked = async_to_sync(_run_activity)(discover_apps, workspace)
+    waiting = wizard_facade.get_run(team.id, run.id)
+    with patch("products.wizard.backend.temporal.client.signal_app_picked"):
+        wizard_facade.answer_app_selection(team.id, run.id, ".")
+    settled = async_to_sync(_run_activity)(settle_app_selection, WizardRunActivityInput(team_id=team.id, run_id=run.id))
+    with patch("products.wizard.backend.temporal.activities.execution.cloud_worker.execute_wizard") as execute:
+        async_to_sync(_run_execute_wizard)(workspace)
+
+    assert asked == WizardAppSelectionStep(waits=True)
+    assert waiting.stage == WizardRunStage.SELECTING_APP
+    assert waiting.app_selection is not None and waiting.app_selection.expires_at is not None
+    assert settled == WizardAppSelectionStep()
+    assert execute.call_args.args[0].app == "."
+    assert execute.call_args.args[0].reuse_install is True
+
+
+@pytest.mark.django_db(transaction=True)
+def test_discover_apps_fails_the_step_for_a_result_it_cannot_read(team, user) -> None:
+    run = _create_cloud_run(team.id, user.id)
+    workspace = replace(_workspace(run), use_local_wizard_source=True)
+    result = {**DISCOVERY_RESULT, "selection": {**DISCOVERY_RESULT["selection"], "default_app": "../outside"}}
+
+    with (
+        patch(
+            "products.wizard.backend.temporal.activities.execution.cloud_worker.discover_apps",
+            return_value=result,
+        ),
+        pytest.raises(ApplicationError) as error,
+    ):
+        async_to_sync(_run_activity)(discover_apps, workspace)
+
+    assert error.value.type == WIZARD_WORKER_EXECUTION_ERROR_TYPE
+    assert error.value.non_retryable is True
+    assert wizard_facade.get_run(team.id, run.id).app_selection is None
 
 
 def test_execute_wizard_preserves_cancellation() -> None:
@@ -484,9 +588,79 @@ def test_create_run_artifacts_retries_only_transient_failures_and_logs_the_step(
     assert "fake-wizard-api-key-for-test" not in str(logs)
 
 
+def _result_file(**fields: object) -> bytes:
+    saving = {
+        "id": "replay-sampling",
+        "title": "Record half of the sessions",
+        "billing_type": "session_replay",
+        "unit": "recordings",
+        "before": 20000,
+        "after": {"low": 10000, "high": 10000},
+        "evidence": "Half of the recordings are under 10 seconds",
+        "tradeoff": "Fewer replays for support",
+        "effort": "setting",
+        "fixed_in": "notebook",
+    }
+    return json.dumps(
+        {"version": 1, "notebook_short_id": "abc123", "dashboard_ids": [4], "insight_ids": [], "savings": [saving]}
+        | fields
+    ).encode()
+
+
+_BILLING = {
+    "projected_total_amount_usd": "140.00",
+    "products": [
+        {
+            "type": "session_replay",
+            "tiers": [
+                {"unit_amount_usd": "0", "up_to": 1000},
+                {"unit_amount_usd": "0.01", "up_to": 10000},
+                {"unit_amount_usd": "0.005", "up_to": None},
+            ],
+            "projected_usage": 20000,
+        }
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "result_file,billing,result_artifact_types,skipped",
+    [
+        pytest.param(None, None, set(), None, id="no_result_file"),
+        pytest.param(
+            _result_file(),
+            _BILLING,
+            {WizardRunArtifactType.NOTEBOOK, WizardRunArtifactType.SPEND_PROJECTION},
+            None,
+            id="notebook_and_priced_projection",
+        ),
+        pytest.param(
+            _result_file(),
+            None,
+            {WizardRunArtifactType.NOTEBOOK},
+            (WizardRunArtifactType.SPEND_PROJECTION, "billing_unavailable"),
+            id="notebook_without_billing",
+        ),
+        pytest.param(
+            _result_file(version=2),
+            _BILLING,
+            set(),
+            (WizardRunArtifactType.NOTEBOOK, "The result file has an unsupported version"),
+            id="unsupported_result_file",
+        ),
+    ],
+)
 @pytest.mark.django_db(transaction=True)
 @patch("products.wizard.backend.logic.artifacts.service.object_storage.write")
-def test_create_run_artifacts_persists_git_diff_and_pull_request(_write: MagicMock, team, user) -> None:
+def test_create_run_artifacts_persists_git_diff_pull_request_and_result_file(
+    _write: MagicMock,
+    team,
+    user,
+    result_file: bytes | None,
+    billing: dict | None,
+    result_artifact_types: set[WizardRunArtifactType],
+    skipped: tuple[WizardRunArtifactType, str] | None,
+) -> None:
     run = _create_cloud_run(team.id, user.id)
     worker_store.record_provisioned_worker(team.id, run.id, _provisioning())
     wizard_facade.update_run_status(team.id, run.id, WizardRunStatus.RUNNING)
@@ -503,9 +677,13 @@ def test_create_run_artifacts_persists_git_diff_and_pull_request(_write: MagicMo
     with (
         patch(
             "products.wizard.backend.temporal.activities.handoff.cloud_worker.create_git_repository_handoff",
-            return_value=WizardWorkerResult(diff=diff, pull_request=pull_request),
+            return_value=WizardWorkerResult(diff=diff, pull_request=pull_request, result_file=result_file),
         ) as handoff,
         patch("products.wizard.backend.logic.workers.service.get_sandbox_class") as sandbox_class,
+        patch(
+            "products.wizard.backend.logic.artifacts.spend_projection._get_organization_billing", return_value=billing
+        ),
+        capture_logs() as logs,
     ):
         sandbox = sandbox_class.return_value.get_by_id.return_value
         sandbox.read_cpu_usage_usec.return_value = 1_000_000
@@ -526,6 +704,7 @@ def test_create_run_artifacts_persists_git_diff_and_pull_request(_write: MagicMo
     assert {artifact.artifact_type for artifact in artifacts} == {
         WizardRunArtifactType.GIT_DIFF,
         WizardRunArtifactType.PULL_REQUEST,
+        *result_artifact_types,
     }
     git_diff_artifact = next(artifact for artifact in artifacts if isinstance(artifact, WizardRunGitDiffArtifactDTO))
     assert git_diff_artifact.size_bytes == len(diff)
@@ -534,6 +713,16 @@ def test_create_run_artifacts_persists_git_diff_and_pull_request(_write: MagicMo
     )
     assert pull_request_artifact.url == pull_request.url
     assert pull_request_artifact.number == pull_request.number
+    for artifact in artifacts:
+        if isinstance(artifact, WizardRunNotebookArtifactDTO):
+            assert (artifact.short_id, artifact.dashboard_ids) == ("abc123", (4,))
+        if isinstance(artifact, WizardRunSpendProjectionArtifactDTO):
+            assert artifact.saving_monthly == WizardSpendRange(low=50, high=50)
+            assert artifact.items[0].fixed_in == "notebook"
+    skipped_logs = [log for log in logs if log["event"] == "wizard_artifact_skipped"]
+    assert [(log["artifact_type"], log["reason"]) for log in skipped_logs] == (
+        [(skipped[0].value, skipped[1])] if skipped else []
+    )
     assert wizard_facade.get_run(team.id, run.id).status == WizardRunStatus.COMPLETED
     worker = apps.get_model("wizard", "WizardWorker").objects.for_team(team.id).get(run_id=run.id)
     assert worker.resource_usage is not None

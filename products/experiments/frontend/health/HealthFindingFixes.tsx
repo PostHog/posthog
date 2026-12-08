@@ -51,6 +51,11 @@ const FIXES: Record<ExperimentHealthFindingActionKind, { title: string; descript
         description:
             'Sets the start date to after the change, so the results leave out the exposures before it. Your users see no change.',
     },
+    show_setup_code: {
+        title: 'Check the code that reads the flag',
+        description:
+            'Opens the Code tab with the code that reads the flag and records a call. Users are counted once this code runs.',
+    },
     freeze_exposure: {
         title: 'Freeze exposure',
         description:

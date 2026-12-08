@@ -21,7 +21,7 @@ import { urls } from 'scenes/urls'
 
 import { visionScannersEstimateCreate } from '../generated/api'
 import type { DraftScannerResponseApi, EstimateResponseApi } from '../generated/api.schemas'
-import { type ExperimentScannerContext, scannerExperimentScope } from './experimentTargeting'
+import { type ExperimentScannerContext, scannerExperimentScope, scannerScopeEnabled } from './experimentTargeting'
 import { ReplayScannerLogicProps, replayScannerLogic } from './replayScannerLogic'
 import { type GoalDraftRequest, scannerWizardLogic } from './scannerWizardLogic'
 import { MAX_CREDIT_LIMIT, OBSERVATION_CREDITS_BY_MODEL, ScannerFormValues } from './types'
@@ -290,11 +290,19 @@ export const scannerEstimateLogic: LogicWrapper<scannerEstimateLogicType> = kea<
             }
             const version = values.estimateRequestVersion
             try {
-                const scope = scannerExperimentScope(scanner)
-                const isExperimentType = scanner.scanner_type === 'experiment'
+                // Under the flag the scope holds the live edit, not the older column.
+                const scope = scannerExperimentScope(scanner, scannerScopeEnabled())
+                // On the scope as well as the type: any answer format can carry one, and reading
+                // the type alone sizes a scoped scanner against every session the filters match.
+                const watchesExperiment = scanner.scanner_type === 'experiment' || !!scanner.scope
                 const context = values.experimentContext
                 const waitsForLaunch = context?.experiment.id === scope?.experimentId && !context?.experiment.start_date
-                if (isExperimentType && (!scope || waitsForLaunch)) {
+                // Flag off, the mirror writes a scope onto legacy-targeted scanners too, so reading
+                // it here would blank the estimate for a scanner that used to get one.
+                const holdsForExperiment = scannerScopeEnabled()
+                    ? watchesExperiment
+                    : scanner.scanner_type === 'experiment'
+                if (holdsForExperiment && (!scope || waitsForLaunch)) {
                     // No population to count yet: without an experiment the preview would count
                     // every session, and a draft has no exposed sessions.
                     actions.loadScannerEstimateFailure(null)
@@ -305,9 +313,11 @@ export const scannerEstimateLogic: LogicWrapper<scannerEstimateLogicType> = kea<
                     // Sent alongside the query so the preview counts the same exposed-person
                     // population the scan will, instead of every eligible session. The API
                     // refuses a request that sends both fields.
-                    experiment_targeting: isExperimentType ? null : (scanner.experiment_targeting ?? null),
+                    // Sending its targeting instead would count every matching session rather
+                    // than the experiment's participants.
+                    experiment_targeting: watchesExperiment ? null : (scanner.experiment_targeting ?? null),
                     experiment:
-                        isExperimentType && scope
+                        watchesExperiment && scope
                             ? { experiment_id: scope.experimentId, variants: scope.variants }
                             : null,
                     sampling_rate: scanner.sampling_rate,

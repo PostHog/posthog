@@ -35,6 +35,7 @@ class IntegrationKind(StrEnum):
     FIREBASE = "firebase"
     GITHUB = "github"
     GITLAB = "gitlab"
+    GOOGLE_ADMOB = "google-admob"
     GOOGLE_ADS = "google-ads"
     GOOGLE_ANALYTICS = "google-analytics"
     GOOGLE_CALENDAR = "google-calendar"
@@ -52,6 +53,7 @@ class IntegrationKind(StrEnum):
     LINKEDIN_ADS = "linkedin-ads"
     META_ADS = "meta-ads"
     MOTHERDUCK = "motherduck"
+    NOTION = "notion"
     PARDOT = "pardot"
     PINTEREST_ADS = "pinterest-ads"
     POSTGRESQL = "postgresql"
@@ -186,6 +188,12 @@ class GitlabKind(KindAccessor):
     any = IntegrationReader(kinds=frozenset({"gitlab"}))
 
 
+class GoogleAdmobKind(KindAccessor):
+    kind = "google-admob"
+    oauth = OAuthAccessor(kind="google-admob")  # the default
+    any = IntegrationReader(kinds=frozenset({"google-admob"}))
+
+
 class GoogleAdsKind(KindAccessor):
     kind = "google-ads"
     oauth = OAuthAccessor(kind="google-ads")  # the default
@@ -290,6 +298,13 @@ class MotherduckKind(KindAccessor):
     kind = "motherduck"
     credentials = AuthAccessor(kind="motherduck", auth_type=AuthType.CREDENTIALS)  # the default
     any = IntegrationReader(kinds=frozenset({"motherduck"}))
+
+
+class NotionKind(KindAccessor):
+    kind = "notion"
+    token = AuthAccessor(kind="notion", auth_type=AuthType.TOKEN)
+    credentials = AuthAccessor(kind="notion", auth_type=AuthType.CREDENTIALS)  # the default
+    any = IntegrationReader(kinds=frozenset({"notion"}))
 
 
 class PardotKind(KindAccessor):
@@ -426,6 +441,7 @@ class GeneratedIntegrationManager(IntegrationManagerBase):
     firebase = FirebaseKind()
     github = GithubKind()
     gitlab = GitlabKind()
+    google_admob = GoogleAdmobKind()
     google_ads = GoogleAdsKind()
     google_analytics = GoogleAnalyticsKind()
     google_calendar = GoogleCalendarKind()
@@ -443,6 +459,7 @@ class GeneratedIntegrationManager(IntegrationManagerBase):
     linkedin_ads = LinkedinAdsKind()
     meta_ads = MetaAdsKind()
     motherduck = MotherduckKind()
+    notion = NotionKind()
     pardot = PardotKind()
     pinterest_ads = PinterestAdsKind()
     postgresql = PostgresqlKind()

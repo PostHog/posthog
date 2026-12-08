@@ -46,7 +46,6 @@ from products.tasks.backend.facade.profiles import (
 from products.tasks.backend.logic.services.warm import ActiveSessionCaps, SandboxWarmer
 from products.tasks.backend.mcp_store_hooks import mcp_installation_allowlist_for_token
 from products.tasks.backend.models import (
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
     Channel,
     ChannelMembership,
     SandboxCustomImage,
@@ -58,6 +57,7 @@ from products.tasks.backend.models import (
 )
 from products.tasks.backend.prompts import WIZARD_HEAD_BRANCH_PLACEHOLDER, build_wizard_pr_agent_prompt
 from products.tasks.backend.run_options import run_options_record
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.task_profiles import USER
 
 SIGNAL_REPORT_PROFILE = get_task_profile("signals.custom_agent")
@@ -2511,6 +2511,12 @@ class TestFacadeReadsAndMappers(TestCase):
         assert mcp_installation_allowlist_for_token(task.id, "tok") == expected
         # Without the registration the MCP Store would never narrow a run token.
         assert mcp_installation_allowlist_for_token in get_run_installation_allowlist_resolvers()
+
+    def test_mcp_installation_allowlist_for_token_of_a_profile_without_store_servers(self) -> None:
+        task = self._make_task(profile="context_layer.dream")
+        TaskRun.objects.create(task=task, team=self.team, state={"sandbox_oauth_token_ids": ["tok"]})
+
+        assert mcp_installation_allowlist_for_token(task.id, "tok") == []
 
 
 def _tool_update(tool_response: object) -> dict:

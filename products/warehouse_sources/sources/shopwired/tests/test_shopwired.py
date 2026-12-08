@@ -25,6 +25,8 @@ class TestPagination:
             ("products", "/v1/products", None),
             ("transactions", "/v1/shopwired-payments/transactions", "created_asc"),
             ("payouts", "/v1/shopwired-payments/payouts", "created_asc"),
+            ("disputes", "/v1/shopwired-payments/disputes", "created_asc"),
+            ("sales", "/v1/sales", None),
         ]
     )
     def test_paginates_and_progresses_offset(self, endpoint: str, path: str, sort: str | None) -> None:
@@ -40,6 +42,21 @@ class TestPagination:
         assert result.params("count")[0] == str(PAGE_SIZE)
         # Checkpoint saved once after the full first page (points at the next page); short page ends it.
         assert result.saved_states == [ShopWiredResumeConfig(offset=PAGE_SIZE, from_timestamp=None)]
+
+    @parameterized.expand(
+        [
+            ("order_statuses", "/v1/order-statuses"),
+            ("payment_methods", "/v1/payment-methods"),
+        ]
+    )
+    def test_unpaginated_endpoint_reads_a_full_page_in_one_request(self, endpoint: str, path: str) -> None:
+        result = _driver().run(endpoint, always(ScriptedResponse(json=_full_page(0))))
+
+        assert result.raised is None
+        assert result.paths == [path]
+        assert len(result.rows) == PAGE_SIZE
+        assert result.requests[0].query == {}
+        assert result.saved_states == []
 
     @parameterized.expand([("orders",), ("incomplete_orders",)])
     def test_resumes_from_saved_offset_and_pinned_window(self, endpoint: str) -> None:
@@ -128,6 +145,35 @@ class TestProductVariations:
         assert resumed.raised is None
         assert resumed.paths == ["/v1/products", "/v1/products/22/variations"]
         assert resumed.rows == [{"id": 1, "product_id": 22}]
+
+
+class TestProductReviews:
+    def test_pages_reviews_per_product_and_keeps_parent_ids(self) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/v1/products":
+                return ScriptedResponse(json=[{"id": 7}, {"id": 8}])
+            if request.path == "/v1/products/7/reviews":
+                if request.param("offset") == "0":
+                    return ScriptedResponse(json=[{"id": i, "rating": 5} for i in range(PAGE_SIZE)])
+                return ScriptedResponse(json=[{"id": 500, "rating": 1}])
+            if request.path == "/v1/products/8/reviews":
+                return ScriptedResponse(json=[])
+            return ScriptedResponse(status=404, json={"error": "unexpected"})
+
+        result = _driver().run("product_reviews", respond)
+
+        assert result.raised is None
+        assert len(result.rows) == PAGE_SIZE + 1
+        assert result.rows[0] == {"id": 0, "rating": 5, "product_id": 7}
+        assert result.rows[-1] == {"id": 500, "rating": 1, "product_id": 7}
+        children = [request for request in result.requests if request.path.endswith("/reviews")]
+        assert [(request.path, request.param("offset")) for request in children] == [
+            ("/v1/products/7/reviews", "0"),
+            ("/v1/products/7/reviews", str(PAGE_SIZE)),
+            ("/v1/products/8/reviews", "0"),
+        ]
+        assert {request.param("sort") for request in children} == {"created_asc"}
+        assert {request.param("count") for request in children} == {str(PAGE_SIZE)}
 
 
 class TestErrorClassification:

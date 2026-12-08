@@ -195,7 +195,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "threads": {
-        "description": "A thread of comments on an Attio record or list entry.",
+        "description": "A thread of comments on an Attio record or list entry. The sync reads the threads of each record and each list entry, so it sends one request for each.",
         "docs_url": "https://docs.attio.com/rest-api/endpoint-reference/threads/list-threads",
         "columns": {
             "id": "Composite identifier for the thread (workspace and thread id).",

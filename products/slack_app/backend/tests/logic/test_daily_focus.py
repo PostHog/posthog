@@ -25,6 +25,7 @@ from products.slack_app.backend.temporal.activities.slack_app_work_focus import 
 from products.slack_app.backend.temporal.types import SlackAppWorkFocusInputs
 from products.slack_app.backend.tests.conftest import SLACK_TEAM_ID, SLACK_USER_ID
 
+AGENT = "products.slack_app.backend.logic.onboarding.daily_focus_agent"
 PRAGUE = ZoneInfo("Europe/Prague")
 NINE = time(9, 0)
 
@@ -86,14 +87,12 @@ def test_a_due_person_runs_once_and_moves_to_the_next_workday(org_team_user) -> 
         SlackUserProfileCache.objects.create(integration=integration, slack_user_id=slack_user_id, tz="Europe/Prague")
     now = datetime(2026, 11, 9, 9, 2, tzinfo=PRAGUE)
 
-    due = claim_due_daily_focus(now, spacing_seconds=12)
+    due = claim_due_daily_focus(now)
 
     assert sorted((run.slack_user_id, run.since) for run in due) == [
         ("U_DUE", int(friday_nine.timestamp())),
         ("U_MOVED", int(datetime(2026, 11, 6, 7, 0, tzinfo=PRAGUE).timestamp())),
     ]
-    # Both runs share the workspace's search budget, so the second one waits.
-    assert sorted(run.start_delay_seconds for run in due) == [0, 12]
     assert SlackDailyFocus.objects.unscoped().get(slack_user_id="U_DUE").next_run_at == datetime(
         2026, 11, 10, 8, 0, tzinfo=UTC
     )
@@ -169,28 +168,31 @@ def test_an_agent_run_is_counted_once_with_its_final_outcome(workspace_integrati
 
 
 @pytest.mark.parametrize(
-    "linked, scopes, daily_flag, search_flag, expected",
+    "linked, slack_mcp, link_connects, daily_flag, expected",
     [
-        (True, "search:read.public", True, True, DailyFocusAccess.READY),
-        # The link predates the search scopes, and a new link would ask for them.
-        (True, "users:read", True, True, DailyFocusAccess.RELINK),
-        # A new link would not ask for them either, so there is nothing to prompt.
-        (True, "users:read", True, False, DailyFocusAccess.NONE),
-        (True, "users:read", False, True, DailyFocusAccess.NONE),
-        (False, "", True, True, DailyFocusAccess.NONE),
+        (True, True, True, True, DailyFocusAccess.READY),
+        (True, False, True, True, DailyFocusAccess.RELINK),
+        # A new link would not connect a Slack MCP, so there is nothing to prompt.
+        (True, False, False, True, DailyFocusAccess.NONE),
+        (True, True, True, False, DailyFocusAccess.NONE),
+        (False, True, True, True, DailyFocusAccess.NONE),
     ],
-    ids=["can search", "needs relink", "relink would not help", "flag off", "not linked"],
+    ids=["slack mcp works", "needs relink", "relink would not help", "flag off", "not linked"],
 )
 @pytest.mark.django_db
 def test_daily_focus_access_tells_a_relink_from_no_access(
-    org_team_user, workspace_integration, link_user, linked, scopes, daily_flag, search_flag, expected
+    org_team_user, workspace_integration, link_user, linked, slack_mcp, link_connects, daily_flag, expected
 ) -> None:
     _, _, user = org_team_user
     if linked:
-        link_user(user, user_scopes=scopes)
-    flags = {"slack-app-daily-work-focus": daily_flag, "slack-app-link-search-scopes": search_flag}
+        link_user(user, user_scopes="users:read")
+    flags = {"slack-app-daily-focus-agent": daily_flag}
 
-    with patch("posthoganalytics.feature_enabled", side_effect=lambda key, *a, **k: flags[key]):
+    with (
+        patch("posthoganalytics.feature_enabled", side_effect=lambda key, *a, **k: flags[key]),
+        patch(f"{AGENT}.slack_mcp_installation_id", return_value="slack-installation" if slack_mcp else None),
+        patch(f"{AGENT}.slack_link_connects_slack_mcp", return_value=link_connects),
+    ):
         assert daily_focus_access(workspace_integration, SLACK_USER_ID) is expected
 
 
@@ -224,6 +226,7 @@ def test_a_mention_turns_it_on_once_a_day_for_a_person_who_never_chose(
     with (
         time_machine.travel(datetime(2026, 11, 9, 12, 0, tzinfo=UTC), tick=False),
         patch("posthoganalytics.feature_enabled", return_value=True) as flag,
+        patch(f"{AGENT}.slack_mcp_installation_id", return_value="slack-installation"),
         patch("products.slack_app.backend.logic.daily_focus.capture_slack_event"),
     ):
         turn_on_daily_focus_on_mention(workspace_integration, SLACK_USER_ID)

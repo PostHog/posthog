@@ -40,17 +40,19 @@ const LEADER_METRICS_BASE_PORT: u16 = 24160;
 /// Above the leader range, which grows with every scale-up.
 const PUBLISHER_METRICS_BASE_PORT: u16 = 24200;
 /// Above the publishers, whose count is a flag.
-const MONITOR_PORT: u16 = 24300;
-/// Short, because a fixture's run ends with a wait for the last entries to
-/// settle; long enough to cover the publisher drain on a loaded CI runner.
-const MONITOR_GRACE_SECONDS: u64 = 15;
-const MONITOR_IDLE_PARTITION_SECONDS: u64 = 3;
+const RELAY_METRICS_PORT: u16 = 24310;
+const RELAY_CONSUMER_GROUP: &str = "personhog-changelog-relay";
 const MAX_ROUTERS: u32 = 4;
 /// Partitions of the two per-run publish topics. More than one, so the
 /// keyed merge events spread the way they do in production.
 const PUBLISH_TOPIC_PARTITIONS: u32 = 4;
 
 const ETCD_PREFIX: &str = "/personhog-test-harness/";
+/// The follower instance's own registrations and assignments.
+const FOLLOWER_ETCD_PREFIX: &str = "/personhog-test-harness-followers/";
+/// Above the relay.
+const FOLLOWER_GRPC_BASE_PORT: u16 = 24400;
+const FOLLOWER_METRICS_BASE_PORT: u16 = 24450;
 const READY_DEADLINE: Duration = Duration::from_secs(90);
 const MIGRATION_DEADLINE: Duration = Duration::from_secs(180);
 const MIGRATION_POLL: Duration = Duration::from_millis(100);
@@ -63,6 +65,8 @@ pub struct StackConfig {
     pub bin_dir: PathBuf,
     pub leaders: u32,
     pub routers: u32,
+    /// Changelog followers to spawn, in one follower instance the routers read from.
+    pub followers: u32,
     pub partitions: u32,
     pub kafka_hosts: String,
     pub secondary_kafka_hosts: Option<String>,
@@ -81,6 +85,10 @@ pub struct StackConfig {
     pub extra_leader_env: Vec<(String, String)>,
     pub extra_router_env: Vec<(String, String)>,
     pub recovery_pool_size: usize,
+    /// etcd key prefix for this stack's coordination state; `None` uses the
+    /// harness default. Starting a stack clears its prefix, so two stacks on
+    /// one etcd need different prefixes.
+    pub etcd_prefix: Option<String>,
     /// etcd lease TTL for leaders, in seconds. Bounds how long a crashed
     /// (unrevoked) leader stays the registered owner.
     pub leader_lease_ttl: i64,
@@ -92,18 +100,39 @@ pub struct StackConfig {
     /// identity service writes, to two per-run topics. Needs
     /// `spawn_identity`: nothing else writes the outbox.
     pub publish: Option<PublishConfig>,
-    /// Also spawn the parity monitor against the publish topics; needs `publish`.
-    pub monitor: Option<MonitorConfig>,
+    /// Also spawn `personhog-changelog-relay`, which produces the person
+    /// rows the leaders' changelog carries.
+    pub relay: Option<RelayConfig>,
+}
+
+impl StackConfig {
+    /// Ends in one slash, so clearing the prefix cannot reach a sibling prefix that starts with the same text.
+    fn etcd_prefix(&self) -> String {
+        match &self.etcd_prefix {
+            Some(prefix) => format!("{}/", prefix.trim_end_matches('/')),
+            None => ETCD_PREFIX.to_string(),
+        }
+    }
+
+    fn follower_etcd_prefix(&self) -> String {
+        match &self.etcd_prefix {
+            Some(prefix) => format!("{}-followers/", prefix.trim_end_matches('/')),
+            None => FOLLOWER_ETCD_PREFIX.to_string(),
+        }
+    }
 }
 
 pub struct PublishConfig {
     pub publishers: u32,
     pub rows_per_pass: i64,
+    /// Existing topics to publish to. The stack creates and deletes its own
+    /// per-run pair when this is `None`, and leaves these alone otherwise.
+    pub topics: Option<PublishTopics>,
 }
 
-pub struct MonitorConfig {
-    pub node_distinct_ids_topic: String,
-    pub node_merge_events_topic: String,
+pub struct RelayConfig {
+    /// An existing topic. The stack neither creates nor deletes it.
+    pub output_topic: String,
 }
 
 #[derive(Clone)]
@@ -141,6 +170,8 @@ pub struct Stack {
     retired: Vec<ServiceProcess>,
     next_leader_index: u32,
     store: PersonhogStore,
+    /// The follower instance's coordination state, when the stack has followers.
+    follower_store: Option<PersonhogStore>,
     topic: String,
     /// Topics a migration moved off; deleted with the live one at teardown.
     retired_topics: Vec<String>,
@@ -153,7 +184,7 @@ pub struct Stack {
     /// router's URL, which proxies identity RPCs to it.
     pub identity_url: Option<String>,
     publish_topics: Option<PublishTopics>,
-    pub monitor_url: Option<String>,
+    owns_publish_topics: bool,
     pub log_dir: PathBuf,
 }
 
@@ -193,9 +224,6 @@ impl Stack {
         if config.publish.is_some() && !config.spawn_identity {
             bail!("publishing needs the identity service: nothing else writes the outbox");
         }
-        if config.monitor.is_some() && config.publish.is_none() {
-            bail!("the parity monitor needs the publish topics: pass --publish");
-        }
 
         let run_id = chrono::Utc::now().format("%Y%m%d_%H%M%S").to_string();
         let topic = format!("personhog_test_harness_{run_id}");
@@ -215,8 +243,8 @@ impl Stack {
         if config.publish.is_some() {
             binaries.push("personhog-publisher");
         }
-        if config.monitor.is_some() {
-            binaries.push("personhog-parity-monitor");
+        if config.relay.is_some() {
+            binaries.push("personhog-changelog-relay");
         }
         for bin in &binaries {
             let path = config.bin_dir.join(bin);
@@ -225,8 +253,8 @@ impl Stack {
                     "{} not found — build the stack first:\n  cargo build -p personhog-replica \
                      -p personhog-router -p personhog-leader -p personhog-writer -p personhog-identity{}",
                     path.display(),
-                    if config.monitor.is_some() {
-                        " -p personhog-parity-monitor"
+                    if config.relay.is_some() {
+                        " -p personhog-changelog-relay"
                     } else {
                         ""
                     }
@@ -243,14 +271,41 @@ impl Stack {
             "bringing up stack"
         );
 
-        let store = etcd::connect(&config.etcd_endpoints, ETCD_PREFIX).await?;
+        let store = etcd::connect(&config.etcd_endpoints, &config.etcd_prefix()).await?;
         etcd::reset(&store, &topic, config.partitions, WRITER_CONSUMER_GROUP).await?;
-        let publish_topics = config.publish.as_ref().map(|_| PublishTopics {
-            distinct_ids: format!("{topic}_distinct_ids"),
-            merge_events: format!("{topic}_merge_events"),
+        if config.relay.is_some() {
+            // The relay refuses to start unless the config lists its group.
+            let listed = store
+                .add_changelog_retire_group(RELAY_CONSUMER_GROUP)
+                .await
+                .context("listing the relay's consumer group in config/changelog")?;
+            if !listed {
+                bail!("config/changelog moved before the relay's group could be listed");
+            }
+        }
+        let follower_store = if config.followers > 0 {
+            let followers =
+                etcd::connect(&config.etcd_endpoints, &config.follower_etcd_prefix()).await?;
+            followers
+                .delete_all()
+                .await
+                .context("clearing the follower etcd prefix")?;
+            Some(followers)
+        } else {
+            None
+        };
+        let owns_publish_topics = config
+            .publish
+            .as_ref()
+            .is_some_and(|publish| publish.topics.is_none());
+        let publish_topics = config.publish.as_ref().map(|publish| {
+            publish.topics.clone().unwrap_or_else(|| PublishTopics {
+                distinct_ids: format!("{topic}_distinct_ids"),
+                merge_events: format!("{topic}_merge_events"),
+            })
         });
         let mut topics = vec![(topic.as_str(), config.partitions)];
-        if let Some(publish) = &publish_topics {
+        if let (true, Some(publish)) = (owns_publish_topics, &publish_topics) {
             topics.push((publish.distinct_ids.as_str(), PUBLISH_TOPIC_PARTITIONS));
             topics.push((publish.merge_events.as_str(), PUBLISH_TOPIC_PARTITIONS));
         }
@@ -269,6 +324,35 @@ impl Stack {
             &log_dir,
         )?);
 
+        for index in 0..config.followers {
+            let name = format!("personhog-follower-{index}");
+            infra.push(ServiceProcess::spawn(
+                &format!("follower-{index}"),
+                &config.bin_dir.join("personhog-replica"),
+                &[
+                    (
+                        "GRPC_ADDRESS",
+                        format!("127.0.0.1:{}", FOLLOWER_GRPC_BASE_PORT + index as u16),
+                    ),
+                    ("PRIMARY_DATABASE_URL", config.persons_db_url.clone()),
+                    (
+                        "METRICS_PORT",
+                        (FOLLOWER_METRICS_BASE_PORT + index as u16).to_string(),
+                    ),
+                    ("FOLLOWER_ENABLED", "true".to_string()),
+                    ("FOLLOWER_ETCD_ENDPOINTS", config.etcd_endpoints.clone()),
+                    ("FOLLOWER_ETCD_PREFIX", config.follower_etcd_prefix()),
+                    ("FOLLOWER_CHANGELOG_ETCD_PREFIX", config.etcd_prefix()),
+                    // Tight enough that the probers' bound on a followed read holds.
+                    ("FOLLOWER_STALENESS_THRESHOLD_MS", "500".to_string()),
+                    ("FOLLOWER_END_CHECK_INTERVAL_MS", "100".to_string()),
+                    ("KAFKA_HOSTS", config.kafka_hosts.clone()),
+                    ("POD_NAME", name),
+                ],
+                &log_dir,
+            )?);
+        }
+
         infra.push(ServiceProcess::spawn(
             "writer",
             &config.bin_dir.join("personhog-writer"),
@@ -276,7 +360,7 @@ impl Stack {
                 ("DATABASE_URL", config.persons_db_url.clone()),
                 ("KAFKA_HOSTS", config.kafka_hosts.clone()),
                 ("ETCD_ENDPOINTS", config.etcd_endpoints.clone()),
-                ("ETCD_PREFIX", ETCD_PREFIX.to_string()),
+                ("ETCD_PREFIX", config.etcd_prefix()),
                 ("KAFKA_CONSUMER_GROUP", WRITER_CONSUMER_GROUP.to_string()),
                 ("PG_TARGET_TABLE", config.pg_target_table.clone()),
                 (
@@ -316,7 +400,7 @@ impl Stack {
                         format!("http://127.0.0.1:{REPLICA_GRPC_PORT}"),
                     ),
                     ("ETCD_ENDPOINTS", config.etcd_endpoints.clone()),
-                    ("ETCD_PREFIX", ETCD_PREFIX.to_string()),
+                    ("ETCD_PREFIX", config.etcd_prefix()),
                     ("BACKEND_TIMEOUT_MS", "5000".to_string()),
                     // Identity RPCs enter through the router, as deployed.
                     ("IDENTITY_ENABLED", config.spawn_identity.to_string()),
@@ -325,6 +409,14 @@ impl Stack {
                         format!("http://127.0.0.1:{IDENTITY_GRPC_PORT}"),
                     ),
                     ("POD_NAME", name.clone()),
+                    (
+                        "FOLLOWER_INSTANCES",
+                        if config.followers > 0 {
+                            format!("local={}", config.follower_etcd_prefix())
+                        } else {
+                            String::new()
+                        },
+                    ),
                     ("COORDINATOR_ENABLED", (!is_traffic_router).to_string()),
                     (
                         "METRICS_PORT",
@@ -355,7 +447,7 @@ impl Stack {
                     ("PRIMARY_DATABASE_URL", config.persons_db_url.clone()),
                     ("ROUTER_URL", router_url.clone()),
                     ("ETCD_ENDPOINTS", config.etcd_endpoints.clone()),
-                    ("ETCD_PREFIX", ETCD_PREFIX.to_string()),
+                    ("ETCD_PREFIX", config.etcd_prefix()),
                     ("METRICS_PORT", IDENTITY_METRICS_PORT.to_string()),
                     ("PERSON_TABLE", config.pg_target_table.clone()),
                     (
@@ -439,42 +531,22 @@ impl Stack {
             None
         };
 
-        let monitor_url = match (&config.monitor, &publish_topics) {
-            (Some(monitor), Some(topics)) => {
-                infra.push(ServiceProcess::spawn(
-                    "parity-monitor",
-                    &config.bin_dir.join("personhog-parity-monitor"),
-                    &[
-                        ("NODE_KAFKA_HOSTS", config.kafka_hosts.clone()),
-                        (
-                            "NODE_DISTINCT_ID_TOPIC",
-                            monitor.node_distinct_ids_topic.clone(),
-                        ),
-                        (
-                            "NODE_MERGE_EVENTS_TOPIC",
-                            monitor.node_merge_events_topic.clone(),
-                        ),
-                        ("PERSONHOG_KAFKA_HOSTS", config.kafka_hosts.clone()),
-                        ("PERSONHOG_DISTINCT_ID_TOPIC", topics.distinct_ids.clone()),
-                        ("PERSONHOG_MERGE_EVENTS_TOPIC", topics.merge_events.clone()),
-                        ("PARITY_GRACE_SECONDS", MONITOR_GRACE_SECONDS.to_string()),
-                        (
-                            "PARITY_IDLE_PARTITION_SECONDS",
-                            MONITOR_IDLE_PARTITION_SECONDS.to_string(),
-                        ),
-                        // The readers assign before the ready line, so no
-                        // counterpart predates them and every entry is judged.
-                        ("PARITY_WARMUP_SECONDS", "0".to_string()),
-                        ("PARITY_SWEEP_INTERVAL_MS", "500".to_string()),
-                        ("BIND_HOST", "127.0.0.1".to_string()),
-                        ("BIND_PORT", MONITOR_PORT.to_string()),
-                    ],
-                    &log_dir,
-                )?);
-                Some(format!("http://127.0.0.1:{MONITOR_PORT}"))
-            }
-            _ => None,
-        };
+        if let Some(relay) = &config.relay {
+            infra.push(ServiceProcess::spawn(
+                "changelog-relay",
+                &config.bin_dir.join("personhog-changelog-relay"),
+                &[
+                    ("KAFKA_HOSTS", config.kafka_hosts.clone()),
+                    ("OUTPUT_KAFKA_HOSTS", config.kafka_hosts.clone()),
+                    ("OUTPUT_TOPIC", relay.output_topic.clone()),
+                    ("KAFKA_CONSUMER_GROUP", RELAY_CONSUMER_GROUP.to_string()),
+                    ("ETCD_ENDPOINTS", config.etcd_endpoints.clone()),
+                    ("ETCD_PREFIX", config.etcd_prefix()),
+                    ("METRICS_PORT", RELAY_METRICS_PORT.to_string()),
+                ],
+                &log_dir,
+            )?);
+        }
 
         let mut stack = Self {
             config,
@@ -485,6 +557,7 @@ impl Stack {
             retired: Vec::new(),
             next_leader_index: 0,
             store,
+            follower_store,
             topic,
             retired_topics: Vec::new(),
             secondary_topics: HashSet::new(),
@@ -493,7 +566,7 @@ impl Stack {
             router_url,
             identity_url,
             publish_topics,
-            monitor_url,
+            owns_publish_topics,
             log_dir,
         };
 
@@ -544,7 +617,7 @@ impl Stack {
                     self.config.recovery_pool_size.to_string(),
                 ),
                 ("ETCD_ENDPOINTS", self.config.etcd_endpoints.clone()),
-                ("ETCD_PREFIX", ETCD_PREFIX.to_string()),
+                ("ETCD_PREFIX", self.config.etcd_prefix()),
                 ("KAFKA_HOSTS", self.config.kafka_hosts.clone()),
                 // Must match the spawned writer's consumer group or the
                 // leader's committed-offset queries (warming ranges, dirty
@@ -793,6 +866,14 @@ impl Stack {
         Ok(())
     }
 
+    /// SIGKILL the first follower and start it again. It comes back with nothing in
+    /// memory and must rebuild every partition it is still assigned before serving.
+    pub async fn crash_restart_follower(&mut self) -> Result<()> {
+        self.infra_mut("follower-0")?.respawn().await?;
+        tracing::info!("crash-restarted follower-0");
+        Ok(())
+    }
+
     /// SIGSTOP the writer — controlled writer-lag injection.
     pub fn pause_writer(&mut self) -> Result<()> {
         self.infra_mut("writer")?.sigstop();
@@ -971,7 +1052,15 @@ impl Stack {
             // service fails the bring-up immediately instead of timing out.
             self.check_alive()?;
 
-            match etcd::check_ready(&self.store, partitions, leaders).await? {
+            let mut waiting = etcd::check_ready(&self.store, partitions, leaders).await?;
+            // Traffic must not start before the followers serve: until then Postgres
+            // answers for them, and a followed read shows what the writer has flushed.
+            if let (None, Some(followers)) = (&waiting, &self.follower_store) {
+                waiting = etcd::check_ready(followers, partitions, self.config.followers)
+                    .await?
+                    .map(|report| format!("followers: {report}"));
+            }
+            match waiting {
                 None => break,
                 Some(report) => {
                     if report != last_report {
@@ -994,15 +1083,6 @@ impl Stack {
             wait_tcp(
                 &format!("127.0.0.1:{IDENTITY_GRPC_PORT}"),
                 Duration::from_secs(10),
-            )
-            .await?;
-        }
-        if self.monitor_url.is_some() {
-            // The monitor binds after it assigned every partition at the end
-            // of the log, so a listening port means no later row is missed.
-            wait_tcp(
-                &format!("127.0.0.1:{MONITOR_PORT}"),
-                Duration::from_secs(30),
             )
             .await?;
         }
@@ -1098,7 +1178,7 @@ impl Stack {
         // teardown leaves at most that one topic behind.
         let mut topics: Vec<&str> = self.retired_topics.iter().map(String::as_str).collect();
         topics.push(self.topic.as_str());
-        if let Some(publish) = &self.publish_topics {
+        if let (true, Some(publish)) = (self.owns_publish_topics, &self.publish_topics) {
             topics.push(publish.distinct_ids.as_str());
             topics.push(publish.merge_events.as_str());
         }

@@ -1,3 +1,5 @@
+import './ConditionEditor.css'
+
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@posthog/quill'
 
 import type { OptionsLoader } from '../pickers/useSearchedOptions'
@@ -35,7 +37,7 @@ export function ConditionEditor({
                 value={option.operator}
                 onValueChange={pickOperator}
             >
-                <SelectTrigger size="sm" className="w-fit" data-attr="dashboard-v2-filter-operator">
+                <SelectTrigger size="sm" className="ConditionEditor__operator" data-attr="dashboard-v2-filter-operator">
                     <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

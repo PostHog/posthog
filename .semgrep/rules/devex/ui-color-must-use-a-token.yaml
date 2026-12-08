@@ -1,0 +1,37 @@
+rules:
+    - id: ui-color-must-use-a-token
+      message: |
+          A raw color in UI code. It does not change with dark mode or the theme.
+
+          Fix: use a token. LemonUI: `text-danger`, `bg-surface-primary` or a `--color-*` variable.
+          Quill: a token from `frontend/src/design.md` §2. `rgb(var(--token))` passes.
+
+          Exception: a third-party brand color with no token. Suppress that line with
+          `// nosemgrep: ui-color-must-use-a-token -- <reason>` and name it in the PR description.
+          Anything else: ask in #team-platform-ux. Do not edit this rule to pass a PR.
+          Why, fixes and escalation: .agents/skills/designing-ui/references/ci-rules.md
+      severity: WARNING
+      metadata:
+          category: correctness
+          owner: platform-ux
+          references:
+              - .agents/skills/designing-ui/references/ci-rules.md#ui-color-must-use-a-token
+      languages: [typescript]
+      paths:
+          include:
+              - /frontend/src
+              - /products/*/frontend
+          exclude:
+              - '*.stories.tsx'
+              - '*.test.ts'
+              - '*.test.tsx'
+      pattern-either:
+          # A Tailwind arbitrary value that holds a color: bg-[#fff], text-[rgb(0,0,0)], border-[hsl(...)].
+          # rgb(var(--token)) reads a token, so it passes.
+          - pattern-regex: (?<![\w-])[a-z]+(-[a-z]+)*-\[(#[0-9a-fA-F]{3,8}|(rgba?|hsla?|oklch|oklab)\((?!var\())
+          # A color literal in an inline style.
+          - patterns:
+                - pattern: '<$EL style={{..., $KEY: "$VALUE", ...}} />'
+                - metavariable-regex:
+                      metavariable: $VALUE
+                      regex: ^\s*(#[0-9a-fA-F]{3,8}|(rgba?|hsla?|oklch|oklab)\((?!var\())

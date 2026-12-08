@@ -142,7 +142,8 @@ export function QuillSceneName({
     return (
         <div data-attr="scene-name" className="flex min-w-0 items-center gap-1">
             {editable ? (
-                <h1 className="m-0 flex min-w-0">
+                // Clip, or the button padding spills under the suffix when a crowded row shrinks the heading.
+                <h1 className="m-0 flex min-w-0 overflow-hidden">
                     <button
                         type="button"
                         onClick={startEditing}
@@ -152,7 +153,7 @@ export function QuillSceneName({
                         className={cn(
                             NAME_BOX,
                             'min-w-0 cursor-text truncate border-transparent text-start text-foreground',
-                            'hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:outline-none disabled:cursor-not-allowed'
+                            'hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:ring-inset focus-visible:outline-none disabled:cursor-not-allowed'
                         )}
                     >
                         {label}

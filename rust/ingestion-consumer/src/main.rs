@@ -6,6 +6,13 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use common_kafka_consumer::AssignmentEpoch;
+use common_log_redaction::{ScrubbingFields, ScrubbingMakeWriter};
+use common_worker_routing::aperture;
+use common_worker_routing::discovery::{
+    DiscoveryMode, EndpointSliceDiscovery, StaticDiscovery, WorkerDiscovery,
+};
+use common_worker_routing::routing::RoutingStrategy;
+use common_worker_routing::worker_registry::{WorkerId, WorkerRegistry};
 use envconfig::Envconfig;
 use futures::future::ready;
 use futures::StreamExt;
@@ -19,7 +26,6 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
-use ingestion_consumer::aperture;
 use ingestion_consumer::batcher::worker_pool::WorkerPoolSource;
 use ingestion_consumer::batcher::{Batcher, BatcherObserver};
 use ingestion_consumer::config::{Config, GRACEFUL_SHUTDOWN, LIVENESS_DEADLINE};
@@ -27,13 +33,9 @@ use ingestion_consumer::consumer::IngestionConsumer;
 use ingestion_consumer::debug_recorder::{
     BatcherLoad, DebugLoad, DebugRecorder, DebugState, GovernorLoad, RoutingDebug, WorkerStatus,
 };
-use ingestion_consumer::discovery::{
-    DiscoveryMode, EndpointSliceDiscovery, StaticDiscovery, WorkerDiscovery,
-};
 use ingestion_consumer::grpc_transport::{GrpcPort, GrpcTransport};
-use ingestion_consumer::routing::RoutingStrategy;
+use ingestion_consumer::registry_config::WorkerRegistryConfig;
 use ingestion_consumer::startup_gate::{wait_for_peer_list, ConsumerReadiness};
-use ingestion_consumer::worker_registry::{WorkerId, WorkerRegistry, WorkerRegistryConfig};
 
 common_alloc::used!();
 
@@ -79,6 +81,7 @@ async fn async_main(config: Config) -> Result<()> {
 
     let log_layer = if is_debug {
         fmt::layer()
+            .fmt_fields(ScrubbingFields)
             .with_target(true)
             .with_level(true)
             .with_ansi(true)
@@ -90,6 +93,7 @@ async fn async_main(config: Config) -> Result<()> {
             .boxed()
     } else {
         fmt::layer()
+            .with_writer(ScrubbingMakeWriter::new(std::io::stdout))
             .json()
             .flatten_event(true)
             .with_current_span(true)
@@ -249,7 +253,8 @@ async fn async_main(config: Config) -> Result<()> {
     let registry_config = WorkerRegistryConfig::from(&config);
     let mut registry = WorkerRegistry::new(&[], registry_config);
     if let Some(recorder) = &debug_recorder {
-        registry.set_debug_recorder(Arc::clone(recorder));
+        let observer: Arc<DebugRecorder> = Arc::clone(recorder);
+        registry.set_observer(observer);
     }
     let registry = Arc::new(registry);
 
@@ -586,16 +591,12 @@ async fn async_main(config: Config) -> Result<()> {
                 }
                 // A worker that left the pool while idle has no in-flight to
                 // resolve, so `on_sub_batch_resolved` never completes its drain.
-                // Complete it here so it's reaped now rather than at the timeout.
-                for worker in registry.draining_workers() {
-                    if !observer.has_in_flight(&worker) {
-                        registry.complete_drain(&worker);
-                    }
-                }
-                for worker in registry.reapable_workers() {
-                    registry.remove_worker(&worker);
-                    transport.remove_worker(&worker);
-                }
+                // The reaper completes it so it's reaped now rather than at the
+                // timeout.
+                registry.reap_drained(
+                    |worker| observer.has_in_flight(worker),
+                    |worker| transport.remove_worker(worker),
+                );
             }
         });
     }

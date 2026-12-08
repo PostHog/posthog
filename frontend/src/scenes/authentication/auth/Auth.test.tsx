@@ -5,6 +5,8 @@ import userEvent from '@testing-library/user-event'
 import { Provider } from 'kea'
 import { router } from 'kea-router'
 
+import { preflightLogic } from 'lib/logic/preflightLogic'
+
 import preflightJson from '~/mocks/fixtures/_preflight.json'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -106,6 +108,27 @@ describe('Auth', () => {
         await submitPassword('Str0ng-Test-Pass!')
         expect(await screen.findByTestId('signup-name')).toBeInTheDocument()
     })
+
+    // A new email at /login moves on to signup without changing the URL, so the link cannot key on the URL alone
+    it.each([
+        { emailHasAccount: true, linkShown: true },
+        { emailHasAccount: false, linkShown: false },
+    ])(
+        'at /login the contact support link stays only when the email has an account ($emailHasAccount)',
+        async ({ emailHasAccount, linkShown }) => {
+            await waitFor(() => expect(preflightLogic.values.preflight).not.toBeNull())
+            preflightLogic.actions.loadPreflightSuccess({ ...preflightLogic.values.preflight!, cloud: true })
+            router.actions.push('/login')
+            expect(await screen.findByTestId('login-help-contact-support')).toBeVisible()
+
+            accountExists = emailHasAccount
+            await userEvent.type(screen.getByTestId('login-email'), 'test@example.com')
+            await userEvent.click(screen.getByTestId('login-email-continue'))
+
+            await screen.findByTestId(emailHasAccount ? 'password-login' : 'signup-auth-continue')
+            expect(!!screen.queryByTestId('login-help-contact-support')).toBe(linkShown)
+        }
+    )
 
     // The steps are the only place the signup forms get wired to the logics, so this walkthrough
     // guards that wiring. The payload shaping itself is covered in signupLogic.test.ts.

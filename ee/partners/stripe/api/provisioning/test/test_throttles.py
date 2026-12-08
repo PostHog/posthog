@@ -30,6 +30,7 @@ class TestRateLimits(StripeProvisioningTestBase):
             "email": self.user.email,
             "expires_at": (timezone.now() + timedelta(minutes=10)).isoformat(),
             "orchestrator": {"type": "stripe", "stripe": {"account": "acct_test"}},
+            "kyc": {"verified_fields": ["email"]},
         }
 
     def test_account_requests_are_rate_limited(self):

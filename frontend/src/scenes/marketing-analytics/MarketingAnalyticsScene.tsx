@@ -199,18 +199,14 @@ const MarketingAnalyticsContent = (): JSX.Element => {
     const { integrationSettingsModal } = useValues(marketingAnalyticsSettingsLogic)
     const { closeIntegrationSettingsModal } = useActions(marketingAnalyticsSettingsLogic)
 
-    const recommendations = featureFlags[FEATURE_FLAGS.MARKETING_ANALYTICS_RECOMMENDATIONS] ? (
-        <div className="mb-2">
-            <RecommendationsSection />
-        </div>
-    ) : null
-
     const dashboard = (
         <>
             {(hasSyncedMarketingSources || hasConnectedSearchSource) && (
                 <MarketingAnalyticsFilters tabs={<></>} searchOnly={!hasSyncedMarketingSources} />
             )}
-            {recommendations}
+            <div className="mb-2">
+                <RecommendationsSection />
+            </div>
             <MarketingAnalyticsDashboard />
             {/* The campaign breakdown's mapping menus open this modal. It sits in the tab content, because
                 Setup and Integration health mount their own copy off the same shared state. */}
@@ -228,10 +224,10 @@ const MarketingAnalyticsContent = (): JSX.Element => {
 
     // Setup absorbs Integration health: while its flag is on, the audit lives inside
     // Setup as a section rather than as a second top-level tab, so there's one door to
-    // "something is wrong with my setup" instead of two.
+    // "something is wrong with my setup" instead of two. Without Setup, it is a tab.
     // Setup absorbs the tabs it replaces, so a link or bookmark carrying one still lands
     // somewhere sensible. With Setup disabled, those tabs still render and resolve
-    // on their own. Keep the effect above the early return so hooks run on every render.
+    // on their own.
     const absorbed = setupEnabled ? SETUP_ABSORBED_TABS[activeTab] : undefined
     useEffect(() => {
         if (absorbed) {
@@ -300,22 +296,20 @@ const MarketingAnalyticsContent = (): JSX.Element => {
                       content: <SetupTab />,
                   },
               ]
-            : featureFlags[FEATURE_FLAGS.MARKETING_ANALYTICS_UTM_AUDIT]
-              ? [
-                    {
-                        key: MarketingAnalyticsTab.INTEGRATION_HEALTH,
-                        label: 'Integration health',
-                        content: <UtmAuditTab />,
-                    },
-                ]
-              : []),
+            : [
+                  {
+                      key: MarketingAnalyticsTab.INTEGRATION_HEALTH,
+                      label: 'Integration health',
+                      content: <UtmAuditTab />,
+                  },
+              ]),
     ]
 
     // A stored tab can still name one no flag is rendering — a key persisted from before
     // a flag was turned off. Normalising the state rather than just what LemonTabs
     // highlights: `activeTab` also feeds the scene description and `?tab=`, so leaving it
     // invalid describes a tab you aren't on and writes it back into the URL on the next
-    // filter change. Above the early return, since hooks run on every render.
+    // filter change.
     // The Search tab waits on the sources list, so a `?tab=` link to it must not be bounced before that loads.
     const tabIsRendered = tabs.some((tab) => tab.key === activeTab)
     const tabMayStillRender =
@@ -328,11 +322,6 @@ const MarketingAnalyticsContent = (): JSX.Element => {
         }
     }, [tabIsRendered, absorbed, tabMayStillRender, setActiveTab])
     const selectedTab = tabIsRendered ? activeTab : MarketingAnalyticsTab.DASHBOARD
-
-    // Only surface the tab bar once a secondary tab is enabled; otherwise show the dashboard directly.
-    if (tabs.length === 1) {
-        return dashboard
-    }
 
     // The bar renders on its own, like Web analytics, so `sceneInset` can pull it to the scene edges
     // without the tab content bleeding out with it.
@@ -372,8 +361,6 @@ const TAB_DESCRIPTIONS: Record<string, string> = {
 const MarketingAnalyticsAIToolWrapper = ({ children }: { children: React.ReactNode }): JSX.Element => {
     const { dateFilter, integrationFilter, compareFilter } = useValues(marketingAnalyticsLogic)
     const { conversion_goals, marketingAnalyticsConfig } = useValues(marketingAnalyticsSettingsLogic)
-    const { featureFlags } = useValues(featureFlagLogic)
-    const aiEnabled = !!featureFlags[FEATURE_FLAGS.MARKETING_ANALYTICS_AI]
 
     // Shared context for every Marketing analytics Max tool — consumed by
     // MARKETING_CONTEXT_PROMPT in products/marketing_analytics/backend/max_tools.py.
@@ -387,43 +374,39 @@ const MarketingAnalyticsAIToolWrapper = ({ children }: { children: React.ReactNo
 
     // Register the follow-up tools so Max can actually call them when the
     // diagnostic recommends them. They are data tools with no UI anchor.
-    useMaxTool({ identifier: 'marketing_explain_conversion_goal', context: maxContext, active: aiEnabled })
-    useMaxTool({ identifier: 'marketing_list_conversion_goals', context: maxContext, active: aiEnabled })
-    useMaxTool({ identifier: 'marketing_list_data_sources', context: maxContext, active: aiEnabled })
-    useMaxTool({ identifier: 'marketing_audit_utm', context: maxContext, active: aiEnabled })
-    useMaxTool({ identifier: 'marketing_suggest_conversion_goals', context: maxContext, active: aiEnabled })
-    useMaxTool({ identifier: 'marketing_suggest_utm_mappings', context: maxContext, active: aiEnabled })
+    useMaxTool({ identifier: 'marketing_explain_conversion_goal', context: maxContext })
+    useMaxTool({ identifier: 'marketing_list_conversion_goals', context: maxContext })
+    useMaxTool({ identifier: 'marketing_list_data_sources', context: maxContext })
+    useMaxTool({ identifier: 'marketing_audit_utm', context: maxContext })
+    useMaxTool({ identifier: 'marketing_suggest_conversion_goals', context: maxContext })
+    useMaxTool({ identifier: 'marketing_suggest_utm_mappings', context: maxContext })
 
-    useAttachedContext(
-        [
-            {
-                type: 'marketing_analytics_filters',
-                value: JSON.stringify({ integrationFilter, compareFilter }),
-                label: 'Current filters',
-            },
-            {
-                type: 'marketing_analytics_date_range',
-                value: JSON.stringify({ date_from: dateFilter.dateFrom, date_to: dateFilter.dateTo }),
-                label: 'Date range',
-            },
-            {
-                type: 'marketing_analytics_config_counts',
-                value: JSON.stringify({
-                    custom_source_mappings_count: Object.keys(marketingAnalyticsConfig?.custom_source_mappings || {})
-                        .length,
-                    campaign_name_mappings_count: Object.keys(marketingAnalyticsConfig?.campaign_name_mappings || {})
-                        .length,
-                    existing_goal_count: (conversion_goals || []).length,
-                }),
-                label: 'Marketing config counts',
-            },
-        ],
-        { active: aiEnabled }
-    )
+    useAttachedContext([
+        {
+            type: 'marketing_analytics_filters',
+            value: JSON.stringify({ integrationFilter, compareFilter }),
+            label: 'Current filters',
+        },
+        {
+            type: 'marketing_analytics_date_range',
+            value: JSON.stringify({ date_from: dateFilter.dateFrom, date_to: dateFilter.dateTo }),
+            label: 'Date range',
+        },
+        {
+            type: 'marketing_analytics_config_counts',
+            value: JSON.stringify({
+                custom_source_mappings_count: Object.keys(marketingAnalyticsConfig?.custom_source_mappings || {})
+                    .length,
+                campaign_name_mappings_count: Object.keys(marketingAnalyticsConfig?.campaign_name_mappings || {})
+                    .length,
+                existing_goal_count: (conversion_goals || []).length,
+            }),
+            label: 'Marketing config counts',
+        },
+    ])
 
     useMaxTool({
         identifier: 'marketing_diagnose_setup',
-        active: aiEnabled,
         context: maxContext,
         contextDescription: { text: 'Marketing analytics setup', icon: <IconSparkles /> },
         initialMaxPrompt: 'Diagnose my marketing analytics setup',

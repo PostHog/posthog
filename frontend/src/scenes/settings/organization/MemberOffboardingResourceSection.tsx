@@ -1,11 +1,10 @@
 import { useActions, useValues } from 'kea'
 import { useState } from 'react'
 
-import { IconDashboard, IconGraph, IconLock, IconNotebook, IconRewindPlay, IconBell, IconLetter } from '@posthog/icons'
+import { IconBell, IconLock } from '@posthog/icons'
 import { LemonButton, LemonSwitch, LemonTable } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
-import { IconSlack, IconMicrosoftTeams } from 'lib/lemon-ui/icons'
 import { Link } from 'lib/lemon-ui/Link'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { userLogic } from 'scenes/userLogic'
@@ -13,22 +12,8 @@ import { userLogic } from 'scenes/userLogic'
 import type { MemberOffboardingResourceApi } from 'products/platform_features/frontend/generated/api.schemas'
 import { subscriptionDestination } from 'products/subscriptions/frontend/scenes/components/subscriptionDestination'
 
+import { DESTINATION_ICONS, RESOURCE_ICONS } from './memberOffboardingIcons'
 import { memberOffboardingLogic } from './memberOffboardingLogic'
-
-const DESTINATION_ICONS: Record<string, JSX.Element> = {
-    email: <IconLetter />,
-    slack: <IconSlack />,
-    teams: <IconMicrosoftTeams />,
-}
-
-const RESOURCE_ICONS = {
-    dashboard: <IconDashboard />,
-    insight: <IconGraph />,
-    notebook: <IconNotebook />,
-    recording: <IconRewindPlay />,
-    subscription: <IconBell />,
-    alert: <IconBell />,
-}
 
 export function MemberOffboardingResourceSection({
     resources,

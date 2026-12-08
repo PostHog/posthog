@@ -244,8 +244,8 @@ export function BulkDeleteResultsModal(): JSX.Element | null {
                                 content: (
                                     <div className="space-y-3">
                                         <p className="text-sm text-muted">
-                                            Copy this prompt to your AI code editor (Claude Code, Cursor, Copilot, etc.)
-                                            to help remove flag references from your codebase:
+                                            Copy this prompt to your AI code editor (Claude Code, Grok Build, Copilot,
+                                            etc.) to help remove flag references from your codebase:
                                         </p>
                                         <pre className="text-xs bg-bg-3000 p-3 rounded overflow-x-auto whitespace-pre-wrap">
                                             {cleanupPrompt}

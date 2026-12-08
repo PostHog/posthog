@@ -1,5 +1,6 @@
 from abc import ABC
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any, Optional
 
@@ -18,16 +19,9 @@ from posthog.caching.utils import ThresholdMode, is_stale
 from posthog.hogql_queries.ai.ai_property_rewriter import AI_PROPERTY_TO_COLUMN
 from posthog.models.team.team import Team
 
-HEAVY_PROPERTY_NAMES: frozenset[str] = frozenset(
-    {
-        "$ai_input",
-        "$ai_output",
-        "$ai_output_choices",
-        "$ai_input_state",
-        "$ai_output_state",
-        "$ai_tools",
-    }
-)
+from products.ai_observability.backend.facade.limits import get_ai_event_limits
+
+HEAVY_PROPERTY_NAMES: frozenset[str] = frozenset(get_ai_event_limits().heavy_properties)
 HEAVY_COLUMN_TO_PROPERTY: dict[str, str] = {
     column_name: property_name
     for property_name, column_name in AI_PROPERTY_TO_COLUMN.items()
@@ -172,6 +166,15 @@ def merge_heavy_properties(
             continue
         props[prop_key] = parse_ai_property_value(raw_value)
     return props
+
+
+def group_events_by_trace(rows: Iterable[Sequence[Any]]) -> dict[str, list[tuple[Any, ...]]]:
+    """Group event rows whose first column is the trace id, keeping the order of the rows in each trace."""
+    events_by_trace: dict[str, list[tuple[Any, ...]]] = defaultdict(list)
+    for trace_id, *event in rows:
+        events_by_trace[trace_id].append(tuple(event))
+    # Unmerged parts of the events table can return the same event twice.
+    return {trace_id: list(dict.fromkeys(events)) for trace_id, events in events_by_trace.items()}
 
 
 class TaxonomyCacheMixin(ABC):

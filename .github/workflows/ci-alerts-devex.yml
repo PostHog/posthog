@@ -90,7 +90,7 @@ jobs:
         timeout-minutes: 5
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: |
@@ -101,7 +101,7 @@ jobs:
             # Both Depot steps are capped, so a slow Depot API cannot use up the job's
             # timeout and cancel the reconcile of every other lane.
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: depot/setup-action@v1.7.1
+            - uses: depot/setup-action@v1.7.2
               continue-on-error: true
               timeout-minutes: 1
 
@@ -134,7 +134,7 @@ jobs:
               id: app-token
               continue-on-error: true
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.1.1
+              uses: actions/create-github-app-token@v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}

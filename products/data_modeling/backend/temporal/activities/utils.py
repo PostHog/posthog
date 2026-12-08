@@ -1,18 +1,21 @@
 import re
 import datetime as dt
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NoReturn
 from uuid import UUID
 
 from django.db import transaction
 
 from structlog.contextvars import bind_contextvars
+from temporalio.exceptions import ApplicationError
 
 from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.asyncpa import INVALID_MESSAGE_FORMAT_ERROR, InvalidMessageFormat
 from posthog.temporal.common.logger import get_logger
 
 from products.data_modeling.backend.facade.api import (
+    HasDependentsError,
     clear_node_suspension,
+    delete_node_from_dag,
     is_node_suspended,
     mark_node_suspended,
     query_fingerprint,
@@ -27,6 +30,7 @@ from products.data_modeling.backend.facade.models import (
     Node,
 )
 from products.data_modeling.backend.temporal.activities.preempt_dag_run import ABANDONED_ERROR
+from products.endpoints.backend.facade.temporal import check_orphaned_saved_query_deletable
 from products.managed_warehouse.backend.facade.contracts import TRINO_INSTANCE_REPLACED_ERROR_PREFIX
 
 # Suspension state lives in products/data_modeling/backend/logic/node_suspension.py, alongside the
@@ -39,9 +43,13 @@ __all__ = [
     "count_leading_failures",
     "get_previous_jobs",
     "is_externally_aborted",
+    "built_through_error",
+    "progress_saved_error",
+    "saved_progress",
     "is_node_suspended",
     "mark_node_suspended",
     "maybe_suspend_node_for_engine",
+    "retire_orphaned_endpoint_saved_query",
     "starts_a_failure_streak",
     "strip_hostname_from_error",
     "update_node_system_properties",
@@ -138,7 +146,7 @@ TRINO_INFRA_ERROR_PATTERN = re.compile(
     # the Trino client failed to connect while it submitted the statement, so no cluster received the
     # query. A read timeout comes later, when the cluster may already hold the statement.
     r"|failed to execute: HTTPSConnectionPool\([^)]*\): Max retries exceeded with url: /v1/statement "
-    r"\(Caused by (?:ProxyError|NewConnectionError|ConnectTimeoutError)\("
+    r"\(Caused by (?:ProxyError|NewConnectionError|NameResolutionError|ConnectTimeoutError)\("
 )
 
 # A broken link between two ClickHouse nodes. A shard rethrows its own NETWORK_ERROR, such as an
@@ -184,6 +192,37 @@ SUSPENDED_ERROR_PREFIX = (
     f"This model has been suspended after {CONSECUTIVE_FAILURES_TO_SUSPEND} consecutive failed "
     "materializations. Error: "
 )
+
+
+PROGRESS_SAVED_PREFIX = "Built through "
+PROGRESS_SAVED_SENTENCE = "Progress is saved, and the next run continues from there."
+
+
+def _readable_key(through: object) -> str:
+    """A saved key as a person reads it: a datetime in UTC with no offset, anything else as it is."""
+    if isinstance(through, dt.datetime):
+        if through.tzinfo is None:
+            return through.strftime("%Y-%m-%d %H:%M:%S")
+        return through.astimezone(dt.UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return str(through)
+
+
+def progress_saved_error(through: object, error: str) -> str:
+    """The error of a failed job that saved progress, which says how far the build got."""
+    return built_through_error(through, f"{PROGRESS_SAVED_SENTENCE} Last error: {error}")
+
+
+def built_through_error(through: object, error: str) -> str:
+    """``error`` after how far the build got. Without the progress-saved sentence, so a failure that no
+    later run gets past still counts toward suspension."""
+    return f"{PROGRESS_SAVED_PREFIX}{_readable_key(through)} so far. {error}"
+
+
+def saved_progress(error: str) -> bool:
+    """A failed job that moved the build forward is partly done, not stuck, so it is no suspension
+    strike. A window that cannot finish moves nothing on the next run, so that run still counts."""
+    error = error.removeprefix(SUSPENDED_ERROR_PREFIX)
+    return error.startswith(PROGRESS_SAVED_PREFIX) and PROGRESS_SAVED_SENTENCE in error
 
 
 def is_externally_aborted(error: str) -> bool:
@@ -271,7 +310,7 @@ def count_leading_failures(saved_query_id: UUID, engine: str, *, since: str | No
     rows = jobs.order_by("-created_at").values_list("status", "error")[:CONSECUTIVE_FAILURES_TO_SUSPEND]
     count = 0
     for status, error in rows:
-        if status != DataModelingJobStatus.FAILED or is_externally_aborted(error or ""):
+        if status != DataModelingJobStatus.FAILED or is_externally_aborted(error or "") or saved_progress(error or ""):
             break
         count += 1
     return count
@@ -329,3 +368,30 @@ def clear_node_suspension_for_engine(*, node_id: str, team_id: int, dag_id: str,
         clear_node_suspension(node, engine=engine)
         node.save()
     return True
+
+
+def retire_orphaned_endpoint_saved_query(saved_query: DataWarehouseSavedQuery, error: Exception) -> NoReturn:
+    """Retire an endpoint saved query that no endpoint version points at, then stop the run.
+
+    Its query is rebuilt from the version on every run, so without one every run fails. The failure is ours,
+    not the customer's, so it must not count toward suspension: the failure handler skips a deleted saved
+    query. A saved query that something still reads is kept, and the run fails as before.
+    """
+    try:
+        # Readers that name the table without a DAG edge (other views, active endpoints) are checked too.
+        check_orphaned_saved_query_deletable(saved_query.team_id, saved_query.id)
+        with transaction.atomic():
+            delete_node_from_dag(saved_query)
+            saved_query.revert_materialization()
+            saved_query.soft_delete()
+    except HasDependentsError:
+        LOGGER.warning(
+            "Orphaned endpoint saved query has dependents, not retiring it",
+            team_id=saved_query.team_id,
+            saved_query_id=str(saved_query.id),
+        )
+    else:
+        LOGGER.warning(
+            "Retired orphaned endpoint saved query", team_id=saved_query.team_id, saved_query_id=str(saved_query.id)
+        )
+    raise ApplicationError(str(error), type=type(error).__name__, non_retryable=True) from error

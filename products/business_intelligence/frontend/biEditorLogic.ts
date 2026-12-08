@@ -697,6 +697,9 @@ export interface biEditorLogicActions {
     setPanes: (panes: BIConfig['panes']) => {
         panes: BIPaneSettings | undefined
     }
+    setPivotInitialState: (pivotInitialState: BIConfig['pivotInitialState']) => {
+        pivotInitialState: 'collapsed' | 'expanded' | undefined
+    }
     setSnapshotParameters: (
         source: HogQLQuery,
         parameters: Record<string, boolean | number | string>
@@ -921,6 +924,7 @@ export const biEditorLogic = kea<biEditorLogicType>([
         }),
         setTopN: (topN: BITopN | undefined) => ({ topN }),
         setTotals: (totals: BITotals) => ({ totals }),
+        setPivotInitialState: (pivotInitialState: BIConfig['pivotInitialState']) => ({ pivotInitialState }),
         editMeasureSettings: (index: number | null) => ({ index }),
         updateMeasureSettings: (index: number, settings: Pick<BIValue, 'formatting' | 'display'>) => ({
             index,
@@ -1292,6 +1296,7 @@ export const biEditorLogic = kea<biEditorLogicType>([
                 }),
                 setTopN: (config, { topN }) => ({ ...config, topN }),
                 setTotals: (config, { totals }) => ({ ...config, totals }),
+                setPivotInitialState: (config, { pivotInitialState }) => ({ ...config, pivotInitialState }),
                 updateMeasureSettings: (config, { index, settings }) => ({
                     ...config,
                     values: config.values.map((value, valueIndex) =>
@@ -1743,7 +1748,10 @@ export const biEditorLogic = kea<biEditorLogicType>([
         setSnapshotParameters: () => actions.runAfterChange(),
         setDateRange: () => actions.runAfterChange(),
         setCompareFilter: () => actions.runAfterChange(),
-        setMissingDates: () => actions.runAfterChange(),
+        setMissingDates: () => {
+            captureBIWorksheetAction('chart_settings_changed', values.config, { setting_keys: ['missingDates'] })
+            actions.runAfterChange()
+        },
         setDateField: () => actions.runAfterChange(),
         upsertHierarchy: () => actions.runAfterChange(),
         removeHierarchy: () => actions.runAfterChange(),
@@ -1757,8 +1765,18 @@ export const biEditorLogic = kea<biEditorLogicType>([
         },
         setValueAggregation: () => actions.runAfterChange(),
         setTableCalculation: () => actions.runAfterChange(),
-        setTopN: () => actions.runAfterChange(),
-        setTotals: () => actions.runAfterChange(),
+        setTopN: () => {
+            captureBIWorksheetAction('chart_settings_changed', values.config, { setting_keys: ['topN'] })
+            actions.runAfterChange()
+        },
+        setTotals: () => {
+            captureBIWorksheetAction('chart_settings_changed', values.config, { setting_keys: ['totals'] })
+            actions.runAfterChange()
+        },
+        setPivotInitialState: () => {
+            captureBIWorksheetAction('chart_settings_changed', values.config, { setting_keys: ['pivotInitialState'] })
+            actions.runAfterChange()
+        },
         updateMeasureSettings: () => actions.runAfterChange(),
         combineMeasures: () => actions.runAfterChange(),
         setFilterOperator: () => actions.runAfterChange(),

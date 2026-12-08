@@ -34,6 +34,7 @@ export function TodaySeasonalHog({
     const buttonRef = useRef<HTMLButtonElement>(null)
     const bubbleRef = useRef<HTMLDivElement>(null)
     const hogRef = useRef<SeasonalHog | null>(null)
+    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
     const snowRef = useRef(new SeasonalSnow())
     const stateRef = useRef({ isOpen, dismissed, allDone, doneCount, opened: false })
     const startLoopRef = useRef<(() => void) | null>(null)

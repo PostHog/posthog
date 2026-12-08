@@ -3,13 +3,14 @@ import { LemonSkeleton } from '@posthog/lemon-ui'
 import { HomeRangeTooLong } from '../../home/components/HomeRangeTooLong'
 import { ListEmptyState } from '../../lists/components/ListEmptyState'
 import { ListErrorState } from '../../lists/components/ListErrorState'
-import type { DetailLoad } from '../diagnosticsDrawerReads'
+import type { DetailLoad } from '../../shared/drawerReads'
 import { EntityTrendChart } from './EntityTrendChart'
 
 interface EntityDetailSeries {
     item: { series: number[] }
     previousSeries: number[]
     bucketStarts: string[]
+    lastBucketPartial: boolean
 }
 
 export interface EntityDetailChartProps {
@@ -38,6 +39,7 @@ export function EntityDetailChart({
                         series={detail.value.item.series}
                         previousSeries={detail.value.previousSeries}
                         bucketStarts={detail.value.bucketStarts}
+                        lastBucketPartial={detail.value.lastBucketPartial}
                         timezone={timezone}
                     />
                 </div>

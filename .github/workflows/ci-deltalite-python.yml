@@ -42,10 +42,10 @@ permissions:
 jobs:
     test:
         name: Build wheel and run parity suite
-        runs-on: depot-ubuntu-22.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-22.04-4' || 'ubuntu-22.04' }}
         timeout-minutes: 30
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: |
                       rust/
@@ -57,7 +57,7 @@ jobs:
                   fetch-depth: 2
 
             - name: Set up Python
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
               with:
                   python-version: '3.14'
 
@@ -82,7 +82,7 @@ jobs:
                   && (github.event_name != 'pull_request'
                       || github.event.pull_request.head.repo.full_name == github.repository)
               continue-on-error: true
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-deltalite-selection'
@@ -108,7 +108,7 @@ jobs:
 
             - name: Cache Rust dependencies
               if: steps.selection.outputs.run != 'false'
-              uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+              uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
               with:
                   shared-key: 'v1-deltalite-python'
                   workspaces: rust

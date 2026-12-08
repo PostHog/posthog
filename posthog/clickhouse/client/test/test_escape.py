@@ -4,7 +4,8 @@ import pytest
 
 from parameterized import parameterized
 
-from posthog.clickhouse.client.escape import substitute_params, substitute_params_for_display
+from posthog.clickhouse.client.connection import MAX_QUERY_SIZE_BYTES
+from posthog.clickhouse.client.escape import substitute_params, substitute_params_for_display, substituted_size
 
 
 class TestSubstituteParams:
@@ -32,6 +33,23 @@ class TestSubstituteParams:
         result = substitute_params(query, params)
         for expected in expected_in_result:
             assert expected in result
+
+    @parameterized.expand(
+        [
+            ("repeated_string", "SELECT %(v)s, %(v)s, %(v)s", {"v": "it's"}),
+            ("int_and_escaped_percent", "SELECT %(n)s, '%%', '%%(n)s'", {"n": 12345}),
+            ("list", "SELECT %(ids)s", {"ids": [1, 2, 3]}),
+            ("multibyte", "SELECT %(v)s, '🦄'", {"v": "🦄🦄"}),
+        ]
+    )
+    def test_substituted_size_matches_the_substituted_query_in_utf8_bytes(self, _name, query, params):
+        assert substituted_size(query, params) == len(substitute_params(query, params).encode("utf-8"))
+
+    def test_large_insert_payload_still_substitutes(self):
+        payload = "x" * (3 * MAX_QUERY_SIZE_BYTES)
+        query = "INSERT INTO log_entries SELECT %(message)s"
+
+        assert len(substitute_params(query, {"message": payload})) > 2 * MAX_QUERY_SIZE_BYTES
 
     def test_substitute_params_raises_error_for_non_dict(self):
         invalid_params: Any = [1, 2, 3]

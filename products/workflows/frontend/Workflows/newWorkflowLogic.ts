@@ -15,6 +15,7 @@ import {
 import { sceneAgentPanelLogic } from 'scenes/max/sceneAgentPanelLogic'
 import { urls } from 'scenes/urls'
 
+import { holdAiPrompt } from './heldAiPrompt'
 import type { HogFlowTemplate } from './hogflows/types'
 import { TRIGGER_PREFILL_PARAM } from './workflowTriggerPrefill'
 
@@ -61,8 +62,8 @@ export interface newWorkflowLogicActions {
     showNewWorkflowModal: () => {
         value: true
     }
-    startNewWorkflow: () => {
-        value: true
+    startNewWorkflow: (prompt?: string) => {
+        prompt: string
     }
 }
 
@@ -103,7 +104,7 @@ export const newWorkflowLogic = kea<newWorkflowLogicType>([
         ],
     })),
     actions({
-        startNewWorkflow: true,
+        startNewWorkflow: (prompt: string = '') => ({ prompt }),
         showNewWorkflowModal: true,
         hideNewWorkflowModal: true,
         openEditorFromAiComposer: true,
@@ -148,11 +149,12 @@ export const newWorkflowLogic = kea<newWorkflowLogicType>([
         ],
     }),
     listeners(({ actions, values }) => ({
-        startNewWorkflow: () => {
+        startNewWorkflow: ({ prompt }) => {
             // Exposure is recorded at the click, and only when the composer could answer it.
             if (values.sceneIntegrationEnabled) {
                 posthog.getFeatureFlag(FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW)
             }
+            holdAiPrompt(values.aiFirstNewEnabled ? prompt : '')
             if (values.aiFirstNewEnabled) {
                 router.actions.push(urls.workflowNew(), { [EDITOR_MODE_PARAM]: AI_COMPOSER_MODE_VALUE })
             } else {

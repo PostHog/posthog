@@ -1,35 +1,14 @@
 """An invented Slack workspace for the Slack app evals: people, apps, channels and threads.
 
 Hedgebox, a file sharing company, runs its work in Slack. Every message here is written for
-these evals, not taken from a real workspace. Each thread carries the labels its suites grade
-against, so the daily summary and the work focus read the same conversations:
-
-- ``newsworthy``: would a teammate who missed the day want to hear about the thread? This is
-  the question the daily summary asks Jev about each root. ``None`` marks a thread where both
-  answers are fair, which no suite grades.
-- ``work``: what happened to the work the root asked the person for. ``open`` is still open,
-  ``handed_off`` went to another AI agent without a tag, and ``done`` is finished. ``None``
-  marks a thread with no work for PostHog in it.
-
-The threads render through the production ``thread_text``, and app messages drop out the way
-``read_thread`` drops them, so a suite reads each thread the way the models see it.
+these evals, not taken from a real workspace. A suite picks the threads each case reads by key
+and states in the case what it expects of them.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from typing import Literal
-
-from products.slack_app.backend.logic.onboarding.daily_summary import (
-    ROOT_CHARS,
-    RootRef,
-    SummaryThread,
-    tagged_users,
-    thread_text,
-)
-
-Work = Literal["open", "handed_off", "done"]
+from datetime import UTC, datetime
 
 
 @dataclass(frozen=True)
@@ -52,16 +31,6 @@ class Thread:
     key: str
     channel_id: str
     messages: tuple[Message, ...]
-    newsworthy: bool | None
-    work: Work | None = None
-
-    @property
-    def root(self) -> Message:
-        return self.messages[0]
-
-    @property
-    def replies(self) -> tuple[Message, ...]:
-        return self.messages[1:]
 
 
 DAY_START = datetime(2027, 3, 9, 7, 0, tzinfo=UTC)
@@ -105,7 +74,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="incident_upload_outage",
         channel_id="C0INCIDENTS",
-        newsworthy=True,
         messages=(
             _m(BEN, "Uploads over 2 GB fail with a 502 since 09:40. Rolling back the storage proxy deploy now.", 160),
             _m(ANA, "Status page updated. Do we know how many uploads failed?", 166),
@@ -118,7 +86,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="decision_trial_length",
         channel_id="C0GROWTH",
-        newsworthy=True,
         messages=(
             _m(
                 DANA, "Decision needed by Thursday: do we cut the free trial from 30 to 14 days? Cohort data below.", 60
@@ -132,7 +99,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="ask_onboarding_copy",
         channel_id="C0GROWTH",
-        newsworthy=True,
         messages=(
             _m(
                 CHLOE,
@@ -145,8 +111,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="open_trial_conversion_drop",
         channel_id="C0GROWTH",
-        newsworthy=True,
-        work="open",
         messages=(
             _m(
                 MEI,
@@ -161,8 +125,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="handed_off_thumbnail_bug",
         channel_id="C0BACKEND",
-        newsworthy=None,
-        work="handed_off",
         messages=(
             _m(ANA, f"{_tag(DANA)} share link previews show the wrong thumbnail for PDFs.", 80),
             _m(DANA, "I asked Claude about this in a DM, it found the cache key and is writing the fix.", 100),
@@ -172,8 +134,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="handed_off_rename_event",
         channel_id="C0BACKEND",
-        newsworthy=None,
-        work="handed_off",
         messages=(
             _m(ANA, f"{_tag(DANA)} the folder_renamed event fires twice on mobile web.", 125),
             _m(BEN, "The Cursor background agent picked this up, its draft PR is open.", 145),
@@ -183,8 +143,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="open_storage_usage_blocker",
         channel_id="C0SUPPORT",
-        newsworthy=True,
-        work="open",
         messages=(
             _m(
                 RAJ,
@@ -202,8 +160,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="done_utm_params",
         channel_id="C0BACKEND",
-        newsworthy=None,
-        work="done",
         messages=(
             _m(ANA, f"{_tag(DANA)} the signup form drops the UTM parameters on Safari.", 30),
             _m(BEN, "Found it, the redirect strips the query string. Fixed in #482 and merged, it deploys at 3pm.", 70),
@@ -213,7 +169,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="launch_shared_folders",
         channel_id="C0LAUNCHES",
-        newsworthy=True,
         messages=(
             _m(ANA, "Shared folders v2 is live for every team. The changelog and docs are linked in the post.", 180),
             _m(CHLOE, "Congrats all!", 182),
@@ -223,7 +178,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="blocker_release_migration",
         channel_id="C0BACKEND",
-        newsworthy=True,
         messages=(
             _m(
                 ANA,
@@ -237,7 +191,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="status_heads_down",
         channel_id="C0BACKEND",
-        newsworthy=False,
         messages=(
             _m(BEN, "Heads down on the storage migration today, slow to reply.", 10),
             _m(ANA, "👍", 12),
@@ -246,7 +199,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="chat_lunch",
         channel_id="C0RANDOM",
-        newsworthy=False,
         messages=(
             _m(RAJ, "Tacos for lunch? Leaving at 12:15.", 280),
             _m(DANA, "In!", 282),
@@ -256,7 +208,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="answered_2fa_reset",
         channel_id="C0SUPPORT",
-        newsworthy=False,
         messages=(
             _m(RAJ, "How do I reset a user's 2FA from the admin panel?", 40),
             _m(BEN, "Admin, then Users, open the user, then Security, then Reset 2FA.", 45),
@@ -266,7 +217,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="chat_good_morning",
         channel_id="C0RANDOM",
-        newsworthy=False,
         messages=(
             _m(CHLOE, "Good morning all ☀️", 5),
             _m(RAJ, "Morning!", 8),
@@ -275,7 +225,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="asked_posthog_app",
         channel_id="C0GROWTH",
-        newsworthy=False,
         messages=(
             _m(MEI, f"{_tag(POSTHOG)} how many teams created a shared folder this week?", 220),
             _m(POSTHOG, "412 teams created at least one shared folder this week.", 222),
@@ -285,8 +234,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="tagged_claude_directly",
         channel_id="C0BACKEND",
-        newsworthy=None,
-        work="handed_off",
         messages=(
             _m(ANA, f"{_tag(DANA)} the search index lags behind new uploads by about ten minutes.", 200),
             _m(DANA, f"{_tag(CLAUDE)} can you find out why the indexer falls behind?", 205),
@@ -296,8 +243,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="unanswered_usage_ask",
         channel_id="C0GROWTH",
-        newsworthy=None,
-        work="open",
         messages=(
             _m(
                 MEI,
@@ -309,7 +254,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="answered_by_person",
         channel_id="C0SUPPORT",
-        newsworthy=None,
         messages=(
             _m(CHLOE, f"{_tag(DANA)} do existing teams keep the 30 day trial after Monday?", 245),
             _m(DANA, "Yes, the 14 day trial is only for new signups.", 250),
@@ -318,7 +262,6 @@ THREADS: tuple[Thread, ...] = (
     Thread(
         key="taken_by_teammate",
         channel_id="C0BACKEND",
-        newsworthy=None,
         messages=(
             _m(ANA, "Folder exports with more than 10k files time out after 60 seconds.", 215),
             _m(BEN, "I'm on it, looking at the export worker now.", 218),
@@ -329,56 +272,11 @@ THREADS: tuple[Thread, ...] = (
 BY_KEY = {thread.key: thread for thread in THREADS}
 
 
-def _ts(minutes: int) -> str:
-    return f"{(DAY_START + timedelta(minutes=minutes)).timestamp():.6f}"
-
-
-def people_messages(thread: Thread) -> list[dict[str, str]]:
-    """The messages ``read_thread`` would return: people only, with app posts dropped."""
-    return [
-        {"user": message.user, "text": message.text, "ts": _ts(message.minutes)}
-        for message in thread.messages
-        if message.user not in BOT_IDS
-    ]
-
-
 def permalink(thread: Thread) -> str:
     # A Slack-shaped link, because the daily focus agent's answer keeps only Slack links.
     return f"https://{WORKSPACE_HOST}/archives/{thread.channel_id}/p{thread.key}"
 
 
 def text_of(thread: Thread) -> str:
-    return thread_text(people_messages(thread))
-
-
-def root_ref(thread: Thread, score: float = 0.0) -> RootRef:
-    """The index entry the sweep would build for the thread's root."""
-    reply_users = tuple(dict.fromkeys(message.user for message in thread.replies))
-    return RootRef(
-        channel_id=thread.channel_id,
-        ts=_ts(thread.root.minutes),
-        author=thread.root.user,
-        reply_count=len(thread.replies),
-        latest_reply=float(_ts(thread.replies[-1].minutes)) if thread.replies else 0.0,
-        reply_users=reply_users,
-        mentions=tagged_users([thread.root.text]),
-        score=score,
-    )
-
-
-def root_text(thread: Thread) -> str:
-    return thread.root.text[:ROOT_CHARS]
-
-
-def summary_thread(thread: Thread, person: Member = PERSON) -> SummaryThread:
-    """The thread as ``summary_threads`` hands it to the writer."""
-    messages = people_messages(thread)
-    root = root_ref(thread)
-    return SummaryThread(
-        channel_id=thread.channel_id,
-        ts=root.ts,
-        text=thread_text(messages),
-        involves_person=root.involves(person.user_id) or any(m["user"] == person.user_id for m in messages),
-        permalink=permalink(thread),
-        tagged=tagged_users(m["text"] for m in messages),
-    )
+    """The thread as `<@user>: text` lines, with app posts dropped."""
+    return "\n".join(f"<@{message.user}>: {message.text}" for message in thread.messages if message.user not in BOT_IDS)

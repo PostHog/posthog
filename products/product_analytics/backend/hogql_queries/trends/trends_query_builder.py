@@ -5,6 +5,7 @@ from typing import Any, cast
 
 from posthog.schema import (
     ActionsNode,
+    BaseMathType,
     Breakdown as BreakdownSchema,
     ChartDisplayType,
     DataWarehouseNode,
@@ -989,6 +990,7 @@ class TrendsQueryBuilder(DataWarehouseInsightQueryMixin):
             self._trends_display.display_type,
             self.query_date_range,
             self._trends_display.is_total_value(),
+            use_active_users_day_offsets=self._team_flag_active_users_day_offsets(),
         )
 
     @cached_property
@@ -1268,6 +1270,13 @@ class TrendsQueryBuilder(DataWarehouseInsightQueryMixin):
 
     def _team_flag_fewer_array_ops(self) -> bool:
         return self._team_flag_enabled("trends-breakdown-fewer-array-ops")
+
+    def _team_flag_active_users_day_offsets(self) -> bool:
+        # The flag service is only asked for the series that can use the day offsets query.
+        return self.series.math in (
+            BaseMathType.WEEKLY_ACTIVE,
+            BaseMathType.MONTHLY_ACTIVE,
+        ) and self._team_flag_enabled("trends-active-users-day-offsets")
 
     def _team_flag_enabled(self, flag: str) -> bool:
         return feature_enabled_or_false(

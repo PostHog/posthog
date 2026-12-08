@@ -22,18 +22,18 @@ The catalog is small, so the join is cheap, and a relabel needs no recompute.
 
 ## When each value is computed
 
-| Value                                                                            | Computed                                                                  | Stored in                                                | Recomputed when                                                               |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| Answer text, cited URLs, retrieved URLs, search queries                          | During the run, as each engine answers (`engines.py`, `runner.py`)        | `posthog_aeo_citation_check`                             | Never                                                                         |
-| `cited`, `target_urls`, `target_best_position`, `names_brand`, `prompt_branded`  | With the check, against the own brands of that moment (`engines.py`)      | The check row                                            | The own brands change, and at the end of every run                            |
-| One row per cited URL, one row per search the engine ran                         | With the check (`write_facts` in `facts.py`)                              | `posthog_aeo_check_citation`, `posthog_aeo_check_search` | Never                                                                         |
-| `answer_snippet` (the first 300 characters of the answer) and `answer_truncated` | With the check (`build_check_fields` in `engines.py`)                     | The check row                                            | Never                                                                         |
-| `own_domains_key`                                                                | With the check: a hash of the own domains the row was computed against    | The check row                                            | With the columns above                                                        |
-| Brand catalog rows for newly cited domains                                       | After each run (`sync_brands_from_run` in `catalog.py`)                   | `posthog_aeo_brand`                                      | Never: the sync only inserts                                                  |
-| Brand sentiment and its scored sentences                                         | On the AEO Temporal queue, after each run and from a backlog every 10 min | The check row                                            | The reconcile clears them when the own brands change                          |
-| One row per brand an answer names, cites or retrieved                            | With the check (`write_check_brands` in `check_brands.py`)                | `posthog_aeo_check_brand`                                | That brand's name, aliases or domain change                                   |
-| One row per keyword an answer's prompt, searches or text contains                | With the check (`write_check_keywords` in `check_keywords.py`)            | `posthog_aeo_check_keyword`                              | Never: a keyword's text cannot change                                         |
-| Counts per run, day, engine, topic, branded side and brand                       | When a run ends (`rollup_run` in `run_stats.py`)                          | `posthog_aeo_run_stat`                                   | A pass changes the run's checks or brand rows, or the team's timezone changes |
+| Value                                                                            | Computed                                                                  | Stored in                                                | Recomputed when                                                                                              |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Answer text, cited URLs, retrieved URLs, search queries                          | During the run, as each engine answers (`engines.py`, `runner.py`)        | `posthog_aeo_citation_check`                             | Never                                                                                                        |
+| `cited`, `target_urls`, `target_best_position`, `names_brand`, `prompt_branded`  | With the check, against the own brands of that moment (`engines.py`)      | The check row                                            | The own brands change, and at the end of every run                                                           |
+| One row per cited URL, one row per search the engine ran                         | With the check (`write_facts` in `facts.py`)                              | `posthog_aeo_check_citation`, `posthog_aeo_check_search` | Never                                                                                                        |
+| `answer_snippet` (the first 300 characters of the answer) and `answer_truncated` | With the check (`build_check_fields` in `engines.py`)                     | The check row                                            | Never                                                                                                        |
+| `own_domains_key`                                                                | With the check: a hash of the own domains the row was computed against    | The check row                                            | With the columns above                                                                                       |
+| Brand catalog rows for newly cited domains                                       | After each run (`sync_brands_from_run` in `catalog.py`)                   | `posthog_aeo_brand`                                      | Never: the sync only inserts                                                                                 |
+| Brand sentiment and its scored sentences                                         | On the AEO Temporal queue, after each run and from a backlog every 10 min | The check row                                            | The reconcile clears them when the own brands change; the run rescores them when `SENTIMENT_LABELER` changes |
+| One row per brand an answer names, cites or retrieved                            | With the check (`write_check_brands` in `check_brands.py`)                | `posthog_aeo_check_brand`                                | That brand's name, aliases or domain change                                                                  |
+| One row per keyword an answer's prompt, searches or text contains                | With the check (`write_check_keywords` in `check_keywords.py`)            | `posthog_aeo_check_keyword`                              | Never: a keyword's text cannot change                                                                        |
+| Counts per run, day, engine, topic, branded side and brand                       | When a run ends (`rollup_run` in `run_stats.py`)                          | `posthog_aeo_run_stat`                                   | A pass changes the run's checks or brand rows, or the team's timezone changes                                |
 
 A new keyword has no rows for the answers stored before it.
 `enrich_aeo_check_keywords_task` matches its history right after it is added, the refresh starts the same pass for a keyword whose `history_matched_at` is null, and `backfill_aeo_check_keywords` does it on demand.
@@ -45,6 +45,8 @@ The match runs in SQL with the expressions the report ran at read time, so the r
 
 Every catalog brand is found by the same identifiers, whatever its kind: its name, its aliases, the label of its domain (`example` for `example.co.uk`; a site on a subdomain such as `news.ycombinator.com` has none), the domain written in the text, and a URL on it.
 A name matches as a whole phrase, case ignored, so `Yahoo!` matches in "Yahoo! Mail" and `acme` does not match in "acmes".
+A name of one word of letters, such as `Plain`, matches only where the text writes it with a capital, so "plain text" does not name it.
+A brand whose name or alias writes that word in lowercase, such as `fal.ai`, matches it in any case.
 A cited or retrieved URL counts for the brand whose domain is its host or one the host sits under.
 
 The runner writes the rows with the check, against the catalog of that moment.
@@ -156,7 +158,8 @@ Each row copies `team_id` and `created_at` from its check, so a read finds the r
 A read that narrows by engine, topic or the branded split joins them to `aeo_check_window_cover_idx`, which holds those columns.
 
 The cited URL, search, brand and keyword rows are built.
-The overview and the rankings read the cited URL and search rows; the rankings, the competitor suggestions and the keyword report read the brand rows; the keyword report reads the keyword rows.
+The overview and the rankings read the cited URL and search rows; the rankings, their head-to-head, the competitor suggestions and the keyword report read the brand rows; the keyword report reads the keyword rows.
+The head-to-head pairs an own brand row with a competitor row of the same check and compares their `first_position`, so it never loads the answer text.
 The reconcile after a run writes the fact rows once for checks recorded before the rows existed, and `backfill_aeo_check_facts` does the same on demand.
 Until then such a check counts no citations and no searches.
 

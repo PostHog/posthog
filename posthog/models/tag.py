@@ -1,4 +1,4 @@
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, ClassVar
 
@@ -10,6 +10,11 @@ from posthog.models.utils import RootTeamManager, RootTeamMixin, RootTeamQuerySe
 
 def tagify(tag: str):
     return tag.strip().lower()
+
+
+def tagify_filter(tags: Iterable[object]) -> list[str]:
+    """The stored tag names a list filter's raw input matches, so `Finance` finds the tag saved as `finance`."""
+    return sorted({name for tag in tags if isinstance(tag, str) and (name := tagify(tag))})
 
 
 @contextmanager

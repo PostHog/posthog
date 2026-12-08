@@ -1,4 +1,7 @@
-# Installs hog, the PostHog command line, on Windows.
+# Adds PostHog to the project you're working on, in two steps:
+#   1. This script installs hog, the PostHog command line, on Windows.
+#   2. Run `hog setup` in the project's folder, and follow its steps until it reports that
+#      PostHog is set up ("status": "connected").
 #
 #   irm https://releases.posthog.com/hog/install.ps1 | iex
 #

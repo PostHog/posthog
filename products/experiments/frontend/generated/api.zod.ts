@@ -1123,7 +1123,11 @@ export const ExperimentsEndCreateBody = /* @__PURE__ */ zod.object({
  * already pending or in progress for this experiment. An experiment that started too long ago gets 201 with
  * a run that is already failed: every metric carries the `recalculation_window_too_long` error in
  * `metric_errors`, no workflow starts, and a retry gets the same answer. A manual trigger within five
- * minutes after the latest completed run finished returns 429 with a Retry-After header. While recalculations are
+ * minutes after the latest completed run finished, or a request authenticated with an API key or OAuth token
+ * within five minutes after the latest finished run, completed or failed, returns 429 with a Retry-After header. A request
+ * authenticated with an API key or OAuth token that would create a new run also spends one unit of a budget shared by its
+ * organization (10 runs at once, then one more every 3 minutes); an empty budget returns 429 with the code
+ * `recalculation_budget_exhausted` and a Retry-After header. While recalculations are
  * paused for the instance, a request with no active run returns 503 with a Retry-After header. The response payload intentionally does not
  * include the `results` array — at POST time the workflow has just been queued and no per-metric
  * results exist yet. Clients should poll `GET metrics_recalculation/{id}/` for results as the workflow
@@ -1148,7 +1152,7 @@ export const ExperimentsMetricsRecalculationCreateBody = /* @__PURE__ */ zod
             )
             .default(experimentsMetricsRecalculationCreateBodyTriggerDefault)
             .describe(
-                'What triggered this recalculation (manual is the default for user-initiated runs). Only client triggers are accepted; agent_mcp, timeseries_sync and scheduled are set by the server.\n\n\* `manual` - Manual\n\* `manual_retry` - Manual Retry\n\* `cold_run` - Cold Run\n\* `stale_refresh` - Stale Refresh\n\* `heal_latest_run` - Heal Latest Run\n\* `experiment_config_change` - Experiment Config Change\n\* `metric_config_change` - Metric Config Change'
+                'What triggered this recalculation (manual is the default for user-initiated runs). Only client triggers are accepted; agent_mcp, api, api_retry, timeseries_sync and scheduled are set by the server. A request authenticated with an API key or OAuth token is recorded as api_retry when it sends manual_retry, metric_config_change or heal_latest_run, and as api otherwise.\n\n\* `manual` - Manual\n\* `manual_retry` - Manual Retry\n\* `cold_run` - Cold Run\n\* `stale_refresh` - Stale Refresh\n\* `heal_latest_run` - Heal Latest Run\n\* `experiment_config_change` - Experiment Config Change\n\* `metric_config_change` - Metric Config Change'
             ),
     })
     .describe('Request body for triggering a metrics recalculation.')

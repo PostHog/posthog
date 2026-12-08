@@ -34,6 +34,7 @@ from products.experiments.backend.temporal.timeseries.activities import (
     _calculate_experiment_saved_metric_sync,
 )
 from products.experiments.backend.temporal.timeseries.models import TIMESERIES_METRIC_MAX_ATTEMPTS
+from products.experiments.backend.test.utils import query_failure_replay
 
 _ACTIVITIES_MODULE = "products.experiments.backend.temporal.timeseries.activities"
 _UTILS_MODULE = "products.experiments.backend.temporal.timeseries.utils"
@@ -41,6 +42,12 @@ _UTILS_MODULE = "products.experiments.backend.temporal.timeseries.utils"
 # A recalculation of the experiment can hold the daily window under its own fingerprint. The daily write must take
 # that row over instead of failing on the (experiment, metric_uuid, query_to) unique constraint.
 _WINDOW_HOLDERS = [("free_window", None), ("window_held_by_another_fingerprint", "recalculation-fingerprint")]
+
+
+_PERMANENT_FAILURES = [
+    ("validation_error", ValidationError("compound expressions not supported")),
+    ("timeout_breaker_replay", query_failure_replay("timeout")),
+]
 
 
 _ACTIVITY_FOR_KIND = {
@@ -274,8 +281,9 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
             ExperimentMetricResult.objects.filter(experiment=experiment).values_list("fingerprint", flat=True)
         ) == [queued_key]
 
+    @parameterized.expand(_PERMANENT_FAILURES)
     @time_machine.travel("2020-01-10T12:00:00Z", tick=False)
-    def test_regular_metric_activity_returns_permanent_failure_on_validation_error(self):
+    def test_regular_metric_activity_returns_permanent_failure(self, _name: str, error: Exception):
         feature_flag = self.create_feature_flag()
         experiment = self.create_experiment(
             feature_flag=feature_flag,
@@ -292,7 +300,7 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
             self._mocked_runner(experiment, metric_dict["uuid"]) as mock_runner_class,
             patch(f"{_ACTIVITIES_MODULE}.capture_experiment_metric_error_event") as mock_event,
         ):
-            mock_runner_class.return_value.run.side_effect = ValidationError("compound expressions not supported")
+            mock_runner_class.return_value.run.side_effect = error
 
             activity_result = _calculate_experiment_regular_metric_sync.func(  # type: ignore[attr-defined]
                 experiment.id, metric_dict["uuid"], self._queued_key(experiment, metric_dict["uuid"])
@@ -303,8 +311,9 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
         assert result_row.status == ExperimentMetricResult.Status.FAILED
         mock_event.assert_called_once()
 
+    @parameterized.expand(_PERMANENT_FAILURES)
     @time_machine.travel("2020-01-10T12:00:00Z", tick=False)
-    def test_saved_metric_activity_returns_permanent_failure_on_validation_error(self):
+    def test_saved_metric_activity_returns_permanent_failure(self, _name: str, error: Exception):
         feature_flag = self.create_feature_flag()
         experiment = self.create_experiment(
             feature_flag=feature_flag,
@@ -331,7 +340,7 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
             self._mocked_runner(experiment, metric_dict["uuid"]) as mock_runner_class,
             patch(f"{_ACTIVITIES_MODULE}.capture_experiment_metric_error_event") as mock_event,
         ):
-            mock_runner_class.return_value.run.side_effect = ValidationError("compound expressions not supported")
+            mock_runner_class.return_value.run.side_effect = error
 
             activity_result = _calculate_experiment_saved_metric_sync.func(  # type: ignore[attr-defined]
                 experiment.id, metric_dict["uuid"], self._queued_key(experiment, metric_dict["uuid"])

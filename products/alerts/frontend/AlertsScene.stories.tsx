@@ -22,6 +22,7 @@ const createdBy = {
     distinct_id: 'storybook-user',
     first_name: 'Hedge Hog',
     email: 'hedge@example.com',
+    type: 'human' as const,
     hedgehog_config: null,
 }
 
@@ -124,6 +125,7 @@ const logAlerts = [
         ],
         destination_types: ['slack'],
         platform_owned: false,
+        managed_via: {},
         first_enabled_at: '2026-07-10T15:00:00Z',
         created_at: '2026-07-10T14:45:00Z',
         created_by: createdBy,
@@ -158,6 +160,7 @@ const logAlerts = [
         ],
         destination_types: [],
         platform_owned: false,
+        managed_via: {},
         first_enabled_at: '2026-07-12T10:00:00Z',
         created_at: '2026-07-12T09:45:00Z',
         created_by: createdBy,

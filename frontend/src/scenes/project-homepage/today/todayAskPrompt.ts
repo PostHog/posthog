@@ -82,14 +82,17 @@ function contextLines(context: Exclude<TodayAskContext, { kind: 'none' }>): stri
  * (`INJECTED_TAGS` in spaceFeedPreview, and `injectedBlocks` in PostHog Desktop), so the chat shows only the question,
  * but the agent and the run log keep the full prompt.
  */
+// A literal context tag would end the block early or fake a trusted block. Same escape as `defang` in
+// posthogContextBlock. The question needs it too: a suggested question comes from a scout, not the person.
+function defangContextTags(text: string): string {
+    return text.replace(/<(\/?)(posthog_(?:(?:un)?trusted_)?context)/g, '<\\$1$2')
+}
+
 export function todayAskPrompt(question: string, context: TodayAskContext): string {
+    const safeQuestion = defangContextTags(question)
     if (context.kind === 'none' || (context.kind === 'reports' && context.reports.length === 0)) {
-        return question
+        return safeQuestion
     }
-    // A literal context tag in a report title would end the block early or fake a trusted block. Same escape as
-    // `defang` in posthogContextBlock.
-    const body = [contextHeading(context), '', ...contextLines(context)]
-        .join('\n')
-        .replace(/<(\/?)(posthog_(?:(?:un)?trusted_)?context)/g, '<\\$1$2')
-    return [question, '', '<posthog_context>', body, '</posthog_context>'].join('\n')
+    const body = defangContextTags([contextHeading(context), '', ...contextLines(context)].join('\n'))
+    return [safeQuestion, '', '<posthog_context>', body, '</posthog_context>'].join('\n')
 }

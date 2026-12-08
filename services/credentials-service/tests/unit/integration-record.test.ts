@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { IntegrationRow } from '@/db/integrations'
-import { exposedCredentials, referenceOf, tokenExpiresAt } from '@/integrations/record'
+import { exposedCredentials, referenceOf, toRecordJson, tokenExpiresAt } from '@/integrations/record'
 import { parseIfMatch } from '@/integrations/validation'
 
 function row(overrides: Partial<IntegrationRow> = {}): IntegrationRow {
@@ -20,6 +20,7 @@ function row(overrides: Partial<IntegrationRow> = {}): IntegrationRow {
         createdAt: new Date(0),
         updatedAt: new Date(0),
         version: 1,
+        sourceVersion: null,
         deletedAt: null,
         refreshDueAt: null,
         refreshState: 'idle',
@@ -29,6 +30,21 @@ function row(overrides: Partial<IntegrationRow> = {}): IntegrationRow {
         ...overrides,
     }
 }
+
+describe('toRecordJson source_version', () => {
+    it.each([
+        ['a row the mirror did not write', null],
+        ['a mirrored row', 7],
+        ['a mirrored tombstone version', 0],
+        ['the largest safe version', Number.MAX_SAFE_INTEGER],
+    ])('returns it for %s', (_label, sourceVersion) => {
+        expect(toRecordJson(row({ sourceVersion })).source_version).toBe(sourceVersion)
+    })
+
+    it('keeps the service version and the source version apart', () => {
+        expect(toRecordJson(row({ version: 4, sourceVersion: 9 }))).toMatchObject({ version: 4, source_version: 9 })
+    })
+})
 
 describe('tokenExpiresAt', () => {
     it.each([

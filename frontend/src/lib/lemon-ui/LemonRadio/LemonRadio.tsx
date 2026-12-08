@@ -8,6 +8,7 @@ export interface LemonRadioOption<T extends React.Key> {
     description?: string | JSX.Element
     value: T
     disabledReason?: string
+    tooltip?: string
     'data-attr'?: string
     'aria-label'?: string
 }
@@ -52,7 +53,7 @@ export function LemonRadio<T extends React.Key>({
                 className
             )}
         >
-            {options.map(({ value, label, disabledReason, description, ...optionProps }) => {
+            {options.map(({ value, label, disabledReason, tooltip, description, ...optionProps }) => {
                 const content = (
                     <label
                         key={value}
@@ -90,9 +91,9 @@ export function LemonRadio<T extends React.Key>({
                     </label>
                 )
 
-                if (disabledReason) {
+                if (disabledReason || tooltip) {
                     return (
-                        <Tooltip key={value} title={disabledReason}>
+                        <Tooltip key={value} title={disabledReason || tooltip}>
                             {content}
                         </Tooltip>
                     )

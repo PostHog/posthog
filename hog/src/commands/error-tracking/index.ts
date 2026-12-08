@@ -1,5 +1,6 @@
 import { defineGroup } from '@/core/command'
 
+import bundle from './bundle'
 import clone from './clone'
 import download from './download'
 import extract from './extract'
@@ -11,5 +12,5 @@ import upload from './upload'
 export default defineGroup({
     description: 'Upload symbols for readable stack traces in error tracking',
     aliases: ['et'],
-    commands: { inject, clone, upload, process, release, download, extract },
+    commands: { inject, clone, bundle, upload, process, release, download, extract },
 })

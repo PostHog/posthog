@@ -48,6 +48,7 @@ def test_credential_probe_distinguishes_scope_from_invalid_key(
         ("sk_test_example", "missing", None, "Unknown Fintoc table"),
         ("sk_test_example", "accounts", None, "Add link tokens"),
         ("sk_test_example", "movements", None, "Add link tokens"),
+        ("sk_test_example", "fiscal_invoices", "link_example_token", "Add fiscal link tokens"),
     ],
 )
 def test_bad_configuration_fails_before_http(
@@ -80,6 +81,36 @@ def test_movements_scope_probe_checks_child_access(http_mock: MagicMock, schema:
     )
     assert not valid and message and "permissions" in message
     assert child_path in http_mock.call_args.args[0].url
+
+
+@pytest.mark.parametrize(
+    "schema,path,token",
+    [
+        ("tax_returns", "/v1/tax_returns", "fiscal_example_token"),
+        ("fiscal_invoices", "/v1/invoices", "fiscal_example_token"),
+        ("accounts", "/v1/accounts", "banking_example_token"),
+    ],
+)
+def test_pipeline_sends_the_link_tokens_of_the_table_kind(
+    http_mock: MagicMock,
+    inputs: MagicMock,
+    manager: MagicMock,
+    schema: str,
+    path: str,
+    token: str,
+) -> None:
+    inputs.schema_name = schema
+    http_mock.return_value = (200, [{"id": "row_example"}], {})
+    config = FintocSourceConfig(
+        api_key="sk_test_example",
+        link_tokens="banking_example_token",
+        fiscal_link_tokens="fiscal_example_token",
+    )
+    result = FintocSource().source_for_pipeline(config, manager, inputs)
+    assert list(cast(Iterable[Any], result.items())) == [[{"id": "row_example"}]]
+    request = http_mock.call_args.args[0]
+    assert request.url.startswith(f"https://api.fintoc.com{path}?")
+    assert "link_token=" + token in request.url
 
 
 def test_unknown_pipeline_table_fails_clearly(inputs: MagicMock, manager: MagicMock) -> None:

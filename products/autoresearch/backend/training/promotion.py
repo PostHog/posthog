@@ -9,7 +9,7 @@ sandbox); otherwise the model carries only the recorded recipe (legacy in-proces
 
 import json
 import hashlib
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -42,8 +42,9 @@ from products.autoresearch.backend.models import (
     AutoresearchTrainingRun,
 )
 from products.autoresearch.backend.query import QueryCost
-from products.autoresearch.backend.training import artifacts
+from products.autoresearch.backend.training import artifacts, evidence, research_mode
 from products.autoresearch.backend.training.recipe_validation import RecipeValidationError, validate_model_class
+from products.autoresearch.backend.training.schedule import VERDICT_APPLIED_SUMMARY_KEY
 from products.autoresearch.backend.training.shadow_set import (
     ARCHIVED_REASON_METRIC_KEY,
     ARCHIVED_UNSCORABLE,
@@ -433,6 +434,37 @@ def _verified_report_notebook(training_run: AutoresearchTrainingRun, short_id: s
     return ""
 
 
+def _research_evidence(
+    training_run: AutoresearchTrainingRun, *, champion: AutoresearchModel | None, today: date
+) -> evidence.ResearchEvidence | None:
+    """The run's research evidence, or None when it cannot be computed.
+    The model result matters more than the evidence, so a failure never fails completion."""
+    try:
+        # A savepoint, so a failed read does not abort the completion's transaction.
+        with transaction.atomic():
+            return evidence.compute_research_evidence(training_run, champion=champion, today=today)
+    except Exception:
+        logger.exception("autoresearch_research_evidence_failed", training_run_id=str(training_run.pk))
+        return None
+
+
+def _apply_verdict(
+    training_run: AutoresearchTrainingRun,
+    *,
+    pipeline: AutoresearchPipeline,
+    research_evidence: evidence.ResearchEvidence | None,
+    now: datetime,
+) -> bool | None:
+    """Whether the run's verdict was applied to the pipeline's research mode, or None when the run has
+    no verdict or the step failed. A failure never fails completion."""
+    try:
+        with transaction.atomic():
+            return research_mode.apply_verdict(training_run, pipeline=pipeline, evidence=research_evidence, now=now)
+    except Exception:
+        logger.exception("autoresearch_verdict_apply_failed", training_run_id=str(training_run.pk))
+        return None
+
+
 def _activate_pipeline(pipeline: AutoresearchPipeline) -> None:
     """A pipeline with its first champion goes live: flip Draft/Bootstrapping -> Running so the
     daily coordinator starts scoring it. Mirrors the stub path (stub_training); pause/resume
@@ -665,8 +697,9 @@ def _finalize_under_lock(
         # pipeline with no champion and no retry.
         raise PromotionError("Agent recorded no iterations, so there is nothing to complete.")
 
-    # The pipeline lock serializes this promotion with the rollback of an unscorable champion.
-    AutoresearchPipeline.objects.select_for_update(no_key=True).get(pk=pipeline.pk)
+    # The pipeline lock serializes this promotion with the rollback of an unscorable champion, and the
+    # verdict below with a person's change to the research mode.
+    locked_pipeline = AutoresearchPipeline.objects.select_for_update(no_key=True).get(pk=pipeline.pk)
     current = AutoresearchModel.objects.filter(pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION).first()
     replacement_reason = _replacement_reason(current)
     # A holdout score compares only inside one materialization. The champion's stored score comes
@@ -789,6 +822,18 @@ def _finalize_under_lock(
             "completed_at",
         ]
     )
+    research_evidence = _research_evidence(training_run, champion=model if promoted else current, today=now.date())
+    verdict_applied = _apply_verdict(
+        training_run, pipeline=locked_pipeline, research_evidence=research_evidence, now=now
+    )
+    summary_additions: dict[str, Any] = {}
+    if research_evidence is not None:
+        summary_additions[evidence.SUMMARY_KEY] = research_evidence.to_summary()
+    if verdict_applied is not None:
+        summary_additions[VERDICT_APPLIED_SUMMARY_KEY] = verdict_applied
+    if summary_additions:
+        training_run.summary = {**training_run.summary, **summary_additions}
+        training_run.save(update_fields=["summary"])
 
     status_before = pipeline.status
     if promoted:

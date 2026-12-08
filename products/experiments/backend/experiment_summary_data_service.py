@@ -135,7 +135,7 @@ class ExperimentSummaryDataService:
         def fetch_experiment() -> Experiment:
             return (
                 Experiment.objects.for_team(team_id)
-                .deleted_is_false()
+                .not_deleted()
                 .select_related("feature_flag", "holdout", "team")
                 .prefetch_related("experimenttosavedmetric_set__saved_metric")
                 .get(id=experiment_id)

@@ -1,4 +1,5 @@
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import datetime
 from typing import cast
 
@@ -17,8 +18,9 @@ from posthog.admin.console.panels import MAX_FACTS_PER_PANEL, Fact, Operation, P
 from posthog.admin.console.records import RECORD_TYPES
 from posthog.admin.console.registry import console
 from posthog.admin.console.tools import Cell, ConsoleTool, Notice, Page, Paging, Row, Table, paginate
-from posthog.api.personal_api_key import PersonalAPIKeySerializer
-from posthog.api.project_secret_api_key import revoke_exposed_project_secret_api_key
+from posthog.api.personal_api_key import PersonalAPIKeySerializer, roll_personal_api_key_and_notify
+from posthog.api.project_secret_api_key import roll_project_secret_api_key_and_notify
+from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey, get_organization_personal_api_keys
@@ -77,9 +79,7 @@ def roll_personal_api_key(request: HttpRequest, obj: Model, form: forms.Form | N
     if key is None:
         messages.error(request, "This key no longer exists.")
         return HttpResponse(status=404)
-    old_mask_value = key.mask_value
-    PersonalAPIKeySerializer(instance=key).roll(key)
-    send_personal_api_key_exposed(key.user_id, key.id, old_mask_value, _more_info(form))
+    roll_personal_api_key_and_notify(key, _more_info(form))
     _log_change(request, key, "Rolled key.")
     messages.success(request, "Personal API key rolled and user notified.")
     return None
@@ -119,7 +119,20 @@ class PersonalApiKeysPanel(Panel):
                 ),
                 form_class=_exposed_key_form(keys),
                 undo_hint="This cannot be undone. The user copies the new value in their personal API key settings.",
-            )
+            ),
+            Operation(
+                key="roll-all",
+                label="Roll all keys",
+                handler=roll_user_personal_api_keys,
+                preview=preview_roll_user_keys,
+                danger=True,
+                description=(
+                    "Every personal API key of this user gets a new value, so whatever uses the old ones stops "
+                    "working. The user gets an email for each key."
+                ),
+                form_class=RollKeysForm,
+                undo_hint="This cannot be undone. The user copies the new values in their personal API key settings.",
+            ),
         ]
 
 
@@ -129,11 +142,8 @@ def revoke_project_secret_api_key(request: HttpRequest, obj: Model, form: forms.
     if key is None:
         messages.error(request, "This key no longer exists.")
         return HttpResponse(status=404)
-    was_legacy_mirror = revoke_exposed_project_secret_api_key(key, _more_info(form))
-    # A key that mirrored the team's legacy secret token is deleted, so the Django admin history has no row to hang
-    # the entry on. The audit log still has the operation.
-    if not was_legacy_mirror:
-        _log_change(request, key, "Rolled key.")
+    roll_project_secret_api_key_and_notify(key, _more_info(form))
+    _log_change(request, key, "Rolled key.")
     messages.success(request, "Project secret API key revoked and project admins notified.")
     return None
 
@@ -153,7 +163,7 @@ class ProjectSecretApiKeysPanel(Panel):
     def facts(self, obj: Model) -> list[Fact]:
         assert isinstance(obj, Team)
         keys = self._keys(obj)
-        return _key_facts(keys, len(keys), "This team has no project secret API keys.")
+        return _key_facts(keys, len(keys), "This project has no project secret API keys.")
 
     def operations(self, obj: Model) -> list[Operation]:
         assert isinstance(obj, Team)
@@ -168,8 +178,7 @@ class ProjectSecretApiKeysPanel(Panel):
                 danger=True,
                 description=(
                     "The key gets a new value, so whatever uses the old one stops working, and the project's "
-                    "admins get an email. A key that mirrors the team's legacy secret token is deleted instead, "
-                    "and the email asks the admins to rotate that token."
+                    "admins get an email."
                 ),
                 form_class=_exposed_key_form(keys),
                 undo_hint="This cannot be undone. The project's admins create or roll a key in project settings.",
@@ -179,6 +188,20 @@ class ProjectSecretApiKeysPanel(Panel):
 
 KEYS_LIST_LIMIT = 500
 ORGANIZATION_KEYS_TOOL_KEY = "organization-personal-api-keys"
+
+
+def _usage_cells(key: PersonalAPIKey) -> list[Cell]:
+    return [
+        Cell(
+            text=key.last_used_at.strftime("%b %-d, %Y") if key.last_used_at else "Never",
+            muted=key.last_used_at is None,
+        ),
+        # The time of day is shown so staff can confirm a roll they ran a moment ago.
+        Cell(
+            text=key.last_rolled_at.strftime("%b %-d, %Y, %H:%M UTC") if key.last_rolled_at else "Never",
+            muted=key.last_rolled_at is None,
+        ),
+    ]
 
 
 class OrganizationPersonalApiKeys:
@@ -252,17 +275,7 @@ class OrganizationPersonalApiKeys:
                         Cell(text=key.mask_value or "", mono=True),
                         Cell(text=key.user.email, href=user_record.url(key.user)),
                         Cell(text="Other organizations too" if key.pk in reaching else "This organization only"),
-                        Cell(
-                            text=key.last_used_at.strftime("%b %-d, %Y") if key.last_used_at else "Never",
-                            muted=key.last_used_at is None,
-                        ),
-                        # The time of day is shown so staff can confirm a roll they ran a moment ago.
-                        Cell(
-                            text=key.last_rolled_at.strftime("%b %-d, %Y, %H:%M UTC")
-                            if key.last_rolled_at
-                            else "Never",
-                            muted=key.last_rolled_at is None,
-                        ),
+                        *_usage_cells(key),
                     )
                 )
                 for key in keys
@@ -271,7 +284,7 @@ class OrganizationPersonalApiKeys:
         )
 
 
-class OrganizationKeysForm(forms.Form):
+class PreviewedKeysForm(forms.Form):
     # The preview fills these in and the confirmation token signs them. The confirm step then changes only the keys
     # staff saw, and a second confirm of the same preview skips the keys that the first one rolled.
     previewed_key_ids = forms.CharField(widget=forms.HiddenInput, required=False)
@@ -288,7 +301,7 @@ class OrganizationKeysForm(forms.Form):
         return [key_id for key_id in self.cleaned_data["previewed_key_ids"].split(",") if key_id]
 
 
-class RollOrganizationKeysForm(OrganizationKeysForm):
+class RollKeysForm(PreviewedKeysForm):
     exposed_at = forms.CharField(
         label="Where the keys were exposed",
         required=False,
@@ -297,23 +310,36 @@ class RollOrganizationKeysForm(OrganizationKeysForm):
     reason = forms.CharField(widget=forms.Textarea(attrs={"rows": 3}), help_text="Goes into the audit log.")
 
 
-class RevokeOrganizationKeysForm(OrganizationKeysForm):
+class RevokeKeysForm(PreviewedKeysForm):
     reason = forms.CharField(widget=forms.Textarea(attrs={"rows": 3}), help_text="Goes into the audit log.")
 
 
-def _preview_organization_keys(obj: Model, form: forms.Form, notice: str) -> Page:
-    assert isinstance(obj, Organization) and isinstance(form, OrganizationKeysForm)
-    organization_keys = OrganizationPersonalApiKeys(obj)
-    keys = organization_keys.keys(KEYS_LIST_LIMIT + 1)
+def _preview_keys(
+    form: forms.Form,
+    keys: list[PersonalAPIKey],
+    table: Callable[[list[PersonalAPIKey]], Table],
+    notice: str,
+    too_many: str,
+) -> Page:
+    assert isinstance(form, PreviewedKeysForm)
     if len(keys) > KEYS_LIST_LIMIT:
-        form.add_error(
-            None,
-            f"More than {KEYS_LIST_LIMIT} personal API keys can reach this organization, which is too many to "
-            "change at once. Roll the keys from each owner's page instead.",
-        )
+        form.add_error(None, too_many)
         return Page(blocks=())
     form.remember_preview(keys, timezone.now())
-    return Page(blocks=(Notice(text=notice), organization_keys.table(keys)))
+    return Page(blocks=(Notice(text=notice), table(keys)))
+
+
+def _preview_organization_keys(obj: Model, form: forms.Form, notice: str) -> Page:
+    assert isinstance(obj, Organization)
+    organization_keys = OrganizationPersonalApiKeys(obj)
+    return _preview_keys(
+        form,
+        organization_keys.keys(KEYS_LIST_LIMIT + 1),
+        organization_keys.table,
+        notice,
+        f"More than {KEYS_LIST_LIMIT} personal API keys can reach this organization, which is too many to "
+        "change at once. Roll the keys from each owner's page instead.",
+    )
 
 
 def preview_roll_organization_keys(request: HttpRequest, obj: Model, form: forms.Form) -> Page:
@@ -340,32 +366,50 @@ def _report_skipped(request: HttpRequest, form: forms.Form, changed: int) -> Non
         messages.warning(request, f"Skipped {pluralize(skipped, 'key')} that changed since the preview.")
 
 
-def roll_organization_personal_api_keys(
-    request: HttpRequest, obj: Model, form: forms.Form | None
-) -> HttpResponse | None:
-    assert isinstance(obj, Organization) and isinstance(form, OrganizationKeysForm)
+@frozen
+class RolledKeys:
+    rolled: list[PersonalAPIKey]
+    not_notified: list[PersonalAPIKey]
+
+
+def _roll_previewed_keys(
+    request: HttpRequest,
+    form: forms.Form,
+    lock_previewed: Callable[[str, datetime | None], PersonalAPIKey | None],
+) -> RolledKeys:
+    """Rolls the previewed keys that were not rolled since the preview."""
+    assert isinstance(form, PreviewedKeysForm)
     more_info = _more_info(form)
-    organization_keys = OrganizationPersonalApiKeys(obj)
-    keys: list[PersonalAPIKey] = []
-    not_notified: set[str] = set()
+    rolled: list[PersonalAPIKey] = []
+    not_notified: list[PersonalAPIKey] = []
     # Each key is saved on its own, because the auth cache invalidation and the activity log run on per-row signals.
     for key_id in form.cleaned_data["previewed_key_ids"]:
         # The roll saves every field of the row, so the lock keeps an owner's edit or delete from landing between
         # the check and the save and being undone.
         with transaction.atomic():
-            key = organization_keys.lock_previewed(key_id, rolled_before=form.cleaned_data["previewed_at"])
+            key = lock_previewed(key_id, form.cleaned_data["previewed_at"])
             if key is None:
                 continue
             old_mask_value = key.mask_value
             PersonalAPIKeySerializer(instance=key).roll(key)
             _log_change(request, key, "Rolled key.")
-        keys.append(key)
+        rolled.append(key)
         try:
             send_personal_api_key_exposed.delay(key.user_id, key.id, old_mask_value, more_info)
         except OperationalError as error:
             # The key already has its new value, so a broker outage must not stop the roll of the other keys.
             capture_exception(error)
-            not_notified.add(key.user.email)
+            not_notified.append(key)
+    return RolledKeys(rolled=rolled, not_notified=not_notified)
+
+
+def roll_organization_personal_api_keys(
+    request: HttpRequest, obj: Model, form: forms.Form | None
+) -> HttpResponse | None:
+    assert isinstance(obj, Organization) and isinstance(form, PreviewedKeysForm)
+    result = _roll_previewed_keys(request, form, OrganizationPersonalApiKeys(obj).lock_previewed)
+    keys = result.rolled
+    not_notified = {key.user.email for key in result.not_notified}
     if keys and not not_notified:
         messages.success(request, f"Rolled {pluralize(len(keys), 'personal API key')} and notified the owners.")
     elif keys:
@@ -381,7 +425,7 @@ def roll_organization_personal_api_keys(
 def revoke_organization_personal_api_keys(
     request: HttpRequest, obj: Model, form: forms.Form | None
 ) -> HttpResponse | None:
-    assert isinstance(obj, Organization) and isinstance(form, OrganizationKeysForm)
+    assert isinstance(obj, Organization) and isinstance(form, PreviewedKeysForm)
     organization_keys = OrganizationPersonalApiKeys(obj)
     deleted = 0
     # Each key is deleted on its own, because the auth cache invalidation and the activity log run on per-row signals.
@@ -395,6 +439,59 @@ def revoke_organization_personal_api_keys(
     if deleted:
         messages.success(request, f"Deleted {pluralize(deleted, 'personal API key')}.")
     _report_skipped(request, form, deleted)
+    return None
+
+
+def _user_keys_table(keys: list[PersonalAPIKey]) -> Table:
+    return Table(
+        columns=("Key", "Value", "Last used", "Last rolled"),
+        rows=tuple(
+            Row(
+                cells=(
+                    Cell(text=key.label or "No label"),
+                    Cell(text=key.mask_value or "", mono=True),
+                    *_usage_cells(key),
+                )
+            )
+            for key in keys
+        ),
+        empty_text="This user has no personal API keys.",
+    )
+
+
+def preview_roll_user_keys(request: HttpRequest, obj: Model, form: forms.Form) -> Page:
+    assert isinstance(obj, User)
+    keys = list(PersonalAPIKey.objects.filter(user=obj).order_by("-created_at", "id")[: KEYS_LIST_LIMIT + 1])
+    return _preview_keys(
+        form,
+        keys,
+        _user_keys_table,
+        "Every key below gets a new value, in every organization the user belongs to.",
+        f"This user has more than {KEYS_LIST_LIMIT} personal API keys, which is too many to change at once. "
+        "Roll the exposed keys one at a time instead.",
+    )
+
+
+def roll_user_personal_api_keys(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResponse | None:
+    assert isinstance(obj, User) and isinstance(form, PreviewedKeysForm)
+
+    def lock_previewed(key_id: str, rolled_before: datetime | None) -> PersonalAPIKey | None:
+        keys = PersonalAPIKey.objects.select_for_update().filter(user=obj, pk=key_id)
+        if rolled_before is not None:
+            keys = keys.exclude(last_rolled_at__gte=rolled_before)
+        return keys.first()
+
+    result = _roll_previewed_keys(request, form, lock_previewed)
+    keys, not_notified = result.rolled, result.not_notified
+    if keys and not not_notified:
+        messages.success(request, f"Rolled {pluralize(len(keys), 'personal API key')} and notified the user.")
+    elif keys:
+        messages.success(request, f"Rolled {pluralize(len(keys), 'personal API key')}.")
+        messages.warning(
+            request,
+            f"Could not email the user about {pluralize(len(not_notified), 'key')}. Tell them that their keys changed.",
+        )
+    _report_skipped(request, form, len(keys))
     return None
 
 
@@ -434,7 +531,7 @@ class OrganizationPersonalApiKeysPanel(Panel):
                     "Every personal API key that can reach this organization gets a new value, so whatever uses "
                     "the old one stops working. Each owner gets an email that the key was exposed."
                 ),
-                form_class=RollOrganizationKeysForm,
+                form_class=RollKeysForm,
                 undo_hint="This cannot be undone. Each owner rolls the key in their personal API key settings.",
             ),
             Operation(
@@ -447,7 +544,7 @@ class OrganizationPersonalApiKeysPanel(Panel):
                     "Deletes every personal API key that can reach this organization, so whatever uses one stops "
                     "working. The owners get no email."
                 ),
-                form_class=RevokeOrganizationKeysForm,
+                form_class=RevokeKeysForm,
                 undo_hint="This cannot be undone. Each owner creates a new key in their personal API key settings.",
             ),
         ]
@@ -482,7 +579,7 @@ class OrganizationPersonalApiKeysTool(ConsoleTool):
 
 
 class MovedKeyOwners:
-    """API keys have no console page of their own. An old roll URL leads to the page of the user or team that owns the key."""
+    """API keys have no console page of their own. An old roll URL leads to the page of the user or project that owns the key."""
 
     @staticmethod
     def personal_api_key(pk: str) -> MovedRecord | None:

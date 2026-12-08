@@ -110,6 +110,7 @@ class ManagedWarehouseSourceJob(TeamScopedRootMixin, CreatedMetaFields, UpdatedM
     class WorkflowType(models.TextChoices):
         COPY = "copy", "Copy"
         REGISTER = "register", "Register"
+        REGISTER_GIGAHOG = "register_gigahog", "Register Gigahog"
 
     class Status(models.TextChoices):
         RUNNING = "running", "Running"

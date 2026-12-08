@@ -15,7 +15,7 @@
         },
         "limit": {
             "default": 50,
-            "description": "Page size.",
+            "description": "Page size, at most 200.",
             "maximum": 200,
             "minimum": 1,
             "type": "number"

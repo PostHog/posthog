@@ -61,4 +61,19 @@ describe('organizationActivityDescriber', () => {
         expect(element.hasAttribute('data-base-ui-tooltip-trigger')).toBe(expectTooltip)
         expect(element.classList.contains('ph-no-capture')).toBe(true)
     })
+
+    it.each([
+        ['service_account', 'Grace Hopper created service account Deploy in organization Analytics Inc'],
+        ['human', 'Grace Hopper added user Deploy (user-1@service.example.com) to organization Analytics Inc'],
+    ])('describes a new %s membership', (userType, expected) => {
+        const { description } = organizationActivityDescriber({
+            ...makeInviteLogItem({
+                user_name: 'Deploy',
+                user_email: 'user-1@service.example.com',
+                user_type: userType,
+            }),
+            scope: ActivityScope.ORGANIZATION_MEMBERSHIP,
+        })
+        expect(render(description as JSX.Element).container.textContent).toBe(expected)
+    })
 })

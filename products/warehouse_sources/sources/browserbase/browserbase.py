@@ -7,17 +7,22 @@ from products.warehouse_sources.sources.browserbase.settings import (
     BROWSERBASE_ENDPOINTS,
     CURSOR_PARAM,
     CURSOR_PATH,
+    INTERMEDIATE_ENDPOINTS,
     MAX_PAGE_SIZE,
+    OFFSET_PAGE_SIZE,
     BrowserbaseEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
     BasePaginator,
     ClientConfig,
     Endpoint,
+    EndpointResource,
     JSONResponseCursorPaginator,
+    OffsetPaginator,
     RESTAPIConfig,
     SinglePagePaginator,
     SourceResponse,
+    build_chained_resource,
     build_dependent_resource,
     make_tracked_session,
     rest_api_resource,
@@ -56,9 +61,15 @@ def _client_config(api_key: str) -> ClientConfig:
     }
 
 
+def _endpoint_config(name: str) -> BrowserbaseEndpointConfig:
+    return BROWSERBASE_ENDPOINTS.get(name) or INTERMEDIATE_ENDPOINTS[name]
+
+
 def _paginator_for(config: BrowserbaseEndpointConfig) -> BasePaginator:
-    if config.paginated:
+    if config.pagination == "cursor":
         return JSONResponseCursorPaginator(cursor_path=CURSOR_PATH, cursor_param=CURSOR_PARAM)
+    if config.pagination == "offset":
+        return OffsetPaginator(limit=OFFSET_PAGE_SIZE, total_path="total")
     # The rest of Browserbase's list endpoints take no pagination, page, or cursor params, so a
     # single request yields the whole collection.
     return SinglePagePaginator()
@@ -90,8 +101,77 @@ def _make_source_response(config: BrowserbaseEndpointConfig, items: Callable[[],
     )
 
 
+def _chained_resource(api_key: str, config: BrowserbaseEndpointConfig, team_id: int, job_id: str) -> Iterable[Any]:
+    """Build a grandparent -> parent -> child chain (functions -> versions -> invocations)."""
+    fanout = config.fanout
+    assert fanout is not None
+    middle_config = _endpoint_config(fanout.parent_name)
+    root_fanout = middle_config.fanout
+    assert root_fanout is not None
+    root_config = _endpoint_config(root_fanout.parent_name)
+
+    resources: list[EndpointResource] = [
+        {
+            "name": root_config.name,
+            "table_name": root_config.name,
+            "write_disposition": "replace",
+            "endpoint": {"path": root_config.path, **_endpoint_extra(root_config)},
+            "table_format": "delta",
+        },
+        {
+            "name": middle_config.name,
+            "table_name": middle_config.name,
+            "write_disposition": "replace",
+            "include_from_parent": root_fanout.include_from_parent,
+            "endpoint": {
+                "path": middle_config.path,
+                "params": {
+                    root_fanout.resolve_param: {
+                        "type": "resolve",
+                        "resource": root_config.name,
+                        "field": root_fanout.resolve_field,
+                    }
+                },
+                **_endpoint_extra(middle_config),
+            },
+            "table_format": "delta",
+        },
+        {
+            "name": config.name,
+            "table_name": config.name,
+            "write_disposition": "replace",
+            "include_from_parent": fanout.include_from_parent,
+            "endpoint": {
+                "path": config.path,
+                "params": {
+                    fanout.resolve_param: {
+                        "type": "resolve",
+                        "resource": middle_config.name,
+                        "field": fanout.resolve_field,
+                    }
+                },
+                **_endpoint_extra(config),
+            },
+            "table_format": "delta",
+        },
+    ]
+    return build_chained_resource(
+        resources=resources,
+        child_name=config.name,
+        parent_name=middle_config.name,
+        parent_field_renames=fanout.parent_field_renames,
+        client_config=_client_config(api_key),
+        team_id=team_id,
+        job_id=job_id,
+    )
+
+
 def browserbase_source(api_key: str, endpoint: str, team_id: int, job_id: str) -> SourceResponse:
     endpoint_config = BROWSERBASE_ENDPOINTS[endpoint]
+
+    if endpoint_config.fanout and _endpoint_config(endpoint_config.fanout.parent_name).fanout:
+        chained_resource = _chained_resource(api_key, endpoint_config, team_id, job_id)
+        return _make_source_response(endpoint_config, lambda: chained_resource)
 
     if endpoint_config.fanout:
         parent_config = BROWSERBASE_ENDPOINTS[endpoint_config.fanout.parent_name]
@@ -118,7 +198,7 @@ def browserbase_source(api_key: str, endpoint: str, team_id: int, job_id: str) -
         "path": endpoint_config.path,
         **_endpoint_extra(endpoint_config),
     }
-    if endpoint_config.paginated:
+    if endpoint_config.pagination == "cursor":
         resource_endpoint["params"] = {"limit": MAX_PAGE_SIZE}
 
     rest_config: RESTAPIConfig = {

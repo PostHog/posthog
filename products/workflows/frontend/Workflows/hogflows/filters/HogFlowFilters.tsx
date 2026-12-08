@@ -64,6 +64,7 @@ export type HogFlowFiltersProps = {
     dataWarehouseTableName?: string
     taxonomicGroupTypes?: TaxonomicFilterGroupType[]
     propertyAllowList?: AllowedProperties
+    eventNames?: string[]
     propertyDefinitionsOverride?: PropertyDefinition[]
     /** Extra options to offer in the taxonomic filter, for events whose properties aren't stored. */
     taxonomicFilterOptionsFromProp?: Record<string, { name: string }[]>
@@ -148,6 +149,7 @@ export function HogFlowPropertyFilters({
     dataWarehouseTableName,
     taxonomicGroupTypes,
     propertyAllowList,
+    eventNames,
     propertyDefinitionsOverride,
     taxonomicFilterOptionsFromProp: taxonomicFilterOptionsFromPropOverride,
     staticValueOptions,
@@ -217,6 +219,7 @@ export function HogFlowPropertyFilters({
             hogQLGlobals={sampleGlobals}
             operatorAllowlist={WORKFLOW_OPERATOR_ALLOWLIST}
             propertyAllowList={propertyAllowList}
+            eventNames={eventNames}
             propertyDefinitionsOverride={propertyDefinitionsOverride}
             staticValueOptions={staticValueOptions}
         />

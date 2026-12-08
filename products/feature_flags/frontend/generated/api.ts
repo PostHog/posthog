@@ -20,7 +20,10 @@ import type {
     CopyFlagsDependencyRequirementsResponseApi,
     CopyFlagsRequestApi,
     CopyFlagsResponseApi,
+    CreateFeatureFlagReplicationLinkApi,
     CreateStaticCohortForFlagResponseApi,
+    DeleteFlagInProjectsRequestApi,
+    DeleteFlagInProjectsResponseApi,
     DependentFlagApi,
     EvaluationContextSuggestionRequestApi,
     EvaluationContextSuggestionResponseApi,
@@ -30,6 +33,7 @@ import type {
     FeatureFlagCodeAnalysisTargetApi,
     FeatureFlagCodeCleanupStartApi,
     FeatureFlagCreateRequestSchemaApi,
+    FeatureFlagReplicationLinkApi,
     FeatureFlagRequestUsageListParams,
     FeatureFlagRequestUsageResponseApi,
     FeatureFlagRestoreVersionRequestApi,
@@ -456,6 +460,28 @@ export const featureFlagsCopyFlagsDependencyRequirementsCreate = async (
     )
 }
 
+export const getOrgFeatureFlagsDeleteInProjectsUrl = (organizationId: string) => {
+    return `/api/organizations/${organizationId}/feature_flags/delete_in_projects/`
+}
+
+/**
+ * Delete the flag with a given key from several projects.
+ *
+ * Each project is independent: a failure in one does not stop or undo the others.
+ */
+export const orgFeatureFlagsDeleteInProjects = async (
+    organizationId: string,
+    deleteFlagInProjectsRequestApi: DeleteFlagInProjectsRequestApi,
+    options?: RequestInit
+): Promise<DeleteFlagInProjectsResponseApi> => {
+    return apiMutator<DeleteFlagInProjectsResponseApi>(getOrgFeatureFlagsDeleteInProjectsUrl(organizationId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(deleteFlagInProjectsRequestApi),
+    })
+}
+
 export const getOrgFeatureFlagsKeysUrl = (organizationId: string, params?: OrgFeatureFlagsKeysParams) => {
     const normalizedParams = new URLSearchParams()
 
@@ -555,6 +581,64 @@ export const organizationsProjectsEvaluationContextSuggestionsDestroy = async (
             method: 'DELETE',
         }
     )
+}
+
+export const getFeatureFlagReplicationLinksListUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/feature_flag_replication_links/`
+}
+
+/**
+ * List the links where this project sends feature flags or receives them.
+ * @summary List replication links
+ */
+export const featureFlagReplicationLinksList = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<FeatureFlagReplicationLinkApi[]> => {
+    return apiMutator<FeatureFlagReplicationLinkApi[]>(getFeatureFlagReplicationLinksListUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getFeatureFlagReplicationLinksCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/feature_flag_replication_links/`
+}
+
+/**
+ * Let this project send feature flags to another project of the organization. Flags replicate only after each flag opts in. Requires admin access to both projects.
+ * @summary Link a project to receive flags
+ */
+export const featureFlagReplicationLinksCreate = async (
+    projectId: string,
+    createFeatureFlagReplicationLinkApi: CreateFeatureFlagReplicationLinkApi,
+    options?: RequestInit
+): Promise<FeatureFlagReplicationLinkApi> => {
+    return apiMutator<FeatureFlagReplicationLinkApi>(getFeatureFlagReplicationLinksCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(createFeatureFlagReplicationLinkApi),
+    })
+}
+
+export const getFeatureFlagReplicationLinksDestroyUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/feature_flag_replication_links/${id}/`
+}
+
+/**
+ * Stop sending feature flags between the two projects. Requires admin access to this project, so either project can stop the replication.
+ * @summary Remove a replication link
+ */
+export const featureFlagReplicationLinksDestroy = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getFeatureFlagReplicationLinksDestroyUrl(projectId, id), {
+        ...options,
+        method: 'DELETE',
+    })
 }
 
 export const getFeatureFlagRequestUsageListUrl = (projectId: string, params: FeatureFlagRequestUsageListParams) => {

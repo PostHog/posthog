@@ -45,6 +45,7 @@ export function ProjectNotice({
                 className={cn('my-4', className, { 'mx-4': requiresHorizontalMargin })}
                 action={projectNotice.action}
                 onClose={projectNotice.onClose}
+                alignItems={projectNotice.alignItems}
             >
                 {projectNotice.message}
             </LemonBanner>

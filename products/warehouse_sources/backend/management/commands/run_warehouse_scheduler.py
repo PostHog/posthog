@@ -6,7 +6,7 @@ from django.core.management.base import BaseCommand, CommandError
 import structlog
 
 from posthog.product_db_migrations import collect_unapplied_product_migrations, configured_product_databases
-from posthog.settings import WAREHOUSE_SOURCES_DATABASE_URL
+from posthog.settings import WAREHOUSE_SOURCES_DATABASE_URL, WAREHOUSE_SOURCES_READER_DATABASE_URL
 
 from products.warehouse_sources.backend.scheduling.runner import (
     REFRESH_PAGE_SIZE,
@@ -114,6 +114,10 @@ class Command(BaseCommand):
             claim_limit=config.claim_limit,
             decision_retention_days=config.decision_retention_days,
             health_port=options["health_port"],
+        )
+        logger.info(
+            "warehouse_sources_reader_database_url",
+            separate_reader_configured=WAREHOUSE_SOURCES_READER_DATABASE_URL != WAREHOUSE_SOURCES_DATABASE_URL,
         )
 
         health_state = HealthState(timeout_seconds=options["health_timeout"])

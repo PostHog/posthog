@@ -121,6 +121,68 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "primary_doc_description": "Description of the primary document.",
         },
     },
+    "commodities": {
+        "description": "Latest commodity price with day, week, month, and year changes, one row per commodity.",
+        "docs_url": _DOCS_V2_URL,
+        "columns": {
+            "commodity_name": "Name of the commodity.",
+            "commodity_unit": "Unit the commodity is priced in.",
+            "commodity_price": "Current price of the commodity.",
+            "price_change_day": "Absolute price change over the day.",
+            "percentage_day": "Price change over the day, in percent.",
+            "percentage_week": "Price change over the week, in percent.",
+            "percentage_month": "Price change over the month, in percent.",
+            "percentage_year": "Price change over the year, in percent.",
+            "datetime": "Timestamp of the price (ISO 8601).",
+        },
+    },
+    "commoditieshistory": {
+        "description": "Historical commodity prices, one row per commodity and date.",
+        "docs_url": _DOCS_V2_URL,
+        "columns": {
+            "commodity_name": "Name of the commodity.",
+            "commodity_unit": "Unit the commodity is priced in.",
+            "frequency": "Frequency of the price series (e.g. 1day).",
+            "date": "Date of the price (YYYY-MM-DD).",
+            "commodity_price": "Price of the commodity on the date.",
+        },
+    },
+    "bond": {
+        "description": "Latest government bond yield and changes, one row per country and bond tenor.",
+        "docs_url": _DOCS_V2_URL,
+        "columns": {
+            "region": "Region of the issuing country.",
+            "country": "Country that issues the bond.",
+            "type": "Bond tenor (e.g. 10Y).",
+            "yield": "Current bond yield.",
+            "price_change_day": "Day-over-day change.",
+            "percentage_week": "Change over the week, in percent.",
+            "percentage_month": "Change over the month, in percent.",
+            "percentage_year": "Change over the year, in percent.",
+            "date": "Date of the quote.",
+        },
+    },
+    "bondlist": {
+        "description": "Reference table of countries with government bond data.",
+        "docs_url": _DOCS_V2_URL,
+        "columns": {
+            "country": "Country with government bond data.",
+        },
+    },
+    "indexlist": {
+        "description": "Reference table of supported market indices.",
+        "docs_url": _DOCS_V2_URL,
+        "columns": {
+            "benchmark": "Benchmark name of the market index.",
+        },
+    },
+    "etflist": {
+        "description": "Reference table of supported exchange-traded funds (ETFs).",
+        "docs_url": _DOCS_V2_URL,
+        "columns": {
+            "ticker": "ETF ticker symbol.",
+        },
+    },
     "tickers": {
         "description": "Reference table of supported stock tickers with name, exchange, and EOD/intraday availability.",
         "docs_url": _DOCS_URL,

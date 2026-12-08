@@ -1,0 +1,21 @@
+.ErrorTrackingAlertEditor__overview-action.LemonButton {
+    --lemon-button-height: 2.5rem;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .ErrorTrackingAlertEditor__destinations {
+        animation: ErrorTrackingAlertEditor__destinationsEnter 160ms ease-out;
+    }
+}
+
+@keyframes ErrorTrackingAlertEditor__destinationsEnter {
+    from {
+        opacity: 0;
+        transform: translateX(0.75rem);
+    }
+
+    to {
+        opacity: 1;
+        transform: translateX(0);
+    }
+}
