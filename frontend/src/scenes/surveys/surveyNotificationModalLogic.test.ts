@@ -57,7 +57,9 @@ describe('surveyNotificationModalLogic', () => {
 
     it.each([
         ['a dot', 'question.1', true],
-        ['a space', 'job title', true],
+        ['a hyphen', '0198-aaaa', true],
+        ['a space', 'job title', false],
+        ['a line break', 'a\nb', false],
         ['a single quote', "it's", false],
         ['a double quote', 'say"hi', false],
         ['a backtick', 'a`b', false],
@@ -143,6 +145,21 @@ describe('surveyNotificationModalLogic', () => {
                 questions: targetIds.map((id) => ({ id, question: 'Question?', type: SurveyQuestionType.Open })),
             })
         ).toEqual(messageFor(targetIds))
+    })
+
+    it.each([
+        ['dotted access', 'Answer: {event.properties.$survey_response_q1}'],
+        ['plain text', 'Reads $survey_response_q1 today'],
+    ])('leaves a copied response key written as %s unchanged', (_, message) => {
+        expect(
+            remapSurveyResponseProperties(message, {
+                id: 'target-survey',
+                name: 'Target survey',
+                type: SurveyType.Popover,
+                enable_partial_responses: true,
+                questions: [{ id: 'target-a', question: 'First?', type: SurveyQuestionType.Open }],
+            })
+        ).toEqual(message)
     })
 
     it('remaps copied survey response properties to the target survey questions by order', () => {
