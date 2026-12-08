@@ -170,6 +170,8 @@ Turn it off (`false`) when:
 - The project is early, or only internal users call its AI feature yet.
 - A query returns few or no traces where the user expects some. Re-run it with `filterTestAccounts: false` and tell the user that the test account filter was hiding traces.
 
+Keep the filter on when the user asked to exclude internal or test traffic.
+
 ## The `kind` field
 
 Leave `kind` out. The tool fills it in. If you do send it, it must be `TracesQuery` (with an "s"). `TraceQuery` belongs to `query-llm-trace` and fails here.
