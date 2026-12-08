@@ -1,5 +1,6 @@
 import json
 import tempfile
+import dataclasses
 from collections.abc import Mapping, Sequence
 from io import StringIO
 from pathlib import Path
@@ -13,15 +14,29 @@ from parameterized import parameterized
 
 from products.mcp_analytics.backend.agent_evals.comparison import (
     Comparison,
+    CostComparison,
     GraderComparison,
     Interval,
     MismatchedScenarios,
     compare_reports,
     format_comparison,
 )
-from products.mcp_analytics.backend.agent_evals.grading import GradedReport, TrialGrade, Verdict
+from products.mcp_analytics.backend.agent_evals.grading import GradedReport, TrialCost, TrialGrade, Verdict
 
 type TrialPassesByScenario = Mapping[str, Sequence[bool | None]]
+type TrialCostsByScenario = Mapping[str, Sequence[TrialCost | None]]
+
+
+def _cost(
+    turns: int = 0, tool_calls: int = 0, failed_tool_calls: int = 0, input_tokens: int = 0, output_tokens: int = 0
+) -> TrialCost:
+    return TrialCost(
+        turns=turns,
+        tool_calls=tool_calls,
+        failed_tool_calls=failed_tool_calls,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+    )
 
 
 def _report(
@@ -43,6 +58,7 @@ def _report(
             trial=trial,
             outcome="answered",
             verdicts=(Verdict(grader=grader, passed=passed, score=None, rationale="", model=answered_by),),
+            cost=_cost(),
         )
         for scenario_id, passes in results.items()
         for trial, passed in enumerate(passes, start=1)
@@ -66,6 +82,19 @@ def _report(
 def _only(comparison: Comparison) -> GraderComparison:
     [grader] = comparison.graders
     return grader
+
+
+def _spent(costs: TrialCostsByScenario) -> GradedReport:
+    report = _report({scenario_id: (True,) * len(trials) for scenario_id, trials in costs.items()})
+    spent = [cost for trials in costs.values() for cost in trials]
+    return dataclasses.replace(
+        report,
+        grades=tuple(dataclasses.replace(grade, cost=cost) for grade, cost in zip(report.grades, spent, strict=True)),
+    )
+
+
+def _turns(comparison: Comparison) -> CostComparison:
+    return next(cost for cost in comparison.costs if cost.measure == "turns")
 
 
 class TestCompareReports(SimpleTestCase):
@@ -250,6 +279,84 @@ class TestCompareReports(SimpleTestCase):
         assert interval(1) != interval(2)
 
 
+class TestCompareCosts(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("fewer_turns_in_every_scenario", 4, 2, "abcdef", -2.0, "lower"),
+            ("more_turns_in_every_scenario", 2, 4, "abcdef", 2.0, "higher"),
+            ("the_same_turns", 3, 3, "abcdef", 0.0, "no detectable difference"),
+            ("five_scenarios_cannot_carry_a_verdict", 4, 2, "abcde", -2.0, "too few scenarios"),
+        ]
+    )
+    def test_a_uniform_change_in_turns(
+        self, _name: str, before: int, after: int, scenarios: str, difference: float, verdict: str
+    ) -> None:
+        baseline = _spent(dict.fromkeys(scenarios, (_cost(turns=before),)))
+        candidate = _spent(dict.fromkeys(scenarios, (_cost(turns=after),)))
+
+        result = _turns(compare_reports(baseline, candidate))
+
+        assert (result.baseline, result.candidate, result.difference) == (before, after, difference)
+        assert result.interval == Interval(low=difference, high=difference)
+        assert result.verdict == verdict
+
+    @parameterized.expand(
+        [
+            (
+                "a_scenario_counts_once_however_many_trials_it_has",
+                {"big": (_cost(turns=10),) * 20, "x": (_cost(turns=2),)},
+                {"big": (_cost(turns=10),) * 20, "x": (_cost(turns=4),)},
+                (2, 6.0, 7.0),
+                (),
+            ),
+            (
+                "a_trial_without_a_cost_stays_out_of_the_mean",
+                {"a": (_cost(turns=2), None)},
+                {"a": (_cost(turns=4), _cost(turns=6))},
+                (1, 2.0, 5.0),
+                (),
+            ),
+            (
+                "a_scenario_with_no_cost_in_one_report_is_left_out",
+                {"a": (_cost(turns=2),), "b": (None,)},
+                {"a": (_cost(turns=4),), "b": (_cost(turns=9),)},
+                (1, 2.0, 4.0),
+                (
+                    "cost is compared over 1 of 2 scenarios, the ones with a trial cost in both reports. A trial has "
+                    "no cost when its run broke, or when its report was graded before costs were recorded.",
+                ),
+            ),
+        ]
+    )
+    def test_the_scenario_mean_is_the_unit(
+        self,
+        _name: str,
+        baseline: TrialCostsByScenario,
+        candidate: TrialCostsByScenario,
+        expected: tuple[int, float, float],
+        notes: tuple[str, ...],
+    ) -> None:
+        comparison = compare_reports(_spent(baseline), _spent(candidate))
+
+        result = _turns(comparison)
+        assert (result.scenarios, result.baseline, result.candidate) == expected
+        assert comparison.notes == notes
+
+    def test_each_measure_compares_its_own_number(self) -> None:
+        baseline = _spent({"a": (_cost(1, 2, 3, 4, 5),)})
+        candidate = _spent({"a": (_cost(10, 20, 30, 40, 50),)})
+
+        costs = compare_reports(baseline, candidate).costs
+
+        assert [(cost.measure, cost.baseline, cost.candidate) for cost in costs] == [
+            ("turns", 1, 10),
+            ("tool calls", 2, 20),
+            ("failed tool calls", 3, 30),
+            ("input tokens", 4, 40),
+            ("output tokens", 5, 50),
+        ]
+
+
 class TestFormatComparison(SimpleTestCase):
     def test_one_block_per_grader_in_percentages_and_points(self) -> None:
         comparison = Comparison(
@@ -263,6 +370,16 @@ class TestFormatComparison(SimpleTestCase):
                     difference=-0.1, interval=Interval(low=-0.25, high=0.0), verdict="no detectable difference", improved=(), regressed=("x",),
                 ),
             ),
+            costs=(
+                CostComparison(
+                    measure="turns", scenarios=40, baseline=5.71, candidate=4.2, difference=-1.51,
+                    interval=Interval(low=-2.1, high=-0.9), verdict="lower",
+                ),
+                CostComparison(
+                    measure="input tokens", scenarios=38, baseline=165569.3, candidate=165569.26, difference=-0.04,
+                    interval=Interval(low=-0.04, high=1200.0), verdict="no detectable difference",
+                ),
+            ),
             notes=("agent model differs: baseline m1, candidate m2",),
         )  # fmt: skip
 
@@ -274,6 +391,9 @@ class TestFormatComparison(SimpleTestCase):
             "judge: 50.0% -> 40.0% (-10.0 points, 95% interval -25.0 to +0.0) over 40 scenarios: no detectable difference\n"
             "  improved (0): none\n"
             "  regressed (1): x\n"
+            "turns per trial: 5.7 -> 4.2 (-1.5, 95% interval -2.1 to -0.9) over 40 scenarios: lower\n"
+            "input tokens per trial: 165,569.3 -> 165,569.3 (+0.0, 95% interval +0.0 to +1,200.0) "
+            "over 38 scenarios: no detectable difference\n"
             "note: agent model differs: baseline m1, candidate m2"
         )
 
@@ -308,6 +428,22 @@ class TestCompareCommand(SimpleTestCase):
         assert [(g["grader"], g["verdict"], g["improved"]) for g in written["graders"]] == [
             ("tool_errors", "better", list("abcdef"))
         ]
+        assert written["costs"][0]["measure"] == "turns"
+
+    def test_reports_graded_before_costs_were_recorded_are_compared_without_them(self) -> None:
+        graded = json.loads(json.dumps(_report(dict.fromkeys("abcdef", (True,))).to_dict()))
+        graded["grades"] = [{k: v for k, v in grade.items() if k != "cost"} for grade in graded["grades"]]
+        path = self.directory / "old.json"
+        path.write_text(json.dumps(graded))
+        out = self.directory / "comparison.json"
+
+        printed = self._run(path, path, out)
+
+        assert printed.splitlines()[-2] == (
+            "note: cost is compared over 0 of 6 scenarios, the ones with a trial cost in both reports. A trial has "
+            "no cost when its run broke, or when its report was graded before costs were recorded."
+        )
+        assert json.loads(out.read_text())["costs"] == []
 
     @parameterized.expand(
         [

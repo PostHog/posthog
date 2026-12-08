@@ -2,7 +2,9 @@
 
 Run ``run_mcp_evals`` and ``grade_mcp_evals`` once per server, then compare the two graded
 reports. For each grader, the output says whether the candidate is better, worse, or not
-detectably different from the baseline. Both reports must cover the same scenarios.
+detectably different from the baseline. It then says the same for what a trial cost: turns, tool
+calls, failed tool calls and tokens. A lower cost is not a better answer, so read it next
+to the graders. Both reports must cover the same scenarios.
 
 If the scenarios were chosen because the baseline failed them, compare against fresh baseline
 trials. Reusing the runs that did the choosing makes any candidate look better, because the

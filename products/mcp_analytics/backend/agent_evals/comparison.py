@@ -5,7 +5,7 @@ from typing import Literal
 
 from posthog.dataclasses import frozen
 
-from products.mcp_analytics.backend.agent_evals.grading import GradedReport
+from products.mcp_analytics.backend.agent_evals.grading import GradedReport, TrialCost
 
 DEFAULT_RESAMPLES = 10_000
 DEFAULT_SEED = 0
@@ -21,8 +21,24 @@ AGENT_SETUP = {
     "max_tokens": "response token limit",
 }
 
+# Less of any of these means the agent needed less to finish, which is not a better answer,
+# so a cost moves "lower" or "higher".
+COST_MEASURES = {
+    "turns": "turns",
+    "tool_calls": "tool calls",
+    "failed_tool_calls": "failed tool calls",
+    "input_tokens": "input tokens",
+    "output_tokens": "output tokens",
+}
+
 type Direction = Literal[
-    "better", "worse", "no detectable difference", "too few scenarios", "too few changed scenarios"
+    "better",
+    "worse",
+    "lower",
+    "higher",
+    "no detectable difference",
+    "too few scenarios",
+    "too few changed scenarios",
 ]
 
 
@@ -51,18 +67,30 @@ class GraderComparison:
 
 
 @frozen
+class CostComparison:
+    measure: str
+    scenarios: int
+    baseline: float
+    candidate: float
+    difference: float
+    interval: Interval
+    verdict: Direction
+
+
+@frozen
 class Comparison:
     graders: tuple[GraderComparison, ...]
+    costs: tuple[CostComparison, ...]
     notes: tuple[str, ...]
 
 
 def compare_reports(
     baseline: GradedReport, candidate: GradedReport, *, resamples: int = DEFAULT_RESAMPLES, seed: int = DEFAULT_SEED
 ) -> Comparison:
-    """Per grader, whether the candidate's pass rate differs from the baseline's, with the scenario as the unit.
+    """Whether the candidate's pass rate per grader, and its cost per trial, differ from the baseline's.
 
-    Trials of one scenario are correlated, so each scenario counts once, as the share of its graded
-    trials that passed. The interval is a paired bootstrap over scenarios.
+    Trials of one scenario are correlated, so each scenario counts once: as the share of its graded
+    trials that passed, and as the mean cost of its trials. The interval is a paired bootstrap over scenarios.
     """
     scenario_ids = _scenario_ids(baseline, candidate)
     notes: list[str] = []
@@ -83,6 +111,13 @@ def compare_reports(
         comparisons.append(
             _compare_grader(name, before, after, compared, len(scenario_ids) - len(compared), resamples, seed)
         )
+    costs = _compare_costs(baseline, candidate, resamples, seed)
+    costed = costs[0].scenarios if costs else 0
+    if costed < len(scenario_ids):
+        notes.append(
+            f"cost is compared over {costed} of {len(scenario_ids)} scenarios, the ones with a trial cost in both "
+            "reports. A trial has no cost when its run broke, or when its report was graded before costs were recorded."
+        )
     for field, label in AGENT_SETUP.items():
         before_setup, after_setup = getattr(baseline, field), getattr(candidate, field)
         if before_setup != after_setup:
@@ -91,7 +126,9 @@ def compare_reports(
         notes.append("scenario definitions differ between the reports, so the two arms were given different tasks")
     if set(baseline.tool_names) != set(candidate.tool_names):
         notes.append(f"offered tools differ. {_only_in_one(set(baseline.tool_names), set(candidate.tool_names))}")
-    return Comparison(graders=tuple(sorted(comparisons, key=lambda c: c.grader)), notes=tuple(sorted(notes)))
+    return Comparison(
+        graders=tuple(sorted(comparisons, key=lambda c: c.grader)), costs=costs, notes=tuple(sorted(notes))
+    )
 
 
 def _scenario_ids(baseline: GradedReport, candidate: GradedReport) -> set[str]:
@@ -163,7 +200,47 @@ def _compare_grader(
     )
 
 
-def _verdict(interval: Interval, scenarios: int, changed: int) -> Direction:
+def _compare_costs(
+    baseline: GradedReport, candidate: GradedReport, resamples: int, seed: int
+) -> tuple[CostComparison, ...]:
+    before, after = _mean_costs(baseline), _mean_costs(candidate)
+    compared = sorted(before.keys() & after.keys())
+    if not compared:
+        return ()
+    costs: list[CostComparison] = []
+    for field, label in COST_MEASURES.items():
+        differences = [after[scenario_id][field] - before[scenario_id][field] for scenario_id in compared]
+        interval = _bootstrap_interval(differences, resamples, seed)
+        costs.append(
+            CostComparison(
+                measure=label,
+                scenarios=len(compared),
+                baseline=statistics.fmean(before[scenario_id][field] for scenario_id in compared),
+                candidate=statistics.fmean(after[scenario_id][field] for scenario_id in compared),
+                difference=statistics.fmean(differences),
+                interval=interval,
+                verdict=_verdict(
+                    interval, len(compared), sum(1 for d in differences if d), rose="higher", fell="lower"
+                ),
+            )
+        )
+    return tuple(costs)
+
+
+def _mean_costs(report: GradedReport) -> dict[str, dict[str, float]]:
+    spent: dict[str, list[TrialCost]] = {}
+    for grade in report.grades:
+        if grade.cost is not None:
+            spent.setdefault(grade.scenario_id, []).append(grade.cost)
+    return {
+        scenario_id: {field: statistics.fmean(getattr(cost, field) for cost in costs) for field in COST_MEASURES}
+        for scenario_id, costs in spent.items()
+    }
+
+
+def _verdict(
+    interval: Interval, scenarios: int, changed: int, rose: Direction = "better", fell: Direction = "worse"
+) -> Direction:
     if scenarios < MIN_SCENARIOS_FOR_VERDICT:
         return "too few scenarios"
     if interval.low <= 0 <= interval.high:
@@ -171,7 +248,7 @@ def _verdict(interval: Interval, scenarios: int, changed: int) -> Direction:
     # Unchanged scenarios narrow the interval without adding evidence of a direction.
     if changed < MIN_SCENARIOS_FOR_VERDICT:
         return "too few changed scenarios"
-    return "better" if interval.low > 0 else "worse"
+    return rose if interval.low > 0 else fell
 
 
 def _bootstrap_interval(differences: Sequence[float], resamples: int, seed: int) -> Interval:
@@ -194,10 +271,21 @@ def format_comparison(comparison: Comparison) -> str:
         lines.append(f"  regressed ({len(grader.regressed)}): {', '.join(grader.regressed) or 'none'}")
         if grader.ungraded_scenarios:
             lines.append(f"  left out, ungraded in at least one report: {grader.ungraded_scenarios} scenarios")
+    for cost in comparison.costs:
+        lines.append(
+            f"{cost.measure} per trial: {cost.baseline:,.1f} -> {cost.candidate:,.1f} "
+            f"({_signed(cost.difference)}, "
+            f"95% interval {_signed(cost.interval.low)} to {_signed(cost.interval.high)}) "
+            f"over {cost.scenarios} scenarios: {cost.verdict}"
+        )
     lines.extend(f"note: {note}" for note in comparison.notes)
     return "\n".join(lines)
 
 
 def _points(share: float) -> str:
+    return _signed(share * 100)
+
+
+def _signed(value: float) -> str:
     # Adding 0.0 turns a rounded -0.0 into 0.0, so no-change never prints a sign.
-    return f"{round(share * 100, 1) + 0.0:+.1f}"
+    return f"{round(value, 1) + 0.0:+,.1f}"

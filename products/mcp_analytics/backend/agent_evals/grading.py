@@ -97,11 +97,37 @@ GRADES_WITHOUT_AN_ANSWER: frozenset[Grader] = frozenset({tool_errors_grader})
 
 
 @frozen
+class TrialCost:
+    turns: int
+    tool_calls: int
+    failed_tool_calls: int
+    # Uncached, cache-read and cache-written tokens together. How a prompt splits between them
+    # depends on what ran just before, not on the server.
+    input_tokens: int
+    output_tokens: int
+
+
+def _trial_cost(trial: AgentTrial) -> TrialCost | None:
+    """None when the run broke, because the trial then spent what the failure allowed, not what the task took."""
+    if trial.outcome in INFRASTRUCTURE_FAILURES:
+        return None
+    usage = trial.usage
+    return TrialCost(
+        turns=trial.turns,
+        tool_calls=len(trial.tool_calls),
+        failed_tool_calls=sum(1 for record in trial.tool_calls if record.is_error),
+        input_tokens=usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens,
+        output_tokens=usage.output_tokens,
+    )
+
+
+@frozen
 class TrialGrade:
     scenario_id: str
     trial: int
     outcome: str
     verdicts: tuple[Verdict, ...]
+    cost: TrialCost | None = None  # None: the run broke, or the report predates trial costs
 
 
 @frozen
@@ -132,7 +158,13 @@ def scenarios_digest(scenarios: tuple[Scenario, ...]) -> str:
 async def grade_trial(scenario: Scenario, trial: AgentTrial, graders: Mapping[str, Grader]) -> TrialGrade:
     """The outcome gate: only an answered trial reaches a grader, because only it has an answer to grade."""
     verdicts = await asyncio.gather(*(_gated(name, grader, scenario, trial) for name, grader in graders.items()))
-    return TrialGrade(scenario_id=scenario.id, trial=trial.trial, outcome=trial.outcome, verdicts=tuple(verdicts))
+    return TrialGrade(
+        scenario_id=scenario.id,
+        trial=trial.trial,
+        outcome=trial.outcome,
+        verdicts=tuple(verdicts),
+        cost=_trial_cost(trial),
+    )
 
 
 async def _gated(name: str, grader: Grader, scenario: Scenario, trial: AgentTrial) -> Verdict:

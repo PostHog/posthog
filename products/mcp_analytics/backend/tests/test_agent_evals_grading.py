@@ -26,6 +26,7 @@ from products.mcp_analytics.backend.agent_evals.grading import (
     GradedReport,
     Grader,
     Judgment,
+    TrialCost,
     TrialGrade,
     Verdict,
     called_tools,
@@ -56,7 +57,10 @@ def _exec(command: object, is_error: bool = False) -> ToolCallRecord:
 
 
 def _trial(
-    calls: tuple[ToolCallRecord, ...] = (), outcome: str = "answered", scenario_id: str = SCENARIO.id
+    calls: tuple[ToolCallRecord, ...] = (),
+    outcome: str = "answered",
+    scenario_id: str = SCENARIO.id,
+    usage: TrialUsage | None = None,
 ) -> AgentTrial:
     return AgentTrial(
         scenario_id=scenario_id,
@@ -65,7 +69,7 @@ def _trial(
         final_text="Two flags.",
         tool_calls=calls,
         turns=2,
-        usage=TrialUsage(),
+        usage=usage or TrialUsage(),
         duration_ms=3,
     )
 
@@ -165,6 +169,24 @@ class TestGradeTrial(SimpleTestCase):
         )
 
         assert [verdict.passed for verdict in grade.verdicts] == [passed, False]
+
+    @parameterized.expand(
+        [
+            ("answered", "answered", TrialCost(turns=2, tool_calls=3, failed_tool_calls=1, input_tokens=8, output_tokens=2)),
+            ("out_of_turns", "turn_limit", TrialCost(turns=2, tool_calls=3, failed_tool_calls=1, input_tokens=8, output_tokens=2)),
+            ("the_model_call_failed", "model_error", None),
+            ("the_server_failed", "mcp_error", None),
+        ]
+    )  # fmt: skip
+    def test_a_grade_carries_what_the_trial_spent_unless_the_run_broke(
+        self, _name: str, outcome: str, cost: TrialCost | None
+    ) -> None:
+        calls = (_call("flag-list"), _call("flag-list", is_error=True), _call("flag-get"))
+        usage = TrialUsage(input_tokens=1, output_tokens=2, cache_read_input_tokens=3, cache_creation_input_tokens=4)
+
+        grade = asyncio.run(grade_trial(SCENARIO, _trial(calls, outcome=outcome, usage=usage), {"g": _passing}))
+
+        assert grade.cost == cost
 
     def test_a_crashing_grader_becomes_an_error_verdict_and_the_others_still_count(self) -> None:
         grade = asyncio.run(grade_trial(SCENARIO, _trial(), {"ok": _passing, "boom": _crashing}))
