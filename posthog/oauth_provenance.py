@@ -99,10 +99,11 @@ def is_interactive_desktop_grant(request, access_token: object | None = None) ->
     scopes = set((getattr(access_token, "scope", "") or "").split())
     if INTERNAL_RUN_SCOPE in scopes:
         return False
-    return _has_authorization_flow_lineage(access_token)
+    return has_authorization_flow_lineage(access_token)
 
 
-def _has_authorization_flow_lineage(access_token: object) -> bool:
+def has_authorization_flow_lineage(access_token: object) -> bool:
+    """Whether a person consented to this token in an authorization flow, rather than the server minting it."""
     if getattr(access_token, "source_refresh_token_id", None) is not None:
         return True
     access_token_id = getattr(access_token, "id", None)
