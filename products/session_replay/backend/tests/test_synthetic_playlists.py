@@ -14,7 +14,7 @@ from posthog.models.event.sql import EVENTS_JSON_DATA_TABLE
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.utils import uuid7
 
-from products.exports.backend.models.exported_asset import ExportedAsset
+from products.exports.backend.facade.testing import create_exported_asset
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models import SessionRecording, SessionRecordingPlaylist
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
@@ -167,17 +167,17 @@ class TestSyntheticPlaylists(APIBaseTest):
         assert playlist["recordings_counts"]["collection"]["count"] == 2
 
     def test_synthetic_playlist_exported_content(self) -> None:
-        ExportedAsset.objects.create(
-            team=self.team,
-            export_format=ExportedAsset.ExportFormat.GIF,
+        create_exported_asset(
+            team_id=self.team.id,
+            export_format="image/gif",
             export_context={"session_recording_id": "exported-session-1"},
-            created_by=self.user,
+            created_by_id=self.user.id,
         )
-        ExportedAsset.objects.create(
-            team=self.team,
-            export_format=ExportedAsset.ExportFormat.PNG,
+        create_exported_asset(
+            team_id=self.team.id,
+            export_format="image/png",
             export_context={"session_recording_id": "exported-session-2"},
-            created_by=self.user,
+            created_by_id=self.user.id,
         )
         ExportedAsset.objects.create(
             team=self.team,
@@ -216,11 +216,11 @@ class TestSyntheticPlaylists(APIBaseTest):
             access_token="shared-token",
         )
         for export_session_id in ("viewed-1", "viewed-1", "unviewed", 123):
-            ExportedAsset.objects.create(
-                team=self.team,
-                export_format=ExportedAsset.ExportFormat.GIF,
+            create_exported_asset(
+                team_id=self.team.id,
+                export_format="image/gif",
                 export_context={"session_recording_id": export_session_id},
-                created_by=self.user,
+                created_by_id=self.user.id,
             )
         cache.set(
             ExpiringPlaylistSource._get_cache_key(self.team.pk),

@@ -133,6 +133,24 @@ HEX_ENDPOINTS: dict[str, HexEndpointConfig] = {
         sort_mode="desc",
         partition_key="createdAt",
     ),
+    # Lookup table for the topic ids in `threads.topics`. ListTopics has no sort param; it returns
+    # topics sorted by name.
+    "topics": HexEndpointConfig(
+        name="topics",
+        path="/v1/context/topics",
+        data_selector="topics",
+        primary_keys=("id",),
+        pagination="cursor",
+        page_size=100,
+    ),
+    "draft_guides": HexEndpointConfig(
+        name="draft_guides",
+        path="/v1/guides/draft/list",
+        data_selector="values",
+        primary_keys=("id",),
+        pagination="cursor",
+        page_size=100,
+    ),
 }
 
 ENDPOINTS = tuple(HEX_ENDPOINTS.keys())

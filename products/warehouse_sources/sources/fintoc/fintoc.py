@@ -11,6 +11,7 @@ from products.warehouse_sources.sources.fintoc.settings import (
     BASE_URL,
     ENDPOINTS,
     LINK_TOKEN_ERRORS,
+    PARENT_ENDPOINTS,
     PERMISSION_ERROR,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -93,14 +94,18 @@ class FintocAPI:
             return False, LINK_TOKEN_ERRORS[kind]
         tokens: list[str | None] = list(link_tokens) if kind else [None]
         try:
+            endpoint = ENDPOINTS[name]
+            resource_type = endpoint.resource_types[0] if endpoint.resource_types else None
             for token in tokens:
-                # Movements need an account ID, so probe the account before probing its child scope.
-                parent = ENDPOINTS[name].parent
-                resource = self.resource(parent or name, page_size=1)
+                # Child endpoints need a parent ID, so probe the parent before probing the child scope.
+                parent = endpoint.parent
+                resource = self.resource(parent or name, page_size=1, resource_type=resource_type)
                 config: RESTAPIConfig = {"client": self.client_config(token), "resources": [resource]}
                 page = next(iter(rest_api_resource(config, 0, "fintoc-validation", None)), [])
                 if parent and page:
-                    config["resources"] = [self.resource(name, page_size=1, account_id=page[0]["id"])]
+                    config["resources"] = [
+                        self.resource(name, page_size=1, parent_id=page[0]["id"], resource_type=resource_type)
+                    ]
                     next(iter(rest_api_resource(config, 0, "fintoc-validation", None)), None)
         except HTTPError as error:
             status = error.response.status_code if error.response is not None else None
@@ -113,25 +118,32 @@ class FintocAPI:
 
     @staticmethod
     def resource(
-        name: str, page_size: int = 300, account_id: str | None = None, since: str | None = None
+        name: str,
+        page_size: int = 300,
+        parent_id: str | None = None,
+        since: str | None = None,
+        resource_type: str | None = None,
     ) -> EndpointResource:
-        endpoint = ENDPOINTS[name]
+        endpoint = ENDPOINTS.get(name) or PARENT_ENDPOINTS[name]
         params: dict[str, Any] = {endpoint.page_size_param: page_size} if endpoint.page_size_param else {}
+        params.update(endpoint.params)
         if since is not None:
             params["since"] = since
+        if resource_type is not None and endpoint.resource_types:
+            params["resource_type"] = resource_type
         path = endpoint.path
         if name == "movements":
             params["confirmed_only"] = "false"
         if endpoint.parent:
-            if account_id is not None:
-                path = path.format(account_id=quote(account_id, safe=""))
+            if parent_id is not None:
+                path = path.format(**{endpoint.parent_key: quote(parent_id, safe="")})
             else:
-                params["account_id"] = {"type": "resolve", "resource": endpoint.parent, "field": "id"}
+                params[endpoint.parent_key] = {"type": "resolve", "resource": endpoint.parent, "field": "id"}
         resource: EndpointResource = {
             "name": name,
-            "endpoint": {"path": path, "params": params, "data_selector": "$"},
+            "endpoint": {"path": path, "params": params, "data_selector": endpoint.data_selector},
         }
-        if endpoint.parent and account_id is None:
+        if endpoint.parent and parent_id is None:
             resource["include_from_parent"] = ["id"]
         return resource
 
@@ -153,43 +165,49 @@ class FintocAPI:
             and inputs.db_incremental_field_last_value is not None
         ):
             since = format_datetime(inputs.db_incremental_field_last_value, "iso_z_millis")
+        parent_key = endpoint.parent_key
         for token in tokens:
-            token_manager = manager.with_namespace(hashlib.sha256(token.encode()).hexdigest()) if token else manager
-            resume = token_manager.load_state() if token_manager.can_resume() else None
-            if resume and resume.complete:
-                continue
+            token_namespace = hashlib.sha256(token.encode()).hexdigest() if token else None
+            for resource_type in endpoint.resource_types or (None,):
+                namespace = ":".join(part for part in (token_namespace, resource_type) if part)
+                series_manager = manager.with_namespace(namespace) if namespace else manager
+                resume = series_manager.load_state() if series_manager.can_resume() else None
+                if resume and resume.complete:
+                    continue
 
-            def save_state(
-                state: dict[str, Any] | None,
-                current_manager: ResumableSourceManager[FintocResumeState] = token_manager,
-            ) -> None:
-                # Resume state is logged by the manager, so never persist token-bearing next links.
-                current_manager.save_state(
-                    FintocResumeState(
-                        paginator=_without_link_token(state) if state is not None else None,
-                        complete=state is None,
+                def save_state(
+                    state: dict[str, Any] | None,
+                    current_manager: ResumableSourceManager[FintocResumeState] = series_manager,
+                ) -> None:
+                    # Resume state is logged by the manager, so never persist token-bearing next links.
+                    current_manager.save_state(
+                        FintocResumeState(
+                            paginator=_without_link_token(state) if state is not None else None,
+                            complete=state is None,
+                        )
                     )
-                )
 
-            resource = self.resource(name, since=since)
-            resources: list[str | EndpointResource] = [resource]
-            if endpoint.parent:
-                resources = [self.resource(endpoint.parent), resource]
-            config: RESTAPIConfig = {"client": self.client_config(token), "resources": resources}
-            result = rest_api_resources(
-                config,
-                inputs.team_id,
-                inputs.job_id,
-                None,
-                resume_hook=save_state,
-                initial_paginator_state=resume.paginator if resume else None,
-            )[-1]
-            for page in result:
+                resource = self.resource(name, since=since, resource_type=resource_type)
+                resources: list[str | EndpointResource] = [resource]
                 if endpoint.parent:
+                    resources = [self.resource(endpoint.parent), resource]
+                config: RESTAPIConfig = {"client": self.client_config(token), "resources": resources}
+                result = rest_api_resources(
+                    config,
+                    inputs.team_id,
+                    inputs.job_id,
+                    None,
+                    resume_hook=save_state,
+                    initial_paginator_state=resume.paginator if resume else None,
+                )[-1]
+                for page in result:
                     for row in page:
-                        row["account_id"] = row.pop(f"_{endpoint.parent}_id")
-                yield page
-            token_manager.save_state(FintocResumeState(complete=True))
+                        if endpoint.parent:
+                            row[parent_key] = row.pop(f"_{endpoint.parent}_id")
+                        if resource_type:
+                            row["payout_resource_type"] = resource_type
+                    yield page
+                series_manager.save_state(FintocResumeState(complete=True))
 
     def source(
         self,
