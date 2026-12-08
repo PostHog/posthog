@@ -6,6 +6,7 @@ For the starting value `{"backgroundColor": null}`, send:
 
 ```json
 {
+  "active": false,
   "is_remote_configuration": true,
   "filters": {
     "groups": [{ "properties": [], "rollout_percentage": 100 }],
