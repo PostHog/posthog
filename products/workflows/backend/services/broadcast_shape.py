@@ -142,6 +142,7 @@ def require_broadcast_shape(
     if (
         previous is not None
         and not has_broadcast_shape(*previous)
+        and not has_ab_test_broadcast_shape(*previous)
         and _structure(actions, edges) == _structure(*previous)
     ):
         return

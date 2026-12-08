@@ -490,11 +490,14 @@ def start_broadcast_ab_test(
     actions: list,
     edges: list,
     batch_job_id: str,
+    experiment_refusal: str | None = None,
 ) -> dict[str, Any] | None:
     """Create the experiment of one A/B broadcast send, and return what its run carries, or None without a test."""
     step = next((action for action in actions or [] if action.get("type") == AB_TEST_ACTION_TYPE), None)
     if step is None:
         return None
+    if experiment_refusal:
+        raise serializers.ValidationError({"actions": experiment_refusal})
     # Imported here because the experiments facade reaches back into workflows while it loads.
     from products.experiments.backend.facade import api as experiments_api  # noqa: PLC0415
     from products.experiments.backend.facade.contracts import CreateExperimentInput  # noqa: PLC0415

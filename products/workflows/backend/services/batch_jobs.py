@@ -54,9 +54,10 @@ def create_batch_job(
     variables: dict[str, Any],
     filters: dict[str, Any],
     status: HogFlowBatchJobState | None = None,
+    experiment_refusal: str | None = None,
 ) -> WorkflowBatchJob:
     """Save the job row, then dispatch the run to the plugin server. Raises BroadcastLocked for a broadcast
-    that already started sending."""
+    that already started sending. `experiment_refusal` says why the caller may not start an A/B test's experiment."""
     # The workflow's row lock orders this check against another dispatch and against edits, which take it too.
     with transaction.atomic():
         hog_flow = HogFlow.objects.select_for_update().get(pk=hog_flow_id, team_id=team_id)
@@ -71,6 +72,7 @@ def create_batch_job(
                 actions=hog_flow.actions,
                 edges=hog_flow.edges,
                 batch_job_id=str(batch_job_id),
+                experiment_refusal=experiment_refusal,
             )
             if hog_flow.origin_product == HogFlow.OriginProduct.BROADCASTS
             else None

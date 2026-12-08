@@ -4246,29 +4246,31 @@ def _refuse_launch_without_experiment_access(context: dict[str, Any], team: Team
         for action in actions
     ):
         return
+    if refusal := _experiment_access_refusal(context, team):
+        raise serializers.ValidationError({"actions": refusal})
+
+
+def _experiment_access_refusal(context: dict[str, Any], team: Team) -> str | None:
+    """Why the caller may not start an experiment, or None when it may."""
     request = context.get("request")
     # Canvas enables a workflow with no request, so it can't show the caller's key may start experiments.
     if request is None:
-        raise serializers.ValidationError(
-            {"actions": "Publish this workflow from the editor or the API to start its A/B test."}
-        )
+        return "Publish this workflow from the editor or the API to start its A/B test."
     scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
     if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, ["experiment:write"]):
-        raise serializers.ValidationError(
-            {"actions": "Publishing an A/B test needs a key with the experiment:write scope."}
-        )
+        return "Publishing an A/B test needs a key with the experiment:write scope."
     user = request.user
     user_id = user.pk if user is not None and user.is_authenticated else None
     if user_id is None or isinstance(user, SyntheticUser):
-        return
+        return None
+    # Experiments live in the project, which a child environment shares with its parent.
     if not authorization.check(
-        resource=Resource(type=ResourceType.EXPERIMENT, project_id=team.pk),
+        resource=Resource(type=ResourceType.EXPERIMENT, project_id=team.project_id),
         action=Action.EDIT,
         subject=Subject(user_id=user_id),
     ):
-        raise serializers.ValidationError(
-            {"actions": "Publishing an A/B test starts an experiment. Ask for edit access to experiments."}
-        )
+        return "Publishing an A/B test starts an experiment. Ask for edit access to experiments."
+    return None
 
 
 def _refuse_copy_without_experiment_access(
@@ -9097,8 +9099,6 @@ class HogFlowViewSet(
                 raise exceptions.ValidationError(realtime_cohort_cant_finish_error(audience_cohort))
             actions = self._edit_state().actions
             self._require_replay_vision_caller_access(request, actions)
-            # Each send of an A/B broadcast starts its own experiment.
-            _refuse_launch_without_experiment_access({"request": request}, self.team, cast(list[dict], actions))
 
             batch_job_id = UUIDT()
 
@@ -9120,6 +9120,8 @@ class HogFlowViewSet(
                     created_by_id=cast(User, request.user).id,
                     variables=serializer.validated_data.get("variables", {}),
                     status=serializer.validated_data.get("status"),
+                    # Each send of an A/B broadcast starts its own experiment, decided on the graph under the lock.
+                    experiment_refusal=_experiment_access_refusal({"request": request}, self.team),
                     # The consumer fans out to the trigger's stored filters, so snapshot those on the job -
                     # caller-supplied filters are never what actually runs.
                     filters=hog_flow.trigger_filters,

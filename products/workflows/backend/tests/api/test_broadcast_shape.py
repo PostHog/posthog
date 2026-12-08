@@ -176,6 +176,8 @@ class TestBroadcastShapeAPI(APIBaseTest):
         self, _name: str, edges: list[dict], _ab_steps: MagicMock, _flag: MagicMock
     ) -> None:
         self._assert_refused(self._create([TRIGGER, AB_TEST, EMAIL, SECOND_EMAIL, EXIT], edges))
+        created = self._create([TRIGGER, AB_TEST, EMAIL, SECOND_EMAIL, EXIT], AB_TEST_EDGES)
+        self._assert_refused(self.client.patch(self._url(created.json()["id"]), {"edges": edges}, format="json"))
 
     @patch(
         "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
@@ -215,7 +217,7 @@ class TestBroadcastShapeAPI(APIBaseTest):
     def test_an_ab_test_broadcast_send_that_never_connects_ends_its_experiment(
         self, _ab_steps: MagicMock, dispatch: MagicMock, _flag: MagicMock
     ) -> None:
-        dispatch.return_value.raise_for_status.side_effect = requests.ConnectTimeout()
+        dispatch.side_effect = requests.ConnectTimeout()
         created = self._create([TRIGGER, AB_TEST, EMAIL, SECOND_EMAIL, EXIT], AB_TEST_EDGES, status="active")
 
         sent = self.client.post(self._url(created.json()["id"], "/batch_jobs"), {}, format="json")
