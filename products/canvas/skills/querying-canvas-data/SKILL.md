@@ -212,9 +212,6 @@ Durable key-value storage per canvas. Declare every scope you use in `capabiliti
 (`["user"]`, `["shared"]`, or both) — undeclared scopes fail validation and the host refuses them
 at runtime. Scope `"user"` (the default when no scope is passed) is private to each viewer;
 `"shared"` is one value per canvas, visible to the whole team.
-Queries, insights, and connectors run with each viewer's own access, so a canvas that declares
-`inlineQueries`, `insights`, or `connectors` cannot declare `"shared"`. Validation and the API
-reject this combination. Keep their results in `"user"` state.
 
 ```tsx
 const draft = await ph.state.get('draft') // user scope by default; null when unset

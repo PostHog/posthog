@@ -41,8 +41,6 @@ then dies in the rendered canvas. Declare:
 - `capabilities.posthog.insights` — every insight short id the canvas passes to `ph.loadInsight`.
 - `capabilities.posthog.captureEvents` — every event name it passes to `ph.capture`.
 - `capabilities.posthog.inlineQueries: true` — when it calls `ph.query` at all.
-  A canvas with inline queries or insights cannot declare shared state, because each viewer's
-  results would reach every other viewer. Keep query results in user-scoped state.
 - `capabilities.posthog.agentRequests: true` — when it calls `ph.agent.request`.
 - `capabilities.connectors` — one `{ "provider", "tools" }` entry per third-party provider the
   canvas reads through `ph.connectors.call`, listing every tool it calls on that provider. A

@@ -413,32 +413,6 @@ def _validate_connector_declarations(declared: Any) -> list[dict[str, Any]]:
     return diagnostics
 
 
-def _validate_shared_state(capabilities: dict[str, Any]) -> list[dict[str, Any]]:
-    """Refuse shared state on canvases that read data with each viewer's own access."""
-    posthog_capabilities = capabilities.get("posthog") or {}
-    if "shared" not in (posthog_capabilities.get("state") or []):
-        return []
-    diagnostics = []
-    if capabilities.get("connectors"):
-        diagnostics.append(
-            diagnostic(
-                "error",
-                "connector_results_in_shared_state",
-                "Canvases with connectors cannot declare shared state. Use user-scoped state for connector data.",
-            )
-        )
-    if posthog_capabilities.get("inlineQueries") or posthog_capabilities.get("insights"):
-        diagnostics.append(
-            diagnostic(
-                "error",
-                "query_results_in_shared_state",
-                "Canvases with inline queries or insights cannot declare shared state. "
-                "Use user-scoped state for query results.",
-            )
-        )
-    return diagnostics
-
-
 def _validate_connector_calls(path: str, code: str, capabilities: dict[str, Any]) -> list[dict[str, Any]]:
     """Check ph.connectors.call sites against capabilities.connectors."""
     diagnostics: list[dict[str, Any]] = []
@@ -863,7 +837,14 @@ def validate_source_project(project: dict[str, Any], *, kind: str = "freeform") 
             )
         )
     diagnostics.extend(_validate_connector_declarations(capabilities.get("connectors") or []))
-    diagnostics.extend(_validate_shared_state(capabilities))
+    if capabilities.get("connectors") and "shared" in (capabilities.get("posthog") or {}).get("state", []):
+        diagnostics.append(
+            diagnostic(
+                "error",
+                "connector_results_in_shared_state",
+                "Canvases with connectors cannot declare shared state. Use user-scoped state for connector data.",
+            )
+        )
     if len(files) + len(assets) > limits["maxSourceFiles"]:
         diagnostics.append(
             diagnostic(

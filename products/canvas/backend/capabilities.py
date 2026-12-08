@@ -53,12 +53,6 @@ def declared_connectors(manifest: dict | None) -> dict[str, set[str]]:
     return declared
 
 
-def reads_with_viewer_access(manifest: dict | None) -> bool:
-    """Whether the canvas reads data with each viewer's own access: connectors, inline queries or insights."""
-    posthog = _posthog_section(manifest)
-    return bool(declared_connectors(manifest) or posthog.get("inlineQueries") or posthog.get("insights"))
-
-
 @dataclass(frozen=True, kw_only=True)
 class CapabilityWidening:
     """What `after` declares beyond `before`. Narrowings are not reported here

@@ -16,7 +16,6 @@ from products.canvas.backend.capabilities import (
     declared_connectors,
     declared_state_scopes,
     declared_tools,
-    reads_with_viewer_access,
 )
 from products.canvas.backend.connectors import ConnectorCallResult, call_connector_tool
 from products.canvas.backend.contract import contract_limits
@@ -48,9 +47,6 @@ CANVAS_STATE_MAX_VALUE_BYTES = contract_limits()["maxStateValueBytes"]
 CANVAS_STATE_MAX_KEYS_PER_SCOPE = contract_limits()["maxStateKeysPerScope"]
 
 _SHARED_STATE_WITH_CONNECTORS = "Canvases with connectors cannot use shared state."
-_SHARED_STATE_WITH_VIEWER_READS = (
-    "Canvases with connectors, inline queries or insights cannot use shared state. Keep that data in user-scoped state."
-)
 
 
 def _canvas_build(team_id: int, canvas_id: UUID, build_id: UUID) -> CanvasBuild:
@@ -257,9 +253,9 @@ def _readable_state(
     # the scopes its head version declares, so narrowing capabilities also
     # stops reads of previously written entries.
     declared = declared_state_scopes(capabilities)
-    # Shared state is one value for every viewer, so a canvas that also reads data
-    # with each viewer's own access could pass one viewer's data to another.
-    if reads_with_viewer_access(capabilities):
+    # Shared state is one value for every viewer, so a canvas that also calls
+    # connectors with each viewer's own connection could pass one viewer's data to another.
+    if declared_connectors(capabilities):
         declared = declared - {CanvasState.SCOPE_SHARED}
     readable = Q(scope=CanvasState.SCOPE_SHARED, user__isnull=True) | Q(scope=CanvasState.SCOPE_USER, user_id=user_id)
     return CanvasState.objects.for_team(team_id).filter(readable, canvas_id=canvas_id, scope__in=declared)
@@ -309,8 +305,8 @@ def set_state(
     # The head version's declared capabilities gate writes: state is part of
     # the canvas's reviewed permission boundary, exactly like insights.
     declared = declared_state_scopes(capabilities)
-    if scope == CanvasState.SCOPE_SHARED and reads_with_viewer_access(capabilities):
-        raise CanvasRequestRejected(status.HTTP_403_FORBIDDEN, _SHARED_STATE_WITH_VIEWER_READS)
+    if scope == CanvasState.SCOPE_SHARED and declared_connectors(capabilities):
+        raise CanvasRequestRejected(status.HTTP_403_FORBIDDEN, _SHARED_STATE_WITH_CONNECTORS)
     if scope not in declared:
         raise CanvasRequestRejected(
             status.HTTP_403_FORBIDDEN,
