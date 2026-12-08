@@ -125,6 +125,7 @@ class TestCDPIconsService(SimpleTestCase):
             ("path_traversal", "../../etc/passwd"),
             ("query_injection", "linear.app?fallback=monogram"),
             ("extra_path_segment", "linear.app/evil"),
+            ("trailing_newline", "linear.app\n"),
             ("overlong", "a" * 250 + ".app"),
         ]
     )

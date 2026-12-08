@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 use crate::{
     node,
-    sources::{read_source_file, REFUSED_TOO_LARGE},
+    proguard::is_valid_mapping,
+    sources::{read_named_file, read_source_file, REFUSED_NOT_A_FILE, REFUSED_TOO_LARGE},
     upload::{content_hash, Container},
 };
 
@@ -27,6 +28,18 @@ const MAX_READ_BYTES: usize = 2 * 1024 * 1024 * 1024;
 // `read` refuses a bundle that expands past MAX_READ_BYTES, so upload could not send a bundle of
 // more source text than that.
 const MAX_SOURCE_BYTES: u64 = MAX_READ_BYTES as u64;
+
+// Cymbal refuses a mapping that decompresses past SYMBOL_SET_MAX_DECOMPRESSED_BYTES, 512 MiB by
+// default, so a larger mapping would upload and then fail every frame that uses the bundle.
+const MAX_MAPPING_BYTES: u64 = 512 * 1024 * 1024;
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvalidMapping {
+    NotUtf8,
+    NotAMapping,
+    TooLarge,
+}
 
 #[derive(Serialize)]
 pub struct Skipped {
@@ -56,6 +69,8 @@ pub struct Bundled {
     max_files: usize,
     source_bytes: u64,
     max_source_bytes: u64,
+    max_mapping_bytes: u64,
+    invalid_mapping: Option<InvalidMapping>,
     bundle: Option<BundleFile>,
 }
 
@@ -104,18 +119,73 @@ fn read_source(path: &Path) -> Source {
     Source::Read { key, content }
 }
 
-/// The id comes from the bundle bytes alone, which hold only the lookup keys and file contents,
-/// never a local path, so a checkout in any folder gives the same id.
-pub fn bundle(files: &[String], output: Option<&Path>) -> Result<Bundled, String> {
-    bundle_within(files, output, MAX_JVM_BUNDLE_SOURCES, MAX_SOURCE_BYTES)
+/// The id comes from the bundle bytes alone, which hold only the lookup keys, the file contents
+/// and the mapping, never a local path, so a checkout in any folder gives the same id.
+pub fn bundle(
+    files: &[String],
+    mapping: Option<&Path>,
+    output: Option<&Path>,
+) -> Result<Bundled, String> {
+    bundle_within(
+        files,
+        mapping,
+        output,
+        MAX_JVM_BUNDLE_SOURCES,
+        MAX_SOURCE_BYTES,
+        MAX_MAPPING_BYTES,
+    )
+}
+
+/// The text of a ProGuard or R8 mapping, unchanged, as `proguard upload` sends it.
+fn read_mapping(path: &Path, limit: u64) -> Result<Result<String, InvalidMapping>, String> {
+    let bytes = match read_named_file(path, limit) {
+        Ok(bytes) => bytes,
+        Err(reason) if reason == REFUSED_TOO_LARGE => return Ok(Err(InvalidMapping::TooLarge)),
+        Err(reason) if reason == REFUSED_NOT_A_FILE => {
+            return Err(format!("{reason}, open '{}'", path.display()))
+        }
+        Err(message) => return Err(message),
+    };
+    let Ok(content) = String::from_utf8(bytes) else {
+        return Ok(Err(InvalidMapping::NotUtf8));
+    };
+    if !is_valid_mapping(content.as_bytes()) {
+        return Ok(Err(InvalidMapping::NotAMapping));
+    }
+    Ok(Ok(content))
 }
 
 fn bundle_within(
     files: &[String],
+    mapping: Option<&Path>,
     output: Option<&Path>,
     max_files: usize,
     max_source_bytes: u64,
+    max_mapping_bytes: u64,
 ) -> Result<Bundled, String> {
+    let mapping = match mapping
+        .map(|path| read_mapping(path, max_mapping_bytes))
+        .transpose()?
+    {
+        Some(Err(invalid)) => {
+            return Ok(Bundled {
+                skipped: Vec::new(),
+                conflicts: Vec::new(),
+                file_count: files.len(),
+                max_files,
+                source_bytes: 0,
+                max_source_bytes,
+                max_mapping_bytes,
+                invalid_mapping: Some(invalid),
+                bundle: None,
+            })
+        }
+        Some(Ok(content)) => Some(content),
+        None => None,
+    };
+    // A reader counts the mapping and the sources against one limit.
+    let max_source_bytes =
+        max_source_bytes.saturating_sub(mapping.as_ref().map_or(0, |content| content.len() as u64));
     // A file larger than one source can be is skipped when it is read, so its size does not count.
     let source_bytes: u64 = files
         .par_iter()
@@ -131,6 +201,8 @@ fn bundle_within(
             max_files,
             source_bytes,
             max_source_bytes,
+            max_mapping_bytes,
+            invalid_mapping: None,
             bundle: None,
         });
     }
@@ -173,7 +245,7 @@ fn bundle_within(
     let bundle = if file_count == 0 {
         None
     } else {
-        Some(write(sources, output)?)
+        Some(write(sources, mapping, output)?)
     };
     Ok(Bundled {
         skipped,
@@ -182,6 +254,8 @@ fn bundle_within(
         max_files,
         source_bytes,
         max_source_bytes,
+        max_mapping_bytes,
+        invalid_mapping: None,
         bundle,
     })
 }
@@ -190,11 +264,12 @@ fn bundle_id(canonical: &[u8]) -> String {
     Uuid::new_v5(&BUNDLE_ID_NAMESPACE, canonical).to_string()
 }
 
-fn write(sources: BTreeMap<String, String>, output: Option<&Path>) -> Result<BundleFile, String> {
-    let bundle = JvmBundle {
-        mapping: None,
-        sources,
-    };
+fn write(
+    sources: BTreeMap<String, String>,
+    mapping: Option<String>,
+    output: Option<&Path>,
+) -> Result<BundleFile, String> {
+    let bundle = JvmBundle { mapping, sources };
     // Compressed bytes can differ between zstd versions, so the id and the server's
     // identical-content check use the uncompressed bytes, which stay stable across hog releases.
     let canonical = bundle.canonical_bytes();
@@ -457,7 +532,7 @@ mod tests {
             write_file(root, "Default.java", "class Default {}\n"),
         ];
 
-        let bundled = bundle(&files, None).unwrap();
+        let bundled = bundle(&files, None, None).unwrap();
 
         assert_eq!(bundled.file_count, 3);
         assert_eq!(bundled.conflicts.len(), 1);
@@ -487,6 +562,7 @@ mod tests {
                 expands.to_string_lossy().into_owned(),
                 kept,
             ],
+            None,
             Some(&output),
         )
         .unwrap();
@@ -516,11 +592,28 @@ mod tests {
             .iter()
             .map(|file| fs::metadata(file).unwrap().len())
             .sum();
+        let mapping = "com.acme.Foo -> a.a:\n    8:8:int total() -> a\n";
+        let mapping_path = write_file(root, "mapping.txt", mapping);
         let output = scratch();
 
-        for (max_files, max_source_bytes) in [(1, u64::MAX), (usize::MAX, source_bytes - 1)] {
-            let bundled =
-                bundle_within(&files, Some(&output), max_files, max_source_bytes).unwrap();
+        for (max_files, max_source_bytes, mapping) in [
+            (1, u64::MAX, None),
+            (usize::MAX, source_bytes - 1, None),
+            (
+                usize::MAX,
+                source_bytes + mapping.len() as u64 - 1,
+                Some(Path::new(&mapping_path)),
+            ),
+        ] {
+            let bundled = bundle_within(
+                &files,
+                mapping,
+                Some(&output),
+                max_files,
+                max_source_bytes,
+                MAX_MAPPING_BYTES,
+            )
+            .unwrap();
 
             assert!(bundled.bundle.is_none());
             assert_eq!(
@@ -542,7 +635,11 @@ mod tests {
                     "src/Foo.java",
                     "package com.acme;\nclass Foo {}\n",
                 );
-                bundle(&[file], Some(&output)).unwrap().bundle.unwrap().id
+                bundle(&[file], None, Some(&output))
+                    .unwrap()
+                    .bundle
+                    .unwrap()
+                    .id
             })
             .collect();
         assert_eq!(
@@ -556,6 +653,7 @@ mod tests {
                 "Foo.java",
                 "package com.acme;\nclass Foo {}\n",
             )],
+            None,
             Some(&output),
         )
         .unwrap()
@@ -571,6 +669,85 @@ mod tests {
             (id, content_hash),
             (written.id, written.container.content_hash)
         );
+    }
+
+    #[test]
+    fn a_mapping_goes_into_the_bundle_and_into_its_id() {
+        let root = &scratch();
+        let output = scratch();
+        let sources = [write_file(
+            root,
+            "src/Checkout.java",
+            "package com.acme;\nclass Checkout {}\n",
+        )];
+        let mapping = "com.acme.Checkout -> a.a:\n    8:8:int total() -> a\n";
+        let mapping_path = write_file(root, "mapping.txt", mapping);
+
+        let plain = bundle(&sources, None, Some(&output))
+            .unwrap()
+            .bundle
+            .unwrap();
+        let mapped = bundle(&sources, Some(Path::new(&mapping_path)), Some(&output))
+            .unwrap()
+            .bundle
+            .unwrap();
+
+        assert_ne!(plain.id, mapped.id);
+        let path = mapped.container.path.as_deref().unwrap();
+        let written =
+            posthog_symbol_data::read_symbol_data::<JvmBundle>(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(written.mapping.as_deref(), Some(mapping));
+        let Read::Bundle { id, .. } = read(Path::new(path)).unwrap() else {
+            panic!("the bundle must read back");
+        };
+        assert_eq!(id, mapped.id);
+
+        #[cfg(unix)]
+        {
+            let link = root.join("mapping-link.txt");
+            std::os::unix::fs::symlink(&mapping_path, &link).unwrap();
+            let linked = bundle(&sources, Some(&link), Some(&output)).unwrap();
+            assert_eq!(linked.bundle.unwrap().id, mapped.id);
+        }
+    }
+
+    #[test]
+    fn a_mapping_hog_refuses_writes_no_bundle() {
+        let root = &scratch();
+        let output = scratch();
+        let sources = [write_file(
+            root,
+            "Checkout.java",
+            "package com.acme;\nclass Checkout {}\n",
+        )];
+        let notes = write_file(root, "notes.txt", "not a mapping\n");
+        let latin1 = root.join("latin1.txt");
+        fs::write(&latin1, b"com.acme.Caf\xe9 -> a.a:\n    int a -> a\n").unwrap();
+        let mapping = "com.acme.Checkout -> a.a:\n    8:8:int total() -> a\n";
+        let large = write_file(root, "mapping.txt", mapping);
+
+        for (path, max_mapping_bytes, expected) in [
+            (Path::new(&notes), MAX_MAPPING_BYTES, "not_a_mapping"),
+            (latin1.as_path(), MAX_MAPPING_BYTES, "not_utf8"),
+            (Path::new(&large), mapping.len() as u64 - 1, "too_large"),
+        ] {
+            let bundled = bundle_within(
+                &sources,
+                Some(path),
+                Some(&output),
+                MAX_JVM_BUNDLE_SOURCES,
+                MAX_SOURCE_BYTES,
+                max_mapping_bytes,
+            )
+            .unwrap();
+
+            assert!(bundled.bundle.is_none());
+            assert_eq!(
+                serde_json::to_value(&bundled.invalid_mapping).unwrap(),
+                expected
+            );
+        }
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
     }
 
     #[test]

@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from django.test import override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -20,6 +21,7 @@ from posthog.schema import FilterLogicalOperator, RecordingsQuery
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.printer import prepare_and_print_ast
 
+from posthog.clickhouse.query_tagging import AccessMethod, tags_context
 from posthog.errors import CHQueryErrorTooManyBytes
 from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded, ClickHouseQueryTimeOut
 from posthog.models import User
@@ -36,6 +38,7 @@ from products.replay_vision.backend.queries import (
 from products.replay_vision.backend.queries.scanner_volume_estimate import (
     _ESTIMATE_EVENTS_SAMPLE_FACTOR,
     BATCH_ESTIMATE_BUDGET,
+    ESTIMATE_ENDPOINT_BUDGET,
     EXACT_ESTIMATE_MAX_BYTES,
     PREVIEW_ESTIMATE_BUDGET,
     estimate_scanner_session_volume,
@@ -58,7 +61,7 @@ from products.replay_vision.backend.temporal.estimates_types import (
     RefreshScannerEstimatesResult,
 )
 from products.replay_vision.backend.tests.helpers import make_scanner
-from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
+from products.session_replay.backend.facade import api as session_replay_api
 
 _STALE_HOURS = int(ESTIMATE_STALE_AFTER.total_seconds() // 3600) + 1
 _DISABLED_STALE_HOURS = int(DISABLED_ESTIMATE_STALE_AFTER.total_seconds() // 3600) + 1
@@ -102,7 +105,7 @@ def test_estimate_samples_only_positive_events_subqueries(
     recordings_query: RecordingsQuery, expect_sampled: bool
 ) -> None:
     scanner = make_scanner()
-    list_query = SessionRecordingListFromQuery(
+    list_query = session_replay_api.recordings_listing(
         team=scanner.team, query=recordings_query, events_sample_factor=_ESTIMATE_EVENTS_SAMPLE_FACTOR
     )
     built = list_query.get_query()
@@ -192,6 +195,59 @@ def test_estimate_falls_back_to_sampling_only_when_the_exact_count_times_out(
     assert [s.max_bytes_to_read for s in settings] == [
         EXACT_ESTIMATE_MAX_BYTES if query_type.endswith("ExactQuery") else None for query_type in expected_query_types
     ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "budget, access_method, query, expected_budgets",
+    [
+        (ESTIMATE_ENDPOINT_BUDGET, None, _EVENT_FILTERED_AND_QUERY, [5]),
+        (ESTIMATE_ENDPOINT_BUDGET, AccessMethod.OAUTH, _EVENT_FILTERED_AND_QUERY, [5]),
+        (ESTIMATE_ENDPOINT_BUDGET, AccessMethod.PERSONAL_API_KEY, _EVENT_FILTERED_AND_QUERY, [20]),
+        # An unsampled plan reads the whole window, so it keeps the short limit.
+        (ESTIMATE_ENDPOINT_BUDGET, AccessMethod.PERSONAL_API_KEY, RecordingsQuery(kind="RecordingsQuery"), [10]),
+        # Other preview callers, such as the draft endpoint, do not opt in.
+        (PREVIEW_ESTIMATE_BUDGET, AccessMethod.PERSONAL_API_KEY, _EVENT_FILTERED_AND_QUERY, [5]),
+    ],
+)
+def test_api_key_previews_run_one_query_with_a_longer_budget(
+    budget: Any, access_method: AccessMethod | None, query: RecordingsQuery, expected_budgets: list[int]
+) -> None:
+    scanner = make_scanner()
+    with (
+        tags_context(access_method=access_method),
+        patch(
+            "products.replay_vision.backend.queries.execution.execute_hogql_query",
+            side_effect=[MagicMock(results=[[5, None]])],
+        ) as mock_execute,
+    ):
+        estimate_scanner_session_volume(team=scanner.team, query=query, budget=budget)
+    settings = [call.kwargs["settings"] for call in mock_execute.call_args_list]
+    assert [s.max_execution_time for s in settings] == expected_budgets
+    # The exact count is always capped, and so is the longer API-key query; only the unsampled plan is not.
+    assert [s.max_bytes_to_read for s in settings] == [None if expected_budgets == [10] else EXACT_ESTIMATE_MAX_BYTES]
+
+
+@pytest.mark.django_db
+def test_api_key_preview_respects_kill_switch_and_project_ceilings() -> None:
+    scanner = make_scanner()
+    with (
+        tags_context(access_method=AccessMethod.PERSONAL_API_KEY),
+        patch(
+            "products.replay_vision.backend.queries.scanner_volume_estimate.kill_switch_overrides",
+            return_value={"max_execution_time": 15, "max_bytes_to_read": 10**12},
+        ),
+        override_settings(CLICKHOUSE_PER_TEAM_QUERY_SETTINGS={str(scanner.team.id): {"max_bytes_to_read": 10**9}}),
+        patch(
+            "products.replay_vision.backend.queries.execution.execute_hogql_query",
+            side_effect=[MagicMock(results=[[5, None]])],
+        ) as mock_execute,
+    ):
+        estimate_scanner_session_volume(
+            team=scanner.team, query=_EVENT_FILTERED_AND_QUERY, budget=ESTIMATE_ENDPOINT_BUDGET
+        )
+    (settings,) = [call.kwargs["settings"] for call in mock_execute.call_args_list]
+    assert (settings.max_execution_time, settings.max_bytes_to_read) == (15, 10**9)
 
 
 @pytest.mark.django_db

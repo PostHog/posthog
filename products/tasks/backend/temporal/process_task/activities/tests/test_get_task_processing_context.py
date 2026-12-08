@@ -1,14 +1,16 @@
 import json
-from contextlib import nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from unittest.mock import call, patch
+from unittest.mock import MagicMock, call, patch
 
 from django.core.exceptions import ValidationError
+from django.db import connection
 from django.test import override_settings
 
 from asgiref.sync import async_to_sync
@@ -16,6 +18,7 @@ from posthoganalytics.types import FlagsAndPayloads
 from structlog.testing import capture_logs
 from temporalio.testing import ActivityEnvironment
 
+from posthog.ingress.dispatch.database import bounded_statement_timeout
 from posthog.models import OrganizationMembership, User
 from posthog.models.user_integration import UserIntegration
 
@@ -45,6 +48,7 @@ from products.tasks.backend.constants import (
 )
 from products.tasks.backend.exceptions import (
     ProcessTaskFatalError,
+    ProcessTaskTransientError,
     TaskInvalidStateError,
     TaskRunEnrollmentUnavailableError,
     TaskRunNotReadyError,
@@ -69,6 +73,7 @@ from products.tasks.backend.temporal.process_task.activities.get_task_processing
     _agent_egress_enrollment_config,
     _agent_egress_git_enabled,
     _agent_egress_observation_config,
+    _check_report_implementation_target,
     _ensure_subscription_allowed,
     _fetch_run_flags,
     _is_agent_shadow_enabled,
@@ -795,7 +800,55 @@ def test_dev_stack_preview_needs_the_flag_and_the_right_shape_of_run(flag_value,
     assert _preview_gate(flags=_flags({DEV_STACK_PREVIEW_FEATURE_FLAG: flag_value}), **overrides) is expected
 
 
+@pytest.mark.parametrize("implementation", [False, True])
+def test_report_target_lost_before_sandbox(implementation):
+    task = MagicMock()
+    with (
+        patch(
+            "products.signals.backend.facade.report_tasks.is_report_implementation_task", return_value=implementation
+        ),
+        patch(
+            "products.signals.backend.facade.github_optional.pilot_repository_integration_id", return_value=None
+        ) as access,
+        pytest.raises(ProcessTaskFatalError, match="no longer has GitHub access") if implementation else nullcontext(),
+    ):
+        _check_report_implementation_target(task, "example/app", "run-id")
+    assert access.call_count == int(implementation)
+    task.save.assert_not_called()
+
+
 class TestGetTaskProcessingContextActivity:
+    @pytest.mark.django_db(transaction=True)
+    def test_github_api_resume_history_timeout_retries_pi_startup(
+        self, activity_environment: ActivityEnvironment, test_task: Task
+    ) -> None:
+        test_task.runtime = Task.Runtime.PI
+        test_task.save(update_fields=["runtime"])
+        run = test_task.create_run()
+
+        def delayed_query(
+            execute: Callable[..., object], sql: str, params: object, many: bool, context: dict[str, object]
+        ) -> object:
+            if sql.lstrip().startswith("WITH RECURSIVE"):
+                return execute("SELECT pg_sleep(%s)", [0.1], many, context)
+            return execute(sql, params, many, context)
+
+        @contextmanager
+        def timed_out_history(timeout_ms: int, *, aliases: list[str]) -> Iterator[None]:
+            with connection.execute_wrapper(delayed_query), bounded_statement_timeout(1, aliases=aliases):
+                yield
+
+        with (
+            patch("products.tasks.backend.github_api_resume.bounded_statement_timeout", timed_out_history),
+            pytest.raises(ProcessTaskTransientError, match="Couldn't check run history") as error,
+        ):
+            async_to_sync(_run_context)(activity_environment, GetTaskProcessingContextInput(run_id=str(run.id)))
+        assert error.value.non_retryable is False
+        run.refresh_from_db()
+        assert run.status == TaskRun.Status.QUEUED
+        context = async_to_sync(_run_context)(activity_environment, GetTaskProcessingContextInput(run_id=str(run.id)))
+        assert context.run_id == str(run.id)
+
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.parametrize("prewarmed", [False, True])
     @pytest.mark.parametrize("rejected_successors", [0, 2])

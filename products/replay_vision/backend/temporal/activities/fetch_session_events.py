@@ -43,8 +43,8 @@ from products.replay_vision.backend.temporal.types import (
     SessionIdentity,
     SessionMetadata,
 )
-from products.session_replay.backend.models.metadata import RecordingMetadata
-from products.session_replay.backend.queries.session_replay_events import SessionReplayEvents
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.contracts import ReplayMetadata
 
 logger = structlog.get_logger(__name__)
 
@@ -120,7 +120,7 @@ def _persist_session_identity(
     return attempt_created_at is None or updated > 0
 
 
-def _resolve_group_keys(team: Team, session_id: str, metadata: RecordingMetadata) -> dict[int, str]:
+def _resolve_group_keys(team: Team, session_id: str, metadata: ReplayMetadata) -> dict[int, str]:
     """Group keys for the recorded session, or empty when they can't be read.
 
     Best-effort: a scan that produced a real observation must not fail over missing group attribution.
@@ -129,8 +129,8 @@ def _resolve_group_keys(team: Team, session_id: str, metadata: RecordingMetadata
         return fetch_session_group_keys(
             team=team,
             session_id=session_id,
-            start=metadata["start_time"],
-            end=metadata["end_time"],
+            start=metadata.start_time,
+            end=metadata.end_time,
         )
     except Exception:
         logger.warning("replay_vision.fetch.group_keys_lookup_failed", session_id=session_id, exc_info=True)
@@ -151,16 +151,16 @@ def _resolve_identity(team: Team, properties: dict[str, Any], group_keys: dict[i
     )
 
 
-def _resolve_person_properties(team: Team, session_id: str, metadata: RecordingMetadata) -> dict[str, Any]:
+def _resolve_person_properties(team: Team, session_id: str, metadata: ReplayMetadata) -> dict[str, Any]:
     """The recorded person's identity properties, or empty when they can't be read."""
     try:
         return fetch_session_person_properties(
             team=team,
             session_id=session_id,
             # The subject the replay itself names — never whoever else emitted events under this session id.
-            distinct_id=metadata.get("distinct_id"),
-            start=metadata["start_time"],
-            end=metadata["end_time"],
+            distinct_id=metadata.distinct_id,
+            start=metadata.start_time,
+            end=metadata.end_time,
         )
     except Exception:
         logger.warning("replay_vision.fetch.person_identity_lookup_failed", session_id=session_id, exc_info=True)
@@ -198,21 +198,21 @@ def _group_type_labels(team: Team) -> dict[int, str]:
 def fetch_session_payload(team_id: int, session_id: str) -> ScannerLlmInputs | None:
     # select_related saves the extra round trip when fetch_product_context reads team.project.
     team = Team.objects.select_related("project").get(pk=team_id)
-    events_obj = SessionReplayEvents()
-    metadata = events_obj.get_metadata(session_id=session_id, team=team, ch_user=ClickHouseUser.REPLAY_VISION)
+    metadata = session_replay_api.recording_metadata(
+        team=team, session_id=session_id, ch_user=ClickHouseUser.REPLAY_VISION
+    )
     if metadata is None:
         raise IneligibleSessionError(
             "No replay metadata found",
             kind=IneligibleSessionKind.NO_RECORDING,
         )
-    duration_seconds = float(metadata["duration"])
+    duration_seconds = float(metadata.duration)
     if duration_seconds < MIN_SESSION_DURATION_FOR_VIDEO_SCANNER_S:
         raise IneligibleSessionError(
             f"Only {round(duration_seconds, 1)}s long; min is {MIN_SESSION_DURATION_FOR_VIDEO_SCANNER_S}s",
             kind=IneligibleSessionKind.TOO_SHORT,
         )
-    # `RecordingMetadata` types this as `int` but it can be missing on sparse fixtures; default to 0.
-    active_seconds = metadata.get("active_seconds") or 0
+    active_seconds = metadata.active_seconds or 0
     if active_seconds < MIN_ACTIVE_SECONDS_FOR_VIDEO_SCANNER_S:
         raise IneligibleSessionError(
             f"Only {round(active_seconds, 1)}s of active interaction; min is {MIN_ACTIVE_SECONDS_FOR_VIDEO_SCANNER_S}s",
@@ -228,9 +228,9 @@ def fetch_session_payload(team_id: int, session_id: str) -> ScannerLlmInputs | N
     all_rows: list[list[Any]] = []
     events_truncated = False
     for page_number in itertools.count():
-        page = events_obj.get_events(
-            session_id=session_id,
+        page = session_replay_api.recording_events_page(
             team=team,
+            session_id=session_id,
             metadata=metadata,
             events_to_ignore=_EVENTS_TO_IGNORE,
             extra_fields=_EXTRA_FIELDS,
@@ -259,7 +259,7 @@ def fetch_session_payload(team_id: int, session_id: str) -> ScannerLlmInputs | N
     if columns is None or not all_rows:
         return None
 
-    processed = _process_events(columns, all_rows, session_start=metadata["start_time"])
+    processed = _process_events(columns, all_rows, session_start=metadata.start_time)
     # Derive from duration; clamp because CH can yield active > duration (tab visibility, clock skew).
     inactive_seconds = max(0.0, duration_seconds - active_seconds)
 
@@ -273,7 +273,7 @@ def fetch_session_payload(team_id: int, session_id: str) -> ScannerLlmInputs | N
         logger.warning("replay_vision.fetch.team_context_failed", team_id=team_id, session_id=session_id, exc_info=True)
 
     group_keys = _resolve_group_keys(team, session_id, metadata)
-    distinct_id = metadata.get("distinct_id")
+    distinct_id = metadata.distinct_id
     subject_properties = _resolve_person_properties(team, session_id, metadata)
 
     return ScannerLlmInputs(
@@ -291,17 +291,17 @@ def fetch_session_payload(team_id: int, session_id: str) -> ScannerLlmInputs | N
         group_keys=group_keys,
         session_geoip=session_geoip(subject_properties),
         metadata=SessionMetadata(
-            start_time=metadata["start_time"],
-            end_time=metadata["end_time"],
+            start_time=metadata.start_time,
+            end_time=metadata.end_time,
             duration_seconds=duration_seconds,
             active_seconds=active_seconds,
             inactive_seconds=inactive_seconds,
-            click_count=metadata.get("click_count"),
-            keypress_count=metadata.get("keypress_count"),
-            mouse_activity_count=metadata.get("mouse_activity_count"),
-            start_url=metadata.get("first_url"),
-            console_error_count=metadata.get("console_error_count"),
-            touch=metadata.get("snapshot_source") == "mobile" or processed.device_type in _TOUCH_DEVICE_TYPES,
+            click_count=metadata.click_count,
+            keypress_count=metadata.keypress_count,
+            mouse_activity_count=metadata.mouse_activity_count,
+            start_url=metadata.first_url,
+            console_error_count=metadata.console_error_count,
+            touch=metadata.snapshot_source == "mobile" or processed.device_type in _TOUCH_DEVICE_TYPES,
         ),
     )
 
