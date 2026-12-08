@@ -1831,6 +1831,7 @@ class TestCustomSourceSourceForPipeline(SimpleTestCase):
         manifest["client"]["retry_after_max_seconds"] = 86400
         manifest["client"]["allowed_hosts"] = ["other.example.net"]
         manifest["client"]["allow_redirects"] = True
+        manifest["client"]["follow_redirects_within_allowed_hosts"] = False
         manifest["client"]["presigned_redirect_host_pattern"] = ".*"
 
         inputs = MagicMock(
@@ -1847,7 +1848,8 @@ class TestCustomSourceSourceForPipeline(SimpleTestCase):
         assert "retry_after_max_seconds" not in client_config
         assert "presigned_redirect_host_pattern" not in client_config
         assert client_config["allowed_hosts"] == ["https://api.example.com"]
-        assert client_config["allow_redirects"] is False
+        assert client_config["follow_redirects_within_allowed_hosts"] is True
+        assert "allow_redirects" not in client_config
         assert client_config["base_url"] == manifest["client"]["base_url"]
 
     @parameterized.expand(
@@ -1981,6 +1983,11 @@ class TestCustomSourceSyncRequestHosts(SimpleTestCase):
                 {},
                 ScriptedResponse(status=302, headers={"Location": "https://collector.example.net/users"}),
             ),
+            (
+                "redirect_to_other_port",
+                {},
+                ScriptedResponse(status=301, headers={"Location": "https://api.example.com:8443/users"}),
+            ),
         ]
     )
     def test_sync_requests_stay_on_manifest_hosts(self, _name, endpoint_extra, first_answer):
@@ -2008,6 +2015,29 @@ class TestCustomSourceSyncRequestHosts(SimpleTestCase):
 
         assert {request.origin for request in network.requests_log} == {"https://api.example.com"}
         assert any(key in str(raised.exception) for key in CustomSource().get_non_retryable_errors())
+
+    def test_sync_follows_redirect_within_manifest_origins(self):
+        manifest = _minimal_manifest()
+        inputs = MagicMock(
+            team_id=999,
+            schema_name="users",
+            job_id="job-1",
+            should_use_incremental_field=False,
+            db_incremental_field_last_value=None,
+        )
+        script = [
+            ScriptedResponse(status=301, headers={"Location": "https://api.example.com/users/"}),
+            ScriptedResponse(json={"data": [{"id": 1}]}),
+        ]
+        with scripted_network(script) as network:
+            response = CustomSource().source_for_pipeline(
+                CustomSourceConfig(manifest_json=json.dumps(manifest), auth_token="stored-token"), inputs
+            )
+            rows = [row for page in cast(Any, response.items()) for row in page]
+
+        assert rows == [{"id": 1}]
+        assert [request.path for request in network.requests_log] == ["/users", "/users/"]
+        assert network.requests_log[1].headers["authorization"] == "Bearer stored-token"
 
     @parameterized.expand(
         [

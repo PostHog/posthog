@@ -296,6 +296,7 @@ class RESTClient:
         retry_backoff_max_seconds: float = DEFAULT_RETRY_BACKOFF_MAX_SECONDS,
         allowed_hosts: Optional[list[str]] = None,
         allow_redirects: bool = True,
+        follow_redirects_within_allowed_hosts: bool = False,
         presigned_redirect_host_pattern: Optional[str] = None,
         request_timeout: Optional[RequestTimeout] = None,
         capture: bool = True,
@@ -319,7 +320,10 @@ class RESTClient:
         # ``default_request_timeout()``. Sources talking to a customer-controlled host should set
         # a tighter value. ``NO_REQUEST_TIMEOUT`` is the only way to send a request with no deadline.
         self._request_timeout = request_timeout
-        self._allow_redirects = allow_redirects
+        # Follow redirects one hop at a time, and only to a target that passes the allowed host
+        # check. The client follows them itself, so the session never follows one unchecked.
+        self._follow_redirects_within_allowed_hosts = follow_redirects_within_allowed_hosts
+        self._allow_redirects = allow_redirects and not follow_redirects_within_allowed_hosts
         self._presigned_redirect_host = (
             re.compile(presigned_redirect_host_pattern, re.IGNORECASE) if presigned_redirect_host_pattern else None
         )
@@ -422,6 +426,16 @@ class RESTClient:
                         "port is rejected to prevent credential exfiltration."
                     )
                 )
+
+    def _follow_allowed_redirects(self, response: Response, prepared: PreparedRequest) -> Response:
+        for _ in range(self.session.max_redirects):
+            if not response.is_redirect:
+                return response
+            # `requests` builds the next hop (method, headers, auth stripping) without sending it.
+            prepared = next(self.session.resolve_redirects(response, prepared, yield_requests=True))
+            self._check_allowed_host(prepared.url)
+            response = self._send(prepared)
+        raise TooManyRedirects(f"Exceeded {self.session.max_redirects} redirects.", response=response)
 
     def _presigned_redirect_url(self, response: Response) -> Optional[str]:
         if self._presigned_redirect_host is None or response.status_code not in (302, 303):
@@ -641,6 +655,8 @@ class RESTClient:
                 # retryable-error type so it propagates immediately rather than being retried.
                 self._check_allowed_host(prepared.url)
                 response = self._send(prepared)
+                if self._follow_redirects_within_allowed_hosts:
+                    response = self._follow_allowed_redirects(response, prepared)
                 presigned_url = self._presigned_redirect_url(response)
                 if presigned_url is not None:
                     response = self._fetch_presigned_redirect(presigned_url)

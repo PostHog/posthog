@@ -209,6 +209,7 @@ _ENGINE_ONLY_CLIENT_KEYS = (
     "retry_after_max_seconds",
     "allowed_hosts",
     "allow_redirects",
+    "follow_redirects_within_allowed_hosts",
     "presigned_redirect_host_pattern",
 )
 
@@ -1256,10 +1257,9 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
             # customer's hostname that follows it.
             "Couldn't resolve the host": "A host in the manifest (base_url, token_url, or a resource's URL) could not be resolved via DNS. Check that it's spelled correctly and reachable from the public internet, then try again.",
             OOB_DOMAIN_REFUSAL: "A host in the manifest uses a domain PostHog does not connect to. Update the manifest to use a host on a domain you control.",
-            # The sync pins requests to the manifest's hosts and refuses redirects (see
-            # `source_for_pipeline`). Both refusals recur on every retry until the manifest changes.
-            "Refusing to send request": "A request in this sync pointed somewhere the manifest doesn't allow: a host the manifest doesn't name, or a scheme or port other than the base URL's. A pagination link to another host is one example. Check the paginator and resource URLs in the manifest, then try again.",
-            "Unexpected redirect": "The upstream API redirected a request, and custom sources don't follow redirects. Change the resource's path in the manifest to the final URL, then try again.",
+            # The sync pins requests and redirects to the manifest's origins (see `source_for_pipeline`).
+            # A refusal recurs on every retry until the manifest changes.
+            "Refusing to send request": "A request in this sync pointed somewhere the manifest doesn't allow: a host the manifest doesn't name, or a scheme or port other than the one it declares for that host. A pagination link or a redirect to another host are examples. Check the paginator and resource URLs in the manifest, or use the final URL after any redirect, then try again.",
         }
 
     def get_retryable_errors(self) -> set[str]:
@@ -1584,10 +1584,10 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                     **manifest_without_default_incremental,
                     "client": {
                         **_without_engine_overrides(manifest["client"]),
-                        # Every request, paginator next links included, stays on the hosts the
-                        # credential re-entry check compares on edit, and no redirect is followed.
+                        # Every request, paginator next links and redirects included, stays on the
+                        # origins the credential re-entry check compares on edit.
                         "allowed_hosts": _manifest_data_origins(manifest),
-                        "allow_redirects": False,
+                        "follow_redirects_within_allowed_hosts": True,
                     },
                     "resources": engine_resources,
                 },

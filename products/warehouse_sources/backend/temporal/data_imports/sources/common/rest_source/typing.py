@@ -231,6 +231,9 @@ class ClientConfig(TypedDict, total=False):
     # When False, redirects are not followed and any 3xx is rejected — closes the redirect-based
     # off-host escape that host-pinning alone would miss. Defaults to True (follow redirects).
     allow_redirects: bool
+    # When True, redirects are followed one hop at a time, and a hop whose target fails the
+    # ``allowed_hosts`` check is refused before it is sent. Overrides ``allow_redirects``.
+    follow_redirects_within_allowed_hosts: bool
     # Regex the host of a vendor's presigned storage must fully match. With redirects disabled, a
     # 302/303 to an HTTPS host matching it is fetched with a bare GET that carries no credentials,
     # and its body (gunzipped when needed, capped in size) is read as the page.
