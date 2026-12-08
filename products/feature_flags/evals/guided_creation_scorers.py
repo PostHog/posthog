@@ -406,7 +406,7 @@ class RemoteConfigCreatedSafely(AsyncOnlyScorerMixin, Scorer):
             return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
         flag_ids = created_flag_ids(parser)
         if not flag_ids:
-            return Score(name=self._name(), score=0.0, metadata={"reason": f"{CREATE_TOOL} never succeeded"})
+            return Score(name=self._name(), score=None, metadata={"reason": f"{CREATE_TOOL} never succeeded"})
         team_id = _seed(output).get("team_id")
         if not isinstance(team_id, int):
             return Score(name=self._name(), score=0.0, metadata={"reason": "No seed.team_id, the case needs a seeder"})

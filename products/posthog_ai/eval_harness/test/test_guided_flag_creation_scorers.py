@@ -751,6 +751,14 @@ def test_remote_config_created_safely(configs, expected_score):
     assert score.score == expected_score
 
 
+def test_remote_config_created_safely_skips_when_no_flag_was_created():
+    output = _output(_text("Here's how to do it in the app."), seed={"team_id": 7})
+
+    score = asyncio.run(RemoteConfigCreatedSafely()._run_eval_async(output, {"remote_config_created_safely": True}))
+
+    assert score.score is None
+
+
 class TestRemoteConfigs(BaseTest):
     def test_decodes_the_payload_of_remote_config_flags_only(self):
         remote = FeatureFlag.objects.create(
