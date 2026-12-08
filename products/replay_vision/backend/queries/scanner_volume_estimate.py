@@ -54,7 +54,7 @@ class EstimateBudget:
     unsampled_scan_window_days: int | None = None
     # Skips the exact attempt so the caller blocks for at most one query.
     sampled_only: bool = False
-    # Replaces `max_execution_seconds` for API-key callers such as MCP agents, whose queries run on the slower offline cluster.
+    # One query of this length for API-key callers such as MCP agents, whose queries run on the slower offline cluster.
     api_key_max_execution_seconds: int | None = None
     # Reuses a result for the same team, user, and filter for this long. A user tweaking a draft re-sends
     # the same estimate many times a minute, and each one re-reads a week of events.
@@ -220,7 +220,9 @@ def estimate_scanner_session_volume(
     for a budget forecast.
     """
     if budget.api_key_max_execution_seconds and is_api_key_access_method(get_query_tags().access_method):
-        budget = dataclasses.replace(budget, max_execution_seconds=budget.api_key_max_execution_seconds)
+        budget = dataclasses.replace(
+            budget, max_execution_seconds=budget.api_key_max_execution_seconds, sampled_only=True
+        )
     # Sampling is only sound when every match must pass the sampled events leg; under OR, sessions
     # matched via unsampled branches (persons, cohorts, console logs) would be multiplied by the
     # correction. Without sampling the scan is full price, so bound its window instead.

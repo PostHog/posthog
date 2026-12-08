@@ -198,15 +198,17 @@ def test_estimate_falls_back_to_sampling_only_when_the_exact_count_times_out(
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     "access_method, expected_budgets",
-    [(None, [5, 10]), (AccessMethod.OAUTH, [5, 10]), (AccessMethod.PERSONAL_API_KEY, [10, 20])],
+    [(None, [5]), (AccessMethod.OAUTH, [5]), (AccessMethod.PERSONAL_API_KEY, [20])],
 )
-def test_api_key_previews_get_a_longer_budget(access_method: AccessMethod | None, expected_budgets: list[int]) -> None:
+def test_api_key_previews_run_one_query_with_a_longer_budget(
+    access_method: AccessMethod | None, expected_budgets: list[int]
+) -> None:
     scanner = make_scanner()
     with (
         tags_context(access_method=access_method),
         patch(
             "products.replay_vision.backend.queries.execution.execute_hogql_query",
-            side_effect=[ClickHouseQueryTimeOut(), MagicMock(results=[[5, None]])],
+            side_effect=[MagicMock(results=[[5, None]])],
         ) as mock_execute,
     ):
         estimate_scanner_session_volume(
