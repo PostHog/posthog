@@ -1,4 +1,4 @@
-import { ASYNC_OUTPUT, EVENTS_OUTPUT, FLAG_EVALUATIONS_OUTPUT, REALTIME_ONLY_EVENTS_OUTPUT } from '.'
+import { EVENTS_OUTPUT, FLAG_EVALUATIONS_OUTPUT, REALTIME_ONLY_EVENTS_OUTPUT } from '.'
 
 import {
     APP_METRICS_OUTPUT,
@@ -37,10 +37,6 @@ export function createOutputsRegistry() {
         .register(OVERFLOW_OUTPUT, {
             topicKey: 'INGESTION_OUTPUT_OVERFLOW_TOPIC',
             producerKey: 'INGESTION_OUTPUT_OVERFLOW_PRODUCER',
-        })
-        .register(ASYNC_OUTPUT, {
-            topicKey: 'INGESTION_OUTPUT_ASYNC_TOPIC',
-            producerKey: 'INGESTION_OUTPUT_ASYNC_PRODUCER',
         })
         .register(GROUPS_OUTPUT, {
             topicKey: 'INGESTION_OUTPUT_GROUPS_TOPIC',

@@ -248,7 +248,7 @@ def _repositoryless_pr_is_accessible(task_run: "TaskRun", pr_url: str) -> bool:
     )
     response = github_request(
         "GET",
-        f"https://api.github.com/repos/{parsed.repository}/pulls/{parsed.number}",
+        f"/repos/{parsed.repository}/pulls/{parsed.number}",
         headers={"Authorization": f"Bearer {token}"},
         installation_id=integration.integration_id if integration is not None else None,
         source="tasks_slack_pr",

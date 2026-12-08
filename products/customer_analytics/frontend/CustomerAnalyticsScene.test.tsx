@@ -90,11 +90,13 @@ describe('CustomerAnalyticsScene', () => {
         featureFlagLogic.actions.setFeatureFlags(
             [
                 FEATURE_FLAGS.CUSTOMER_ANALYTICS,
+                FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP,
                 FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS,
                 FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS,
             ],
             {
                 [FEATURE_FLAGS.CUSTOMER_ANALYTICS]: true,
+                [FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP]: true,
                 [FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS]: true,
                 [FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS]: true,
             }
@@ -115,11 +117,13 @@ describe('CustomerAnalyticsScene', () => {
             [
                 FEATURE_FLAGS.TODAY_RAIL_NAV,
                 FEATURE_FLAGS.CUSTOMER_ANALYTICS,
+                FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP,
                 FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS,
             ],
             {
                 [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
                 [FEATURE_FLAGS.CUSTOMER_ANALYTICS]: true,
+                [FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP]: true,
                 [FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS]: true,
             }
         )
@@ -137,14 +141,16 @@ describe('CustomerAnalyticsScene', () => {
         expect(document.querySelector('[data-attr="tasks-inbox"]')).toBeInTheDocument()
     })
 
-    it('shows the Tasks tab and inbox only when the tasks flag is enabled', () => {
-        featureFlagLogic.actions.setFeatureFlags(
-            [FEATURE_FLAGS.CUSTOMER_ANALYTICS, FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS],
-            {
-                [FEATURE_FLAGS.CUSTOMER_ANALYTICS]: true,
-                [FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS]: true,
-            }
-        )
+    it.each([
+        ['the tasks flag', FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS],
+        ['customer-analytics-csp', FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP],
+    ])('shows the Tasks tab and inbox only while %s is on', (_, requiredFlag) => {
+        const flags = {
+            [FEATURE_FLAGS.CUSTOMER_ANALYTICS]: true,
+            [FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP]: true,
+            [FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS]: true,
+        }
+        featureFlagLogic.actions.setFeatureFlags(Object.keys(flags), flags)
 
         const { rerender } = render(
             <Provider>
@@ -155,9 +161,8 @@ describe('CustomerAnalyticsScene', () => {
         expect(screen.getAllByText('Tasks')).toHaveLength(2)
         expect(document.querySelector('[data-attr="tasks-inbox"]')).toBeInTheDocument()
 
-        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.CUSTOMER_ANALYTICS], {
-            [FEATURE_FLAGS.CUSTOMER_ANALYTICS]: true,
-        })
+        const flagsWithoutRequired = { ...flags, [requiredFlag]: false }
+        featureFlagLogic.actions.setFeatureFlags(Object.keys(flagsWithoutRequired), flagsWithoutRequired)
         rerender(
             <Provider>
                 <CustomerAnalyticsScene />

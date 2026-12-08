@@ -73,6 +73,7 @@ function pinToFlagCalls(query: Node): FlagCallsQuery | null {
         },
     }
     // The URL holds the query as JSON, which drops keys set to undefined. The stored query matches that form.
+    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
     const stored = JSON.parse(JSON.stringify(pinned)) as FlagCallsQuery
     return listsOnlyFlagCalls(stored.source) ? stored : null
 }

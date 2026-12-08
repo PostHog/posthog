@@ -6,8 +6,8 @@ import { useRef, useState } from 'react'
 import { IconImage } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
+import { AUTOMATIC_CHANGE_META } from '../emailCommands'
 import { EmailBlockStyle } from '../emailDocument'
-import { AUTOMATIC_CHANGE_META } from '../emailEditorAdapter'
 import { useEmailEditorContext } from '../emailEditorContext'
 
 export function EmailImageBlockView({ node, selected, updateAttributes, editor, getPos }: NodeViewProps): JSX.Element {

@@ -31,12 +31,14 @@ Node writes lone surrogates as `\udXXX`, and serde_json rejects them.
 | `sampling/property-filter-match.ts`, node-re2 `new RE2(p, flags).test`                        | `property_filter` | Done                                        |
 | `sampling/compile-rules.ts`, `sampling/evaluate.ts`, `sampling/logs-sampling.service.ts`     | `sampling`        | Done                                        |
 | `retention/*.ts` except the rules and tracing-config caches                                    | `retention`       | Done                                        |
-| `metrics-rules/*.ts`                                                                          | `metric_rules`    | Done (POST and cache in `service`)          |
+| `metrics-rules/*.ts`, including `metric-rules-window.ts`                                      | `metric_rules`    | Done (POST and cache in `service`)          |
 | `internal-logs.ts`                                                                            | `internal_logs`   | Done                                        |
+| `internal-logs-producer.ts`                                                                   | `internal_logs_producer` | Done                                 |
+| `common/metrics/otel-metrics.ts`, `otlp-provider.ts`, `otlp-json-exporter.ts` (`recordPiiReplacements`) | `otel_metrics` | Done, without exemplars              |
 | `pipeline/log-processing-pipeline.ts`                                                         | `content_weights` | Done                                        |
 | `services/logs-rate-limiter.service.ts`, `common/services/keyed-rate-limiter.service.ts`     | `rate_limiter`    | Done (Redis behind `TokenBucketRedis`)      |
 | `pipeline/*.ts`, `logs-ingestion-consumer.ts`, `traces-ingestion-consumer.ts`, `processLogMessageBuffer`, `app-metrics-aggregator.ts` | `pipeline` | Done |
-| `transformations/hog-log-exec.ts`, `transformations/logs-transformer.service.ts`, `transformations/log-transformation-filter.ts`, `cdp/.../hog-function-monitoring.service.ts` (app metrics and `log_entries`), `sanitizeLogMessage` | `transformations` | Done |
+| `transformations/hog-log-exec.ts`, `transformations/logs-transformer.service.ts`, `transformations/log-transformation-filter.ts`, `cdp/.../hog-function-monitoring.service.ts` (app metrics, `log_entries` and internal logs), `sanitizeLogMessage` | `transformations` | Done |
 | `cdp/.../hog-function-manager.service.ts` (the `transformation_log` reads), `EncryptedFields.decrypt`, `PubSub` (`reload-hog-functions`) | `service::hog_functions` | Done |
 | `servers/ingestion-logs-server.ts`, `servers/ingestion-traces-server.ts`, `logs/config.ts`, `logs/outputs/*`, `common/kafka/consumer/consumer-v2.ts` (batch loop) | `service`, `bin/logs-ingestion.rs` | Done, with shadow mode |
 | `common/utils/team-manager.ts`, `common/utils/lazy-loader.ts`, `quota-limiting.service.ts`, `sampling-rules-cache.ts`, `retention-rules-cache.ts`, `tracing-config-cache.ts`, `metric-rules-cache.ts`, `pattern-message-keys-cache.ts`, `metrics-emitter.ts` (POST), `usage-ingestion/*` | `service` | Done |
@@ -229,6 +231,8 @@ Each rule has evidence in Node, and a test that pins it.
 A parsed `FilterGroupNode` implements `metric_rules::FilterGroupMatcher` with `filter_group::match_filter_group`.
 `compile_metric_rules_with` takes another `FilterGroupParser`.
 
+- `MetricRulesEmission` is `metric-rules-window.ts`. Teams in `LOGS_METRICS_RULES_WINDOW_TEAMS` add their tallies to one window per rule shape; other teams send once per batch. Both go through `build_size_bounded_payloads`, which returns the `build_metric_rules_otlp_payload` bytes unchanged under 1.5 MB. The idle timer is a tokio task. The consumer loop calls `flush_open` after a revoke, and the service calls `flush_all` on shutdown.
+
 ### `transformations`
 
 - `functions::HogFunction::from_row` precomputes what `LogsTransformerService` derives per message: the merged and ordered inputs with their compiled templates, whether a template mentions `record`, and the secret string leaves.
@@ -239,6 +243,7 @@ A parsed `FilterGroupNode` implements `metric_rules::FilterGroupMatcher` with `f
   - After each native call it checks `memory_bytes` against the 8 MiB limit. The heap limit is the same 8 MiB.
   - It answers `print` itself, so a transformation captures at most 5 lines and an input template prints nothing.
 - Only `body`, `severity_text`, `attributes` and `resource_attributes` of a result are converted, as only they are read. Top-level keys are redacted first, as `redactSensitiveStrings` does, so a key that holds a secret is not applied. A cycle in another key is harmless, as in Node; a cycle inside an attribute value fails the result, as `JSON.stringify` throws.
+- With `hog_function_transformations` in `CDP_INTERNAL_LOGS_SOURCES`, `HogFunctionMonitoring::with_internal_logs` also sends function logs to `internal_logs_producer::InternalLogsProducer`, scrubbed. A batch with the `posthog-internal` header counts them as `loop_guard` instead (`transform_message_records`).
 - `transformer::transform_message` is the synchronous part of `transformRecords`. `LogsTransformerService` runs it on a blocking thread and queues the aggregates to `monitoring::HogFunctionMonitoring`.
 - Thrown Hog errors print as `Type('message')` and other VM errors as `HogVMException: …`, as `String(error)` prints them in Node, because function logs carry the text.
 
@@ -315,7 +320,7 @@ A parsed `FilterGroupNode` implements `metric_rules::FilterGroupMatcher` with `f
 - **The `instance_id` of a function log** is a UUID v7. Node writes a `UUIDT`.
 - **A Fernet token dated more than 60 seconds in the future** does not decrypt, because the `fernet` crate checks the timestamp without a TTL. Node and Django do not read it.
 - **`encrypted_inputs` that do not decrypt.** Node keeps the token string, and spreading it adds one `undefined` input per character. The port treats the function as having no encrypted inputs.
-- **Function logs to the logs product.** With `hog_function_transformations` in `CDP_INTERNAL_LOGS_SOURCES`, Node also posts function logs to capture-logs through `InternalLogsProducer` (`createTransformationsMonitoringService`), and counts them as `loop_guard` when the batch carries the internal-logs header. The port ignores `CDP_INTERNAL_LOGS_SOURCES` and writes function logs to `log_entries` only.
+- **The OTLP metrics push has no exemplars.** Node attaches the active sampled span; the consumer runs no OpenTelemetry span. A cumulative series starts at its first record, and an interval with no series sends nothing.
 - **The `logs.transformations.*` span attributes** are not ported.
 - **A Kafka header with a null value.** `parseKafkaHeaders` would throw on it in Node; this port reads it as an empty string.
 - **The OpenTelemetry usage counters** (`recordLogsReceived` and the others in `ingestion-otel-metrics.ts`). The Prometheus counters are ported.
@@ -332,7 +337,7 @@ A parsed `FilterGroupNode` implements `metric_rules::FilterGroupMatcher` with `f
 - **`USAGE_INGESTION_TLS=true`.** The workspace `tonic` has no TLS feature, so the service refuses to start with it.
 - **`LazyLoader` instrumentation.** The OpenTelemetry spans and the hit and miss counters are not ported; `lazy_loader_cache_size` is. `loaderRetry` is not an option of the port's `LazyLoader`. Only the hog function loaders use it in Node, and `service::hog_functions` retries them with the same timing.
 - **Rule-cache spans.** The `logs.sampling.*`, `logs.retention.*`, `traces.retention.*` and `logs.patterns.*` span attributes are not ported.
-- **Metric-rule windows.** Node sums metric-rule tallies across batches for teams in `LOGS_METRICS_RULES_WINDOW_TEAMS` (`metrics-rules/metric-rules-window.ts`) and sends the open window on shutdown. The port ignores `LOGS_METRICS_RULES_WINDOW_TEAMS` and `LOGS_METRICS_RULES_WINDOW_MS`, and sends one point per series per batch for every team.
+- **The metric-rule window flush on revoke** runs on the next loop turn after the rebalance, not inside the revoke callback, and does not wait for in-flight tasks. Their counts go to the next window, so none is lost or sent twice.
 - **The logs Redis password.** Node never passes `LOGS_REDIS_PASSWORD` to the logs Redis client, and neither does the port.
 
 ## Regenerating references

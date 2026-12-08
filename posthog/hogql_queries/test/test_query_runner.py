@@ -70,8 +70,9 @@ from posthog.hogql.query_stats import get_active, notify_query_started, record
 from posthog.api.services.query import _run_query_runner
 from posthog.auth import ProjectSecretAPIKeyUser
 from posthog.clickhouse.client.connection import ClickHouseUser, Workload
+from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
-from posthog.clickhouse.query_tagging import reset_query_tags, tag_queries, tags_context
+from posthog.clickhouse.query_tagging import Product, reset_query_tags, tag_queries, tags_context
 from posthog.constants import AvailableFeature
 from posthog.errors import ExposedCHQueryError, wrap_clickhouse_query_error
 from posthog.event_usage import EventSource
@@ -259,6 +260,41 @@ class TestQueryRunner(BaseTest):
 
         assert routes == [HogQLQueryModifiers(useNewEventsSchema=events_json)]
         assert get_events_route() is None
+
+    @parameterized.expand(
+        [
+            ("product_key", {"productKey": "billing"}, {}, ClickHouseUser.DEFAULT),
+            ("scene", {"scene": "RealTimeUsage"}, {}, ClickHouseUser.DEFAULT),
+            (
+                "server_product_kept",
+                {"productKey": "endpoints"},
+                {"product": Product.ENDPOINTS},
+                ClickHouseUser.ENDPOINTS,
+            ),
+        ]
+    )
+    def test_client_query_tags_do_not_pick_the_clickhouse_user(
+        self, _name: str, query_tags: dict, server_tags: dict, expected_ch_user: ClickHouseUser
+    ) -> None:
+        TestQueryRunner = self.setup_test_query_runner_class()
+        ch_users: list[ClickHouseUser] = []
+
+        with (
+            tags_context(**server_tags),
+            mock.patch("posthog.clickhouse.client.execute.get_client_from_pool") as client_from_pool,
+        ):
+            client_from_pool.return_value.__enter__.return_value.execute.return_value = [(1,)]
+
+            def calculate(_runner: QueryRunner) -> TheTestBasicQueryResponse:
+                sync_execute("SELECT 1", flush=False)
+                ch_users.append(client_from_pool.call_args[0][3])
+                return TheTestBasicQueryResponse(results=[])
+
+            runner = TestQueryRunner(query={"some_attr": "bla", "tags": query_tags}, team=self.team)
+            with mock.patch.object(TestQueryRunner, "_calculate", autospec=True, side_effect=calculate):
+                runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+
+        assert ch_users == [expected_ch_user]
 
     def test_sync_warning_attach_preserves_other_warning_kinds(self):
         # The accumulator attach replaces the response's warnings with the collected sync warnings.
@@ -1824,20 +1860,31 @@ class TestQueryRunner(BaseTest):
 
     @parameterized.expand(
         [
-            ("on", True, True, 2),
-            ("turned_off_after_caching", True, False, 1),
-            ("off", False, False, 0),
+            ("on", True, True, None, 2),
+            ("turned_off_after_caching", True, False, None, 1),
+            ("off", False, False, None, 0),
+            ("on_another_scene", True, True, "Insight", 2),
+            ("on_the_event_definition_page", True, True, "EventDefinition", 0),
+            ("on_the_property_definition_page", True, True, "PropertyDefinition", 0),
         ]
     )
     @mock.patch("posthog.hogql_queries.utils.event_usage.get_producer")
-    def test_property_usage_tracking_follows_its_flag(
-        self, _name: str, fresh_flag: bool, cache_hit_flag: bool, expected_payloads: int, mock_get_producer
+    def test_property_usage_tracking_follows_its_flag_and_scene(
+        self,
+        _name: str,
+        fresh_flag: bool,
+        cache_hit_flag: bool,
+        scene: str | None,
+        expected_payloads: int,
+        mock_get_producer,
     ) -> None:
         TestQueryRunner = self.setup_test_query_runner_class()
-        query = {
+        query: dict[str, Any] = {
             "some_attr": "bla",
             "other_attr": [{"key": "plan", "type": "person", "value": "pro", "operator": "exact"}],
         }
+        if scene:
+            query["tags"] = {"scene": scene}
 
         def flags(enabled: bool):
             return lambda key, *args, **kwargs: enabled and key == PROPERTY_USAGE_TRACKING_FLAG

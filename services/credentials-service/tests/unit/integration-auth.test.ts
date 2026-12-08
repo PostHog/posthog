@@ -396,12 +396,6 @@ describe('integration policy', () => {
               "ops": "resolve",
               "sourceRows": false,
             },
-            "ingestion-analytics-async": {
-              "kinds": "*",
-              "opKinds": {},
-              "ops": "resolve",
-              "sourceRows": false,
-            },
             "ingestion-analytics-historical": {
               "kinds": "*",
               "opKinds": {},

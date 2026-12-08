@@ -3,8 +3,6 @@ import uuid as uuid_lib
 import pytest
 from unittest.mock import patch
 
-from django.test import override_settings
-
 from asgiref.sync import sync_to_async
 from temporalio.exceptions import ApplicationError
 
@@ -13,7 +11,6 @@ from posthog.models.person import Person, bulk_delete
 from posthog.models.person.bulk_delete import PersonTombstoneFailed
 from posthog.models.person.util import lifecycle_delete_op_id
 from posthog.personhog_client.fake_client import fake_personhog_client
-from posthog.personhog_client.proto import DeletePersonsMode
 from posthog.temporal.delete_persons.delete_persons_workflow import (
     DeletePersonsActivityInputs,
     PrecleanCohortMembersActivityInputs,
@@ -26,36 +23,10 @@ from products.cohorts.backend.models.cohort import Cohort
 pytestmark = pytest.mark.django_db
 
 
-def _no_publish():
-    return patch("posthog.models.person.util.publish_person_tombstone", return_value=[])
-
-
 class TestDeletePersonsActivity:
-    async def test_by_ids_tombstones_and_publishes_at_the_postgres_version(self, activity_environment):
-        person_uuid = str(uuid_lib.uuid4())
-        with fake_personhog_client() as fake, _no_publish() as publish:
-            fake.add_person(team_id=1, person_id=10, uuid=person_uuid, version=3, distinct_ids=["d1"])
-
-            deleted, should_continue = await activity_environment.run(
-                delete_persons_activity,
-                DeletePersonsActivityInputs(team_id=1, person_ids=[10], batch_size=1000),
-            )
-
-        assert deleted == 1
-        assert should_continue is False
-        modes = {call.request.mode for call in fake.calls if call.method == "delete_persons"}
-        assert modes == {DeletePersonsMode.DELETE_PERSONS_MODE_TOMBSTONE}
-        stored = fake._persons_by_uuid[(1, person_uuid)]
-        assert (stored.is_deleted, stored.version) == (True, 4)
-        publish.assert_called_once()
-        tombstone = publish.call_args.args[1]
-        assert (str(tombstone.uuid), tombstone.version) == (person_uuid, 4)
-        assert [(d.id, d.version) for d in tombstone.distinct_ids] == [("d1", 1)]
-        assert fake.tombstone_queue == {}
-
     async def test_by_ids_runs_the_saga_under_the_workflow_run_and_attempt(self, activity_environment):
         person_uuid = str(uuid_lib.uuid4())
-        with fake_personhog_client() as fake, _no_publish(), override_settings(PERSONHOG_WRITE_PATH="leader"):
+        with fake_personhog_client() as fake:
             fake.add_person(team_id=1, person_id=10, uuid=person_uuid, version=3, distinct_ids=["d1"])
 
             deleted, _ = await activity_environment.run(
@@ -77,15 +48,14 @@ class TestDeletePersonsActivity:
             counted.update({person.pk: len(person.distinct_ids) for person in persons})
             return real_tombstone(team_id, persons, run=run)
 
-        real_tombstone = bulk_delete.tombstone_and_publish_persons
+        real_tombstone = bulk_delete.tombstone_persons
         with (
             fake_personhog_client() as fake,
-            _no_publish(),
             patch("posthog.models.person.bulk_delete.TOMBSTONE_DISTINCT_ID_PREFETCH_LIMIT", 3),
             patch("posthog.models.person.bulk_delete.QUEUED_DELETION_DISTINCT_ID_PAGE_SIZE", 2),
             patch("posthog.models.person.bulk_delete.QUEUED_DELETION_DISTINCT_IDS_PER_BATCH", 3),
             patch("posthog.models.person.bulk_delete.TOMBSTONE_DISTINCT_IDS_PER_RPC", 3),
-            patch.object(bulk_delete, "tombstone_and_publish_persons", side_effect=record_batch),
+            patch.object(bulk_delete, "tombstone_persons", side_effect=record_batch),
         ):
             fake.add_person(team_id=1, person_id=10, uuid=str(uuid_lib.uuid4()), distinct_ids=["10-a", "10-b"])
             fake.add_person(
@@ -103,15 +73,18 @@ class TestDeletePersonsActivity:
         paged = [call.request.person_id for call in fake.calls if call.method == "get_distinct_ids_for_person"]
         assert set(paged) == {11}
         assert counted == {10: 2, 11: 4}
-        assert all(len(call.request.person_uuids) == 1 for call in fake.calls if call.method == "delete_persons")
+        assert [list(call.request.person_ids) for call in fake.calls if call.method == "lifecycle.delete_persons"] == [
+            [10],
+            [11],
+        ]
 
     async def test_by_ids_raises_and_leaves_persons_live_when_the_postgres_tombstone_fails(self, activity_environment):
         person_uuid = str(uuid_lib.uuid4())
-        with fake_personhog_client() as fake, _no_publish() as publish:
+        with fake_personhog_client() as fake:
             fake.add_person(team_id=1, person_id=10, uuid=person_uuid, distinct_ids=["d1"])
 
             with (
-                patch.object(fake, "delete_persons", side_effect=RuntimeError("replica down")),
+                patch.object(fake.lifecycle, "delete_persons", side_effect=RuntimeError("identity down")),
                 pytest.raises(PersonTombstoneFailed),
             ):
                 await activity_environment.run(
@@ -120,10 +93,9 @@ class TestDeletePersonsActivity:
                 )
 
         assert fake._persons_by_uuid[(1, person_uuid)].is_deleted is False
-        publish.assert_not_called()
 
     async def test_by_ids_should_continue_when_more_remain(self, activity_environment):
-        with fake_personhog_client() as fake, _no_publish():
+        with fake_personhog_client() as fake:
             for pid in (1, 2, 3):
                 fake.add_person(team_id=1, person_id=pid, uuid=str(uuid_lib.uuid4()), distinct_ids=[f"d{pid}"])
 

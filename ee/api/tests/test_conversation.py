@@ -43,6 +43,7 @@ from posthog.temporal.ai.research_agent import ResearchAgentWorkflow, ResearchAg
 from products.posthog_ai.backend.message_routing import SandboxRouteResult
 from products.posthog_ai.backend.models.assistant import Conversation
 from products.tasks.backend.facade.access import PostHogAIAccessDecision
+from products.tasks.backend.facade.api import GitHubApiResumeUnavailable, TaskGitHubApiResumeError
 from products.tasks.backend.models import Channel, Task, TaskRun
 
 from ee.api.conversation import ConversationViewSet, MessageSerializer, QueueMessageSerializer
@@ -1412,6 +1413,28 @@ class TestConversationSandboxRoute(APIBaseTest):
             type=Conversation.Type.ASSISTANT,
             agent_runtime=Conversation.AgentRuntime.SANDBOX,
         )
+
+    @parameterized.expand(
+        [
+            ("message_refused", "Continue the analysis", TaskGitHubApiResumeError(), 400),
+            ("warm_refused", None, TaskGitHubApiResumeError(), 400),
+            ("message_unavailable", "Continue the analysis", GitHubApiResumeUnavailable("Try again."), 503),
+            ("warm_unavailable", None, GitHubApiResumeUnavailable("Try again."), 503),
+        ]
+    )
+    def test_sandbox_open_maps_history_errors(
+        self, _name: str, content: str | None, error: Exception, expected_status: int
+    ) -> None:
+        conversation = self._sandbox_conversation()
+        with patch("ee.api.conversation.SandboxSession.open", side_effect=error):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/conversations/{conversation.id}/open/",
+                {"content": content},
+                format="json",
+            )
+        assert response.status_code == expected_status
+        assert response.json() == {"error": str(error)}
+        assert response.get("Retry-After") == ("1" if expected_status == 503 else None)
 
     def test_open_with_content_reachable_and_delegates_to_session(self):
         conversation = self._sandbox_conversation()

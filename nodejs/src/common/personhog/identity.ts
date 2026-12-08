@@ -107,8 +107,10 @@ export type MergeSagaSourceOutcome =
     | 'skipped_already_identified'
     | 'skipped_conflict'
     | 'skipped_move_limit'
+    /** Refused before anything was destroyed; the recorded verdict replays on every retry. */
     | 'skipped_refused'
     | 'error'
+    /** A verdict this build cannot name, from a newer identity service; the merge may have happened. */
     | 'unknown'
 
 /** Identity holds no properties, so its own record arrives without property bytes. */
