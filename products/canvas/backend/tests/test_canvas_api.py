@@ -2622,7 +2622,7 @@ class TestCanvasReadAccess(CanvasAPIBaseTest):
 
     def _check(self, read: dict[str, Any]):
         return self.client.post(
-            f"/api/projects/{self.team.id}/canvases/{self.canvas_id}/read-access/", read, format="json"
+            f"/api/projects/{self.team.id}/canvases/{self.canvas_id}/read_access/", read, format="json"
         )
 
     @parameterized.expand(

@@ -586,7 +586,7 @@ export const canvasesPublishCurrentVersionCreate = async (
 }
 
 export const getCanvasesReadAccessCheckUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/canvases/${id}/read-access/`
+    return `/api/projects/${projectId}/canvases/${id}/read_access/`
 }
 
 /**

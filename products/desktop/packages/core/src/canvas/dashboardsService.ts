@@ -518,7 +518,7 @@ export class DashboardsService {
     insightShortId?: string;
   }): Promise<void> {
     const res = await this.api.fetch(
-      `canvases/${encodeURIComponent(input.id)}/read-access/`,
+      `canvases/${encodeURIComponent(input.id)}/read_access/`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },

@@ -13,7 +13,8 @@ from posthog.api.query_access_check import denied_query_resources, viewable_insi
 from posthog.models import Team, User
 from posthog.query_creator_access import CreatorLeftOrganizationError, assert_creator_can_run
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl, UserAccessControlError
+from products.access_control.backend.facade.api import read_access_fingerprint
+from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.canvas.backend.facade.contracts import CanvasRequestRejected
 from products.canvas.backend.models import CanvasSourceVersion
 
@@ -93,7 +94,7 @@ def check_read_access(
 def _denied_resources(publisher: User, team: Team, query: dict[str, Any]) -> list[str]:
     # Compiling the query as the publisher builds their whole schema, so the answer is cached.
     # The fingerprint changes with any access rule, role or membership change, which drops stale answers.
-    fingerprint = UserAccessControl(user=publisher, team=team).read_access_fingerprint
+    fingerprint = read_access_fingerprint(user=publisher, team=team)
     digest = hashlib.sha256(
         json.dumps([fingerprint, query], sort_keys=True, default=str).encode(), usedforsecurity=False
     ).hexdigest()

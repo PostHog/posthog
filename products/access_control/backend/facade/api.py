@@ -70,6 +70,7 @@ from .user_access_control import (
     RESOURCE_INHERITANCE_MAP,
     RESOURCES_WITHOUT_RESOURCE_LEVEL_CONTROLS,
     AccessControlLevel,
+    UserAccessControl,
     access_level_satisfied_for_resource,
     default_access_level,
     highest_access_level,
@@ -375,6 +376,12 @@ def user_organizations_use_access_controls(*, user_id: int) -> bool:
     if not entitled:
         return False
     return AccessControl.objects.filter(team__organization_id__in=entitled).exists()
+
+
+def read_access_fingerprint(*, user: User, team: Team) -> str:
+    """Changes whenever anything that decides what `user` can read in `team` changes, so it can key a cache of
+    answers about that user's access. It does not encode the user or the team."""
+    return UserAccessControl(user=user, team=team).read_access_fingerprint
 
 
 def can_write_access_rules(*, team_id: int, user_id: int) -> bool:

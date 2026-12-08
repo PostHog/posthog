@@ -2298,7 +2298,7 @@ class CanvasViewSet(CanvasAccessMixin, AccessControlViewSetMixin, viewsets.Gener
             404: OpenApiResponse(description="The canvas version does not exist."),
         },
     )
-    @action(methods=["POST"], detail=True, url_path="read-access")
+    @action(methods=["POST"], detail=True)
     def read_access(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Check a read before the canvas host runs it with the viewer's access.
 
