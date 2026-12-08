@@ -23,7 +23,8 @@ import { topOffset, useScreenInsets, useTabBottomOffset } from '@/ui/useScreenIn
 import { ChatErrorNotice } from '../chat/ChatErrorNotice'
 import { toChatError } from '../chat/chatErrors'
 import type { ChatSheetEntry } from '../chat/chatSheetEvents'
-import { TABS_HEADER_BOTTOM } from '../tabs/TabsHeader'
+import { TabPageHeading } from '../tabs/TabPageHeading'
+import { TABS_HEADER_BOTTOM, TABS_PAGE_TOP } from '../tabs/TabsHeader'
 import { useTabHeader } from '../tabs/tabHeaderStore'
 import { ChatRow } from './ChatRow'
 import { ChatRowMenu, type ChatRowMenuTarget } from './ChatRowMenu'
@@ -166,7 +167,8 @@ export function ChatsScreen(): ReactElement {
     }, [loadErrorCode])
 
     // The header floats over the list, so the content starts below it and the pull-to-refresh spinner shows under it.
-    const contentTop = topOffset(insets, TABS_HEADER_BOTTOM)
+    const contentTop = topOffset(insets, TABS_PAGE_TOP)
+    const refreshTop = topOffset(insets, TABS_HEADER_BOTTOM)
 
     const renderItem = useCallback(
         ({ item }: { item: ChatListItem }) => (
@@ -245,7 +247,12 @@ export function ChatsScreen(): ReactElement {
                 renderItem={renderItem}
                 renderSectionHeader={renderSectionHeader}
                 stickySectionHeadersEnabled={false}
-                ListHeaderComponent={listHeader ?? undefined}
+                ListHeaderComponent={
+                    <>
+                        <TabPageHeading tab="chats" />
+                        {listHeader}
+                    </>
+                }
                 ListEmptyComponent={empty ?? undefined}
                 keyboardShouldPersistTaps="handled"
                 keyboardDismissMode="on-drag"
@@ -257,7 +264,7 @@ export function ChatsScreen(): ReactElement {
                         tintColor={colors.tertiary}
                         progressBackgroundColor={colors.surface}
                         colors={[colors.tertiary]}
-                        progressViewOffset={contentTop}
+                        progressViewOffset={refreshTop}
                     />
                 }
             />

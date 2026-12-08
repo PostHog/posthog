@@ -21,7 +21,7 @@ export const lightColors = {
     sunken: '#F0F0ED',
     pressed: '#ECECE9',
     segmentEmpty: '#DADAD5',
-    background: '#FFFFFF',
+    background: '#F6F6F3',
     /** A quiet control highlight or inset field on a card. */
     subtleFill: '#F6F6F3',
     /** Cards, pills, sheets, floating cards, text fields and menus. */

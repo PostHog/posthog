@@ -8,7 +8,6 @@ import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
 import { layout, radii, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
-import { type ScrollTitleState, useScrollTitle } from '@/ui/useScrollTitle'
 
 import { DeltaPill } from '../DeltaPill'
 import { InsightVisual } from '../InsightVisual'
@@ -59,7 +58,6 @@ export function InsightScreen({
     displayMode,
 }: InsightScreenProps): ReactElement {
     const screen = useInsightScreen(shortId, { from, displayMode, dashboardRef: fromDashboard, insightId })
-    const scrollTitle = useScrollTitle(screen.insight.data?.name ?? '')
     const back = useViewBack()
     const { scope } = useViewsContext()
     const [moreOpen, setMoreOpen] = useState(false)
@@ -67,22 +65,10 @@ export function InsightScreen({
     const loaded = Boolean(screen.insight.data)
     return (
         <ViewScreenFrame
-            chrome={
-                <ViewChrome
-                    title={scrollTitle.title}
-                    onBack={back}
-                    onMore={allowed && loaded ? () => setMoreOpen(true) : undefined}
-                />
-            }
+            chrome={<ViewChrome onBack={back} onMore={allowed && loaded ? () => setMoreOpen(true) : undefined} />}
         >
             {allowed ? (
-                <InsightBody
-                    scrollTitle={scrollTitle}
-                    screen={screen}
-                    shortId={shortId}
-                    dashboardRef={fromDashboard}
-                    onBack={back}
-                />
+                <InsightBody screen={screen} shortId={shortId} dashboardRef={fromDashboard} onBack={back} />
             ) : (
                 <ViewsReauthState access={screen.access} />
             )}
@@ -97,14 +83,13 @@ export function InsightScreen({
 }
 
 interface InsightBodyProps {
-    scrollTitle: ScrollTitleState
     screen: InsightScreenState
     shortId: string
     dashboardRef: string | null
     onBack: () => void
 }
 
-function InsightBody({ screen, shortId, dashboardRef, onBack, scrollTitle }: InsightBodyProps): ReactElement {
+function InsightBody({ screen, shortId, dashboardRef, onBack }: InsightBodyProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
     const insets = useScreenInsets()
@@ -146,10 +131,7 @@ function InsightBody({ screen, shortId, dashboardRef, onBack, scrollTitle }: Ins
     return (
         <ScrollView
             contentContainerStyle={contentStyle}
-            onScroll={(event) => {
-                motion.onScroll()
-                scrollTitle.onScroll(event)
-            }}
+            onScroll={motion.onScroll}
             scrollEventThrottle={16}
             refreshControl={
                 <RefreshControl
@@ -164,7 +146,6 @@ function InsightBody({ screen, shortId, dashboardRef, onBack, scrollTitle }: Ins
             testID="insight-scroll"
         >
             <ViewTitle
-                onTitleLayout={scrollTitle.onTitleLayout}
                 eyebrow={`Insight · ${snapshot.kindLabel}`}
                 title={snapshot.name}
                 accessories={

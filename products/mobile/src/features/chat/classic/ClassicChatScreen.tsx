@@ -1,14 +1,5 @@
-import { BlurTargetView } from 'expo-blur'
 import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-    ActivityIndicator,
-    Keyboard,
-    ScrollView,
-    Text,
-    type TextInputInstance,
-    View,
-    type ViewInstance,
-} from 'react-native'
+import { ActivityIndicator, Keyboard, ScrollView, Text, type TextInputInstance, View } from 'react-native'
 import { useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller'
 import Animated, { useAnimatedStyle } from 'react-native-reanimated'
 
@@ -87,7 +78,6 @@ export function ClassicChatScreen({
     )
     const scope = useProjectScope()
     const insets = useScreenInsets()
-    const blurTarget = useRef<ViewInstance>(null)
     const input = useRef<TextInputInstance>(null)
     const draft = useChatDraft(chat.id, undefined, false, 'conversation')
     const [sending, setSending] = useState(false)
@@ -185,11 +175,7 @@ export function ClassicChatScreen({
         >
             <OverlayHost>
                 {floating ? <GlassComposerBackdrop onClose={close} /> : null}
-                <BlurTargetView
-                    ref={blurTarget}
-                    style={styles.content}
-                    pointerEvents={floating ? 'box-none' : undefined}
-                >
+                <View style={styles.content} pointerEvents={floating ? 'box-none' : undefined}>
                     <Animated.View
                         style={[styles.fill, keyboardStyle]}
                         pointerEvents={floating ? 'box-none' : undefined}
@@ -320,10 +306,9 @@ export function ClassicChatScreen({
                             )}
                         </ChatAccessGate>
                     </Animated.View>
-                </BlurTargetView>
+                </View>
                 {floating ? null : (
                     <ChatHeader
-                        blurTarget={blurTarget}
                         webUrl={conversationWebUrl(scope, chat.id)}
                         onBack={close}
                         onNewChat={() => {

@@ -1,5 +1,4 @@
 import { Fragment, type ReactElement, type ReactNode } from 'react'
-import type { LayoutChangeEvent } from 'react-native'
 import { Text, View } from 'react-native'
 
 import type { ErrorsWindow, IssueReleaseApi, IssueSort } from '@/api/errorTracking'
@@ -62,7 +61,6 @@ export function Section({
 }
 
 interface IssueHeaderProps {
-    onTitleLayout?: (event: LayoutChangeEvent) => void
     eyebrow: string
     status: string
     badge: IssueBadge | null
@@ -77,7 +75,6 @@ interface IssueHeaderProps {
 }
 
 export function IssueHeader({
-    onTitleLayout,
     eyebrow,
     status,
     badge,
@@ -98,7 +95,7 @@ export function IssueHeader({
     ].filter(Boolean)
     return (
         <View>
-            <View onLayout={onTitleLayout}>
+            <View>
                 <View style={styles.eyebrowRow}>
                     <Eyebrow>{eyebrow}</Eyebrow>
                     <StatusChip status={status} />

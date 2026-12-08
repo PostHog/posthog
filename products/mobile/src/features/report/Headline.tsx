@@ -1,5 +1,5 @@
 import type { ReactElement, ReactNode } from 'react'
-import { type LayoutChangeEvent, Text, View } from 'react-native'
+import { Text, View } from 'react-native'
 
 import type { Accent, Headline as HeadlineModel } from '@/model/types'
 import { createStyles } from '@/ui/theme'
@@ -12,19 +12,17 @@ interface HeadlineProps {
     accent: Accent
     lede: string
     meta: ReactNode
-    onHeadlineHeight?: (height: number) => void
 }
 
 export function headlineText(headline: HeadlineModel): string {
     return headline.number ? `${headline.number} ${headline.rest}` : headline.rest
 }
 
-export function Headline({ headline, accent, lede, meta, onHeadlineHeight }: HeadlineProps): ReactElement {
+export function Headline({ headline, accent, lede, meta }: HeadlineProps): ReactElement {
     const styles = useStyles()
-    const onLayout = (event: LayoutChangeEvent): void => onHeadlineHeight?.(event.nativeEvent.layout.height)
     return (
         <View>
-            <HeadlineTitle headline={headline} accent={accent} onLayout={onLayout} />
+            <HeadlineTitle headline={headline} accent={accent} />
             {meta}
             <Text style={[styles.lede, prettyWrap]} lineBreakStrategyIOS="standard">
                 {lede}

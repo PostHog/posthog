@@ -9,7 +9,6 @@ import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
 import { layout, radii, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
-import { useScrollTitle } from '@/ui/useScrollTitle'
 
 import { ViewRangeControl } from '../range/ViewRangeControl'
 import { RefreshFailedBanner } from '../screen/RefreshFailedBanner'
@@ -38,26 +37,13 @@ interface WebBreakdownListScreenProps {
 
 export function WebBreakdownListScreen({ tile, breakdown }: WebBreakdownListScreenProps): ReactElement {
     const list = useWebBreakdownList(tile, breakdown)
-    const scrollTitle = useScrollTitle(list.tile.title)
     const back = useViewBack()
     const { scope } = useViewsContext()
     const [moreOpen, setMoreOpen] = useState(false)
     const allowed = list.access.state === 'ok'
     return (
-        <ViewScreenFrame
-            chrome={
-                <ViewChrome
-                    title={scrollTitle.title}
-                    onBack={back}
-                    onMore={allowed ? () => setMoreOpen(true) : undefined}
-                />
-            }
-        >
-            {allowed ? (
-                <ListBody list={list} fallback={breakdown} scrollTitle={scrollTitle} />
-            ) : (
-                <ViewsReauthState access={list.access} />
-            )}
+        <ViewScreenFrame chrome={<ViewChrome onBack={back} onMore={allowed ? () => setMoreOpen(true) : undefined} />}>
+            {allowed ? <ListBody list={list} fallback={breakdown} /> : <ViewsReauthState access={list.access} />}
             <ViewMoreSheet
                 visible={moreOpen}
                 onClose={() => setMoreOpen(false)}
@@ -71,11 +57,9 @@ export function WebBreakdownListScreen({ tile, breakdown }: WebBreakdownListScre
 function ListBody({
     list,
     fallback,
-    scrollTitle,
 }: {
     list: ReturnType<typeof useWebBreakdownList>
     fallback: WebBreakdown | null
-    scrollTitle: ReturnType<typeof useScrollTitle>
 }): ReactElement {
     const colors = useColors()
     const styles = useStyles()
@@ -97,10 +81,7 @@ function ListBody({
                     styles.content,
                     { paddingTop: contentTop, paddingBottom: bottomOffset(insets, 48) },
                 ]}
-                onScroll={(event) => {
-                    motion.onScroll()
-                    scrollTitle.onScroll(event)
-                }}
+                onScroll={motion.onScroll}
                 scrollEventThrottle={16}
                 refreshControl={
                     <RefreshControl
@@ -115,7 +96,6 @@ function ListBody({
                 testID="web-list-scroll"
             >
                 <ViewTitle
-                    onTitleLayout={scrollTitle.onTitleLayout}
                     eyebrow="Web analytics"
                     title={list.tile.title}
                     statusText={refresh.status.text}

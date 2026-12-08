@@ -30,8 +30,6 @@ export function NativeChatChrome({
         () => ({
             headerShown: true,
             headerTransparent: true,
-            headerStyle: { backgroundColor: colors.background },
-            headerLargeStyle: { backgroundColor: colors.background },
             headerShadowVisible: false,
             scrollEdgeEffects: { top: 'hidden' as const },
             headerTitle: '',
@@ -39,7 +37,7 @@ export function NativeChatChrome({
             headerBackVisible: false,
             gestureEnabled: !dismiss,
         }),
-        [colors.ink, colors.background, dismiss]
+        [colors.ink, dismiss]
     )
     const leading = useMemo(
         () => (

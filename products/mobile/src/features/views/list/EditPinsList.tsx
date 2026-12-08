@@ -9,6 +9,7 @@ import Animated, {
     withTiming,
 } from 'react-native-reanimated'
 import { scheduleOnRN } from 'react-native-worklets'
+import { TabPageHeading } from '@/features/tabs/TabPageHeading'
 
 import { haptic } from '@/lib/haptics'
 import type { PinDisplayMode, PinView } from '@/model/views'
@@ -82,6 +83,7 @@ export function EditPinsList({
             contentContainerStyle={[styles.content, { paddingTop: contentTop, paddingBottom: contentBottom }]}
             testID="edit-pins-sheet"
         >
+            <TabPageHeading tab="views" />
             <View style={styles.sectionHeader}>
                 <Eyebrow>Pinned</Eyebrow>
             </View>

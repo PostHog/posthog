@@ -1,14 +1,14 @@
-import { type ReactElement, type RefObject, useState } from 'react'
-import { View, type ViewInstance } from 'react-native'
+import { type ReactElement, useState } from 'react'
+import { View } from 'react-native'
 import { useToasts, ViewsToast } from '@/features/views/ViewsToast'
 import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { useAsyncAction } from '@/lib/useAsyncAction'
 import { BackChip } from '@/ui/BackChip'
-import { HeaderBackdrop } from '@/ui/HeaderBackdrop'
 import { ComposeIcon } from '@/ui/icons/ComposeIcon'
 import { MoreIcon } from '@/ui/icons/MoreIcon'
 import { PillControl } from '@/ui/PillControl'
 import { Pressable44 } from '@/ui/Pressable44'
+import { StatusBarBackground } from '@/ui/StatusBarBackground'
 import { screenLayout } from '@/ui/screenLayout'
 import { createStyles, useTheme } from '@/ui/theme'
 import { iconSizes, layout, radii } from '@/ui/tokens'
@@ -20,14 +20,13 @@ import { useCopyChatLink } from './useCopyChatLink'
 
 const HEADER_TOP = screenLayout.top - layout.designStatusBar
 const ROW_HEIGHT = screenLayout.rowHeight
-const HEADER_FADE = 24
-export const CHAT_HEADER_HEIGHT = HEADER_TOP + ROW_HEIGHT + HEADER_FADE
+const HEADER_BOTTOM_PADDING = 24
+export const CHAT_HEADER_HEIGHT = HEADER_TOP + ROW_HEIGHT + HEADER_BOTTOM_PADDING
 export const CHAT_COMPACT_HEADER_HEIGHT = HEADER_TOP + ROW_HEIGHT + 8
 
 interface ChatHeaderProps {
     compact?: boolean
     webUrl: string | undefined
-    blurTarget?: RefObject<ViewInstance | null>
     onBack: () => void
     onNewChat: () => void
     newChatDisabledReason?: string
@@ -37,7 +36,6 @@ interface ChatHeaderProps {
 export function ChatHeader({
     compact = false,
     webUrl,
-    blurTarget,
     onBack,
     onNewChat,
     newChatDisabledReason,
@@ -74,13 +72,13 @@ export function ChatHeader({
                 styles.header,
                 {
                     paddingTop: insets.top + HEADER_TOP,
-                    paddingBottom: compact ? 8 : HEADER_FADE,
+                    paddingBottom: compact ? 8 : HEADER_BOTTOM_PADDING,
                     height: insets.top + (compact ? CHAT_COMPACT_HEADER_HEIGHT : CHAT_HEADER_HEIGHT),
                 },
             ]}
             testID="chat-header"
         >
-            <HeaderBackdrop fadeStart={insets.top + HEADER_TOP + ROW_HEIGHT} blurTarget={blurTarget} />
+            <StatusBarBackground />
             {nativeRail ? (
                 <NativeChatChrome
                     onBack={onBack}
@@ -143,7 +141,7 @@ const useStyles = createStyles(() => ({
         alignItems: 'center',
         justifyContent: 'space-between',
         paddingHorizontal: layout.detailGutter,
-        paddingBottom: HEADER_FADE,
+        paddingBottom: HEADER_BOTTOM_PADDING,
         pointerEvents: 'box-none',
     },
     button: {
