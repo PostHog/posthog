@@ -151,6 +151,10 @@ export class LiquidRenderBudget {
 
     constructor(private readonly deadline?: AbortSignal) {}
 
+    hasDeadline(): boolean {
+        return this.deadline !== undefined
+    }
+
     remainingWarnScanMs(): number {
         return Math.max(0, LIQUID_WARN_SCAN_BUDGET_MS - this.warnScanUsedMs)
     }
@@ -426,31 +430,51 @@ const extractPartialFilename = (args: string): string => {
     return trimmed.slice(0, i)
 }
 
+const unescapeQuotedFilename = (quoted: string): string => {
+    const quote = quoted[0]
+    const inner = quoted.slice(1, -1)
+    let out = ''
+    for (let i = 0; i < inner.length; i++) {
+        if (inner[i] === '\\' && i + 1 < inner.length && (inner[i + 1] === quote || inner[i + 1] === '\\')) {
+            out += inner[i + 1]
+            i += 1
+            continue
+        }
+        out += inner[i]
+    }
+    return out
+}
+
 class UnsupportedPartialTag extends Tag {
     private readonly isNoopLayout: boolean
     private readonly templates: Template[]
 
     constructor(token: TagToken, remainTokens: TopLevelToken[], liquid: Liquid, parser: Parser) {
         super(token, remainTokens, liquid)
-        this.tokenizer.skipBlank()
-        const fileTokens = [...this.tokenizer.readFileNameTemplate(liquid.options)]
-        if (fileTokens.length === 0) {
-            throw new Error(`illegal file path for liquid tag ${token.name}`)
-        }
-        const firstText = fileTokens[0].kind === TokenKind.HTML ? fileTokens[0].getText() : ''
-        this.isNoopLayout = token.name === 'layout' && fileTokens.length === 1 && firstText === 'none'
+        const rawArgs = token.args
+        const trimmedStart = rawArgs.replace(/^[\s\u00a0]+/, '')
+        this.isNoopLayout = token.name === 'layout' && /^none(?:[\s\u00a0,]|$)/.test(trimmedStart)
         if (!this.isNoopLayout) {
-            const filename = extractPartialFilename(token.args)
-            if (
-                filename.length === 0 ||
-                filename === ':' ||
-                ((filename[0] === "'" || filename[0] === '"') &&
-                    (filename.length < 2 || filename.at(-1) !== filename[0]))
-            ) {
+            const filename = extractPartialFilename(rawArgs)
+            if (filename.length === 0 || filename === ':') {
                 throw new Error(`illegal file path for liquid tag ${token.name}`)
             }
+            const first = filename[0]
+            if (first === "'" || first === '"') {
+                if (filename.length < 2 || filename.at(-1) !== first) {
+                    throw new Error(`illegal file path for liquid tag ${token.name}`)
+                }
+                parser.parse(unescapeQuotedFilename(filename))
+            } else {
+                const fileTokens = [
+                    ...new Tokenizer(filename, liquid.options.operators).readFileNameTemplate(liquid.options),
+                ]
+                if (fileTokens.length === 0) {
+                    throw new Error(`illegal file path for liquid tag ${token.name}`)
+                }
+                parser.parseTokens([...fileTokens])
+            }
         }
-        parser.parseTokens([...fileTokens])
         this.templates = token.name === 'layout' ? parser.parseTokens(remainTokens) : []
     }
 
@@ -544,7 +568,9 @@ export class LiquidRenderer {
             }
             const resolvedBudgetMode = resolveLiquidCheckBudgetMode(checkBudgetMode)
             if (resolvedBudgetMode === 'warn') {
-                const callerHeadroomMs = remainingAllowanceMs() - LIQUID_WARN_SCAN_MIN_HEADROOM_MS
+                const callerHeadroomMs = budget.hasDeadline()
+                    ? 0
+                    : remainingAllowanceMs() - LIQUID_WARN_SCAN_MIN_HEADROOM_MS
                 const sharedAllowanceMs = Math.min(budget.remainingWarnScanMs(), callerHeadroomMs)
                 if (sharedAllowanceMs <= 0) {
                     liquidRenderCheckScanIncompleteTotal.inc({ mode: 'warn' })
@@ -698,10 +724,14 @@ export class LiquidCheckBudget {
 
     private enqueuePartialFile(tagToken: TagToken, options: Liquid['options'], pendingTemplates: string[]): void {
         const filename = extractPartialFilename(tagToken.args)
-        if (!filename.includes(options.outputDelimiterLeft) && !filename.includes(options.tagDelimiterLeft)) {
+        const content =
+            (filename[0] === "'" || filename[0] === '"') && filename.length >= 2 && filename.at(-1) === filename[0]
+                ? unescapeQuotedFilename(filename)
+                : filename
+        if (!content.includes(options.outputDelimiterLeft) && !content.includes(options.tagDelimiterLeft)) {
             return
         }
-        pendingTemplates.push(filename)
+        pendingTemplates.push(content)
     }
 
     private chargeLiquidBlock(

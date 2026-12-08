@@ -751,6 +751,9 @@ describe('LiquidRenderer', () => {
             for (const template of [
                 `{% if false %}{% include 'header.liquid', note: 'type {{ name' %}{% endif %}ok`,
                 `{% if false %}{% include prefix-{{ '}}' }}.liquid %}{% endif %}ok`,
+                String.raw`{% if false %}{% include "partials/{{ 'header' | append: \".liquid\" }}" %}{% endif %}ok`,
+                `{% liquid\n  if false\n    include 'header.liquid'\n  endif\n%}ok`,
+                `{% layout none\u00a0, title: 'Welcome' %}ok`,
             ]) {
                 expect(findLiquidTemplateError({ body: template })).toBeUndefined()
                 expect(
