@@ -494,7 +494,7 @@ def seed_stopped_flag_project(context: CustomPromptSandboxContext) -> dict[str, 
     if FeatureFlag.objects.filter(team_id=team.id, key=STOPPED_FLAG_KEY).exists():
         raise ValueError(f"The stopped flag case needs the key {STOPPED_FLAG_KEY} to be unused")
     user = User.objects.get(id=context.user_id)
-    teammate = User.objects.create_and_join(team.organization, f"alex+{team.id}@hedgebox.dev", None, first_name="Alex")
+    teammate = User.objects.create_and_join(team.organization, f"alex+{team.id}@example.com", None, first_name="Alex")
     flag = create_flag(
         {
             "key": STOPPED_FLAG_KEY,
