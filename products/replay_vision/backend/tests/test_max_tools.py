@@ -704,8 +704,7 @@ class TestCompareReplayVisionVariantsTool(BaseTest):
         scanner = await sync_to_async(self._experiment_scanner)()
         tool = self._tool()
 
-        with patch.object(type(tool), "user_access_control", new_callable=PropertyMock) as uac:
-            uac.return_value = MagicMock(check_access_level_for_object=MagicMock(return_value=False))
+        with patch("products.replay_vision.backend.max_tools.authorization.check", return_value=False):
             denied = await tool._arun_impl(scanner_id=str(scanner.id))
         missing = await tool._arun_impl(scanner_id=str(uuid.uuid4()))
 
