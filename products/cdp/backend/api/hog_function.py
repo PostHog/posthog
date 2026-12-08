@@ -435,6 +435,34 @@ def _reads_other_inputs(inputs: dict, key: str) -> bool:
     return "inputs" in json.dumps(_input_value(inputs, key))
 
 
+def _sets_host_header(inputs: dict, key: str) -> bool:
+    # A shared endpoint that routes by Host would hand the request to another site at the same URL.
+    value = _input_value(inputs, key)
+    return isinstance(value, dict) and any(str(name).strip().lower() == "host" for name in value)
+
+
+def _input_shape(item: Any, schema: Optional[dict]) -> tuple:
+    # The worker coerces a value to its schema type, so a new type can turn the same saved value into another one.
+    templating = item.get("templating") if isinstance(item, dict) else None
+    schema = schema or {}
+    return templating or "hog", schema.get("type"), json.dumps(schema.get("default"), sort_keys=True)
+
+
+def _schemas_by_key(inputs_schema: Any) -> dict[str, dict]:
+    return {
+        str(schema["key"]): schema for schema in inputs_schema or [] if isinstance(schema, dict) and "key" in schema
+    }
+
+
+def _entered_secret_keys(raw_inputs: Any) -> set[str]:
+    """Secrets the request holds in full. A dictionary sent back with masked entries gets those entries restored."""
+    return {
+        key
+        for key in explicit_secret_input_keys(raw_inputs)
+        if not (isinstance(raw_inputs[key]["value"], dict) and MASKED_SECRET_VALUE in raw_inputs[key]["value"].values())
+    }
+
+
 def _alert_address_input_keys(hog: str, instance: HogFunction, inputs: dict) -> Optional[set[str]]:
     """The inputs that decide where an alert destination's code sends, or None when any input could."""
     template = instance.template
@@ -451,22 +479,23 @@ def _alert_address_input_keys(hog: str, instance: HogFunction, inputs: dict) -> 
     return set(url_keys)
 
 
-def _refuse_saved_secrets_to_sample_address(configuration: dict, instance: Optional[HogFunction]) -> None:
+def _refuse_saved_secrets_to_sample_address(
+    configuration: dict, instance: Optional[HogFunction], raw_inputs: Any
+) -> None:
     """A test renders its inputs from caller-supplied sample data, so an address input templated on that data
-    could send an alert destination's saved secrets anywhere."""
+    could send an alert destination's saved secrets anywhere. `raw_inputs` are the inputs the caller sent, None
+    when the test runs the saved function or its draft."""
     if not isinstance(instance, HogFunction) or _managed_alert_markers(instance.filters) is None:
         return
     inputs = configuration.get("inputs") or {}
-    stored = instance.encrypted_inputs or {}
-    carried = sorted(
-        key
-        for key, item in stored.items()
-        if isinstance(item, dict) and key in inputs and _input_value(inputs, key) == item.get("value")
-    )
+    # Decided by what the request held, not by comparing values, so a guessed secret can't be confirmed here.
+    saved = (instance.encrypted_inputs or {}).keys() | (instance.draft_encrypted_inputs or {}).keys()
+    carried = sorted((saved & inputs.keys()) - _entered_secret_keys(raw_inputs))
     if not carried:
         return
     url_keys = _alert_address_input_keys(configuration.get("hog") or "", instance, inputs)
-    if any(_is_templated(inputs, key) for key in (inputs.keys() if url_keys is None else url_keys)):
+    address_keys = inputs.keys() if url_keys is None else url_keys | {k for k in inputs if _sets_host_header(inputs, k)}
+    if any(_is_templated(inputs, key) for key in address_keys):
         raise exceptions.ValidationError(
             {
                 "inputs": f"Enter {', '.join(carried)} again or clear it. A real test can't send a saved secret "
@@ -793,28 +822,29 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             for key, item in {**(instance.inputs or {}), **(instance.encrypted_inputs or {})}.items()
             if isinstance(item, dict)
         }
+        stored_inputs = {**(instance.inputs or {}), **(instance.encrypted_inputs or {})}
+        stored_schemas = _schemas_by_key(instance.inputs_schema)
+        schemas = _schemas_by_key(attrs.get("inputs_schema", instance.inputs_schema))
         # A removed input changes the address too, such as a region the code falls back from.
         changed = {
-            key for key in inputs.keys() | stored_values.keys() if _input_value(inputs, key) != stored_values.get(key)
+            key
+            for key in inputs.keys() | stored_values.keys()
+            if _input_value(inputs, key) != stored_values.get(key)
+            or _input_shape(inputs.get(key), schemas.get(key))
+            != _input_shape(stored_inputs.get(key), stored_schemas.get(key))
         }
         # An input that reads other inputs can copy a saved secret into what it renders, such as a body that a
         # mocked test then shows in its logs.
         address_changed = {
-            key for key in changed if url_keys is None or key in url_keys or _reads_other_inputs(inputs, key)
+            key
+            for key in changed
+            if url_keys is None or key in url_keys or _reads_other_inputs(inputs, key) or _sets_host_header(inputs, key)
         }
         # New code can send to any address, whatever the inputs hold.
         code_changed = "hog" in attrs and hog.strip() != (instance.hog or "").strip()
         if not address_changed and not code_changed:
             return
-        raw_inputs = getattr(self, "initial_data", {}).get("inputs") or {}
-        # A dictionary secret sent back with masked entries gets those entries restored, so it isn't re-entered.
-        entered = {
-            key
-            for key in explicit_secret_input_keys(raw_inputs)
-            if not (
-                isinstance(raw_inputs[key]["value"], dict) and MASKED_SECRET_VALUE in raw_inputs[key]["value"].values()
-            )
-        }
+        entered = _entered_secret_keys(getattr(self, "initial_data", {}).get("inputs") or {})
         secret_keys = {
             str(schema["key"])
             for schema in attrs.get("inputs_schema") or []
@@ -1779,7 +1809,10 @@ class HogFunctionViewSet(
             )
         test_run_row = None
         if sends_real_requests(configuration, mock_async_functions=mock_async_functions):
-            _refuse_saved_secrets_to_sample_address(configuration, hog_function)
+            supplied = request.data.get("configuration")
+            _refuse_saved_secrets_to_sample_address(
+                configuration, hog_function, supplied.get("inputs") if isinstance(supplied, dict) else None
+            )
             # The row is written before the worker call, so a test that then fails is still recorded.
             # Without `strict`, production drops a failed write and the test still sends real requests.
             test_run_row = log_activity(

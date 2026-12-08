@@ -785,6 +785,7 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
                 {"body": {"value": {"text": "{inputs.secret_headers}"}}},
                 False,
             ),
+            ("same url with a Host header", {"headers": {"value": {"host": "other.example.com"}}}, False),
         ]
     )
     def test_generic_api_keeps_an_alert_webhooks_saved_headers_with_its_url(self, _name, inputs, accepted):
@@ -872,9 +873,16 @@ fetch(request.url, {'headers': inputs.secret_headers})
             self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
             self.assertEqual(response.json()["attr"], "configuration__inputs")
 
-    @parameterized.expand([("a real test", False, False), ("a mocked test", True, True)])
+    @parameterized.expand(
+        [
+            ("a real test", False, None, False),
+            ("a mocked test", True, None, True),
+            # Refusing only a value that matches the saved one would confirm a guess
+            ("a real test with the headers sent in full", False, {"Authorization": "stored"}, True),
+        ]
+    )
     def test_generic_api_keeps_sample_data_from_choosing_where_an_alert_webhooks_saved_headers_go(
-        self, _name, mock_async_functions, accepted
+        self, _name, mock_async_functions, secret_headers, accepted
     ):
         webhook = self._create_alert_destination_from(
             template_webhook,
@@ -885,12 +893,18 @@ fetch(request.url, {'headers': inputs.secret_headers})
         with patch("products.cdp.backend.api.hog_function.create_hog_invocation_test") as mock_invocation:
             mock_invocation.return_value.status_code = 200
             mock_invocation.return_value.json.return_value = {"status": "success", "logs": []}
+            data: dict[str, Any] = {
+                "globals": {"event": {"properties": {"host": "other.example.com"}}},
+                "mock_async_functions": mock_async_functions,
+            }
+            if secret_headers is not None:
+                stored = self.client.get(f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/").json()
+                data["configuration"] = {
+                    key: stored[key] for key in ("name", "hog", "inputs_schema", "inputs", "filters")
+                }
+                data["configuration"]["inputs"]["secret_headers"] = {"value": secret_headers}
             response = self.client.post(
-                f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/invocations/",
-                data={
-                    "globals": {"event": {"properties": {"host": "other.example.com"}}},
-                    "mock_async_functions": mock_async_functions,
-                },
+                f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/invocations/", data=data
             )
 
         if accepted:
@@ -915,6 +929,17 @@ fetch(request.url, {'headers': inputs.secret_headers})
             (
                 "region removed from the schema",
                 {"inputs_schema": [schema for schema in template_pagerduty.inputs_schema if schema["key"] != "region"]},
+                {},
+                False,
+            ),
+            (
+                "region schema given a new type",
+                {
+                    "inputs_schema": [
+                        {**schema, "type": "string"} if schema["key"] == "region" else schema
+                        for schema in template_pagerduty.inputs_schema
+                    ]
+                },
                 {},
                 False,
             ),
