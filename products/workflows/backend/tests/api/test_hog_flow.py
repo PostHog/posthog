@@ -10878,3 +10878,28 @@ class TestWebhookUrlStepValidation(APIBaseTest):
         )
 
         assert response.status_code == expected, response.json()
+
+    def test_refuses_to_publish_a_staged_new_webhook_url(self) -> None:
+        live_url = "https://discord.com/api/webhooks/abc"
+        flow = HogFlow.objects.create(
+            team=self.team,
+            name="Discord",
+            status="active",
+            trigger=_TRIGGER["config"],
+            actions=self._actions(live_url),
+            edges=[],
+        )
+        flows_url = f"/api/projects/{self.team.id}/hog_flows/{flow.id}"
+
+        staged = self.client.patch(flows_url, {"actions": self._actions(OTHER_WEBHOOK_URL), "stage_draft": True})
+        assert staged.status_code == status.HTTP_200_OK, staged.json()
+        preview = self.client.post(f"{flows_url}/publish", {"confirm": False})
+        assert preview.status_code == status.HTTP_200_OK, preview.json()
+        confirm = self.client.post(
+            f"{flows_url}/publish", {"confirm": True, "confirm_token": preview.json()["confirm_token"]}
+        )
+
+        assert confirm.status_code == status.HTTP_400_BAD_REQUEST, confirm.json()
+        assert template_discord.WEBHOOK_URL_ERROR in confirm.json()["detail"], confirm.json()
+        flow.refresh_from_db()
+        assert flow.actions[1]["config"]["inputs"]["webhookUrl"]["value"] == live_url
