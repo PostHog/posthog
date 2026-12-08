@@ -1,3 +1,5 @@
+from datetime import UTC, datetime, timedelta
+
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
 
@@ -146,6 +148,21 @@ class TestCaptureSettings(APIBaseTest):
             ("site_root_gets_a_slash", [("https://ex.com", None)], ["https://ex.com/"]),
             ("root_with_query_gets_a_slash", [("https://ex.com?ref=x", None)], ["https://ex.com/?ref=x"]),
             (
+                "regex_data_url_becomes_a_pattern",
+                [("https://ex.com/docs", "^https://ex.com/docs/.*$")],
+                ["https://ex.com/docs/*"],
+            ),
+            (
+                "escaped_data_url_becomes_literal",
+                [("https://ex.com/p", "https://ex.com/p\\?id=.*")],
+                ["https://ex.com/p?id=*"],
+            ),
+            (
+                "reads_past_the_first_page",
+                [(f"https://ex.com/source-{i}", "https://ex.com/a") for i in range(60)] + [("https://ex.com/b", None)],
+                ["https://ex.com/a", "https://ex.com/b"],
+            ),
+            (
                 "same_page_counts_once",
                 [
                     ("https://ex.com", None),
@@ -163,7 +180,7 @@ class TestCaptureSettings(APIBaseTest):
         self.organization.has_active_subscription = False
         self.organization.save()
         for i, (url, data_url) in enumerate(heatmaps):
-            with time_machine.travel(f"2025-01-0{i + 1}", tick=False):
+            with time_machine.travel(datetime(2025, 1, 1, tzinfo=UTC) + timedelta(minutes=i), tick=False):
                 SavedHeatmap.objects.create(team=self.team, url=url, data_url=data_url)
 
         assert self.client.get(self._url()).json()["url_allowlist"] == expected

@@ -1,8 +1,11 @@
-from collections.abc import Iterable
+import re
+from collections.abc import Iterable, Iterator
+from itertools import count
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from django.db import transaction
+from django.db.models import Min
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
@@ -17,6 +20,7 @@ if TYPE_CHECKING:
     from posthog.models import Team, User
 
 HEATMAP_FREE_CAPTURE_URL_LIMIT = 3
+SAVED_HEATMAP_PAGE_SIZE = 50
 
 
 @frozen
@@ -52,17 +56,35 @@ def first_distinct(urls: Iterable[str], limit: int) -> list[str]:
     return distinct
 
 
+def saved_heatmap_capture_pattern(value: str) -> str:
+    trimmed = value.strip()
+    if "*" not in trimmed:
+        return trimmed
+    return re.sub(r"\\(.)", r"\1", re.sub(r"^\^|\$$", "", trimmed).replace(".*", "*"))
+
+
 def saved_heatmap_capture_url(data_url: str | None, url: str) -> str | None:
-    return next((candidate for candidate in (data_url, url) if candidate), None)
+    candidates = (saved_heatmap_capture_pattern(candidate) for candidate in (data_url, url) if candidate)
+    return next(candidates, None)
+
+
+def oldest_saved_heatmap_rows(team: "Team") -> Iterator[tuple[str | None, str]]:
+    heatmaps = (
+        SavedHeatmap.objects.filter(team=team, deleted=False, is_prewarm=False)
+        .values("data_url", "url")
+        .annotate(first_created_at=Min("created_at"))
+        .order_by("first_created_at", "url", "data_url")
+        .values_list("data_url", "url")
+    )
+    for start in count(0, SAVED_HEATMAP_PAGE_SIZE):
+        page = list(heatmaps[start : start + SAVED_HEATMAP_PAGE_SIZE])
+        yield from page
+        if len(page) < SAVED_HEATMAP_PAGE_SIZE:
+            return
 
 
 def oldest_saved_heatmap_urls(team: "Team", limit: int = HEATMAP_FREE_CAPTURE_URL_LIMIT) -> list[str]:
-    heatmaps = (
-        SavedHeatmap.objects.filter(team=team, deleted=False, is_prewarm=False)
-        .order_by("created_at", "id")
-        .values_list("data_url", "url")
-    )
-    capture_urls = (saved_heatmap_capture_url(data_url, url) for data_url, url in heatmaps.iterator())
+    capture_urls = (saved_heatmap_capture_url(data_url, url) for data_url, url in oldest_saved_heatmap_rows(team))
     return first_distinct((with_root_path(url) for url in capture_urls if url), limit)
 
 
