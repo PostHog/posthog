@@ -1,0 +1,83 @@
+{
+    "key": "vector-key-not-a-secret",
+    "cases": [
+        {
+            "name": "filter",
+            "scope": 2,
+            "bytecode": ["_H", 1, 32, "$pageview", 32, "event", 1, 1, 11],
+            "canonical": "[\"_H\",1,32,\"$pageview\",32,\"event\",1,1,11]",
+            "signature": "v1.0EVreBQL_yidPE6MRzVSFudfrynLR1F-_J4jmhCaQBc"
+        },
+        {
+            "name": "numbers",
+            "scope": 2,
+            "bytecode": [
+                "_H",
+                1,
+                33,
+                1.0,
+                33,
+                0.1,
+                33,
+                1e-7,
+                33,
+                1e21,
+                33,
+                1.5e16,
+                33,
+                -0.0,
+                33,
+                1152921504606846976,
+                33,
+                -12.5
+            ],
+            "canonical": "[\"_H\",1,33,1,33,0.1,33,1e-7,33,1e+21,33,15000000000000000,33,0,33,1152921504606847000,33,-12.5]",
+            "signature": "v1.toUDp0VGtGLYBcM9czYOE_Ibmf3BvhaosQT3kwd-9Us"
+        },
+        {
+            "name": "strings",
+            "scope": 2,
+            "bytecode": [
+                "_H",
+                1,
+                32,
+                "quote \" backslash \\ tab \t newline \n",
+                32,
+                "\u0001\u001f\u007f",
+                32,
+                "h\u00e9llo \ud83e\udd94 \u65e5\u672c",
+                32,
+                "\ud800 lone"
+            ],
+            "canonical": "[\"_H\",1,32,\"quote \\\" backslash \\\\ tab \\t newline \\n\",32,\"\\u0001\\u001f\u007f\",32,\"h\u00e9llo \ud83e\udd94 \u65e5\u672c\",32,\"\\ud800 lone\"]",
+            "signature": "v1.quLSzaeWdSyouJ6enW5x2f6l6lX4zA95LY2xFpDjnE4"
+        },
+        {
+            "name": "input tree",
+            "scope": 7,
+            "bytecode": {
+                "url": ["_H", 1, 32, "https://example.com/", 32, "id", 1, 1, 2, "concat", 2],
+                "z": 5,
+                "a": [true, null, ["_H", 1, 29]],
+                "\u00e9": {},
+                "\ud83e\udd94": "x"
+            },
+            "canonical": "{\"a\":[true,null,[\"_H\",1,29]],\"url\":[\"_H\",1,32,\"https://example.com/\",32,\"id\",1,1,2,\"concat\",2],\"z\":5,\"\u00e9\":{},\"\ud83e\udd94\":\"x\"}",
+            "signature": "v1.4dn7nZ-pDmwYcI4zGLc-XDz4VGTVZH2syJMM1q_b6c8"
+        },
+        {
+            "name": "template",
+            "scope": "template",
+            "bytecode": ["_H", 1, 32, "inputs", 1, 1, 38],
+            "canonical": "[\"_H\",1,32,\"inputs\",1,1,38]",
+            "signature": "v1.9F5Go7--A6g3vCDlPDslDbZsrGBt26bMRg72_1AFbEU"
+        },
+        {
+            "name": "empty",
+            "scope": 3,
+            "bytecode": [],
+            "canonical": "[]",
+            "signature": "v1.qgXBb0BVx8q8yKqYtpRwtEtDskEatJJA7HW7Pz9jYhQ"
+        }
+    ]
+}

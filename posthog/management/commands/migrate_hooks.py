@@ -55,6 +55,9 @@ def migrate_hooks(hook_ids: list[str], team_ids: list[int], dry_run: bool = Fals
                 continue
 
         if not dry_run:
+            for hog_function in hog_functions:
+                # bulk_create skips save(), which is where a function's bytecode is signed.
+                hog_function.sign_bytecode()
             HogFunction.objects.bulk_create(hog_functions)
             hook_ids_to_delete.extend([hook.id for hook in page.object_list])
         else:

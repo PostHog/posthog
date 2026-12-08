@@ -81,7 +81,7 @@ LOGS_STOCK_INPUT_VALUES: Final = _load_stock_input_values("logs_destination_stoc
 _LOGS_ALERT_EVENT_PREFIX: Final = "$logs_alert_"
 _NOT_SENT_INPUTS: Final = frozenset({"debug"})
 
-_DERIVED_FILTER_KEYS: Final = ("bytecode", "bytecode_error", "bytecode_contract", "transpiled")
+_DERIVED_FILTER_KEYS: Final = ("bytecode", "bytecode_sig", "bytecode_error", "bytecode_contract", "transpiled")
 
 
 _BUCKET_BY_HOLD_BACK: Final = {

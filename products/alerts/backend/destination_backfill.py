@@ -184,6 +184,8 @@ def backfill_insight_alert_chart_blocks(
             destination.inputs_schema = [
                 item for item in (destination.inputs_schema or []) if item.get("key") != "attachments"
             ] + [item for item in template.inputs_schema if item.get("key") == "attachments"]
+        # bulk_update skips save(), which is where a function's bytecode is signed.
+        destination.sign_bytecode()
         repaired.append(destination)
         ids_by_team.setdefault(destination.team_id, []).append(destination.id)
 
@@ -191,7 +193,7 @@ def backfill_insight_alert_chart_blocks(
         with transaction.atomic():
             HogFunction.objects.bulk_update(
                 repaired,
-                ["inputs", "hog", "bytecode", "inputs_schema"] if format_messages else ["inputs"],
+                ["inputs", "hog", "bytecode", "bytecode_sig", "inputs_schema"] if format_messages else ["inputs"],
                 batch_size=batch_size,
             )
             for team_id, hog_function_ids in ids_by_team.items():

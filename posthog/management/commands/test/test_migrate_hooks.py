@@ -1,4 +1,7 @@
 from posthog.test.base import BaseTest
+from unittest.mock import ANY
+
+from posthog.hogql.compiler.bytecode_signing import verify_bytecode
 
 from posthog.management.commands.migrate_hooks import migrate_hooks
 
@@ -66,12 +69,13 @@ class TestMigrateHooks(BaseTest):
             "actions": [{"id": f"{self.action.id}", "name": "", "type": "actions", "order": 0}],
             "bytecode": ["_H", HOGQL_BYTECODE_VERSION, 29],
             "bytecode_contract": RUNTIME_CONTRACT,
+            "bytecode_sig": ANY,
         }
         assert hog_function.hog == template_zapier.code
         assert hog_function.description == f"{template_zapier.description} Migrated from legacy hook {self.hook.id}."
         assert hog_function.inputs_schema == template_zapier.inputs_schema
         assert hog_function.template_id == template_zapier.id
-        assert hog_function.bytecode
+        assert verify_bytecode(self.team.id, hog_function.bytecode, hog_function.bytecode_sig)
         assert hog_function.enabled
         assert hog_function.icon_url == template_zapier.icon_url
 

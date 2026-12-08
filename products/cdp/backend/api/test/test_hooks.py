@@ -3,6 +3,7 @@ from typing import Any
 
 import pytest
 from posthog.test.base import ClickhouseTestMixin
+from unittest.mock import ANY
 
 from products.actions.backend.facade.contracts import Action
 from products.actions.backend.facade.testing import create_action
@@ -80,9 +81,15 @@ class TestHooksAPI(ClickhouseTestMixin, APILicensedTest):
             "actions": [{"id": str(self.action.id), "name": "", "type": "actions", "order": 0}],
             "bytecode": ["_H", HOGQL_BYTECODE_VERSION, 32, "$pageview", 32, "event", 1, 1, 11],
             "bytecode_contract": RUNTIME_CONTRACT,
+            "bytecode_sig": ANY,
         }
 
-        assert (hog_function.hog, hog_function.inputs) == self.snapshot
+        # Signatures depend on the team id, so the snapshot leaves them out.
+        inputs = {
+            key: {k: v for k, v in value.items() if k != "bytecode_sig"} if isinstance(value, dict) else value
+            for key, value in (hog_function.inputs or {}).items()
+        }
+        assert (hog_function.hog, inputs) == self.snapshot
 
     def test_delete_hog_function_via_hook(self):
         data = {

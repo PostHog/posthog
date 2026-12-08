@@ -21,7 +21,7 @@ _ENVELOPE_KEYS = frozenset({"templating", "value"})
 _VALUE_KEYS = frozenset({"to", "subject", "preheader", "text", "html", "design"})
 _RECIPIENT_KEYS = frozenset({"email", "name"})
 _STRING_VALUE_KEYS = ("subject", "preheader", "text", "html")
-_COMPILED_KEYS = ("bytecode", "input_deps", "bytecode_contract")
+_COMPILED_KEYS = ("bytecode", "bytecode_sig", "input_deps", "bytecode_contract")
 
 _CATEGORY_TYPES = ("marketing", "transactional")
 _TEMPLATING = ("hog", "liquid")

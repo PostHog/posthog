@@ -7,6 +7,8 @@ from django.db import models
 
 import structlog
 
+from posthog.hogql.compiler.bytecode_signing import TEMPLATE_SCOPE, sign_compiled_bytecode
+
 from posthog.models.utils import UUIDTModel
 
 logger = structlog.get_logger(__name__)
@@ -30,6 +32,8 @@ class HogFunctionTemplate(UUIDTModel):
     code_language = models.CharField(max_length=20, default="hog")  # "hog" or "javascript"
     inputs_schema = models.JSONField()
     bytecode = models.JSONField(null=True, blank=True)
+    # HMAC of `bytecode` under the template scope, written on save. See posthog/hogql/compiler/bytecode_signing.py.
+    bytecode_sig = models.CharField(max_length=100, null=True, blank=True)
 
     # Template Type and Status
     type = models.CharField(max_length=50)
@@ -129,6 +133,12 @@ class HogFunctionTemplate(UUIDTModel):
             return None
 
     @classmethod
+    def is_hidden(cls, template_id: Optional[str]) -> bool:
+        """Whether the template is an internal building block that no function may stay enabled on."""
+        template = cls.get_template(template_id) if template_id else None
+        return template is not None and template.status == "hidden"
+
+    @classmethod
     def get_latest_templates(cls, template_ids: Iterable[str]) -> dict[str, "HogFunctionTemplate"]:
         """Resolves the latest version of each template id, as get_template does, in one query."""
         latest = (
@@ -161,10 +171,16 @@ class HogFunctionTemplate(UUIDTModel):
             )
             self.bytecode = None
 
+    def compile_and_sign_bytecode(self) -> None:
+        self.compile_bytecode()
+        main = {"bytecode": self.bytecode, "bytecode_sig": self.bytecode_sig}
+        sign_compiled_bytecode(TEMPLATE_SCOPE, main)
+        self.bytecode_sig = main.get("bytecode_sig")
+
     def save(self, *args, **kwargs):
         """
         Saves the template to the database.
         """
-        self.compile_bytecode()
+        self.compile_and_sign_bytecode()
         self.sha = self._generate_sha_from_content()
         super().save(*args, **kwargs)

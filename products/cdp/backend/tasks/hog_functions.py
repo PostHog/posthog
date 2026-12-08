@@ -6,6 +6,8 @@ from django.utils import timezone
 from celery import shared_task
 from structlog import get_logger
 
+from posthog.hogql.compiler.bytecode_signing import sign_compiled_bytecode
+
 from posthog.celery_queues import CeleryQueue
 from posthog.plugins.plugin_server_api import reload_hog_functions_on_workers
 from posthog.redis import get_client
@@ -87,7 +89,8 @@ def refresh_affected_hog_functions(
 
         # Only update if compilation succeeded (no bytecode_error)
         if not compiled_filters.get("bytecode_error"):
-            hog_function.filters = compiled_filters
+            # bulk_update skips save(), which is where a function's bytecode is signed.
+            hog_function.filters = sign_compiled_bytecode(hog_function.team_id, compiled_filters)
             hog_function.updated_at = timezone.now()
             successfully_compiled_hog_functions.append(hog_function)
         else:

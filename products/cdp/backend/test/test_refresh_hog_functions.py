@@ -1,17 +1,23 @@
 import json
 from io import StringIO
+from typing import Any
 
 from posthog.test.base import BaseTest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
+from django.test import override_settings
 
 from parameterized import parameterized
+
+from posthog.hogql.compiler.bytecode_signing import TEMPLATE_SCOPE, verify_bytecode
 
 from posthog.models import Team
 
 from products.cdp.backend.filters import RUNTIME_CONTRACT
+from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
+from products.cdp.backend.services.hog_function_refresh import unsigned_programs
 from products.cdp.backend.validation import generate_template_bytecode
 
 
@@ -209,6 +215,7 @@ class TestRefreshHogFunctions(BaseTest):
             "value": "{event.uuid}",
             "bytecode": template,
             "bytecode_contract": RUNTIME_CONTRACT,
+            "bytecode_sig": ANY,
         }
         assert inputs["body"]["bytecode_contract"] == RUNTIME_CONTRACT
         assert inputs["body"]["bytecode"] == {"id": template}
@@ -222,6 +229,33 @@ class TestRefreshHogFunctions(BaseTest):
         assert inputs["email"]["value"]["design"] == {"html": "{nosuch.thing}"}
         assert "Inputs stamped: 4" in out.getvalue()
         assert mock_reload.call_count == 1
+        # The fixture's bytecode was stored without signatures. The refresh leaves none unsigned.
+        assert unsigned_programs(fn) == 0
+        assert "Functions with unsigned bytecode: 0" in out.getvalue()
+
+    @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
+    def test_saves_the_other_inputs_when_one_is_too_deep_to_sign(self, mock_reload):
+        deep: Any = "{event.uuid}"
+        for _ in range(600):
+            deep = [deep]
+        template = json.loads(json.dumps(generate_template_bytecode("{event.uuid}", set())))
+        fn = self._unstamped(
+            inputs={
+                "url": {"value": "{event.uuid}", "bytecode": template},
+                "deep": {"value": deep, "bytecode": ["_H", 1]},
+            },
+            inputs_schema=[{"key": "url", "type": "string"}, {"key": "deep", "type": "json"}],
+        )
+
+        out = StringIO()
+        call_command("refresh_hog_functions", hog_function_id=str(fn.id), stdout=out)
+
+        fn.refresh_from_db()
+        inputs = fn.inputs or {}
+        assert inputs["url"]["bytecode_contract"] == RUNTIME_CONTRACT
+        assert inputs["url"]["bytecode_sig"]
+        assert "bytecode_sig" not in inputs["deep"]
+        assert "Errors: 0" in out.getvalue(), out.getvalue()
 
     @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
     def test_keeps_every_secret_in_the_encrypted_store_and_out_of_the_plain_one(self, mock_reload):
@@ -409,3 +443,119 @@ class TestRefreshHogFunctions(BaseTest):
         assert "Filters stamped: 1" in out.getvalue()
         assert "Inputs stamped: 1" in out.getvalue()
         assert "Dry run" in out.getvalue()
+        # Stored before signing, so it counts as unsigned before the refresh.
+        assert "Functions with unsigned bytecode before the refresh: 1" in out.getvalue()
+
+    @parameterized.expand(
+        [
+            ("user code", "", "stable", True, False),
+            ("a template that calls it", "let res := sendEmail(inputs.email)", "stable", True, True),
+            ("an enabled function on a hidden template", "let res := sendEmail(inputs.email)", "hidden", True, False),
+            ("a disabled function on a hidden template", "let res := sendEmail(inputs.email)", "hidden", False, True),
+        ]
+    )
+    @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
+    def test_signs_code_with_reserved_functions_only_when_its_template_calls_them(
+        self, _name, template_code, status, enabled, signed, mock_reload
+    ):
+        template_id = None
+        if template_code:
+            template_id = "template-reserved-test"
+            HogFunctionTemplate.objects.create(
+                template_id=template_id,
+                name="Test",
+                code=template_code,
+                inputs_schema=[],
+                type="destination",
+                status=status,
+            )
+        fn = self._unstamped(inputs={}, inputs_schema=[])
+        HogFunction.objects.filter(pk=fn.pk).update(
+            hog="sendEmail(inputs.email)",
+            bytecode=["_H", 1],
+            bytecode_sig=None,
+            template_id=template_id,
+            enabled=enabled,
+        )
+
+        out = StringIO()
+        call_command("refresh_hog_functions", hog_function_id=str(fn.id), stdout=out)
+
+        fn.refresh_from_db()
+        assert verify_bytecode(self.team.id, fn.bytecode, fn.bytecode_sig) is signed
+        warned = "Unsigned bytecode left" in out.getvalue() or "internal template, left unsigned" in out.getvalue()
+        assert warned is not signed
+
+    @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
+    def test_keeps_a_deletion_made_while_the_refresh_runs(self, mock_reload):
+        from products.cdp.backend.services import hog_function_refresh
+
+        real_refresh_code = hog_function_refresh.refresh_code
+        first: list[HogFunction] = []
+
+        def delete_the_others_on_first_call(hog_function: HogFunction):
+            if not first:
+                first.append(hog_function)
+                HogFunction.objects.filter(team__in=[self.team, self.team2], type="destination").exclude(
+                    pk=hog_function.pk
+                ).update(deleted=True)
+            return real_refresh_code(hog_function)
+
+        with patch.object(hog_function_refresh, "refresh_code", side_effect=delete_the_others_on_first_call):
+            call_command("refresh_hog_functions", stdout=StringIO())
+
+        others = HogFunction.objects.filter(team__in=[self.team, self.team2], type="destination").exclude(
+            pk=first[0].pk
+        )
+        assert others.exists()
+        assert not others.filter(deleted=False).exists()
+
+    @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
+    def test_refuses_to_save_without_a_signing_key(self, mock_reload):
+        with override_settings(HOG_BYTECODE_SIGNING_KEYS=[]):
+            with self.assertRaises(CommandError):
+                call_command("refresh_hog_functions", hog_function_id=str(self.hog_function1.id), stdout=StringIO())
+        assert mock_reload.call_count == 0
+
+    @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
+    def test_signs_every_template_version_and_keeps_its_sha(self, mock_reload):
+        current = HogFunctionTemplate.objects.create(
+            template_id="template-test", name="Test", code="return event", inputs_schema=[], type="destination"
+        )
+        # An older version stored under a sha the current hashing would no longer produce.
+        older = HogFunctionTemplate.objects.create(
+            template_id="template-test", name="Test", code="return 1", inputs_schema=[], type="destination"
+        )
+        HogFunctionTemplate.objects.filter(pk=older.pk).update(code="return event", sha="0ld5ha00")
+        HogFunctionTemplate.objects.filter(pk__in=[current.pk, older.pk]).update(bytecode_sig=None)
+
+        out = StringIO()
+        call_command("refresh_hog_functions", hog_function_id=str(self.hog_function1.id), templates=True, stdout=out)
+
+        rows = {t.pk: t for t in HogFunctionTemplate.objects.filter(template_id="template-test")}
+        assert (rows[current.pk].sha, rows[older.pk].sha) == (current.sha, "0ld5ha00")
+        for row in rows.values():
+            assert verify_bytecode(TEMPLATE_SCOPE, row.bytecode, row.bytecode_sig)
+        assert "templates left unsigned: 0" in out.getvalue()
+
+    @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
+    def test_leaves_a_template_unsigned_when_it_changes_during_the_refresh(self, mock_reload):
+        template = HogFunctionTemplate.objects.create(
+            template_id="template-test", name="Test", code="return event", inputs_schema=[], type="destination"
+        )
+        HogFunctionTemplate.objects.filter(pk=template.pk).update(bytecode_sig=None)
+        compile_and_sign = HogFunctionTemplate.compile_and_sign_bytecode
+
+        def sync_lands_mid_refresh(self_template: HogFunctionTemplate) -> None:
+            compile_and_sign(self_template)
+            HogFunctionTemplate.objects.filter(pk=self_template.pk).update(code="return 2", bytecode=["_H", 1, 33, 2])
+
+        out = StringIO()
+        with patch.object(HogFunctionTemplate, "compile_and_sign_bytecode", sync_lands_mid_refresh):
+            call_command(
+                "refresh_hog_functions", hog_function_id=str(self.hog_function1.id), templates=True, stdout=out
+            )
+
+        row = HogFunctionTemplate.objects.get(pk=template.pk)
+        assert (row.code, row.bytecode, row.bytecode_sig) == ("return 2", ["_H", 1, 33, 2], None)
+        assert "Template changed during the refresh" in out.getvalue()

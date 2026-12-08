@@ -56,6 +56,27 @@ class TestPinConversionGoal(SimpleTestCase):
                 },
                 {"properties": PROPERTY_BYTECODE, "events": [EVENT_BYTECODE]},
             ),
+            (
+                "signed goal keeps each signature with its bytecode",
+                {
+                    "filters": [{"key": "$browser"}],
+                    "bytecode": PROPERTY_BYTECODE,
+                    "bytecode_sig": "v1.property",
+                    "events": [
+                        {"filters": {"events": [{"id": "signup"}], "bytecode": OTHER_EVENT_BYTECODE}},
+                        {
+                            **_event_entry(EVENT_BYTECODE),
+                            "filters": {**_event_entry(EVENT_BYTECODE)["filters"], "bytecode_sig": "v1.event"},
+                        },
+                    ],
+                },
+                {
+                    "properties": PROPERTY_BYTECODE,
+                    "properties_sig": "v1.property",
+                    "events": [OTHER_EVENT_BYTECODE, EVENT_BYTECODE],
+                    "events_sigs": [None, "v1.event"],
+                },
+            ),
         ]
     )
     def test_pins_what_a_run_stores(self, _name: str, conversion: Any, expected: Any) -> None:
@@ -164,6 +185,25 @@ class TestConversionGoalsRecordedOnSave(APIBaseTest):
         deleted = self.client.delete(f"/api/projects/{self.team.id}/hog_flows/{flow_id}")
         assert deleted.status_code == 204
         assert self._goals(flow_id) == {}
+
+    @parameterized.expand([("unsigned", None), ("signature_that_does_not_verify", "v1.dGFtcGVyZWQ")])
+    def test_a_stored_conversion_that_does_not_verify_keeps_the_signatures_of_its_goal(
+        self, _name: str, stored_signature: str | None
+    ) -> None:
+        flow_id = self._create(self._event_goal("purchase"))
+        signed_goal = self._goals(flow_id)["purchase"].goal
+        assert "events_sigs" in signed_goal
+        conversion = HogFlow.objects.get(pk=flow_id).conversion
+        assert conversion is not None
+        for entry in conversion["events"]:
+            entry["filters"].pop("bytecode_sig")
+            if stored_signature is not None:
+                entry["filters"]["bytecode_sig"] = stored_signature
+        HogFlow.objects.filter(pk=flow_id).update(conversion=conversion)
+
+        self._patch(flow_id, {"conversion": self._event_goal("signup")})
+
+        assert self._goals(flow_id)["purchase"].goal == signed_goal
 
     def test_a_draft_records_its_goal_only_when_it_goes_live(self) -> None:
         flow_id = self._create(self._event_goal("purchase"), status="draft")

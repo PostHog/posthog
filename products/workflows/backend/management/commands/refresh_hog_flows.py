@@ -2,12 +2,16 @@ import time
 from copy import deepcopy
 from typing import Any
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.test import RequestFactory
 
 import structlog
+
+from posthog.hogql.compiler.bytecode_signing import sign_compiled_bytecode, signing_is_configured
+
+from posthog.models import Team
 
 from products.workflows.backend.facade.secrets import (
     TemplateCache,
@@ -16,9 +20,15 @@ from products.workflows.backend.facade.secrets import (
     partition_flow_secrets,
     plaintext_secret_map,
 )
-from products.workflows.backend.facade.writes import save_validated_workflow
-from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
-from products.workflows.backend.presentation.views.hog_flow import HogFlowSerializer
+from products.workflows.backend.facade.writes import save_validated_workflow, sign_stored_conversion_goals
+from products.workflows.backend.models.hog_flow.hog_flow import (
+    DRAFT_BYTECODE_FIELDS,
+    SIGNED_BYTECODE_FIELDS,
+    HogFlow,
+    count_unsigned_fields,
+)
+from products.workflows.backend.presentation.views.hog_flow import HogFlowSerializer, _compile_conversion
+from products.workflows.backend.services.conversion_goals import goal_hash, pin_conversion_goal
 
 logger = structlog.get_logger(__name__)
 
@@ -32,8 +42,28 @@ def _secret_values(secrets: dict[str, dict[str, Any]]) -> dict[str, dict[str, An
     }
 
 
+def _signed_goals(team_id: int, conversions: list[object]) -> dict[str, dict]:
+    """The goals of these conversions compiled again here and signed, by goal hash."""
+    team = Team.objects.get(id=team_id)
+    context = {"get_team": lambda: team, "team_id": team.id, "skip_liquid_validation": True}
+    goals: dict[str, dict] = {}
+    for conversion in conversions:
+        if not isinstance(conversion, dict):
+            continue
+        compiled = deepcopy(conversion)
+        try:
+            _compile_conversion(compiled, context, strict=False)
+        except Exception:
+            continue
+        sign_compiled_bytecode(team.id, compiled)
+        goal = pin_conversion_goal(compiled)
+        if goal is not None:
+            goals[goal_hash(goal)] = goal
+    return goals
+
+
 class Command(BaseCommand):
-    help = "Refresh HogFlows (all statuses) by re-saving them to trigger reload on workers"
+    help = "Refresh HogFlows (all statuses) by re-saving them, which recompiles and signs their bytecode and reloads workers"
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -61,11 +91,17 @@ class Command(BaseCommand):
         total_processed = 0
         total_updated = 0
         error_count = 0
+        unsigned = 0
+        unsigned_drafts = 0
 
         team_id = options.get("team_id")
         hog_flow_id = options.get("hog_flow_id")
         page_size = options.get("page_size", 1000)
         dry_run: bool = options.get("dry_run", False)
+
+        if not dry_run and not signing_is_configured():
+            # Without a key the refresh stores recompiled bytecode with no signature, and Node refuses it.
+            raise CommandError("HOG_BYTECODE_SIGNING_KEYS is not set, so the refresh cannot sign the code it saves.")
 
         self.stdout.write("Starting HogFlow refresh..." + (" (dry run, nothing is saved)" if dry_run else ""))
 
@@ -172,11 +208,37 @@ class Command(BaseCommand):
                                     )
                                 )
                                 raise Exception("Refresh would change the stored secrets")
-                            if not dry_run:
+                            if dry_run:
+                                if count_unsigned_fields(hog_flow, SIGNED_BYTECODE_FIELDS):
+                                    unsigned += 1
+                            else:
                                 save_validated_workflow(
                                     team_id=hog_flow.team_id,
                                     hog_flow_id=hog_flow.id,
                                     validated_data=dict(serializer.validated_data),
+                                )
+                                # The save signs what it compiled. Anything still unsigned stops
+                                # running once the CDP services enforce signatures, so name it.
+                                saved = HogFlow.objects.get(id=hog_flow.id)
+                                flow_unsigned = count_unsigned_fields(saved, SIGNED_BYTECODE_FIELDS)
+                                if flow_unsigned:
+                                    unsigned += 1
+                                    self.stdout.write(
+                                        self.style.WARNING(
+                                            f"Unsigned bytecode left: team {saved.team_id}, workflow {saved.id} "
+                                            f"({saved.name!r}): {flow_unsigned} value(s)"
+                                        )
+                                    )
+                            # The refresh writes the live config only, so a dry run counts drafts too. A
+                            # draft staged before signing is signed when someone next saves it.
+                            draft_unsigned = count_unsigned_fields(hog_flow, DRAFT_BYTECODE_FIELDS)
+                            if draft_unsigned:
+                                unsigned_drafts += 1
+                                self.stdout.write(
+                                    self.style.WARNING(
+                                        f"Unsigned draft: team {hog_flow.team_id}, workflow {hog_flow.id} "
+                                        f"({hog_flow.name!r}): {draft_unsigned} value(s)"
+                                    )
                                 )
                             total_updated += 1
                             logger.info(
@@ -211,6 +273,16 @@ class Command(BaseCommand):
                     )
                     self.stdout.write(self.style.ERROR(f"Error processing flow {flow_id}: {str(e)}"))
 
+        signing = sign_stored_conversion_goals(
+            team_id=team_id, hog_flow_id=hog_flow_id, signed_goals=_signed_goals, dry_run=dry_run
+        )
+        for goal in signing.left_unsigned:
+            self.stdout.write(
+                self.style.WARNING(
+                    f"Unsigned conversion goal left: team {goal.team_id}, workflow {goal.hog_flow_id}, goal {goal.goal_id}"
+                )
+            )
+
         # Output summary
         duration = time.time() - start_time
         self.stdout.write(
@@ -218,6 +290,11 @@ class Command(BaseCommand):
                 f"\n{'Dry run' if dry_run else 'Refresh'} completed in {duration:.2f}s.\n"
                 f"Processed: {total_processed}\n"
                 f"{'Would update' if dry_run else 'Updated'}: {total_updated}\n"
+                # A dry run saves nothing, so it counts what is unsigned before the refresh.
+                f"Workflows with unsigned bytecode{' before the refresh' if dry_run else ''}: {unsigned}\n"
+                f"Drafts with unsigned bytecode: {unsigned_drafts}\n"
+                f"Conversion goals {'to sign' if dry_run else 'signed'}: {signing.signed}\n"
+                f"Conversion goals left unsigned: {len(signing.left_unsigned)}\n"
                 f"Errors: {error_count}"
             )
         )

@@ -197,6 +197,9 @@ def migrate_batch(legacy_plugins: Any, kind: str, test_mode: bool, dry_run: bool
             return hog_functions
 
         print("Creating hog functions")  # noqa: T201
+        for hog_function in hog_functions:
+            # bulk_create skips save(), which is where a function's bytecode is signed.
+            hog_function.sign_bytecode()
         HogFunction.objects.bulk_create(hog_functions)
 
         if not test_mode:

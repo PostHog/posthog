@@ -8,7 +8,14 @@ from uuid import UUID
 from django.db import transaction
 from django.utils import timezone
 
-from products.workflows.backend.facade.contracts import ConversionGoalBackfill
+from posthog.hogql.compiler.bytecode_signing import current_signing_keys, verify_bytecode
+
+from products.workflows.backend.facade.contracts import (
+    ConversionGoalBackfill,
+    ConversionGoalSigner,
+    ConversionGoalSigning,
+    UnsignedConversionGoal,
+)
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_conversion_goal import HogFlowConversionGoal
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
@@ -23,6 +30,7 @@ def pin_conversion_goal(conversion: Any) -> Optional[dict]:
     bytecode = conversion.get("bytecode")
     properties = bytecode if isinstance(filters, list) and filters and isinstance(bytecode, list) else None
     events = []
+    events_sigs: list[Any] = []
     for event_config in conversion.get("events") or []:
         event_filters = event_config.get("filters") if isinstance(event_config, dict) else None
         if not isinstance(event_filters, dict):
@@ -33,12 +41,22 @@ def pin_conversion_goal(conversion: Any) -> Optional[dict]:
         event_bytecode = event_filters.get("bytecode")
         if isinstance(event_bytecode, list) and event_bytecode:
             events.append(event_bytecode)
+            events_sigs.append(event_filters.get("bytecode_sig"))
     goal: dict[str, Any] = {}
+    # The signatures travel with the bytecode, so the matcher can check what it runs.
     if properties:
         goal["properties"] = properties
+        if conversion.get("bytecode_sig"):
+            goal["properties_sig"] = conversion["bytecode_sig"]
     if events:
         goal["events"] = events
+        if any(events_sigs):
+            goal["events_sigs"] = events_sigs
     return goal or None
+
+
+# Signatures are not part of what a goal matches, so a goal pinned before signing has the same hash.
+GOAL_SIGNATURE_KEYS = ("properties_sig", "events_sigs")
 
 
 def goal_event_names(conversion: Any) -> Optional[list[str]]:
@@ -69,7 +87,8 @@ def goal_event_names(conversion: Any) -> Optional[list[str]]:
 
 
 def goal_hash(goal: dict) -> str:
-    return hashlib.sha256(json.dumps(goal, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    matched = {key: value for key, value in goal.items() if key not in GOAL_SIGNATURE_KEYS}
+    return hashlib.sha256(json.dumps(matched, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def record_conversion_goals(
@@ -97,9 +116,19 @@ def record_conversion_goals(
         for key, (goal, event_names) in goals.items()
     ]
     if live_at is None:
-        HogFlowConversionGoal.objects.unscoped().bulk_create(
-            rows, update_conflicts=True, unique_fields=["hog_flow", "goal_hash"], update_fields=["last_live_at"]
-        )
+        keys = current_signing_keys()
+        signed_rows = [row for row in rows if goal_is_signed(team_id, row.goal, keys)]
+        unsigned_rows = [row for row in rows if not goal_is_signed(team_id, row.goal, keys)]
+        # A goal stored before signing gains its signatures when the workflow is saved again. A goal that does not
+        # fully verify shares its hash with the signed one, so it only moves the time and never strips signatures.
+        for batch, update_fields in ((signed_rows, ["last_live_at", "goal"]), (unsigned_rows, ["last_live_at"])):
+            if batch:
+                HogFlowConversionGoal.objects.unscoped().bulk_create(
+                    batch,
+                    update_conflicts=True,
+                    unique_fields=["hog_flow", "goal_hash"],
+                    update_fields=update_fields,
+                )
     else:
         HogFlowConversionGoal.objects.unscoped().bulk_create(rows, ignore_conflicts=True)
     return len(goals)
@@ -146,3 +175,68 @@ def backfill_conversion_goals(*, team_id: Optional[int], batch_size: int, live_r
                 elif pin_conversion_goal(conversion) is not None:
                     goals += 1
     return ConversionGoalBackfill(workflows_read=read["workflows"], revisions_read=read["revisions"], goals_found=goals)
+
+
+def goal_is_signed(team_id: int, goal: Any, keys: list[str] | None = None) -> bool:
+    if not isinstance(goal, dict):
+        return False
+    pairs = []
+    if goal.get("properties"):
+        pairs.append((goal["properties"], goal.get("properties_sig")))
+    signatures = goal.get("events_sigs") or []
+    for index, bytecode in enumerate(goal.get("events") or []):
+        pairs.append((bytecode, signatures[index] if index < len(signatures) else None))
+    return all(verify_bytecode(team_id, bytecode, signature, keys) for bytecode, signature in pairs)
+
+
+def sign_stored_conversion_goals(
+    *, team_id: int | None, hog_flow_id: str | None, signed_goals: ConversionGoalSigner, dry_run: bool
+) -> ConversionGoalSigning:
+    """Sign the stored goals that runs pinned, of every revision and status. Re-saving a workflow signs only
+    the goals of its current and previous conversion. A goal is signed only when `signed_goals` compiles one of
+    its workflow's conversions again into the same goal, so stored bytecode is never signed as it is."""
+    signed = 0
+    left_unsigned: list[UnsignedConversionGoal] = []
+
+    def sign_flow(flow_id: UUID, team_of_rows: int, goal_rows: list[HogFlowConversionGoal]) -> None:
+        nonlocal signed
+        flow = HogFlow.objects.filter(id=flow_id, team_id=team_of_rows).first()
+        if flow is None:
+            left_unsigned.extend(
+                UnsignedConversionGoal(team_id=row.team_id, hog_flow_id=flow_id, goal_id=row.id) for row in goal_rows
+            )
+            return
+        revisions = HogFlowRevision.objects.unscoped().filter(
+            hog_flow_id=flow_id, team_id=team_of_rows, content__conversion__isnull=False
+        )
+        goals = signed_goals(flow.team_id, [flow.conversion, *revisions.values_list("content__conversion", flat=True)])
+        for row in goal_rows:
+            goal = goals.get(row.goal_hash)
+            if goal is None or not goal_is_signed(row.team_id, goal, current_signing_keys()):
+                left_unsigned.append(UnsignedConversionGoal(team_id=row.team_id, hog_flow_id=flow_id, goal_id=row.id))
+                continue
+            signed += 1
+            if not dry_run:
+                HogFlowConversionGoal.objects.unscoped().filter(pk=row.pk).update(goal=goal)
+
+    rows = HogFlowConversionGoal.objects.unscoped().order_by("hog_flow_id", "team_id")
+    if hog_flow_id:
+        rows = rows.filter(hog_flow_id=hog_flow_id)
+    elif team_id:
+        rows = rows.filter(team_id=team_id)
+    # Rows arrive grouped by workflow, so each group is signed as soon as it ends and only one is held in memory.
+    group_key: tuple[UUID, int] | None = None
+    group: list[HogFlowConversionGoal] = []
+    for row in rows.iterator():
+        # Only the current key counts, so a goal signed with a key being retired is signed again.
+        if goal_is_signed(row.team_id, row.goal, current_signing_keys()):
+            continue
+        key = (row.hog_flow_id, row.team_id)
+        if key != group_key:
+            if group_key is not None:
+                sign_flow(*group_key, group)
+            group_key, group = key, []
+        group.append(row)
+    if group_key is not None:
+        sign_flow(*group_key, group)
+    return ConversionGoalSigning(signed=signed, left_unsigned=tuple(left_unsigned))

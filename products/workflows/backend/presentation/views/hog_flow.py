@@ -456,7 +456,7 @@ _LookupResult = TypeVar("_LookupResult", Workflow, WorkflowRef, WorkflowEditStat
 
 # Compiled from the author's filters rather than written by them, and only present once a condition has
 # been through validation. Comparing them would make an unchanged condition look edited.
-_DERIVED_FILTER_KEYS = ("bytecode", "bytecode_error", "bytecode_contract", "source")
+_DERIVED_FILTER_KEYS = ("bytecode", "bytecode_sig", "bytecode_error", "bytecode_contract", "source")
 
 WORKFLOWS_COHORT_CONDITIONS_FLAG = "workflows-cohort-conditions"
 WORKFLOWS_CONDITION_FILTER_GROUPS_FLAG = "workflows-condition-filter-groups"
@@ -791,7 +791,7 @@ def _strip_client_compiled_filter_keys(filters: Any) -> None:
     # CDP worker, which runs any bytecode it finds. Only server compilation may write these keys, so a filter
     # without them fails closed in the worker.
     if isinstance(filters, dict):
-        for key in ("bytecode", "bytecode_error", "bytecode_contract", "transpiled"):
+        for key in ("bytecode", "bytecode_sig", "bytecode_error", "bytecode_contract", "transpiled"):
             filters.pop(key, None)
 
 
@@ -2623,6 +2623,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                         ):
                             raise serializers.ValidationError({"config": {"goal": "Each goal needs a list of events."}})
                         entry["filters"].pop("bytecode", None)
+                        entry["filters"].pop("bytecode_sig", None)
                         entry["filters"].pop("bytecode_contract", None)
             # The web builder saves a goal mid-edit, and publish checks what the goal matches.
             if strict:

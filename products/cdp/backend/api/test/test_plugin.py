@@ -9,7 +9,7 @@ import pytest
 import time_machine
 from posthog.test.base import APIBaseTest, QueryMatchingTest, snapshot_postgres_queries
 from unittest import mock
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from django.test import override_settings
 
@@ -1217,6 +1217,7 @@ class TestPluginAPI(APIBaseTest, QueryMatchingTest):
             "source": "events",
             "bytecode": ["_H", 1, 29],
             "bytecode_contract": RUNTIME_CONTRACT,
+            "bytecode_sig": ANY,
         }  # Assert the compiled bytecode for empty filter
         assert hog_function[0].hog == "return event"
         assert hog_function[0].enabled
