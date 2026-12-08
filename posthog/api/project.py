@@ -1735,7 +1735,9 @@ class ProjectViewSet(
             # and the team those checks read must belong to it.
             project = team.project
             scoped_organizations = get_authenticator_scoped_organization_ids(self.request.successful_authenticator)
-            if scoped_organizations and str(project.organization_id) not in scoped_organizations:
+            if scoped_organizations and not {str(team.organization_id), str(project.organization_id)}.issubset(
+                scoped_organizations
+            ):
                 raise exceptions.NotFound()
             url_organization_id = self.parents_query_dict.get("organization_id")
             if url_organization_id is not None and {str(team.organization_id), str(project.organization_id)} != {

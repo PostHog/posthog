@@ -25,6 +25,7 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefres
 from posthog.models.organization import Organization
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.personal_api_key import LEGACY_PERSONAL_API_KEY_SALT, PersonalAPIKey, max_personal_api_keys_for_user
+from posthog.models.project import Project
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.models.utils import SHA256_HASH_PREFIX, generate_random_token_personal, hash_key_value, mask_key_value
@@ -1349,14 +1350,24 @@ class TestPersonalAPIKeysWithOrganizationScopeAPIAuthentication(PersonalAPIKeysB
         response = self._do_request(f"/api/projects/{self.team.id}/events/")
         assert response.status_code == status.HTTP_200_OK, response.json()
 
-    @parameterized.expand([("/api/projects/@current/",), ("/api/environments/@current/",)])
-    def test_denies_current_lookup_when_current_project_is_outside_the_scoped_org(self, url: str):
+    @parameterized.expand(
+        [
+            ("projects", "/api/projects/@current/", False),
+            ("environments", "/api/environments/@current/", False),
+            ("projects_with_only_the_project_in_scope", "/api/projects/@current/", True),
+        ]
+    )
+    def test_denies_current_lookup_when_current_project_is_outside_the_scoped_org(
+        self, _name: str, url: str, move_project_into_scope: bool
+    ):
         # A project transfer between organizations leaves `current_team` pointing at the moved
         # project while `current_organization` still names the old one. The `@current` lookup must
         # still scope to the key's organizations, not to that stale pair.
         self.user.current_team = self.other_team
         self.user.current_organization = self.organization
         self.user.save()
+        if move_project_into_scope:
+            Project.objects.filter(id=self.other_team.project_id).update(organization=self.organization)
 
         response = self._do_request(url)
 
