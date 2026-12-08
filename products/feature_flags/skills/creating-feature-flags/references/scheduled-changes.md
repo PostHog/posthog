@@ -14,5 +14,6 @@ Use the payload for the change:
 - To change variants: `{"operation": "update_variants", "value": {"variants": [...], "payloads": {...}}}`. The change replaces the payloads, so copy the current payload of each variant you keep. Leave out a removed variant's payload, and move a renamed variant's payload to its new key, because the schedule fails on a payload key that matches no variant.
 
 Before you schedule a new condition or variants, show them to the person, with who a condition reaches from `feature-flags-user-blast-radius-create`.
+Say the schedule applies exactly what you showed, even if someone changes the flag's targeting before then. Anyone who changes it first can review or cancel the schedule on the flag's page.
 
 If the response's `change_request` isn't null, tell the person the change needs approval before that time, or it won't happen.
