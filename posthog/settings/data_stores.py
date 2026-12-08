@@ -685,6 +685,13 @@ CDP_LIQUID_VALIDATE_JWT_SECRETS = get_list(
     get_from_env("CDP_LIQUID_VALIDATE_JWT_SECRET", "local-dev-cdp-liquid-validate-jwt" if DEBUG and not TEST else "")
 )
 
+# Keys for the HMAC that identifies a secret input value in SecretOriginBinding rows. Django and the
+# plugin server must hold the same list. Comma-separated, newest first: the first key writes rows,
+# every key finds them. Empty outside dev/test, so no binding is written until provisioned.
+CDP_SECRET_FINGERPRINT_KEYS = get_list(
+    get_from_env("CDP_SECRET_FINGERPRINT_KEYS", "local-dev-cdp-secret-fingerprint-key" if DEBUG or TEST else "")
+)
+
 # Signs the tokens a workflow's "Create AI task" action calls back with. The dev/test value
 # must match the plugin server's minting default so local workflows work with no setup.
 TASKS_CREATE_JWT_SECRETS = get_list(

@@ -12,6 +12,7 @@ from .plugin import (
     PluginSourceFile,
     PluginStorage,
 )
+from .secret_origin_binding import SecretOriginBinding
 
 __all__ = [
     "HogFunction",
@@ -27,4 +28,5 @@ __all__ = [
     "PluginLogEntryType",
     "PluginSourceFile",
     "PluginStorage",
+    "SecretOriginBinding",
 ]

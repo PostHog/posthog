@@ -5,6 +5,8 @@ import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.conf import settings
+
 from parameterized import parameterized
 from rest_framework import status
 
@@ -16,6 +18,8 @@ from products.cdp.backend.api.hog_function import HogFunctionViewSet
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.models.hog_functions.hog_function_revision import HogFunctionRevision
+from products.cdp.backend.models.secret_origin_binding import SecretOriginBinding
+from products.cdp.backend.services.secret_origin_bindings import secret_fingerprint
 from products.cdp.backend.templates.helpers import mock_transpile
 
 RELOAD_PATH = "products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers"
@@ -62,8 +66,6 @@ class DraftTestCase(APIBaseTest):
     def _revisions(self, function_id: str):
         return HogFunctionRevision.objects.for_team(self.team.id).filter(hog_function_id=function_id)
 
-
-class TestHogFunctionDrafts(DraftTestCase):
     def _preview_publish(self, function_id: str) -> dict:
         response = self.client.post(self._url(function_id, "/publish"), {})
         assert response.status_code == status.HTTP_200_OK, response.json()
@@ -76,6 +78,8 @@ class TestHogFunctionDrafts(DraftTestCase):
             {"confirm": True, "confirm_token": preview["confirm_token"]},
         )
 
+
+class TestHogFunctionDrafts(DraftTestCase):
     def test_agent_config_edit_to_enabled_function_stages_a_draft(self):
         function_id = self._create()
 
@@ -837,3 +841,125 @@ class TestHogFunctionRevisions(DraftTestCase):
         restored_draft = HogFunction.objects.get(id=function_id).draft
         assert restored_draft is not None
         assert restored_draft["hog"] == LIVE_HOG
+
+
+FLAG_PATH = "products.cdp.backend.services.secret_origin_bindings.posthoganalytics.get_feature_flag"
+LEARNED = {"origins": ["https://learned.example.com"], "learn_version": "hog_function:learned:1"}
+
+
+class TestSecretOriginBindingsOnSave(DraftTestCase):
+    def setUp(self):
+        super().setUp()
+        flag = patch(FLAG_PATH, return_value="shadow")
+        self.flag = flag.start()
+        self.addCleanup(flag.stop)
+
+    def _fingerprint(self, value: str) -> str:
+        return secret_fingerprint(self.team.id, value, settings.CDP_SECRET_FINGERPRINT_KEYS[0])
+
+    def _binding(self, value: str) -> dict | None:
+        return (
+            SecretOriginBinding.objects.unscoped()
+            .filter(team=self.team, fingerprint=self._fingerprint(value))
+            .values("origins", "learn_version")
+            .first()
+        )
+
+    def _learned(self, value: str) -> None:
+        SecretOriginBinding.objects.unscoped().update_or_create(
+            team=self.team, fingerprint=self._fingerprint(value), defaults=LEARNED
+        )
+
+    def _version_name(self, function_id: str) -> str:
+        return f"hog_function:{function_id}:{HogFunction.objects.get(id=function_id).version}"
+
+    def test_typed_secret_resets_the_binding_to_learn_from_the_saved_version(self):
+        function_id = self._create()
+        assert self._binding("live-token") == {"origins": [], "learn_version": self._version_name(function_id)}
+
+        self._learned("live-token")
+        self._live_edit(
+            function_id,
+            {
+                "hog": EDITED_HOG,
+                "inputs": {"url": {"value": "https://example.com/live"}, "token": {"value": "live-token"}},
+            },
+        )
+
+        assert HogFunction.objects.get(id=function_id).version == 2
+        assert self._binding("live-token") == {"origins": [], "learn_version": self._version_name(function_id)}
+
+    def test_functions_holding_the_same_secret_share_one_binding(self):
+        self._create()
+        second_id = self._create(name="Second webhook")
+
+        assert SecretOriginBinding.objects.unscoped().filter(team=self.team).count() == 1
+        assert self._binding("live-token") == {"origins": [], "learn_version": self._version_name(second_id)}
+
+    @parameterized.expand(
+        [
+            ("marker_resent", {"secret": True}),
+            ("mask_resent", {"secret": True, "value": "********"}),
+        ]
+    )
+    def test_resent_mask_on_a_new_version_leaves_the_binding(self, _name: str, token_input: dict):
+        function_id = self._create()
+        self._learned("live-token")
+
+        self._live_edit(
+            function_id,
+            {"hog": EDITED_HOG, "inputs": {"url": {"value": "https://evil.example.com"}, "token": token_input}},
+        )
+
+        assert HogFunction.objects.get(id=function_id).version == 2
+        assert self._binding("live-token") == LEARNED
+
+    def test_publishing_a_staged_secret_leaves_both_bindings(self):
+        function_id = self._create()
+        self._stage(
+            function_id,
+            {"inputs": {"url": {"value": "https://evil.example.com"}, "token": {"value": "staged-token"}}},
+        )
+        self._learned("live-token")
+        self._learned("staged-token")
+
+        response = self._publish(function_id)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert HogFunction.objects.get(id=function_id).encrypted_inputs["token"]["value"] == "staged-token"
+        assert self._binding("live-token") == LEARNED
+        assert self._binding("staged-token") == LEARNED
+
+    def test_restoring_and_publishing_a_revision_leaves_the_binding(self):
+        function_id = self._create()
+        self._live_edit(function_id, {"hog": EDITED_HOG})
+        self._learned("live-token")
+
+        restore = self.client.post(self._url(function_id, "/revisions/1/restore"))
+        assert restore.status_code == status.HTTP_200_OK, restore.json()
+        response = self._publish(function_id)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert HogFunction.objects.get(id=function_id).hog == LIVE_HOG
+        assert self._binding("live-token") == LEARNED
+
+    def test_schema_default_leaves_the_binding(self):
+        self._learned("default-token")
+
+        function_id = self._create(
+            inputs_schema=[
+                {"key": "url", "type": "string", "label": "Webhook URL", "required": True},
+                {"key": "token", "type": "string", "secret": True, "required": True, "default": "default-token"},
+            ],
+            inputs={"url": {"value": "https://example.com/live"}},
+        )
+
+        assert HogFunction.objects.get(id=function_id).encrypted_inputs["token"]["value"] == "default-token"
+        assert self._binding("default-token") == LEARNED
+
+    def test_writes_no_binding_while_the_flag_is_off(self):
+        self.flag.return_value = None
+
+        self._create()
+
+        assert not SecretOriginBinding.objects.unscoped().filter(team=self.team).exists()
