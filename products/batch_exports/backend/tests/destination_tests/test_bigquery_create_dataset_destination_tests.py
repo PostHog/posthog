@@ -22,6 +22,7 @@ from products.batch_exports.backend.destination_tests.bigquery import (
     BigQueryTableTestStep,
     BigQueryVerifyServiceAccountOwnershipTestStep,
     ServiceAccountInfo,
+    get_client,
 )
 from products.batch_exports.backend.destination_tests.bigquery_create_dataset import (
     BigQueryCreateDatasetDestinationTest,
@@ -41,6 +42,7 @@ MODULE = "products.batch_exports.backend.destination_tests.bigquery_create_datas
 BIGQUERY_MODULE = "products.batch_exports.backend.destination_tests.bigquery"
 BATCH_EXPORT_MODULE = "products.batch_exports.backend.temporal.destinations.bigquery_batch_export"
 
+ORGANIZATION_ID = "test-organization"
 READ_ONLY_SCOPE = "https://www.googleapis.com/auth/cloud-platform.read-only"
 JOBS = "bigquery.jobs.create"
 DATASETS = "bigquery.datasets.create"
@@ -219,26 +221,24 @@ async def test_project_permissions_step_quotes_project_id() -> None:
     )
 
 
-def make_integration(has_key: bool) -> GoogleCloudServiceAccountIntegration:
-    return GoogleCloudServiceAccountIntegration(
-        MagicMock(
-            team_id=1,
-            config={"project_id": "my-project", "service_account_email": SERVICE_ACCOUNT_INFO["client_email"]},
-            sensitive_config=SERVICE_ACCOUNT_INFO if has_key else {},
-        )
+def configured_destination(has_key: bool) -> BigQueryDestinationTest:
+    destination = BigQueryDestinationTest()
+    destination.configure(
+        project_id="my-project",
+        integration={
+            "organization_id": ORGANIZATION_ID,
+            "config": {"project_id": "my-project", "service_account_email": SERVICE_ACCOUNT_INFO["client_email"]},
+            "sensitive_config": SERVICE_ACCOUNT_INFO if has_key else {},
+        },
     )
+    return destination
 
 
 @pytest.mark.asyncio
 async def test_project_step_hides_unexpected_iam_error() -> None:
-    step = BigQueryProjectTestStep(project_id="my-project", integration=make_integration(has_key=False))
+    step = configured_destination(has_key=False).steps[2]
     with (
         patch(f"{BATCH_EXPORT_MODULE}.get_our_google_cloud_credentials"),
-        patch(
-            f"{BATCH_EXPORT_MODULE}.Team.objects.aget",
-            new_callable=AsyncMock,
-            return_value=SimpleNamespace(organization_id="org-id"),
-        ),
         patch(f"{BATCH_EXPORT_MODULE}.iam_admin_v1.IAMAsyncClient") as iam,
     ):
         iam.return_value.get_service_account = AsyncMock(side_effect=ResourceExhausted("provider diagnostic: example"))
@@ -252,7 +252,7 @@ async def test_project_step_hides_unexpected_iam_error() -> None:
 @pytest.mark.parametrize(
     "integration,service_account_info",
     [
-        pytest.param(make_integration(has_key=True), None, id="key-file-integration"),
+        pytest.param(configured_destination(has_key=True).integration, None, id="key-file-integration"),
         pytest.param(None, SERVICE_ACCOUNT_INFO, id="service-account-inputs"),
     ],
 )
@@ -260,7 +260,7 @@ def test_iam_check_credentials_from_key_use_read_only_scope(
     integration: GoogleCloudServiceAccountIntegration | None, service_account_info: ServiceAccountInfo | None
 ) -> None:
     with patch(f"{MODULE}.service_account.Credentials.from_service_account_info") as from_info:
-        get_iam_check_credentials(integration, service_account_info)
+        get_iam_check_credentials(integration, service_account_info, organization_id=None)
 
     assert from_info.call_args.kwargs["scopes"] == [READ_ONLY_SCOPE]
 
@@ -270,12 +270,14 @@ def test_iam_check_credentials_from_key_use_read_only_scope(
     "build_credentials,expected_scopes",
     [
         pytest.param(
-            lambda integration: asyncio.to_thread(get_iam_check_credentials, integration, None),
+            lambda integration: asyncio.to_thread(
+                get_iam_check_credentials, integration, None, organization_id=ORGANIZATION_ID
+            ),
             [READ_ONLY_SCOPE],
             id="iam-check",
         ),
         pytest.param(
-            impersonate_service_account,
+            lambda integration: impersonate_service_account(integration, organization_id=ORGANIZATION_ID),
             ["https://www.googleapis.com/auth/bigquery"],
             id="default-bigquery-scope-unchanged",
         ),
@@ -285,18 +287,16 @@ async def test_impersonation_uses_refreshed_credentials_and_requested_scopes(
     build_credentials: typing.Callable[[GoogleCloudServiceAccountIntegration], typing.Awaitable[object]],
     expected_scopes: list[str],
 ) -> None:
-    integration = make_integration(has_key=False)
+    integration = configured_destination(has_key=False).integration
+    assert integration is not None
     with (
-        patch(
-            f"{BATCH_EXPORT_MODULE}.Team.objects.aget",
-            new_callable=AsyncMock,
-            return_value=SimpleNamespace(organization_id="org-id"),
-        ),
         patch(f"{BATCH_EXPORT_MODULE}.get_our_google_cloud_credentials", side_effect=MagicMock),
         patch(f"{BATCH_EXPORT_MODULE}.iam_admin_v1.IAMAsyncClient") as iam,
         patch(f"{BATCH_EXPORT_MODULE}.google.auth.impersonated_credentials.Credentials") as impersonated,
     ):
-        iam.return_value.get_service_account = AsyncMock(return_value=SimpleNamespace(description="posthog:org-id"))
+        iam.return_value.get_service_account = AsyncMock(
+            return_value=SimpleNamespace(description=f"posthog:{ORGANIZATION_ID}")
+        )
         await build_credentials(integration)
 
     our_credentials = iam.call_args.kwargs["credentials"]
@@ -308,31 +308,30 @@ async def test_impersonation_uses_refreshed_credentials_and_requested_scopes(
 
 @pytest.mark.asyncio
 async def test_impersonation_reports_posthog_refresh_failure_before_ownership_lookup() -> None:
+    integration = configured_destination(has_key=False).integration
+    assert integration is not None
     with (
         patch(f"{BATCH_EXPORT_MODULE}.get_our_google_cloud_credentials") as get_credentials,
         patch(f"{BATCH_EXPORT_MODULE}.iam_admin_v1.IAMAsyncClient") as iam,
     ):
         get_credentials.return_value.refresh.side_effect = google.auth.exceptions.RefreshError("refresh failed")
         with pytest.raises(GoogleCloudCredentialsError):
-            await impersonate_service_account(make_integration(has_key=False))
+            await impersonate_service_account(integration, organization_id=ORGANIZATION_ID)
         iam.assert_not_called()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "caller,delays",
-    [("impersonation-step", []), ("iam-check", []), ("batch-export", [3, 6])],
+    [("impersonation-step", []), ("iam-check", []), ("project-client", []), ("batch-export", [3, 6])],
 )
 async def test_unowned_service_account_is_rejected_before_impersonation(caller: str, delays: list[int]) -> None:
-    integration = make_integration(has_key=False)
-    error = ServiceAccountOwnershipError(integration.service_account_email, "test-organization")
+    destination = configured_destination(has_key=False)
+    integration = destination.integration
+    assert integration is not None
+    error = ServiceAccountOwnershipError(integration.service_account_email, ORGANIZATION_ID)
     get_service_account = AsyncMock(return_value=SimpleNamespace(description=""))
     with (
-        patch(
-            f"{BATCH_EXPORT_MODULE}.Team.objects.aget",
-            new_callable=AsyncMock,
-            return_value=SimpleNamespace(organization_id="test-organization"),
-        ),
         patch(f"{BATCH_EXPORT_MODULE}.get_our_google_cloud_credentials"),
         patch(f"{BATCH_EXPORT_MODULE}.iam_admin_v1.IAMAsyncClient") as iam,
         patch.object(asyncio, "sleep", new_callable=AsyncMock) as sleep,
@@ -340,14 +339,20 @@ async def test_unowned_service_account_is_rejected_before_impersonation(caller: 
     ):
         iam.return_value.get_service_account = get_service_account
         if caller == "impersonation-step":
-            result = await BigQueryImpersonateServiceAccountTestStep("my-project", integration).run()
+            result = await destination.steps[0].run()
             assert result == DestinationTestStepResult(status=Status.FAILED, message=str(error))
         else:
             with pytest.raises(ServiceAccountOwnershipError):
                 if caller == "iam-check":
-                    await asyncio.to_thread(get_iam_check_credentials, integration, None)
+                    await asyncio.to_thread(
+                        get_iam_check_credentials, integration, None, organization_id=ORGANIZATION_ID
+                    )
+                elif caller == "project-client":
+                    await get_client(
+                        destination.project_id, integration, None, organization_id=destination.organization_id
+                    )
                 else:
-                    await BigQueryClient.from_service_account_integration(integration)
+                    await BigQueryClient.from_service_account_integration(integration, organization_id=ORGANIZATION_ID)
         assert get_service_account.await_count == len(delays) + 1
         assert sleep.await_args_list == [call(seconds) for seconds in delays]
         impersonated.assert_not_called()

@@ -261,12 +261,16 @@ class BigQueryDestinationWriter:
             raise ValueError(f"Destination {self._ctx.destination_name} has no integration to connect with")
 
         from posthog.integrations import IntegrationManager  # noqa: PLC0415 — avoids a model import cycle
+        from posthog.models.team import Team
 
         integration = IntegrationManager.google_cloud_service_account.credentials.get(
             self._ctx.team_id, self._ctx.integration_id
         )
         google_cloud_integration = GoogleCloudServiceAccountIntegration(integration)
-        client = async_to_sync(BigQueryClient.from_service_account_integration)(google_cloud_integration)
+        organization_id = Team.objects.values_list("organization_id", flat=True).get(id=integration.team_id)
+        client = async_to_sync(BigQueryClient.from_service_account_integration)(
+            google_cloud_integration, organization_id=str(organization_id)
+        )
 
         self._client = client.sync_client
         self._project = self._project or self._client.project or ""

@@ -364,13 +364,15 @@ async def test_merge_tables_with_multiple_stage_tables(bigquery_client, bigquery
 @SKIP_IF_MISSING_GOOGLE_APPLICATION_CREDENTIALS
 @pytest.mark.asyncio
 @pytest.mark.parametrize("integration", ["impersonated", "key_file"], indirect=True)
-async def test_from_service_account_integration(integration: IntegrationRecord) -> None:
+async def test_from_service_account_integration(aorganization: Organization, integration: IntegrationRecord) -> None:
     """Can initialize client from integration configured."""
     google_integration = GoogleCloudServiceAccountIntegration(integration)
     if not await has_valid_aws_credentials() and not google_integration.has_key():
         pytest.skip("AWS credentials not available and required for impersonated integration")
 
-    client = await BigQueryClient.from_service_account_integration(google_integration)
+    client = await BigQueryClient.from_service_account_integration(
+        google_integration, organization_id=str(aorganization.id)
+    )
     # This triggers a credential refresh, just to make sure it is correctly set up.
     results = list(client.sync_client.query("SELECT 1").result())
 
@@ -388,7 +390,9 @@ async def test_from_service_account_integration_rejects_unowned_account(
         patch.object(asyncio, "sleep", new_callable=AsyncMock),
         pytest.raises(ServiceAccountOwnershipError, match=f"posthog:{aorganization.id}"),
     ):
-        await BigQueryClient.from_service_account_integration(GoogleCloudServiceAccountIntegration(integration))
+        await BigQueryClient.from_service_account_integration(
+            GoogleCloudServiceAccountIntegration(integration), organization_id=str(aorganization.id)
+        )
 
 
 def test_from_service_account_inputs_rejects_token_uri_that_is_not_google():

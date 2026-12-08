@@ -539,12 +539,12 @@ async def get_service_account_description(
 
 async def verify_impersonated_service_account_ownership(
     service_account_email: str,
-    team_id: int,
     *,
+    organization_id: str,
     our_credentials: google.auth.impersonated_credentials.Credentials,
     max_attempts: int = 3,
 ) -> None:
-    """Verify the service account is owned by the organization `team_id` belongs to.
+    """Verify the service account is owned by the given organization.
 
     We do this by checking if 'posthog:{organization_id}' is present in the service
     account's description, which we require users to do when signing up.
@@ -566,8 +566,8 @@ async def verify_impersonated_service_account_ownership(
     if max_attempts <= 0:
         raise ValueError("`max_attempts` must be at least 1")
 
-    team = await Team.objects.aget(id=team_id)
-    organization_id = team.organization_id
+    if not organization_id:
+        raise ValueError("Organization ID not set")
 
     initial_interval = 3
     backoff_factor = 2
@@ -581,13 +581,14 @@ async def verify_impersonated_service_account_ownership(
         if attempt + 1 < max_attempts:
             await asyncio.sleep(initial_interval * (backoff_factor**attempt))
 
-    raise ServiceAccountOwnershipError(service_account_email, str(organization_id))
+    raise ServiceAccountOwnershipError(service_account_email, organization_id)
 
 
 async def impersonate_service_account(
     integration: GoogleCloudServiceAccountIntegration,
     scopes: tuple[str, ...] = ("https://www.googleapis.com/auth/bigquery",),
     *,
+    organization_id: str,
     max_attempts: int = 3,
 ) -> google.auth.impersonated_credentials.Credentials:
     """Impersonate a user's service account using our own.
@@ -599,7 +600,7 @@ async def impersonate_service_account(
     our_credentials = await ensure_our_google_cloud_credentials_are_valid()
     await verify_impersonated_service_account_ownership(
         service_account_email,
-        integration.integration.team_id,
+        organization_id=organization_id,
         our_credentials=our_credentials,
         max_attempts=max_attempts,
     )
@@ -676,6 +677,7 @@ class BigQueryClient:
         cls,
         integration: GoogleCloudServiceAccountIntegration,
         *,
+        organization_id: str,
         max_attempts: int = 3,
     ) -> typing.Self:
         """Initialize a client from a service account integration.
@@ -685,7 +687,9 @@ class BigQueryClient:
         impersonate the service account using our own.
         """
         if not integration.has_key():
-            their_credentials = await impersonate_service_account(integration, max_attempts=max_attempts)
+            their_credentials = await impersonate_service_account(
+                integration, organization_id=organization_id, max_attempts=max_attempts
+            )
         else:
             their_credentials = service_account.Credentials.from_service_account_info(
                 integration.service_account_info,
@@ -1519,7 +1523,7 @@ class BigQueryIntegrationNotFoundError(Exception):
 
 async def _get_google_cloud_service_account_integration(
     inputs: BigQueryInsertInputs,
-) -> GoogleCloudServiceAccountIntegration:
+) -> tuple[GoogleCloudServiceAccountIntegration, str]:
     """Get the Google Cloud service account integration linked to the batch export."""
     if inputs.integration_id is None:
         raise BigQueryIntegrationNotFoundError(
@@ -1535,14 +1539,15 @@ async def _get_google_cloud_service_account_integration(
         raise BigQueryIntegrationNotFoundError(
             f"Google Cloud service account integration with id '{inputs.integration_id}' not found"
         )
-    return GoogleCloudServiceAccountIntegration(integration)
+    organization_id = await Team.objects.values_list("organization_id", flat=True).aget(id=integration.team_id)
+    return GoogleCloudServiceAccountIntegration(integration), str(organization_id)
 
 
 @activity.defn
 @handle_non_retryable_errors(NON_RETRYABLE_ERROR_TYPES)
 async def insert_into_bigquery_activity_from_stage(inputs: BigQueryInsertInputs) -> BatchExportResult:
     """Activity streams data from ClickHouse to BigQuery."""
-    google_cloud_integration = await _get_google_cloud_service_account_integration(inputs)
+    google_cloud_integration, organization_id = await _get_google_cloud_service_account_integration(inputs)
     project_id = google_cloud_integration.project_id
 
     bind_contextvars(
@@ -1625,7 +1630,9 @@ async def insert_into_bigquery_activity_from_stage(inputs: BigQueryInsertInputs)
         attempt = activity.info().attempt
         stage_table_id = f"stage_{inputs.table_id}_{data_interval_end_str}_{inputs.team_id}_{attempt}"
 
-        bq_client = await BigQueryClient.from_service_account_integration(google_cloud_integration)
+        bq_client = await BigQueryClient.from_service_account_integration(
+            google_cloud_integration, organization_id=organization_id
+        )
 
         max_consumers = 1
         max_file_size_bytes_per_consumer = settings.BATCH_EXPORT_BIGQUERY_UPLOAD_CHUNK_SIZE_BYTES

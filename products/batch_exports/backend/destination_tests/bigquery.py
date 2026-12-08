@@ -45,13 +45,18 @@ async def get_client(
     project_id: str | None,
     integration: GoogleCloudServiceAccountIntegration | None,
     service_account_info: ServiceAccountInfo | None,
+    organization_id: str | None,
 ) -> BigQueryClient:
     """Get a `BigQueryClient` from an integration or service account information."""
     if project_id is None:
         raise ValueError("Project ID not set")
 
     if integration is not None:
-        client = await BigQueryClient.from_service_account_integration(integration, max_attempts=1)
+        if organization_id is None:
+            raise ValueError("Organization ID not set")
+        client = await BigQueryClient.from_service_account_integration(
+            integration, organization_id=organization_id, max_attempts=1
+        )
     elif service_account_info is not None:
         client = BigQueryClient.from_service_account_inputs(project_id=project_id, **service_account_info)
     else:
@@ -75,10 +80,12 @@ class BigQueryImpersonateServiceAccountTestStep(DestinationTestStep):
         self,
         project_id: str | None = None,
         integration: GoogleCloudServiceAccountIntegration | None = None,
+        organization_id: str | None = None,
     ) -> None:
         super().__init__()
         self.project_id = project_id
         self.integration = integration
+        self.organization_id = organization_id
 
     def _is_configured(self) -> bool:
         """Ensure required configuration parameters are set."""
@@ -93,14 +100,18 @@ class BigQueryImpersonateServiceAccountTestStep(DestinationTestStep):
                 status=Status.SKIPPED, message="Using credentials without impersonation, skipping test"
             )
 
+        if self.organization_id is None:
+            raise ValueError("Organization ID not set")
         try:
-            their_credentials = await impersonate_service_account(self.integration, max_attempts=1)
+            their_credentials = await impersonate_service_account(
+                self.integration, organization_id=self.organization_id, max_attempts=1
+            )
             # This triggers an actual credential refresh
             their_credentials.refresh(google.auth.transport.requests.Request())
 
         except ServiceAccountOwnershipError as err:
             return DestinationTestStepResult(status=Status.FAILED, message=str(err))
-        except MissingRequiredPermissionsError as err:
+        except MissingRequiredPermissionsError:
             service_account_email = self.integration.service_account_email
             return DestinationTestStepResult(
                 status=Status.FAILED,
@@ -154,7 +165,7 @@ class BigQueryVerifyServiceAccountOwnershipTestStep(DestinationTestStep):
         if self.project_id is None:
             return False
 
-        if self.integration is not None and not self.integration.has_key() and self.organization_id is None:
+        if self.integration is not None and not self.integration.has_key() and not self.organization_id:
             # Only when we actually need to verify ownership is organization_id required
             return False
 
@@ -229,11 +240,13 @@ class BigQueryProjectTestStep(DestinationTestStep):
         project_id: str | None = None,
         integration: GoogleCloudServiceAccountIntegration | None = None,
         service_account_info: ServiceAccountInfo | None = None,
+        organization_id: str | None = None,
     ) -> None:
         super().__init__()
         self.project_id = project_id
         self.integration = integration
         self.service_account_info = service_account_info
+        self.organization_id = organization_id
 
     def _is_configured(self) -> bool:
         """Ensure required configuration parameters are set."""
@@ -243,7 +256,7 @@ class BigQueryProjectTestStep(DestinationTestStep):
 
     async def _run_step(self) -> DestinationTestStepResult:
         """Run this test step."""
-        client = await get_client(self.project_id, self.integration, self.service_account_info)
+        client = await get_client(self.project_id, self.integration, self.service_account_info, self.organization_id)
         projects = {p.project_id for p in client.sync_client.list_projects()}
 
         if self.project_id in projects:
@@ -284,6 +297,7 @@ class BigQueryDatasetTestStep(DestinationTestStep):
         dataset_id: str | None = None,
         integration: GoogleCloudServiceAccountIntegration | None = None,
         service_account_info: ServiceAccountInfo | None = None,
+        organization_id: str | None = None,
     ) -> None:
         super().__init__()
 
@@ -291,6 +305,7 @@ class BigQueryDatasetTestStep(DestinationTestStep):
         self.project_id = project_id
         self.integration = integration
         self.service_account_info = service_account_info
+        self.organization_id = organization_id
 
     def _is_configured(self) -> bool:
         """Ensure required configuration parameters are set."""
@@ -306,7 +321,7 @@ class BigQueryDatasetTestStep(DestinationTestStep):
         """Run this test step."""
         from google.cloud.exceptions import NotFound
 
-        client = await get_client(self.project_id, self.integration, self.service_account_info)
+        client = await get_client(self.project_id, self.integration, self.service_account_info, self.organization_id)
 
         # This method should be called by `run()` which ensures this test step is configured
         # with non-`None` values.
@@ -354,6 +369,7 @@ class BigQueryTableTestStep(DestinationTestStep):
         table_id: str | None = None,
         integration: GoogleCloudServiceAccountIntegration | None = None,
         service_account_info: ServiceAccountInfo | None = None,
+        organization_id: str | None = None,
     ) -> None:
         super().__init__()
         self.dataset_id = dataset_id
@@ -361,6 +377,7 @@ class BigQueryTableTestStep(DestinationTestStep):
         self.table_id = table_id
         self.integration = integration
         self.service_account_info = service_account_info
+        self.organization_id = organization_id
 
     def _is_configured(self) -> bool:
         """Ensure required configuration parameters are set."""
@@ -378,7 +395,7 @@ class BigQueryTableTestStep(DestinationTestStep):
         from google.api_core.exceptions import BadRequest
         from google.cloud.exceptions import NotFound
 
-        client = await get_client(self.project_id, self.integration, self.service_account_info)
+        client = await get_client(self.project_id, self.integration, self.service_account_info, self.organization_id)
 
         # This method should be called by `run()` which ensures this test step is configured
         # with non-`None` values.
@@ -484,7 +501,9 @@ class BigQueryDestinationTest(DestinationTest):
     def steps(self) -> collections.abc.Sequence[DestinationTestStep]:
         """Sequence of test steps that make up this destination test."""
         return [
-            BigQueryImpersonateServiceAccountTestStep(project_id=self.project_id, integration=self.integration),
+            BigQueryImpersonateServiceAccountTestStep(
+                project_id=self.project_id, integration=self.integration, organization_id=self.organization_id
+            ),
             BigQueryVerifyServiceAccountOwnershipTestStep(
                 project_id=self.project_id,
                 integration=self.integration,
@@ -494,12 +513,14 @@ class BigQueryDestinationTest(DestinationTest):
                 project_id=self.project_id,
                 integration=self.integration,
                 service_account_info=self.service_account_info,
+                organization_id=self.organization_id,
             ),
             BigQueryDatasetTestStep(
                 project_id=self.project_id,
                 dataset_id=self.dataset_id,
                 integration=self.integration,
                 service_account_info=self.service_account_info,
+                organization_id=self.organization_id,
             ),
             BigQueryTableTestStep(
                 project_id=self.project_id,
@@ -507,5 +528,6 @@ class BigQueryDestinationTest(DestinationTest):
                 table_id=self.table_id,
                 integration=self.integration,
                 service_account_info=self.service_account_info,
+                organization_id=self.organization_id,
             ),
         ]

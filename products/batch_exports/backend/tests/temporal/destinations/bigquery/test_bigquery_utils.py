@@ -206,7 +206,9 @@ async def test_verify_impersonated_service_account_ownership(ateam: Team, integr
     service_account_integration = GoogleCloudServiceAccountIntegration(integration)
     our_credentials = await ensure_our_google_cloud_credentials_are_valid()
     await verify_impersonated_service_account_ownership(
-        service_account_integration.service_account_email, ateam.id, our_credentials=our_credentials
+        service_account_integration.service_account_email,
+        organization_id=str(ateam.organization_id),
+        our_credentials=our_credentials,
     )
 
 

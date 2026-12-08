@@ -40,6 +40,7 @@ DATASETS_CREATE_PERMISSION = "bigquery.datasets.create"
 def get_iam_check_credentials(
     integration: GoogleCloudServiceAccountIntegration | None,
     service_account_info: ServiceAccountInfo | None,
+    organization_id: str | None,
 ) -> "Credentials":
     """Get credentials for the service account with a scope that allows `projects.testIamPermissions`."""
     if integration is not None:
@@ -47,7 +48,11 @@ def get_iam_check_credentials(
             return service_account.Credentials.from_service_account_info(
                 integration.service_account_info, scopes=list(IAM_CHECK_SCOPES)
             )
-        return async_to_sync(impersonate_service_account)(integration, scopes=IAM_CHECK_SCOPES, max_attempts=1)
+        if organization_id is None:
+            raise ValueError("Organization ID not set")
+        return async_to_sync(impersonate_service_account)(
+            integration, organization_id=organization_id, scopes=IAM_CHECK_SCOPES, max_attempts=1
+        )
 
     if service_account_info is not None:
         return service_account.Credentials.from_service_account_info(
@@ -91,8 +96,9 @@ async def dataset_exists(
     dataset_id: str,
     integration: GoogleCloudServiceAccountIntegration | None,
     service_account_info: ServiceAccountInfo | None,
+    organization_id: str | None,
 ) -> bool:
-    client = await get_client(project_id, integration, service_account_info)
+    client = await get_client(project_id, integration, service_account_info, organization_id)
     try:
         await asyncio.to_thread(client.sync_client.get_dataset, dataset_id)
     except NotFound:
@@ -125,12 +131,14 @@ class BigQueryProjectPermissionsTestStep(DestinationTestStep):
         dataset_id: str | None = None,
         integration: GoogleCloudServiceAccountIntegration | None = None,
         service_account_info: ServiceAccountInfo | None = None,
+        organization_id: str | None = None,
     ) -> None:
         super().__init__()
         self.project_id = project_id
         self.dataset_id = dataset_id
         self.integration = integration
         self.service_account_info = service_account_info
+        self.organization_id = organization_id
 
     def _is_configured(self) -> bool:
         """Ensure required configuration parameters are set."""
@@ -145,7 +153,9 @@ class BigQueryProjectPermissionsTestStep(DestinationTestStep):
     async def _run_step(self) -> DestinationTestStepResult:
         """Run this test step."""
         assert self.dataset_id is not None
-        exists = await dataset_exists(self.project_id, self.dataset_id, self.integration, self.service_account_info)
+        exists = await dataset_exists(
+            self.project_id, self.dataset_id, self.integration, self.service_account_info, self.organization_id
+        )
         return await asyncio.to_thread(self._check_permissions, exists)
 
     def _check_permissions(self, exists: bool) -> DestinationTestStepResult:
@@ -159,7 +169,7 @@ class BigQueryProjectPermissionsTestStep(DestinationTestStep):
         else:
             required = [DATASETS_CREATE_PERMISSION, JOBS_CREATE_PERMISSION]
 
-        credentials = get_iam_check_credentials(self.integration, self.service_account_info)
+        credentials = get_iam_check_credentials(self.integration, self.service_account_info, self.organization_id)
         url = (
             "https://cloudresourcemanager.googleapis.com/v1/projects/"
             f"{urllib.parse.quote(self.project_id, safe='')}:testIamPermissions"
@@ -221,7 +231,9 @@ class BigQueryDatasetExistsOrCreatableTestStep(BigQueryDatasetTestStep):
         """Run this test step."""
         assert self.dataset_id is not None
 
-        if await dataset_exists(self.project_id, self.dataset_id, self.integration, self.service_account_info):
+        if await dataset_exists(
+            self.project_id, self.dataset_id, self.integration, self.service_account_info, self.organization_id
+        ):
             return DestinationTestStepResult(status=Status.PASSED)
 
         return DestinationTestStepResult(
@@ -241,7 +253,9 @@ class BigQueryTableIfDatasetExistsTestStep(BigQueryTableTestStep):
         """Run this test step."""
         assert self.dataset_id is not None
 
-        if not await dataset_exists(self.project_id, self.dataset_id, self.integration, self.service_account_info):
+        if not await dataset_exists(
+            self.project_id, self.dataset_id, self.integration, self.service_account_info, self.organization_id
+        ):
             return DestinationTestStepResult(
                 status=Status.SKIPPED,
                 message=f"Dataset '{self.dataset_id}' does not exist yet, so its tables cannot be checked. They are created with the dataset.",
@@ -262,7 +276,9 @@ class BigQueryCreateDatasetDestinationTest(BigQueryDestinationTest):
     def steps(self) -> collections.abc.Sequence[DestinationTestStep]:
         """Sequence of test steps that make up this destination test."""
         return [
-            BigQueryImpersonateServiceAccountTestStep(project_id=self.project_id, integration=self.integration),
+            BigQueryImpersonateServiceAccountTestStep(
+                project_id=self.project_id, integration=self.integration, organization_id=self.organization_id
+            ),
             BigQueryVerifyServiceAccountOwnershipTestStep(
                 project_id=self.project_id,
                 integration=self.integration,
@@ -272,18 +288,21 @@ class BigQueryCreateDatasetDestinationTest(BigQueryDestinationTest):
                 project_id=self.project_id,
                 integration=self.integration,
                 service_account_info=self.service_account_info,
+                organization_id=self.organization_id,
             ),
             BigQueryProjectPermissionsTestStep(
                 project_id=self.project_id,
                 dataset_id=self.dataset_id,
                 integration=self.integration,
                 service_account_info=self.service_account_info,
+                organization_id=self.organization_id,
             ),
             BigQueryDatasetExistsOrCreatableTestStep(
                 project_id=self.project_id,
                 dataset_id=self.dataset_id,
                 integration=self.integration,
                 service_account_info=self.service_account_info,
+                organization_id=self.organization_id,
             ),
             BigQueryTableIfDatasetExistsTestStep(
                 project_id=self.project_id,
@@ -291,5 +310,6 @@ class BigQueryCreateDatasetDestinationTest(BigQueryDestinationTest):
                 table_id=self.table_id,
                 integration=self.integration,
                 service_account_info=self.service_account_info,
+                organization_id=self.organization_id,
             ),
         ]

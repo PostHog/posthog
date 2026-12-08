@@ -144,7 +144,7 @@ async def test_bigquery_activity_stops_producer_before_exiting(staged_export: St
         patch(
             "products.batch_exports.backend.temporal.destinations.bigquery_batch_export."
             "_get_google_cloud_service_account_integration",
-            AsyncMock(return_value=integration),
+            AsyncMock(return_value=(integration, "test-organization")),
         ),
         patch.object(BigQueryClient, "from_service_account_integration", return_value=client),
     ):

@@ -1751,7 +1751,9 @@ def test_bigquery_auth_from_keyless_integration_impersonates_only_after_ownershi
         auth = resolve_bigquery_auth(config, team_id=team.id)
 
     mock_verify.assert_awaited_once_with(
-        "sa@my-project.iam.gserviceaccount.com", team.id, our_credentials=refresh.return_value
+        "sa@my-project.iam.gserviceaccount.com",
+        organization_id=str(team.organization_id),
+        our_credentials=refresh.return_value,
     )
     assert auth.project_id == "integration-project"
     assert auth.credentials is mock_impersonated.return_value

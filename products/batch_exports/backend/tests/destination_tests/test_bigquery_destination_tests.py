@@ -18,6 +18,7 @@ from products.batch_exports.backend.destination_tests.bigquery import (
     BigQueryProjectTestStep,
     BigQueryTableTestStep,
     BigQueryVerifyServiceAccountOwnershipTestStep,
+    ServiceAccountInfo,
     Status,
 )
 from products.batch_exports.backend.tests.temporal.destinations.bigquery.utils import (
@@ -28,6 +29,9 @@ from products.batch_exports.backend.tests.temporal.destinations.bigquery.utils i
 from products.batch_exports.backend.tests.temporal.destinations.s3.utils import (
     check_valid_credentials as has_valid_aws_credentials,
 )
+
+if typing.TYPE_CHECKING:
+    from posthog.models.organization import Organization
 
 SKIP_IF_MISSING_GOOGLE_APPLICATION_CREDENTIALS = pytest.mark.requires_vendor_credentials(
     "GOOGLE_APPLICATION_CREDENTIALS"
@@ -131,12 +135,19 @@ async def integration(
 
 
 @pytest.mark.parametrize("integration", ["impersonated", "key_file", None], indirect=True)
-async def test_bigquery_check_dataset_exists_test_step(project_id, integration, service_account_info, bigquery_dataset):
+async def test_bigquery_check_dataset_exists_test_step(
+    project_id: str,
+    integration: GoogleCloudServiceAccountIntegration | None,
+    service_account_info: ServiceAccountInfo,
+    bigquery_dataset: bigquery.Dataset,
+    aorganization: "Organization",
+) -> None:
     test_step = BigQueryDatasetTestStep(
         project_id=project_id,
         dataset_id=bigquery_dataset.dataset_id,
         integration=integration,
         service_account_info=service_account_info,
+        organization_id=str(aorganization.id),
     )
     result = await test_step.run()
 
@@ -145,12 +156,18 @@ async def test_bigquery_check_dataset_exists_test_step(project_id, integration, 
 
 
 @pytest.mark.parametrize("integration", ["impersonated", "key_file", None], indirect=True)
-async def test_bigquery_check_dataset_exists_test_step_without_dataset(project_id, integration, service_account_info):
+async def test_bigquery_check_dataset_exists_test_step_without_dataset(
+    project_id: str,
+    integration: GoogleCloudServiceAccountIntegration | None,
+    service_account_info: ServiceAccountInfo,
+    aorganization: "Organization",
+) -> None:
     test_step = BigQueryDatasetTestStep(
         project_id=project_id,
         dataset_id="garbage",
         integration=integration,
         service_account_info=service_account_info,
+        organization_id=str(aorganization.id),
     )
     result = await test_step.run()
 
@@ -162,11 +179,17 @@ async def test_bigquery_check_dataset_exists_test_step_without_dataset(project_i
 
 
 @pytest.mark.parametrize("integration", ["impersonated", "key_file", None], indirect=True)
-async def test_bigquery_check_project_exists_test_step(project_id, integration, service_account_info):
+async def test_bigquery_check_project_exists_test_step(
+    project_id: str,
+    integration: GoogleCloudServiceAccountIntegration | None,
+    service_account_info: ServiceAccountInfo,
+    aorganization: "Organization",
+) -> None:
     test_step = BigQueryProjectTestStep(
         project_id=project_id,
         integration=integration,
         service_account_info=service_account_info,
+        organization_id=str(aorganization.id),
     )
     result = await test_step.run()
 
@@ -175,11 +198,16 @@ async def test_bigquery_check_project_exists_test_step(project_id, integration, 
 
 
 @pytest.mark.parametrize("integration", ["impersonated", "key_file", None], indirect=True)
-async def test_bigquery_check_project_exists_test_step_without_project(integration, service_account_info):
+async def test_bigquery_check_project_exists_test_step_without_project(
+    integration: GoogleCloudServiceAccountIntegration | None,
+    service_account_info: ServiceAccountInfo,
+    aorganization: "Organization",
+) -> None:
     test_step = BigQueryProjectTestStep(
         project_id="garbage",
         integration=integration,
         service_account_info=service_account_info,
+        organization_id=str(aorganization.id),
     )
     result = await test_step.run()
 
@@ -192,8 +220,13 @@ async def test_bigquery_check_project_exists_test_step_without_project(integrati
 
 @pytest.mark.parametrize("integration", ["impersonated", "key_file", None], indirect=True)
 async def test_bigquery_check_table_test_step(
-    project_id, bigquery_client, bigquery_dataset, integration, service_account_info
-):
+    project_id: str,
+    bigquery_client: bigquery.Client,
+    bigquery_dataset: bigquery.Dataset,
+    integration: GoogleCloudServiceAccountIntegration | None,
+    service_account_info: ServiceAccountInfo,
+    aorganization: "Organization",
+) -> None:
     table_id = f"destination_test_{uuid.uuid4()}"
     fully_qualified_table_id = f"{project_id}.{bigquery_dataset.dataset_id}.{table_id}"
 
@@ -206,6 +239,7 @@ async def test_bigquery_check_table_test_step(
         table_id=table_id,
         integration=integration,
         service_account_info=service_account_info,
+        organization_id=str(aorganization.id),
     )
     result = await test_step.run()
 
@@ -218,8 +252,13 @@ async def test_bigquery_check_table_test_step(
 
 @pytest.mark.parametrize("integration", ["impersonated", "key_file", None], indirect=True)
 async def test_bigquery_check_table_test_step_with_invalid_identifier(
-    project_id, bigquery_client, bigquery_dataset, integration, service_account_info
-):
+    project_id: str,
+    bigquery_client: bigquery.Client,
+    bigquery_dataset: bigquery.Dataset,
+    integration: GoogleCloudServiceAccountIntegration | None,
+    service_account_info: ServiceAccountInfo,
+    aorganization: "Organization",
+) -> None:
     table_id = f"$destination_test_{uuid.uuid4()}"
     fully_qualified_table_id = f"{project_id}.{bigquery_dataset.dataset_id}.{table_id}"
 
@@ -232,6 +271,7 @@ async def test_bigquery_check_table_test_step_with_invalid_identifier(
         table_id=table_id,
         integration=integration,
         service_account_info=service_account_info,
+        organization_id=str(aorganization.id),
     )
     result = await test_step.run()
 
@@ -244,10 +284,13 @@ async def test_bigquery_check_table_test_step_with_invalid_identifier(
 
 
 @pytest.mark.parametrize("integration", ["impersonated"], indirect=True)
-async def test_bigquery_impersonate_service_account_test_step(project_id, integration):
+async def test_bigquery_impersonate_service_account_test_step(
+    project_id: str, integration: GoogleCloudServiceAccountIntegration, aorganization: "Organization"
+) -> None:
     test_step = BigQueryImpersonateServiceAccountTestStep(
         project_id=project_id,
         integration=integration,
+        organization_id=str(aorganization.id),
     )
     result = await test_step.run()
 
@@ -256,7 +299,9 @@ async def test_bigquery_impersonate_service_account_test_step(project_id, integr
 
 
 @pytest.mark.parametrize("integration", ["impersonated"], indirect=True)
-async def test_bigquery_impersonate_service_account_test_step_with_unknown_account(project_id, integration):
+async def test_bigquery_impersonate_service_account_test_step_with_unknown_account(
+    project_id: str, integration: GoogleCloudServiceAccountIntegration, aorganization: "Organization"
+) -> None:
     with patch.dict(
         integration.integration.config,
         service_account_email=f"garbage@{integration.project_id}.iam.gserviceaccount.com",
@@ -264,6 +309,7 @@ async def test_bigquery_impersonate_service_account_test_step_with_unknown_accou
         test_step = BigQueryImpersonateServiceAccountTestStep(
             project_id=project_id,
             integration=integration,
+            organization_id=str(aorganization.id),
         )
         result = await test_step.run()
 

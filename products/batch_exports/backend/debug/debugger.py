@@ -581,14 +581,19 @@ class BatchExportsDebugger:
                 async with client.connect() as databricks_client:
                     yield databricks_client
             case BatchExportDestination.Destination.BIGQUERY:
+                from posthog.models.team import Team
+
                 console.print("[bold green]Getting BigQuery client...[/bold green]")
                 assert self.batch_export.destination.integration_id is not None
-                google_cloud_integration = GoogleCloudServiceAccountIntegration(
-                    await IntegrationManager.google_cloud_service_account.credentials.aget(
-                        self.batch_export.team_id, self.batch_export.destination.integration_id
-                    )
+                integration_record = await IntegrationManager.google_cloud_service_account.credentials.aget(
+                    self.batch_export.team_id, self.batch_export.destination.integration_id
                 )
-                bigquery_client = await BigQueryClient.from_service_account_integration(google_cloud_integration)
+                organization_id = await Team.objects.values_list("organization_id", flat=True).aget(
+                    id=integration_record.team_id
+                )
+                bigquery_client = await BigQueryClient.from_service_account_integration(
+                    GoogleCloudServiceAccountIntegration(integration_record), organization_id=str(organization_id)
+                )
                 async with bigquery_client:
                     yield bigquery_client
             case t:

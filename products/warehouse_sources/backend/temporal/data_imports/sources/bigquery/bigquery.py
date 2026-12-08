@@ -679,7 +679,9 @@ def _service_account_key_credentials(
     )
 
 
-def _impersonated_credentials(service_account_email: str, team_id: int) -> google_auth_credentials.Credentials:
+def _impersonated_credentials(
+    service_account_email: str, *, organization_id: str
+) -> google_auth_credentials.Credentials:
     """Credentials for a service account PostHog impersonates rather than holds a key for.
 
     Chains off the same PostHog identity BigQuery batch exports impersonate with, so a customer
@@ -713,7 +715,7 @@ def _impersonated_credentials(service_account_email: str, team_id: int) -> googl
     # exports and the BigQuery destination writer guard the same way at the same point.
     try:
         async_to_sync(verify_impersonated_service_account_ownership)(
-            service_account_email, team_id, our_credentials=our_credentials
+            service_account_email, organization_id=organization_id, our_credentials=our_credentials
         )
     except ServiceAccountNotFoundError as e:
         raise BigQueryAuthResolutionError(BIGQUERY_SERVICE_ACCOUNT_NOT_FOUND_ERROR) from e
@@ -748,7 +750,12 @@ def _resolve_auth_from_integration(integration_id: int, team_id: int) -> BigQuer
             token_uri=info["token_uri"],
         )
     else:
-        credentials = _impersonated_credentials(google_cloud_integration.service_account_email, team_id)
+        from posthog.models.team import Team
+
+        organization_id = Team.objects.values_list("organization_id", flat=True).get(id=integration.team_id)
+        credentials = _impersonated_credentials(
+            google_cloud_integration.service_account_email, organization_id=str(organization_id)
+        )
 
     return BigQueryAuthInfo(
         project_id=_normalize_identifier(google_cloud_integration.project_id), credentials=credentials
