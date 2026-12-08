@@ -492,8 +492,8 @@ class AIGatewayOrganizationWalletTool(ConsoleTool):
             Links(
                 items=(
                     Link(
-                        label="Staff changes to this organization",
-                        href=_change_log_url_for(target=str(organization.pk)),
+                        label="Credit changes to this organization",
+                        href=_change_log_url_for(tool="wallet-credits", target=str(organization.pk)),
                     ),
                 )
             )

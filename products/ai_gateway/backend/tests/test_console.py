@@ -235,7 +235,7 @@ class TestAIGatewayConsole(BaseTest):
             # signals: charged under one cent.
             "&lt;$0.01",
             "2 products with the most spend",
-            f"/admin/console/tools/ai-gateway-change-log/?target={self.organization.pk}",
+            f"/admin/console/tools/ai-gateway-change-log/?tool=wallet-credits&amp;target={self.organization.pk}",
         ]:
             assert text in content, text
 
