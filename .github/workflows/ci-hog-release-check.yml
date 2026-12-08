@@ -77,7 +77,7 @@ jobs:
               if: steps.install.outcome == 'success'
               continue-on-error: true
               with:
-                  bun-version: 1.4.5
+                  bun-version: 1.4.2
 
             # Both builds write a metafile listing every source file they compile in.
             - name: Build hog and the CLI library
