@@ -103,10 +103,16 @@ class BroadcastABTestResultsSerializer(serializers.Serializer):
     )
     decided_at = serializers.DateTimeField(allow_null=True, help_text="When the pilot was decided.")
     released_at = serializers.DateTimeField(
-        allow_null=True, help_text="When the rest of the audience started getting the decided variant."
+        allow_null=True,
+        help_text="When the rest of the audience started getting the decided variant. Null after a decision means "
+        "the release hasn't started yet, or failed when the verdict says so.",
     )
-    control = BroadcastABTestArmSerializer(help_text="Variant A.")
-    test = BroadcastABTestArmSerializer(help_text="Variant B.")
+    control = BroadcastABTestArmSerializer(
+        allow_null=True, help_text="Variant A, or null when the results couldn't be read."
+    )
+    test = BroadcastABTestArmSerializer(
+        allow_null=True, help_text="Variant B, or null when the results couldn't be read."
+    )
     lift = serializers.FloatField(
         allow_null=True, help_text="Variant B's rate relative to variant A's, as a fraction: 0.2 is 20% higher."
     )

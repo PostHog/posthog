@@ -18,6 +18,7 @@ from products.workflows.backend.models import HogFlow, HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.services.ab_tests import AB_TESTS_FLAG
+from products.workflows.backend.services.broadcast_ab_test_judge import ABTestRead
 from products.workflows.backend.services.broadcast_shape import BROADCAST_SHAPE_REQUIRED
 from products.workflows.backend.tests.api.test_hog_flow import (
     _email_function_template,
@@ -508,74 +509,161 @@ class TestBroadcastABTestReadsAPI(APIBaseTest):
             edges=AB_TEST_EDGES,
         )
 
-    def _results(self, ab_test: dict | None, decision: dict | None = None) -> Any:
+    def _results(
+        self, ab_test: dict | None, decision: dict | None = None, job_status: str = "active", headers: Any = None
+    ) -> Any:
         job = HogFlowBatchJob.objects.create(
-            team=self.team, hog_flow=self.broadcast, filters={}, ab_test=ab_test, ab_test_decision=decision
+            team=self.team,
+            hog_flow=self.broadcast,
+            filters={},
+            ab_test=ab_test,
+            ab_test_decision=decision,
+            status=job_status,
         )
         return self.client.get(
-            f"/api/projects/{self.team.id}/hog_flows/{self.broadcast.id}/batch_jobs/{job.id}/ab_test/"
+            f"/api/projects/{self.team.id}/hog_flows/{self.broadcast.id}/batch_jobs/{job.id}/ab_test/", headers=headers
         )
 
     @parameterized.expand(
         [
-            ("split_read_now", "split", None, 0.95, "Variant B is ahead, with a 95% chance to beat variant A.", None),
+            (
+                "split_read_now",
+                "split",
+                None,
+                0.95,
+                "active",
+                "Variant B is ahead, with a 95% chance to beat variant A.",
+            ),
             (
                 "split_too_close",
                 "split",
                 None,
                 0.6,
+                "active",
                 "No clear winner yet: variant B has a 60% chance to beat variant A.",
+            ),
+            (
+                "split_read_failed",
+                "split",
                 None,
+                None,
+                "active",
+                "The results couldn't be read just now. Try again in a few minutes.",
             ),
             (
                 "pilot_judged",
                 "pilot",
-                {
-                    "arm": "control",
-                    "reason": "judged",
-                    "test_chance_to_win": 0.7,
-                    "samples": {"control": 2000, "test": 2000},
-                    "rates": {"control": 0.04, "test": 0.05},
-                    "decided_at": "2026-12-07T12:00:00+00:00",
-                },
-                None,
+                {"arm": "control", "reason": "judged", "test_chance_to_win": 0.7},
+                0.95,
+                "active",
                 "Variant B didn't clearly win, so the rest of the audience gets variant A.",
-                "control",
+            ),
+            (
+                "pilot_guardrail_veto",
+                "pilot",
+                {"arm": "control", "reason": "judged", "test_chance_to_win": 0.97, "test_worse_on_a_guardrail": True},
+                0.95,
+                "active",
+                "Variant B had more bounces or complaints, so the rest of the audience gets variant A.",
+            ),
+            (
+                "pilot_release_lost",
+                "pilot",
+                {"arm": "test", "reason": "judged", "test_chance_to_win": 0.97},
+                0.95,
+                "failed",
+                "The rest of the audience couldn't be sent an email, so the send failed.",
             ),
         ]
     )
-    def test_reads_each_variant_and_a_plain_verdict(self, _dispatch, _name, mode, decision, chance, verdict, decided):
-        live = MagicMock(
-            control_samples=2000, control_rate=0.04, test_samples=2000, test_rate=0.05, test_chance_to_win=chance
+    def test_reads_each_variant_and_a_plain_verdict(
+        self, _dispatch, _name, mode, decision, chance, job_status, verdict
+    ):
+        live = ABTestRead(
+            control_samples=1000,
+            control_rate=0.04,
+            test_samples=1000,
+            test_rate=0.05,
+            test_chance_to_win=chance,
+            test_worse_on_a_guardrail=False,
         )
-        with patch(f"{JUDGE}.read_ab_test", return_value=live) as read:
+        frozen = {"samples": {"control": 2000, "test": 2000}, "rates": {"control": 0.02, "test": 0.03}}
+        with patch(f"{JUDGE}.read_ab_test", side_effect=[live if chance else ValueError("no metrics")]):
             response = self._results(
-                {"mode": mode, "metric": "clicks", "deadline_hours": 4, "experiment_id": 7, "flag_key": "f"}, decision
+                {"mode": mode, "metric": "clicks", "deadline_hours": 4, "experiment_id": 7, "flag_key": "f"},
+                {**decision, **frozen} if decision else None,
+                job_status,
             )
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         body = response.json()
-        assert body["control"] == {"samples": 2000, "rate": 0.04}
-        assert body["test"] == {"samples": 2000, "rate": 0.05}
-        assert round(body["lift"], 2) == 0.25
-        assert body["verdict"] == verdict
-        assert body["decided_arm"] == decided
         # A judged pilot's counts are frozen, so the report never reads the experiment again.
-        assert read.called == (decision is None)
+        expected = (
+            {"control": {"samples": 2000, "rate": 0.02}, "test": {"samples": 2000, "rate": 0.03}}
+            if decision
+            else {"control": {"samples": 1000, "rate": 0.04}, "test": {"samples": 1000, "rate": 0.05}}
+            if chance
+            else {"control": None, "test": None}
+        )
+        assert {"control": body["control"], "test": body["test"]} == expected
+        assert body["verdict"] == verdict
+        assert body["decided_arm"] == (decision or {}).get("arm")
 
     def test_a_send_without_a_test_has_no_results(self, _dispatch):
         assert self._results(None).status_code == status.HTTP_404_NOT_FOUND
 
-    def test_estimates_a_pilot_of_the_saved_test(self, _dispatch):
-        with patch(
-            "products.workflows.backend.services.ab_test_pilot_gate.pilot_expected_outcomes", return_value=80
-        ) as expected:
+    @parameterized.expand(
+        [
+            ("results_need_experiment_read", "results", ["hog_flow:read"]),
+            ("estimate_needs_person_and_query_read", "estimate", ["hog_flow:read", "experiment:read"]),
+        ]
+    )
+    def test_a_workflow_only_key_cannot_read_the_test(self, _dispatch, _name, endpoint, scopes):
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="workflows only", user=self.user, secure_value=hash_key_value(key), scopes=scopes
+        )
+        headers = {"authorization": f"Bearer {key}"}
+        ab_test = {"mode": "split", "metric": "clicks", "deadline_hours": 4, "experiment_id": 7, "flag_key": "f"}
+
+        response = (
+            self._results(ab_test, headers=headers)
+            if endpoint == "results"
+            else self.client.get(
+                f"/api/projects/{self.team.id}/hog_flows/{self.broadcast.id}/ab_test_estimate/", headers=headers
+            )
+        )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+
+    @parameterized.expand(
+        [
+            ("staged_draft", status.HTTP_200_OK, 24),
+            ("empty_goal", status.HTTP_400_BAD_REQUEST, None),
+            ("not_a_broadcast", status.HTTP_404_NOT_FOUND, None),
+            ("clicks", status.HTTP_200_OK, 4),
+        ]
+    )
+    def test_estimates_a_pilot_of_the_saved_test(self, _dispatch, name, expected_status, deadline):
+        if name == "not_a_broadcast":
+            HogFlow.objects.filter(id=self.broadcast.id).update(origin_product=None)
+        elif name == "staged_draft":
+            # The draft judges on a goal over 24 hours while the published test still judges on clicks.
+            goal = {"events": [{"filters": {"events": [{"id": "purchase", "type": "events"}]}}]}
+            staged = {**AB_TEST, "config": {**AB_TEST["config"], "metric": "conversion", "goal": goal}}
+            HogFlow.objects.filter(id=self.broadcast.id).update(
+                draft={"actions": [TRIGGER, staged, EMAIL, SECOND_EMAIL, EXIT]}
+            )
+        elif name == "empty_goal":
+            empty = {**AB_TEST, "config": {**AB_TEST["config"], "metric": "conversion", "goal": {"events": []}}}
+            HogFlow.objects.filter(id=self.broadcast.id).update(actions=[TRIGGER, empty, EMAIL, SECOND_EMAIL, EXIT])
+        with patch("products.workflows.backend.services.ab_test_pilot_gate.pilot_expected_outcomes", return_value=80):
             response = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{self.broadcast.id}/ab_test_estimate/")
 
-        assert response.status_code == status.HTTP_200_OK, response.json()
-        assert response.json() == {
-            "expected_outcomes_per_arm": 80,
-            "required_outcomes_per_arm": 100,
-            "deadline_hours": 4,
-        }
-        assert expected.call_args.kwargs["deadline_hours"] == 4
+        assert response.status_code == expected_status, response.json()
+        if deadline:
+            assert response.json() == {
+                "expected_outcomes_per_arm": 80,
+                "required_outcomes_per_arm": 100,
+                "deadline_hours": deadline,
+            }

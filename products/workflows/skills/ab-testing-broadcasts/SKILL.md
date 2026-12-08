@@ -21,11 +21,19 @@ Most broadcast audiences are too small for that, so suggest split unless the est
 
 ## Set it up
 
-1. Draft the broadcast with `posthog:broadcasts-create` in the A/B test shape its description gives: the trigger, the ab_test step, an email per variant, and the exit. Start both emails from the same copy, then change only what the user wants to test, so the result says something about that one change.
-2. Choose the metric with the user. Link clicks need no setup. A goal needs an event or action that happens after the email, in the shape of the broadcast's conversion goal.
+1. Draft the broadcast with `posthog:broadcasts-create` in the A/B test shape. Start both emails from the same copy, then change only what the user wants to test, so the result says something about that one change.
+2. Choose the metric with the user. Link clicks need link click tracking on in both variants. A goal needs an event or action that happens after the email, in the shape of the broadcast's conversion goal. Either way, the send needs email engagement capture on in the project's workflows settings.
 3. Leave `deadline_hours` at its default (4 for clicks, 24 for a goal) unless the user has a reason. The clock starts when the pilot finishes sending, and most clicks arrive later than people expect.
 4. For a pilot, call `posthog:broadcasts-ab-test-estimate` on the saved broadcast. Below `required_outcomes_per_arm`, tell the user the numbers and offer split or a later deadline. The send refuses a pilot under the bar anyway.
 5. Refine each variant with `posthog:workflows-patch-action-email`, by the step id of that variant's email.
+
+The A/B test shape has five nodes:
+
+- the trigger, joined to the ab_test step by a `continue` edge
+- an `ab_test` step with id `ab_test_node` and config `{arms: [{key: 'control', weight: 50}, {key: 'test', weight: 50}], metric, mode, deadline_hours}`, where metric is `clicks` or `conversion` with a `goal`
+- variant A as the `function_email` step `email_1`, on the ab_test step's `branch` edge with index 0
+- variant B as the `function_email` step `email_2`, on its `branch` edge with index 1
+- the exit, joined from each email by a `continue` edge
 
 The broadcast stays a draft. The user reviews it and sends or schedules it from the broadcast editor. A test can only be scheduled to send once, not on a repeat.
 
@@ -33,11 +41,12 @@ The broadcast stays a draft. The user reviews it and sends or schedules it from 
 
 1. List the broadcast's sends with `posthog:workflows-list-batch-jobs` and take the send's `id`.
 2. Call `posthog:broadcasts-ab-test-results` with the broadcast id and that send id.
-3. Report each variant's people and rate, variant B's lift, its chance to win, and the `verdict` sentence as given. For a pilot, also give the deadline and, once decided, which variant the rest of the audience got and why.
+3. Report each variant's people and rate, variant B's lift, its chance to win, and the `verdict` sentence as given. For a pilot, also give the deadline and, once decided, which variant the rest of the audience gets and why. Say it went out only when `released_at` is set.
 
 Rules for the report:
 
 - Quote the verdict. Don't call a variant the winner when the verdict doesn't.
+- When `control` and `test` are null, the results couldn't be read. Quote the verdict and give no numbers.
 - A rate is a share of the people in that variant who clicked or converted. Say which metric it is.
 - Results build for hours after a send. For a send that is minutes old, say it is too early and give the deadline or a time to check back.
 - A pilot's results freeze at the deadline. Later clicks don't change the decision.

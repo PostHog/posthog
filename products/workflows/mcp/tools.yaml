@@ -43,7 +43,8 @@ tools:
             can expect by its deadline, from the project's broadcasts of the last 30 days. A pilot send needs
             expected_outcomes_per_arm of at least required_outcomes_per_arm; below that, keep mode 'split' or lengthen
             deadline_hours with workflows-patch-graph update_action on the ab_test step, then estimate again. Reads the
-            saved broadcast, so save edits first.
+            saved broadcast, including edits staged on an active one, so save edits first. A goal test without a goal
+            returns 400. Needs view access to every workflow in the project, since it reads their history.
         feature_flag: workflows-ab-tests
     broadcasts-ab-test-results:
         operation: hog_flows_batch_jobs_ab_test_retrieve
@@ -53,9 +54,10 @@ tools:
             Read the A/B test results of one send of a broadcast: each variant's people and rate (control is variant A,
             test is variant B), variant B's lift and chance to win, and a one-sentence verdict to quote to the user. For
             a pilot send it also returns when the pilot ended, the deadline, and the decision: which variant the rest of
-            the audience gets and why. Take id from the broadcast and batch_job_id from workflows-list-batch-jobs. A
-            send without an A/B test returns 404. Results build as people click or convert, so a send minutes old shows
-            little.
+            the audience gets and why, and released_at once that send started. control and test are null when the results
+            couldn't be read; quote the verdict then. Take id from the broadcast and batch_job_id from
+            workflows-list-batch-jobs. A send without an A/B test returns 404. Results build as people click or convert,
+            so a send minutes old shows little.
         feature_flag: workflows-ab-tests
     broadcasts-create:
         operation: hog_flows_create
@@ -76,20 +78,10 @@ tools:
             as person-property conditions and/or cohort references (empty properties means everyone), then a
             function_email with id 'email_1', config.template_id 'template-email' and config.inputs.email.value
             {to:{email:'{{ person.properties.email }}', name:''}, from:{email, name, integrationId}, subject, preheader,
-            html, text}, then an exit with id 'exit_node'. Any other shape does not open in the wizard, except an A/B
-            test, which only projects with A/B tests can save: five nodes, the trigger, an ab_test step with id
-            'ab_test_node', variant A as function_email 'email_1', variant B as function_email 'email_2', and the exit.
-            Join them with a 'continue' edge from the trigger to the ab_test step, 'branch' edges from the ab_test step
-            to email_1 (index 0) and email_2 (index 1), and a 'continue' edge from each email to the exit. The ab_test
-            config is {arms:[{key:'control',weight:50},{key:'test',weight:50}], metric, mode, deadline_hours}: metric
-            'clicks', or 'conversion' with a goal in the shape of the workflow's conversion; mode 'split' (the default:
-            each variant to half the audience, results only) or 'pilot' (each variant to 10%, then at the deadline the
-            other 80% get variant B when it has a 90% or better chance to win, else variant A); deadline_hours counts
-            from the pilot's end and defaults to 4 for clicks and 24 for a goal. A pilot send is refused when each 10%
-            variant can't expect about 100 outcomes by the deadline, so check broadcasts-ab-test-estimate before you
-            suggest one, and suggest split otherwise. Put a verified email sender in from when the project has one;
-            otherwise leave from empty and the user picks one in the wizard. Write the email as html plus a plain-text
-            fallback, and refine it afterwards with workflows-patch-action-email.
+            html, text}, then an exit with id 'exit_node'. Any other shape does not open in the wizard. Put a verified
+            email sender in from when the project has one; otherwise leave from empty and the user picks one in the
+            wizard. Write the email as html plus a plain-text fallback, and refine it afterwards with
+            workflows-patch-action-email.
         inject_body:
             origin_product: broadcasts
         url_prefix: /broadcasts
@@ -597,9 +589,7 @@ tools:
             while active, edits stage a draft (composing with any staged graph edits) and nothing reaches real people
             until workflows-publish. The updated workflow is returned without step inputs; read one back with
             workflows-get. Prefer this over workflows-patch-graph update_action for email content - it's smaller to send
-            and keeps design and HTML in sync. For library templates use workflows-patch-email-template instead. In a
-            broadcast A/B test each variant is its own step, so patch variant B by the id of the email on the ab_test
-            step's branch index 1.
+            and keeps design and HTML in sync. For library templates use workflows-patch-email-template instead.
         response:
             exclude:
                 - actions.*.config.inputs

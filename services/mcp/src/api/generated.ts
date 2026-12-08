@@ -25578,14 +25578,14 @@ export namespace Schemas {
          */
       decided_at: string | null;
       /**
-         * When the rest of the audience started getting the decided variant.
+         * When the rest of the audience started getting the decided variant. Null after a decision means the release hasn't started yet, or failed when the verdict says so.
          * @nullable
          */
       released_at: string | null;
-      /** Variant A. */
-      control: BroadcastABTestArm;
-      /** Variant B. */
-      test: BroadcastABTestArm;
+      /** Variant A, or null when the results couldn't be read. */
+      control: BroadcastABTestArm | null;
+      /** Variant B, or null when the results couldn't be read. */
+      test: BroadcastABTestArm | null;
       /**
          * Variant B's rate relative to variant A's, as a fraction: 0.2 is 20% higher.
          * @nullable

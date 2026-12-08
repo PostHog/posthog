@@ -6398,8 +6398,6 @@ class HogFlowViewSet(
     request_dependent_scope_actions = frozenset({"user_blast_radius"})
     scope_object_read_actions = [
         "list",
-        "ab_test_estimate",
-        "batch_job_ab_test",
         "retrieve",
         "logs",
         "metrics",
@@ -6500,6 +6498,11 @@ class HogFlowViewSet(
             if request.method in ("GET", "HEAD", "OPTIONS"):
                 return ["hog_flow:read"]
             return ["hog_flow_proposal:write"]
+        if self.action == "ab_test_estimate":
+            # The estimate counts the saved audience and the project's past outcomes.
+            return ["hog_flow:read", "person:read", "query:read"]
+        if self.action == "batch_job_ab_test":
+            return ["hog_flow:read", "experiment:read"]
         if self.action in ("batch_jobs", "schedules"):
             # Dispatching (or scheduling) fans out to persons and renders person properties into
             # outbound messages, so it's person-data access on top of the workflow write.
@@ -9254,9 +9257,23 @@ class HogFlowViewSet(
     def batch_job_ab_test(self, request: Request, *args, **kwargs) -> Response:
         """The A/B test results of one broadcast send: each variant's rate, the verdict, and any decision."""
         hog_flow = self._workflow_ref()
+        user_id = cast(User, request.user).id
+
+        def can_view_experiment(experiment_id: int) -> bool:
+            # Experiments live in the project, which a child environment shares with its parent.
+            return authorization.check(
+                resource=Resource(type=ResourceType.EXPERIMENT, id=str(experiment_id), project_id=self.team.project_id),
+                action=Action.VIEW,
+                subject=Subject(user_id=user_id),
+            )
+
         results = read_broadcast_ab_test(
-            team_id=self.team_id, hog_flow_id=str(hog_flow.id), batch_job_id=kwargs["batch_job_id"]
+            team_id=self.team_id,
+            hog_flow_id=str(hog_flow.id),
+            batch_job_id=kwargs["batch_job_id"],
+            can_view_experiment=can_view_experiment,
         )
+        # The same answer as a send without a test, so a caller can't learn which experiments exist.
         if results is None:
             raise exceptions.NotFound("This send has no A/B test.")
         return Response(BroadcastABTestResultsSerializer(results).data)
@@ -9265,13 +9282,24 @@ class HogFlowViewSet(
     @action(detail=True, methods=["GET"], url_path="ab_test_estimate", filter_backends=[])
     def ab_test_estimate(self, request: Request, *args, **kwargs) -> Response:
         """How many outcomes a pilot send of this broadcast's saved A/B test can expect per variant."""
-        hog_flow = self._workflow_ref()
-        actions = self._edit_state().actions
+        if not authorization.check(
+            resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id), action=Action.VIEW
+        ):
+            raise exceptions.PermissionDenied(
+                "The estimate reads every broadcast's history. Ask for access to all workflows."
+            )
+        state = self._edit_state()
+        if state.origin_product != HogFlowOriginProduct.BROADCASTS:
+            raise exceptions.NotFound("This broadcast has no A/B test.")
+        # An active broadcast stages edits in its draft, so the estimate answers for the edit being made.
+        staged = state.draft if isinstance(state.draft, dict) else {}
+        actions = staged.get("actions", state.actions)
+        trigger = staged.get("trigger", state.trigger)
         estimate = estimate_broadcast_pilot(
             team_id=self.team_id,
             user_id=cast(User, request.user).id,
             actions=actions if isinstance(actions, list) else [],
-            audience_filters=hog_flow.trigger_filters,
+            audience_filters=(trigger or {}).get("filters") or {},
         )
         if estimate is None:
             raise exceptions.NotFound("This broadcast has no A/B test.")

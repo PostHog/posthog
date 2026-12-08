@@ -1,5 +1,6 @@
 """Ends each broadcast A/B pilot, judges it at its deadline, and releases the held members to the decided arm."""
 
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any, Final, cast
 from uuid import UUID
@@ -61,7 +62,9 @@ class ABTestRead:
         return HogFlowABTestDecidedArm.CONTROL
 
 
-def read_ab_test(team: Team, experiment_id: int) -> ABTestRead:
+def read_ab_test(
+    team: Team, experiment_id: int, execution_mode: ExecutionMode = ExecutionMode.CALCULATE_BLOCKING_ALWAYS
+) -> ABTestRead:
     """A fresh read of the test, for the judge and for a split send's results."""
     # Imported here because the experiments facade reaches back into workflows while it loads.
     from products.experiments.backend.facade.experiments import get_experiment  # noqa: PLC0415
@@ -74,7 +77,7 @@ def read_ab_test(team: Team, experiment_id: int) -> ABTestRead:
     def run(metric: dict[str, Any]) -> ExperimentQueryResponse | CachedExperimentQueryResponse:
         response = ExperimentQueryRunner(
             query=ExperimentQuery(experiment_id=experiment_id, metric=metric), team=team
-        ).run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+        ).run(execution_mode=execution_mode)
         assert isinstance(response, ExperimentQueryResponse | CachedExperimentQueryResponse)
         return response
 
@@ -116,8 +119,10 @@ def _worse_on(guardrail: ExperimentQueryResponse | CachedExperimentQueryResponse
     return chance >= LEADER_CHANCE if chance is not None else _rate(test) > _rate(control)
 
 
-def read_broadcast_ab_test(*, team_id: int, hog_flow_id: str, batch_job_id: str) -> BroadcastABTestResults | None:
-    """A send's results: frozen once judged, else a fresh read. None for a send without an A/B test."""
+def read_broadcast_ab_test(
+    *, team_id: int, hog_flow_id: str, batch_job_id: str, can_view_experiment: Callable[[int], bool]
+) -> BroadcastABTestResults | None:
+    """A send's results: frozen once judged, else a recent read. None for a send without an A/B test the caller can see."""
     try:
         UUID(batch_job_id)
     except ValueError:
@@ -127,10 +132,10 @@ def read_broadcast_ab_test(*, team_id: int, hog_flow_id: str, batch_job_id: str)
         .select_related("team")
         .first()
     )
-    if job is None or not job.ab_test:
+    if job is None or not job.ab_test or not can_view_experiment(job.ab_test["experiment_id"]):
         return None
     decision = job.ab_test_decision or {}
-    read_failed = False
+    read: ABTestRead | None
     if "samples" in decision:
         read = ABTestRead(
             control_samples=decision["samples"]["control"],
@@ -142,18 +147,12 @@ def read_broadcast_ab_test(*, team_id: int, hog_flow_id: str, batch_job_id: str)
         )
     else:
         try:
-            read = read_ab_test(job.team, job.ab_test["experiment_id"])
+            read = read_ab_test(
+                job.team, job.ab_test["experiment_id"], ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
+            )
         except Exception as error:
             capture_exception(error, {"team_id": team_id, "batch_job_id": batch_job_id})
-            read_failed = True
-            read = ABTestRead(
-                control_samples=0,
-                control_rate=0.0,
-                test_samples=0,
-                test_rate=0.0,
-                test_chance_to_win=None,
-                test_worse_on_a_guardrail=False,
-            )
+            read = None
     deadline_hours = broadcast_deadline_hours(job.ab_test)
     ended = job.ab_test_pilot_ended_at
     return BroadcastABTestResults(
@@ -167,11 +166,11 @@ def read_broadcast_ab_test(*, team_id: int, hog_flow_id: str, batch_job_id: str)
         decision_reason=decision.get("reason"),
         decided_at=_parse_time(decision.get("decided_at")),
         released_at=_parse_time(decision.get("released_at")),
-        control=BroadcastABTestArm(samples=read.control_samples, rate=read.control_rate),
-        test=BroadcastABTestArm(samples=read.test_samples, rate=read.test_rate),
-        lift=(read.test_rate - read.control_rate) / read.control_rate if read.control_rate else None,
-        test_chance_to_win=read.test_chance_to_win,
-        verdict=_verdict(read, decision, read_failed),
+        control=BroadcastABTestArm(samples=read.control_samples, rate=read.control_rate) if read else None,
+        test=BroadcastABTestArm(samples=read.test_samples, rate=read.test_rate) if read else None,
+        lift=(read.test_rate - read.control_rate) / read.control_rate if read and read.control_rate else None,
+        test_chance_to_win=read.test_chance_to_win if read else None,
+        verdict=_verdict(job, read, decision),
     )
 
 
@@ -179,20 +178,29 @@ def _parse_time(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
-def _verdict(read: ABTestRead, decision: dict[str, Any], read_failed: bool) -> str:
+def _verdict(job: HogFlowBatchJob, read: ABTestRead | None, decision: dict[str, Any]) -> str:
+    held = (job.ab_test or {}).get("mode") == "pilot" and not decision.get("released_at")
+    if held and job.status == HogFlowBatchJobState.CANCELLED:
+        return "The send was cancelled, so the rest of the audience gets no email."
+    if held and job.status == HogFlowBatchJobState.FAILED:
+        return "The rest of the audience couldn't be sent an email, so the send failed."
     if decision.get("arm") == "test":
         return "Variant B won, so the rest of the audience gets variant B."
     if decision.get("reason") == "judge_failed":
         return "The results couldn't be read in time, so the rest of the audience gets variant A."
     if decision.get("reason") == "tests_off":
         return "A/B tests were turned off, so the rest of the audience gets variant A."
+    if decision.get("test_worse_on_a_guardrail"):
+        return "Variant B had more bounces or complaints, so the rest of the audience gets variant A."
     if decision:
         return "Variant B didn't clearly win, so the rest of the audience gets variant A."
-    if read_failed:
+    if read is None:
         return "The results couldn't be read just now. Try again in a few minutes."
     chance = read.test_chance_to_win
     if not read.control_samples and not read.test_samples:
         return "No results yet."
+    if read.test_worse_on_a_guardrail:
+        return "Variant B has more bounces or complaints than variant A, so it can't win."
     if chance is None:
         return "Too early to tell which variant does better."
     if chance >= LEADER_CHANCE:
@@ -268,7 +276,7 @@ def _step(job: HogFlowBatchJob, now: datetime) -> None:
         return
     if decision is None:
         assert job.ab_test_pilot_ended_at is not None
-        deadline = job.ab_test_pilot_ended_at + timedelta(hours=ab_test.get("deadline_hours") or 24)
+        deadline = job.ab_test_pilot_ended_at + timedelta(hours=broadcast_deadline_hours(ab_test))
         if now < deadline:
             return
         verdict = _judge(job, now, deadline)

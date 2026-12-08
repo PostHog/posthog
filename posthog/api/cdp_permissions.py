@@ -27,6 +27,9 @@ class CDPPropertyAccessPermission(BasePermission):
             "asset_content",
             "emails",
             "push_notifications",
+            # Both count events and people, through properties the caller may not be allowed to read.
+            "ab_test_estimate",
+            "batch_job_ab_test",
         }
     )
 

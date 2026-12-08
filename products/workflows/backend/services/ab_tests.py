@@ -511,6 +511,10 @@ def estimate_broadcast_pilot(
     from products.workflows.backend.services.ab_test_pilot_gate import PILOT_MIN_OUTCOMES_PER_ARM  # noqa: PLC0415
 
     config = step.get("config") or {}
+    goal = config.get("goal") or {}
+    # An empty goal would count every event after the send as a conversion.
+    if config.get("metric") != HogFlowABTestMetric.CLICKS and not (goal.get("events") or goal.get("filters")):
+        raise serializers.ValidationError({"actions": "Add a goal to the A/B test, or judge it on link clicks."})
     team = Team.objects.get(id=team_id)
     return BroadcastPilotEstimate(
         expected_outcomes_per_arm=broadcast_pilot_estimate(

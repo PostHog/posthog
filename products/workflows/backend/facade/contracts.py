@@ -198,8 +198,8 @@ class BroadcastABTestResults:
     decision_reason: str | None
     decided_at: datetime | None
     released_at: datetime | None
-    control: BroadcastABTestArm
-    test: BroadcastABTestArm
+    control: BroadcastABTestArm | None
+    test: BroadcastABTestArm | None
     lift: float | None
     test_chance_to_win: float | None
     verdict: str
