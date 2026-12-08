@@ -1,9 +1,11 @@
 import os
 import math
+import uuid
 import socket
 import threading
 import contextlib
 import dataclasses
+from collections.abc import Iterator
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -21,6 +23,7 @@ from posthog.hogql.direct_sql.postgres_adapter import PostgresAdapter
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError
 from posthog.hogql.parser import parse_select
 
+from posthog.clickhouse.client.limit import RateLimit
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.psycopg_helpers import UserServerClientCursor
@@ -75,6 +78,8 @@ BUILD_STATEMENT_TIMEOUT_MS = 15 * 60 * 1000
 DROP_STATEMENT_TIMEOUT_MS = 30 * 1000
 CANCEL_REQUEST_TIMEOUT_SECONDS = 10
 COLUMN_PROBE_STATEMENT_TIMEOUT_MS = 30 * 1000
+COLUMN_PROBE_DEADLINE_SECONDS = 60
+COLUMN_PROBES_PER_TEAM = 2
 SWAP_LOCK_TIMEOUT = "5s"
 SWAP_ATTEMPTS = 3
 MAX_WATERMARK_INTEGER_DIGITS = 38
@@ -99,6 +104,17 @@ WRITE_GRANT_ERROR = (
     f"PostHog could not create tables in the {MODELS_SCHEMA} schema of this connection. "
     f"Grant CREATE and USAGE on schema {MODELS_SCHEMA} to the connection's user. "
     f"If the schema does not exist yet, grant CREATE on the database instead."
+)
+
+
+COLUMN_PROBE_LIMIT = RateLimit(
+    max_concurrency=COLUMN_PROBES_PER_TEAM,
+    limit_name="connection_view_column_probes_per_team",
+    get_task_name=lambda *_, team_id, **__: f"data_modeling:connection_view_column_probe:{team_id}",
+    get_task_id=lambda *_, **__: uuid.uuid4().hex,
+    ttl=2 * COLUMN_PROBE_DEADLINE_SECONDS,
+    apply_clickhouse_kill_switch=False,
+    allow_team_bypass=False,
 )
 
 
@@ -138,6 +154,10 @@ class ConnectionBuildControl:
             with contextlib.suppress(psycopg.Error):
                 self.connection.cancel_safe(timeout=CANCEL_REQUEST_TIMEOUT_SECONDS)
 
+    def stop(self) -> None:
+        self.cancelled.set()
+        self.shut_down()
+
     def shut_down(self) -> None:
         if self.connection is None:
             return
@@ -171,11 +191,31 @@ def connection_view_columns(
         connection_metadata=source.connection_metadata,
         database=database,
     )
-    with PostgresAdapter().open_connection(
-        source, team, read_only=True, statement_timeout_ms=COLUMN_PROBE_STATEMENT_TIMEOUT_MS
-    ) as connection:
+    with (
+        COLUMN_PROBE_LIMIT.run(team_id=team.pk),
+        _stopped_at_deadline(COLUMN_PROBE_DEADLINE_SECONDS) as control,
+        PostgresAdapter().open_connection(
+            source,
+            team,
+            read_only=True,
+            statement_timeout_ms=COLUMN_PROBE_STATEMENT_TIMEOUT_MS,
+            on_connected=control.attach,
+        ) as connection,
+    ):
         query_columns = _query_columns(connection, compiled)
     return {column.name: _stored_column(postgres_oid_to_clickhouse_type(column.type_code)) for column in query_columns}
+
+
+@contextlib.contextmanager
+def _stopped_at_deadline(seconds: float) -> Iterator[ConnectionBuildControl]:
+    control = ConnectionBuildControl()
+    deadline = threading.Timer(seconds, control.stop)
+    deadline.daemon = True
+    deadline.start()
+    try:
+        yield control
+    finally:
+        deadline.cancel()
 
 
 def _stored_column(clickhouse_type: str) -> dict[str, Any]:

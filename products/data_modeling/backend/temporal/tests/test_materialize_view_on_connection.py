@@ -13,12 +13,15 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
+from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.sync import database_sync_to_async
 from posthog.test.waiting import wait_until
 
 from products.data_modeling.backend.facade.flags import CONNECTION_MODELS_FEATURE_FLAG
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery, Edge, Node, NodeType
 from products.data_modeling.backend.logic.connection_models import (
+    COLUMN_PROBE_LIMIT,
+    COLUMN_PROBES_PER_TEAM,
     ConnectionBuildCancelledError,
     ConnectionBuildControl,
     ConnectionModelError,
@@ -607,6 +610,56 @@ async def test_a_view_that_reads_a_connection_view_picks_up_its_new_columns(atea
 
     assert changed == {downstream.id}
     assert set(downstream.columns or {}) == {"id", "amount", "customer_id"}
+
+
+async def test_a_column_refresh_on_a_server_that_stops_answering_gives_up_at_its_deadline(ateam, adag, shop_schema):
+    settings_dict = django_connection.settings_dict
+    node, _ = await _connection_view(ateam, adag, shop_schema, settings_dict["USER"], settings_dict["PASSWORD"])
+    lock_key = _view_id(node).int >> 65
+
+    def refresh_while_the_server_hangs() -> set[uuid.UUID]:
+        with (
+            patch(
+                "posthog.hogql.direct_sql.postgres_adapter.direct_postgres_session_setup_sql",
+                return_value=f"SELECT pg_advisory_lock({lock_key})",
+            ),
+            patch("products.data_modeling.backend.logic.connection_models.COLUMN_PROBE_STATEMENT_TIMEOUT_MS", 0),
+            patch("products.data_modeling.backend.logic.connection_models.COLUMN_PROBE_DEADLINE_SECONDS", 1),
+            patch(
+                "posthoganalytics.feature_enabled",
+                side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG,
+            ),
+        ):
+            return refresh_view_columns(ateam, [_view_id(node)], None)
+
+    with psycopg.connect(make_conninfo(**_warehouse_dsn()), autocommit=True) as lock_holder:
+        lock_holder.execute("SELECT pg_advisory_lock(%s)", [lock_key])
+        changed = await asyncio.wait_for(database_sync_to_async(refresh_while_the_server_hangs)(), timeout=20)
+
+    assert changed == set()
+
+
+async def test_a_column_refresh_waits_for_a_retry_while_the_team_runs_its_most_probes(ateam, adag, shop_schema):
+    settings_dict = django_connection.settings_dict
+    node, _ = await _connection_view(ateam, adag, shop_schema, settings_dict["USER"], settings_dict["PASSWORD"])
+
+    def refresh_with_every_probe_slot_taken() -> None:
+        slots = [COLUMN_PROBE_LIMIT.use(team_id=ateam.pk) for _ in range(COLUMN_PROBES_PER_TEAM)]
+        try:
+            with (
+                patch(
+                    "posthoganalytics.feature_enabled",
+                    side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG,
+                ),
+                pytest.raises(ConcurrencyLimitExceeded),
+            ):
+                refresh_view_columns(ateam, [_view_id(node)], None)
+        finally:
+            for slot in slots:
+                if slot is not None:
+                    COLUMN_PROBE_LIMIT.release(slot)
+
+    await database_sync_to_async(refresh_with_every_probe_slot_taken)()
 
 
 async def test_a_rebuild_that_adds_a_column_refreshes_the_views_that_read_it(
