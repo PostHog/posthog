@@ -60,6 +60,7 @@ from products.cdp.backend.filters import (
     filter_cohort_ids,
     iter_property_leaves,
 )
+from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.models.hog_functions.hog_function import (
     TYPES_WITH_JAVASCRIPT_SOURCE,
     TYPES_WITH_TRANSPILED_FILTERS,
@@ -661,6 +662,20 @@ def reserved_functions_used(hog: str) -> set[str]:
     detector = ReservedFunctionDetector()
     detector.visit(program)
     return detector.names
+
+
+def disallowed_reserved_functions(hog: str, template_id: str | None) -> set[str]:
+    """The reserved async functions that the hog source names and its template's own code does not.
+
+    A hidden template reaches these functions legitimately, so a function built from one may call
+    what the template calls.
+    """
+    used = reserved_functions_used(hog)
+    if not used:
+        return set()
+    template = HogFunctionTemplate.get_template(template_id) if template_id else None
+    allowed = reserved_functions_used(template.code) if template and template.code else set()
+    return used - allowed
 
 
 class RecordAliasRewriter(TraversingVisitor):

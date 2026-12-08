@@ -191,23 +191,15 @@ def sign_stored_conversion_goals(
     its workflow's conversions again into the same goal, so stored bytecode is never signed as it is."""
     signed = 0
     left_unsigned: list[UnsignedConversionGoal] = []
-    rows = HogFlowConversionGoal.objects.unscoped().order_by("hog_flow_id")
-    if hog_flow_id:
-        rows = rows.filter(hog_flow_id=hog_flow_id)
-    elif team_id:
-        rows = rows.filter(team_id=team_id)
-    by_flow: dict[tuple[UUID, int], list[HogFlowConversionGoal]] = {}
-    for row in rows.iterator():
-        # Only the current key counts, so a goal signed with a key being retired is signed again.
-        if not goal_is_signed(row.team_id, row.goal, current_signing_keys()):
-            by_flow.setdefault((row.hog_flow_id, row.team_id), []).append(row)
-    for (flow_id, team_of_rows), goal_rows in by_flow.items():
+
+    def sign_flow(flow_id: UUID, team_of_rows: int, goal_rows: list[HogFlowConversionGoal]) -> None:
+        nonlocal signed
         flow = HogFlow.objects.filter(id=flow_id, team_id=team_of_rows).first()
         if flow is None:
             left_unsigned.extend(
                 UnsignedConversionGoal(team_id=row.team_id, hog_flow_id=flow_id, goal_id=row.id) for row in goal_rows
             )
-            continue
+            return
         revisions = HogFlowRevision.objects.unscoped().filter(
             hog_flow_id=flow_id, team_id=team_of_rows, content__conversion__isnull=False
         )
@@ -220,4 +212,25 @@ def sign_stored_conversion_goals(
             signed += 1
             if not dry_run:
                 HogFlowConversionGoal.objects.unscoped().filter(pk=row.pk).update(goal=goal)
+
+    rows = HogFlowConversionGoal.objects.unscoped().order_by("hog_flow_id", "team_id")
+    if hog_flow_id:
+        rows = rows.filter(hog_flow_id=hog_flow_id)
+    elif team_id:
+        rows = rows.filter(team_id=team_id)
+    # Rows arrive grouped by workflow, so each group is signed as soon as it ends and only one is held in memory.
+    group_key: tuple[UUID, int] | None = None
+    group: list[HogFlowConversionGoal] = []
+    for row in rows.iterator():
+        # Only the current key counts, so a goal signed with a key being retired is signed again.
+        if goal_is_signed(row.team_id, row.goal, current_signing_keys()):
+            continue
+        key = (row.hog_flow_id, row.team_id)
+        if key != group_key:
+            if group_key is not None:
+                sign_flow(*group_key, group)
+            group_key, group = key, []
+        group.append(row)
+    if group_key is not None:
+        sign_flow(*group_key, group)
     return ConversionGoalSigning(signed=signed, left_unsigned=tuple(left_unsigned))

@@ -3,6 +3,7 @@ import time
 from typing import Any, Protocol
 
 from django.core.paginator import Paginator
+from django.db import transaction
 
 import structlog
 
@@ -24,7 +25,7 @@ from products.cdp.backend.models.hog_functions.hog_function import (
     HogFunction,
     HogFunctionType,
 )
-from products.cdp.backend.validation import compile_hog, generate_template_bytecode
+from products.cdp.backend.validation import compile_hog, disallowed_reserved_functions, generate_template_bytecode
 
 logger = structlog.get_logger(__name__)
 
@@ -146,17 +147,28 @@ def refresh_code(hog_function: HogFunction) -> Refresh:
     stamped = 0
     skipped = 0
     if hog_function.type not in TYPES_WITH_JAVASCRIPT_SOURCE and hog_function.hog and hog_function.bytecode is not None:
-        try:
-            hog_function.bytecode = compile_hog(hog_function.hog, hog_function.type or "destination")
-            stamped += 1
-        except Exception as e:
+        reserved = disallowed_reserved_functions(hog_function.hog, hog_function.template_id)
+        if reserved:
+            # A save through the API refuses this code, so the refresh must not sign it either.
             skipped += 1
             logger.warning(
-                "hog_function_code_no_longer_compiles",
+                "hog_function_code_calls_reserved_functions",
                 hog_function_id=str(hog_function.id),
                 team_id=hog_function.team_id,
-                error=str(e),
+                functions=sorted(reserved),
             )
+        else:
+            try:
+                hog_function.bytecode = compile_hog(hog_function.hog, hog_function.type or "destination")
+                stamped += 1
+            except Exception as e:
+                skipped += 1
+                logger.warning(
+                    "hog_function_code_no_longer_compiles",
+                    hog_function_id=str(hog_function.id),
+                    team_id=hog_function.team_id,
+                    error=str(e),
+                )
     masking = hog_function.masking
     if isinstance(masking, dict) and isinstance(masking.get("hash"), str):
         try:
@@ -322,68 +334,76 @@ def refresh_hog_functions(
         out.warning("No HogFunctions found matching criteria")
         return
 
-    paginator = Paginator(queryset.order_by("id"), page_size)
+    paginator = Paginator(queryset.order_by("id").values_list("id", flat=True), page_size)
 
     for page_num in paginator.page_range:
         page = paginator.page(page_num)
 
         out.info(f"Processing page {page_num}/{paginator.num_pages} ({len(page.object_list)} functions)...")
 
-        for hog_function in page.object_list:
+        for function_id in page.object_list:
             try:
-                total_processed += 1
-                # A dry run saves nothing, so it counts what is unsigned before the refresh.
-                if dry_run and unsigned_programs(hog_function):
-                    unsigned += 1
-                refreshed_code = refresh_code(hog_function)
-                refreshed = refresh_input_templates(hog_function)
-                refreshed_mapping_filters = refresh_mapping_filters(hog_function)
-                if dry_run:
-                    error = filters_error(hog_function)
-                else:
-                    hog_function.save()
-                    total_updated += 1
-                    # The save leaves the error beside filters that no longer compile, and keeps their bytecode.
-                    error = (hog_function.filters or {}).get("bytecode_error")
-                # Counted after the save, so the summary reports what reached the database.
-                if error:
-                    filters_skipped += 1
-                    # A destination whose filters do not compile fails on every event, so the run
-                    # names it rather than only counting it. Turning it off is the owner's call.
-                    out.warning(
-                        f"Filters do not compile: team {hog_function.team_id}, "
-                        f"function {hog_function.id} ({hog_function.name!r}): {error!r}"
-                    )
-                    logger.warning(
-                        "hog_function_filters_no_longer_compile",
-                        hog_function_id=str(hog_function.id),
-                        team_id=hog_function.team_id,
-                        error=error,
-                    )
-                else:
-                    filters_stamped += 1
-                code_stamped += refreshed_code.stamped
-                code_skipped += refreshed_code.skipped
-                if not dry_run:
-                    # A program left unsigned stops running once the CDP services enforce signatures.
-                    function_unsigned = unsigned_programs(hog_function)
-                    if function_unsigned:
+                with transaction.atomic():
+                    # Reload and lock each function just before its save. A copy loaded with the page goes
+                    # stale, and a full save of it overwrites any edit made while the page runs, such as
+                    # disabling or deleting the function.
+                    rows = queryset if dry_run else queryset.select_for_update(of=("self",))
+                    hog_function = rows.filter(id=function_id).first()
+                    if hog_function is None:
+                        continue
+                    total_processed += 1
+                    # A dry run saves nothing, so it counts what is unsigned before the refresh.
+                    if dry_run and unsigned_programs(hog_function):
                         unsigned += 1
+                    refreshed_code = refresh_code(hog_function)
+                    refreshed = refresh_input_templates(hog_function)
+                    refreshed_mapping_filters = refresh_mapping_filters(hog_function)
+                    if dry_run:
+                        error = filters_error(hog_function)
+                    else:
+                        hog_function.save()
+                        total_updated += 1
+                        # The save leaves the error beside filters that no longer compile, and keeps their bytecode.
+                        error = (hog_function.filters or {}).get("bytecode_error")
+                    # Counted after the save, so the summary reports what reached the database.
+                    if error:
+                        filters_skipped += 1
+                        # A destination whose filters do not compile fails on every event, so the run
+                        # names it rather than only counting it. Turning it off is the owner's call.
                         out.warning(
-                            f"Unsigned bytecode left: team {hog_function.team_id}, "
-                            f"function {hog_function.id} ({hog_function.name!r}): {function_unsigned} value(s)"
+                            f"Filters do not compile: team {hog_function.team_id}, "
+                            f"function {hog_function.id} ({hog_function.name!r}): {error!r}"
                         )
-                inputs_stamped += refreshed.stamped
-                inputs_skipped += refreshed.skipped
-                inputs_unstamped += refreshed.unstamped
-                mapping_filters_stamped += refreshed_mapping_filters.stamped
-                mapping_filters_skipped += refreshed_mapping_filters.skipped
-                mapping_filters_unstamped += refreshed_mapping_filters.unstamped
+                        logger.warning(
+                            "hog_function_filters_no_longer_compile",
+                            hog_function_id=str(hog_function.id),
+                            team_id=hog_function.team_id,
+                            error=error,
+                        )
+                    else:
+                        filters_stamped += 1
+                    code_stamped += refreshed_code.stamped
+                    code_skipped += refreshed_code.skipped
+                    if not dry_run:
+                        # A program left unsigned stops running once the CDP services enforce signatures.
+                        function_unsigned = unsigned_programs(hog_function)
+                        if function_unsigned:
+                            unsigned += 1
+                            out.warning(
+                                f"Unsigned bytecode left: team {hog_function.team_id}, "
+                                f"function {hog_function.id} ({hog_function.name!r}): {function_unsigned} value(s)"
+                            )
+                    inputs_stamped += refreshed.stamped
+                    inputs_skipped += refreshed.skipped
+                    inputs_unstamped += refreshed.unstamped
+                    mapping_filters_stamped += refreshed_mapping_filters.stamped
+                    mapping_filters_skipped += refreshed_mapping_filters.skipped
+                    mapping_filters_unstamped += refreshed_mapping_filters.unstamped
             except Exception as e:
                 error_count += 1
                 logger.error(
                     "Error refreshing HogFunction",
-                    hog_function_id=hog_function.id,
+                    hog_function_id=function_id,
                     error=str(e),
                     exc_info=True,
                 )
