@@ -542,6 +542,46 @@ describe('dashboardLogic', () => {
                 expect(loadedShortIds().includes(analyticsTile.insight!.short_id)).toBe(analyticsTileStarts)
             }
         )
+
+        it.each([
+            {
+                name: 'cancels the refresh',
+                stop: () => expectLogic(logic, () => logic.actions.cancelDashboardRefresh()).toFinishAllListeners(),
+            },
+            {
+                name: 'leaves the dashboard',
+                stop: () => {
+                    logic.actions.cancelDashboardRefresh()
+                    logic.unmount()
+                },
+            },
+        ])('cancels the started tile queries on the server when the viewer $name', async ({ stop }) => {
+            const cancelledQueryIds: string[] = []
+            useMocks({
+                post: {
+                    '/api/environments/:team_id/insights/cancel/': async ({ request }) => {
+                        cancelledQueryIds.push(((await request.json()) as { client_query_id: string }).client_query_id)
+                        return [201]
+                    },
+                },
+            })
+            refreshInsight.mockImplementation(
+                (...args) =>
+                    new Promise((_, reject) =>
+                        args[5]?.signal?.addEventListener('abort', () =>
+                            reject(new DOMException('Aborted', 'AbortError'))
+                        )
+                    )
+            )
+            logic = dashboardLogic({ id: 21 })
+            logic.mount()
+            await waitFor(() => expect(refreshInsight).toHaveBeenCalledTimes(4))
+            const startedQueryIds = refreshInsight.mock.calls.map((call) => call[3])
+
+            await stop()
+
+            await waitFor(() => expect([...cancelledQueryIds].sort()).toEqual([...startedQueryIds].sort()))
+        })
     })
 
     describe('tile group sections', () => {

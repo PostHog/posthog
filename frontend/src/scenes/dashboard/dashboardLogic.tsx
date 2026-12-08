@@ -419,12 +419,14 @@ async function refreshInsightTile(
     const queryId = uuid()
     const enqueuedAt = performance.now()
     let queryStartTime = enqueuedAt
+    let requested = false
     let requestTiming: ApiRequestTiming | undefined
     const { signal, finish } = tileLoads.start([tile.id], refreshSignal, { forceRefresh, settings })
 
     try {
         const refreshedInsight = await queue.run(() => {
             queryStartTime = performance.now()
+            requested = true
             actions.setRefreshStatus(insight.short_id, true, true)
             return getInsightWithRetry(
                 currentTeamId,
@@ -476,6 +478,11 @@ async function refreshInsightTile(
     } catch (e: any) {
         if (shouldCancelQuery(e)) {
             console.warn(`Insight refresh cancelled for ${insight.short_id} due to abort signal:`, e)
+            if (requested) {
+                api.insights
+                    .cancelQuery(queryId, currentTeamId ?? undefined)
+                    .catch((error) => console.warn('Failed cancelling query', error))
+            }
             const deferred = signal.aborted && !refreshSignal.aborted
             actions.abortQuery({ queryId, queryStartTime, shortId: insight.short_id, deferred })
             return refreshSignal.aborted ? 'aborted' : 'deferred'
@@ -1068,16 +1075,14 @@ export interface dashboardLogicActions {
         queryId: string
         queryStartTime: number
         shortId: InsightShortId
-        /** Another abortQuery already cancelled this queryId, so this one only updates the tile's state. */
-        skipCancel?: boolean
-        stoppedWithStream?: boolean
+        /** Another abortQuery already reported this queryId, so this one only updates the tile's state. */
+        skipReport?: boolean
     }) => {
         deferred?: boolean
         queryId: string
         queryStartTime: number
         shortId: InsightShortId
-        skipCancel?: boolean
-        stoppedWithStream?: boolean
+        skipReport?: boolean
     }
     addTileGroup: (title?: string) => {
         title: string
@@ -2515,9 +2520,8 @@ export const dashboardLogic = kea<dashboardLogicType>([
             queryStartTime: number
             shortId: InsightShortId
             deferred?: boolean
-            /** Another abortQuery already cancelled this queryId, so this one only updates the tile's state. */
-            skipCancel?: boolean
-            stoppedWithStream?: boolean
+            /** Another abortQuery already reported this queryId, so this one only updates the tile's state. */
+            skipReport?: boolean
         }) => payload,
         abortAnyRunningQuery: true,
         cancelDashboardRefresh: true,
@@ -6236,7 +6240,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 boardStream?.settledTileIds.forEach((tileId) => streamedTiles.add(tileId))
                 if (boardStream?.stopped) {
                     // A tab switch stopped the stream, so the tiles it had not delivered wait for their tab to show again.
-                    // Every left tile shares the stream's queryId, so only the first one cancels it on the server.
+                    // Every left tile shares the stream's queryId, so only the first one reports the cancellation.
                     boardStream.leftTiles.forEach((tile, index) => {
                         streamedTiles.add(tile.id)
                         actions.abortQuery({
@@ -6244,8 +6248,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                             queryStartTime: boardStream.startedAt,
                             shortId: tile.insight.short_id,
                             deferred: true,
-                            skipCancel: index > 0,
-                            stoppedWithStream: true,
+                            skipReport: index > 0,
                         })
                         settleTile(tile, 'deferred')
                     })
@@ -6421,7 +6424,6 @@ export const dashboardLogic = kea<dashboardLogicType>([
                                     queryId: batchQueryId,
                                     queryStartTime: startedAt,
                                     shortId: tile.insight.short_id,
-                                    stoppedWithStream: true,
                                 })
                                 settleTile(tile, 'deferred')
                             }
@@ -7275,18 +7277,11 @@ export const dashboardLogic = kea<dashboardLogicType>([
             cache.disposables.dispose('stoppedTileLoadsReload')
             cache.stoppedTileLoadsSettled = undefined
         },
-        abortQuery: async ({ queryId, queryStartTime, skipCancel, stoppedWithStream }) => {
-            if (skipCancel) {
+        abortQuery: ({ queryId, queryStartTime, skipReport }) => {
+            if (skipReport) {
                 return
             }
             const { currentTeamId, dashboardLoadData } = values
-            if (!stoppedWithStream) {
-                try {
-                    await api.insights.cancelQuery(queryId, currentTeamId ?? undefined)
-                } catch (e) {
-                    console.warn('Failed cancelling query', e)
-                }
-            }
 
             const { dashboardQueryId } = dashboardLoadData
             eventUsageLogic.actions.reportTimeToSeeData({
