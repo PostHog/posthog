@@ -545,7 +545,8 @@ export const ConversationsTicketsExternalReferencesCreateBody = /* @__PURE__ */ 
  * Share a linked pull request with the customer of the ticket, or stop sharing it.
  *
  * The customer sees the pull request's title and current status on their own ticket, never its link.
- * To share a pull request, the caller needs access to the integration it was linked with.
+ * To share a pull request, the caller needs access to the integration it was linked with. To stop
+ * sharing needs no such access, because that only takes data away from the customer.
  */
 export const ConversationsTicketsExternalReferencesPartialUpdateBody = /* @__PURE__ */ zod.object({
     shared_with_customer: zod
