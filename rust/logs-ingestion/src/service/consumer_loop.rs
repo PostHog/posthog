@@ -27,7 +27,6 @@ pub trait BatchSource: Send {
     }
     fn store_offsets(&mut self, offsets: &OffsetsToStore, epochs: &[u64]) -> anyhow::Result<()>;
     fn commit(&mut self) -> anyhow::Result<()>;
-    /// True once after each revoke.
     fn take_revoked(&mut self) -> bool {
         false
     }

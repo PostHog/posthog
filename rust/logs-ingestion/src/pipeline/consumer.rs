@@ -136,7 +136,6 @@ impl LogsIngestionConsumer {
         self.context.metric_rules_emission.flush_open();
     }
 
-    /// On shutdown, once the last batch has finished: the open window holds every count still unsent.
     pub async fn stop(&self) {
         self.context.metric_rules_emission.flush_all().await;
     }

@@ -228,7 +228,6 @@ impl OtlpMetricsExporter {
         }
     }
 
-    /// True when the export was accepted or there was nothing to send.
     pub async fn export(&self) -> bool {
         let Some(body) = build_payload(&self.config, &self.registry.snapshot(), (self.clock)())
         else {

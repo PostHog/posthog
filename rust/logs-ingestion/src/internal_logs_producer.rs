@@ -148,7 +148,6 @@ struct Request {
     bytes: usize,
 }
 
-/// Removes up to `MAX_REQUEST_RECORD_BYTES` of records from the front of the batch, and at least one.
 fn take_request((source, team_id): BatchKey, batch: &mut VecDeque<String>) -> Request {
     let mut records = Vec::new();
     let mut bytes = 0;
@@ -299,7 +298,6 @@ impl InternalLogsProducer {
         state.report();
     }
 
-    /// Starts sending the waiting records. Never blocks.
     pub fn flush(&self) {
         pump(&self.shared);
     }

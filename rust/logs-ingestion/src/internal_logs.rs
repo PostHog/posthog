@@ -181,7 +181,6 @@ impl NotInternalReason {
     }
 }
 
-/// `buildIntegerMatcher(config, true)`.
 #[derive(Debug, Clone)]
 pub(crate) enum TeamMatcher {
     None,

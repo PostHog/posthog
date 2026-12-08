@@ -144,7 +144,6 @@ fn pool(url: &str, size: u32) -> anyhow::Result<PgPool> {
     )?)
 }
 
-/// The internal logs producer is returned too, so shutdown can drain it.
 pub fn build_deps(
     config: &ServiceConfig,
     outputs: Arc<KafkaOutputs>,

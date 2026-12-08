@@ -150,7 +150,6 @@ impl MetricRulesWindowAggregator {
         }
     }
 
-    /// When the open window expires, or `None` when nothing is pending.
     pub fn closes_at_ms(&self) -> Option<f64> {
         self.window_start_ms.map(|start| start + self.window_ms)
     }
@@ -233,9 +232,7 @@ struct EmissionState {
 
 enum Serial {
     None,
-    /// Waits for the idle flush lock before it sends.
     Wait,
-    /// Holds the idle flush lock, and schedules the next idle flush when it ends.
     Held(OwnedMutexGuard<()>),
 }
 
@@ -533,7 +530,6 @@ mod tests {
         recorder: Arc<Recorder>,
     }
 
-    /// The clock follows tokio's paused time from `WINDOW_START_MS`.
     fn setup(windowed: &'static [i64], open: bool) -> Setup {
         let sent: Sent = Default::default();
         let (gate, rx) = tokio::sync::watch::channel(open);
@@ -578,7 +574,6 @@ mod tests {
         }
     }
 
-    /// (team, route, time ms, asDouble or count) of every data point.
     fn points(sent: &Sent) -> Vec<(i64, String, f64, f64)> {
         let mut out = Vec::new();
         for (team, payload) in sent.lock().unwrap().iter() {
