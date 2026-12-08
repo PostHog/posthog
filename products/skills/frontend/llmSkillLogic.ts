@@ -23,6 +23,8 @@ import { urls } from '~/scenes/urls'
 import { Breadcrumb } from '~/types'
 
 import { getApiErrorDetail, openDiscardChangesDialog } from 'products/ai_observability/frontend/prompts/utils'
+import { signalsScoutConfigPublishHandover } from 'products/signals/frontend/generated/api'
+import type { ScoutPublishHandoverScoutApi } from 'products/signals/frontend/generated/api.schemas'
 import {
     llmSkillsCreate,
     llmSkillsNameArchiveCreate,
@@ -234,6 +236,8 @@ export interface llmSkillLogicValues {
     publishConflict: PublishConflict | null
     renamingSkill: boolean
     savingOwners: boolean
+    scoutHandover: ScoutPublishHandoverScoutApi[]
+    scoutHandoverLoading: boolean
     selectedVersion: number | null
     shouldDisplaySkeleton: boolean
     showSkillFormErrors: boolean
@@ -298,6 +302,21 @@ export interface llmSkillLogicActions {
     }
     loadMoreVersions: () => {
         value: true
+    }
+    loadScoutHandover: () => any
+    loadScoutHandoverFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    loadScoutHandoverSuccess: (
+        scoutHandover: ScoutPublishHandoverScoutApi[],
+        payload?: any
+    ) => {
+        scoutHandover: ScoutPublishHandoverScoutApi[]
+        payload?: any
     }
     loadSkill: () => any
     loadSkillFailure: (
@@ -659,6 +678,22 @@ export const llmSkillLogic = kea<llmSkillLogicType>([
                 return resolved as LLMSkillApi
             },
         },
+        // Scouts whose runs start acting as this user once they publish. The review shows the notice
+        // only, so a failed lookup leaves it out instead of blocking the publish.
+        scoutHandover: {
+            __default: [] as ScoutPublishHandoverScoutApi[],
+            loadScoutHandover: async () => {
+                try {
+                    const response = await signalsScoutConfigPublishHandover(
+                        String(props.teamId ?? ApiConfig.getCurrentTeamId()),
+                        { skill_name: props.skillName }
+                    )
+                    return response.scouts
+                } catch {
+                    return []
+                }
+            },
+        },
     })),
 
     forms(({ actions, props, values }) => ({
@@ -974,6 +1009,9 @@ export const llmSkillLogic = kea<llmSkillLogicType>([
     }),
 
     listeners(({ actions, props, values }) => ({
+        openPublishReview: () => {
+            actions.loadScoutHandover()
+        },
         addUploadedFiles: async ({ files }) => {
             const uploaded: SkillFormFileValues[] = []
             for (const { path, file } of files) {

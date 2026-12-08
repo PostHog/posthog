@@ -116,7 +116,12 @@ UPDATE_SKILL_DESCRIPTION = """Publish a new version of an existing skill. Any fi
 - `description`, `license`, `compatibility`, `allowed_tools`, `metadata`.
 - `file_edits`: per-file find/replace patches. Each entry targets one existing file by `path` with its own `edits`
   list. Files not mentioned are carried forward unchanged. Cannot add, remove, or rename files.
-- `version_description`: a short note on what changed and why — it is shown in the skill's version history."""
+- `version_description`: a short note on what changed and why — it is shown in the skill's version history.
+
+# Scouts
+A scout runs as the author of the latest version of its skill. If this skill runs a scout, the new version makes the
+scout run as the user, with its current write access, report actions and custom image. Tell the user before you
+publish a scout someone else last edited."""
 
 
 ARCHIVE_SKILL_DESCRIPTION = """Archive every active version of a skill by name. This hides the skill from default lists and cannot be

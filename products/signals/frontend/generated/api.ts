@@ -87,6 +87,7 @@ import type {
     ScoutMetadataApi,
     ScoutNoteApi,
     ScoutNoteCreateRequestApi,
+    ScoutPublishHandoverApi,
     ScoutReportDiscussionApi,
     ScoutRubricDocumentApi,
     ScoutRubricGenerateApi,
@@ -195,6 +196,7 @@ import type {
     SignalsReportsSearchParams,
     SignalsReportsSectionCountsRetrieveParams,
     SignalsScoutConfigListParams,
+    SignalsScoutConfigPublishHandoverParams,
     SignalsScoutConfigSyncParams,
     SignalsScoutConfigTrialComparisonHistoryParams,
     SignalsScoutConfigTrialComparisonRetrieveParams,
@@ -2811,6 +2813,40 @@ export const signalsScoutConfigTrialSetup = async (
     options?: RequestInit
 ): Promise<ScoutTrialSetupApi> => {
     return apiMutator<ScoutTrialSetupApi>(getSignalsScoutConfigTrialSetupUrl(projectId, id, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSignalsScoutConfigPublishHandoverUrl = (
+    projectId: string,
+    params: SignalsScoutConfigPublishHandoverParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/scout/configs/publish-handover/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/scout/configs/publish-handover/`
+}
+
+/**
+ * A scout runs as the author of the latest version of its skill. Return the scouts on this project whose runs start acting as the caller, with their current write access, report actions and custom image, once the caller publishes a new version of `skill_name`. Read-only.
+ * @summary Preview which scouts a skill publish hands over
+ */
+export const signalsScoutConfigPublishHandover = async (
+    projectId: string,
+    params: SignalsScoutConfigPublishHandoverParams,
+    options?: RequestInit
+): Promise<ScoutPublishHandoverApi> => {
+    return apiMutator<ScoutPublishHandoverApi>(getSignalsScoutConfigPublishHandoverUrl(projectId, params), {
         ...options,
         method: 'GET',
     })

@@ -2240,6 +2240,35 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
         config.refresh_from_db()
         assert config.enabled is (expected != status.HTTP_200_OK)
 
+    @parameterized.expand(
+        [
+            ("teammate_wrote_the_latest_version", ("me", "other"), True, ["signals-scout-hygiene"]),
+            ("caller_wrote_the_latest_version", ("other", "me"), True, []),
+            ("skill_backs_no_scout", ("other",), False, []),
+        ]
+    )
+    def test_publish_handover_lists_scouts_that_would_start_acting_as_the_caller(
+        self, _name: str, authors: tuple[str, ...], has_config: bool, expected: list[str]
+    ) -> None:
+        other = self._other_member()
+        for version, author in enumerate(authors, start=1):
+            LLMSkill.objects.create(
+                team=self.team,
+                name="signals-scout-hygiene",
+                description="",
+                body=f"v{version}",
+                version=version,
+                is_latest=version == len(authors),
+                created_by=self.user if author == "me" else other,
+            )
+        if has_config:
+            self._config()
+
+        response = self.client.get(f"{self._list_url()}publish-handover/", {"skill_name": "signals-scout-hygiene"})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [scout["skill_name"] for scout in response.json()["scouts"]] == expected
+
     def test_an_unlocked_scout_keeps_the_plain_scope_bar(self) -> None:
         # The lock is opt-in: without it the fleet must behave exactly as before, or every project
         # that never asked for the guard loses its own pause button.

@@ -5986,3 +5986,26 @@ class ScoutReportDiscussionSerializer(serializers.Serializer):
             "no creator, or when the creator no longer has access to this project."
         ),
     )
+
+
+class ScoutPublishHandoverQuerySerializer(serializers.Serializer):
+    skill_name = serializers.CharField(
+        max_length=200, help_text="Name of the skill the caller is about to publish a new version of."
+    )
+
+
+class ScoutPublishHandoverScoutSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="Scout config id.")
+    skill_name = serializers.CharField(help_text="Skill the scout runs.")
+    display_name = serializers.CharField(help_text="Name shown in the UI. Empty when the scout uses its default name.")
+
+
+class ScoutPublishHandoverSerializer(serializers.Serializer):
+    scouts = ScoutPublishHandoverScoutSerializer(
+        many=True,
+        help_text=(
+            "Scouts whose runs start acting as the caller once the caller publishes a new version of the skill. "
+            "They keep their write access, report actions and custom image. Empty when the skill backs no scout, "
+            "or when its runs already act as the caller."
+        ),
+    )

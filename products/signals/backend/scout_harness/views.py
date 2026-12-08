@@ -182,6 +182,8 @@ from products.signals.backend.scout_harness.serializers import (
     ScoutNoteSerializer,
     ScoutNotesQuerySerializer,
     ScoutOrigin,
+    ScoutPublishHandoverQuerySerializer,
+    ScoutPublishHandoverSerializer,
     ScoutReportDiscussionSerializer,
     ScoutReportDiscussionsQuerySerializer,
     ScoutRunIdsBatchRequestSerializer,
@@ -4780,6 +4782,44 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
         )
         context = scout_config_context(team, [c.skill_name for c in configs], request)
         return Response(SignalScoutConfigSerializer(configs, many=True, context=context).data)
+
+    @validated_request(
+        query_serializer=ScoutPublishHandoverQuerySerializer,
+        responses={
+            200: OpenApiResponse(
+                response=ScoutPublishHandoverSerializer,
+                description="Scouts that would start acting as the caller.",
+            ),
+        },
+        summary="Preview which scouts a skill publish hands over",
+        description=(
+            "A scout runs as the author of the latest version of its skill. Return the scouts on this project "
+            "whose runs start acting as the caller, with their current write access, report actions and custom "
+            "image, once the caller publishes a new version of `skill_name`. Read-only."
+        ),
+        operation_id="signals_scout_config_publish_handover",
+    )
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="publish-handover",
+        pagination_class=None,
+        required_scopes=["signal_scout:read"],
+    )
+    def publish_handover(self, request: Request, *args, **kwargs) -> Response:
+        team = _canonical_team(self)
+        skill_name = request.validated_query_data["skill_name"]
+        configs = (
+            SignalScoutConfig.objects.unscoped()
+            .filter(team_id=team.id, skill_name=skill_name)
+            .exclude(skill_name__in=withheld_skills_for_team(team.id))
+        )
+        scouts = [
+            config
+            for config in configs
+            if resolve_scout_acting_user_id(team, config.skill_name, config) != request.user.pk
+        ]
+        return Response(ScoutPublishHandoverSerializer({"scouts": scouts}).data)
 
     @extend_schema(
         responses={

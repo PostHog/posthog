@@ -80,7 +80,9 @@ tools:
             Add a new bundled file to an agent skill. Fails with 409 if a file at the given path already exists — use
             skill-update with files to replace, or skill-file-delete followed by skill-file-create to overwrite.
             Publishes a new skill version and returns the updated skill (read its 'version' field to chain further edits
-            via base_version). Supply base_version for optimistic concurrency.
+            via base_version). Supply base_version for optimistic concurrency. If the skill runs a scout, the new version
+            makes the scout run as you, with its current write access, report actions and custom image. Tell the user
+            before you publish a scout someone else last edited.
     skill-file-delete:
         operation: llm_skills_name_files_destroy
         enabled: true
@@ -94,7 +96,9 @@ tools:
         description: >
             Remove a bundled file from an agent skill by path. Fails with 404 if the file is not in the latest version.
             Publishes a new skill version and returns 200 with the updated skill body (not 204) — read its 'version'
-            field to chain further edits via base_version. Supply base_version for optimistic concurrency.
+            field to chain further edits via base_version. Supply base_version for optimistic concurrency. If the skill
+            runs a scout, the new version makes the scout run as you, with its current write access, report actions and
+            custom image. Tell the user before you publish a scout someone else last edited.
         param_overrides:
             file_path:
                 description: >
@@ -146,7 +150,9 @@ tools:
             Rename a bundled file within an agent skill. Fails with 404 if old_path is not in the latest version, and
             with 409 if new_path already exists. Use this to move a file without rewriting its content. Publishes a new
             skill version and returns the updated skill (read its 'version' field to chain further edits via
-            base_version). Supply base_version for optimistic concurrency.
+            base_version). Supply base_version for optimistic concurrency. If the skill runs a scout, the new version makes
+            the scout run as you, with its current write access, report actions and custom image. Tell the user before
+            you publish a scout someone else last edited.
     skill-get:
         operation: llm_skills_name_retrieve
         enabled: true
@@ -273,6 +279,10 @@ tools:
 
             Pass 'version_description' with a short note on what changed and why — it is shown in
             the skill's version history.
+
+            If the skill runs a scout, a scout runs as the author of its latest version. So the new
+            version makes the scout run as you, with its current write access, report actions and
+            custom image. Tell the user before you publish a scout someone else last edited.
 
             'allowed_tools' is a request, not a grant: a harness that loads the skill over MCP
             ignores it until the user approves that grant.

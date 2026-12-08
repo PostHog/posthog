@@ -6,6 +6,7 @@ import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { ApiError, NetworkError } from '~/lib/api-error'
 import { initKeaTests } from '~/test/init'
 
+import { signalsScoutConfigPublishHandover } from 'products/signals/frontend/generated/api'
 import {
     llmSkillsNameFilesRetrieve,
     llmSkillsNamePartialUpdate,
@@ -31,6 +32,13 @@ jest.mock('products/skills/frontend/generated/api', () => ({
     llmSkillsResolveNameRetrieve: jest.fn(),
 }))
 
+jest.mock('products/signals/frontend/generated/api', () => ({
+    signalsScoutConfigPublishHandover: jest.fn(),
+}))
+
+const mockPublishHandover = signalsScoutConfigPublishHandover as jest.MockedFunction<
+    typeof signalsScoutConfigPublishHandover
+>
 const mockPartialUpdate = llmSkillsNamePartialUpdate as jest.MockedFunction<typeof llmSkillsNamePartialUpdate>
 const mockResolve = llmSkillsResolveNameRetrieve as jest.MockedFunction<typeof llmSkillsResolveNameRetrieve>
 const mockFilesRetrieve = llmSkillsNameFilesRetrieve as jest.MockedFunction<typeof llmSkillsNameFilesRetrieve>
@@ -104,6 +112,7 @@ describe('llmSkillLogic', () => {
             jest.clearAllMocks()
             initKeaTests()
             mockFilesRetrieve.mockResolvedValue(MOCK_FILE)
+            mockPublishHandover.mockResolvedValue({ scouts: [] })
         })
 
         afterEach(() => {
@@ -111,6 +120,8 @@ describe('llmSkillLogic', () => {
         })
 
         it('opens the review modal on requestPublish and sends the version description on publish', async () => {
+            const scout = { id: 'scout-1', skill_name: 'my-test-skill', display_name: 'Checkout errors' }
+            mockPublishHandover.mockResolvedValue({ scouts: [scout] })
             mockResolve.mockResolvedValue(resolveResponse(mockSkill))
             mockPartialUpdate.mockResolvedValue({
                 ...mockSkill,
@@ -131,6 +142,10 @@ describe('llmSkillLogic', () => {
             logic.actions.requestPublish()
             expect(logic.values.isPublishReviewOpen).toBe(true)
             expect(mockPartialUpdate).not.toHaveBeenCalled()
+            // The review names the scouts this publish hands to the user before they confirm it.
+            await expectLogic(logic).toDispatchActions(['loadScoutHandoverSuccess'])
+            expect(mockPublishHandover).toHaveBeenCalledWith(expect.anything(), { skill_name: 'my-test-skill' })
+            expect(logic.values.scoutHandover).toEqual([scout])
 
             logic.actions.setVersionDescription('Added a troubleshooting section')
             logic.actions.submitSkillForm()

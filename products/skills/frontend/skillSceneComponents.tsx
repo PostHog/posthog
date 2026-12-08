@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 import { Suspense } from 'react'
 
-import { LemonButton, LemonModal, LemonTag } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonModal, LemonTag } from '@posthog/lemon-ui'
 
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { LemonInput } from 'lib/lemon-ui/LemonInput'
@@ -111,6 +111,7 @@ export function SkillPublishReviewModal(): JSX.Element | null {
         nextVersion,
         isSkillFormSubmitting,
         versionDescription,
+        scoutHandover,
     } = useValues(llmSkillLogic)
     const { closePublishReview, submitSkillForm, setVersionDescription } = useActions(llmSkillLogic)
 
@@ -155,6 +156,13 @@ export function SkillPublishReviewModal(): JSX.Element | null {
             }
         >
             <div className="space-y-3">
+                {scoutHandover.length > 0 ? (
+                    <LemonBanner type="warning">
+                        {scoutHandover.length === 1
+                            ? `Publishing makes the scout "${scoutHandover[0].display_name || scoutHandover[0].skill_name}" run as you. It keeps its current write access, report actions and custom image.`
+                            : `Publishing makes ${scoutHandover.length} scouts run as you. They keep their current write access, report actions and custom image.`}
+                    </LemonBanner>
+                ) : null}
                 <div className="overflow-hidden rounded border" data-attr="llma-skill-publish-review-diff">
                     <Suspense
                         fallback={

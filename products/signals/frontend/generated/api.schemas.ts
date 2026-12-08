@@ -11301,6 +11301,20 @@ export interface ScoutTrialSetupApi {
     models: ScoutTrialModelChoiceApi[]
 }
 
+export interface ScoutPublishHandoverScoutApi {
+    /** Scout config id. */
+    id: string
+    /** Skill the scout runs. */
+    skill_name: string
+    /** Name shown in the UI. Empty when the scout uses its default name. */
+    display_name: string
+}
+
+export interface ScoutPublishHandoverApi {
+    /** Scouts whose runs start acting as the caller once the caller publishes a new version of the skill. They keep their write access, report actions and custom image. Empty when the skill backs no scout, or when its runs already act as the caller. */
+    scouts: ScoutPublishHandoverScoutApi[]
+}
+
 /**
  * One MCP tool, with what a scout would need to call it.
  */
@@ -15610,6 +15624,15 @@ export type SignalsScoutConfigTrialSetupParams = {
      * Saved comparison context to inspect instead of the current source skill.
      */
     context_id?: string
+}
+
+export type SignalsScoutConfigPublishHandoverParams = {
+    /**
+     * Name of the skill the caller is about to publish a new version of.
+     * @minLength 1
+     * @maxLength 200
+     */
+    skill_name: string
 }
 
 export type SignalsScoutConfigSyncParams = {
