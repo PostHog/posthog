@@ -200,7 +200,10 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
                 "JSONExtractKeysAndValuesRaw",
             )
         ]
-        + [("typed_pairs", "JSONExtractKeysAndValues(properties, 'value', 'String')")]
+        + [
+            ("typed_pairs", "JSONExtractKeysAndValues(properties, 'value', 'String')"),
+            ("has_on_document_text", "JSONHas(toString(properties), 'value')"),
+        ]
     )
     def test_json_functions_read_only_the_requested_property(self, _name: str, expression: str) -> None:
         printed = self._print_select(f"SELECT {expression} AS value FROM events")

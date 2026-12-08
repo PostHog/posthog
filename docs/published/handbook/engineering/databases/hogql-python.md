@@ -357,7 +357,7 @@ A call with a constant first key, such as `JSONLength(properties, 'details')`, s
 A call with more path after the first key, such as `JSONExtractString(properties, 'details', 'name')`, runs on the stored text of that key.
 String, floating-point and Boolean extraction skip the serialization as well: they read the native value and apply the function's conversion and missing-value rules, independently of property-definition types. A stored floating-point value keeps the parser for string extraction, because JSON number formatting decides the result. It reads as false for Boolean extraction and as `Double` for `JSONType`, because the serialized form of an integral value is an integer token.
 Integer extraction keeps ClickHouse's JSON parser on the serialized value, because its coercion rules cost more SQL than the parse saves.
-`JSONHas` with a constant first key reads the stored value as well, except after grouping, where it still rebuilds the whole document.
+`JSONHas` with a constant first key reads the stored value as well, also through `toString(properties)`, except after grouping, where it still rebuilds the whole document.
 A key computed per row and a call with no key rebuild the whole document for every row they read.
 On the native table HogQL therefore rejects a calculation on the whole document: a filter, a sort key, DISTINCT, an aggregate, or a function such as `toString(properties)`, a JSON function with no key and a JSON function with a key computed per row.
 A query can still return the document: as a column, under an alias or inside a tuple, and through a subquery, a CTE, a view or `UNION ALL`.

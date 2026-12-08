@@ -385,6 +385,18 @@ def _synthetic_column_field(
     )
 
 
+def _document_behind_to_string(document: ast.Expr) -> ast.Expr:
+    """The document a JSON function reads, without a `toString(...)` call around it.
+
+    On the legacy table `toString(properties)` is the stored document itself, so queries pass it to JSON functions in
+    place of `properties`.
+    """
+    unwrapped = document.expr if isinstance(document, ast.Alias) else document
+    if isinstance(unwrapped, ast.Call) and unwrapped.name == "toString" and len(unwrapped.args) == 1:
+        return unwrapped.args[0]
+    return document
+
+
 def _temporary_properties_document(field_type: ast.FieldType) -> ast.Field:
     """The `temporary_properties` blob of the events table that `field_type` reads from.
 
@@ -1673,12 +1685,7 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
         if not is_virtual_feature_flag_key(first_key):
             return None
 
-        document = node.args[0]
-        # On the legacy table `toString(properties)` is the stored document itself, so queries pass it to JSON
-        # functions in place of `properties`.
-        unwrapped = document.expr if isinstance(document, ast.Alias) else document
-        if isinstance(unwrapped, ast.Call) and unwrapped.name == "toString" and len(unwrapped.args) == 1:
-            document = unwrapped.args[0]
+        document = _document_behind_to_string(node.args[0])
         field_type = resolve_field_type(document)
         if not isinstance(field_type, ast.FieldType) or not _is_events_properties(field_type, self.context):
             return None
@@ -1906,7 +1913,7 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
         if not self.context.uses_new_events_schema() or node.name != "JSONHas":
             return None
 
-        field_type = resolve_field_type(node.args[0])
+        field_type = resolve_field_type(_document_behind_to_string(node.args[0]))
         if not isinstance(field_type, ast.FieldType):
             return None
         table_type = _unwrap_to_table_type(field_type)
