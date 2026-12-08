@@ -93,7 +93,7 @@ def export_platform_alert_events_day(
             max_memory_usage=4 * ONE_GIB,
         )
     },
-    tags={"owner": JobOwners.TEAM_LOGS.value, "dagster/max_runtime": 20 * 60},
+    tags={"owner": JobOwners.TEAM_APM.value, "dagster/max_runtime": 20 * 60},
 )
 def export_platform_alert_events_to_s3() -> None:
     export_platform_alert_events_day()

@@ -10,6 +10,7 @@ class JobOwners(str, Enum):
 
     TEAM_ANALYTICS = "team-analytics"
     TEAM_ANALYTICS_PLATFORM = "team-analytics-platform"
+    TEAM_APM = "team-apm"
     TEAM_BILLING = "team-billing"
     TEAM_CLICKHOUSE = "team-clickhouse"
     TEAM_DATA_MODELING = "team-data-modeling"
