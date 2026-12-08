@@ -58,11 +58,13 @@ export function ReplayFilterBar({
 
     const edited = !!appliedSavedFilter && !equal(appliedSavedFilterFilters, stripSessionIds(filters))
     const filtersAreDefault = equal(withoutSort(filters), withoutSort(defaultFilters))
+    // A reset elsewhere leaves the defaults behind. A saved filter with no conditions is the defaults too,
+    // so it stays applied until the filters stop matching it.
     useEffect(() => {
-        if (appliedSavedFilter && filtersAreDefault) {
+        if (appliedSavedFilter && filtersAreDefault && edited) {
             setAppliedSavedFilter(null)
         }
-    }, [appliedSavedFilter, filtersAreDefault, setAppliedSavedFilter])
+    }, [appliedSavedFilter, filtersAreDefault, edited, setAppliedSavedFilter])
 
     return (
         <div data-quill className="flex flex-col gap-1 text-foreground">

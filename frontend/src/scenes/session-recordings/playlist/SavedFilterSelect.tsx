@@ -78,7 +78,7 @@ export function SavedFilterSelect({
                     value={appliedSavedFilter?.short_id ?? ALL_RECORDINGS}
                     onValueChange={(value) => onValueChange(value as string)}
                 >
-                    <DropdownMenuRadioItem value={ALL_RECORDINGS} data-attr="list-saved-filter-reset">
+                    <DropdownMenuRadioItem value={ALL_RECORDINGS} closeOnClick data-attr="list-saved-filter-reset">
                         All recordings
                     </DropdownMenuRadioItem>
                     {savedFilters.results.length > 0 && (
@@ -90,6 +90,7 @@ export function SavedFilterSelect({
                                     <DropdownMenuRadioItem
                                         key={filter.short_id}
                                         value={filter.short_id}
+                                        closeOnClick
                                         data-attr="list-saved-filter-apply"
                                     >
                                         {savedFilterName(filter)}
