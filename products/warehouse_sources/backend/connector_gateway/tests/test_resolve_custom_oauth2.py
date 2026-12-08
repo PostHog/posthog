@@ -13,9 +13,11 @@ from posthog.models import User
 from posthog.models.integration import ERROR_TOKEN_REFRESH_FAILED
 
 from products.warehouse_sources.backend.connector_gateway.contract import (
-    ActionRequest,
+    ACTIONS,
     ConnectorAction,
+    PreviewResourceArgs,
     ResolvedConfig,
+    build_request,
     encode_request,
 )
 from products.warehouse_sources.backend.connector_gateway.resolve import (
@@ -43,7 +45,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.custom.sou
 )
 
 AUTH_MODULE = "products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.auth"
-VALIDATE = ConnectorAction.SOURCE_VALIDATE_CREDENTIALS
+VALIDATE = ConnectorAction.SOURCE_VALIDATE
 PREVIEW = ConnectorAction.SOURCE_PREVIEW_RESOURCE
 STORED_TOKEN = "fake-stored-access-token-51c2"
 MINTED_TOKEN = "fake-minted-access-token-9b0f"
@@ -289,7 +291,7 @@ class TestResolveCustomOAuth2(BaseTest):
 
     @parameterized.expand(
         [
-            ("schema_listing", ConnectorAction.SOURCE_GET_SCHEMAS, _manifest(), True),
+            ("schema_listing", ConnectorAction.SOURCE_DISCOVER_SCHEMAS, _manifest(), True),
             ("manifest_the_call_rejects", VALIDATE, REJECTED_MANIFEST, True),
             ("validate_without_an_owner_or_a_source", VALIDATE, _manifest(), False),
             ("preview_without_an_owner", PREVIEW, _manifest(), False),
@@ -302,13 +304,9 @@ class TestResolveCustomOAuth2(BaseTest):
             {"manifest_json": manifest_json, **TYPED_SECRETS}, action=action, with_owner=with_owner
         )
 
-        request = ActionRequest(
-            request_id="req-1",
-            action=action,
-            team=build_team_context(self.team),
-            config=resolved,
-            args={},
-            deadline_seconds=1,
+        args = PreviewResourceArgs(resource_name="users") if action == PREVIEW else ACTIONS[action].args_model()
+        request = build_request(
+            action=action, args=args, request_id="req-1", team=build_team_context(self.team), config=resolved
         )
         wire = encode_request(request).decode()
         assert [secret for secret in TYPED_SECRETS.values() if secret in wire] == []
