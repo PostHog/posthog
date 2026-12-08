@@ -211,6 +211,14 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
         capture_provisioning_event("authorize", "no_organization")
         return HttpResponseRedirect(f"{settings.SITE_URL}?error=no_organization")
 
+    # A plain Django view skips session auth's 2FA and domain checks. The consent page enforces them,
+    # so nothing is created or approved here for a user who has not met them.
+    organization = memberships[0].organization
+    if missing_two_factor_step(
+        request, user, organization
+    ) is not None or OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, organization):
+        return _consent_page_redirect(state)
+
     try:
         non_demo_teams = _reachable_teams_or_new_project(user, memberships)
     except ProjectCreationRefusedError as refused:
@@ -227,15 +235,7 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
             "consent_required", True
         )
 
-    # A plain Django view skips session auth's 2FA and domain checks, so the consent page enforces them.
-    if (
-        is_trusted_partner
-        and len(memberships) == 1
-        and len(non_demo_teams) == 1
-        and missing_two_factor_step(request, user, memberships[0].organization) is None
-        and not OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, memberships[0].organization)
-    ):
-        organization = memberships[0].organization
+    if is_trusted_partner and len(memberships) == 1 and len(non_demo_teams) == 1:
         team = non_demo_teams[0]
 
         callback_url = get_callback_url(partner_app)

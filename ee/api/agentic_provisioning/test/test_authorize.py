@@ -207,6 +207,17 @@ class TestAgenticAuthorize(AuthorizeTestBase):
     )
     def test_skip_consent_partner_not_auto_approved(self, name, extra):
         partner = self._make_skip_consent_partner()
+        policy_unmet = name in ("two_factor_unmet", "verified_domain_unmet")
+        if policy_unmet:
+            # With no reachable project, the view would otherwise create one in the organization.
+            self._restrict_team_access(self.team)
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+                MEMBERS_CAN_CREATE_PROJECTS_FEATURE,
+                UNLIMITED_PROJECTS_FEATURE,
+            ]
+            self.organization.members_can_create_projects = True
+            self.organization.save()
         if name == "two_factor_unmet":
             self._require_two_factor(self.organization)
         elif name == "verified_domain_unmet":
@@ -214,12 +225,15 @@ class TestAgenticAuthorize(AuthorizeTestBase):
             self.organization.save()
         state = f"state_{name}"
         self._set_pending_auth(state, self.user.email, partner=partner, **extra)
+        team_count = Team.objects.count()
         res = self.client.get(f"/api/agentic/authorize?state={state}")
         assert res.status_code == 302
         assert "/agentic/authorize?" in res["Location"]
         assert not res["Location"].startswith(PARTNER_CALLBACK)
         assert "code=" not in res["Location"]
         assert cache.get(f"{PENDING_AUTH_CACHE_PREFIX}{state}") is not None
+        if policy_unmet:
+            assert Team.objects.count() == team_count
 
     def test_paying_partner_goes_to_consent_without_touching_the_users_projects(self) -> None:
         partner = self._make_skip_consent_partner()
