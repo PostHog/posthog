@@ -1,9 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { BlurTargetView } from 'expo-blur'
 import { useIsFocused, useRouter } from 'expo-router'
 import { type ReactElement, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { View, type ViewInstance } from 'react-native'
-import Animated, { useAnimatedScrollHandler, useSharedValue } from 'react-native-reanimated'
+import { View } from 'react-native'
+import Animated, { useAnimatedScrollHandler } from 'react-native-reanimated'
 import { ProjectScopeOverride } from '@/auth/projectScope'
 import { CLOUD_REGIONS } from '@/auth/regions'
 import { useProjectScope } from '@/auth/useProjectScope'
@@ -68,7 +67,7 @@ import { ReportMeta } from './ReportMeta'
 import { apiErrorKind, type ReportOpenSource, type SheetEntry, useSheetFunnel } from './reportAnalytics'
 import { followLinkProject, type ReportLink, useReportLinkScope } from './reportLinkScope'
 import { TextLinkRow } from './TextLinkRow'
-import { HEADLINE_GAP, TopChrome } from './TopChrome'
+import { TopChrome } from './TopChrome'
 import { useReportReadTracking } from './useReportReadTracking'
 
 type Sheet = 'handoff' | 'resolve' | 'dismiss' | 'assignee' | 'priority' | 'ai_action'
@@ -567,7 +566,7 @@ interface ReportBodyProps {
     onReadFull: () => void
 }
 
-// Keyed by report id from the parent, so the scroll offset and the measured headline start fresh for each report.
+// Keyed by report id from the parent, so the scroll offset starts fresh for each report.
 function ReportBody({
     report,
     refreshing,
@@ -582,69 +581,49 @@ function ReportBody({
     const styles = useStyles()
     const insets = useScreenInsets()
     const glass = useMobileLiquidGlass()
-    const [headlineHeight, setHeadlineHeight] = useState(0)
-    const blurTarget = useRef<ViewInstance>(null)
-    const scrollY = useSharedValue(0)
     const reading = useReportReadTracking(report.id)
     const { maxScrollY } = reading
     const onScroll = useAnimatedScrollHandler((event) => {
-        scrollY.value = event.contentOffset.y
         maxScrollY.value = Math.max(maxScrollY.value, event.contentOffset.y)
     })
     return (
         <View style={styles.body}>
-            <BlurTargetView ref={blurTarget} style={styles.scroll}>
-                <Animated.ScrollView
-                    style={styles.scroll}
-                    contentContainerStyle={[styles.content, { paddingTop: topOffset(insets, SCREEN_CONTENT_TOP) }]}
-                    keyboardShouldPersistTaps="handled"
-                    onScroll={onScroll}
-                    onLayout={reading.onLayout}
-                    onContentSizeChange={reading.onContentSizeChange}
-                    scrollEventThrottle={16}
-                    testID="report-scroll"
-                >
-                    <Headline
-                        headline={report.headline}
-                        accent={report.accent}
-                        lede={report.lede}
-                        meta={
-                            <ReportMeta report={report} onReassign={onReassign} onChangePriority={onChangePriority} />
-                        }
-                        onHeadlineHeight={setHeadlineHeight}
-                    />
-                    {hasReportDetail(report) ? (
-                        <View style={styles.readFull}>
-                            <TextLinkRow label="Read the full report" onPress={onReadFull} testID="report-read-full" />
-                        </View>
-                    ) : null}
-                    <Evidence blocks={report.evidence} reportId={report.id} />
-                    <Facts facts={report.facts} />
-                    {report.observation ? (
-                        <ObservationCard metric={report.observation} reportId={report.id} accent={report.accent} />
-                    ) : null}
-                    <ImpactMetrics metrics={report.supportingMetrics} reportId={report.id} />
-                    <ReportCharts charts={report.charts} reportId={report.id} accent={report.accent} />
-                    <Activity events={report.activity} viewerName={viewerName} />
-                </Animated.ScrollView>
-            </BlurTargetView>
+            <Animated.ScrollView
+                style={styles.scroll}
+                contentContainerStyle={[styles.content, { paddingTop: topOffset(insets, SCREEN_CONTENT_TOP) }]}
+                keyboardShouldPersistTaps="handled"
+                onScroll={onScroll}
+                onLayout={reading.onLayout}
+                onContentSizeChange={reading.onContentSizeChange}
+                scrollEventThrottle={16}
+                testID="report-scroll"
+            >
+                <Headline
+                    headline={report.headline}
+                    accent={report.accent}
+                    lede={report.lede}
+                    meta={<ReportMeta report={report} onReassign={onReassign} onChangePriority={onChangePriority} />}
+                />
+                {hasReportDetail(report) ? (
+                    <View style={styles.readFull}>
+                        <TextLinkRow label="Read the full report" onPress={onReadFull} testID="report-read-full" />
+                    </View>
+                ) : null}
+                <Evidence blocks={report.evidence} reportId={report.id} />
+                <Facts facts={report.facts} />
+                {report.observation ? (
+                    <ObservationCard metric={report.observation} reportId={report.id} accent={report.accent} />
+                ) : null}
+                <ImpactMetrics metrics={report.supportingMetrics} reportId={report.id} />
+                <ReportCharts charts={report.charts} reportId={report.id} accent={report.accent} />
+                <Activity events={report.activity} viewerName={viewerName} />
+            </Animated.ScrollView>
             {glass ? (
                 <View style={styles.footerFade} pointerEvents="none" aria-hidden>
                     <FadeEdge direction="up" solid={0.35} curve="smooth" />
                 </View>
             ) : null}
-            <TopChrome
-                refreshing={refreshing}
-                blurTarget={blurTarget}
-                onBack={onBack}
-                onPrevious={onPrevious}
-                onNext={onNext}
-                title={{
-                    text: headlineText(report.headline),
-                    scrollY,
-                    revealEnd: headlineHeight > 0 ? headlineHeight + HEADLINE_GAP : 0,
-                }}
-            />
+            <TopChrome refreshing={refreshing} onBack={onBack} onPrevious={onPrevious} onNext={onNext} />
         </View>
     )
 }

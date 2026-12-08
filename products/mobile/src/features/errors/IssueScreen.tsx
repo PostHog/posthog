@@ -25,7 +25,6 @@ import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, layout } from '@/ui/tokens'
 import { topOffset, useScreenInsets } from '@/ui/useScreenInsets'
-import { useScrollTitle } from '@/ui/useScrollTitle'
 import {
     type IssueOpenSource,
     trackErrorsErrorShown,
@@ -315,7 +314,6 @@ function IssueLoaded({
     }
 
     const heading = issue.description ? `${title}: ${issue.description}` : title
-    const scrollTitle = useScrollTitle(heading)
 
     return (
         <>
@@ -332,12 +330,9 @@ function IssueLoaded({
                         progressViewOffset={topOffset(insets, SCREEN_CONTENT_TOP)}
                     />
                 }
-                onScroll={scrollTitle.onScroll}
-                scrollEventThrottle={16}
                 testID="issue-scroll"
             >
                 <IssueHeader
-                    onTitleLayout={scrollTitle.onTitleLayout}
                     eyebrow={viewer.projectName ? `Error · ${viewer.projectName}` : 'Error'}
                     status={issue.status}
                     badge={badge}
@@ -412,7 +407,7 @@ function IssueLoaded({
                     </Section>
                 ) : null}
             </ScrollView>
-            <ViewChrome title={scrollTitle.title} onBack={onBack} onMore={() => setOverlay('menu')} />
+            <ViewChrome onBack={onBack} onMore={() => setOverlay('menu')} />
             <IssueActionBar
                 active={issue.status === 'active'}
                 pending={statusAction.pending}

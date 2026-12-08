@@ -28,7 +28,6 @@ import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors, useTheme } from '@/ui/theme'
 import { iconSizes, layout, prettyWrap, radii, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
-import { type ScrollTitleState, useScrollTitle } from '@/ui/useScrollTitle'
 
 import { ChapterList } from './ChapterList'
 import { FrameSheet } from './FrameSheet'
@@ -196,7 +195,6 @@ function SessionBody({ recording, t, source, onBack }: SessionBodyProps): ReactE
     const [framePosition, setFramePosition] = useState<number | null>(null)
     const { sessionId } = recording
     const summary = flow.summary
-    const scrollTitle = useScrollTitle(summary?.title ?? fallbackTitle(recording, timeline.data ?? null))
     const seconds = shareSeconds(summary?.keyMomentMs ?? null, t)
     const webUrl = sessionWebUrl(scope, sessionId, seconds)
     const safeWebUrl = webUrl ? safeHttpsUrl(webUrl) : undefined
@@ -258,7 +256,6 @@ function SessionBody({ recording, t, source, onBack }: SessionBodyProps): ReactE
             <ScreenBlur
                 chrome={
                     <SessionChrome
-                        title={scrollTitle.title}
                         onBack={onBack}
                         onOpenFull={!safeWebUrl ? null : replayVideo ? () => setWatching(true) : openFull}
                         watchInApp={replayVideo}
@@ -275,12 +272,9 @@ function SessionBody({ recording, t, source, onBack }: SessionBodyProps): ReactE
                             paddingBottom: bottomOffset(insets, 120),
                         },
                     ]}
-                    onScroll={scrollTitle.onScroll}
-                    scrollEventThrottle={16}
                     testID="session-scroll"
                 >
                     <Header
-                        onTitleLayout={scrollTitle.onTitleLayout}
                         recording={recording}
                         timeline={timeline}
                         projectName={projectName}
@@ -385,7 +379,6 @@ function useOpenedEvent(sessionId: string, source: SessionOpenSource, flow: Sess
 }
 
 interface HeaderProps {
-    onTitleLayout: ScrollTitleState['onTitleLayout']
     recording: RecordingView
     timeline: QueryState<SessionTimeline>
     projectName: string
@@ -394,15 +387,7 @@ interface HeaderProps {
     onKeyMoment: (() => void) | null
 }
 
-function Header({
-    recording,
-    timeline,
-    projectName,
-    title,
-    keyMomentMs,
-    onKeyMoment,
-    onTitleLayout,
-}: HeaderProps): ReactElement {
+function Header({ recording, timeline, projectName, title, keyMomentMs, onKeyMoment }: HeaderProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
     const events = timeline.data ?? null
@@ -417,7 +402,7 @@ function Header({
     const firstError = events?.firstExceptionMs ?? null
     return (
         <View>
-            <View onLayout={onTitleLayout}>
+            <View>
                 <View style={styles.eyebrowRow}>
                     <RecordingIcon size={iconSizes.small} color={colors.tertiary} />
                     <Text style={styles.eyebrow} numberOfLines={1}>

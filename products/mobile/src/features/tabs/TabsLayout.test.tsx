@@ -16,6 +16,7 @@ import { OverlayPortal } from '@/ui/OverlayPortal'
 
 import { restoreNavPins, setNavPinned, useNavPinStore } from './navPinStore'
 import { useNavToasts } from './navToasts'
+import { TabPageHeading } from './TabPageHeading'
 import { TabScene } from './TabScene'
 import { TabsLayout } from './TabsLayout'
 import { type TabHeaderSlot, type TabKey, useTabHeader, useTabHeaderStore } from './tabHeaderStore'
@@ -65,6 +66,7 @@ function wrapper({ children }: { children: ReactNode }): ReactElement {
 function InboxStub(): ReactElement {
     return (
         <TabScene tab="inbox">
+            <TabPageHeading tab="inbox" />
             <View testID="inbox-screen" />
         </TabScene>
     )
@@ -73,6 +75,7 @@ function InboxStub(): ReactElement {
 function ChatsStub(): ReactElement {
     return (
         <TabScene tab="chats">
+            <TabPageHeading tab="chats" />
             <View testID="chats-screen" />
         </TabScene>
     )
@@ -83,6 +86,7 @@ function ViewsStub(): ReactElement {
     const focused = useTabHeaderStore((state) => state.focused === 'views')
     return (
         <TabScene tab="views">
+            <TabPageHeading tab="views" />
             <View testID="views-screen" />
             {focused ? <ViewsToast toast={toasts.toast} onHide={toasts.hide} /> : null}
         </TabScene>
@@ -92,6 +96,7 @@ function ViewsStub(): ReactElement {
 function ErrorsStub(): ReactElement {
     return (
         <TabScene tab="errors">
+            <TabPageHeading tab="errors" />
             <View testID="errors-screen" />
         </TabScene>
     )
@@ -100,6 +105,7 @@ function ErrorsStub(): ReactElement {
 function ReplayStub(): ReactElement {
     return (
         <TabScene tab="replay">
+            <TabPageHeading tab="replay" />
             <View testID="replay-screen" />
         </TabScene>
     )
@@ -108,6 +114,7 @@ function ReplayStub(): ReactElement {
 function WebAnalyticsStub(): ReactElement {
     return (
         <TabScene tab="web_analytics">
+            <TabPageHeading tab="web_analytics" />
             <View testID="web-analytics-screen" />
         </TabScene>
     )
@@ -116,6 +123,7 @@ function WebAnalyticsStub(): ReactElement {
 function LiveStub(): ReactElement {
     return (
         <TabScene tab="live">
+            <TabPageHeading tab="live" />
             <View testID="live-screen" />
         </TabScene>
     )
@@ -142,6 +150,7 @@ function RefreshingTabStub({ tab }: { tab: TabKey }): ReactElement {
     useTabHeader(tab, { ...LIST_SLOT, refreshing })
     return (
         <TabScene tab={tab}>
+            <TabPageHeading tab={tab} />
             <View testID={`${tab}-screen`}>
                 <Button title="Start refresh" testID="start-refresh" onPress={() => setRefreshing(true)} />
                 <Button title="Finish refresh" testID="finish-refresh" onPress={() => setRefreshing(false)} />
@@ -154,6 +163,7 @@ function PublishingInboxStub(): ReactElement {
     useTabHeader('inbox', { ...LIST_SLOT, filter: { active: true, onPress: () => undefined } })
     return (
         <TabScene tab="inbox">
+            <TabPageHeading tab="inbox" />
             <View testID="inbox-screen" />
         </TabScene>
     )
@@ -163,6 +173,7 @@ function PublishingChatsStub(): ReactElement {
     useTabHeader('chats', LIST_SLOT)
     return (
         <TabScene tab="chats">
+            <TabPageHeading tab="chats" />
             <View testID="chats-screen" />
         </TabScene>
     )
@@ -176,6 +187,7 @@ function PublishingViewsStub(): ReactElement {
     })
     return (
         <TabScene tab="views">
+            <TabPageHeading tab="views" />
             <View testID="views-screen" />
         </TabScene>
     )
@@ -184,6 +196,7 @@ function PublishingViewsStub(): ReactElement {
 function InboxWithMenuStub(): ReactElement {
     return (
         <TabScene tab="inbox">
+            <TabPageHeading tab="inbox" />
             <View testID="inbox-screen">
                 <OverlayPortal>
                     <Text testID="scene-menu">Menu</Text>
@@ -295,15 +308,15 @@ describe.each(['ios', 'android'] as const)('TabsLayout (%s)', (platform) => {
             )
             const otherTab = tab === 'inbox' ? 'chats' : 'inbox'
             act(() => useTabHeaderStore.getState().setSlot(otherTab, { ...LIST_SLOT, refreshing: true }))
-            expect(screen.getByTestId('tabs-logomark').props.accessibilityState.busy).toBe(false)
+            expect(screen.getByTestId(`tabs-${tab}-logomark`).props.accessibilityState.busy).toBe(false)
 
             fireEvent.press(within(screen.getByTestId(`${tab}-screen`)).getByTestId('start-refresh'))
-            expect(screen.getByTestId('tabs-logomark').props.accessibilityState.busy).toBe(true)
+            expect(screen.getByTestId(`tabs-${tab}-logomark`).props.accessibilityState.busy).toBe(true)
             expect(screen.queryByTestId(`${tab}-refresh`)).toBeNull()
             expect(screen.getByTestId('tabs-more')).toBeTruthy()
 
             fireEvent.press(within(screen.getByTestId(`${tab}-screen`)).getByTestId('finish-refresh'))
-            expect(screen.getByTestId('tabs-logomark').props.accessibilityState.busy).toBe(false)
+            expect(screen.getByTestId(`tabs-${tab}-logomark`).props.accessibilityState.busy).toBe(false)
         }
     )
 
@@ -342,7 +355,7 @@ describe.each(['ios', 'android'] as const)('TabsLayout (%s)', (platform) => {
         )
 
         expect(router.getSegments()).toEqual(['(tabs)', 'live'])
-        expect(screen.getByTestId('tabs-title').props.children).toBe('Live')
+        expect(screen.getByTestId('tabs-live-title').props.children).toBe('Live')
         expect(screen.getByTestId('inbox-nav-home').props.accessibilityState).toEqual({ selected: true })
 
         fireEvent.press(screen.getByTestId('tabs-more'))
@@ -479,14 +492,14 @@ describe.each(['ios', 'android'] as const)('TabsLayout (%s)', (platform) => {
 
         fireEvent.press(screen.getByTestId('inbox-nav-views'))
 
-        expect(screen.getByTestId('tabs-title').props.children).toBe('Views')
+        expect(screen.getByTestId('tabs-views-title').props.children).toBe('Views')
         expect(screen.getAllByTestId('tabs-more')).toHaveLength(1)
         expect(menuItems()).toEqual({ editPins: true })
         expect(screen.queryByTestId('inbox-filter')).toBeNull()
 
         fireEvent.press(screen.getByTestId('inbox-nav-chat'))
 
-        expect(screen.getByTestId('tabs-title').props.children).toBe('Chats')
+        expect(screen.getByTestId('tabs-chats-title').props.children).toBe('Chats')
         expect(screen.getAllByTestId('tabs-more')).toHaveLength(1)
         expect(menuItems()).toEqual({ editPins: false })
         expect(screen.queryByTestId('inbox-filter')).toBeNull()
@@ -512,7 +525,7 @@ describe.each(['ios', 'android'] as const)('TabsLayout (%s)', (platform) => {
         fireEvent.press(screen.getByTestId('nav-pin-errors'))
 
         expect(router.getSegments()).toEqual(['(tabs)', 'errors'])
-        expect(screen.getByTestId('tabs-title').props.children).toBe('Errors')
+        expect(screen.getByTestId('tabs-errors-title').props.children).toBe('Errors')
         expect(screen.getByTestId('nav-pin-errors').props.accessibilityState).toEqual({ selected: true })
 
         fireEvent.press(screen.getByTestId('tabs-more'))

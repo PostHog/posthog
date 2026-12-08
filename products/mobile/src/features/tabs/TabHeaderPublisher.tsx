@@ -10,7 +10,7 @@ interface TabHeaderPublisherProps {
 }
 
 /**
- * A pinned screen's status line in the shared tabs header. Its own component, so the same screen pushed above the tabs
+ * Publishes the heading and controls state for a tab. Its own component, so the same screen pushed above the tabs
  * never writes the tab's header slot, and never clears it when it closes.
  */
 export function TabHeaderPublisher({

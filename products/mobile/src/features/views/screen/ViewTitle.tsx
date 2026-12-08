@@ -1,12 +1,11 @@
 import type { ReactElement, ReactNode } from 'react'
-import { type LayoutChangeEvent, Text, View } from 'react-native'
+import { Text, View } from 'react-native'
 
 import { Eyebrow } from '@/ui/Eyebrow'
 import { createStyles } from '@/ui/theme'
 import { lineHeight, prettyWrap, type } from '@/ui/tokens'
 
 interface ViewTitleProps {
-    onTitleLayout?: (event: LayoutChangeEvent) => void
     /** "Insight · Line" above an insight's title. */
     eyebrow?: string
     title: string
@@ -27,12 +26,11 @@ export function ViewTitle({
     statusText,
     range,
     rangeDetail,
-    onTitleLayout,
 }: ViewTitleProps): ReactElement {
     const styles = useStyles()
     return (
         <View style={styles.block}>
-            <View onLayout={onTitleLayout}>
+            <View>
                 {eyebrow ? (
                     <View style={styles.eyebrow}>
                         <Eyebrow>{eyebrow}</Eyebrow>
