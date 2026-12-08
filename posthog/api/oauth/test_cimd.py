@@ -397,6 +397,15 @@ class TestFetchCimdMetadata(SimpleTestCase):
             ("native_app_scheme", "vscode://anthropic.claude-code/callback", True),
             ("browser_launch_scheme", "googlechromes://other.example.net/callback", False),
             ("browser_launch_scheme_with_url", "microsoft-edge:https://other.example.net/callback", False),
+            (
+                "browser_launch_scheme_with_encoded_url",
+                "microsoft-edge:https%3A%2F%2Fother.example.net/callback",
+                False,
+            ),
+            ("browser_launch_scheme_with_bare_host", "microsoft-edge:other.example.net/callback", False),
+            ("browser_launch_scheme_with_ip", "googlechrome://203.0.113.7/callback", False),
+            ("browser_launch_scheme_with_public_suffix", "googlechrome://github.io/callback", False),
+            ("native_scheme_on_client_domain", "myapp://auth.example.com/callback", True),
             ("backslash_authority", "https://other.example.net\\@app.example.com/callback", False),
         ]
     )
