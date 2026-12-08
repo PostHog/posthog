@@ -1401,6 +1401,15 @@ class OauthIntegration:
 
         integration_id = common.dot_get(config, oauth_config.id_path)
 
+        # The user confirms the account named in the callback URL, but the code decides which account
+        # gets linked and receives PostHog tokens, so the two must be the same.
+        if kind == "stripe" and "stripe_user_id" in params and params["stripe_user_id"] != integration_id:
+            logger.warning("stripe.marketplace_install_account_mismatch", team_id=team_id)
+            raise ValidationError(
+                "This Stripe install link is not valid for the Stripe account it shows. Start the install again from Stripe.",
+                code="stripe_account_mismatch",
+            )
+
         # Bing Ads id_token is a JWT, extract user ID from it
         if kind == "bing-ads" and not integration_id:
             try:

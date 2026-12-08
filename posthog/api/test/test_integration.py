@@ -6009,7 +6009,7 @@ class TestStripeIntegration:
         client.force_login(self.user)
         response = client.post(
             f"/api/environments/{self.team.pk}/integrations",
-            {"kind": "stripe", "config": {"code": "oauth_code_123"}},
+            {"kind": "stripe", "config": {"code": "oauth_code_123", "stripe_user_id": "acct_123"}},
             content_type="application/json",
         )
 
@@ -6031,7 +6031,7 @@ class TestStripeIntegration:
         client.force_login(self.user)
         response = client.post(
             f"/api/environments/{self.team.pk}/integrations",
-            {"kind": "stripe", "config": {"code": "oauth_code_123"}},
+            {"kind": "stripe", "config": {"code": "oauth_code_123", "stripe_user_id": "acct_123"}},
             content_type="application/json",
         )
 
@@ -6229,6 +6229,23 @@ class TestStripeIntegration:
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "stripe_install_signature_invalid" in response.content.decode()
+        mock_oauth_response.assert_not_called()
+        MockStripeIntegration.assert_not_called()
+
+    @pytest.mark.parametrize("stripe_user_id", [[], "", None])
+    @patch("posthog.api.integration.StripeIntegration")
+    @patch("posthog.api.integration.OauthIntegration.integration_from_oauth_response")
+    def test_marketplace_callback_rejects_missing_stripe_user_id(
+        self, mock_oauth_response, MockStripeIntegration, stripe_user_id, stripe_settings, client: HttpClient
+    ):
+        client.force_login(self.user)
+        response = client.post(
+            f"/api/environments/{self.team.pk}/integrations",
+            {"kind": "stripe", "config": {"code": "oauth_code_123", "stripe_user_id": stripe_user_id}},
+            content_type="application/json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
         mock_oauth_response.assert_not_called()
         MockStripeIntegration.assert_not_called()
 

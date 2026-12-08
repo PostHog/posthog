@@ -1552,7 +1552,12 @@ class IntegrationSerializer(serializers.Serializer):
             if validated_data["kind"] == "stripe":
                 stripe_user_id = config.get("stripe_user_id")
                 state = config.get("state")
-                if stripe_user_id and not state:
+                if not state:
+                    # The model layer checks this id against the account the code links, so it can't be empty.
+                    if not isinstance(stripe_user_id, str) or not stripe_user_id:
+                        raise ValidationError(
+                            {"config": "Stripe account ID must be provided."}, code="stripe_user_id_missing"
+                        )
                     install_signature = config.get("install_signature")
                     if install_signature:
                         user_id = config.get("user_id") or ""
