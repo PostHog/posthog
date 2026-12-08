@@ -120,9 +120,11 @@ def _serialize_compare_rows(compare_rows: list | None) -> list[dict] | None:
 # manual parsing in SpansViewSet is unchanged.
 
 
+_SESSION_ID_MAX_LENGTH = 200
+
 _SESSION_ID_HELP_TEXT = (
     "Only include spans whose session id equals this value, read from any of the project's session id "
-    "attribute keys on span or resource attributes. An empty value matches no spans."
+    "attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope."
 )
 
 
@@ -234,7 +236,13 @@ class _TracingQueryBodySerializer(serializers.Serializer):
         required=False,
         help_text="Filter by service names.",
     )
-    sessionId = serializers.CharField(required=False, allow_blank=True, help_text=_SESSION_ID_HELP_TEXT)
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
+    )
     statusCodes = serializers.ListField(
         child=serializers.IntegerField(),
         required=False,
@@ -335,7 +343,13 @@ class _TracingTimeseriesQueryBodySerializer(serializers.Serializer):
         required=False,
         help_text="Filter by service names.",
     )
-    sessionId = serializers.CharField(required=False, allow_blank=True, help_text=_SESSION_ID_HELP_TEXT)
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
+    )
     statusCodes = serializers.ListField(
         child=serializers.IntegerField(),
         required=False,
@@ -672,7 +686,13 @@ class _TracingAggregationQueryBodySerializer(serializers.Serializer):
         required=False,
         help_text="Filter by service names.",
     )
-    sessionId = serializers.CharField(required=False, allow_blank=True, help_text=_SESSION_ID_HELP_TEXT)
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
+    )
     filterGroup = serializers.ListField(
         child=_SpanPropertyFilterSerializer(),
         required=False,
@@ -841,7 +861,13 @@ class _TracingAttributeBreakdownQueryBodySerializer(serializers.Serializer):
         required=False,
         help_text="Filter by service names.",
     )
-    sessionId = serializers.CharField(required=False, allow_blank=True, help_text=_SESSION_ID_HELP_TEXT)
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
+    )
     filterGroup = serializers.ListField(
         child=_SpanPropertyFilterSerializer(),
         required=False,
@@ -905,7 +931,13 @@ class _TracingTreeQueryBodySerializer(serializers.Serializer):
         required=False,
         help_text="Filter by service names.",
     )
-    sessionId = serializers.CharField(required=False, allow_blank=True, help_text=_SESSION_ID_HELP_TEXT)
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
+    )
     filterGroup = serializers.ListField(
         child=_SpanPropertyFilterSerializer(),
         required=False,
@@ -1223,7 +1255,13 @@ class _TracingCountBodySerializer(serializers.Serializer):
         required=False,
         help_text="Filter by service names.",
     )
-    sessionId = serializers.CharField(required=False, allow_blank=True, help_text=_SESSION_ID_HELP_TEXT)
+    sessionId = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=_SESSION_ID_MAX_LENGTH,
+        help_text=_SESSION_ID_HELP_TEXT,
+    )
     statusCodes = serializers.ListField(
         child=serializers.IntegerField(),
         required=False,
@@ -1442,6 +1480,8 @@ class SpansViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         session_id = query_data.get("sessionId")
         if session_id is not None and not isinstance(session_id, str):
             raise ParseError("`sessionId` must be a string.")
+        if session_id is not None and len(session_id) > _SESSION_ID_MAX_LENGTH:
+            raise ParseError(f"`sessionId` must be at most {_SESSION_ID_MAX_LENGTH} characters.")
         return session_id
 
     @staticmethod

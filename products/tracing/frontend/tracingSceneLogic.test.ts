@@ -192,23 +192,30 @@ describe('tracingSceneLogic', () => {
         expect(router.values.searchParams).not.toHaveProperty('view')
     })
 
-    it('scopes queries to the sessionId URL param until the scope is cleared', async () => {
-        const listSpans = jest.spyOn(api.tracing, 'listSpans').mockResolvedValue({ results: [], hasMore: false })
-        const filtersLogic = mountAt({ sessionId: 'session-1' })
-        await expectLogic(logic).toFinishAllListeners()
+    // kea-router decodes an all-digit param into a number, which must still scope as a string id.
+    it.each(['session-1', '12345'])(
+        'scopes queries to the sessionId URL param %s until the scope is cleared',
+        async (sessionId) => {
+            const listSpans = jest.spyOn(api.tracing, 'listSpans').mockResolvedValue({ results: [], hasMore: false })
+            router.actions.push(`/tracing?sessionId=${sessionId}`)
+            logic = tracingSceneLogic()
+            logic.mount()
+            const filtersLogic = tracingFiltersLogic({ id: TRACING_SCENE_VIEWER_ID })
+            await expectLogic(logic).toFinishAllListeners()
 
-        expect(filtersLogic.values.sessionId).toBe('session-1')
-        expect(router.values.searchParams.sessionId).toBe('session-1')
-        expect(listSpans).toHaveBeenCalledTimes(1)
-        expect(listSpans.mock.calls[0][0]).toMatchObject({ sessionId: 'session-1' })
+            expect(filtersLogic.values.sessionId).toBe(sessionId)
+            expect(String(router.values.searchParams.sessionId)).toBe(sessionId)
+            expect(listSpans).toHaveBeenCalledTimes(1)
+            expect(listSpans.mock.calls[0][0]).toMatchObject({ sessionId })
 
-        filtersLogic.actions.setSessionId(null)
-        await expectLogic(logic).toFinishAllListeners()
+            filtersLogic.actions.setSessionId(null)
+            await expectLogic(logic).toFinishAllListeners()
 
-        expect(router.values.searchParams).not.toHaveProperty('sessionId')
-        expect(listSpans).toHaveBeenCalledTimes(2)
-        expect(listSpans.mock.calls[1][0].sessionId).toBeUndefined()
-    })
+            expect(router.values.searchParams).not.toHaveProperty('sessionId')
+            expect(listSpans).toHaveBeenCalledTimes(2)
+            expect(listSpans.mock.calls[1][0].sessionId).toBeUndefined()
+        }
+    )
 
     it('refetches the Operations aggregation when the impact flag resolves late', () => {
         // Flags load asynchronously, so rows can arrive while the flag is still off. Without the

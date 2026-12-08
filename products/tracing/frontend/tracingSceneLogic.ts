@@ -753,10 +753,11 @@ export const tracingSceneLogic = kea<tracingSceneLogicType>([
             }
 
             // Set without its own query, so the restore below runs one query for every changed param.
+            // kea-router decodes an all-digit value such as `?sessionId=12345` into a number.
+            const rawSessionId =
+                typeof searchParams.sessionId === 'number' ? String(searchParams.sessionId) : searchParams.sessionId
             const sessionIdFromUrl =
-                typeof searchParams.sessionId === 'string' && searchParams.sessionId.trim()
-                    ? searchParams.sessionId.trim()
-                    : null
+                typeof rawSessionId === 'string' && rawSessionId.trim() ? rawSessionId.trim() : null
             const sessionIdChanged = sessionIdFromUrl !== values.sessionId
             if (sessionIdChanged) {
                 actions.setSessionId(sessionIdFromUrl, true)

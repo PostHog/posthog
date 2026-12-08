@@ -1,6 +1,6 @@
 import { FilterLogicalOperator, PropertyFilterType, PropertyOperator, UniversalFiltersGroup } from '~/types'
 
-import { apmSpansQueryToViewerFilters, apmTraceGetToTraceId } from './tracingAgentContext'
+import { apmSpansQueryToSessionId, apmSpansQueryToViewerFilters, apmTraceGetToTraceId } from './tracingAgentContext'
 import { DEFAULT_DATE_RANGE } from './tracingFiltersLogic'
 
 describe('tracingAgentContext', () => {
@@ -98,6 +98,16 @@ describe('tracingAgentContext', () => {
             const result = apmSpansQueryToViewerFilters({ query: { orderBy: 'latest' } })
 
             expect(result.orderBy).toBe('timestamp')
+        })
+    })
+
+    describe('apmSpansQueryToSessionId', () => {
+        it.each([
+            ['a nested session id', { query: { sessionId: ' session-1 ' } }, 'session-1'],
+            ['a blank session id', { query: { sessionId: '  ' } }, null],
+            ['no session id', { query: {} }, null],
+        ])('maps %s', (_name, input, expected) => {
+            expect(apmSpansQueryToSessionId(input)).toBe(expected)
         })
     })
 

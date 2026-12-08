@@ -229,6 +229,12 @@ export function apmSpansQueryToViewerFilters(input: Record<string, unknown>): Pa
     }
 }
 
+/** The session a query-apm-spans call was scoped to, or null when it ran across every session. */
+export function apmSpansQueryToSessionId(input: Record<string, unknown>): string | null {
+    const query = (input.query && typeof input.query === 'object' ? input.query : input) as Record<string, unknown>
+    return typeof query.sessionId === 'string' && query.sessionId.trim() ? query.sessionId.trim() : null
+}
+
 const HEX_TRACE_ID = /^[0-9a-f]{32}$/i
 
 /** The trace id an apm-trace-get call fetched, or null when the raw agent input carries none. */

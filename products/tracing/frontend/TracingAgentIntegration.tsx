@@ -8,6 +8,7 @@ import { useMcpToolApplyBack } from 'products/posthog_ai/frontend/api/logics'
 
 import {
     TRACING_AGENT_HEADLINES,
+    apmSpansQueryToSessionId,
     apmSpansQueryToViewerFilters,
     apmTraceGetToTraceId,
     buildTracingAgentContext,
@@ -23,7 +24,7 @@ import { tracingViewerLogic } from './tracingViewerLogic'
  */
 export function TracingAgentIntegration({ sceneTabIsViewer }: { sceneTabIsViewer: boolean }): null {
     const { filters, sessionId } = useValues(tracingFiltersLogic)
-    const { setFilters } = useActions(tracingFiltersLogic)
+    const { setFilters, setSessionId } = useActions(tracingFiltersLogic)
     const { selectedTraceId, selectedSpanId } = useValues(tracingViewerLogic)
     const { openTrace } = useActions(tracingViewerLogic)
 
@@ -55,6 +56,8 @@ export function TracingAgentIntegration({ sceneTabIsViewer }: { sceneTabIsViewer
             if (!innerInput) {
                 return
             }
+            // skipQuery so the setFilters below runs the one query with the new scope.
+            setSessionId(apmSpansQueryToSessionId(innerInput), true)
             setFilters(apmSpansQueryToViewerFilters(innerInput))
         },
     })
