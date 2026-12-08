@@ -49,10 +49,13 @@ from products.messaging.backend.provider_imports.brevo_records import (
     BlockedAddress,
     clean_text,
     contact_properties,
+    list_ids,
     parse_timestamp,
+    read_account,
     read_attributes,
     read_blocked_contacts,
     read_blocked_domains,
+    read_lists,
 )
 from products.messaging.backend.provider_imports.brevo_templates import (
     ConvertedEmail,
@@ -127,14 +130,7 @@ NOT_A_BREVO_KEY_MESSAGE = (
 )
 IMPORT_TAG = "imported-from-brevo"
 CATEGORY_KEY_PREFIX = "brevo_consent_"
-# Each list becomes its own cohort, and the contacts step saves them all in one transaction.
-MAX_LISTS = 500
-TOO_MANY_LISTS_MESSAGE = (
-    f"This account has more than {MAX_LISTS} lists, more than one import takes. Upload the lists you need as CSV "
-    "files instead."
-)
 CONTACTS_PAGE_SIZE = 1000
-LISTS_PAGE_SIZE = 50
 CONSENT_GROUPS_PAGE_SIZE = 50
 _BLOCKED_CHANNEL_NUMBERS = {"smsBlacklisted": "SMS", "whatsappBlacklisted": "WHATSAPP"}
 # Bounds the reads an opt-out scan spends finding its place again after contacts it read are deleted in Brevo.
@@ -475,7 +471,7 @@ def _consent_groups(client: BrevoClient) -> list[dict[str, Any]] | None:
 
 def _fetch_consent_groups(client: BrevoClient, context: ImportContext) -> Iterator[ImportPage]:
     groups = _consent_groups(client)
-    account_id = _account(client).id if groups is not None else ""
+    account_id = read_account(client).id if groups is not None else ""
     yield ImportPage(processed=len(groups or []), save=partial(_save_consent_groups, context, groups, account_id))
 
 
@@ -590,7 +586,7 @@ def _fetch_opt_outs(
     groups = (
         None if listed is None else {str(group.get("id")): group for group in listed if group.get("id") is not None}
     )
-    account_id = _account(client).id if groups is not None else ""
+    account_id = read_account(client).id if groups is not None else ""
     last_id = checkpoint.get("last_id") if checkpoint else None
     for page in _contact_pages_after(client, _offset(checkpoint), None if last_id is None else str(last_id)):
         yield ImportPage(
@@ -744,50 +740,11 @@ def _save_opt_outs(
     )
 
 
-def _lists(client: BrevoClient) -> list[dict[str, Any]]:
-    lists: list[dict[str, Any]] = []
-    for page in client.pages("/contacts/lists", "lists", limit=LISTS_PAGE_SIZE):
-        for contact_list in page.items:
-            if not isinstance(contact_list, dict) or contact_list.get("id") is None:
-                continue
-            if len(lists) >= MAX_LISTS:
-                raise ImportTooLarge(TOO_MANY_LISTS_MESSAGE)
-            lists.append(contact_list)
-    return lists
-
-
-def _list_ids(contact: Mapping[str, Any], key: str) -> set[str]:
-    return {str(list_id) for list_id in contact.get(key) or [] if isinstance(list_id, int | str)}
-
-
-# Brevo's account ids are short hex strings, and its user ids are numbers.
-_ACCOUNT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
-
-
-@frozen
-class _Account:
-    id: str
-    name: str
-
-
-def _account(client: BrevoClient) -> _Account:
-    """Which Brevo account the key belongs to. Its cohorts are found again by this id, so importing another account
-    into the same project fills cohorts of its own instead of replacing this one's people."""
-    body = client.get("/account")
-    organization_id, user_id = body.get("organization_id"), body.get("user_id")
-    account_id = str(organization_id) if isinstance(organization_id, str) and organization_id else ""
-    if not account_id and isinstance(user_id, int) and not isinstance(user_id, bool):
-        account_id = f"user-{user_id}"
-    if not _ACCOUNT_ID.fullmatch(account_id):
-        raise BrevoAPIError("Brevo didn't say which account this API key belongs to.")
-    return _Account(id=account_id, name=clean_text(body.get("companyName"))[:MAX_SOURCE_NAME_LENGTH])
-
-
 def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[ImportPage]:
     # Each list's cohort fills in one go, so the step reads every contact before it saves, and a retry reads them again.
-    account = _account(client)
+    account = read_account(client)
     attributes = read_attributes(client)
-    lists = _lists(client)
+    lists = read_lists(client)
     list_names = {str(contact_list["id"]): clean_text(contact_list.get("name")) for contact_list in lists}
     contacts = ContactCollector()
     members: dict[str, list[dict[str, str]]] = {list_id: [] for list_id in list_names}
@@ -816,8 +773,8 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
                 blocklisted.add(address)
                 if exact := exact_email(contact.get("email")):
                     blocklisted_spellings.add(exact)
-            left = _list_ids(contact, "listUnsubscribed")
-            for list_id in _list_ids(contact, "listIds") & members.keys():
+            left = list_ids(contact, "listUnsubscribed")
+            for list_id in list_ids(contact, "listIds") & members.keys():
                 memberships += 1
                 if memberships > MAX_CONTACT_MEMBERSHIPS:
                     raise ImportTooLarge(TOO_MANY_CONTACTS_MESSAGE)
