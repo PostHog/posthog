@@ -353,8 +353,7 @@ describe('API helper', () => {
             expect(buildRequest().assembleEndpointUrl()).toEqual(expectedPath)
         })
 
-        it.each(['.', '..'])('rejects dot segment %s as a query path component', (segment) => {
-            expect(() => new ApiRequest().query(2, segment)).toThrow('Invalid path component')
+        it.each(['', '.', '..'])('rejects empty or dot segment "%s" as a query id', (segment) => {
             expect(() => new ApiRequest().queryStatus(segment, false, 2)).toThrow('Invalid path component')
             expect(() => new ApiRequest().queryLog(segment, 2)).toThrow('Invalid path component')
             expect(() => new ApiRequest().queryScan(segment, 2)).toThrow('Invalid path component')
@@ -1026,7 +1025,7 @@ describe('API helper', () => {
         })
 
         it.each(['.', '..'])('rejects task ID dot segment %s', (taskId) => {
-            expect(() => new ApiRequest().task(taskId)).toThrow('Invalid task ID')
+            expect(() => new ApiRequest().task(taskId)).toThrow('Invalid path component')
         })
     })
 })

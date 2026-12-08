@@ -570,8 +570,8 @@ export class ApiRequest {
 
     private addEncodedPathComponent(component: string | number): ApiRequest {
         const value = component.toString()
-        // encodeURIComponent leaves dot segments intact, and URL resolution collapses them.
-        if (value === '.' || value === '..') {
+        // encodeURIComponent leaves empty and dot segments intact, and they resolve to a different path.
+        if (value === '' || value === '.' || value === '..') {
             throw new Error('Invalid path component')
         }
         this.pathComponents.push(encodeURIComponent(value))
@@ -1247,10 +1247,6 @@ export class ApiRequest {
     }
 
     public task(id: Task['id'], teamId?: TeamType['id']): ApiRequest {
-        if (id === '.' || id === '..') {
-            throw new Error('Invalid task ID')
-        }
-
         return this.tasks(teamId).addEncodedPathComponent(id)
     }
 

@@ -185,7 +185,7 @@ describe('dataNodeLogic', () => {
             expect(mockedQuery.mock.calls[0][1]?.signal?.aborted).toBe(false)
             jest.advanceTimersByTime(1)
             expect(mockedQuery.mock.calls[0][1]?.signal?.aborted).toBe(true)
-            expect(cancel).toHaveBeenCalledWith(expect.stringContaining(`/query/${queryId}`))
+            expect(cancel).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`/query/${queryId}$`)))
         } finally {
             cancel.mockRestore()
             jest.useRealTimers()
