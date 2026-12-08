@@ -488,10 +488,12 @@ export function parseRetryAfterSeconds(header: string | null): number | null {
 export interface PostHogPermissionErrorOptions {
     detail: string
     missingScope?: string | undefined
+    missingScopes?: string[] | undefined
     challengeScopes?: string[] | undefined
     url: string
     method: string
     remediation?: string | undefined
+    reason?: string | undefined
 }
 
 /**
@@ -501,32 +503,37 @@ export interface PostHogPermissionErrorOptions {
  */
 export class PostHogPermissionError extends Error {
     public readonly detail: string
+    /** The first of `missingScopes`. */
     public readonly missingScope: string | undefined
+    public readonly missingScopes: string[] | undefined
     /** From the API's `insufficient_scope` challenge, which it sends only for a step-up token. */
     public readonly challengeScopes: string[] | undefined
     public readonly url: string
     public readonly method: string
     public readonly remediation: string | undefined
+    public readonly reason: string | undefined
 
     constructor(options: PostHogPermissionErrorOptions) {
-        const message = options.missingScope
-            ? `Missing PostHog API scope: '${options.missingScope}'`
-            : 'PostHog API permission denied'
+        const missingScopes = options.missingScopes ?? (options.missingScope ? [options.missingScope] : undefined)
+        const missingScope = missingScopes?.[0]
+        const message = missingScope ? `Missing PostHog API scope: '${missingScope}'` : 'PostHog API permission denied'
         super(message)
         this.name = 'PostHogPermissionError'
         this.detail = options.detail
-        this.missingScope = options.missingScope
+        this.missingScope = missingScope
+        this.missingScopes = missingScopes
         this.challengeScopes = options.challengeScopes
         this.url = options.url
         this.method = options.method
         this.remediation = options.remediation
+        this.reason = options.reason
     }
 
     get requiredScopes(): string[] | undefined {
         if (this.challengeScopes?.length) {
             return this.challengeScopes
         }
-        return this.missingScope ? [this.missingScope] : undefined
+        return this.missingScopes
     }
 }
 
@@ -545,26 +552,48 @@ export function wrapError(message: string, cause: unknown): Error {
 
 const PERSONAL_API_KEY_DOCS_URL = 'https://posthog.com/docs/api#how-to-authenticate-with-the-posthog-api'
 
+// Keyed by the reasons `BillingRoleDenied` in ee/api/billing.py sends. Another call does not change a role, so the
+// agent stops. A billing denial with no reason, such as a project filter, stays generic because a retry can succeed.
+// Only the `/api/billing/` routes send these reasons, and they read the organization of the user's current project in
+// the PostHog app, not the organization the MCP has selected. So the stop names only the tools on those routes.
+const BILLING_ROLE_DENIAL_STOP_INSTRUCTIONS = new Map<string, string>([
+    [
+        'billing_usage_spend_access_required',
+        'Do not call billing-usage-get, billing-spend-get, or billing-overview-get again.',
+    ],
+    ['billing_access_required', 'Do not call billing-overview-get again.'],
+])
+
 export function formatPermissionErrorMessage(error: PostHogPermissionError): string {
     const callTarget =
         error.method && error.url ? `${error.method} ${formatSafeRequestTarget(error.url)}` : 'this MCP request'
     if (error.remediation) {
         return [error.message, '', error.remediation].join('\n')
     }
-    if (error.missingScope) {
+    if (error.missingScopes?.length) {
+        const scopes = error.missingScopes.map((scope) => `'${scope}'`).join(', ')
+        const noun = error.missingScopes.length === 1 ? 'scope' : 'scopes'
         return [
-            `Missing PostHog API scope: '${error.missingScope}'`,
+            `Missing PostHog API ${noun}: ${scopes}`,
             '',
-            `Your Personal API key is missing the '${error.missingScope}' scope, which is required to call ${callTarget}.`,
+            `The API key or OAuth token the MCP uses is missing the ${scopes} ${noun}, which ${error.missingScopes.length === 1 ? 'is' : 'are'} required to call ${callTarget}.`,
             '',
-            `To fix: edit the Personal API key in PostHog (User settings → Personal API keys) and add the '${error.missingScope}' scope. Alternatively, select the "MCP Server" scope preset which includes every scope the MCP needs.`,
+            `To fix: add the ${scopes} ${noun} to that credential. For a Personal API key, edit it in PostHog (User settings → Personal API keys). For an OAuth connection, reconnect the MCP and approve the ${noun}.`,
+            '',
+            'If the user wants every MCP tool to work with a Personal API key, the "MCP Server" scope preset adds every scope the MCP uses. It also gives the key write access to each of them, which is a much bigger change.',
             '',
             `See: ${PERSONAL_API_KEY_DOCS_URL}`,
         ].join('\n')
     }
 
-    // The backend sends this detail when a token restricted to some projects calls an organization endpoint.
-    if (error.detail.includes('API keys with scoped projects are only supported on project-based endpoints')) {
+    // The backend sends this reason when a token restricted to some projects calls an organization endpoint.
+    if (
+        error.reason === 'organization_access_required' ||
+        // A self-hosted PostHog from before the reason sends only this detail, so the text match stays
+        // for those servers. Delete it when the MCP stops supporting them.
+        // nosemgrep: mcp-reads-api-error-fields-not-text
+        error.detail.includes('API keys with scoped projects are only supported on project-based endpoints')
+    ) {
         return [
             'PostHog API permission denied',
             '',
@@ -573,6 +602,19 @@ export function formatPermissionErrorMessage(error: PostHogPermissionError): str
             'To fix: use a Personal API key or OAuth token with organization access. In PostHog, open User settings → Personal API keys and set the key access to "All access" or "Organizations" (with this organization), not "Projects".',
             '',
             `See: ${PERSONAL_API_KEY_DOCS_URL}`,
+        ].join('\n')
+    }
+
+    const billingStopInstruction = error.reason ? BILLING_ROLE_DENIAL_STOP_INSTRUCTIONS.get(error.reason) : undefined
+    if (billingStopInstruction) {
+        return [
+            'PostHog API permission denied',
+            '',
+            `The request to ${callTarget} was rejected with HTTP 403. The user's role does not give this billing access in the organization of their current project in the PostHog app. Another call, another API key or OAuth token for the same user, or more scopes do not fix this.`,
+            '',
+            `${billingStopInstruction} These tools read that organization, not the one the MCP has selected, so switch-organization does not change the result. Call them again only if the user says that their access changed or that they changed their current project in the PostHog app.`,
+            '',
+            'Tell the user that someone with billing access in the organization of their current project, such as an owner, can run this request or change their role.',
         ].join('\n')
     }
 
