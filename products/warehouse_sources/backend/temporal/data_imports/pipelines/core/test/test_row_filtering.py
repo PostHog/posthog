@@ -15,6 +15,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
     ColumnTypeCategory,
     ValidatedRowFilter,
 )
+from products.warehouse_sources.backend.temporal.data_imports.util import NonRetryableException
 
 
 class TestApplyRowFiltersToTable:
@@ -271,3 +272,52 @@ class TestApplyRowFiltersToTable:
         row_filter = ValidatedRowFilter(column="col", operator=operator, value=filter_value, category=category)
         result = apply_row_filters_to_table(table, [row_filter])
         assert result["id"].to_pylist() == expected_ids
+
+    @pytest.mark.parametrize("filter_column", ["is_public", "_is_public"])
+    def test_rejects_ambiguous_folded_column_collision(self, filter_column: str) -> None:
+        normalized_table = pa.table({"id": [1, 2], "_is_public": [False, False], "is_public": [True, True]})
+        row_filter = ValidatedRowFilter(
+            column=filter_column, operator="=", value=True, category=ColumnTypeCategory.BOOLEAN
+        )
+        with pytest.raises(NonRetryableException, match=filter_column):
+            apply_row_filters_to_table(
+                normalized_table,
+                [row_filter],
+                source_column_names=["id", "isPublic", "is_public"],
+            )
+
+    def test_unrelated_filter_succeeds_despite_other_column_collision(self) -> None:
+        normalized_table = pa.table(
+            {"id": [1, 2], "_is_public": [False, True], "is_public": [True, False], "status": ["keep", "drop"]}
+        )
+        row_filter = ValidatedRowFilter(column="status", operator="=", value="keep", category=ColumnTypeCategory.STRING)
+        result = apply_row_filters_to_table(
+            normalized_table,
+            [row_filter],
+            source_column_names=["id", "isPublic", "is_public", "status"],
+        )
+        assert result["id"].to_pylist() == [1]
+
+    def test_preserve_column_names_allows_exact_match_and_rejects_ambiguous_folded_lookup(self) -> None:
+        table = pa.table({"id": [1, 2], "isPublic": [True, False], "is_public": [False, True]})
+        exact_filter = ValidatedRowFilter(
+            column="isPublic", operator="=", value=True, category=ColumnTypeCategory.BOOLEAN
+        )
+        result = apply_row_filters_to_table(
+            table,
+            [exact_filter],
+            source_column_names=table.column_names,
+            preserve_column_names=True,
+        )
+        assert result["id"].to_pylist() == [1]
+
+        folded_filter = ValidatedRowFilter(
+            column="IsPublic", operator="=", value=True, category=ColumnTypeCategory.BOOLEAN
+        )
+        with pytest.raises(NonRetryableException, match="IsPublic"):
+            apply_row_filters_to_table(
+                table,
+                [folded_filter],
+                source_column_names=table.column_names,
+                preserve_column_names=True,
+            )

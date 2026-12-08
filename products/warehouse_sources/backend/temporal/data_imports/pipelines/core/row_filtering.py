@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import operator as py_operator
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Literal, cast
@@ -15,6 +15,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
     ValidatedRowFilter,
     is_multi_value_operator,
 )
+from products.warehouse_sources.backend.temporal.data_imports.util import NonRetryableException
 
 _SCALAR_COMPUTE_OPS = {
     "=": pc.equal,
@@ -409,13 +410,76 @@ def _evaluate_column_filter(column: pa.ChunkedArray, row_filter: ValidatedRowFil
     raise ValueError(f"Cannot apply row filter on column {row_filter.column!r} with Arrow type {column.type}")
 
 
-def apply_row_filters_to_table(table: pa.Table, filters: Sequence[ValidatedRowFilter]) -> pa.Table:
+def ambiguous_row_filter_columns(
+    filters: Sequence[ValidatedRowFilter],
+    source_column_names: Iterable[str],
+    *,
+    preserve_column_names: bool = False,
+) -> list[str]:
+    """Filtered columns that cannot be bound unambiguously to a single source column.
+
+    When normalization folds two source columns to the same name (for example `isPublic` and
+    `is_public`), `normalize_table_column_names` prefixes `_` to the colliding column. A filter
+    saved under `is_public` (or the `_is_public` alias) can no longer identify which source
+    column it targets, so callers reject the batch instead of evaluating against the wrong column.
+    """
+    raw_names = list(source_column_names)
+    exact_counts: dict[str, int] = {}
+    folded_counts: dict[str, int] = {}
+    for name in raw_names:
+        exact_counts[name] = exact_counts.get(name, 0) + 1
+        folded = fold_column_name(name)
+        folded_counts[folded] = folded_counts.get(folded, 0) + 1
+
+    ambiguous: list[str] = []
+    for row_filter in filters:
+        col = row_filter.column
+        if preserve_column_names and col in exact_counts:
+            if exact_counts[col] > 1:
+                ambiguous.append(col)
+            continue
+
+        folded = fold_column_name(col)
+        if folded_counts.get(folded, 0) > 1:
+            ambiguous.append(col)
+            continue
+
+        if col.startswith("_") and folded not in folded_counts:
+            stripped = col.lstrip("_")
+            if stripped and folded_counts.get(fold_column_name(stripped), 0) > 1:
+                ambiguous.append(col)
+
+    return ambiguous
+
+
+def apply_row_filters_to_table(
+    table: pa.Table,
+    filters: Sequence[ValidatedRowFilter],
+    *,
+    source_column_names: Iterable[str] | None = None,
+    preserve_column_names: bool = False,
+) -> pa.Table:
     """Filter an Arrow table in memory using SQL three-valued NULL semantics.
 
     Returns rows matching every filter (AND). A column absent from the batch or typed as
     `pa.null()` is treated as all-NULL, so any predicate over it drops all rows in the batch.
+    Raises `NonRetryableException` if a filtered column matches multiple source columns after
+    normalization so a name collision cannot silently evaluate against the wrong column.
     """
-    if not filters or table.num_rows == 0:
+    if not filters:
+        return table
+
+    effective_source_names = table.column_names if source_column_names is None else source_column_names
+    ambiguous = ambiguous_row_filter_columns(
+        filters, effective_source_names, preserve_column_names=preserve_column_names
+    )
+    if ambiguous:
+        raise NonRetryableException(
+            f"Cannot apply row filter on {sorted(set(ambiguous))}: multiple source columns have this name "
+            "after normalization. Rename one of the source columns or update the row filter to sync this table."
+        )
+
+    if table.num_rows == 0:
         return table
 
     folded_lookup = {fold_column_name(name): name for name in table.column_names}

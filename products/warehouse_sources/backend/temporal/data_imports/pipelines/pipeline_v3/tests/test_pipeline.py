@@ -3947,3 +3947,19 @@ class TestPipelineRowFilters:
         assert continuation._sent_resumed_run_finalization is False
         stamp_full_run.assert_awaited_once()
         update_watermark.assert_called_once_with(100)
+
+    @pytest.mark.asyncio
+    async def test_process_batch_rejects_row_filter_on_colliding_normalized_columns(self) -> None:
+        pipeline = _make_pipeline()
+        cast(MagicMock, pipeline._schema).should_use_incremental_field = False
+        cast(MagicMock, pipeline._resource).preserve_column_names = False
+        pipeline._pipeline_row_filters = (
+            ValidatedRowFilter(column="is_public", operator="=", value=True, category=ColumnTypeCategory.BOOLEAN),
+        )
+        colliding_batch = pa.table({"id": [1, 2], "isPublic": [False, False], "is_public": [True, True]})
+
+        with patch.object(pipeline, "_stage_batch", AsyncMock()) as stage_batch:
+            with pytest.raises(NonRetryableException, match="is_public"):
+                await pipeline._process_batch(pa_table=colliding_batch, batch_index=0, row_count=2)
+
+        stage_batch.assert_not_awaited()

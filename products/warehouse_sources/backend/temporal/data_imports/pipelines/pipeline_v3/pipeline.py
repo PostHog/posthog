@@ -1365,7 +1365,12 @@ class PipelineV3(Generic[ResumableData]):
                 has_pre_filter_range = True
 
             # Filter before column projection and masking so predicates can reference deselected or masked columns.
-            pa_table = apply_row_filters_to_table(pa_table, self._pipeline_row_filters)
+            pa_table = apply_row_filters_to_table(
+                pa_table,
+                self._pipeline_row_filters,
+                source_column_names=source_column_names,
+                preserve_column_names=self._resource.preserve_column_names,
+            )
             if pa_table.num_rows == 0 and pre_filter_rows > 0:
                 await self._update_incremental_after_batch(pre_filter_incremental_table)
                 if has_pre_filter_range:
