@@ -26,23 +26,23 @@ import type { VariableOptionsLoader } from '../variable/VariableFilter'
 import { BREAKDOWN_KINDS, PROPERTY_KINDS, loadPropertyValues, pickerVariant } from './propertySuggestions'
 
 /**
- * Recent values of an event property, most common first. Person properties get no suggestions, so they are typed. The
- * API can answer from a stale cache while it refreshes in the background, which `refreshing` passes on.
+ * Recent values of an event property. Other sources get no suggestions, so their values are typed. The API can answer
+ * from a stale cache while it refreshes in the background, which `refreshing` passes on.
  */
-const eventPropertyValues: PropertyValues = async ({ key, source }, search, signal) => {
-    if (source !== 'event') {
-        return []
-    }
-    const response = await eventsValuesRetrieve(
-        String(ApiConfig.getCurrentProjectId()),
-        { key, value: search || undefined },
-        { signal }
-    )
-    return {
-        options: response.results.map(({ name, count }) => ({ value: name, count })),
-        refreshing: response.refreshing,
-    }
-}
+const eventPropertyValues: PropertyValues = ({ key, source }) =>
+    source === 'event'
+        ? async (search, signal) => {
+              const response = await eventsValuesRetrieve(
+                  String(ApiConfig.getCurrentProjectId()),
+                  { key, value: search || undefined },
+                  { signal }
+              )
+              return {
+                  options: response.results.map(({ name, count }) => ({ value: name, count })),
+                  refreshing: response.refreshing,
+              }
+          }
+        : undefined
 
 const LIMIT = 30
 

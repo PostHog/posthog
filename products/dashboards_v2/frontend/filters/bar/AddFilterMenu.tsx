@@ -44,8 +44,11 @@ export function AddFilterMenu({
 }: {
     filters: SavedFilter[]
     kinds: FilterDefinition[]
-    /** Adds a new filter to the dashboard. Left out, the menu only offers the dashboard's own filters. */
-    onAdd?: (filter: Omit<SavedFilter, 'id'>) => void
+    /**
+     * Adds a new filter to the dashboard, with the value picked along with it if any. Left out, the menu only offers
+     * the dashboard's own filters.
+     */
+    onAdd?: (filter: Omit<SavedFilter, 'id'>, value?: unknown) => void
     /** The dashboard's filters with no value yet, which the menu offers before any new one. */
     suggested?: { filters: SavedFilter[]; onPick: (id: string) => void }
 }): JSX.Element | null {
@@ -134,10 +137,10 @@ export function AddFilterMenu({
                     {Picker && (
                         <Picker
                             filters={filters}
-                            onPick={(filter) => {
+                            onPick={(filter, value) => {
                                 setPicking(null)
                                 if (!disabledReason(filter)) {
-                                    onAdd?.(filter)
+                                    onAdd?.(filter, value)
                                 }
                             }}
                             onClose={() => setPicking(null)}

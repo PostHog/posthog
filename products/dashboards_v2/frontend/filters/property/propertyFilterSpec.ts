@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { PropertyOperator } from '~/types'
 
 import type { FilterSpec } from '../filterSpec'
-import type { LoadedOptions } from '../pickers/useSearchedOptions'
+import type { OptionsLoader } from '../pickers/useSearchedOptions'
 import type { ValueOption } from '../pickers/ValueList'
 import type { PropertyCondition } from './propertyOperators'
 
@@ -24,11 +24,8 @@ export type FeaturedProperty = {
     source?: PropertyFilterSource
 }
 
-export type PropertyValues = (
-    config: PropertyFilterConfig,
-    search: string,
-    signal: AbortSignal
-) => Promise<LoadedOptions<ValueOption>>
+/** The value search of one property, or nothing when the host has no values to suggest for it and they are typed. */
+export type PropertyValues = (config: PropertyFilterConfig) => OptionsLoader<ValueOption> | undefined
 
 export const PROPERTY_FILTER_TYPE = 'property'
 

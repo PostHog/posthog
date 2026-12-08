@@ -38,8 +38,8 @@ export type TaxonomyPickerVariant = 'sections' | 'compact' | 'split'
 
 export type TaxonomySearch = {
     kinds: TaxonomyKind[]
-    /** Read when the picker opens, so a host can switch looks without a reload. */
-    variant?: () => TaxonomyPickerVariant
+    /** Read when the picker opens, so a host can switch looks without a reload. Nothing keeps the picker's own look. */
+    variant?: () => TaxonomyPickerVariant | undefined
     values?: TaxonomyValuesLoader
     namespace?: () => string
 }

@@ -215,12 +215,15 @@ export const loadPropertyValues: TaxonomyValuesLoader = async ({ kind, item }, s
 const VARIANT_STORAGE_KEY = 'dashboards-v2-picker-variant'
 const VARIANTS: TaxonomyPickerVariant[] = ['sections', 'compact', 'split']
 
-/** Set `dashboards-v2-picker-variant` in local storage to `compact` or `split` to compare looks. */
-export function pickerVariant(): TaxonomyPickerVariant {
+/**
+ * Set `dashboards-v2-picker-variant` in local storage to `sections`, `compact` or `split` to compare looks. Unset, each
+ * picker keeps its own: the property picker is `split`, the breakdown picker `sections`.
+ */
+export function pickerVariant(): TaxonomyPickerVariant | undefined {
     try {
         const stored = localStorage.getItem(VARIANT_STORAGE_KEY) as TaxonomyPickerVariant | null
-        return stored && VARIANTS.includes(stored) ? stored : 'sections'
+        return stored && VARIANTS.includes(stored) ? stored : undefined
     } catch {
-        return 'sections'
+        return undefined
     }
 }

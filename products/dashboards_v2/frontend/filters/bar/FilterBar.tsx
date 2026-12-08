@@ -58,18 +58,25 @@ export function FilterBar({
     // suffix afterwards, so picking a value doesn't remount and close the menu mid-choice.
     const [openedId, setOpenedId] = useState<string | null>(null)
     const addedHere = useRef(false)
+    // A value picked along with a new filter waits here until the host gives the filter its id.
+    const addedValue = useRef<unknown>(undefined)
+    const valueChange = useRef(onValueChange)
+    valueChange.current = onValueChange
     // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
     const knownIds = useRef(new Set(filters.map((filter) => filter.id)))
     useLayoutEffect(() => {
         if (addedHere.current) {
             const added = filters.find((filter) => !knownIds.current.has(filter.id))
-            if (added) {
+            if (added && addedValue.current !== undefined) {
+                valueChange.current(added.id, addedValue.current)
+            } else if (added) {
                 setPendingId(added.id)
                 setOpenedId(added.id)
             }
         }
         knownIds.current = new Set(filters.map((filter) => filter.id))
         addedHere.current = false
+        addedValue.current = undefined
     }, [filters])
 
     const pendingHasValue = pendingId !== null && filterValue(values, pendingId) !== undefined
@@ -148,8 +155,9 @@ export function FilterBar({
             kinds={kinds}
             onAdd={
                 onAdd &&
-                ((filter) => {
+                ((filter, value) => {
                     addedHere.current = true
+                    addedValue.current = value
                     setOpen(false)
                     onAdd(filter)
                 })

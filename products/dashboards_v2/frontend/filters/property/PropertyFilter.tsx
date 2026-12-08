@@ -1,13 +1,9 @@
 import './PropertyFilter.css'
 
-import { useValues } from 'kea'
 import { useMemo, useState } from 'react'
 
 import { IconPlus, IconX } from '@posthog/icons'
 import { Button, ButtonGroup, Popover, PopoverContent, PopoverTrigger } from '@posthog/quill'
-
-import { propertyDefinitionsModel } from '~/models/propertyDefinitionsModel'
-import { PropertyDefinitionType } from '~/types'
 
 import { FilterActionButtons } from '../bar/FilterActionButtons'
 import { FilterPillContent } from '../bar/FilterPillContent'
@@ -15,14 +11,13 @@ import { type FilterControlProps, INCOMPLETE_LABEL } from '../filterDefinition'
 import { ConditionEditor } from './ConditionEditor'
 import type { PropertyFilterConfig, PropertyFilterValue, PropertyValues } from './propertyFilterSpec'
 import {
-    COHORT_OPERATORS,
     type OperatorOption,
     type PropertyCondition,
     describeCondition,
     isCompleteCondition,
-    operatorsFor,
 } from './propertyOperators'
 import { useConditionDrafts } from './useConditionDrafts'
+import { usePropertyOperators } from './usePropertyOperators'
 
 function summary(conditions: PropertyCondition[], options: OperatorOption[]): JSX.Element | undefined {
     if (conditions.length === 0) {
@@ -48,21 +43,9 @@ export function PropertyFilter({
     values,
     actions,
 }: FilterControlProps<PropertyFilterConfig, PropertyFilterValue> & { values?: PropertyValues }): JSX.Element {
-    const { describeProperty } = useValues(propertyDefinitionsModel)
     const { key, source } = filter.config
-    const loadValues = useMemo(
-        () => (values ? (search: string, signal: AbortSignal) => values({ key, source }, search, signal) : undefined),
-        [values, key, source]
-    )
-    const options =
-        source === 'cohort'
-            ? COHORT_OPERATORS
-            : operatorsFor(
-                  describeProperty(
-                      key,
-                      source === 'person' ? PropertyDefinitionType.Person : PropertyDefinitionType.Event
-                  )
-              )
+    const loadValues = useMemo(() => values?.({ key, source }), [values, key, source])
+    const options = usePropertyOperators(filter.config)
     const { drafts, editing, edit, editFirstIncomplete, change, add, remove } = useConditionDrafts(
         value,
         options[0].operator,

@@ -23,7 +23,7 @@ export type FilterAction = { key: string; label: string; dataAttr: string; onSel
 
 export type FilterDefinition<Config = unknown, Value = unknown> = FilterSpec<Config> & {
     Control: ComponentType<FilterControlProps<Config, Value>>
-    Picker?: ComponentType<FilterPickerProps<Config>>
+    Picker?: ComponentType<FilterPickerProps<Config, Value>>
     /** Edits a filter's settings, such as a variable's options. Left out, a filter's settings can't be changed. */
     Editor?: ComponentType<FilterEditorProps<Config>>
 }
@@ -36,10 +36,11 @@ export type FilterEditorProps<Config = unknown> = {
     onCancel: () => void
 }
 
-export type FilterPickerProps<Config = unknown> = {
+export type FilterPickerProps<Config = unknown, Value = unknown> = {
     /** The dashboard's filters, so a picker can refuse one that clashes, such as a variable name in use. */
     filters: SavedFilter[]
-    onPick: (filter: Omit<DashboardFilter<Config>, 'id'>) => void
+    /** `value` is set when the person also picked a value in the picker, so the new filter applies at once. */
+    onPick: (filter: Omit<DashboardFilter<Config>, 'id'>, value?: Value) => void
     onClose: () => void
 }
 
