@@ -388,8 +388,7 @@ export const INBOX_TAB_DESCRIPTION: Record<InboxTabKey, string> = {
  * `INBOX_REPORT_SECTION_LIST_PARAMS`), keyed `reportListLogic` instance, count, and pagination;
  * the flat list merges the rows of the states the state filter selects.
  * pinned: these keys are the `tab` property on the inbox analytics events and the values of the
- * `state` URL filter param, so they outlive renames of the labels above them (`monitoring` is
- * now "Review and merge").
+ * `state` URL filter param, so they outlive renames of the labels above them.
  */
 export const INBOX_REPORT_SECTION_KEYS = [
     'monitoring',
@@ -410,7 +409,7 @@ export type InboxReportSectionKey = (typeof INBOX_REPORT_SECTION_KEYS)[number]
 export const INBOX_PRIMARY_REPORT_SECTION_KEY: InboxReportSectionKey = 'needs-decision'
 
 export const INBOX_REPORT_SECTION_LABEL: Record<InboxReportSectionKey, string> = {
-    monitoring: 'Review and merge',
+    monitoring: 'Open',
     'needs-decision': 'Needs decision',
     'outcome-monitoring': 'Monitoring',
     resolved: 'Resolved',
