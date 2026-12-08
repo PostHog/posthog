@@ -3585,11 +3585,17 @@ const api = {
         async list(
             params: ListOrganizationMembersParams = {}
         ): Promise<CountedPaginatedResponse<OrganizationMemberType>> {
-            return await new ApiRequest().organizationMembers().withQueryString(params).get()
+            return await new ApiRequest()
+                .organizationMembers()
+                .withQueryString({ exclude_service_accounts: true, ...params })
+                .get()
         },
 
         async listAll(params: ListOrganizationMembersParams = {}): Promise<OrganizationMemberType[]> {
-            const url = new ApiRequest().organizationMembers().withQueryString(params).assembleFullUrl()
+            const url = new ApiRequest()
+                .organizationMembers()
+                .withQueryString({ exclude_service_accounts: true, ...params })
+                .assembleFullUrl()
             return api.loadPaginatedResults<OrganizationMemberType>(url)
         },
 

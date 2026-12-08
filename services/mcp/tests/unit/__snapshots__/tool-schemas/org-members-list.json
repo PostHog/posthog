@@ -5,9 +5,9 @@
             "description": "Only return members whose email address is on this domain (case-insensitive).",
             "type": "string"
         },
-        "include_service_accounts": {
+        "exclude_service_accounts": {
             "default": false,
-            "description": "Include active service accounts in the member list.",
+            "description": "Exclude service accounts from the member list. By default, active humans and service accounts are included.",
             "type": "boolean"
         },
         "levels": {

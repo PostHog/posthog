@@ -63,7 +63,7 @@ ALLOWED_ORDERINGS: dict[str, tuple[str, str]] = {
 DEFAULT_ORDERING = "-joined_at"
 
 
-def organization_members_base_queryset(*, include_service_accounts: bool = False) -> QuerySet:
+def organization_members_base_queryset(*, exclude_service_accounts: bool = False) -> QuerySet:
     """Active organization memberships with their user prefetched.
 
     Shared base for organization-member listings (core admin view and the
@@ -76,7 +76,7 @@ def organization_members_base_queryset(*, include_service_accounts: bool = False
         .select_related("user")
     )
 
-    return queryset if include_service_accounts else queryset.filter(user__type=UserType.HUMAN)
+    return queryset.filter(user__type=UserType.HUMAN) if exclude_service_accounts else queryset
 
 
 class OrganizationMemberObjectPermissions(BasePermission):
@@ -226,16 +226,19 @@ class MemberOffboardingResourceSerializer(serializers.Serializer):
     url = serializers.CharField(allow_null=True, help_text="Project-scoped path to open the resource in PostHog.")
 
 
+class OrganizationMemberListFilterSerializer(serializers.Serializer):
+    exclude_service_accounts = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="Exclude service accounts from the member list. By default, active humans and service accounts are included.",
+    )
+
+
 @extend_schema(extensions={"x-product": "platform_features"})
 @extend_schema_view(
     list=extend_schema(
         parameters=[
-            OpenApiParameter(
-                name="include_service_accounts",
-                type=OpenApiTypes.BOOL,
-                default=False,
-                description="Include active service accounts in the member list.",
-            ),
+            OrganizationMemberListFilterSerializer,
             OpenApiParameter(
                 name="order",
                 type=OpenApiTypes.STR,
@@ -279,7 +282,7 @@ class OrganizationMemberViewSet(
     serializer_class = OrganizationMemberSerializer
     permission_classes = [OrganizationMemberObjectPermissions, TimeSensitiveActionPermission]
     queryset = (
-        organization_members_base_queryset(include_service_accounts=True)
+        organization_members_base_queryset()
         .prefetch_related(
             Prefetch(
                 "user__totpdevice_set",
@@ -330,7 +333,12 @@ class OrganizationMemberViewSet(
 
     def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
         organization = self.organization
-        if self.action != "list" or self.request.query_params.get("include_service_accounts") != "true":
+        exclude_service_accounts = True
+        if self.action == "list":
+            filters = OrganizationMemberListFilterSerializer(data=self.request.query_params)
+            filters.is_valid(raise_exception=True)
+            exclude_service_accounts = filters.validated_data["exclude_service_accounts"]
+        if exclude_service_accounts:
             queryset = queryset.filter(user__type=UserType.HUMAN)
 
         if not organization.members_can_see_org_members:

@@ -18,9 +18,9 @@ from posthog.models.webauthn_credential import WebauthnCredential
 
 
 class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
-    @parameterized.expand([(None, False), ("false", False), ("true", True)])
+    @parameterized.expand([(None, True), ("false", True), ("true", False)])
     def test_list_organization_members(
-        self, include_service_accounts: str | None, includes_service_account: bool
+        self, exclude_service_accounts: str | None, includes_service_account: bool
     ) -> None:
         member = User.objects.create_and_join(self.organization, "member@example.com", None)
         User.objects.create_and_join(self.organization, "2@posthog.com", None, is_active=False)
@@ -34,8 +34,8 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
         User.objects.create_and_join(other_org, "other-service@example.com", None, type=UserType.SERVICE_ACCOUNT)
 
         params: dict[str, int | str] = {"limit": 10}
-        if include_service_accounts is not None:
-            params["include_service_accounts"] = include_service_accounts
+        if exclude_service_accounts is not None:
+            params["exclude_service_accounts"] = exclude_service_accounts
         response = self.client.get("/api/organizations/@current/members/", params)
         response_data = response.json()["results"]
 
@@ -53,6 +53,11 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
             {item["user"]["uuid"]: item["user"]["type"] for item in response_data},
             expected_types,
         )
+
+    def test_list_organization_members_rejects_invalid_account_filter(self) -> None:
+        response = self.client.get("/api/organizations/@current/members/", {"exclude_service_accounts": "invalid"})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
     # def test_list_organization_members_is_not_nplus1(self):
     #     self.user.totpdevice_set.create(name="default", key=random_hex(), digits=6)  # type: ignore
@@ -109,7 +114,7 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
     ) -> None:
         project_mate, outsider, admin = self._restrict_member_list_visibility()
         User.objects.filter(id__in=[project_mate.id, outsider.id]).update(type=user_type)
-        params = {"include_service_accounts": "true"} if user_type == UserType.SERVICE_ACCOUNT else {}
+        params = {}
 
         # Restricted members see themselves and their project mates — not org admins or other members
         response = self.client.get("/api/organizations/@current/members/", params)
@@ -556,7 +561,7 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
         mock_sync_delay.assert_not_called()
 
     @parameterized.expand(
-        [(method, query) for method in ("patch", "delete") for query in ("", "?include_service_accounts=true")]
+        [(method, query) for method in ("patch", "delete") for query in ("", "?exclude_service_accounts=false")]
     )
     def test_service_accounts_are_not_found_through_the_members_api(self, method: str, query: str) -> None:
         self.organization_membership.level = OrganizationMembership.Level.OWNER

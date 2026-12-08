@@ -48,7 +48,7 @@ class OrganizationMembersForAccountViewSet(
         # `-joined_at` is served by the (organization, -joined_at) composite index when
         # filtering by organization_id.
         queryset = (
-            organization_members_base_queryset()
+            organization_members_base_queryset(exclude_service_accounts=True)
             .filter(organization_id=organization_id)
             .annotate(last_login=F("user__last_login"))
             .order_by(*self._ordering())

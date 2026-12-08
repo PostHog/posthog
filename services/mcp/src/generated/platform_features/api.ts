@@ -223,17 +223,19 @@ export const MembersListParams = () => zod.object({
         ),
 })
 
-export const membersListQueryIncludeServiceAccountsDefault = false
+export const membersListQueryExcludeServiceAccountsDefault = false
 
 export const MembersListQueryParams = () => zod.object({
     email_domain: zod
         .string()
         .optional()
         .describe('Only return members whose email address is on this domain (case-insensitive).'),
-    include_service_accounts: zod
+    exclude_service_accounts: zod
         .boolean()
-        .default(membersListQueryIncludeServiceAccountsDefault)
-        .describe('Include active service accounts in the member list.'),
+        .default(membersListQueryExcludeServiceAccountsDefault)
+        .describe(
+            'Exclude service accounts from the member list. By default, active humans and service accounts are included.'
+        ),
     levels: zod
         .string()
         .optional()
