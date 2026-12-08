@@ -353,7 +353,8 @@ fn open_pair_start(text: &str, value_start: usize, end: usize) -> Option<usize> 
     let cut_short = value.is_empty()
         || value == REDACTED
         || (value.starts_with(['"', '\'', '\\']) && !value.ends_with('"'))
-        || AUTH_SCHEMES.contains(&value.to_ascii_lowercase().as_str())
+        || (AUTH_SCHEMES.contains(&value.to_ascii_lowercase().as_str())
+            && !starts_field(&text[end..]))
         || matches!(name.as_str(), "authorization" | "proxy-authorization");
     if !cut_short {
         return None;
@@ -364,6 +365,16 @@ fn open_pair_start(text: &str, value_start: usize, end: usize) -> Option<usize> 
                 .trim_end_matches([';', ' ', '\t'])
                 .len()
     }))
+}
+
+/// A scheme word followed by `name:` or `name=` has no credential after it.
+fn starts_field(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    let name = rest.len()
+        - rest
+            .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "_.-".contains(c))
+            .len();
+    name > 0 && rest[name..].starts_with([':', '='])
 }
 
 fn cookie_pairs_end(text: &str, from: usize) -> usize {
