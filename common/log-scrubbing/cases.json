@@ -13,6 +13,7 @@
         ["Cookie: theme=\"cut\"password\": fake-secret sent", "Cookie: [REDACTED]\"password\": [REDACTED] sent"],
         ["Cookie: theme=\"cut\"|Authorization: Basic ZmFrZTpmYWtl", "Cookie: [REDACTED]\"|Authorization: Basic [REDACTED]"],
         ["Cookie: a=x; b=\\\"x,", "Cookie: [REDACTED],"],
+        ["{ \"cookie\": \"a=x; authorization=\\\"abc#fake-secret\" }", "{ \"cookie\": \"[REDACTED]\" }"],
         ["{'Cookie': \"theme=editor's; csrftoken=fake-csrf; JSESSIONID=fake-session\"}", "{'Cookie': \"[REDACTED]\"}"],
         ["\"Cookie: sid=ZmFrZQ==\"|\"Authorization: Basic ZmFrZTpmYWtl\"", "\"Cookie: [REDACTED]\"Authorization: Basic [REDACTED]\""],
         ["{\"cookie\":\"sid=\"}{\"authorization\":\"Basic ZmFrZTpmYWtl\"}", "{\"cookie\":\"[REDACTED]\"authorization\":\"Basic [REDACTED]\"}"],
