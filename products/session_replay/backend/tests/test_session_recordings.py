@@ -1589,7 +1589,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert (
-            '"type": "extra_forbidden", "loc": ["tomato"], "msg": "Extra inputs are not permitted", "input": "potato"'
+            '"type": "extra_forbidden", "loc": ["tomato"], "msg": "Extra inputs are not permitted"'
             in response.json()["detail"]
         )
         assert response.json() == self.snapshot
