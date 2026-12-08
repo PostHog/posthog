@@ -37,7 +37,8 @@ export function confirmAccountStatusChange(
                     lemonToast.error(
                         error instanceof ApiError && error.detail
                             ? error.detail
-                            : `Couldn't ${action.toLowerCase()} the service account. Try again.`
+                            : `Couldn't ${action.toLowerCase()} the service account. Try again.`,
+                        { capturedMessage: 'Service account status change failed' }
                     )
                     throw error
                 }
