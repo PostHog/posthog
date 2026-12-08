@@ -95,6 +95,10 @@ _FILE_URL = "https://files.slack.com/files-pri/T1-F1/download/report.pdf"
     "location, expected_refusal",
     [
         pytest.param("https://files-edge.slack-edge.com/report.pdf", None, id="slack_file_host"),
+        pytest.param("https://files.slack.com/files-pri/T1-F1/api/report.pdf", None, id="api_deeper_in_file_path"),
+        pytest.param(
+            "https://slack.com/api/conversations.history?channel=C1", SlackFileRefusal.HOST, id="web_api_on_redirect"
+        ),
         pytest.param("https://attacker.example.com/collect", SlackFileRefusal.HOST, id="other_host"),
         pytest.param("http://files.slack.com/report.pdf", SlackFileRefusal.HOST, id="plain_http"),
         pytest.param(
@@ -127,9 +131,19 @@ def test_slack_file_request_follows_redirects_only_to_slack_file_hosts(
         pytest.param("https://user:secret@files.slack.com/file", id="userinfo"),
         pytest.param("https://files.slack.com@outside.invalid/file", id="slack_host_as_userinfo"),
         pytest.param("https://files.slack.com:8443/file", id="non_default_port"),
+        pytest.param("https://slack.com/api/conversations.history", id="web_api"),
+        pytest.param("https://slack.com/api", id="web_api_root"),
+        pytest.param("https://files.slack.com/api/files.info", id="web_api_on_slack_subdomain"),
+        pytest.param("https://slack.com/API/conversations.history", id="web_api_upper_case"),
+        pytest.param("https://slack.com//api/conversations.history", id="web_api_double_slash"),
+        pytest.param("https://slack.com/./api/conversations.history", id="web_api_dot_segment"),
+        pytest.param("https://slack.com/%61pi/conversations.history", id="web_api_encoded_letter"),
+        pytest.param("https://slack.com/files/%2E%2E/api/conversations.history", id="encoded_dot_segment"),
+        pytest.param("https://slack.com/files%2F..%2Fapi/conversations.history", id="encoded_slash"),
+        pytest.param("https://slack.com/api;x/conversations.history", id="web_api_with_params"),
     ],
 )
-def test_slack_file_request_refuses_a_url_that_requests_would_send_elsewhere(url: str) -> None:
+def test_slack_file_request_refuses_a_url_that_is_not_a_slack_file(url: str) -> None:
     with patch("requests.Session.send") as send, pytest.raises(SlackFileRequestRefused) as refused:
         slack_file_request(url, source="test", endpoint="files.download", timeout=1.0, headers={"Authorization": "x"})
 

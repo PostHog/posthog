@@ -2,7 +2,7 @@ import re
 import time
 from enum import StrEnum
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlsplit
 
 import requests
 
@@ -74,6 +74,24 @@ def slack_request(
     )
 
 
+def _is_slack_web_api_path(path: str) -> bool:
+    """Whether a slack.com path could reach the Web API at ``/api``, or is too ambiguous to tell.
+
+    A file download sends the bot token, so it must never reach a Web API method. requests removes dot segments before it decodes ``%2E``, and a server can read
+    ``//``, letter case, ``%2F`` or a ``;`` suffix differently than this code. So those forms are refused
+    instead of normalized.
+    """
+    lowered = path.lower()
+    if "%2f" in lowered or "%5c" in lowered:
+        return True
+    segments = [segment for segment in lowered.split("/") if segment]
+    if "." in segments or ".." in segments:
+        return True
+    if not segments:
+        return False
+    return segments[0] == "api" or segments[0].startswith("api;")
+
+
 def _prepared_slack_file_url(url: str) -> str | None:
     """The URL that requests would send for ``url``, or None when that is not a Slack file URL.
 
@@ -102,6 +120,9 @@ def _prepared_slack_file_url(url: str) -> str | None:
         return None
     hostname = parsed.hostname or ""
     if not any(hostname == suffix or hostname.endswith(f".{suffix}") for suffix in _FILE_HOST_SUFFIXES):
+        return None
+    is_slack_com = hostname == "slack.com" or hostname.endswith(".slack.com")
+    if is_slack_com and _is_slack_web_api_path(urlsplit(prepared_url).path):
         return None
     return prepared_url
 
