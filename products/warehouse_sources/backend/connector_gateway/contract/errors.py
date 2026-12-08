@@ -62,14 +62,12 @@ class SourceErrorCode(StrEnum):
     CONNECTION_TIMEOUT = "connection_timeout"
     SSL_REQUIRED = "ssl_required"
     SSH_TUNNEL_FAILED = "ssh_tunnel_failed"
-    # Any other failure to connect, with the message of the source.
     CONNECTION_FAILED = "connection_failed"
     # `_classify_refresh_schemas_error` found no friendlier message ("Could not fetch schemas from source.").
     SCHEMA_DISCOVERY_FAILED = "schema_discovery_failed"
     NO_TABLES_FOUND = "no_tables_found"
     # The source raised `NotImplementedError` (`SOURCE_UNAVAILABLE`).
     SOURCE_UNAVAILABLE = "source_unavailable"
-    # The source type has no such capability, for example no webhooks or no preview.
     NOT_SUPPORTED = "not_supported"
     # The call's own input is wrong, for example a manifest that fails validation in a preview.
     INVALID_INPUT = "invalid_input"
@@ -114,10 +112,8 @@ class TransportError(ContractModel):
 class SourceError(ContractModel):
     category: Literal["source"] = "source"
     code: SourceErrorCode
-    # The text the web response shows, as Django shows it today.
     user_message: str
     retryable: bool
-    # The status of the web response, as today.
     http_status: int = Field(ge=400, le=599)
     # False for an error that Django captures to error tracking, as `_classify_refresh_schemas_error` decides today.
     expected: bool = True

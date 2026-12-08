@@ -25,7 +25,6 @@ class DestinationCheckFailure(StrEnum):
 
 
 class DestinationCheckResult(ActionResult):
-    # None when the check passed.
     failure: DestinationCheckFailure | None = None
     # The user-facing message of the failure. It never holds driver text.
     message: str | None = None

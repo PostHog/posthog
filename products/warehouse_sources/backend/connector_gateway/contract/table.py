@@ -10,50 +10,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
 
+from products.warehouse_sources.backend.connector_gateway.contract.actions import cdc, destination, source, webhook
 from products.warehouse_sources.backend.connector_gateway.contract.actions.base import (
     ActionArgs,
     ActionResult,
     NoArgs,
     NoResult,
-)
-from products.warehouse_sources.backend.connector_gateway.contract.actions.cdc import (
-    CdcAlterTablesArgs,
-    CdcCheckPrerequisitesArgs,
-    CdcPrerequisitesResult,
-    CdcRecreateStreamArgs,
-    CdcSetupResourcesArgs,
-    CdcSourceArgs,
-    CdcSourceFieldsResult,
-    CdcStatusResult,
-)
-from products.warehouse_sources.backend.connector_gateway.contract.actions.destination import (
-    DestinationCheckResult,
-    DestinationTestStepArgs,
-    DestinationTestStepResult,
-)
-from products.warehouse_sources.backend.connector_gateway.contract.actions.source import (
-    ConnectionMetadataArgs,
-    ConnectionMetadataResult,
-    DescribeSchemaArgs,
-    DescribeSchemaResult,
-    DiscoverSchemasArgs,
-    DiscoverSchemasResult,
-    EndpointPermissionsArgs,
-    EndpointPermissionsResult,
-    ListAccountsArgs,
-    ListAccountsResult,
-    PreviewResourceArgs,
-    PreviewResourceResult,
-    ValidateArgs,
-    ValidateResult,
-)
-from products.warehouse_sources.backend.connector_gateway.contract.actions.webhook import (
-    WebhookArgs,
-    WebhookCreateResult,
-    WebhookInfoResult,
-    WebhookInputsUpdatedArgs,
-    WebhookOutcomeResult,
-    WebhookSyncEventsArgs,
 )
 from products.warehouse_sources.backend.connector_gateway.contract.envelope import CUSTOM_SOURCE_TYPE
 
@@ -83,7 +45,6 @@ class ConnectorAction(StrEnum):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ActionSpec:
-    # The deadline Django sends when the caller sets none.
     timeout_seconds: float
     # The longest deadline the service accepts. Django may send any deadline up to it.
     max_timeout_seconds: float
@@ -117,52 +78,61 @@ def _spec(
 # POST requests that its manifest defines, so none of them may run twice.
 ACTIONS: Mapping[ConnectorAction, ActionSpec] = MappingProxyType(
     {
-        ConnectorAction.SOURCE_VALIDATE: _spec(60, 110, ValidateArgs, ValidateResult, idempotent=True),
+        ConnectorAction.SOURCE_VALIDATE: _spec(60, 110, source.ValidateArgs, source.ValidateResult, idempotent=True),
         ConnectorAction.SOURCE_DISCOVER_SCHEMAS: _spec(
-            90, 110, DiscoverSchemasArgs, DiscoverSchemasResult, idempotent=True
+            90, 110, source.DiscoverSchemasArgs, source.DiscoverSchemasResult, idempotent=True
         ),
         ConnectorAction.SOURCE_DESCRIBE_SCHEMA: _spec(
-            60, 110, DescribeSchemaArgs, DescribeSchemaResult, idempotent=True
+            60, 110, source.DescribeSchemaArgs, source.DescribeSchemaResult, idempotent=True
         ),
         ConnectorAction.SOURCE_GET_ENDPOINT_PERMISSIONS: _spec(
-            30, 60, EndpointPermissionsArgs, EndpointPermissionsResult, idempotent=True
+            30, 60, source.EndpointPermissionsArgs, source.EndpointPermissionsResult, idempotent=True
         ),
         ConnectorAction.SOURCE_GET_CONNECTION_METADATA: _spec(
-            30, 60, ConnectionMetadataArgs, ConnectionMetadataResult, idempotent=True
+            30, 60, source.ConnectionMetadataArgs, source.ConnectionMetadataResult, idempotent=True
         ),
-        ConnectorAction.SOURCE_LIST_ACCOUNTS: _spec(20, 60, ListAccountsArgs, ListAccountsResult, idempotent=True),
+        ConnectorAction.SOURCE_LIST_ACCOUNTS: _spec(
+            20, 60, source.ListAccountsArgs, source.ListAccountsResult, idempotent=True
+        ),
         ConnectorAction.SOURCE_PREVIEW_RESOURCE: _spec(
-            30, 60, PreviewResourceArgs, PreviewResourceResult, idempotent=False
+            30, 60, source.PreviewResourceArgs, source.PreviewResourceResult, idempotent=False
         ),
-        ConnectorAction.WEBHOOK_GET_INFO: _spec(30, 60, WebhookArgs, WebhookInfoResult, idempotent=True),
-        ConnectorAction.WEBHOOK_CREATE: _spec(30, 60, WebhookArgs, WebhookCreateResult, idempotent=False),
+        ConnectorAction.WEBHOOK_GET_INFO: _spec(
+            30, 60, webhook.WebhookArgs, webhook.WebhookInfoResult, idempotent=True
+        ),
+        ConnectorAction.WEBHOOK_CREATE: _spec(
+            30, 60, webhook.WebhookArgs, webhook.WebhookCreateResult, idempotent=False
+        ),
         ConnectorAction.WEBHOOK_SYNC_EVENTS: _spec(
-            30, 60, WebhookSyncEventsArgs, WebhookOutcomeResult, idempotent=False
+            30, 60, webhook.WebhookSyncEventsArgs, webhook.WebhookOutcomeResult, idempotent=False
         ),
-        ConnectorAction.WEBHOOK_DELETE: _spec(30, 60, WebhookArgs, WebhookOutcomeResult, idempotent=False),
+        ConnectorAction.WEBHOOK_DELETE: _spec(
+            30, 60, webhook.WebhookArgs, webhook.WebhookOutcomeResult, idempotent=False
+        ),
         ConnectorAction.WEBHOOK_INPUTS_UPDATED: _spec(
-            30, 60, WebhookInputsUpdatedArgs, WebhookOutcomeResult, idempotent=False
+            30, 60, webhook.WebhookInputsUpdatedArgs, webhook.WebhookOutcomeResult, idempotent=False
         ),
         ConnectorAction.CDC_CHECK_PREREQUISITES: _spec(
-            30, 60, CdcCheckPrerequisitesArgs, CdcPrerequisitesResult, idempotent=True
+            30, 60, cdc.CdcCheckPrerequisitesArgs, cdc.CdcPrerequisitesResult, idempotent=True
         ),
-        ConnectorAction.CDC_GET_STATUS: _spec(30, 60, CdcSourceArgs, CdcStatusResult, idempotent=True),
+        ConnectorAction.CDC_GET_STATUS: _spec(30, 60, cdc.CdcSourceArgs, cdc.CdcStatusResult, idempotent=True),
         ConnectorAction.CDC_SETUP_RESOURCES: _spec(
-            30, 60, CdcSetupResourcesArgs, CdcSourceFieldsResult, idempotent=False
+            30, 60, cdc.CdcSetupResourcesArgs, cdc.CdcSourceFieldsResult, idempotent=False
         ),
-        ConnectorAction.CDC_CLEANUP_RESOURCES: _spec(30, 60, CdcSourceArgs, NoResult, idempotent=False),
+        ConnectorAction.CDC_CLEANUP_RESOURCES: _spec(30, 60, cdc.CdcSourceArgs, NoResult, idempotent=False),
         ConnectorAction.CDC_RECREATE_STREAM: _spec(
-            30, 60, CdcRecreateStreamArgs, CdcSourceFieldsResult, idempotent=False
+            30, 60, cdc.CdcRecreateStreamArgs, cdc.CdcSourceFieldsResult, idempotent=False
         ),
-        ConnectorAction.CDC_ALTER_TABLES: _spec(30, 60, CdcAlterTablesArgs, NoResult, idempotent=False),
-        ConnectorAction.DESTINATION_CHECK_CONNECTION: _spec(30, 60, NoArgs, DestinationCheckResult, idempotent=False),
+        ConnectorAction.CDC_ALTER_TABLES: _spec(30, 60, cdc.CdcAlterTablesArgs, NoResult, idempotent=False),
+        ConnectorAction.DESTINATION_CHECK_CONNECTION: _spec(
+            30, 60, NoArgs, destination.DestinationCheckResult, idempotent=False
+        ),
         ConnectorAction.DESTINATION_RUN_TEST_STEP: _spec(
-            60, 110, DestinationTestStepArgs, DestinationTestStepResult, idempotent=False
+            60, 110, destination.DestinationTestStepArgs, destination.DestinationTestStepResult, idempotent=False
         ),
     }
 )
 
-# The actions whose Custom source call can send a request that its manifest defines, such as a POST.
 _MANIFEST_REQUEST_ACTIONS = frozenset({ConnectorAction.SOURCE_VALIDATE, ConnectorAction.SOURCE_PREVIEW_RESOURCE})
 
 

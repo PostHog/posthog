@@ -138,7 +138,6 @@ class CustomOAuth2Snapshot(ContractModel):
     # The non-secret client config and `refreshed_at`, the unix time of the last mint.
     config: JsonObject
     access_token: str | None = Field(default=None, repr=False)
-    # ISO 8601, as the row stores it.
     token_expiry: str | None = None
     refresh_error: CustomOAuth2RefreshError | None = None
 

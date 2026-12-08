@@ -63,6 +63,12 @@ def test_is_idempotent_call(action: ConnectorAction, source_type: str, expected:
     assert is_idempotent_call(action, source_type) is expected
 
 
+# A file under `rust/` outside any crate puts a PR in the universal merge lane, so the router PR that adds
+# the crate also checks in the generated table.
+@pytest.mark.skipif(
+    not (generate_rust.RUST_TABLE_PATH.parents[1] / "Cargo.toml").exists(),
+    reason="the router crate and its generated table land in https://github.com/PostHog/posthog/pull/149362",
+)
 def test_checked_in_rust_table_matches_the_python_table() -> None:
     # Fails when `ACTIONS` changes without a regenerated Rust table. The message names the command to run.
     assert not generate_rust.is_stale(), (

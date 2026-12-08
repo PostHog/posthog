@@ -45,7 +45,6 @@ class ActionRequest(ContractModel):
     team: TeamContext
     config: ResolvedConfig
     args: SerializeAsAny[ActionArgs]
-    # The time budget of the call. Above 0 and at most the action's hard cap.
     deadline_seconds: float
 
     @field_validator("contract_version")

@@ -16,7 +16,6 @@ class CdcCheckPrerequisitesArgs(ActionArgs):
 
 
 class CdcPrerequisitesResult(ActionResult):
-    # The unmet prerequisites, one user-facing message each.
     errors: list[str]
 
 

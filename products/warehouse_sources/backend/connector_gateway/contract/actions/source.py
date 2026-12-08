@@ -38,7 +38,6 @@ class ValidateArgs(ActionArgs):
 
 class ValidateResult(ActionResult):
     valid: bool
-    # The message the source returns. Django shows it as it does today.
     message: str | None = None
     # `is_unreachable_validation_error(message)` of the source: only the network path failed.
     unreachable: bool = False
@@ -133,7 +132,6 @@ class ListAccountsArgs(ActionArgs):
     """`get_oauth_accounts` for `oauth`, `get_credential_accounts` for `credential`."""
 
     kind: AccountKind
-    # The integration row to list from. `oauth` only.
     integration_id: int | None = None
     search: str | None = None
 
