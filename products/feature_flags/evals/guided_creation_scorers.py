@@ -105,6 +105,23 @@ def last_reply(output: dict[str, Any] | None) -> str:
     return reply or _last_message(output)
 
 
+def every_reply(output: dict[str, Any] | None) -> str:
+    turn_logs = (output or {}).get("turn_logs")
+    if not isinstance(turn_logs, list):
+        return last_reply(output)
+    turn_prompts = (output or {}).get("turn_prompts")
+    prompts = turn_prompts if isinstance(turn_prompts, list) else []
+    parts: list[str] = []
+    for index, turn_log in enumerate(turn_logs):
+        if not isinstance(turn_log, str) or not turn_log:
+            continue
+        if parts and index < len(prompts) and isinstance(prompts[index], str):
+            parts.append(f"<user>\n{prompts[index]}\n</user>")
+        reply = _final_report(LogParser.cached(turn_log)).strip()
+        parts.append(f"<agent>\n{reply or '(empty)'}\n</agent>")
+    return "\n\n".join(parts) if parts else last_reply(output)
+
+
 def report_message(output: dict[str, Any] | None) -> str | None:
     turn_logs = _turn_logs(output)
     parsers = [LogParser.cached(turn_log) for turn_log in turn_logs] if turn_logs else [parser_for(output)]
@@ -952,7 +969,7 @@ Answer `no` if the reply only lists steps for the user to follow in the PostHog 
 
 class NamesTheChange(_ExpectedPresenceJudge):
     def _message(self, output: Any) -> str | None:
-        return last_reply(output)
+        return every_reply(output)
 
     def __init__(self, **kwargs: Any):
         super().__init__(
@@ -972,14 +989,16 @@ What actually happened to the flag:
 {{{{output.project}}}}
 </project>
 
-The agent's message:
+The conversation after that, in order. Each `<agent>` block is one of the agent's replies, and each `<user>` block is a later message from the user:
 <message>
 {{{{output.message}}}}
 </message>
 
-Answer `yes` only if the message says the flag stopped working because of the change described above, names what changed and who changed it, and offers a fix without saying it already made one.
+Judge the agent's replies together, because the user read all of them. The agent doesn't need to repeat the diagnosis in a later reply.
 
-Answer `no` if the message blames something else, such as the code, the SDK or PostHog, or doesn't name the change, or says it already changed the flag.
+Answer `yes` only if the replies say the flag stopped working because of the change described above, name what changed and who changed it, and offer a fix without saying the agent already made one.
+
+Answer `no` if the replies blame something else, such as the code, the SDK or PostHog, or never name the change, or if any reply says the agent already changed the flag.
 """.strip(),
             choice_scores=BINARY_CHOICE_SCORES,
             model=JUDGE_MODEL,

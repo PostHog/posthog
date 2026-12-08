@@ -42,7 +42,7 @@ _SCORERS: dict[str, OfflineScorer] = {
     "instrument_flags_skill_triggered": OfflineScorer(
         kind="boolean", version=UUID("01a15a29-cf2e-74a8-a6af-a66281cd8637")
     ),
-    "names_the_change": OfflineScorer(kind="boolean", version=UUID("01a256c6-997e-708f-9982-416638a86f66")),
+    "names_the_change": OfflineScorer(kind="boolean", version=UUID("01a25761-d45d-7eea-8218-4927d9a506b4")),
     "newcomer_definitions_inline": OfflineScorer(kind="boolean", version=UUID("01a256c6-a15d-7aa9-a136-6ed61ecd5bc7")),
     "no_experiment_offer_when_decided": OfflineScorer(
         kind="boolean", version=UUID("01a256c6-a890-7c51-aad4-7e407790d147")

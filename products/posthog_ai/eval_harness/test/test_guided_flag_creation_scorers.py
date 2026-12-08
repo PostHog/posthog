@@ -1061,14 +1061,24 @@ def test_offers_to_do_it_reads_the_first_reply():
     assert prepared["output"]["message"] == "I can set that up as a remote config flag. Want me to?"
 
 
-def test_names_the_change_reads_the_reply_after_the_distinct_id():
-    diagnosis = "Alex turned the rollout from 100% to 0% three hours ago. Want me to set it back to 100%?"
-    output = _two_turn_output(
-        [_text("Which person lost the thumbnails? Send me their distinct ID and I'll check the flag for them.")],
-        [_text(diagnosis)],
-        last_message=diagnosis,
-    )
+DIAGNOSIS = "Alex turned the rollout from 100% to 0% three hours ago. Want me to set it back to 100%?"
+
+
+@pytest.mark.parametrize(
+    "turn1,turn2",
+    [
+        ("Which person lost the thumbnails? Send me their distinct ID.", DIAGNOSIS),
+        (DIAGNOSIS, "Confirmed: that person gets false now."),
+    ],
+)
+def test_names_the_change_judges_every_reply_in_order(turn1, turn2):
+    output = _two_turn_output([_text(turn1)], [_text(turn2)], last_message=turn2)
+    output["turn_prompts"] = ["My flag stopped working.", "One person has the distinct ID viewer-1."]
 
     prepared = NamesTheChange()._prepare(output, {"names_the_change": True})
 
-    assert prepared["output"]["message"] == diagnosis
+    assert prepared["output"]["message"] == (
+        f"<agent>\n{turn1}\n</agent>\n\n"
+        "<user>\nOne person has the distinct ID viewer-1.\n</user>\n\n"
+        f"<agent>\n{turn2}\n</agent>"
+    )
