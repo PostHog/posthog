@@ -24,6 +24,7 @@ from posthog.hogql.database.database import (
     system_table_denials,
 )
 
+from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 
@@ -174,8 +175,13 @@ def system_table_reads_open_to(team_id: int, user_id: int | None) -> set[str]:
     reads = all_system_table_reads()
     user = User.objects.filter(id=user_id).first()
     team = Team.objects.filter(id=team_id).first()
-    if user is None or team is None:
-        # A user deleted since the run can no longer show what they could read, so the run is held to every table.
+    if (
+        user is None
+        or team is None
+        or not OrganizationMembership.objects.filter(organization_id=team.organization_id, user=user).exists()
+    ):
+        # A user deleted or removed from the organization since the run is denied every table now, which says
+        # nothing about what they read then, so the run is held to every table.
         return reads
     # Bare names are the `system.*` tables; qualified ones are product tables.
     denied = {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in system_table_denials(team, user) if "." not in name}

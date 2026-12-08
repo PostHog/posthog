@@ -1721,7 +1721,15 @@ class TestSQLV2RunResult(APIBaseTest):
                 "none",
                 403,
                 "select key from <HogQLQuery query='select key from system.feature_flags' />",
-                True,
+                "deleted",
+            ),
+            (
+                "before_system_reads_inside_a_query_tag_removed_producer_none",
+                False,
+                "none",
+                403,
+                "select key from <HogQLQuery query='select key from system.feature_flags' />",
+                "removed",
             ),
         ]
     )
@@ -1732,7 +1740,7 @@ class TestSQLV2RunResult(APIBaseTest):
         access_level,
         expected,
         code="select key from system.feature_flags",
-        producer_deleted=False,
+        producer_gone=None,
     ):
         from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 
@@ -1752,8 +1760,10 @@ class TestSQLV2RunResult(APIBaseTest):
             self.organization, "producer@posthog.com", None, level=OrganizationMembership.Level.ADMIN
         )
         NotebookNodeRun.objects.for_team(self.team.id).filter(id=run.id).update(code=code, user=producer)
-        if producer_deleted:
+        if producer_gone == "deleted":
             producer.delete()
+        elif producer_gone == "removed":
+            OrganizationMembership.objects.filter(organization=self.organization, user=producer).delete()
         self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
 
     @parameterized.expand([("none", 403), ("viewer", 200)])
