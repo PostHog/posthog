@@ -112,34 +112,46 @@ def _redact_assignments(text: str) -> str:
             continue
         authorization = name in _SCHEMED_NAMES
         scheme = value["scheme"] or ""
-        parts.append((scheme if authorization else "") + REDACTED)
         custom_scheme = authorization and not scheme and value[0] != REDACTED
         if custom_scheme:
-            position = _second_word_end(text, value.end())
+            end = _second_word_end(text, value.end())
         elif name in _COOKIE_NAMES and not _is_url_parameter(text, match):
-            position = _cookie_end(text, value.end())
+            end = _cookie_end(text, position, value.end())
+            if end == position:
+                continue
         else:
-            position = value.end()
+            end = value.end()
+        parts.append((scheme if authorization else "") + REDACTED)
+        position = end
     parts.append(text[position:])
     return "".join(parts)
 
 
-def _cookie_end(text: str, start: int) -> int:
+def _cookie_end(text: str, value_start: int, start: int) -> int:
     rest = _COOKIE_REST.match(text, start)
     end = rest.end() if rest else start
-    open_pair_start = _open_pair_start(text, start, end)
+    open_pair_start = _open_pair_start(text, value_start, end)
     return end if open_pair_start is None else open_pair_start
 
 
-def _open_pair_start(text: str, start: int, end: int) -> int | None:
-    # A space cuts `authorization=Basic <credential>` short, so the assignment scan reads that pair again.
-    separator = text.rfind(";", start, end)
-    if separator < 0 or end >= len(text) or not text[end].isspace():
+def _open_pair_start(text: str, value_start: int, end: int) -> int | None:
+    # A space cuts `authorization=Basic <credential>` or a quoted value short, so the assignment scan reads that
+    # pair again.
+    if end >= len(text) or not text[end].isspace():
         return None
-    name, equals, value = text[separator + 1 : end].lstrip(" \t").partition("=")
-    if not equals or (value and not _SCHEME_WORD.match(value) and unquote(name).lower() not in _SCHEMED_NAMES):
+    separator = text.rfind(";", value_start, end)
+    pair_start = value_start if separator < 0 else separator + 1
+    name, equals, value = text[pair_start:end].lstrip(" \t").partition("=")
+    if not equals or (
+        value
+        and not value.startswith(('"', "'", "\\"))
+        and not _SCHEME_WORD.match(value)
+        and unquote(name).lower() not in _SCHEMED_NAMES
+    ):
         return None
-    return start + len(text[start:separator].rstrip("; \t"))
+    if separator < 0:
+        return value_start
+    return value_start + len(text[value_start:separator].rstrip("; \t"))
 
 
 def _is_url_parameter(text: str, match: re.Match[str]) -> bool:
