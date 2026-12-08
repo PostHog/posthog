@@ -234,6 +234,20 @@ class TestInstanceSettings(APIBaseTest):
                 )
                 self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_cant_update_setting_that_is_not_overridable(self):
+        response = self.client.patch(f"/api/instance_settings/MATERIALIZED_COLUMNS_ENABLED", {"value": False})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            response.json(),
+            {
+                "type": "validation_error",
+                "code": "no_api_override",
+                "detail": "This setting cannot be updated from the API.",
+                "attr": None,
+            },
+        )
+        self.assertEqual(get_instance_setting("MATERIALIZED_COLUMNS_ENABLED"), True)
+
     @parameterized.expand(
         [
             ("GROWTH_SIGNUP_ENRICHMENT_ENABLED", False, True),
@@ -259,7 +273,6 @@ class TestInstanceSettings(APIBaseTest):
             ("bool", "GROWTH_SIGNUP_ENRICHMENT_ENABLED", False, True),
             ("int", "GROWTH_ICP_REENRICH_DAILY_CAP", 500, 600),
             ("string", "CLICKHOUSE_KILL_SWITCH", "off", "light"),
-            ("materialized_columns", "MATERIALIZED_COLUMNS_ENABLED", True, False),
         ]
     )
     def test_update_setting_writes_activity_log(
@@ -317,9 +330,7 @@ class TestInstanceSettings(APIBaseTest):
     def test_failed_update_does_not_log(self):
         initial_count = self._instance_setting_logs().count()
 
-        response = self.client.patch(
-            f"/api/instance_settings/CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS", {"value": "not-ids"}
-        )
+        response = self.client.patch(f"/api/instance_settings/MATERIALIZED_COLUMNS_ENABLED", {"value": False})
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
         self.assertEqual(self._instance_setting_logs().count(), initial_count)

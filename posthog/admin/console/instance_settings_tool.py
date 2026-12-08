@@ -1,7 +1,9 @@
+import os
 from typing import Any
 
 from django import forms
 from django.contrib import messages
+from django.db import transaction
 from django.http import HttpRequest, HttpResponse
 
 import structlog
@@ -33,29 +35,25 @@ class UnusedSettings:
 
 def find_unused_settings() -> UnusedSettings:
     """Stored rows that no code reads. Returns keys only, so no stored value can reach the page."""
-    needs_env_var = {moved["key"]: moved["status"] for moved in moved_settings_needing_env_vars()}
+    env_var_status = {moved["key"]: moved["status"].label for moved in moved_settings_needing_env_vars()}
     deletable: list[StoredSettingRow] = []
-    for row_key in InstanceSetting.objects.order_by("key").values_list("key", flat=True):
-        key = row_key.removeprefix(CONSTANCE_DATABASE_PREFIX)
-        if row_key == key:
-            deletable.append(StoredSettingRow(row_key=row_key, key=row_key, why="Not an instance setting key"))
-        elif key in CONSTANCE_CONFIG or key in needs_env_var:
+    waiting: list[StoredSettingRow] = []
+    for row in InstanceSetting.objects.only("key", "raw_value").order_by("key"):
+        key = row.key.removeprefix(CONSTANCE_DATABASE_PREFIX)
+        if row.key == key:
+            deletable.append(StoredSettingRow(row_key=row.key, key=key, why="Not an instance setting key"))
+        elif key in CONSTANCE_CONFIG:
             continue
-        elif key in SETTINGS_MOVED_TO_ENV:
-            deletable.append(StoredSettingRow(row_key=row_key, key=key, why="Moved to an env var"))
+        elif key not in SETTINGS_MOVED_TO_ENV:
+            deletable.append(StoredSettingRow(row_key=row.key, key=key, why="No longer a setting"))
+        elif key in env_var_status:
+            waiting.append(StoredSettingRow(row_key=row.key, key=key, why=f"{env_var_status[key]}."))
+        # A matching code default is no proof the value was copied: self-hosted upgrades read it from this row.
+        elif row.value not in ("", None) and not os.environ.get(key):
+            waiting.append(StoredSettingRow(row_key=row.key, key=key, why="Matches the code default, env var not set."))
         else:
-            deletable.append(StoredSettingRow(row_key=row_key, key=key, why="No longer a setting"))
-    return UnusedSettings(
-        deletable=tuple(deletable),
-        needs_env_var=tuple(
-            StoredSettingRow(
-                row_key=CONSTANCE_DATABASE_PREFIX + key,
-                key=key,
-                why=f"{status.label}. Set it to the stored value before you delete the row.",
-            )
-            for key, status in sorted(needs_env_var.items())
-        ),
-    )
+            deletable.append(StoredSettingRow(row_key=row.key, key=key, why="Moved to an env var"))
+    return UnusedSettings(deletable=tuple(deletable), needs_env_var=tuple(waiting))
 
 
 def _rows_table(rows: tuple[StoredSettingRow, ...], *, title: str, empty_text: str) -> Table:
@@ -92,8 +90,12 @@ def preview_delete(request: HttpRequest, form: forms.Form) -> Page:
 
 def delete_unused(request: HttpRequest, form: forms.Form | None) -> HttpResponse | Page | None:
     assert form is not None
-    row_keys = list(form.cleaned_data["keys"])
-    deleted, _ = InstanceSetting.objects.filter(key__in=row_keys).delete()
+    with transaction.atomic():
+        # Lock the rows, then check again, so a value changed since the preview is never deleted.
+        list(InstanceSetting.objects.select_for_update().filter(key__in=form.cleaned_data["keys"]))
+        still_unused = {row.row_key for row in find_unused_settings().deletable}
+        row_keys = [key for key in form.cleaned_data["keys"] if key in still_unused]
+        deleted, _ = InstanceSetting.objects.filter(key__in=row_keys).delete()
     logger.info("admin_console_unused_instance_settings_deleted", keys=row_keys, deleted=deleted)
     messages.success(request, f"Deleted {pluralize(deleted, 'unused instance setting')}.")
     return None

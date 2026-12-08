@@ -1,7 +1,9 @@
+import os
 import re
 import json
 
 from posthog.test.base import BaseTest
+from unittest.mock import patch
 
 from django.test import override_settings
 
@@ -12,17 +14,20 @@ TOOL_URL = "/admin/console/tools/unused-instance-settings/"
 PREFIX = "constance:posthog:"
 
 
-@override_settings(EMAIL_HOST="smtp.example.com", SLACK_APP_CLIENT_SECRET="")
+@override_settings(EMAIL_HOST="smtp.example.com", EMAIL_PORT=25, SLACK_APP_CLIENT_SECRET="")
 class TestUnusedInstanceSettingsTool(BaseTest):
     def setUp(self) -> None:
         super().setUp()
         self.user.is_staff = True
         self.user.save()
         self.client.force_login(self.user)
+        self.enterContext(patch.dict(os.environ, {"EMAIL_HOST": "smtp.example.com"}))
+        os.environ.pop("EMAIL_PORT", None)
         for key, value in [
             (PREFIX + "RATE_LIMIT_ENABLED", True),
             (PREFIX + "HEATMAP_SAMPLE_N", "removed-value-123"),
             (PREFIX + "EMAIL_HOST", "smtp.example.com"),
+            (PREFIX + "EMAIL_PORT", 25),
             (PREFIX + "SLACK_APP_CLIENT_SECRET", "moved-secret-456"),
             ("stray-row", "stray-value-789"),
         ]:
@@ -35,7 +40,7 @@ class TestUnusedInstanceSettingsTool(BaseTest):
             PREFIX + "HEATMAP_SAMPLE_N",
             "stray-row",
         ]
-        assert [row.key for row in unused.needs_env_var] == ["SLACK_APP_CLIENT_SECRET"]
+        assert [row.key for row in unused.needs_env_var] == ["EMAIL_PORT", "SLACK_APP_CLIENT_SECRET"]
 
         page = self.client.get(TOOL_URL).content.decode()
         preview = self.client.post(
@@ -51,6 +56,7 @@ class TestUnusedInstanceSettingsTool(BaseTest):
             assert not re.search(r"removed-value-123|moved-secret-456|stray-value-789", content)
         assert set(InstanceSetting.objects.values_list("key", flat=True)) == {
             PREFIX + "RATE_LIMIT_ENABLED",
+            PREFIX + "EMAIL_PORT",
             PREFIX + "SLACK_APP_CLIENT_SECRET",
             "stray-row",
         }

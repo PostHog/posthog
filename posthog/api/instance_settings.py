@@ -21,7 +21,12 @@ from posthog.models.instance_setting import (
     set_instance_setting as set_instance_setting_raw,
 )
 from posthog.permissions import IsStaffUser
-from posthog.settings import CONSTANCE_CONFIG, CONSTANCE_DATABASE_PREFIX, SETTINGS_MOVED_TO_ENV
+from posthog.settings import (
+    CONSTANCE_CONFIG,
+    CONSTANCE_DATABASE_PREFIX,
+    SETTINGS_ALLOWING_API_OVERRIDE,
+    SETTINGS_MOVED_TO_ENV,
+)
 from posthog.utils import str_to_bool
 
 logger = structlog.get_logger(__name__)
@@ -105,7 +110,7 @@ def get_instance_setting(key: str, setting_config: Optional[tuple] = None) -> In
         value=value,
         value_type=re.sub(r"<class '(\w+)'>", r"\1", str(setting_config[2])),
         description=setting_config[1],
-        editable=True,
+        editable=key in SETTINGS_ALLOWING_API_OVERRIDE,
     )
 
 
@@ -129,7 +134,7 @@ class InstanceSettingsSerializer(serializers.Serializer):
                     "Enter 16-character query signatures separated by commas, or leave it empty to approve none."
                 )
         stored_value = value
-        if self.instance is not None and value is not None:
+        if self.instance is not None and self.instance.key in SETTINGS_ALLOWING_API_OVERRIDE and value is not None:
             try:
                 stored_value = _parse_for_storage(self.instance.key, value)
             except (ValueError, TypeError) as e:
@@ -141,6 +146,9 @@ class InstanceSettingsSerializer(serializers.Serializer):
         return value
 
     def update(self, instance: InstanceSettingHelper, validated_data: dict[str, Any]) -> InstanceSettingHelper:
+        if instance.key not in SETTINGS_ALLOWING_API_OVERRIDE:
+            raise serializers.ValidationError("This setting cannot be updated from the API.", code="no_api_override")
+
         if validated_data["value"] is None:
             raise serializers.ValidationError({"value": "This field is required."}, code="required")
 
