@@ -15,7 +15,7 @@ from posthog.models.organization_provisioning import OrganizationProvisioning
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.project_creation_limits import PLAN_PROJECT_LIMIT_MESSAGE, PROJECT_CREATION_REQUIRES_ADMIN_MESSAGE
-from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement
+from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement, require_normal_login
 
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.core import ACCOUNT_NOT_LINKABLE_MESSAGE, EMAIL_NOT_VERIFIED_MESSAGE
@@ -119,6 +119,17 @@ class TestAccountRequests(StripeProvisioningTestBase):
         assert res.json()["error"]["code"] == error_code
         assert not User.objects.filter(email="brand-new@example.com").exists()
         assert Organization.objects.count() == organization_count
+
+    @override_settings(**GOOGLE_SSO_SETTINGS)
+    def test_new_user_on_an_sso_enforced_domain_is_not_created(self) -> None:
+        email = "brand-new@sso.example.com"
+        require_normal_login(User(email=email), self.organization, NormalLoginRequirement.SSO_ENFORCED)
+
+        res = self._post_signed(URL, data=_account_request(email))
+
+        assert res.status_code == 403
+        assert res.json()["error"]["code"] == "forbidden"
+        assert not User.objects.filter(email=email).exists()
 
     def test_existing_user_gets_silent_code_for_requested_team(self) -> None:
         with patch(CAPTURE) as capture:

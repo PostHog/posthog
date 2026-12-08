@@ -45,6 +45,7 @@ class StripeBearerAuthentication(ActivityCredentialMixin, BaseAuthentication):
     """
 
     activity_credential_type = "oauth"
+    enforces_login_policy = True
 
     def authenticate(self, request: Request) -> tuple[User, OAuthAccessToken]:
         auth_header = request.headers.get("authorization", "")
@@ -86,7 +87,7 @@ class StripeBearerAuthentication(ActivityCredentialMixin, BaseAuthentication):
             # Stripe's provisioning spec defines the error codes, so the refusal uses its `forbidden`.
             raise SpecError("forbidden", ACCOUNT_BLOCKED_MESSAGE, status=403)
         # The token was issued without a login, so it stops working once the account must sign in with 2FA or SSO.
-        if login_policy_refusal_reason(user) is not None:
+        if self.enforces_login_policy and login_policy_refusal_reason(user) is not None:
             raise SpecError("forbidden", "This account must sign in to PostHog; re-authorize.", status=403)
 
         self.access_token = access_token
@@ -102,3 +103,9 @@ class StripeBearerAuthentication(ActivityCredentialMixin, BaseAuthentication):
 
     def authenticate_header(self, request: Request) -> str:
         return "Bearer"
+
+
+class StripeRevokingBearerAuthentication(StripeBearerAuthentication):
+    """For endpoints that only take access away, which must keep working after the login policy refuses the account."""
+
+    enforces_login_policy = False

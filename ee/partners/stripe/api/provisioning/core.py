@@ -32,6 +32,7 @@ from posthog.helpers.normal_login import NormalLoginRequiredReason, normal_login
 from posthog.models.activity_logging.personal_api_key_utils import OrganizationAdminKeyActionContext
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken, lock_oauth_connection
 from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_provisioning import OrganizationProvisioning
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team import Team
@@ -381,6 +382,11 @@ def handle_new_user(
     # over-long value fails at the DB layer as an uncaught TypeError/DataError
     # (500) where the spec calls for a 400 invalid_request.
     org_name = configuration.get("organization_name") or f"{PARTNER_LABEL} ({email})"
+
+    # A user on this domain can only sign in through SSO, so the code exchange would refuse the new account.
+    if OrganizationDomain.objects.get_sso_enforcement_for_email_address(email):
+        capture_provisioning_event("account_request", NormalLoginRequiredReason.SSO_ENFORCED.value, region=region)
+        raise SpecError("forbidden", ACCOUNT_NOT_LINKABLE_MESSAGE, request_id=request_id, status=403)
 
     try:
         stripe_app = get_stripe_oauth_app()

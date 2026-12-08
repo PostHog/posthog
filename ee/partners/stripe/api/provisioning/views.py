@@ -45,7 +45,10 @@ from posthog.utils import get_instance_region
 
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX, DEEP_LINK_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
-from ee.partners.stripe.api.provisioning.authentication import StripeBearerAuthentication
+from ee.partners.stripe.api.provisioning.authentication import (
+    StripeBearerAuthentication,
+    StripeRevokingBearerAuthentication,
+)
 from ee.partners.stripe.api.provisioning.billing import try_activate_billing_with_spt
 from ee.partners.stripe.api.provisioning.constants import (
     ACCESS_TOKEN_EXPIRY_SECONDS,
@@ -960,6 +963,8 @@ class ResourceRemoveView(StripeResourceAPIView):
     """Detaches the resource from the orchestrator: removes it from the token's
     scope and clears provisioning metadata. Preserves the underlying team and
     user data so the customer can still access PostHog directly."""
+
+    authentication_classes = [StripeRevokingBearerAuthentication]
 
     @extend_schema(exclude=True)
     def post(self, request: Request, resource_id: str) -> Response:
