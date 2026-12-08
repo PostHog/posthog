@@ -1188,7 +1188,7 @@ def _estimate_json_length(root: Any, indent: int | None, start_depth: int, marke
     stack: list[tuple[int | None, int, bool, Iterator[Any]]] = [(None, start_depth, False, iter((root,)))]
     while stack:
         frame_id, depth, is_dict_iter, iterator = stack[-1]
-        entry = next(iterator, _ITER_DONE)
+        entry: Any = next(iterator, _ITER_DONE)
         if entry is _ITER_DONE:
             stack.pop()
             if frame_id is not None:
