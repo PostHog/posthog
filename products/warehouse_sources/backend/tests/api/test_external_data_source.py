@@ -5737,10 +5737,12 @@ class TestExternalDataSource(APIBaseTest):
 
         self.assertTrue(accounts_schema.should_sync)
         self.assertFalse(payments_schema.should_sync)
-        self.assertIsNotNone(accounts_schema.table)
+        assert accounts_schema.table is not None
         self.assertIsNone(payments_schema.table)
         self.assertEqual(accounts_schema.table.options[DIRECT_POSTGRES_TABLE_TYPE_OPTION], "view")
-        self.assertEqual(payments_schema.schema_metadata[DIRECT_POSTGRES_TABLE_TYPE_OPTION], "materialized_view")
+        self.assertEqual(
+            (payments_schema.schema_metadata or {}).get(DIRECT_POSTGRES_TABLE_TYPE_OPTION), "materialized_view"
+        )
 
         self.assertEqual(
             DataWarehouseTable.objects.filter(
