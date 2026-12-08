@@ -133,6 +133,12 @@ class HogFunctionTemplate(UUIDTModel):
             return None
 
     @classmethod
+    def is_hidden(cls, template_id: Optional[str]) -> bool:
+        """Whether the template is an internal building block that no function may stay enabled on."""
+        template = cls.get_template(template_id) if template_id else None
+        return template is not None and template.status == "hidden"
+
+    @classmethod
     def get_latest_templates(cls, template_ids: Iterable[str]) -> dict[str, "HogFunctionTemplate"]:
         """Resolves the latest version of each template id, as get_template does, in one query."""
         latest = (

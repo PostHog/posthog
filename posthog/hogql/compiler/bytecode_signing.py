@@ -61,6 +61,7 @@ def _js_number(value: float) -> str:
     if math.isnan(value) or math.isinf(value):
         raise ValueError("Bytecode cannot contain NaN or Infinity")
     if value == 0:
+        # Postgres stores the compiler's -0.0 as 0, so Node reads 0 and both sides must write it as "0".
         return "0"
     sign = "-" if value < 0 else ""
     # repr gives the shortest round-trip digits. Read them back without the decimal point or exponent.
