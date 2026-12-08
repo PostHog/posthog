@@ -33,7 +33,14 @@ export function MemberSelectRow({ member, isYou, onClick, checked }: MemberSelec
                 <span className="flex items-center justify-between gap-2 flex-1">
                     <span className="flex items-center gap-2 max-w-full">
                         {isMultiSelect && <ProfilePicture size="md" user={member.user} />}
-                        <span>{fullName(member.user)}</span>
+                        <span className="min-w-0">
+                            <span>{fullName(member.user)}</span>
+                            {member.user.type === 'service_account' && (
+                                <span className="block text-xs text-secondary whitespace-normal break-all">
+                                    Service account · {member.user.email}
+                                </span>
+                            )}
+                        </span>
                     </span>
                     <span className="text-secondary">{isYou ? '(you)' : ''}</span>
                 </span>

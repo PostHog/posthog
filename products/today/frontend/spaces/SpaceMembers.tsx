@@ -48,6 +48,9 @@ export function SpaceMembers({ id }: { id: string }): JSX.Element | null {
         ...meFirstMembers.map((member) => [member.user.id, fullName(member.user)] as [number, string]),
         ...members.map((member) => [member.id, fullName(member)] as [number, string]),
     ])
+    const serviceAccountEmails = new Map(
+        meFirstMembers.filter(({ user }) => user.type === 'service_account').map(({ user }) => [user.id, user.email])
+    )
     const memberIds = members.map((member) => member.id)
     const allIds = [...new Set([...meFirstMembers.map((member) => member.user.id), ...memberIds])]
 
@@ -90,7 +93,16 @@ export function SpaceMembers({ id }: { id: string }): JSX.Element | null {
                             <ComboboxEmpty>No one matches that name.</ComboboxEmpty>
                             <ComboboxList>
                                 {(userId: number) => (
-                                    <ComboboxItem key={userId} value={userId} disabled={userId === creatorId}>
+                                    <ComboboxItem
+                                        key={userId}
+                                        value={userId}
+                                        disabled={userId === creatorId}
+                                        description={
+                                            serviceAccountEmails.has(userId)
+                                                ? `Service account · ${serviceAccountEmails.get(userId)}`
+                                                : undefined
+                                        }
+                                    >
                                         {names.get(userId)}
                                     </ComboboxItem>
                                 )}

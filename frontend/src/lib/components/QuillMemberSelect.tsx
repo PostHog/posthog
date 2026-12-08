@@ -173,7 +173,15 @@ export function QuillMemberSelect({
                         const member = membersByKey.get(key)
                         if (member) {
                             return (
-                                <ComboboxItem key={key} value={key}>
+                                <ComboboxItem
+                                    key={key}
+                                    value={key}
+                                    description={
+                                        member.user.type === 'service_account'
+                                            ? `Service account · ${member.user.email}`
+                                            : undefined
+                                    }
+                                >
                                     <span className="ph-no-capture flex min-w-0 items-center gap-2">
                                         <QuillPersonAvatar
                                             name={fullName(member.user)}

@@ -120,6 +120,31 @@ describe('membersLogic', () => {
         ])
     })
 
+    it('discards member pages when the organization changes during a request', async () => {
+        const originalOrganizationId = ApiConfig.getCurrentOrganizationId()
+        const requestedOrganizations: string[] = []
+        useMocks({
+            get: {
+                '/api/organizations/:organization/members/': ({ params }) => {
+                    requestedOrganizations.push(String(params.organization))
+                    ApiConfig.setCurrentOrganizationId('other-organization')
+                    return HttpResponse.json({
+                        next: '/api/organizations/other-organization/members/?offset=1',
+                        results: [MOCK_DEFAULT_ORGANIZATION_MEMBER],
+                    })
+                },
+            },
+        })
+
+        try {
+            await expectLogic(logic, () => logic.actions.loadAllMembers()).toFinishAllListeners()
+            expect(logic.values.members).toBeNull()
+            expect(requestedOrganizations).toEqual([originalOrganizationId])
+        } finally {
+            ApiConfig.setCurrentOrganizationId(originalOrganizationId)
+        }
+    })
+
     it('includes service accounts by default and isolates human-only lists and searches', async () => {
         const serviceAccount = {
             ...MOCK_SECOND_ORGANIZATION_MEMBER,

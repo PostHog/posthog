@@ -24,29 +24,17 @@ import { userLogic } from 'scenes/userLogic'
 import { OrganizationMemberType, UserType } from '~/types'
 import type { OrganizationType } from '~/types'
 
-import { membersList } from 'products/platform_features/frontend/generated/api'
-import { MembersListParams, OrganizationMemberApi } from 'products/platform_features/frontend/generated/api.schemas'
+import type { MembersListParams } from 'products/platform_features/frontend/generated/api.schemas'
 
 export interface MembersLogicProps {
     excludeServiceAccounts?: boolean
 }
 
-const PAGINATION_LIMIT = 200
-
-async function loadMembers(params: MembersListParams & { updated_after?: string }): Promise<OrganizationMemberType[]> {
-    const members: OrganizationMemberApi[] = []
-    for (;;) {
-        const page = await membersList(ApiConfig.getCurrentOrganizationId(), {
-            ...params,
-            limit: PAGINATION_LIMIT,
-            offset: members.length,
-        })
-        members.push(...page.results)
-        if (!page.next || page.results.length === 0) {
-            // Keep the existing consumer type until the generated user schema describes hedgehog_config.
-            return members as unknown as OrganizationMemberType[]
-        }
-    }
+async function loadMembers(
+    params: MembersListParams & { updated_after?: string }
+): Promise<OrganizationMemberType[] | null> {
+    const { loadMembers } = await import('./membersApi')
+    return loadMembers(params)
 }
 
 function meAsMember(user: UserType): OrganizationMemberType {
@@ -272,6 +260,9 @@ export const membersLogic: LogicWrapper<membersLogicType> = kea<membersLogicType
                     updated_after: newestMemberUpdate.updated_at,
                     exclude_service_accounts: props.excludeServiceAccounts,
                 })
+                if (!updatedMembers) {
+                    return values.members
+                }
 
                 const members = [...values.members]
 
