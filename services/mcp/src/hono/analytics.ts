@@ -395,6 +395,10 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     'error-tracking-platform-alerts-destinations-create',
     'error-tracking-platform-alerts-destinations-list',
     'error-tracking-platform-alerts-destinations-delete',
+    'alert-destinations-create',
+    'alert-destinations-list',
+    'alert-destinations-pagerduty-create',
+    'alert-destinations-webhook-create',
     // The ranking shows who opens which items and when, and telemetry readers do not get those items' access checks.
     'file-system-most-viewed-list',
 ])
