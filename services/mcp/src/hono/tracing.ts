@@ -1,4 +1,5 @@
 import {
+    type Attributes,
     context,
     diag,
     DiagConsoleLogger,
@@ -25,9 +26,9 @@ import {
     ATTR_HTTP_RESPONSE_STATUS_CODE,
     ATTR_HTTP_ROUTE,
     ATTR_SERVICE_NAME,
+    ATTR_SERVER_ADDRESS,
+    ATTR_SERVER_PORT,
     ATTR_URL_FULL,
-    ATTR_URL_PATH,
-    ATTR_URL_QUERY,
 } from '@opentelemetry/semantic-conventions'
 import { type MiddlewareHandler } from 'hono'
 
@@ -88,17 +89,29 @@ function requestSampler(sampleRatio: number): Sampler {
     })
 }
 
-// Query strings, paths, exception messages and stacks can carry tokens, customer-defined names and
-// user data. The undici instrumentation records exceptions after any hook could run, so the spans
-// are scrubbed on their way to the exporter, keeping the origin and the error status code.
+// Paths, query strings, user agents, exception messages and stacks can carry tokens, customer-defined
+// names and caller-supplied text. The undici instrumentation records exceptions after any hook could
+// run, so the spans are scrubbed on their way to the exporter, keeping the error status code and
+// only the attributes named here.
+const EXPORTED_ATTRIBUTES = [
+    ATTR_HTTP_REQUEST_METHOD,
+    ATTR_HTTP_ROUTE,
+    ATTR_HTTP_RESPONSE_STATUS_CODE,
+    ATTR_SERVER_ADDRESS,
+    ATTR_SERVER_PORT,
+]
+
 function redactingProcessor(delegate: SpanProcessor): SpanProcessor {
     return {
         onStart: (span, parentContext) => delegate.onStart(span, parentContext),
         onEnd: (span) => {
-            const attributes = { ...span.attributes }
-            delete attributes[ATTR_URL_PATH]
-            delete attributes[ATTR_URL_QUERY]
-            const url = attributes[ATTR_URL_FULL]
+            const attributes: Attributes = {}
+            for (const key of EXPORTED_ATTRIBUTES) {
+                if (span.attributes[key] !== undefined) {
+                    attributes[key] = span.attributes[key]
+                }
+            }
+            const url = span.attributes[ATTR_URL_FULL]
             if (typeof url === 'string' && URL.canParse(url)) {
                 attributes[ATTR_URL_FULL] = new URL(url).origin
             }

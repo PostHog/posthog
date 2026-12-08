@@ -108,7 +108,9 @@ describe('request tracing', () => {
     const app = new Hono()
     app.use('*', tracingMiddleware)
     app.get('/mcp', async (c) => {
-        await fetch(`${downstreamUrl}api/projects?token=query-secret`)
+        await fetch(`${downstreamUrl}api/projects?token=query-secret`, {
+            headers: { 'User-Agent': 'posthog/caller-agent-id' },
+        })
         return c.text('ok')
     })
     app.get('/mcp/unreachable', async (c) => {
@@ -188,7 +190,7 @@ describe('request tracing', () => {
         expect(flags).toBe('01')
     })
 
-    it('exports no path, query string, or error text', async () => {
+    it('exports no path, query string, user agent, or error text', async () => {
         traceAt(1)
 
         await app.request('/mcp')
@@ -204,6 +206,7 @@ describe('request tracing', () => {
         expect(exported).not.toContain('query-secret')
         expect(exported).not.toContain('error-secret')
         expect(exported).not.toContain('fetch failed')
+        expect(exported).not.toContain('caller-agent-id')
         const failedCall = exporter.getFinishedSpans().find((span) => span.kind === SpanKind.CLIENT && span.status.code)
         expect(failedCall?.status).toEqual({ code: SpanStatusCode.ERROR })
     })
