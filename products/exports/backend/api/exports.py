@@ -219,10 +219,9 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             raise ValidationError(
                 {"export_context": ["Exports from API endpoints only support GET requests without a request body."]}
             )
-        # Truthiness, not `is not None`: an absent or empty id is a no-op everywhere downstream,
-        # and rejecting it here would 400 exports that never touch a recording.
+        # An absent, null or empty-string id is a no-op downstream, so only those skip the check.
         session_recording_id = export_context.get("session_recording_id")
-        if session_recording_id and not is_valid_session_recording_id(session_recording_id):
+        if session_recording_id not in (None, "") and not is_valid_session_recording_id(session_recording_id):
             raise ValidationError({"export_context": ["Invalid session_recording_id."]})
 
         # Check full video export limit for team (video session recording exports)
@@ -254,6 +253,7 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
                     created_at__gte=start_of_month,
                 )
                 .exclude(is_system=True)
+                .exclude(export_context__session_recording_id="")
                 .count()
             )
 
