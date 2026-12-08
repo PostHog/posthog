@@ -56,15 +56,14 @@ describe('pushContent', () => {
         ).toEqual(['first_name', 'vip', 'avatar id', 'order_id', 'ref', 'fallback'])
     })
 
-    it('finds the variables after many openings that never close, without rescanning the text', () => {
-        const unclosed = '{{ x '.repeat(40_000)
+    it.each([
+        ['many openings that never close', `{{ variables.code }} ${'{{ x '.repeat(40_000)}`],
+        ['many tags and no later expression', `{{ variables.code }} ${'{% x %}'.repeat(40_000)}`],
+        ['many expressions and no tag after the first', `{{ variables.code }} ${'{{ x }}'.repeat(40_000)}`],
+    ])('finds the variables in a push with %s, without rescanning the text', (_name, body) => {
         const started = performance.now()
 
-        const variables = variablesInPush({
-            ...EMPTY_PUSH_DRAFT,
-            title: '{% if variables.vip %}{% endif %}',
-            body: `{{ variables.code }} ${unclosed}`,
-        })
+        const variables = variablesInPush({ ...EMPTY_PUSH_DRAFT, title: '{% if variables.vip %}{% endif %}', body })
 
         expect(variables).toEqual(['vip', 'code'])
         expect(performance.now() - started).toBeLessThan(500)

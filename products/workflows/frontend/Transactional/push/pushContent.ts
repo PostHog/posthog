@@ -82,15 +82,17 @@ export function pushContentFrom(draft: PushDraft): PushTemplateApi {
 function liquidExpressions(source: string): string[] {
     const expressions: string[] = []
     const next = { '{{': -1, '{%': -1 }
-    const unclosed = { '{{': false, '{%': false }
+    // A kind is done once the rest of the text has no opening of it, or no closing for one.
+    const done = { '{{': false, '{%': false }
     let position = 0
     while (position < source.length) {
         for (const open of ['{{', '{%'] as const) {
-            if (!unclosed[open] && next[open] < position) {
+            if (!done[open] && next[open] < position) {
                 next[open] = source.indexOf(open, position)
+                done[open] = next[open] < 0
             }
         }
-        const starts = (['{{', '{%'] as const).filter((open) => !unclosed[open] && next[open] >= 0)
+        const starts = (['{{', '{%'] as const).filter((open) => !done[open])
         if (starts.length === 0) {
             break
         }
@@ -99,7 +101,7 @@ function liquidExpressions(source: string): string[] {
         const end = source.indexOf(open === '{{' ? '}}' : '%}', start + 2)
         if (end < 0) {
             // Nothing after this point closes it, so no later opening of the same kind closes either.
-            unclosed[open] = true
+            done[open] = true
             position = start + 1
             continue
         }
