@@ -846,6 +846,25 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
         self.assertEqual(response.json()["attr"], "inputs")
 
+    def test_generic_api_keeps_an_alert_webhooks_saved_headers_with_the_inputs_its_host_reads(self):
+        webhook = self._create_alert_destination_from(
+            template_webhook,
+            inputs={
+                "url": _FIXED_URL,
+                "body": {"value": {"upstream": "alerts.example.com"}},
+                "headers": {"value": {"Host": "{inputs.body.upstream}"}},
+            },
+            encrypted_inputs={"secret_headers": {"value": {"Authorization": "stored"}}},
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/hog_functions/{webhook.id}/",
+            data={"inputs": {**(webhook.inputs or {}), "body": {"value": {"upstream": "other.example.com"}}}},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertEqual(response.json()["attr"], "inputs")
+
     def test_generic_api_treats_any_input_of_edited_alert_code_as_reaching_its_address(self):
         # The tracer can't see the URL change through `alias`, so edited code isn't traced at all
         webhook = self._create_alert_destination_from(

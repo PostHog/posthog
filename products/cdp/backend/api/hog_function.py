@@ -856,6 +856,13 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             if isinstance(item, dict)
         }
         stored_inputs = {**(instance.inputs or {}), **(instance.encrypted_inputs or {})}
+        # A templated Host header can read any other input, as a templated URL input can.
+        if any(
+            _may_set_host_header(source, key) and _is_templated(source, key)
+            for source in (inputs, stored_inputs)
+            for key in source
+        ):
+            url_keys = None
         stored_schemas = _schemas_by_key(instance.inputs_schema)
         schemas = _schemas_by_key(attrs.get("inputs_schema", instance.inputs_schema))
         # A removed input changes the address too, such as a region the code falls back from.
