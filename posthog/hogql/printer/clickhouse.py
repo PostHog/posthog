@@ -37,6 +37,7 @@ from posthog.hogql.escape_sql import (
     safe_identifier,
 )
 from posthog.hogql.functions import ADD_OR_NULL_DATETIME_FUNCTIONS, FIRST_ARG_DATETIME_FUNCTIONS
+from posthog.hogql.functions.clickhouse.datetime import DATE_UNIT_KEYWORDS
 from posthog.hogql.functions.clickhouse.json import (
     JSON_FUNCTIONS,
     JSON_TYPED_PATH_FUNCTIONS,
@@ -462,6 +463,17 @@ class ClickHousePrinter(BasePrinter):
             # If week mode hasn't been specified, use the project's default.
             # For Monday-based weeks mode 3 is used (which is ISO 8601), for Sunday-based mode 0 (CH default)
             args.insert(1, WeekStartDay(self._get_week_start_day()).clickhouse_mode)
+
+        if node.name in ("dateAdd", "dateSub") and len(node_args) == 3:
+            # ClickHouse only accepts the unit of `dateSub(unit, n, d)` as a bare keyword. A quoted 'day' reaches
+            # minus() with three arguments and fails, so print the two-argument interval form instead.
+            unit = node_args[0]
+            if not isinstance(unit, ast.Constant) or not isinstance(unit.value, str):
+                raise QueryError(f"{node.name} requires a constant unit as its first argument, such as DAY")
+            if unit.value.lower() not in DATE_UNIT_KEYWORDS:
+                units = ", ".join(sorted(DATE_UNIT_KEYWORDS))
+                raise QueryError(f"Unsupported unit in {node.name}: '{unit.value}'. Use one of: {units}")
+            return f"{relevant_clickhouse_name}({args[2]}, toInterval{unit.value.capitalize()}({args[1]}))"
 
         if node.name == "trimLeft" and len(args) == 2:
             return f"trim(LEADING {args[1]} FROM {args[0]})"

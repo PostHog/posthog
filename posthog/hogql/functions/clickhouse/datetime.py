@@ -12,6 +12,8 @@ from posthog.hogql.base import UnknownType
 from ..core import HogQLFunctionMeta
 
 DATE_TRUNCATION_UNITS = frozenset({"year", "quarter", "month", "week"})
+# Units accepted as a bare keyword, as in `dateSub(DAY, 7, d)`: the same units as `INTERVAL 7 DAY`.
+DATE_UNIT_KEYWORDS = frozenset({"second", "minute", "hour", "day", "week", "month", "quarter", "year"})
 
 # dates and times
 # Keep in sync with the posthog.com repository: contents/docs/sql/clickhouse-functions.mdx

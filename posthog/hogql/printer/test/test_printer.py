@@ -3708,6 +3708,52 @@ class TestPrinter(BaseTest):
             f"toStartOfWeek(toTimeZone(events.timestamp, %(hogql_val_0)s), 3)",
         )
 
+    @parameterized.expand(
+        [
+            (
+                "bare_unit",
+                "dateSub(DAY, 7, toDate('2018-01-01'))",
+                "dateSub(toDateOrNull(%(hogql_val_1)s), toIntervalDay(7))",
+            ),
+            (
+                "lowercase_unit",
+                "dateAdd(hour, 2, toDate('2018-01-01'))",
+                "dateAdd(toDateOrNull(%(hogql_val_1)s), toIntervalHour(2))",
+            ),
+            (
+                "quoted_unit",
+                "dateSub('week', 1, toDate('2018-01-01'))",
+                "dateSub(toDateOrNull(%(hogql_val_1)s), toIntervalWeek(1))",
+            ),
+            (
+                "interval_form",
+                "dateSub(toDate('2018-01-01'), INTERVAL 7 DAY)",
+                "dateSub(toDateOrNull(%(hogql_val_0)s), toIntervalDay(7))",
+            ),
+            (
+                "date_diff_bare_unit",
+                "dateDiff(DAY, toDate('2018-01-01'), toDate('2018-01-08'))",
+                "dateDiff(%(hogql_val_0)s, toDateOrNull(%(hogql_val_1)s), toDateOrNull(%(hogql_val_2)s))",
+            ),
+        ]
+    )
+    def test_date_arithmetic_unit_argument(self, _name: str, expr: str, expected: str):
+        self.assertEqual(self._expr(expr), expected)
+
+    def test_date_arithmetic_unit_keyword_wins_over_a_column_of_that_name(self):
+        printed = self._select("SELECT day, dateSub(day, 7, toDate('2018-01-01')) FROM (SELECT 1 AS day)")
+        self.assertIn("SELECT day AS day, dateSub(toDateOrNull(%(hogql_val_1)s), toIntervalDay(7))", printed)
+
+    @parameterized.expand(
+        [
+            ("unknown_unit", "dateSub('days', 7, toDate('2018-01-01'))", "Unsupported unit in dateSub: 'days'"),
+            ("column_unit", "dateAdd(event, 7, toDate('2018-01-01'))", "dateAdd requires a constant unit"),
+        ]
+    )
+    def test_date_arithmetic_rejects_invalid_unit(self, _name: str, expr: str, error: str):
+        with self.assertRaisesRegex(QueryError, error):
+            self._expr(expr)
+
     def test_functions_expecting_datetime_arg(self):
         self.assertEqual(
             self._expr("tumble(toDateTime('2023-06-12'), toIntervalDay('1')) as t"),
