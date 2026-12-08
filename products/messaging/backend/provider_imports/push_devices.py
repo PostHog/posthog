@@ -11,6 +11,7 @@ import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import field
+from datetime import datetime
 from enum import StrEnum
 from functools import partial
 
@@ -296,28 +297,15 @@ def save_push_devices(
     not_stored = 0
     for channel, subscriptions in by_channel.values():
         for start in range(0, len(subscriptions), MAX_SUBSCRIPTIONS_PER_REQUEST):
-            batch = subscriptions[start : start + MAX_SUBSCRIPTIONS_PER_REQUEST]
-            for _ in range(MAX_CAPTURE_ATTEMPTS):
-                result = import_push_tokens(
-                    channel,
-                    batch,
-                    api_token,
-                    # The person must exist, so a device never creates one the contacts step didn't import.
-                    create_missing_persons=False,
-                    import_id=import_id,
-                    timestamp=context.run_started_at,
-                )
-                counts["imported"] += result.imported
-                retry: list[dict[str, str]] = []
-                for failure in result.failed:
-                    if failure.reason == PushTokenImportFailureReason.NOT_STORED:
-                        retry.append(batch[failure.index])
-                    else:
-                        failures[_FAILURE_COUNTS[failure.reason]] += 1
-                batch = retry
-                if not batch:
-                    break
-            not_stored += len(batch)
+            not_stored += _import_batch(
+                channel,
+                subscriptions[start : start + MAX_SUBSCRIPTIONS_PER_REQUEST],
+                api_token,
+                counts,
+                failures,
+                import_id=import_id,
+                timestamp=context.run_started_at,
+            )
     if not_stored:
         # The save rolls back, so the step's checkpoint stays on this part and its retry sends the part again.
         raise PushDevicesNotStored(
@@ -330,6 +318,43 @@ def save_push_devices(
         counts={key: count for key, count in counts.items() if count},
         warnings=_other_app_warnings(other_apps, channels),
     )
+
+
+def _import_batch(
+    channel: IntegrationRecord,
+    batch: list[dict[str, str]],
+    api_token: str,
+    counts: Counter[str],
+    failures: Counter[str],
+    *,
+    import_id: uuid.UUID,
+    timestamp: datetime | None,
+) -> int:
+    """Stores one batch, sending again what capture didn't store. Returns how many devices it never stored."""
+    for _ in range(MAX_CAPTURE_ATTEMPTS):
+        result = import_push_tokens(
+            channel,
+            batch,
+            api_token,
+            # The person must exist, so a device never creates one the contacts step didn't import.
+            create_missing_persons=False,
+            import_id=import_id,
+            timestamp=timestamp,
+        )
+        counts["imported"] += result.imported
+        failures.update(
+            _FAILURE_COUNTS[failure.reason]
+            for failure in result.failed
+            if failure.reason != PushTokenImportFailureReason.NOT_STORED
+        )
+        batch = [
+            batch[failure.index]
+            for failure in result.failed
+            if failure.reason == PushTokenImportFailureReason.NOT_STORED
+        ]
+        if not batch:
+            break
+    return len(batch)
 
 
 def _choices(devices: Sequence[ImportedPushDevice]) -> dict[str, _PersonChoices]:

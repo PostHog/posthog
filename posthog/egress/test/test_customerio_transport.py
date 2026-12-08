@@ -1,6 +1,6 @@
 import uuid
 
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase
 
 import responses
 from parameterized import parameterized
@@ -60,10 +60,12 @@ class TestCustomerIOTransport(SimpleTestCase):
 
             assert len(customerio.calls) == 1
 
-    @override_settings(CUSTOMERIO_EGRESS_PER_MINUTE_BUDGET=1)
-    def test_a_spent_key_budget_sheds_the_next_call_for_that_key_only(self) -> None:
+    @parameterized.expand(
+        [("per_second", "CUSTOMERIO_EGRESS_PER_SECOND_BUDGET"), ("per_minute", "CUSTOMERIO_EGRESS_PER_MINUTE_BUDGET")]
+    )
+    def test_a_spent_key_budget_sheds_the_next_call_for_that_key_only(self, _name: str, setting: str) -> None:
         api_key = f"fake-cio-{uuid.uuid4().hex}"
-        with responses.RequestsMock() as customerio:
+        with self.settings(**{setting: 1}), responses.RequestsMock() as customerio:
             customerio.add(responses.POST, _US, json={"customers": []})
 
             _post(api_key)

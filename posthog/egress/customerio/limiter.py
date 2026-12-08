@@ -4,8 +4,10 @@ Customer.io limits most App API endpoints to 10 requests a second, and the key i
 Imports into several projects can hold the same key and run at the same time, so the gate keys on
 ``scope_fingerprint(api_key)`` and those imports share one budget.
 
-The default of 300 requests a minute is half the documented limit, which leaves room for the customer's own App API
-traffic on the same workspace. With the default reserve, ``BATCH`` imports are shed at 210 a minute.
+The defaults of 5 requests a second and 300 a minute are half the documented limit, which leaves room for the
+customer's own App API traffic on the same workspace. The second window keeps imports running at the same time from
+bursting past Customer.io's per-second limit together. With the default reserve, ``BATCH`` imports are shed at 3 a
+second and 210 a minute.
 
 Importing this module registers the policy as a side effect, so import it (directly or via
 ``consume_customerio_sync``) before using a ``customerio:...`` limiter key.
@@ -18,12 +20,14 @@ from posthog.egress.limiter.policies import Priority, RatePolicy, register_polic
 
 CUSTOMERIO_DOMAIN = "customerio"
 
+_DEFAULT_PER_SECOND_BUDGET = 5
 _DEFAULT_PER_MINUTE_BUDGET = 300
 
 
 def _customerio_policy(_key: str) -> RatePolicy:
+    per_second = int(getattr(settings, "CUSTOMERIO_EGRESS_PER_SECOND_BUDGET", _DEFAULT_PER_SECOND_BUDGET))
     per_minute = int(getattr(settings, "CUSTOMERIO_EGRESS_PER_MINUTE_BUDGET", _DEFAULT_PER_MINUTE_BUDGET))
-    return RatePolicy(limits=((per_minute, 60.0),), in_memory_divider=4)
+    return RatePolicy(limits=((per_second, 1.0), (per_minute, 60.0)), in_memory_divider=4)
 
 
 register_policy(CUSTOMERIO_DOMAIN, _customerio_policy)
