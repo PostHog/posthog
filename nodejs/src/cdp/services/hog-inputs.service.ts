@@ -30,7 +30,7 @@ import {
     isSignedIntegrationRef,
     markServerResolvedIntegration,
 } from '../utils/integration-input-refs'
-import { LiquidCheckBudgetExceeded, LiquidCheckBudgetMode, LiquidRenderBudget, LiquidRenderer } from '../utils/liquid'
+import { LiquidCheckBudgetExceeded, LiquidRenderBudget, LiquidRenderer } from '../utils/liquid'
 import { NATIVE_PUSH_TEMPLATE_ID, getDevicePushSubscriptionToken } from '../utils/push-subscription-utils'
 import { IntegrationManagerService } from './managers/integration-manager.service'
 import { PreferencesTokenSource, RecipientTokensService } from './messaging/recipient-tokens.service'
@@ -114,11 +114,7 @@ export class HogInputsService {
             }
         }
 
-        const _formatInput = async (
-            input: CyclotronInputType,
-            key: string,
-            checkBudgetMode?: LiquidCheckBudgetMode
-        ): Promise<any> => {
+        const _formatInput = async (input: CyclotronInputType, key: string): Promise<any> => {
             throwIfDeadlinePassed(signal)
             const templating = input.templating ?? 'hog'
 
@@ -137,14 +133,7 @@ export class HogInputsService {
                       ? new Set([key])
                       : undefined
                 try {
-                    const rendered = formatLiquidInput(
-                        value,
-                        newGlobals,
-                        key,
-                        liquidBudget,
-                        plainTextKeys,
-                        checkBudgetMode
-                    )
+                    const rendered = formatLiquidInput(value, newGlobals, key, liquidBudget, plainTextKeys)
                     throwIfDeadlinePassed(signal)
                     return rendered
                 } catch (error) {
@@ -179,6 +168,7 @@ export class HogInputsService {
             }
             // If we have an email value then we template it out to get the email address
             const emailValue = await _formatInput(emailInput, emailInputSchema.key)
+            liquidBudget.resetTagBudget()
             if (emailValue?.to?.email) {
                 const identifier = recipientIdentifier(emailValue.to.email)
                 const recipient = {
@@ -205,13 +195,7 @@ export class HogInputsService {
                 continue
             }
 
-            let inputsResult = await _formatInput(
-                input,
-                key,
-                emailInputSchema && emailInput && key === emailInputSchema.key && input === emailInput
-                    ? 'off'
-                    : undefined
-            )
+            let inputsResult = await _formatInput(input, key)
 
             // Safety net: coerce string results to booleans for boolean schema fields.
             // Handles edge cases where Liquid templating returns strings for boolean fields.
@@ -706,8 +690,7 @@ export const formatLiquidInput = (
     globals: HogFunctionInvocationGlobalsWithInputs,
     key?: string,
     budget: LiquidRenderBudget = new LiquidRenderBudget(),
-    plainTextKeys?: ReadonlySet<string>,
-    checkBudgetMode?: LiquidCheckBudgetMode
+    plainTextKeys?: ReadonlySet<string>
 ): any => {
     if (value === null || value === undefined) {
         return value
@@ -718,7 +701,6 @@ export const formatLiquidInput = (
         try {
             return LiquidRenderer.renderWithHogFunctionGlobals(value, globals, budget, {
                 escapeHtml: !isPlainTextKey(key, plainTextKeys),
-                checkBudgetMode,
             })
         } catch (error) {
             // The renderer's message names the template line the owner has to fix, so it stays as is.
@@ -734,21 +716,14 @@ export const formatLiquidInput = (
     }
 
     if (Array.isArray(value)) {
-        return value.map((item) => formatLiquidInput(item, globals, key, budget, plainTextKeys, checkBudgetMode))
+        return value.map((item) => formatLiquidInput(item, globals, key, budget, plainTextKeys))
     }
 
     if (typeof value === 'object' && value !== null) {
         return Object.fromEntries(
             Object.entries(value).map(([key2, value]) => [
                 key2,
-                formatLiquidInput(
-                    value,
-                    globals,
-                    key ? `${key}.${key2}` : key2,
-                    budget,
-                    plainTextKeys,
-                    checkBudgetMode
-                ),
+                formatLiquidInput(value, globals, key ? `${key}.${key2}` : key2, budget, plainTextKeys),
             ])
         )
     }

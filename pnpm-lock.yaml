@@ -1834,7 +1834,7 @@ importers:
         specifier: ^0.8.4
         version: 0.8.4
       liquidjs:
-        specifier: ^10.29.0
+        specifier: ^10.27.2
         version: 10.29.0
       lodash:
         specifier: ^4.18.1

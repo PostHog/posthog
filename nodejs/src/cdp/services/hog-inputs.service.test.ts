@@ -1263,7 +1263,7 @@ describe('Hog Inputs', () => {
             expect(inputs.email.design).toBeUndefined()
         })
 
-        it('enforces the liquid tag budget on a mapped email input that replaces the top-level body', async () => {
+        it('enforces liquid tag check budget on mapped email inputs overriding a safe top-level email', async () => {
             const previousMode = process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE
             process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE = 'enforce'
             try {
@@ -1289,6 +1289,31 @@ describe('Hog Inputs', () => {
                 await expect(hogInputsService.buildInputs(hogFunction, globals, mappedInputs)).rejects.toThrow(
                     'liquid check budget exceeded'
                 )
+            } finally {
+                if (previousMode === undefined) {
+                    delete process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE
+                } else {
+                    process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE = previousMode
+                }
+            }
+        })
+
+        it('counts a twice-rendered top-level email body once against the tag budget under enforce', async () => {
+            const previousMode = process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE
+            process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE = 'enforce'
+            try {
+                hogFunction.inputs = {
+                    email: {
+                        templating: 'liquid',
+                        value: {
+                            to: { email: '{{person.properties.email}}' },
+                            html: `${'{{x}}'.repeat(6_000)}ok`,
+                        },
+                    },
+                }
+                hogFunction.inputs_schema = [{ key: 'email', type: 'native_email', required: true, templating: true }]
+                const result = await hogInputsService.buildInputs(hogFunction, globals)
+                expect(result.email.html).toBe('ok')
             } finally {
                 if (previousMode === undefined) {
                     delete process.env.CDP_LIQUID_RENDER_CHECK_BUDGET_MODE
