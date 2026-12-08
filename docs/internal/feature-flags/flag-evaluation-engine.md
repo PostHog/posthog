@@ -623,7 +623,8 @@ The evaluation engine follows a lazy-but-batched approach:
 | ------------------------------------------------------------ | ------------------------------------------------------- |
 | `rust/feature-flags/src/handler/evaluation.rs`               | Entry point: creates matcher and calls evaluate         |
 | `rust/feature-flags/src/flags/flag_matching.rs`              | Core matching engine: `FeatureFlagMatcher`              |
-| `rust/feature-flags/src/flags/flag_matching_utils.rs`        | Hash calculation, property fetching, DB queries         |
+| `rust/feature-flags/src/flags/flag_matching_utils.rs`        | Hash calculation, property and DB error helpers         |
+| `rust/feature-flags/src/persons/postgres.rs`                 | Persons DB queries: person, cohorts, groups, overrides  |
 | `rust/feature-flags/src/properties/property_matching.rs`     | Property filter operator implementations                |
 | `rust/feature-flags/src/flags/flag_models.rs`                | Data models                                             |
 | `rust/feature-flags/src/flags/flag_operations.rs`            | Flag helper methods, `DependencyProvider` trait         |

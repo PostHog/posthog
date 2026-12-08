@@ -17,7 +17,7 @@ const PERSON_METADATA_KEY_PREFIX: &str = "__posthog_person_metadata__";
 
 /// Top-level persons-table columns exposed as PersonMetadata filters. Must stay in sync
 /// with `PERSON_METADATA_FIELDS` in `posthog/hogql/property.py` (the source of truth) and
-/// with the injection match arm in `flag_matching_utils::apply_person_cohort_to_state`.
+/// with the injection match arm in `persons::postgres::apply_person_cohort_to_state`.
 pub const PERSON_METADATA_FIELDS: &[&str] = &["created_at"];
 
 /// Build the lookup key for a PersonMetadata field (e.g. created_at).

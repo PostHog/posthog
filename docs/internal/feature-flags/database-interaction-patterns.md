@@ -204,7 +204,7 @@ let flags = sqlx::query("SELECT * FROM posthog_featureflag WHERE team_id = $1")
 
 ## Parallel query execution
 
-The `fetch_and_locally_cache_all_relevant_properties` function in `flag_matching_utils.rs` uses parallel execution to optimize property fetching when groups are needed.
+The `fetch_and_locally_cache_all_relevant_properties` function in `persons/postgres.rs` uses parallel execution to optimize property fetching when groups are needed.
 
 ### Query branches
 
@@ -500,6 +500,7 @@ Django leaves a person in that count out of the static cohort and records the ru
 | `rust/feature-flags/src/database_pools.rs`            | Pool architecture (including behavioral cohorts pool) |
 | `rust/feature-flags/src/database/postgres_router.rs`  | Query routing                                         |
 | `rust/feature-flags/src/config.rs`                    | Environment configuration                             |
-| `rust/feature-flags/src/flags/flag_matching_utils.rs` | Query patterns, retry logic                           |
+| `rust/feature-flags/src/flags/flag_matching_utils.rs` | DB error classification, retry predicate              |
+| `rust/feature-flags/src/persons/postgres.rs`          | Persons query patterns, retry loop                    |
 | `rust/feature-flags/src/metrics/consts.rs`            | Metric constants                                      |
 | `rust/feature-flags/src/metrics/buckets.rs`           | Per-metric histogram bucket overrides                 |

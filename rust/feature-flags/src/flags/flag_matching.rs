@@ -6,7 +6,7 @@ use crate::cohorts::cohort_operations::{
     apply_cohort_membership_logic, evaluate_dynamic_cohorts, record_stamp_policy_divergence,
 };
 use crate::cohorts::membership::{CohortMembershipProvider, NoOpCohortMembershipProvider};
-use crate::database::{pool_names, PostgresRouter};
+use crate::database::PostgresRouter;
 use crate::flags::config_v2::{Config, NonV1Config};
 use crate::flags::evaluate_v2::{
     Evaluation, EvaluationContext, EvaluationDetail, Evaluator, PersonProperties,
@@ -16,10 +16,8 @@ use crate::flags::flag_group_type_mapping::{
 };
 use crate::flags::flag_match_reason::FeatureFlagMatchReason;
 use crate::flags::flag_matching_utils::{
-    calculate_hash, db_operations, failed_flag_dependency,
-    fetch_and_locally_cache_all_relevant_properties, get_feature_flag_hash_key_overrides,
-    match_flag_value_to_flag_filter, populate_missing_initial_properties, populate_os_aliases,
-    set_feature_flag_hash_key_overrides, should_write_hash_key_override, track_unretried_db_error,
+    calculate_hash, db_operations, failed_flag_dependency, match_flag_value_to_flag_filter,
+    populate_missing_initial_properties, populate_os_aliases, track_unretried_db_error,
 };
 use crate::flags::flag_models::{
     default_has_experiment, FeatureFlag, FeatureFlagId, FeatureFlagList, FlagFilters,
@@ -34,11 +32,13 @@ use crate::metrics::consts::{
     FLAG_BATCH_EVALUATION_TIME, FLAG_BATCH_SIZE, FLAG_COHORT_SOURCE_COUNTER,
     FLAG_CONDITION_SKIPPED_COUNTER, FLAG_DB_PREP_DURATION_MS, FLAG_DB_PROPERTIES_FETCH_TIME,
     FLAG_EVALUATE_ALL_CONDITIONS_TIME, FLAG_EVALUATION_ERROR_COUNTER, FLAG_EVALUATION_TIME,
-    FLAG_EXPERIENCE_CONTINUITY_OPTIMIZED, FLAG_EXPERIENCE_CONTINUITY_REQUESTS_COUNTER,
-    FLAG_GET_MATCH_TIME, FLAG_GROUP_CACHE_FETCH_TIME, FLAG_GROUP_DB_FETCH_TIME,
-    FLAG_HASH_KEY_PROCESSING_TIME, FLAG_HASH_KEY_WRITES_COUNTER,
+    FLAG_EXPERIENCE_CONTINUITY_OPTIMIZED, FLAG_GET_MATCH_TIME, FLAG_GROUP_CACHE_FETCH_TIME,
+    FLAG_GROUP_DB_FETCH_TIME, FLAG_HASH_KEY_PROCESSING_TIME,
     FLAG_REALTIME_COHORT_QUERY_ERROR_COUNTER, FLAG_REALTIME_COHORT_QUERY_TIME,
     PROPERTY_CACHE_HITS_COUNTER, PROPERTY_CACHE_MISSES_COUNTER,
+};
+use crate::persons::postgres::{
+    fetch_and_locally_cache_all_relevant_properties, HashKeyOverrideLookup,
 };
 use crate::persons::probe::PersonhogProbe;
 use crate::properties::property_matching::{match_property, PropertyMatchingContext};
@@ -461,7 +461,7 @@ impl PropertyContext<'_> {
         match filter.prop_type {
             // PersonMetadata fields (e.g. created_at) are injected into the same map as
             // regular person properties; see the `result.person` block in
-            // `apply_person_cohort_to_state` (flag_matching_utils.rs).
+            // `apply_person_cohort_to_state` (persons/postgres.rs).
             PropertyType::Person | PropertyType::PersonMetadata => {
                 self.person_properties.unwrap_or(&*EMPTY_PROPERTY_MAP)
             }
@@ -624,7 +624,7 @@ fn is_usable_group_key(group_key: &Value) -> bool {
 // captures it. An `async fn` would store `call` in its own state. The `before_deadline` and
 // `timeout_at` futures store it again. In debug builds those copies grow the /flags handler
 // future enough to overflow a 2 MiB thread stack.
-fn before_persons_db_deadline<T>(
+pub(crate) fn before_persons_db_deadline<T>(
     deadline: Option<Instant>,
     operation: &'static str,
     call: impl Future<Output = Result<T, FlagError>>,
@@ -654,237 +654,6 @@ fn record_persons_db_deadline_exceeded<T>(operation: &'static str, result: &Resu
 fn failed_flag_details(flag: &FeatureFlag, error: &FlagError) -> FlagDetails {
     with_canonical_log(|log| log.outcome_marks.mark_flag_failed(error));
     FlagDetails::create_error(flag, error, None)
-}
-
-/// Runs the hash key override lookup. It owns copies of the matcher fields it reads, so it can
-/// run while the property fetch borrows the matcher mutably.
-struct HashKeyOverrideLookup {
-    router: PostgresRouter,
-    team_id: TeamId,
-    distinct_id: String,
-    skip_writes: bool,
-    persons_db_deadline: Option<Instant>,
-}
-
-impl HashKeyOverrideLookup {
-    /// See [`HashKeyOverrideLookup::process_hash_key_override`] for more details.
-    async fn run(self, hash_key_override: Option<String>) -> HashKeyOverrideLookupResult {
-        let hash_key_timer = common_metrics::timing_guard(FLAG_HASH_KEY_PROCESSING_TIME, &[]);
-        let (hash_key_overrides, flag_hash_key_override_error) = {
-            common_metrics::inc(FLAG_EXPERIENCE_CONTINUITY_REQUESTS_COUNTER, &[], 1);
-            with_canonical_log(|log| log.outcome_marks.mark_needs_persons());
-            match hash_key_override {
-                Some(hash_key) => {
-                    let target_distinct_ids = vec![self.distinct_id.clone(), hash_key.clone()];
-                    self.process_hash_key_override(hash_key, target_distinct_ids)
-                        .await
-                }
-                // If no hash key override is provided, we need to look up existing overrides.
-                // Most of the time this is fine because our client side sdks usually include $anon_distinct_id in their requests,
-                // but if a customer is using hash key overrides across a client sdk and a server sdk then the experience
-                // will be inconsistent because server sdks won't include $anon_distinct_id in their requests.
-                // In addition, this behavior is consistent with /decide.
-                None => {
-                    match before_persons_db_deadline(
-                        self.persons_db_deadline,
-                        db_operations::GET_HASH_KEY_OVERRIDES,
-                        get_feature_flag_hash_key_overrides(
-                            self.router.get_persons_reader().clone(),
-                            pool_names::PERSONS_READER,
-                            self.router.get_persons_writer().clone(),
-                            self.team_id,
-                            vec![self.distinct_id.clone()],
-                        ),
-                    )
-                    .await
-                    {
-                        Ok(overrides) => (Some(overrides), false),
-                        Err(e) => {
-                            error!(
-                                    "Failed to get feature flag hash key overrides for team {} distinct_id {}: {:?}",
-                                    self.team_id, redact_secret_keys(&self.distinct_id), e
-                                );
-                            (None, true)
-                        }
-                    }
-                }
-            }
-        };
-
-        // If there was an error in processing hash key overrides, increment the error counter
-        if flag_hash_key_override_error {
-            let reason = "hash_key_override_error";
-            common_metrics::inc(
-                FLAG_EVALUATION_ERROR_COUNTER,
-                &[("reason".to_string(), reason.to_string())],
-                1,
-            );
-        }
-
-        hash_key_timer
-            .label(
-                "outcome",
-                if flag_hash_key_override_error {
-                    "error"
-                } else {
-                    "success"
-                },
-            )
-            .fin();
-
-        // Track hash key override status in canonical log
-        if flag_hash_key_override_error {
-            with_canonical_log(|log| log.hash_key_override_status = Some("error"));
-        } else if let Some(ref overrides) = hash_key_overrides {
-            let status = if overrides.is_empty() {
-                "empty"
-            } else {
-                "found"
-            };
-            with_canonical_log(|log| log.hash_key_override_status = Some(status));
-        }
-
-        match hash_key_overrides {
-            Some(overrides) if !flag_hash_key_override_error => {
-                HashKeyOverrideLookupResult::Found(overrides)
-            }
-            _ if flag_hash_key_override_error => HashKeyOverrideLookupResult::Failed,
-            _ => HashKeyOverrideLookupResult::NotNeeded,
-        }
-    }
-
-    /// Processes hash key overrides for feature flags with experience continuity enabled.
-    ///
-    /// This method handles the logic for managing hash key overrides, which are used to ensure
-    /// consistent feature flag experiences across different distinct IDs (e.g., when a user logs in).
-    /// It performs the following steps:
-    ///
-    /// 1. Checks if a hash key override needs to be written by comparing the current distinct ID
-    ///    with the provided hash key
-    /// 2. If needed, writes the hash key override to the database using the writer connection
-    /// 3. Increments metrics to track successful/failed hash key override writes
-    /// 4. Retrieves and returns the current hash key overrides for the target distinct IDs
-    ///
-    /// Returns a tuple containing:
-    /// - Option<HashMap<String, String>>: The hash key overrides if successfully retrieved, None if there was an error
-    /// - bool: Whether there was an error during processing (true = error occurred)
-    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %redact_secret_keys(&self.distinct_id)))]
-    async fn process_hash_key_override(
-        &self,
-        hash_key: String,
-        target_distinct_ids: Vec<String>,
-    ) -> (Option<HashMap<String, String>>, bool) {
-        let should_write = match before_persons_db_deadline(
-            self.persons_db_deadline,
-            db_operations::SHOULD_WRITE_HASH_KEY_OVERRIDE,
-            should_write_hash_key_override(
-                &self.router,
-                self.team_id,
-                self.distinct_id.clone(),
-                hash_key.clone(),
-            ),
-        )
-        .await
-        {
-            Ok(should_write) => should_write,
-            Err(e) => {
-                error!(
-                    "Failed to check if hash key override should be written for team {} distinct_id {}: {:?}",
-                    self.team_id, redact_secret_keys(&self.distinct_id), e
-                );
-                inc(
-                    FLAG_EVALUATION_ERROR_COUNTER,
-                    &[("reason".to_string(), e.evaluation_error_code())],
-                    1,
-                );
-                return (None, true);
-            }
-        };
-
-        let mut writing_hash_key_override = false;
-
-        if should_write {
-            if self.skip_writes {
-                tracing::debug!(
-                    team_id = self.team_id,
-                    distinct_id = %redact_secret_keys(&self.distinct_id),
-                    "SKIP_WRITES: skipping hash key override write to PostgreSQL"
-                );
-            } else {
-                // NB: this is the only method that writes to the database
-                if let Err(e) = before_persons_db_deadline(
-                    self.persons_db_deadline,
-                    db_operations::SET_HASH_KEY_OVERRIDES,
-                    set_feature_flag_hash_key_overrides(
-                        &self.router,
-                        self.team_id,
-                        target_distinct_ids.clone(),
-                        hash_key.clone(),
-                    ),
-                )
-                .await
-                {
-                    error!("Failed to set feature flag hash key overrides for team {} distinct_id {} hash_key {}: {:?}", self.team_id, redact_secret_keys(&self.distinct_id), redact_secret_keys(&hash_key), e);
-                    inc(
-                        FLAG_EVALUATION_ERROR_COUNTER,
-                        &[("reason".to_string(), e.evaluation_error_code())],
-                        1,
-                    );
-                    return (None, true);
-                }
-                writing_hash_key_override = true;
-            }
-        }
-
-        inc(
-            FLAG_HASH_KEY_WRITES_COUNTER,
-            &[(
-                "successful_write".to_string(),
-                writing_hash_key_override.to_string(),
-            )],
-            1,
-        );
-
-        // When we're writing a hash_key_override, we query the main database (writer), not the replica (reader)
-        // This is because we need to make sure the write is successful before we read it back
-        // to avoid read-after-write consistency issues with database replication lag
-        let (database_for_reading, pool_name) = if writing_hash_key_override {
-            (
-                self.router.get_persons_writer().clone(),
-                pool_names::PERSONS_WRITER,
-            )
-        } else {
-            (
-                self.router.get_persons_reader().clone(),
-                pool_names::PERSONS_READER,
-            )
-        };
-
-        match before_persons_db_deadline(
-            self.persons_db_deadline,
-            db_operations::GET_HASH_KEY_OVERRIDES,
-            get_feature_flag_hash_key_overrides(
-                database_for_reading,
-                pool_name,
-                self.router.get_persons_writer().clone(),
-                self.team_id,
-                target_distinct_ids,
-            ),
-        )
-        .await
-        {
-            Ok(overrides) => (Some(overrides), false),
-            Err(e) => {
-                error!("Failed to get feature flag hash key overrides for team {} distinct_id {}: {:?}", self.team_id, redact_secret_keys(&self.distinct_id), e);
-                inc(
-                    FLAG_EVALUATION_ERROR_COUNTER,
-                    &[("reason".to_string(), e.evaluation_error_code())],
-                    1,
-                );
-                (None, true)
-            }
-        }
-    }
 }
 
 impl FeatureFlagMatcher {
