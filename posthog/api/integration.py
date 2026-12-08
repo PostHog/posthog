@@ -79,12 +79,7 @@ from posthog.api.pagination import PageLinksSerializer, offset_page_links
 from posthog.api.routing import PathParameter, TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import ErrorResponseSerializer, action
-from posthog.auth import (
-    OAuthAccessTokenAuthentication,
-    PersonalAPIKeyAuthentication,
-    SessionAuthentication,
-    WorkloadAccessTokenAuthentication,
-)
+from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.dns_hosts import lookup_dns_host
 from posthog.domain_connect import (
     DomainConnectSigningKeyMissing,
@@ -173,7 +168,7 @@ from posthog.models.integration.github_audit import GitHubAudit
 from posthog.models.integration.stripe import stripe_signing_secret
 from posthog.models.integration.twitter_ads import TwitterAdsIntegration
 from posthog.models.user_integration import UserIntegration
-from posthog.oauth_provenance import is_id_jag_origin_request
+from posthog.oauth_provenance import is_id_jag_origin_request, is_sandbox_origin_request
 from posthog.permissions import (
     AccessControlPermission,
     APIScopePermission,
@@ -1560,10 +1555,16 @@ class IntegrationSerializer(serializers.Serializer):
             # absent we fall through to the conflict guard for defense-in-depth.
             if validated_data["kind"] == "stripe":
                 # The connect mints a token with StripeIntegration.SCOPES that outlives the caller's credential,
-                # so a caller whose access ends with its token or session must not start it, and a scoped caller
-                # must already hold those scopes. Check before the code exchange creates anything.
-                if is_id_jag_origin_request(request) or isinstance(
-                    request.successful_authenticator, WorkloadAccessTokenAuthentication
+                # so only a person's own session, key or OAuth grant may start it, never a credential whose access
+                # ends sooner (ID-JAG, workload, task sandbox, job JWT), and a scoped caller must already hold
+                # those scopes. Check before the code exchange creates anything.
+                if (
+                    not isinstance(
+                        request.successful_authenticator,
+                        SessionAuthentication | PersonalAPIKeyAuthentication | OAuthAccessTokenAuthentication,
+                    )
+                    or is_id_jag_origin_request(request)
+                    or is_sandbox_origin_request(request)
                 ):
                     raise PermissionDenied(
                         "This token can't connect Stripe, because the connection gives Stripe a token that outlives it."

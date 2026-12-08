@@ -104,6 +104,7 @@ from posthog.models.user_integration import (
     UserIntegration,
 )
 from posthog.models.utils import hash_key_value
+from posthog.oauth_provenance import SANDBOX_ORIGIN_HEADER
 from posthog.personal_api_key_minting import mint_personal_api_key
 from posthog.rate_limit import GitHubRepositoryRefreshThrottle
 from posthog.slack.channels import is_shared_channel
@@ -6027,6 +6028,7 @@ class TestStripeIntegration:
             ("stripe_scopes_key", status.HTTP_201_CREATED, None),
             ("id_jag", status.HTTP_403_FORBIDDEN, "outlives it"),
             ("impersonation", status.HTTP_403_FORBIDDEN, "impersonating"),
+            ("sandbox_origin", status.HTTP_403_FORBIDDEN, "outlives it"),
         ],
     )
     @patch("posthog.api.integration.StripeIntegration")
@@ -6044,7 +6046,7 @@ class TestStripeIntegration:
         MockStripeIntegration.SCOPES = StripeIntegration.SCOPES
         mock_oauth_response.return_value = self._create_stripe_integration()
         stripe_scopes = ["integration:write", *StripeIntegration.SCOPES.split()]
-        headers = {}
+        headers: dict[str, Any] = {}
         if caller == "id_jag":
             token = id_jag_access_token(self.user, self.organization, " ".join(["project:read", *stripe_scopes]))
             headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
@@ -6056,11 +6058,13 @@ class TestStripeIntegration:
             session.save()
         else:
             key_value = "phx_stripe_scope_test"
-            scopes = stripe_scopes if caller == "stripe_scopes_key" else ["integration:write"]
+            scopes = ["integration:write"] if caller == "integration_write_key" else stripe_scopes
             PersonalAPIKey.objects.create(
                 label="Test Key", user=self.user, secure_value=hash_key_value(key_value), scopes=scopes
             )
             headers = {"HTTP_AUTHORIZATION": f"Bearer {key_value}"}
+            if caller == "sandbox_origin":
+                headers[f"HTTP_{SANDBOX_ORIGIN_HEADER.upper().replace('-', '_')}"] = "1"
 
         response = client.post(
             f"/api/environments/{self.team.pk}/integrations",
