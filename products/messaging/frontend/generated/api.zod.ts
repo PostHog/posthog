@@ -620,12 +620,12 @@ export const messagingProviderImportsCreateBodySettingsMaxOne = 64
 
 export const MessagingProviderImportsCreateBody = /* @__PURE__ */ zod.object({
     provider: zod
-        .enum(['customerio', 'resend', 'postmark', 'sendgrid', 'mailgun', 'mailchimp', 'loops'])
+        .enum(['customerio', 'resend', 'postmark', 'sendgrid', 'mailgun', 'mailchimp', 'loops', 'brevo'])
         .describe(
-            '\* `customerio` - Customer.io\n\* `resend` - Resend\n\* `postmark` - Postmark\n\* `sendgrid` - SendGrid\n\* `mailgun` - Mailgun\n\* `mailchimp` - Mailchimp\n\* `loops` - Loops'
+            '\* `customerio` - Customer.io\n\* `resend` - Resend\n\* `postmark` - Postmark\n\* `sendgrid` - SendGrid\n\* `mailgun` - Mailgun\n\* `mailchimp` - Mailchimp\n\* `loops` - Loops\n\* `brevo` - Brevo'
         )
         .describe(
-            'The provider to import from.\n\n\* `customerio` - Customer.io\n\* `resend` - Resend\n\* `postmark` - Postmark\n\* `sendgrid` - SendGrid\n\* `mailgun` - Mailgun\n\* `mailchimp` - Mailchimp\n\* `loops` - Loops'
+            'The provider to import from.\n\n\* `customerio` - Customer.io\n\* `resend` - Resend\n\* `postmark` - Postmark\n\* `sendgrid` - SendGrid\n\* `mailgun` - Mailgun\n\* `mailchimp` - Mailchimp\n\* `loops` - Loops\n\* `brevo` - Brevo'
         ),
     steps: zod
         .array(zod.string().max(messagingProviderImportsCreateBodyStepsItemMax))
@@ -638,7 +638,7 @@ export const MessagingProviderImportsCreateBody = /* @__PURE__ */ zod.object({
         .max(messagingProviderImportsCreateBodyApiKeyMax)
         .optional()
         .describe(
-            "The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. For Loops, an API key. PostHog deletes a Resend, Postmark, SendGrid, Mailgun, Mailchimp or Loops key when the run ends, so send it every time."
+            "The provider's API key. For Customer.io, an App API key: leave it out to reuse the stored key. For Resend, a full access key. For Postmark, a server token or the account token. For SendGrid, a key with read access to the selected steps. For Mailgun, an account key that can read suppressions. For Mailchimp, a Marketing API key ending in its data center, such as -us21. For Loops, an API key. PostHog deletes a Resend, Postmark, SendGrid, Mailgun, Mailchimp or Loops key when the run ends, so send it every time. Only someone signed in to PostHog or a personal API key can send a key. OAuth and other delegated tokens, such as an agent or MCP client uses, get a 400 and can only reuse a stored Customer.io key."
         ),
     settings: zod
         .record(zod.string(), zod.string().max(messagingProviderImportsCreateBodySettingsMaxOne))
@@ -661,17 +661,19 @@ export const messagingProviderImportsDomainSetupCheckCreateBodySettingsMaxOne = 
 
 export const MessagingProviderImportsDomainSetupCheckCreateBody = /* @__PURE__ */ zod.object({
     provider: zod
-        .enum(['customerio', 'resend', 'postmark', 'sendgrid', 'mailgun', 'mailchimp', 'loops'])
+        .enum(['customerio', 'resend', 'postmark', 'sendgrid', 'mailgun', 'mailchimp', 'loops', 'brevo'])
         .describe(
-            '\* `customerio` - Customer.io\n\* `resend` - Resend\n\* `postmark` - Postmark\n\* `sendgrid` - SendGrid\n\* `mailgun` - Mailgun\n\* `mailchimp` - Mailchimp\n\* `loops` - Loops'
+            '\* `customerio` - Customer.io\n\* `resend` - Resend\n\* `postmark` - Postmark\n\* `sendgrid` - SendGrid\n\* `mailgun` - Mailgun\n\* `mailchimp` - Mailchimp\n\* `loops` - Loops\n\* `brevo` - Brevo'
         )
         .describe(
-            'The provider to import from.\n\n\* `customerio` - Customer.io\n\* `resend` - Resend\n\* `postmark` - Postmark\n\* `sendgrid` - SendGrid\n\* `mailgun` - Mailgun\n\* `mailchimp` - Mailchimp\n\* `loops` - Loops'
+            'The provider to import from.\n\n\* `customerio` - Customer.io\n\* `resend` - Resend\n\* `postmark` - Postmark\n\* `sendgrid` - SendGrid\n\* `mailgun` - Mailgun\n\* `mailchimp` - Mailchimp\n\* `loops` - Loops\n\* `brevo` - Brevo'
         ),
     api_key: zod
         .string()
         .max(messagingProviderImportsDomainSetupCheckCreateBodyApiKeyMax)
-        .describe("The provider's API key, the same one you'd start the import with. It isn't stored."),
+        .describe(
+            "The provider's API key, the same one you'd start the import with. It isn't stored. Only a request from someone signed in to PostHog can send a key."
+        ),
     settings: zod
         .record(zod.string(), zod.string().max(messagingProviderImportsDomainSetupCheckCreateBodySettingsMaxOne))
         .optional()

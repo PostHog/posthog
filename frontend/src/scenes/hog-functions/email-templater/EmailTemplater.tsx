@@ -24,6 +24,7 @@ import {
     insertTemplateReference,
     templateReferenceForOption,
 } from 'lib/components/CyclotronJob/cyclotronJobTemplateSuggestionsLogic'
+import { emailPreviewDocument } from 'lib/components/EmailPreview/emailPreviewDocument'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { LemonField } from 'lib/lemon-ui/LemonField'
@@ -49,7 +50,6 @@ import { previewLinkTargetCustomJs } from './custom-tools/previewLinkTarget'
 import { unsubscribeLinkToolCustomJs } from './custom-tools/unsubscribeLinkTool'
 import { PREHEADER_FIELD, isHeaderFieldShown } from './emailHeaderFields'
 import { EmailHeaderRow } from './EmailHeaderRow'
-import { withInertLinks } from './emailPreviewHtml'
 import { EmailRecipientFields } from './EmailRecipientFields'
 import { sendingStoppedWarning } from './emailSenderFields'
 import { EmailSenderRow } from './EmailSenderRow'
@@ -863,7 +863,12 @@ function EmailBodyPreview({ html, text }: { html: string | undefined; text: stri
         )
     }
     return (
-        <iframe srcDoc={withInertLinks(html)} sandbox="" title="Email template preview" className="flex-1 min-h-80" />
+        <iframe
+            srcDoc={html && emailPreviewDocument(html)}
+            sandbox=""
+            title="Email template preview"
+            className="flex-1 min-h-80"
+        />
     )
 }
 
