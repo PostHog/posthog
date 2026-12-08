@@ -1005,6 +1005,12 @@ class SESProvider:
         except (ClientError, BotoCoreError) as e:
             if isinstance(e, ClientError):
                 _raise_if_domain_setup_denied(e, domain)
+                if e.response["Error"]["Code"] == "InvalidParameterValue":
+                    logger.warning("SES refused MAIL FROM subdomain for '%s'", domain, exc_info=e)
+                    raise exceptions.ValidationError(
+                        f"Our email provider refused {mail_from_subdomain}.{domain} as the MAIL FROM domain. "
+                        "Use a subdomain made of letters, digits and hyphens, such as feedback."
+                    ) from e
             logger.exception(f"SES API error updating MAIL FROM domain: {e}")
             raise
 

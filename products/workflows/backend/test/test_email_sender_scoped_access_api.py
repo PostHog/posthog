@@ -31,6 +31,7 @@ from products.workflows.backend.test.email_domain_api_test_case import (
     EmailDomainApiTestCase,
     email_domain_settings,
 )
+from products.workflows.backend.tests.fakes.faults import AwsFault
 from products.workflows.backend.tests.fakes.world import domain_connect_signing_key_pem
 
 SENDER = f"hello@{DOMAIN}"
@@ -455,6 +456,24 @@ class TestEmailSenderScopedAccess(EmailDomainApiTestCase):
             "This sender uses an email provider that cannot be updated. Create a new sender instead."
         )
         assert self.config() == config_before
+
+    @parameterized.expand(
+        [
+            ("blank_keeps_the_current_subdomain", "", None, status.HTTP_200_OK),
+            ("ses_rejects_the_subdomain", "bounce", AwsFault.INVALID_PARAMETER, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_mail_from_subdomain_ses_cannot_use_is_not_a_server_error(
+        self, _name: str, mail_from_subdomain: str, fault: AwsFault | None, expected_status: int
+    ) -> None:
+        if fault:
+            self.world.faults.inject("ses.set_identity_mail_from_domain", fault)
+
+        response = self.update_sender({"mail_from_subdomain": mail_from_subdomain}, **self.credentials("session"))
+
+        assert response.status_code == expected_status, response.json()
+        assert self.config()["mail_from_subdomain"] == "feedback"
+        assert self.mail_from_domain() == f"feedback.{DOMAIN}"
 
     @parameterized.expand(
         [

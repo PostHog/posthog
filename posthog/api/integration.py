@@ -479,6 +479,13 @@ class NativeEmailIntegrationSerializer(serializers.Serializer):
             raise serializers.ValidationError(f'"{value}" is not a valid choice.', code="invalid_choice")
         return value
 
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        # A blank subdomain would reach SES as ".<domain>", so treat it as omitted: create uses the default and
+        # update keeps the stored value.
+        if attrs.get("mail_from_subdomain") == "":
+            del attrs["mail_from_subdomain"]
+        return attrs
+
 
 class EmailSenderUpdateRequestSerializer(serializers.Serializer):
     config = NativeEmailIntegrationSerializer(
