@@ -679,6 +679,19 @@ WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRETS = get_list(
     )
 )
 
+# Scoped JWT keys for the transactional push route. Never the email key, so a holder of that key can't send a push.
+# Same rotation and fail-closed semantics; the dev/test value must match nodejs/src/cdp/config.ts.
+WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRETS = [
+    key
+    for key in get_list(
+        get_from_env(
+            "WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET",
+            "local-dev-workflows-transactional-push-jwt" if DEBUG or TEST else "",
+        )
+    )
+    if key
+]
+
 # Scoped JWT keys for the plugin server's Liquid validation route. Empty outside dev skips the check, and
 # tests leave it empty so a save makes no network call. The dev value must match the plugin server's default.
 CDP_LIQUID_VALIDATE_JWT_SECRETS = get_list(
