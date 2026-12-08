@@ -5151,9 +5151,9 @@ class TestCompareFlagFieldsLooseness(unittest.TestCase):
         self.assertEqual(diffs[0]["field"], expected_field)
 
     def test_blanked_filters_tolerance_is_opt_in(self) -> None:
-        # flags.json blanks an inactive flag's filters, so an entry still holding the full
-        # blob is not drift there. flags_with_cohorts.json shares this function and never
-        # blanks, so the same difference is real drift that a repair can settle.
+        # flags.json has two writers, so an entry still holding the full blob is not drift there.
+        # flags_with_cohorts.json shares this function and has one writer, so the same difference
+        # is real drift that a repair can settle.
         db_flag = _flag(active=False, filters={"groups": []})
         cached_flag = _flag(active=False, filters={"groups": [{"properties": [], "rollout_percentage": 100}]})
 

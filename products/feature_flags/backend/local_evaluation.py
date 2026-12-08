@@ -774,7 +774,7 @@ def _get_flags_response_for_local_evaluation_batch(teams: list[Team]) -> dict[in
                 **team_config_by_team_id.get(tid, CACHED_SETTING_DEFAULTS),
             )
             results[tid] = _apply_flag_dependency_transformation(response_data, flag_id_to_key)
-            # The dependency transform must read inactive flags' filters, so active flags' chains stay the same.
+            # Active flags' dependency chains follow inactive flags' filters, so blanking runs after the transform.
             _blank_inactive_filters(results[tid]["flags"])
         except SoftTimeLimitExceeded:
             raise
