@@ -3356,6 +3356,13 @@ class TestTransactionalEmailWorkflowAccess(APIBaseTest):
 
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
 
+    def test_a_body_that_is_not_an_object_is_a_validation_error(self, mock_post, _flag):
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/messaging_templates/{self.template.id}/", [], format="json"
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+
     def test_a_member_denied_the_workflow_cannot_send_code_under_its_template_key(self, mock_post, _flag):
         MessageTemplate.objects.filter(id=self.template.id).update(key="password-reset")
 

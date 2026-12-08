@@ -1702,6 +1702,7 @@ class MessageTemplatesViewSet(
         # field reads content the way validation will, including form fields such as `content.email.design`.
         if (
             template.transactional_hog_flow_id
+            and isinstance(request.data, Mapping)
             and cast(serializers.Serializer, serializer).fields["content"].get_value(request.data) is not empty
         ):
             self._require_workflow_editor(template.transactional_hog_flow_id)
