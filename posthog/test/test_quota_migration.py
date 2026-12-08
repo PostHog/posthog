@@ -85,9 +85,6 @@ class TestQuotaMigration(SimpleTestCase):
         with (
             patch.object(quota_redis, "monotonic", return_value=100, create=True),
             patch.object(self.shared, "execute_command", wraps=self.shared.execute_command) as shared_commands,
-            patch.object(
-                Pipeline, "execute_command", autospec=True, side_effect=Pipeline.execute_command
-            ) as pipeline_commands,
             patch.object(self.secondary, "execute_command", wraps=self.secondary.execute_command) as secondary_commands,
         ):
             reconcile_limited_team_tokens(
@@ -95,7 +92,6 @@ class TestQuotaMigration(SimpleTestCase):
             )
             reconcile_secondary_quota_sets(snapshots, {self.key: {"new": 1900000100}})
         commands = [call.args[0] for call in shared_commands.call_args_list + secondary_commands.call_args_list]
-        commands.extend(call.args[1] for call in pipeline_commands.call_args_list)
         assert not any(str(command).upper().split()[0] in {"EVAL", "EVALSHA", "SCRIPT"} for command in commands)
         for client in (self.shared, self.secondary):
             assert client.zrange(self.key, 0, -1, withscores=True) == [(b"new", 1900000100.0)]

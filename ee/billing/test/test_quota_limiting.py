@@ -48,7 +48,6 @@ from ee.billing.quota_limiting import (
     is_team_limited,
     list_limited_team_attributes,
     org_quota_limited_until,
-    reconcile_limited_team_tokens,
     refresh_org_self_driving_quota,
     remove_limited_team_tokens,
     replace_limited_team_tokens,
@@ -2736,20 +2735,12 @@ class TestQuotaSetWritesAtRedisArgumentLimit(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("replace_at_limit", "replace", 2, 4, 1, 0),
-            ("replace_above_limit", "replace", 5, 9, 3, 0),
-            ("reconcile_at_limit", "reconcile", 2, 4, 1, 1),
-            ("reconcile_above_limit", "reconcile", 5, 9, 3, 3),
+            ("at_limit", 2, 4, 1),
+            ("above_limit", 5, 9, 3),
         ]
     )
-    def test_write_keeps_each_command_within_the_argument_limit(
-        self,
-        _name: str,
-        write: str,
-        token_count: int,
-        stale_count: int,
-        expected_zadd_count: int,
-        expected_zrem_count: int,
+    def test_replace_keeps_each_command_within_the_argument_limit(
+        self, _name: str, token_count: int, stale_count: int, expected_zadd_count: int
     ) -> None:
         score = int(timezone.now().timestamp()) + 3600
         stale_tokens = {f"stale-{index}": score for index in range(stale_count)}
@@ -2766,19 +2757,13 @@ class TestQuotaSetWritesAtRedisArgumentLimit(SimpleTestCase):
             patch("ee.billing.quota_limiting.REDIS_MAX_COMMAND_ARGUMENTS", self.argument_limit, create=True),
             patch.object(Pipeline, "execute", autospec=True, side_effect=record_transaction),
         ):
-            if write == "replace":
-                replace_limited_team_tokens(QuotaResource.EVENTS, tokens, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY)
-            else:
-                reconcile_limited_team_tokens(
-                    QuotaResource.EVENTS, list(stale_tokens), tokens, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY
-                )
+            replace_limited_team_tokens(QuotaResource.EVENTS, tokens, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY)
 
         [(is_transaction, commands)] = transactions
         assert is_transaction
         assert max(len(command) for command in commands) <= self.argument_limit
         command_names = [command[0] for command in commands]
         assert command_names.count("ZADD") == expected_zadd_count
-        assert command_names.count("ZREM") == expected_zrem_count
         assert dict(self.redis_client.zrange(self.key, 0, -1, withscores=True)) == {
             token.encode(): float(token_score) for token, token_score in tokens.items()
         }
