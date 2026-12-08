@@ -82,11 +82,11 @@ class DestinationTestStep:
 
         try:
             result = await self._run_step()
-        except Exception:
+        except Exception as err:
             logger.warning(
                 "batch_exports.destination_test_step_failed",
                 step=self.name,
-                exc_info=True,
+                exception_type=type(err).__name__,
             )
             return DestinationTestStepResult(
                 status=Status.FAILED,
