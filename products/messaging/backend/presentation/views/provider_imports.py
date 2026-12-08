@@ -7,7 +7,7 @@ from django.db import models
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -20,6 +20,7 @@ from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
 from posthog.permissions import REQUIRED_LEVEL_ACTIONS, TeamMemberStrictManagementPermission, get_authenticator_scopes
 from posthog.scopes.checks import scopes_not_covered
+from posthog.token_bucket import Budget, consume_or_local
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
@@ -267,6 +268,19 @@ class ProviderUnavailable(APIException):
     default_code = "provider_unavailable"
 
 
+# The check lists every domain in the person's provider account inside the request, for up to 15 seconds. The import
+# window runs one check per key or step change, so a person never needs more than a few a minute.
+DOMAIN_CHECK_BUDGET = Budget(burst=10, per_hour=60)
+# Each worker's own limit while Redis is down.
+DOMAIN_CHECK_FALLBACK_BUDGET = Budget(burst=2, per_hour=60)
+
+
+class DomainCheckThrottled(Throttled):
+    default_detail = "This project checked its sending domains too many times."
+    extra_detail_singular = "Try again in {wait} second."
+    extra_detail_plural = "Try again in {wait} seconds."
+
+
 # Rejections the request causes on its own: a step or setting the provider lacks, a missing key, or a run already
 # going when the request starts. None of them reach the provider, so they cost the project nothing.
 _LOCAL_REJECTIONS = frozenset({"unknown_provider", "invalid_steps", "invalid_settings", "missing_credentials"})
@@ -479,10 +493,20 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def domain_setup_check(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         data = request.validated_data
         self._refuse_key_from_a_token(request, data["api_key"])
-        spend_person_key_check(request.user.id, self.team_id, _credential(request), "domain_check")
         self._require_project_access("editor")
-        if data["provider"] not in {provider.key for provider in self._providers()}:
+        spend_person_key_check(request.user.id, self.team_id, _credential(request), "domain_check")
+        provider = next((option for option in self._providers() if option.key == data["provider"]), None)
+        if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
+        if DOMAIN_SETUP_STEP not in {step.key for step in provider.steps}:
+            raise ValidationError(f"{provider.label} can't add sending domains.")
+        # After the access check, the default throttles and the step check, so a request they refuse spends none of the
+        # budget.
+        decision = consume_or_local(
+            f"email_import_domain_check_rate:{self.team_id}", DOMAIN_CHECK_BUDGET, fallback=DOMAIN_CHECK_FALLBACK_BUDGET
+        )
+        if not decision.allowed:
+            raise DomainCheckThrottled(decision.retry_after)
         try:
             with project_key_check(self.team_id, "domain_check", provider_not_reached=_provider_not_reached):
                 check = check_domain_setup(
