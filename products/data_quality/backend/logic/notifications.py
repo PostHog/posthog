@@ -12,6 +12,7 @@ import structlog
 
 from posthog.hogql.database.database import unentitled_system_tables
 
+from posthog.dataclasses import frozen
 from posthog.models import Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
@@ -239,7 +240,7 @@ def notify_materialization_blocked(
     """Tell the team a refresh was not published because its checks failed. Best-effort."""
     try:
         team = Team.objects.get(id=team_id)
-        references = _blocking_references(team_id, job_id)
+        reads = _blocking_reads(team_id, job_id)
         checks = "check" if blocking_failures == 1 else "checks"
         create_notification(
             NotificationData(
@@ -261,8 +262,9 @@ def notify_materialization_blocked(
                     team,
                     SubjectType.VIEW,
                     saved_query_id,
-                    executed_references=references or (),
-                    references_unknown=references is None,
+                    referenced_names=reads.names if reads is not None else None,
+                    executed_references=reads.references if reads is not None else (),
+                    references_unknown=reads is None,
                 ),
             )
         )
@@ -270,7 +272,13 @@ def notify_materialization_blocked(
         LOGGER.exception("Could not send a materialization-blocked notification", saved_query_id=saved_query_id)
 
 
-def _blocking_references(team_id: int, job_id: str) -> list[dict[str, str]] | None:
+@frozen
+class _BlockingReads:
+    references: list[dict[str, str]]
+    names: list[str]
+
+
+def _blocking_reads(team_id: int, job_id: str) -> _BlockingReads | None:
     """Every further subject the checks behind a blocked materialization read.
 
     The body's failure count aggregates those checks, so it is an oracle over everything they read,
@@ -285,11 +293,13 @@ def _blocking_references(team_id: int, job_id: str) -> list[dict[str, str]] | No
     belongs to. The suite is the one the blocked job triggered, so the references and the count come
     from the same batch, across every subject the batch covered.
 
-    None means the references are unknown: no suite is left, or a run did not record them.
+    ``names`` adds what each run's recorded config reads, because a run never pins a ``system.*``
+    table and that denial is matched by name. None means the reads are unknown: no suite is left,
+    or a run did not record them.
     """
     if not DataQualitySuiteRun.objects.for_team(team_id).filter(data_modeling_job_id=job_id).exists():
         return None
-    pinned_per_run = (
+    blocking_runs = (
         DataQualityCheckRun.objects.for_team(team_id)
         .filter(
             suite_run__data_modeling_job_id=job_id,
@@ -299,14 +309,16 @@ def _blocking_references(team_id: int, job_id: str) -> list[dict[str, str]] | No
             # count -- which over-filters rather than leaks.
             check_type__in=referencing_check_types(),
         )
-        .values_list("referenced_subjects", flat=True)
+        .values_list("check_type", "check_config", "referenced_subjects")
     )
     references: list[dict[str, str]] = []
-    for pinned in pinned_per_run:
-        if pinned is None:
+    names: set[str] = set()
+    for check_type, check_config, pinned in blocking_runs:
+        if pinned is None or check_config is None:
             return None
         references.extend(pinned)
-    return references
+        names.update(referenced_subject_names(team_id, check_type, check_config))
+    return _BlockingReads(references=references, names=sorted(names))
 
 
 def _body(check: DataQualityCheck, failed_row_count: int | None) -> str:
