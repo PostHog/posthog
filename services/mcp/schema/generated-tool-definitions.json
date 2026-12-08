@@ -5446,6 +5446,22 @@
             "readOnlyHint": true
         }
     },
+    "dashboards-v2-boards-list": {
+        "description": "List the project's dashboards v2 boards, one page at a time (at most 100 per page). Filter with `search` (title contains the text, case-insensitive) and `created_by` (comma-separated user UUIDs), and sort with `order`. Returns each board's uid, title, folder, tags, owner and when it was last saved and last viewed by the requesting user. The board document itself is not included.",
+        "category": "Dashboards",
+        "feature": "dashboards",
+        "summary": "List dashboards v2 boards",
+        "title": "List dashboards v2 boards",
+        "required_scopes": ["dashboard:read"],
+        "api_operations": ["GET /api/projects/{project_id}/dashboard_v2/boards/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "dashboard-v2-users"
+    },
     "data-catalog-certification-certify-execute": {
         "description": "Step 2 of 2 for certify source. Verifies the confirmation_hash from -prepare and the literal \"confirm\" string typed by the user, then performs the action. ONLY call this after the user has explicitly typed \"confirm\" in chat. Original action: Mark a table or view as certified (prefer this source), addressed by the certification id returned by data-catalog-certification-propose — create the proposal first if none exists. Requires human typed confirmation.",
         "category": "Data catalog",

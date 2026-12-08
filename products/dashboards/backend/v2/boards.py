@@ -9,15 +9,19 @@ from typing import Any
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db.models import F, OuterRef, Q, Subquery, TextField
+from django.db.models.functions import Cast
 
+from posthog.models.file_system.file_system_view_log import FileSystemViewLog
 from posthog.paging import Page, PageRequest
 
 from products.board_specs.backend.facade.api import folder_of, prepare, tags_of, title_of, upgrade
 from products.board_specs.backend.facade.contracts import BoardSpecInvalid
 from products.dashboards.backend.facade.contracts import (
+    BOARD_VIEW_TYPE,
     BoardDetail,
     BoardListAccess,
+    BoardListQuery,
     BoardNotFound,
     BoardReadOnly,
     BoardSummary,
@@ -90,8 +94,29 @@ def _visible(rows, access: BoardListAccess | None):
     return rows
 
 
-def list_boards(team_id: int, page: PageRequest, access: BoardListAccess | None) -> Page[BoardSummary]:
-    rows = _visible(_live(team_id).defer("spec").order_by("-last_modified_at"), access)
+def _ordered(rows, team_id: int, query: BoardListQuery):
+    order = query.order
+    field = order.value.lstrip("-")
+    descending = order.value.startswith("-")
+    if field == "last_viewed_at":
+        views = FileSystemViewLog.objects.filter(
+            team_id=team_id, user_id=query.viewer_id, type=BOARD_VIEW_TYPE, ref=Cast(OuterRef("id"), TextField())
+        )
+        rows = rows.annotate(last_viewed_at=Subquery(views.values("viewed_at")[:1]))
+    # Boards never viewed go last either way; id breaks ties so pages never repeat or skip a row.
+    key = F(field).desc(nulls_last=True) if descending else F(field).asc(nulls_last=True)
+    return rows.order_by(key, "-id")
+
+
+def list_boards(
+    team_id: int, page: PageRequest, access: BoardListAccess | None, query: BoardListQuery
+) -> Page[BoardSummary]:
+    rows = _live(team_id).defer("spec")
+    if query.search.strip():
+        rows = rows.filter(title__icontains=query.search.strip())
+    if query.created_by_uuids:
+        rows = rows.filter(created_by__uuid__in=query.created_by_uuids)
+    rows = _ordered(_visible(rows, access), team_id, query)
     count = rows.count()
     results = [BoardSummary(**_summary_fields(row)) for row in rows[page.offset : page.offset + page.limit]]
     return Page(results=results, count=count)

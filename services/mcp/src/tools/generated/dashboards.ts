@@ -918,6 +918,43 @@ const dashboardsGetAll = (): ToolBase<
     },
 })
 
+const DashboardsV2BoardsListSchema = () => {
+    const DashboardV2BoardsListQueryParams = orvalSchemas.DashboardV2BoardsListQueryParams()
+    return DashboardV2BoardsListQueryParams.extend({
+        limit: z.preprocess(castStringToInt, DashboardV2BoardsListQueryParams.shape['limit']).optional(),
+        offset: z.preprocess(castStringToInt, DashboardV2BoardsListQueryParams.shape['offset']).optional(),
+    })
+}
+
+const dashboardsV2BoardsList = (): ToolBase<
+    ReturnType<typeof DashboardsV2BoardsListSchema>,
+    WithPostHogUrl<Schemas.PaginatedBoardListItemList>
+> => ({
+    name: 'dashboards-v2-boards-list',
+    schema: DashboardsV2BoardsListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof DashboardsV2BoardsListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.PaginatedBoardListItemList>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/dashboard_v2/boards/`,
+            query: {
+                created_by: params.created_by,
+                limit: params.limit,
+                offset: params.offset,
+                order: params.order,
+                search: params.search,
+            },
+        })
+        const filtered = {
+            ...result,
+            results: (result.results ?? []).map((item: any) =>
+                omitResponseFields(item, ['created_by_id', 'last_modified_by_id', 'team_id'])
+            ),
+        } as typeof result
+        return await withPostHogUrl(context, filtered, '/dashboard')
+    },
+})
+
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'dashboard-create': dashboardCreate,
     'dashboard-create-tile': dashboardCreateTile,
@@ -938,4 +975,5 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'dashboard-widgets-run': dashboardWidgetsRun,
     'dashboards-bulk-delete': dashboardsBulkDelete,
     'dashboards-get-all': dashboardsGetAll,
+    'dashboards-v2-boards-list': dashboardsV2BoardsList,
 }
