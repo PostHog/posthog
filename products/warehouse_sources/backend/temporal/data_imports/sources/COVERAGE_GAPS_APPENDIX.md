@@ -9042,10 +9042,10 @@ Note: The X-Series docs are a ReadMe.io site with no downloadable OpenAPI; the e
 
 Re-audited 2026-11-19 against: <https://x-series-api.lightspeedhq.com/reference/listtags>
 
-- [ ] `Purchase orders (GET /purchase_orders; deliveries and line items via listpurchaseorderdeliveries, listpurchaseorderlineitems)` — supplier purchase orders, a different flow from consignments (medium)
-- [ ] `Tags (GET /tags)` — tag lookup for products and customers (medium)
-- [ ] `Product types (GET /product_types)` — lookup for the type on each product (medium)
-- [ ] `Price book products (GET /price_book_products)` — per-price-book product prices, needed to explain price differences on sales (medium)
+- [x] `Purchase orders (GET /purchase_orders; deliveries and line items via listpurchaseorderdeliveries, listpurchaseorderlineitems)` — supplier purchase orders, a different flow from consignments (medium)
+- [x] `Tags (GET /tags)` — tag lookup for products and customers (medium)
+- [ ] `Product types (GET /product_types)` — lookup for the type on each product (medium) Skipped: deprecated by the vendor in favour of product_categories, which is already synced.
+- [x] `Price book products (GET /price_book_products)` — per-price-book product prices, needed to explain price differences on sales (medium)
 - [ ] `Audit log events (GET /auditlog_events)` — who changed what, for change history (low)
 - [ ] `Variant attributes (GET /variant_attributes)` — lookup for variant option names on products (low)
 - [ ] `Channels (GET /channels)` — sales channel records (low)
