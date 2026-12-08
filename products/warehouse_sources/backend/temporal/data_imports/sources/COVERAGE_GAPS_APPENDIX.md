@@ -2257,11 +2257,11 @@ Re-audited 2026-11-19 against: <https://bloomerang-api-documentation.s3.us-west-
 
 - [x] `Users (GET /v2/users)` — resolve the UserId on tasks we sync and the staff behind fundraisers and audit trails (high)
 - [x] `Tributes (GET /v2/tributes)` — resolve the TributeId on transaction designations to report tribute and memorial giving (medium)
-- [ ] `Groups (GET /v2/groups)` — list constituent groups for segmenting donors (low)
+- [x] `Groups (GET /v2/groups)` — list constituent groups for segmenting donors (low)
 - [x] `Relationship roles (GET /v2/relationshiproles)` — role lookup for the relationship roles used by the relationships table (low)
 - [x] `Processors (GET /v2/processors)` — payment processor lookup for wallet items and recurring gifts (low)
-- [ ] `Wallet items (GET /v2/walletitems)` — stored payment methods per constituent, linked to a processor account (low)
-- [ ] `Email interests (GET /v2/emailInterests)` — lookup for email interest categories used in constituent communication settings (low)
+- [x] `Wallet items (GET /v2/walletitems)` — stored payment methods per constituent, linked to a processor account (low)
+- [x] `Email interests (GET /v2/emailInterests)` — lookup for email interest categories used in constituent communication settings (low)
 
 Note (2026-11-19): Parsed the OpenAPI file and listed every collection GET. Users, tributes, processors, relationship roles, wallet items, email interests and groups use skip/take paging and are not synced. Roles are already embedded in the relationships table, so that lookup is low value. Custom fields, designations and pledge payments are embedded or reachable through tables we sync, so I left them out. Walletitems may need a constituent filter.
 
@@ -2489,7 +2489,7 @@ Re-audited 2026-11-19 against <https://docs.browse.ai/api/llms.txt>: no new gaps
 
 ## Browserbase — **thin**
 
-Today (10): `agent_run_messages`, `agent_runs`, `agents`, `downloads`, `function_invocations`, `functions`, `project_usage`, `projects`, `session_logs`, `sessions`
+Today (13): `agent_run_messages`, `agent_runs`, `agents`, `downloads`, `function_build_logs`, `function_builds`, `function_invocations`, `functions`, `project_usage`, `projects`, `session_logs`, `session_replay_pages`, `sessions`
 
 Diffed against: <https://docs.browserbase.com/reference/api/openapi.v1.yaml>
 
@@ -2501,11 +2501,11 @@ Diffed against: <https://docs.browserbase.com/reference/api/openapi.v1.yaml>
 - [ ] `GET /v1/contexts` — lookup resolving the contextId (persistent browser profile) attached to sessions (medium). Skipped: the v1 spec has no list route, only `GET /v1/contexts/{id}`, and a per-session fetch would repeat the same context once for every session that uses it.
 - [x] `GET /v1/functions and GET /v1/functions/versions/{id}/invocations` — deployed function inventory plus per-invocation records for reliability and cost analysis (medium)
 - [x] `GET /v1/downloads` — artifacts produced by sessions, joinable to the session table (medium)
-- [ ] `GET /v1/sessions/{id}/replays and /v1/sessions/{id}/recording` — per-page replay metadata and timings for a session (low)
-- [ ] `GET /v1/functions/builds and /v1/functions/builds/{id}/logs` — build history and failure diagnostics for deployed functions (low)
-- [ ] `GET /v1/sessions/{id}/uploads` — files pushed into a session, completing the session artifact picture (low)
+- [x] `GET /v1/sessions/{id}/replays and /v1/sessions/{id}/recording` — per-page replay metadata and timings for a session (low). Built as `session_replay_pages`. The v1 spec has no `GET /v1/sessions/{id}/recording`; its replacement `recording/downloads` needs a POST to start and returns short-lived signed URLs, so it is not a table.
+- [x] `GET /v1/functions/builds and /v1/functions/builds/{id}/logs` — build history and failure diagnostics for deployed functions (low)
+- [ ] `GET /v1/sessions/{id}/uploads` — files pushed into a session, completing the session artifact picture (low). Skipped: the v1 spec has only `POST /v1/sessions/{id}/uploads`, which uploads a file; there is no route that lists uploads.
 
-Note: Fetched the official OpenAPI v1 spec (124KB, 38 paths). The agent platform (/v1/agents, /v1/agents/runs and run messages), per-project usage, per-session logs and downloads, functions and function invocations are now synced. What remains is function builds, session uploads and replays, and the contexts lookup, which has no list route. Every Browserbase endpoint is full refresh: the agent endpoints filter on creation time while the rows keep changing afterwards, and the downloads filter applies per session, so it saves no requests.
+Note: Fetched the official OpenAPI v1 spec (124KB, 38 paths). The agent platform (/v1/agents, /v1/agents/runs and run messages), per-project usage, per-session logs, downloads and replay pages, functions, function invocations, function builds and build logs are now synced. What remains is session uploads (POST only) and the contexts lookup, which has no list route. Every Browserbase endpoint is full refresh: the agent endpoints filter on creation time while the rows keep changing afterwards, and the downloads filter applies per session, so it saves no requests.
 
 ## BrowserUse — adequate
 
@@ -15508,10 +15508,10 @@ Re-audited 2026-11-19 against: <https://docs.x.com/x-ads-api/campaign-management
 - [ ] `Account history (GET /12/accounts/{account_id}/account_history)` — Skipped because X restricts this beta endpoint to allowlisted apps. It requires a separate request for each entity (high)
 - [x] `Promoted accounts (GET /12/accounts/{account_id}/promoted_accounts)` — X user accounts that line items promote (medium)
 - [x] `Accounts (GET /12/accounts)` — Name and time zone of the selected ad account (medium)
-- [ ] `Tweets (GET /12/accounts/{account_id}/tweets)` — Tweet text and metadata for promoted and organic tweets, resolves tweet ids on promoted_tweets (medium)
-- [ ] `Custom audiences (GET /12/accounts/{account_id}/custom_audiences)` — Audience definitions and sizes used for targeting (medium)
-- [ ] `Scheduled promoted tweets (GET /12/accounts/{account_id}/scheduled_promoted_tweets)` — Promoted tweets queued for later, a pending creative state (low)
-- [ ] `Tracking tags (GET /12/accounts/{account_id}/tracking_tags)` — Third party click and view trackers on creatives (low)
+- [x] `Tweets (GET /12/accounts/{account_id}/tweets)` — Tweet text and metadata for promoted and organic tweets, resolves tweet ids on promoted_tweets (medium)
+- [x] `Custom audiences (GET /12/accounts/{account_id}/custom_audiences)` — Audience definitions and sizes used for targeting (medium)
+- [x] `Scheduled promoted tweets (GET /12/accounts/{account_id}/scheduled_promoted_tweets)` — Promoted tweets queued for later, a pending creative state (low)
+- [x] `Tracking tags (GET /12/accounts/{account_id}/tracking_tags)` — Third party click and view trackers on creatives (low)
 - [ ] `Product catalogs and products (GET /12/product_catalogs; GET /12/product_catalogs/{product_catalog_id}/products)` — Dynamic product ad catalogs and items (low)
 - [ ] `Reach stats (GET /12/stats/accounts/{account_id}/reach/campaigns)` — Unique reach and average frequency per campaign, not in the standard metrics (low)
 
@@ -16343,7 +16343,7 @@ Today (8): `campaign_stats`, `campaigns`, `funding_instruments`, `lead_forms`, `
 
 Diffed against: <https://docs.x.com/x-ads-api/analytics.md>
 
-- [ ] `Tweets (GET /12/accounts/{account_id}/tweets)` — resolve tweet_id values on promoted tweets into ad text and creative content (high)
+- [x] `Tweets (GET /12/accounts/{account_id}/tweets)` — resolve tweet_id values on promoted tweets into ad text and creative content (high)
 - [ ] `Account media (GET /12/accounts/{account_id}/account_media)` — resolve account_media_id values on synced media creatives into media asset details (high)
 - [ ] `Promoted Tweet analytics (GET /12/stats/accounts/{account_id}, entity=PROMOTED_TWEET)` — compare individual ad performance within each line item (high)
 - [ ] `Segmented and historical analytics (POST /12/stats/jobs/accounts/{account_id}; GET /12/stats/jobs/accounts/{account_id})` — analyze performance by audience segment and recover historical data beyond the source backfill limit (high)
