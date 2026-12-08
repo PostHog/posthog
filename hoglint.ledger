@@ -6335,7 +6335,6 @@ removed:public-surface	surveys	products.session_replay.backend.models.session_re
 removed:public-surface	workflows	products.access_control.backend.property_access_control.get_non_writable_property_names	1
 reverse-accessor	posthog.models.comment.comment.Comment	products.conversations.backend.models.email_thread.EmailThreadMessage	comment	email_thread_message	1
 reverse-accessor	posthog.models.core_event.CoreEvent	products.marketing_analytics.backend.models.marketing_analytics_goal_mapping.MarketingAnalyticsGoalMapping	core_event	marketing_goal_mappings	1
-reverse-accessor	posthog.models.integration.model.Integration	products.session_replay.backend.models.session_recording_external_reference.SessionRecordingExternalReference	integration	external_references	1
 reverse-accessor	posthog.models.integration.model.Integration	products.slack_app.backend.models.SlackSettings	default_integration	slack_settings_as_default	1
 reverse-accessor	posthog.models.integration.model.Integration	products.slack_app.backend.models.SlackThreadTaskMapping	integration	slack_thread_task_mappings	1
 reverse-accessor	posthog.models.integration.model.Integration	products.slack_app.backend.models.SlackUserProfileCache	integration	slack_user_profile_cache	1
@@ -6405,12 +6404,6 @@ reverse-accessor	posthog.models.team.team.Team	products.pulse.backend.models.Bri
 reverse-accessor	posthog.models.team.team.Team	products.pulse.backend.models.Opportunity	team	opportunity_set	1
 reverse-accessor	posthog.models.team.team.Team	products.pulse.backend.models.ProductBrief	team	productbrief_set	1
 reverse-accessor	posthog.models.team.team.Team	products.pulse.backend.models.ResourceLink	team	resourcelink_set	1
-reverse-accessor	posthog.models.team.team.Team	products.session_replay.backend.models.exported_recording.ExportedRecording	team	exported_recordings	1
-reverse-accessor	posthog.models.team.team.Team	products.session_replay.backend.models.session_recording.SessionRecording	team	sessionrecording_set	1
-reverse-accessor	posthog.models.team.team.Team	products.session_replay.backend.models.session_recording_event.SessionRecordingEvent	team	sessionrecordingevent_set	1
-reverse-accessor	posthog.models.team.team.Team	products.session_replay.backend.models.session_recording_event.SessionRecordingViewed	team	sessionrecordingviewed_set	1
-reverse-accessor	posthog.models.team.team.Team	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	team	sessionrecordingplaylist_set	1
-reverse-accessor	posthog.models.team.team.Team	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylistViewed	team	sessionrecordingplaylistviewed_set	1
 reverse-accessor	posthog.models.team.team.Team	products.signals.backend.models.SignalProjectProfile	team	signal_project_profiles	1
 reverse-accessor	posthog.models.team.team.Team	products.signals.backend.models.SignalRepositoryAreaActivity	team	signal_repo_area_activities	1
 reverse-accessor	posthog.models.team.team.Team	products.signals.backend.models.SignalScoutConfig	team	signal_scout_configs	1
@@ -6505,11 +6498,6 @@ reverse-accessor	posthog.models.user.User	products.pulse.backend.models.Opportun
 reverse-accessor	posthog.models.user.User	products.pulse.backend.models.ProductBrief	created_by	productbrief_set	1
 reverse-accessor	posthog.models.user.User	products.pulse.backend.models.ResourceLink	created_by	resourcelink_set	1
 reverse-accessor	posthog.models.user.User	products.reminders.backend.models.reminder.Reminder	created_by	reminder_set	1
-reverse-accessor	posthog.models.user.User	products.session_replay.backend.models.exported_recording.ExportedRecording	created_by	exported_recordings	1
-reverse-accessor	posthog.models.user.User	products.session_replay.backend.models.session_recording_event.SessionRecordingViewed	user	sessionrecordingviewed_set	1
-reverse-accessor	posthog.models.user.User	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	created_by	sessionrecordingplaylist_set	1
-reverse-accessor	posthog.models.user.User	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	last_modified_by	modified_playlists	1
-reverse-accessor	posthog.models.user.User	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylistViewed	user	sessionrecordingplaylistviewed_set	1
 reverse-accessor	posthog.models.user.User	products.signals.backend.models.SignalUserAutonomyConfig	user	signal_autonomy_config	1
 reverse-accessor	posthog.models.user.User	products.slack_app.backend.models.SlackChannel	approved_by	approved_slack_channels	1
 reverse-accessor	posthog.models.user.User	products.surveys.backend.models.Survey	created_by	surveys	1
@@ -6552,7 +6540,6 @@ reverse-accessor	products.product_analytics.backend.models.insight.Insight	produ
 reverse-accessor	products.product_analytics.backend.models.insight.Insight	products.exports.backend.models.exported_asset.ExportedAsset	insight	exportedasset_set	1
 reverse-accessor	products.product_analytics.backend.models.insight.Insight	products.subscriptions.backend.models.subscription.Subscription	dashboard_export_insights	subscriptions_dashboard_export	1
 reverse-accessor	products.product_analytics.backend.models.insight.Insight	products.surveys.backend.models.Survey	linked_insight	surveys_linked_insight	1
-reverse-accessor	products.session_replay.backend.models.session_recording.SessionRecording	posthog.models.sharing_configuration.SharingConfiguration	recording	sharing_configurations	1
 reverse-accessor	products.signals.backend.models.SignalReport	products.tasks.backend.models.Task	signal_report	task	1
 reverse-accessor	products.surveys.backend.models.Survey	products.product_tours.backend.models.ProductTour	linked_surveys	product_tours	1
 reverse-accessor	products.tasks.backend.models.Task	products.signals.backend.models.SignalReportTask	task	signal_report_tasks	1
