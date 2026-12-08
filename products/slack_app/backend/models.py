@@ -116,6 +116,8 @@ class SlackUserProfileCache(UUIDModel):
     is_bot = models.BooleanField(default=False, db_default=False)
     # The IANA name from Slack, such as "Europe/Prague". Empty when Slack sent none.
     tz = models.CharField(max_length=64, blank=True, default="", db_default="")
+    # Null when Slack sent no value or the row predates this field.
+    is_email_confirmed = models.BooleanField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     # Null is treated as stale (rows predating this field).
