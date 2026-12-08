@@ -1096,7 +1096,7 @@ Note: Diffed against the upstream swagger spec (82 paths). PostHog's deployment_
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/argoproj/argo-cd/master/assets/swagger.json>
 
 - [x] `ApplicationSet events (GET /api/v1/applicationsets/{name}/events)` — Kubernetes events for each ApplicationSet, showing generator errors and app creation; fan-out like project_events (medium)
-- [ ] `Repository apps (GET /api/v1/repositories/{repo}/apps)` — deferred because Argo CD requires permission to create or update applications (low)
+- [ ] `Repository apps (GET /api/v1/repositories/{repo}/apps)` — deferred because Argo CD requires permission to create or update applications (low) Skipped: the server refuses tokens without application create or update permission, and each call clones the repo to discover apps; not a read-only table.
 - [x] `Application sync windows (GET /api/v1/applications/{name}/syncwindows)` — whether the windows allow a manual sync for each app, and which windows apply (low)
 
 Note (2026-11-19): Listed all GET routes in the current swagger (about 60) and diffed against the 13 tables. Existing appendix items are all built. Remaining routes are account, certificates, gpgkeys, repocreds, notifications, settings, session, logs and streams, which are config or ephemeral, so excluded. applicationsets/{name}/resource-tree and links routes were left out as low value.
@@ -7973,11 +7973,11 @@ Re-audited 2026-11-19 against: <https://github.com/intercom/Intercom-OpenAPI/blo
 
 - [x] `Calls (GET /calls)` — Phone call records with timing and outcome, for call volume and handling analysis next to conversations (high). Added as `calls` for sources pinned to 2.15 or later, full refresh (no timestamp filter).
 - [x] `Contact notes (GET /contacts/{contact_id}/notes)` — Internal notes teammates write on the contacts we sync, fanned out over contacts (medium). Added as `contact_notes`, fanned out over the contacts search, full refresh because a new note does not reliably move the contact's `updated_at`.
-- [ ] `Company notes (GET /companies/{company_id}/notes)` — Internal notes on the companies we sync, fanned out over companies (low)
+- [x] `Company notes (GET /companies/{company_id}/notes)` — Internal notes on the companies we sync, fanned out over companies (low). Added as `company_notes` for sources pinned to 2.15 or later, fanned out over the companies scroll like `company_segments`, full refresh.
 - [x] `Conversation handling events (GET /conversations/{id}/handling_events)` — Assignment, Fin and teammate handling history per conversation, fanned out over conversations (medium). Added as `conversation_handling_events` for sources pinned to 2.15 or later. The endpoint returns only teammate pause and resume events, not assignment or Fin history. Incremental on the parent's `updated_at`, like `conversation_hitl_events`.
-- [ ] `Brands (GET /brands)` — Workspace brands, a lookup for multi-brand setups (low)
-- [ ] `Away status reasons (GET /away_status_reasons)` — Lookup for the reasons an admin can set when away; admins carry away mode state (low)
-- [ ] `Office hours schedules (GET /office_hours_schedules; GET /office_hours_schedules/{id}/office_hours_exceptions)` — Support hours and exceptions, context for response and SLA metrics (low)
+- [x] `Brands (GET /brands)` — Workspace brands, a lookup for multi-brand setups (low). Added as `brands` for sources pinned to 2.15 or later, full refresh.
+- [x] `Away status reasons (GET /away_status_reasons)` — Lookup for the reasons an admin can set when away; admins carry away mode state (low). Added as `away_status_reasons` for sources pinned to 2.15 or later (the endpoint starts in 2.14, which the source does not support), full refresh.
+- [x] `Office hours schedules (GET /office_hours_schedules; GET /office_hours_schedules/{id}/office_hours_exceptions)` — Support hours and exceptions, context for response and SLA metrics (low). Added as `office_hours_schedules` and `office_hours_exceptions` (fanned out over the schedules) for sources pinned to 2.16 or later, full refresh.
 - [ ] `Internal articles (GET /internal_articles)` — Internal knowledge articles for teammates, separate from public articles (low)
 - [ ] `Article versions (GET /articles/{article_id}/versions)` — Edit history of the articles we sync, fanned out over articles (low)
 - [x] `Data connectors (GET /data_connectors)` — Definitions of external data connectors used by Fin and workflows (low). Added as `data_connectors` for sources pinned to 2.16 or later, full refresh (no timestamp filter).
@@ -9170,7 +9170,7 @@ Diffed against: <https://api.cloud.llamaindex.ai/api/openapi.json>
 
 ## Lob — gaps
 
-Today (16): `addresses`, `bank_accounts`, `billing_groups`, `booklets`, `campaigns`, `card_orders`, `cards`, `checks`, `letters`, `postcards`, `qr_code_analytics`, `self_mailers`, `snap_packs`, `template_versions`, `templates`, `uploads`
+Today (20): `addresses`, `bank_accounts`, `billing_groups`, `booklets`, `buckslip_orders`, `buckslips`, `campaigns`, `card_orders`, `cards`, `checks`, `informed_delivery_campaigns`, `letters`, `links`, `postcards`, `qr_code_analytics`, `self_mailers`, `snap_packs`, `template_versions`, `templates`, `uploads`
 
 Diffed against: <https://raw.githubusercontent.com/lob/lob-openapi/main/lob-api-public.yml>
 
@@ -9182,9 +9182,9 @@ Diffed against: <https://raw.githubusercontent.com/lob/lob-openapi/main/lob-api-
 - [x] `GET /booklets` — a first-class mailpiece type missing from the current set (medium). Added as `booklets` (incremental on `date_created`).
 - [x] `GET /cards and /cards/{card_id}/orders` — card inventory plus order line items (spend and quantity) (medium). Added `cards` and `card_orders` (full refresh, fan-out per card).
 - [x] `GET /templates/{tmpl_id}/versions` — template version lookup resolving the version id stamped on each mailpiece (medium). Added as `template_versions` (full refresh, fan-out per template).
-- [ ] `GET /links` — tracked link definitions that resolve click/scan attribution (medium)
-- [ ] `GET /buckslips and /buckslips/{buckslip_id}/orders` — buckslip inserts and their orders, same shape as cards (low)
-- [ ] `GET /informed_delivery_campaigns` — USPS Informed Delivery campaign records tied to mailpieces (low)
+- [x] `GET /links` — tracked link definitions that resolve click/scan attribution (medium). Added as `links` (full refresh: the list only accepts the `before`/`after` cursor).
+- [x] `GET /buckslips and /buckslips/{buckslip_id}/orders` — buckslip inserts and their orders, same shape as cards (low). Added `buckslips` and `buckslip_orders` (full refresh, fan-out per buckslip, off by default).
+- [x] `GET /informed_delivery_campaigns` — USPS Informed Delivery campaign records tied to mailpieces (low). Added as `informed_delivery_campaigns` (full refresh, off by default).
 
 ## Lodgify — adequate
 
@@ -13786,8 +13786,8 @@ Note: Parsed both official OpenAPI files, openapi.yaml for V1 and openapi-v2.yam
 
 Re-audited 2026-11-19 against: <https://sleekplan.com/docs/api/openapi-v2.yaml>
 
-- [ ] `Work items (GET /v2/work-items)` — Prioritised work items linked to feedback posts, with status, stage and vote totals; shows what was planned from feedback (medium)
-- [ ] `Work item activity (GET /v2/work-items/{number}/activities)` — Reports, decisions and changes per work item; fan-out over work items (low)
+- [x] `Work items (GET /v2/work-items)` — Prioritised work items linked to feedback posts, with status, stage and vote totals; shows what was planned from feedback (medium) → `WorkItems` (full refresh)
+- [x] `Work item activity (GET /v2/work-items/{number}/activities)` — Reports, decisions and changes per work item; fan-out over work items (low) → `WorkItemActivities` (full refresh, fan-out over `WorkItems`)
 
 Note (2026-11-19): Diffed the v2 and v1 OpenAPI files against the 10 tables. v1 post metadata is already listed as skipped. Work items are new in the v2 spec. The activities route pages with a before cursor and a limit of 100, and work items page with page and per_page. v2 features can answer HTTP 200 with a plan-gate body, as noted in settings.py.
 
@@ -15269,10 +15269,10 @@ Diffed against: <https://raw.githubusercontent.com/tremendous-rewards/tremendous
 - [x] `topups` — funding top-up transactions that explain balance movements (medium)
 - [x] `fields` — custom field definitions that decode the custom_fields carried on orders and rewards (medium)
 - [x] `organizations` — org roster for multi-org accounts; resolves the organization id on orders, members and invoices (medium)
-- [ ] `connected_organizations` — platform-partner child orgs, needed to attribute spend for resellers (medium)
-- [ ] `connected_organization_members` — member roster per connected org (low)
-- [ ] `fraud_reviews` — orders held for fraud review and their disposition (low)
-- [ ] `reports` — generated report inventory (low)
+- [x] `connected_organizations` — platform-partner child orgs, needed to attribute spend for resellers (medium)
+- [x] `connected_organization_members` — member roster per connected org (low)
+- [x] `fraud_reviews` — orders held for fraud review and their disposition (low)
+- [ ] `reports` — generated report inventory (low) Skipped: no list endpoint; reports are async export jobs created by POST and read by id.
 - [ ] `forex` — exchange rates used to convert multi-currency reward amounts (low)
 
 Note: developers.tremendous.com is a JS-rendered ReadMe site and the documented reference slugs now 404; the endpoint list was taken from Tremendous's own generated Python SDK (tremendous-rewards/tremendous-python), which enumerates every API path. Webhooks and organizations/create_api_key were excluded as plumbing.
@@ -15909,8 +15909,8 @@ Diffed against: <https://docs.vitally.io/en/collections/10410457-rest-api>
 - [x] `GET /resources/projectTemplates` — lookup resolving the template behind each Project we already sync (high)
 - [x] `GET /resources/meetings (and /resources/accounts/{id}/meetings)` — customer meeting activity records, a core engagement object with no equivalent today (high)
 - [x] `GET /resources/projectCategories` — lookup resolving the category grouping on project templates and projects (medium)
-- [ ] `GET /resources/surveys/{surveyId}/responses` — custom survey responses — analytical feedback data distinct from the NPS responses already synced (medium)
-- [ ] `GET /resources/customFields?model={model}` — custom trait definitions that give names and types to the opaque trait keys on accounts, users and custom objects (medium)
+- [ ] `GET /resources/surveys/{surveyId}/responses` — custom survey responses — analytical feedback data distinct from the NPS responses already synced (medium) Skipped: Vitally has no endpoint that lists surveys; a survey ID comes only from the app URL, so there is no parent to fan out from.
+- [x] `GET /resources/customFields?model={model}` — custom trait definitions that give names and types to the opaque trait keys on accounts, users and custom objects (medium)
 
 Note: The source already discovers per-custom-object instance tables dynamically at sync time (CUSTOM_OBJECT_SCHEMA_PREFIX in source.py calls /resources/customObjects/:id/instances), so the static Custom_Objects table is only the definitions and the real records are covered. Vitally has no OpenAPI spec; the resource list came from the 19-article REST API collection index, cross-checked by fetching each endpoint article for its exact path.
 

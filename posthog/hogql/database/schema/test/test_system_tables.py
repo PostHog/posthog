@@ -570,7 +570,7 @@ def _create_dashboard_v2_board(team: Team, label: str) -> str:
         "tabs": [{"id": "main", "title": "Main", "tiles": []}],
     }
     with team_scope(team.pk):
-        return str(dashboards_api.create_board(team.pk, user.pk, spec).id)
+        return str(dashboards_api.create_board(team.pk, user.pk, spec, can_access=lambda *_: True).id)
 
 
 def _create_dashboard_tile(team: Team, label: str) -> DashboardTile:

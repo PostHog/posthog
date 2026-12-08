@@ -8,6 +8,7 @@ import hashlib
 import collections
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from functools import partial
 from typing import Annotated, Any, ClassVar, Literal, NoReturn, Optional, Union, cast
 
 from django.conf import settings
@@ -2063,7 +2064,7 @@ def _viewable_cohort_ids(cohorts: list[Cohort], subject: Optional[Subject]) -> s
     return {cohort.pk for cohort, ok in zip(cohorts, viewable, strict=True) if ok}
 
 
-def _cohort_label(cohort: Cohort, viewable: bool) -> str:
+def cohort_label(cohort: Cohort, viewable: bool) -> str:
     # An error message names a cohort only when the member can view it.
     if viewable and cohort.name:
         return f"'{cohort.name}' (ID {cohort.pk})"
@@ -2103,7 +2104,7 @@ def _validate_referenced_cohorts(
             raise ValidationError(detail=detail, code="cohort_access_denied")
         if cohort.deleted and cohort.pk not in restored_with_it:
             # When check_view is set, the loop has already raised for a cohort the subject can't view.
-            label = _cohort_label(cohort, check_view or bool(_viewable_cohort_ids([cohort], subject)))
+            label = cohort_label(cohort, check_view or bool(_viewable_cohort_ids([cohort], subject)))
             detail = (
                 f"This cohort includes cohort {label}, which has been deleted. Restore that cohort first."
                 if restoring
@@ -2405,7 +2406,13 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             cohort.enqueue_calculation(initiating_user=request.user)
 
         if realtime_enabled and _realtime_targeting_enabled(self.context):
-            _turn_realtime_on_after_save(turn_realtime_on, cohort, request, self._user_access_control(), "create")
+            _turn_realtime_on_after_save(
+                partial(turn_realtime_on, notify_user_id=request.user.id),
+                cohort,
+                request,
+                self._user_access_control(),
+                "create",
+            )
 
         report_user_action(
             request.user,
@@ -3031,7 +3038,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             code="behavioral_cohort_found",
         )
 
-    def _validate_nested_cohort_behavioral_filters(self, prop: Any, flags: list[FeatureFlag]):
+    def _validate_nested_cohort_behavioral_filters(self, prop: Any, flags: list[FeatureFlag]) -> None:
         try:
             nested_cohort = Cohort.objects.get(
                 pk=prop.value, team__project_id=self.context["project_id"], deleted=False
@@ -3049,7 +3056,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             if any(p.type == "behavioral" for p in dependency_cohort.properties.flat):
                 # This check runs before _validate_cohort_references refuses a cohort the member can't view.
                 visible = _viewable_cohort_ids([dependency_cohort], request_subject(self.context["request"]))
-                label = _cohort_label(dependency_cohort, bool(visible))
+                label = cohort_label(dependency_cohort, bool(visible))
                 raise self._flag_lock_error(
                     flags,
                     f"It includes cohort {label}, which has event criteria, "
@@ -4256,7 +4263,12 @@ class CohortViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelVi
         if enabled:
             was_on = cohort.realtime_enabled
             try:
-                turn_realtime_on(cohort.team_id, cohort.pk, can_edit=_can_edit(self.user_access_control))
+                turn_realtime_on(
+                    cohort.team_id,
+                    cohort.pk,
+                    can_edit=_can_edit(self.user_access_control),
+                    notify_user_id=request.user.id,
+                )
                 if was_on:
                     retried = bool(prepare_again(cohort.team_id, cohort.pk))
             except RealtimeLimitReached as error:
