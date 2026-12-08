@@ -355,6 +355,11 @@ def playlist_recordings(
     )
 
 
+def add_recording_to_playlist(*, team_id: int, playlist: Playlist, session_id: str) -> None:
+    """Pin a recording to a saved playlist the caller read for this team."""
+    playlists.add_recording(team_id=team_id, playlist=playlist, session_id=session_id)
+
+
 def add_recordings_to_playlist(*, team_id: int, playlist: Playlist, session_ids: list[str]) -> int:
     """Pin recordings to a saved playlist, skipping any that fail. Returns how many were newly pinned."""
     return playlists.add_recordings(team_id=team_id, playlist=playlist, session_ids=session_ids)
