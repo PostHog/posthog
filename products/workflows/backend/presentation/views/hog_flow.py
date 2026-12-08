@@ -1594,9 +1594,7 @@ def _upstream_step_ids(edges: Any, step_id: str) -> set[str] | None:
     return upstream
 
 
-def _task_step_fingerprints(
-    actions: Any, edges: Any, variables: Any, *, producers: bool, overrides: Any = None
-) -> dict[str, TaskStepFingerprint]:
+def _task_step_fingerprints(actions: Any, edges: Any, variables: Any) -> dict[str, TaskStepFingerprint]:
     steps = sorted(
         (step for step in (actions if isinstance(actions, list) else []) if isinstance(step, dict)),
         key=lambda step: str(step.get("id")),
@@ -1607,13 +1605,10 @@ def _task_step_fingerprints(
         if isinstance(variable, dict)
     }
     values = {key: definition.get("default") or None for key, definition in definitions.items()}
-    if overrides is not None and not isinstance(overrides, dict):
-        raise TypeError("variable overrides must be a dict")
-    values.update(overrides or {})
     variable_values = tuple(values.items())
     result: dict[str, TaskStepFingerprint] = {}
     for task_id, inputs in _task_steps_by_action(steps).items():
-        upstream = _upstream_step_ids(edges, task_id) if producers else set()
+        upstream = _upstream_step_ids(edges, task_id)
         own_writes = [write for step in steps if str(step.get("id")) == task_id for write in _output_writes(step)]
         fed_writes = [
             write
@@ -1656,8 +1651,8 @@ def _task_step_authority_error(
     if owner_id is None or isinstance(user, SyntheticUser) or getattr(user, "id", None) != owner_id:
         return {
             first.field: (
-                "Only the workflow's creator can change a Create AI task step or workflow variables, "
-                "because the task runs as them. Ask them to make this change."
+                "Only the workflow's creator can change or live-test a Create AI task step, or change workflow "
+                "variables, because the task runs as them. Ask them to make this change."
             )
         }
     for task_id in sorted(changes):
@@ -1669,7 +1664,11 @@ def _task_step_authority_error(
         )
         missing = scopes_caller_lacks(request, ["task:write", *resolve_scopes(access, include_internal_scopes=False)])
         if missing:
-            return {change.field: f"Adding or changing a Create AI task step needs a key with the {missing[0]} scope."}
+            return {
+                change.field: (
+                    f"Adding, changing, or live-testing a Create AI task step needs a key with the {missing[0]} scope."
+                )
+            }
     return None
 
 
@@ -4978,11 +4977,8 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
                         actions,
                         data.get("edges", stored.edges if stored else []),
                         data.get("variables", stored.variables if stored else None),
-                        producers=True,
                     ),
-                    _task_step_fingerprints(stored.actions, stored.edges, stored.variables, producers=True)
-                    if stored
-                    else {},
+                    _task_step_fingerprints(stored.actions, stored.edges, stored.variables) if stored else {},
                 ),
             )
         ):
@@ -5657,12 +5653,6 @@ class HogFlowInvocationSerializer(serializers.Serializer):
                 "globals.event is required for every trigger type: an object like {event, distinct_id, properties}. "
                 "For an event trigger, use an event that matches the trigger filters.",
                 code="missing_event",
-            )
-        variables = value.get("variables")
-        if variables is not None and not isinstance(variables, dict):
-            raise serializers.ValidationError(
-                "globals.variables must be an object.",
-                code="invalid_variables",
             )
         return value
 
@@ -8382,24 +8372,17 @@ class HogFlowViewSet(
             if hog_flow is None:
                 self._require_project_wide_editor_access_to_test_unsaved_workflows()
             self._require_replay_vision_caller_access(request, actions)
-            tested_step = payload.get("current_action_id") or ""
-            task_changes = _task_step_changes(
-                _task_step_fingerprints(
-                    actions,
-                    None,
-                    configuration["variables"]
-                    if "variables" in configuration
-                    else (hog_flow.variables if hog_flow else None),
-                    producers=False,
-                    overrides=payload["globals"].get("variables"),
-                ),
-                _task_step_fingerprints(hog_flow.actions, None, hog_flow.variables, producers=False)
-                if hog_flow
-                else {},
-            )
-            if tested_step in task_changes and (
+            tested_tasks = [
+                AffectedTaskStep(field="actions", inputs=inputs)
+                for step in actions or []
+                if isinstance(step, dict) and step.get("id") == payload.get("current_action_id")
+                for inputs in _task_steps_by_action([step]).values()
+            ]
+            if tested_tasks and (
                 task_error := _task_step_authority_error(
-                    request, _workflow_owner_id(hog_flow, request), {tested_step: task_changes[tested_step]}
+                    request,
+                    _workflow_owner_id(hog_flow, request),
+                    {str(index): task for index, task in enumerate(tested_tasks)},
                 )
             ):
                 raise exceptions.ValidationError(task_error)

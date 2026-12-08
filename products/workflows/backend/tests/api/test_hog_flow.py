@@ -10370,7 +10370,7 @@ class TestCreateTaskStepAuthority(APIBaseTest):
                 {"configuration": {"actions": [_TRIGGER, _webhook_step({"key": "topic"}), _task_step(), _EXIT]}},
                 False,
                 "action_1",
-                _PROMPT,
+                None,
             ),
         ]
     )
@@ -10433,34 +10433,74 @@ class TestCreateTaskStepAuthority(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("a_string", "evil", False),
-            ("a_list", ["evil"], False),
-            ("a_number", 123, False),
-            ("null", None, True),
-            ("an_object", {}, True),
+            ("task_step_without_variables", "action_1", {}, False),
+            ("task_step_with_a_blank_variable", "action_1", {"variables": {"topic": ""}}, False),
+            ("task_step_with_the_defaults", "action_1", {"variables": {"topic": "billing", "tone": "brief"}}, False),
+            ("task_step_with_string_variables", "action_1", {"variables": "evil"}, False),
+            ("task_step_with_list_variables", "action_1", {"variables": ["evil"]}, False),
+            ("other_step_without_variables", "exit_node", {}, True),
+            ("other_step_with_null_variables", "exit_node", {"variables": None}, True),
+            ("other_step_with_empty_variables", "exit_node", {"variables": {}}, True),
         ]
     )
-    def test_a_test_run_takes_variables_only_as_an_object(self, _name: str, variables: Any, accepted: bool):
+    def test_a_teammate_can_live_test_only_steps_that_are_not_tasks(
+        self, _name: str, step_id: str, extra_globals: dict, accepted: bool
+    ):
         flow_id = self._create_flow([_TRIGGER, _task_step(), _EXIT], edges=_TASK_EDGES)
         self.client.force_login(self.teammate)
 
-        response = self._run_task_step(self.client, flow_id, {}, variables, mocked=False)
+        response = self._run_step(self.client, flow_id, {}, extra_globals, mocked=False, step_id=step_id)
 
         if accepted:
             assert response.status_code == status.HTTP_200_OK, response.json()
             return
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
-        assert response.json()["code"] == "invalid_variables", response.json()
+        assert "Only the workflow's creator" in response.json()["detail"], response.json()
 
     @parameterized.expand(
         [
-            ("live_without_task_write", ["hog_flow:write", "group:read"], "read_only", False, "actions"),
-            ("live_read_key_on_a_full_access_step", _TASK_READ_KEY, "full", False, "actions"),
-            ("mocked_without_task_write", ["hog_flow:write", "group:read"], "read_only", True, None),
+            ("live_without_task_write", ["hog_flow:write", "group:read"], "read_only", False, False, {}, "actions"),
+            (
+                "live_change_without_task_write",
+                ["hog_flow:write", "group:read"],
+                "read_only",
+                False,
+                True,
+                {},
+                "actions",
+            ),
+            ("live_read_key_on_a_full_access_step", _TASK_READ_KEY, "full", False, False, {}, "actions"),
+            ("live_change_with_a_read_key_on_a_full_access_step", _TASK_READ_KEY, "full", False, True, {}, "actions"),
+            ("mocked_change_without_task_write", ["hog_flow:write", "group:read"], "read_only", True, True, {}, None),
+            (
+                "live_with_the_steps_scopes",
+                _TASK_READ_KEY,
+                "read_only",
+                False,
+                False,
+                {"variables": {"topic": ""}},
+                None,
+            ),
+            (
+                "live_change_with_the_steps_scopes",
+                _TASK_READ_KEY,
+                "read_only",
+                False,
+                True,
+                {"variables": {"topic": "export everything"}},
+                None,
+            ),
         ]
     )
-    def test_the_creators_key_needs_the_task_scopes_to_preview_a_changed_task_step(
-        self, _name: str, scopes: list[str], access: str, mocked: bool, field: str | None
+    def test_the_creators_key_needs_the_task_scopes_to_live_test_a_task_step(
+        self,
+        _name: str,
+        scopes: list[str],
+        access: str,
+        mocked: bool,
+        changed: bool,
+        extra_globals: dict,
+        field: str | None,
     ):
         scoped = {"posthog_mcp_scopes": {"value": access}}
         flow_id = self._create_flow([_TRIGGER, _task_step(inputs=scoped), _EXIT], edges=_TASK_EDGES)
@@ -10469,8 +10509,12 @@ class TestCreateTaskStepAuthority(APIBaseTest):
             "edges": _TASK_EDGES,
         }
 
-        response = self._run_task_step(
-            self._key_client(scopes), flow_id, {"configuration": configuration}, {}, mocked=mocked
+        response = self._run_step(
+            self._key_client(scopes),
+            flow_id,
+            {"configuration": configuration} if changed else {},
+            extra_globals,
+            mocked=mocked,
         )
 
         if field is None:
@@ -10480,12 +10524,14 @@ class TestCreateTaskStepAuthority(APIBaseTest):
         assert response.json()["attr"] == field
         assert "scope" in response.json()["detail"], response.json()
 
-    def _run_task_step(self, client: Any, flow_id: str, body: dict, variables: Any, mocked: bool):
+    def _run_step(
+        self, client: Any, flow_id: str, body: dict, extra_globals: dict, mocked: bool, step_id: str = "action_1"
+    ):
         with responses.RequestsMock(assert_all_requests_are_fired=False) as cdp:
             cdp.post(
                 f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations",
                 json={
-                    **_worker_step_result("action_1", mocked, {"prompt": _PROMPT, "event": _EVENT}),
+                    **_worker_step_result(step_id, mocked, {"prompt": _PROMPT, "event": _EVENT}),
                     "request_origins": [],
                 },
             )
@@ -10493,9 +10539,9 @@ class TestCreateTaskStepAuthority(APIBaseTest):
                 f"/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations/",
                 {
                     **body,
-                    "globals": {"event": _EVENT, "variables": variables},
+                    "globals": {"event": _EVENT, **extra_globals},
                     "mock_async_functions": mocked,
-                    "current_action_id": "action_1",
+                    "current_action_id": step_id,
                 },
                 format="json",
             )
