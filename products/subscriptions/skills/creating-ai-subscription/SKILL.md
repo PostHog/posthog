@@ -122,6 +122,15 @@ returns). Build it in three steps:
    to one specific Slack integration so reconnections elsewhere don't accidentally
    re-route deliveries.
 
+## Fixed report templates
+
+When a prompt gives the exact report layout with gaps for numbers, such as `Signups: {total}`, the first delivery turns that layout into a template, and every later delivery fills the gaps in code without rewriting the text.
+Write each templated line exactly as it should appear, one number or short value per gap.
+Say how many decimal places a number needs, such as "two decimal places", because trailing zeros are otherwise dropped.
+A gap that asks for prose, such as "one line on what changed", is not filled in code, so the whole report falls back to the model.
+A gap can be written as `{total}`, `<total>`, `[N]`, `___`, or `XX`.
+When a template fails in a way that would repeat, such as too many gaps or a query that returns several rows, later deliveries use the model until the prompt is edited.
+
 ## Slack report formatting
 
 Prompt subscriptions send report Markdown in a Slack `markdown` block. Slack reads a table row only when the row starts on its own line. A pipe-separated table written as one line appears as plain text.

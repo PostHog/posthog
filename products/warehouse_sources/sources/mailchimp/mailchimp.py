@@ -458,6 +458,7 @@ def _iter_pages(
     page_size: int,
     extra_params: dict[str, str],
     start_offset: int = 0,
+    tolerate_trailing_400: bool = False,
 ) -> Iterator[tuple[int, list[dict[str, Any]]]]:
     """Yield ``(offset, records)`` for one Mailchimp collection endpoint.
 
@@ -473,7 +474,22 @@ def _iter_pages(
         if pagination == "offset":
             params["offset"] = offset
 
-        response = _get_with_retry(session, f"{base_url}{path}", params=params, timeout=REQUEST_TIMEOUT_SECONDS)
+        try:
+            response = _get_with_retry(session, f"{base_url}{path}", params=params, timeout=REQUEST_TIMEOUT_SECONDS)
+        except HTTPError as e:
+            # A walk filtered by a `since_*` param reports `total_items` for more pages than it can
+            # actually serve, so a later page of an otherwise-succeeding walk 400s once Mailchimp's
+            # usable range for that filter runs out. The first page of a walk never hits this, so a
+            # genuinely malformed request still raises there. Treat the rest like reaching the end.
+            if (
+                tolerate_trailing_400
+                and pagination == "offset"
+                and offset > start_offset
+                and e.response is not None
+                and e.response.status_code == 400
+            ):
+                return
+            raise
 
         data = response.json()
         records = data.get(data_selector) or []
@@ -604,6 +620,7 @@ def _fetch_endpoint_rows(
         config.page_size,
         extra_params,
         start_offset,
+        tolerate_trailing_400=bool(extra_params),
     ):
         if config.pagination == "offset":
             # Checkpoint the page we are about to yield, matching the contacts path: a resume
