@@ -9,7 +9,9 @@ from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
 from posthog.models.user import User
 from posthog.personal_api_key_minting import mint_personal_api_key
+from posthog.test.authentication_checks import covers_authentication
 
+from ee.partners.stripe.api.provisioning.authentication import StripeRevokingBearerAuthentication
 from ee.partners.stripe.api.provisioning.core import maybe_create_provisioned_pat
 from ee.partners.stripe.api.provisioning.test.base import BASE_PATH, StripeProvisioningTestBase
 
@@ -110,6 +112,7 @@ class TestRemoveAndRotate(StripeProvisioningTestBase):
         )
         assert actor_per_organization == {self.organization.id: self.user.id, other_organization.id: None}
 
+    @covers_authentication(StripeRevokingBearerAuthentication)
     def test_remove_works_after_the_account_enrolls_2fa(self):
         token = self._get_bearer_token()
         assert (
