@@ -184,6 +184,33 @@ describe('action.conditional_branch', () => {
         })
     })
 
+    it('logs a condition that could not be evaluated and moves on to the next one', async () => {
+        action.config.conditions = [
+            { filters: { bytecode: 'not-a-program', properties: [{ key: '$browser', type: 'event', value: 'x' }] } },
+            { filters: HOG_FILTERS_EXAMPLES.no_filters.filters },
+        ]
+        const repository: CohortMembershipRepository = {
+            getMemberCohortIds: () => Promise.resolve([]),
+            getCohortMembership: () => Promise.resolve(null),
+        }
+
+        const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation)
+
+        const result = await new ConditionalBranchHandler(repository).execute({
+            invocation,
+            action,
+            result: invocationResult,
+        })
+
+        expect(result.nextAction).toEqual(findActionById(invocation.hogFlow, 'condition_2'))
+        expect(invocationResult.logs).toEqual([
+            expect.objectContaining({
+                level: 'warn',
+                message: expect.stringContaining('Condition 1 could not be evaluated, so it did not match'),
+            }),
+        ])
+    })
+
     describe('cohort membership conditions', () => {
         const COHORT_ID = 42
 
