@@ -165,13 +165,15 @@ export class DeliveryFence {
     ): Promise<FencedSend> {
         const messageId = messageIdOf(invocation)
         let called = false
+        let sent: SesSendOutcome | undefined
         let result: DeliveryResult
         try {
             result = await delivery.deliverOnce(
                 { messageId, teamId: invocation.teamId, job: jobOf(invocation) },
-                (_deadline, attemptToken) => {
+                async (_deadline, attemptToken) => {
                     called = true
-                    return call(attemptToken, null)
+                    sent = await call(attemptToken, null)
+                    return sent
                 }
             )
         } catch (error) {
@@ -184,8 +186,8 @@ export class DeliveryFence {
         }
         const label = resultLabelOf(result)
         deliveryFenceTotal.inc({ mode: 'shadow', result: label })
-        if (result.kind === 'attempted') {
-            return { kind: 'outcome', outcome: result.outcome }
+        if (sent) {
+            return { kind: 'outcome', outcome: sent }
         }
         logResult('warn', 'shadow', invocation, messageId, label)
         return { kind: 'outcome', outcome: await call(null, null) }

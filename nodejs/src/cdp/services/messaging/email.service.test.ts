@@ -270,7 +270,7 @@ describe('EmailService', () => {
             attachmentStore?: AttachmentStore
             teamConfigDb?: PostgresRouter
             emailStatusService?: EmailStatusService
-            messageDelivery?: MessageDelivery
+            messageDelivery?: Pick<MessageDelivery, 'deliverOnce'>
         } = {}
     ): EmailService =>
         new EmailService(
@@ -2058,11 +2058,11 @@ describe('EmailService', () => {
                 const retry = await sender.executeSendEmail(throttled.invocation)
 
                 expect({
-                    throttled: [throttled.finished, throttled.invocation.queueMetadata?.delivery?.retries],
+                    throttled: throttled.finished,
                     retry: [retry.finished, retry.error],
                     sent: ses.sent.length,
                     row: (await rowOf(invocation.id))?.state,
-                }).toEqual({ throttled: [false, 0], retry: [true, undefined], sent: 1, row: 'sent' })
+                }).toEqual({ throttled: false, retry: [true, undefined], sent: 1, row: 'sent' })
             })
 
             it('waits for another attempt that still runs, without a send', async () => {
@@ -2074,32 +2074,53 @@ describe('EmailService', () => {
                 expect({
                     finished: result.finished,
                     later: result.invocation.queueScheduledAt!.toMillis() > Date.now() + 59 * 60 * 1000,
-                    retries: result.invocation.queueMetadata?.delivery?.retries,
                     metrics: result.metrics,
                     sent: ses.sent.length,
                     counted: (await fenceCount('enforce', 'in_flight')) - before,
-                }).toEqual({ finished: false, later: true, retries: 1, metrics: [], sent: 0, counted: 1 })
+                }).toEqual({ finished: false, later: true, metrics: [], sent: 0, counted: 1 })
             })
 
             it('stops without a send once a held email runs out of retries', async () => {
                 await insertRow('attempt_started', `NOW() + interval '1 hour'`)
-                invocation.queueMetadata = {
-                    ...invocation.queueMetadata,
-                    delivery: {
-                        messageId: invocation.id,
-                        retries: MAX_DELIVERY_RETRIES,
-                        uncalledTokens: [],
-                        unsentTokens: [],
+                const sender = recording('enforce')
+
+                let result = await sender.executeSendEmail(invocation)
+                let runs = 1
+                while (!result.finished && runs < 20) {
+                    result = await sender.executeSendEmail(result.invocation)
+                    runs++
+                }
+
+                expect({ finished: result.finished, error: result.error, runs, sent: ses.sent.length }).toEqual({
+                    finished: true,
+                    error: 'Another attempt of this email is still running, and it ran out of retries, so it was not sent',
+                    runs: MAX_DELIVERY_RETRIES + 1,
+                    sent: 0,
+                })
+            })
+
+            it('reports what SES answered in shadow mode, even when the record reads the send as reconciled', async () => {
+                const sesFailure = {
+                    acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' },
+                }
+                ses.failOnce(sesFailure)
+                const unfenced = await createService().executeSendEmail(invocation)
+                ses.failOnce(sesFailure)
+                const reconciling: Pick<MessageDelivery, 'deliverOnce'> = {
+                    deliverOnce: async (_attempt, call) => {
+                        await call(AbortSignal.timeout(10_000), randomUUID())
+                        return { kind: 'attempted', outcome: { kind: 'accepted', messageId: 'ses-from-a-notice' } }
                     },
                 }
 
-                const result = await recording('enforce').executeSendEmail(invocation)
+                const shadowed = await createService(
+                    { deliveryShadowTeams: `${team.id}` },
+                    {},
+                    { messageDelivery: reconciling }
+                ).executeSendEmail(invocation)
 
-                expect({ finished: result.finished, error: result.error, sent: ses.sent.length }).toEqual({
-                    finished: true,
-                    error: 'Another attempt of this email is still running, and it ran out of retries, so it was not sent',
-                    sent: 0,
-                })
+                expect([shadowed.finished, shadowed.error]).toEqual([unfenced.finished, unfenced.error])
+                expect(shadowed.error).toBeDefined()
             })
 
             it.each<[string, () => Promise<unknown>, string]>([
