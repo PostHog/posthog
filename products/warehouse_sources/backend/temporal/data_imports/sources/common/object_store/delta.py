@@ -88,6 +88,12 @@ class _FooterSizes:
     largest_row_group_rows: int
 
 
+def _is_kept(path_in_schema: str, columns: frozenset[str]) -> bool:
+    # Parquet joins a nested field's path with dots, and a top-level name can hold dots too, so
+    # "a.b" is either column "a.b" or field "b" of column "a". Either match counts the chunk.
+    return any(path_in_schema == column or path_in_schema.startswith(f"{column}.") for column in columns)
+
+
 def _footer_sizes(fragment: ds.FileFragment, columns: frozenset[str]) -> _FooterSizes:
     """Sizes from the Parquet footer, which the scan reads and caches anyway."""
     if not isinstance(fragment, ds.ParquetFileFragment):
@@ -104,7 +110,7 @@ def _footer_sizes(fragment: ds.FileFragment, columns: frozenset[str]) -> _Footer
         projected_bytes = sum(
             row_group.column(column).total_uncompressed_size
             for column in range(row_group.num_columns)
-            if row_group.column(column).path_in_schema.split(".")[0] in columns
+            if _is_kept(row_group.column(column).path_in_schema, columns)
         )
         row_bytes = max(row_bytes, projected_bytes / row_group.num_rows)
     return _FooterSizes(row_bytes=row_bytes, largest_row_group_rows=largest_row_group_rows)

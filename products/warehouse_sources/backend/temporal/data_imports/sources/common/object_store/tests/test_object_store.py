@@ -20,6 +20,7 @@ import boto3
 import pyarrow as pa
 import structlog
 import pyarrow.fs as pa_fs
+import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 from botocore.awsrequest import AWSResponse
@@ -1033,6 +1034,23 @@ class TestReadTable:
 
         assert {tuple(table.column_names) for table in tables} == {("id",)}
         assert max(table.num_rows for table in tables) == 150
+
+    @pytest.mark.parametrize(
+        "_name, column",
+        [
+            ("plain_column", "body"),
+            # Parquet joins a nested field's path with dots, so a dotted top-level name looks nested.
+            ("dotted_column", "notes.body"),
+        ],
+    )
+    def test_the_footer_counts_every_column_the_read_keeps(self, _name: str, column: str, tmp_path: Path) -> None:
+        path = tmp_path / "notes.parquet"
+        pq.write_table(pa.table({"id": list(range(10)), column: ["x" * 20_000] * 10}), path, use_dictionary=False)
+        fragment = next(iter(ds.dataset(str(path), format="parquet").get_fragments()))
+
+        sizes = delta._footer_sizes(fragment, frozenset({"id", column}))
+
+        assert sizes.row_bytes > 20_000
 
     def test_a_row_group_is_read_in_a_bounded_number_of_batches(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
