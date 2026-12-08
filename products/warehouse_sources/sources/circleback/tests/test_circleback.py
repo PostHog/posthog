@@ -69,3 +69,21 @@ class TestCirclebackSource:
         assert result.params("ownership")[0] == "All"
         assert result.paths[1:] == ["/api/meeting/mtg_gone/transcript", "/api/meeting/mtg_b/transcript"]
         assert result.rows == [{"speaker": "Speaker one", "text": "Hello.", "timestamp": 1.5, "meeting_id": "mtg_b"}]
+
+    def test_calendar_events_request_ascending_start_time_and_follow_the_link_cursor(self) -> None:
+        result = _driver().run(
+            "calendar_events",
+            [
+                ScriptedResponse(
+                    json=[{"id": "evt_a", "startTime": "2026-12-03T09:00:00.000Z"}],
+                    headers=_next_link("/calendar/events?sortDirection=ascending&cursor=c1"),
+                ),
+                ScriptedResponse(json=[{"id": "evt_b", "startTime": "2026-12-03T11:00:00.000Z"}]),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/api/calendar/events", "/api/calendar/events"]
+        assert result.params("sortDirection") == ["ascending", "ascending"]
+        assert result.params("cursor") == [None, "c1"]
+        assert [row["id"] for row in result.rows] == ["evt_a", "evt_b"]

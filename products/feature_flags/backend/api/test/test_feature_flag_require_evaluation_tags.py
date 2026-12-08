@@ -1,8 +1,11 @@
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from parameterized import parameterized
 from rest_framework import status
+from rest_framework.test import APIRequestFactory
 
+from products.feature_flags.backend.facade.api import set_flag_active
 from products.feature_flags.backend.models.evaluation_context import EvaluationContext, FeatureFlagEvaluationContext
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
@@ -57,8 +60,8 @@ class TestFeatureFlagRequireEvaluationTags(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("evaluation context is required", str(response.content))
 
-    def test_create_flag_with_empty_tags_when_required(self):
-        """Test creating a flag with empty evaluation tags when requirement is enabled should fail"""
+    @parameterized.expand([("empty_list", []), ("blank_names", ["   ", ""])])
+    def test_create_flag_with_empty_tags_when_required(self, _name, evaluation_contexts):
         self.team.require_evaluation_contexts = True
         self.team.save()
 
@@ -67,7 +70,7 @@ class TestFeatureFlagRequireEvaluationTags(APIBaseTest):
             {
                 "key": "test-flag-empty",
                 "name": "Test Flag Empty",
-                "evaluation_contexts": [],
+                "evaluation_contexts": evaluation_contexts,
             },
             format="json",
         )
@@ -167,8 +170,8 @@ class TestFeatureFlagRequireEvaluationTags(APIBaseTest):
         # Should succeed because the feature is disabled
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
-    def test_update_flag_remove_all_evaluation_tags_when_required(self):
-        """Test that removing all evaluation tags from a flag fails when requirement is enabled"""
+    @parameterized.expand([("empty_list", []), ("blank_names", ["   ", ""])])
+    def test_update_flag_remove_all_evaluation_tags_when_required(self, _name, evaluation_contexts):
         self.team.require_evaluation_contexts = True
         self.team.save()
 
@@ -190,7 +193,7 @@ class TestFeatureFlagRequireEvaluationTags(APIBaseTest):
         response = self.client.patch(
             f"/api/projects/@current/feature_flags/{flag.id}/",
             {
-                "evaluation_contexts": [],
+                "evaluation_contexts": evaluation_contexts,
             },
             format="json",
         )
@@ -198,6 +201,10 @@ class TestFeatureFlagRequireEvaluationTags(APIBaseTest):
         # Should fail because the flag has existing evaluation tags
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("Cannot remove all evaluation contexts", str(response.content))
+        self.assertEqual(
+            sorted(flag.flag_evaluation_contexts.values_list("evaluation_context__name", flat=True)),
+            ["production", "staging"],
+        )
 
     def test_update_flag_keep_some_evaluation_tags_when_required(self):
         """Test that updating to keep at least one evaluation tag succeeds"""
@@ -398,3 +405,20 @@ class TestFeatureFlagRequireEvaluationTags(APIBaseTest):
         response = self.client.get(self.feature_flag_url)
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(len(response.json()["results"]), 2)
+
+    @parameterized.expand([("with_a_context", ["production"]), ("without_contexts", [])])
+    def test_update_driven_by_a_post_request_is_not_read_as_a_create(self, _name, context_names):
+        # Launching an experiment turns its flag on with the real POST launch request, so the
+        # serializer sees a POST it must still treat as an update.
+        flag = FeatureFlag.objects.create(key="experiment-flag", team=self.team, created_by=self.user)
+        for name in context_names:
+            ctx = EvaluationContext.objects.create(name=name, team=self.team)
+            FeatureFlagEvaluationContext.objects.create(feature_flag=flag, evaluation_context=ctx)
+        self.team.require_evaluation_contexts = True
+        self.team.save()
+        request = APIRequestFactory().post("/")
+        request.user = self.user
+
+        updated = set_flag_active(flag, True, team=self.team, user=self.user, request=request)
+
+        self.assertTrue(updated.active)

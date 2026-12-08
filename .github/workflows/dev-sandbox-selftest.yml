@@ -36,13 +36,13 @@ jobs:
         if: ${{ !(github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'trunk-merge/')) }}
         # sandbox-exec (Seatbelt) is macOS-only. Depot macOS is a fixed FIFO pool
         # (Startup+ plan); if it's unavailable, use a GitHub-hosted macOS runner.
-        runs-on: depot-macos-15
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-macos-15' || 'macos-15' }}
         timeout-minutes: 15
         permissions:
             contents: read
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
             - name: Run dev sandbox self-test
               run: bin/dev-sandbox-selftest
 
@@ -55,7 +55,7 @@ jobs:
             contents: read
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: |
                       /bin/dev-sandbox-shims

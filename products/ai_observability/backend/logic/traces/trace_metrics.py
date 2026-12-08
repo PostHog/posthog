@@ -64,9 +64,9 @@ class PeriodTotals:
     traces_with_cost: int
     traces_with_latency: int
     traces_with_session: int
-    session_declines: int
-    identified_generations: int
-    non_otel_generations: int
+    traces_declining_session: int
+    traces_with_identified_generation: int
+    traces_with_non_otel_generation: int
 
 
 NO_TRACES = PeriodTotals(
@@ -81,9 +81,9 @@ NO_TRACES = PeriodTotals(
     traces_with_cost=0,
     traces_with_latency=0,
     traces_with_session=0,
-    session_declines=0,
-    identified_generations=0,
-    non_otel_generations=0,
+    traces_declining_session=0,
+    traces_with_identified_generation=0,
+    traces_with_non_otel_generation=0,
 )
 
 
@@ -190,24 +190,30 @@ def bucket_floor(moment: datetime, size: BucketSize) -> datetime:
     return moment.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-def bucket_starts(window: TraceWindow, size: BucketSize) -> list[datetime]:
-    zone = window.start.tzinfo
-    first = bucket_floor(window.start, size)
+def _next_bucket_start(moment: datetime, size: BucketSize) -> datetime:
     if size == BucketSize.HOUR:
+        return shift(moment, timedelta(hours=1))
+    return datetime.combine(moment.date() + timedelta(days=1), moment.time(), tzinfo=moment.tzinfo)
 
-        def next_start(moment: datetime) -> datetime:
-            return (moment.astimezone(UTC) + timedelta(hours=1)).astimezone(zone)
-    else:
 
-        def next_start(moment: datetime) -> datetime:
-            return datetime.combine(moment.date() + timedelta(days=1), moment.time(), tzinfo=zone)
-
+def bucket_starts(window: TraceWindow, size: BucketSize) -> list[datetime]:
     starts = []
-    moment = first
+    moment = bucket_floor(window.start, size)
     while moment.astimezone(UTC) < window.end.astimezone(UTC):
         starts.append(moment)
-        moment = next_start(moment)
+        moment = _next_bucket_start(moment, size)
     return starts
+
+
+def last_bucket_partial(window: TraceWindow, size: BucketSize, starts: Sequence[datetime], now: datetime) -> bool:
+    if not starts:
+        return False
+    # The window's end is inclusive, so a range ending on the last microsecond of a bucket still covers all of it.
+    # A range that ends after `now`, such as one ending today, holds data only up to `now`.
+    # Both sides are compared in UTC because two datetimes in one zone compare by wall clock, which repeats in the
+    # hour the clocks go back.
+    covered_until = min(window.end.astimezone(UTC) + timedelta(microseconds=1), now.astimezone(UTC))
+    return covered_until < _next_bucket_start(starts[-1], size).astimezone(UTC)
 
 
 def metric_value(totals: PeriodTotals, key: MetricKey) -> float | None:
@@ -289,14 +295,17 @@ def _status(totals: PeriodTotals, key: MetricKey) -> TileStatus:
             missing = totals.traces_with_latency == 0
         case MetricKey.SESSIONS:
             missing = not answers_session(
-                with_session=totals.traces_with_session, declining_session=totals.session_declines
+                with_session=totals.traces_with_session, declining_session=totals.traces_declining_session
             )
         case MetricKey.USERS:
+            # Users counted in the range show identification works, also where the SDK signal reads it as missing,
+            # such as when only OpenTelemetry events or spans name the user.
             missing = (
-                grade_signal(
-                    events=totals.non_otel_generations,
+                totals.users == 0
+                and grade_signal(
+                    events=totals.traces_with_non_otel_generation,
                     floor=FIRST_EVENT_FLOOR,
-                    has_signal=totals.identified_generations > 0,
+                    has_signal=totals.traces_with_identified_generation > 0,
                 )
                 == SignalGrade.MISSING
             )

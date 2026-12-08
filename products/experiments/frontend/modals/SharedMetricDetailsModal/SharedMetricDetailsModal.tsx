@@ -10,11 +10,11 @@ import { MetricGoal } from 'scenes/experiments/ExperimentForm/MetricsPanel/Metri
 import { MetricOutlierHandling } from 'scenes/experiments/ExperimentForm/MetricsPanel/MetricOutlierHandling'
 import { MetricStepOrder } from 'scenes/experiments/ExperimentForm/MetricsPanel/MetricStepOrder'
 import { MetricTypeTag } from 'scenes/experiments/MetricsView/shared/MetricTypeTag'
-import { getDefaultMetricTitle } from 'scenes/experiments/MetricsView/shared/utils'
 import { urls } from 'scenes/urls'
 
 import type { ExperimentMetric } from '~/queries/schema/schema-general'
 
+import { getDefaultMetricTitle } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { MetricContext } from 'products/experiments/frontend/modals/ExperimentMetricModal/experimentMetricModalLogic'
 
 import { sharedMetricDetailsModalLogic } from './sharedMetricDetailsModalLogic'

@@ -59,7 +59,7 @@ from posthog.clickhouse.query_tagging import Product, QueryTags
 from posthog.constants import AvailableFeature
 from posthog.errors import InternalCHQueryError
 from posthog.event_usage import EventSource
-from posthog.exceptions import APIQueriesBudgetExceeded, ClickHouseQueryTimeOut
+from posthog.exceptions import APIQueriesBudgetExceeded, ClickHouseQueryTimeOut, ClickHouseUDFTimeOut
 from posthog.llm.completions import OpenAICompletion
 from posthog.models import OrganizationMembership, PersonalAPIKey
 from posthog.models.sharing_configuration import SharingConfiguration
@@ -274,6 +274,16 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response.json()["detail"], expected_detail)
         mock_capture.assert_called_once_with(error)
 
+    @parameterized.expand([("query", ClickHouseQueryTimeOut()), ("funnel udf", ClickHouseUDFTimeOut())])
+    def test_a_timeout_carries_the_query_timeout_code(self, _name, error):
+        with patch("posthog.api.query.process_query_model", side_effect=error):
+            response = self.client.post(
+                f"/api/environments/{self.team.id}/query/",
+                {"query": HogQLQuery(query="select 1").model_dump()},
+            )
+
+        self.assertEqual(response.json()["code"], "query_timeout")
+
     @parameterized.expand(
         [
             ("timeout", ClickHouseQueryTimeOut("query timed out"), ClickHouseQueryTimeOut.status_code),
@@ -373,6 +383,12 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
             self.assertEqual(len(response["results"]), 4)
             self.assertIsInstance(response["results"][0][0], dict)
             self.assertIsInstance(response["results"][0][1], str)
+
+            query.select = ["properties", "event"]
+            response = self.client.post(f"/api/environments/{self.team.id}/query/", {"query": query.dict()}).json()
+            self.assertEqual(
+                sorted(row[1] for row in response["results"]), ["sign out", "sign out", "sign out", "sign up"]
+            )
 
             query.select = ["count()", "event"]
             response = self.client.post(f"/api/environments/{self.team.id}/query/", {"query": query.dict()}).json()

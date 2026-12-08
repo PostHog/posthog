@@ -73,11 +73,20 @@ describe('showAction', () => {
 
         pick('blue').onSelect!()
         expect(pick('blue').checked).toBe(true)
-        expect(findTile(board, 'a')?.panel).toMatchObject({ appearance: { backgroundColor: 'var(--color-blue-500)' } })
+        expect(findTile(board, 'a')?.panel).toMatchObject({ appearance: { backgroundColor: 'blue' } })
 
         pick('default').onSelect!()
         expect(pick('default').checked).toBe(true)
         expect(findTile(board, 'a')?.panel.appearance).not.toHaveProperty('backgroundColor')
+    })
+
+    it('ticks the named color for a tile saved with its CSS before colors were saved by name', () => {
+        const start = text('a')
+        const tile = { ...start, panel: { ...start.panel, appearance: { backgroundColor: 'var(--color-blue-500)' } } }
+        const menu = { key: 'background-color', label: 'Background color', dataAttr: 'background-color' }
+        const action = backgroundColorAction(menu, [tile], DEFAULT_PANELS, null, () => {})
+
+        expect(action!.submenu!.find((item) => item.key === 'blue')!.checked).toBe(true)
     })
 
     it('moves a description below the title and back to the icon, and offers nothing without a description', () => {

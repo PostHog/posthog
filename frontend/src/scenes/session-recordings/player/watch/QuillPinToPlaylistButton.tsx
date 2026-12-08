@@ -61,10 +61,11 @@ export function QuillPinToPlaylistButton(): JSX.Element {
                 variant="secondary"
                 onClick={() => logicProps.setPinned?.(true)}
                 tooltip={label}
+                aria-label={label}
                 data-attr="pin-to-this-list"
             >
                 <IconPlusSmall />
-                {label}
+                <span className="@max-[48rem]/title-bar:hidden">{label}</span>
             </Button>
         )
     }
@@ -81,13 +82,14 @@ export function QuillPinToPlaylistButton(): JSX.Element {
                     <Button
                         variant="secondary"
                         tooltip={label}
+                        aria-label={label}
                         disabledReason={editDisabledReason ?? undefined}
                         data-attr="player-collection-popover-toggle"
                     />
                 }
             >
                 {logicProps.pinned ? <IconMinusSmall /> : <IconPlusSmall />}
-                {label}
+                <span className="@max-[48rem]/title-bar:hidden">{label}</span>
                 {pinnedCount > 0 && <Badge>{pinnedCount}</Badge>}
             </PopoverTrigger>
             <PopoverContent align="end" className="w-80 p-0">

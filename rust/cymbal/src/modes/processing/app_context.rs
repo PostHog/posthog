@@ -13,10 +13,11 @@ use crate::modes::processing::redis_heal::HealGate;
 use crate::{
     core::config::build_pg_pool,
     error::UnhandledError,
-    modes::processing::batch_budget::budget_from_config,
+    modes::processing::batch_budget::{budget_from_config, MainLaneBudget},
     modes::processing::config::{init_global_state, ProcessingConfig},
     modes::processing::team_db_slots::TeamDbSlots,
     stages::adaptive_ingestion::AdaptiveIngestionRuntime,
+    stages::linking::receipt::IssueReceiptCache,
     stages::rate_limiting::RedisRateLimiter,
     stages::resolution::event_release::ReleaseCache,
     stages::resolution::remote::{
@@ -62,12 +63,13 @@ pub struct AppContext {
     // itself, so suppression / reopen always see current PG state (see `IssueLinker`).
     // moka caches are cheap to clone (internally Arc'd).
     pub issue_cache: Cache<(TeamId, String), Uuid>,
+    pub(crate) issue_receipts: IssueReceiptCache,
     // Caches event-level release resolution (`$release_id` and the mobile app-metadata hash) so a
     // per-event lookup doesn't re-hit Postgres for the same release, including the negative result
     // for apps that never bound one. Lives here so it survives across batches.
     pub release_cache: ReleaseCache,
     pub team_db_slots: Option<Arc<TeamDbSlots>>,
-    pub main_lane_budget: Option<Duration>,
+    pub main_lane_budget: Option<MainLaneBudget>,
 }
 
 impl Drop for AppContext {
@@ -210,6 +212,7 @@ impl AppContext {
             rate_limiter_enabled_team_ids,
             drop_code_variables_team_ids,
             issue_cache,
+            issue_receipts: IssueReceiptCache::new(config.issue_cache_capacity),
             release_cache,
             remote_resolution,
             remote_resolution_refresh_task,

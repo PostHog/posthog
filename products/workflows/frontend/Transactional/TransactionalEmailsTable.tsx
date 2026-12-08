@@ -1,5 +1,4 @@
 import { useActions, useValues } from 'kea'
-import { router } from 'kea-router'
 import posthog from 'posthog-js'
 import { useState } from 'react'
 
@@ -9,10 +8,8 @@ import { LemonInput, LemonSelect, LemonTag, Link } from '@posthog/lemon-ui'
 import { AppMetricsSparkline } from 'lib/components/AppMetrics/AppMetricsSparkline'
 import { MemberSelect } from 'lib/components/MemberSelect'
 import { ObjectTags } from 'lib/components/ObjectTags/ObjectTags'
-import { ProductIntroduction } from 'lib/components/ProductIntroduction/ProductIntroduction'
 import { TagSelect } from 'lib/components/TagSelect'
 import { dayjs } from 'lib/dayjs'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useResizeBreakpoints } from 'lib/hooks/useResizeObserver'
 import { LemonTable, LemonTableColumn } from 'lib/lemon-ui/LemonTable'
 import { createdByColumn, updatedAtColumn } from 'lib/lemon-ui/LemonTable/columnUtils'
@@ -26,7 +23,6 @@ import { urls } from 'scenes/urls'
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { EmailMetricsIncidentBanner } from '../EmailMetricsIncidentBanner'
-import { ImportFromAnotherToolPrompt } from '../OptOuts/ImportFromAnotherToolPrompt'
 import { CodeBadge } from './code/CodeBadge'
 import { SendFromCodeBanner } from './sendFromCode/SendFromCodeBanner'
 import { SendFromCodeEmptyState } from './sendFromCode/SendFromCodeEmptyState'
@@ -55,7 +51,6 @@ export function TransactionalEmailsTable(): JSX.Element {
     const { setFilters, saveTransactionalTags } = useActions(transactionalEmailsLogic)
     const { currentTeam } = useValues(teamLogic)
     const { isCloudOrDev } = useValues(preflightLogic)
-    const sendFromCodeEnabled = useFeatureFlag('WORKFLOWS_EMAIL_FROM_CODE')
     const [guideOpen, setGuideOpen] = useState(false)
     useSendFromCodeGuideLink(() => setGuideOpen(true))
     const { ref: widthRef, size } = useResizeBreakpoints(COLUMN_BREAKPOINTS, { initialSize: 'wide' })
@@ -67,25 +62,7 @@ export function TransactionalEmailsTable(): JSX.Element {
     )
 
     if (hasNoEmails) {
-        return sendFromCodeEnabled ? (
-            <SendFromCodeEmptyState />
-        ) : (
-            <div className="flex flex-col gap-2">
-                <ProductIntroduction
-                    thingName="transactional email"
-                    description="Send emails from your code with one API call. Use them for emails a person triggers, like password resets, receipts and sign-in codes. This tab shows how many were sent, delivered and failed in the last 7 days."
-                    docsURL="https://posthog.com/docs/workflows"
-                    action={() => router.actions.push(urls.transactionalNew())}
-                    disabledReason={editDisabledReason ?? undefined}
-                    isEmpty
-                />
-                <ImportFromAnotherToolPrompt
-                    entryPoint="transactional"
-                    linkText="Import your templates."
-                    dataAttr="transactional-empty-state-import"
-                />
-            </div>
-        )
+        return <SendFromCodeEmptyState />
     }
 
     return (

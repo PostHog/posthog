@@ -1,20 +1,25 @@
-"""Facts about an answer that depend on nothing but the answer: the URLs it cites and the searches
-the engine ran.
+"""Facts about an answer that depend on nothing but the answer: the URLs it cites, the searches
+the engine ran, and the start of its text.
 
-They are written once, when the check is, as one narrow row each. The reads that rank cited domains,
-pages and searches then count those rows, and never unpack the JSON columns of the wide check row.
+They are written once, when the check is. Each URL and search gets one narrow row, so the reads that
+rank cited domains, pages and searches count those rows and never unpack the JSON columns of the wide
+check row. The start of the text is a column of the check, so a list of checks never reads a whole answer.
 """
 
 from __future__ import annotations
 
 import uuid
+import datetime as dt
 from collections.abc import Sequence
 from urllib.parse import urlparse
 
-from django.db.models import Q
+from django.db.models import Q, Value
+from django.db.models.functions import Coalesce, Length, Substr
+from django.db.models.lookups import GreaterThan
 
 from posthog.models.scoping.manager import resolve_effective_team_id
 
+from products.aeo.backend.facade.contracts import ANSWER_SNIPPET_CHARS
 from products.aeo.backend.models import CHECK_FACT_TEXT_MAX_LENGTH, AEOCheckCitation, AEOCheckSearch, AEOCitationCheck
 from products.aeo.backend.page_urls import page_url
 from products.aeo.backend.rankings import registrable_domain
@@ -161,3 +166,43 @@ def backfill_facts(team_id: int) -> int:
         read += len(page)
     bump_data_version_on_commit(team_id)
     return read
+
+
+def has_checks_without_answer_snippet(team_id: int) -> bool:
+    """Whether the team has a check from before the answer snippet existed. The backfill fills the newest
+    check first and the oldest last, so the oldest check has a snippet only once the backfill reached the end."""
+    team_id = resolve_effective_team_id(team_id)
+    oldest = (
+        AEOCitationCheck.objects.for_team(team_id, canonical=True)
+        .order_by("created_at", "id")
+        .values_list("answer_truncated", flat=True)[:1]
+    )
+    return list(oldest) == [None]
+
+
+def backfill_answer_snippets(team_id: int) -> int:
+    """Store the answer snippet of every check of the team that has none. Returns how many it filled."""
+    team_id = resolve_effective_team_id(team_id)
+    checks = AEOCitationCheck.objects.for_team(team_id, canonical=True)
+    pending = checks.filter(answer_truncated__isnull=True).order_by("-created_at", "-id")
+    filled = 0
+    last: tuple[dt.datetime, uuid.UUID] | None = None
+    # Keyset pages from the newest check down, as in `backfill_facts`, so a page never rereads the checks
+    # the pages before it filled. A pass that stopped early leaves the oldest checks pending, and the next
+    # one starts from the newest check without a snippet.
+    while page := list(
+        (
+            pending.filter(Q(created_at__lt=last[0]) | Q(created_at=last[0], id__lt=last[1])) if last else pending
+        ).values_list("created_at", "id")[:BACKFILL_BATCH_SIZE]
+    ):
+        last = page[-1]
+        filled += checks.filter(id__in=[check_id for _, check_id in page], answer_truncated__isnull=True).update(
+            answer_snippet=Substr("answer_text", 1, ANSWER_SNIPPET_CHARS),
+            # Reads one character past the snippet rather than the whole answer. A failed check has no
+            # answer, and its NULL length would leave it pending forever.
+            answer_truncated=Coalesce(
+                GreaterThan(Length(Substr("answer_text", 1, ANSWER_SNIPPET_CHARS + 1)), ANSWER_SNIPPET_CHARS),
+                Value(False),
+            ),
+        )
+    return filled

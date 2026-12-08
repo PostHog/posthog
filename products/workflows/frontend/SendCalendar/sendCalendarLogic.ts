@@ -90,8 +90,8 @@ export interface sendCalendarLogicActions {
     startNewBroadcast: () => {
         value: true
     } // newBroadcastAgentLogic
-    startNewWorkflow: () => {
-        value: true
+    startNewWorkflow: (prompt?: string | undefined) => {
+        prompt: string
     } // newWorkflowLogic
     applyMove: (
         send: CalendarSend,

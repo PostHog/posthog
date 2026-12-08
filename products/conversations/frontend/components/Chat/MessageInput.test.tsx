@@ -9,6 +9,9 @@ import { initKeaTests } from '~/test/init'
 import type { TicketStatus } from '../../types'
 import { MessageInput } from './MessageInput'
 
+// What the fake editor holds: one line of text, so sending has something to send after the blank lines are trimmed.
+const mockHelloDoc = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello' }] }] }
+
 // The real SupportEditor pulls in tiptap, mentions, and uploads; the behavior under test is
 // MessageInput's own wiring, which only needs an editor exposing getJSON().
 jest.mock('../Editor', () => {
@@ -31,7 +34,7 @@ jest.mock('../Editor', () => {
                 const el = document.querySelector('[data-attr="support-editor"]') as HTMLElement | null
                 const recorded = (globalThis as { __messageInputEditor?: MessageInputEditorMock }).__messageInputEditor
                 const editor = {
-                    getJSON: () => recorded?.getJSON?.() ?? { type: 'doc' },
+                    getJSON: () => recorded?.getJSON?.() ?? mockHelloDoc,
                     clear: () => recorded?.clear?.(),
                     setContent: (content: unknown) => recorded?.setContent?.(content),
                     insertContent: (content: unknown) => recorded?.insertContent?.(content),
@@ -140,7 +143,7 @@ describe('MessageInput', () => {
 
         await userEvent.click(screen.getByText(`${verb} and set pending`))
         expect(onSendMessage).toHaveBeenCalledTimes(1)
-        expect(onSendMessage).toHaveBeenCalledWith('hello', { type: 'doc' }, isPrivate, expect.any(Function), 'pending')
+        expect(onSendMessage).toHaveBeenCalledWith('hello', mockHelloDoc, isPrivate, expect.any(Function), 'pending')
     })
 
     describe('simplified replies', () => {
@@ -183,13 +186,7 @@ describe('MessageInput', () => {
             expect(await screen.findByText('This will send to the linked Slack thread')).toBeInTheDocument()
 
             await userEvent.click(screen.getByText('Send and set resolved'))
-            expect(onSendMessage).toHaveBeenCalledWith(
-                'hello',
-                { type: 'doc' },
-                false,
-                expect.any(Function),
-                'resolved'
-            )
+            expect(onSendMessage).toHaveBeenCalledWith('hello', mockHelloDoc, false, expect.any(Function), 'resolved')
         })
 
         test.each<[string, string, TicketStatus | undefined]>([
@@ -205,7 +202,7 @@ describe('MessageInput', () => {
 
             await userEvent.keyboard(keys)
             expect(onSendMessage).toHaveBeenCalledTimes(1)
-            expect(onSendMessage).toHaveBeenCalledWith('hello', { type: 'doc' }, false, expect.any(Function), status)
+            expect(onSendMessage).toHaveBeenCalledWith('hello', mockHelloDoc, false, expect.any(Function), status)
         })
 
         it('Enter on a focused menu row sends with that row, not the default', async () => {
@@ -217,13 +214,7 @@ describe('MessageInput', () => {
             screen.getByText('Send and set resolved').closest('button')?.focus()
             await userEvent.keyboard('{Enter}')
             expect(onSendMessage).toHaveBeenCalledTimes(1)
-            expect(onSendMessage).toHaveBeenCalledWith(
-                'hello',
-                { type: 'doc' },
-                false,
-                expect.any(Function),
-                'resolved'
-            )
+            expect(onSendMessage).toHaveBeenCalledWith('hello', mockHelloDoc, false, expect.any(Function), 'resolved')
         })
 
         test.each<[string, string]>([

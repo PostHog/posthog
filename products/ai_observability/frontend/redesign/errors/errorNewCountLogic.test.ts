@@ -18,7 +18,7 @@ import { ERRORS_LIST_FILTERS, errorsListLogic } from './errorsListLogic'
 import { ERRORS_URL, ERROR_NEW_COUNT_URL, makeErrorListPage } from './testFixtures'
 
 const LIST_PATH = urls.aiObservabilityErrors()
-const SELECTION_PARAMS = { date_from: '-7d', filter_test_accounts: 'false' }
+const SELECTION_PARAMS = { date_from: '-24h', filter_test_accounts: 'false' }
 const RANGE_TOO_LONG = { code: 'range_too_long', detail: 'Pick a range of 90 days or less.' }
 
 type Answer = [number, ErrorNewCountApi | Record<string, string>]
@@ -127,7 +127,7 @@ describe('errorNewCountLogic', () => {
 
     it.each([
         ['the search', () => listFiltersLogic(ERRORS_LIST_FILTERS).actions.setSearch('timeout'), { search: 'timeout' }],
-        ['the date range', () => shellScopeLogic.actions.setDateRange('-24h', null), { date_from: '-24h' }],
+        ['the date range', () => shellScopeLogic.actions.setDateRange('-7d', null), { date_from: '-7d' }],
         ['a reload', () => errorsListLogic.actions.reload(), {}],
     ])('reads again on %s', async (_name, change, params) => {
         await mountAt()

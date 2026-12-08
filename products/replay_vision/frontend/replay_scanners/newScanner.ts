@@ -33,8 +33,8 @@ export function newScanner(teamName?: string | null): ScannerFormValues {
         // An unsaved scanner has no object yet, so there's no effective access level for it —
         // create-time gating falls back to the resource-level default instead (see getReplayVisionEditDisabledReason).
         user_access_level: null,
-        credits_this_month: 0,
-        observations_this_month: 0,
+        credits_this_period: 0,
+        observations_this_period: 0,
         credit_limit: null,
         // Materialized here so toggling the limit on and off compares equal to this baseline again.
         credit_limit_enabled: false,
@@ -49,6 +49,8 @@ export function newScanner(teamName?: string | null): ScannerFormValues {
         dashboard_suggested: false,
         filter_error: null,
         disabled_reason: null,
+        status: 'starting',
+        status_reason: null,
     } as const
 
     return {

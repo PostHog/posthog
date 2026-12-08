@@ -121,6 +121,14 @@ E2B_ENDPOINTS: dict[str, E2BEndpointConfig] = {
         page_size_param=None,
         fanout=TEMPLATE_FANOUT,
     ),
+    # GET /volumes — the team's persistent volumes. The list is one bare array with no page-size or
+    # cursor param, and a `Volume` carries no timestamp, so there is no partition key.
+    "volumes": E2BEndpointConfig(
+        name="volumes",
+        path="/volumes",
+        primary_keys=["volumeID"],
+        page_size_param=None,
+    ),
     # GET /teams/{teamID}/metrics — concurrent sandboxes and sandbox start rate over time.
     "team_metrics": E2BEndpointConfig(
         name="team_metrics",

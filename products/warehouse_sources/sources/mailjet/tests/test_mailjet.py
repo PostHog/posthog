@@ -101,6 +101,19 @@ class TestOffsetPagination:
         assert result.raised is None
         assert result.requests[0].param("Sort") == MAILJET_ENDPOINTS[endpoint].sort
 
+    def test_sender_requests_deleted_senders_on_every_page(self) -> None:
+        # Campaigns and messages keep the IDs of deleted senders, so every page must ask for them.
+        result = _driver().run(
+            "sender",
+            [
+                _response([{"ID": i} for i in range(LIMIT)], total=LIMIT),
+                _response([{"ID": LIMIT}], total=1),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.params("ShowDeleted") == ["true", "true"]
+
     def test_campaigndraft_does_not_sort_on_created_at(self) -> None:
         # Regression guard for the Sort fallback documented in settings.py.
         assert MAILJET_ENDPOINTS["campaigndraft"].sort == "ID"

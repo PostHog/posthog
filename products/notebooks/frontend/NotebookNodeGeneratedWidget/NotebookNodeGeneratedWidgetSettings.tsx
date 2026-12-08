@@ -1,6 +1,6 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
 
-import { LemonBanner, LemonButton, LemonSelect, LemonTextArea } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonCheckbox, LemonSelect, LemonTextArea } from '@posthog/lemon-ui'
 
 import { useComponentPanelState } from 'lib/components/MarkdownNotebook/componentPanelContext'
 import { wasNotebookNodeJustInserted } from 'lib/components/MarkdownNotebook/freshlyInserted'
@@ -30,6 +30,7 @@ import { NotebookWidgetGenerationCost } from './NotebookWidgetGenerationCost'
 import { NotebookWidgetGenerationModal } from './NotebookWidgetGenerationModal'
 import { NotebookWidgetSourceModal } from './NotebookWidgetSourceModal'
 import { DEFAULT_WIDGET_MODEL, DEFAULT_WIDGET_PROMPT, WIDGET_MODEL_OPTIONS } from './widgetModels'
+import { useWidgetControlVariables, widgetControlNames } from './widgetNotebookControls'
 
 export function NotebookNodeGeneratedWidgetSettings({
     attributes,
@@ -39,6 +40,8 @@ export function NotebookNodeGeneratedWidgetSettings({
     const componentPanelState = useComponentPanelState()
     const { isEditable, notebookLogic } = useValues(nodeLogic)
     const { currentTeamId } = useValues(teamLogic)
+    const variables = useWidgetControlVariables(notebookLogic, isEditable)
+    const controlNames = widgetControlNames(attributes.variableControls)
     const logicProps: NotebookNodeGeneratedWidgetLogicProps = {
         projectId: currentTeamId,
         notebookShortId: notebookLogic.props.shortId,
@@ -158,6 +161,31 @@ export function NotebookNodeGeneratedWidgetSettings({
 
     return (
         <div className="flex flex-col gap-3 p-3">
+            {!!variables?.length && (
+                <fieldset className="flex flex-col gap-1">
+                    <legend>Variables this widget can change</legend>
+                    <p className="text-xs text-muted mb-1">
+                        Changing a value saves it in this notebook and reruns the cells that depend on it.
+                    </p>
+                    {variables
+                        .filter((v) => v.name)
+                        .map(({ name }) => (
+                            <LemonCheckbox
+                                key={name}
+                                data-attr="notebook-widget-variable-control"
+                                label={name}
+                                checked={controlNames.includes(name)}
+                                onChange={(checked) =>
+                                    updateAttributes({
+                                        variableControls: checked
+                                            ? [...controlNames, name]
+                                            : controlNames.filter((n) => n !== name),
+                                    })
+                                }
+                            />
+                        ))}
+                </fieldset>
+            )}
             {status.is_reusable && status.widget_id ? (
                 <LemonBanner type="info">
                     <div className="flex flex-wrap items-center gap-2">

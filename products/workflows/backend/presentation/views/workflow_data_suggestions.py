@@ -39,6 +39,7 @@ from products.workflows.backend.facade.data_suggestions import (
     start_data_suggestions,
     start_event_workflows,
 )
+from products.workflows.backend.facade.workflow_classification import lifecycle_event_properties
 from products.workflows.backend.presentation.views.data_suggestion_drafts import save_draft, validated_draft
 
 logger = structlog.get_logger(__name__)
@@ -377,6 +378,9 @@ class WorkflowDataSuggestionsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                     "organization_id": str(self.organization.id),
                     "edges_count": len(workflow.get("edges") or []),
                     "actions_count": len(workflow.get("actions") or []),
+                    **lifecycle_event_properties(
+                        workflow.get("origin_product"), workflow.get("actions"), workflow.get("trigger")
+                    ),
                 },
                 team=self.team,
                 request=self.request,

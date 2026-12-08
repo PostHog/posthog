@@ -3,6 +3,7 @@ import { urls } from 'scenes/urls'
 
 import { DataWarehouseSyncWarning } from '~/queries/schema/schema-general'
 
+import { MessageWithInlineCode } from './MessageWithInlineCode'
 import { trimRedundantTail } from './warehouseSyncWarnings'
 
 export function WarehouseSyncWarningList({ warnings }: { warnings: DataWarehouseSyncWarning[] }): JSX.Element {
@@ -10,7 +11,7 @@ export function WarehouseSyncWarningList({ warnings }: { warnings: DataWarehouse
         <ul className="list-disc pl-5 max-h-28 overflow-y-auto">
             {warnings.map((warning, index) => (
                 <li key={`${warning.table_name}-${warning.schema_name}-${index}`}>
-                    <span>{trimRedundantTail(warning.message)}</span>
+                    <MessageWithInlineCode message={trimRedundantTail(warning.message)} />
                     {warning.source_id && (
                         <>
                             {' '}

@@ -34,9 +34,7 @@ test.describe('Event Definitions', () => {
         // The demo project has events but no recordings, so replay opens on its setup
         // empty state. Skip past it to reach the list this action deep-linked into.
         const skipEmptyState = replayTab.locator('[data-attr="product-empty-state-skip"]')
-        const filtersButton = replayTab
-            .locator('.LemonButton--has-icon .LemonButton__content')
-            .filter({ hasText: 'Filters' })
+        const filtersButton = replayTab.locator('[data-attr="filter-recordings-button"]')
         await expect(skipEmptyState.or(filtersButton).first()).toBeVisible()
         if (await skipEmptyState.isVisible()) {
             await skipEmptyState.click()

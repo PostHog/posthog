@@ -27,7 +27,7 @@ export class PostgresCohortMembershipRepository implements CohortMembershipRepos
         private lookupTimeoutMs: number = DEFAULT_LOOKUP_TIMEOUT_MS
     ) {}
 
-    async getMemberCohortIds(teamId: number, personUuid: string): Promise<number[]> {
+    async getMemberCohortIds(teamId: number, personUuid: string, cohortIds?: number[]): Promise<number[]> {
         const result = await this.withTimeout(
             this.postgres.query<{ cohort_id: string }>(
                 PostgresUse.BEHAVIORAL_COHORTS_RW,
@@ -35,8 +35,9 @@ export class PostgresCohortMembershipRepository implements CohortMembershipRepos
                  FROM cohort_membership
                  WHERE team_id = $1
                    AND person_id = $2
-                   AND in_cohort = true`,
-                [teamId, personUuid],
+                   AND in_cohort = true
+                   ${cohortIds ? 'AND cohort_id = ANY($3)' : ''}`,
+                cohortIds ? [teamId, personUuid, cohortIds] : [teamId, personUuid],
                 'fetchCohortMemberships'
             )
         )

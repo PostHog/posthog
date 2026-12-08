@@ -4,13 +4,13 @@ import posthog from 'posthog-js'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonSelect, LemonSelectOption } from 'lib/lemon-ui/LemonSelect'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
-import { isProportionMetric } from 'scenes/experiments/MetricsView/shared/utils'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { SceneDivider } from '~/layout/scenes/components/SceneDivider'
 import { SceneSection } from '~/layout/scenes/components/SceneSection'
 import { CurrencyCode, ExperimentMetric, ExperimentMetricValueFormatType } from '~/queries/schema/schema-general'
 
+import { isProportionMetric } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { formatValueAs } from 'products/experiments/frontend/metricValueFormat'
 
 /** `number` stands for a metric without a value format. */

@@ -9,7 +9,14 @@ from parameterized import parameterized
 from products.warehouse_sources.sources.cal_com._config import CalComSourceConfig
 from products.warehouse_sources.sources.cal_com.settings import BOOKINGS_WINDOW_ORIGIN
 from products.warehouse_sources.sources.cal_com.source import CalComSource
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    RecordedRequest,
+    ScriptedResponse,
+    SourceDriver,
+    always,
+    error_message_matches,
+    scripted_network,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -57,6 +64,34 @@ class TestCalComSource:
         else:
             assert result.paths == ["/v2/bookings"]
 
+    @parameterized.expand(
+        [
+            ("organization_id_lookup", "organization_users", "/v2/me"),
+            ("attendees_fan_out", "booking_attendees", "/v2/bookings/booking-1/attendees"),
+        ]
+    )
+    def test_a_rate_limit_that_outlasts_the_session_retries_is_retryable(
+        self, _name: str, schema_name: str, limited_path: str
+    ) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/v2/bookings":
+                return ScriptedResponse(json={"data": [{"uid": "booking-1"}], "pagination": {"nextCursor": None}})
+            return ScriptedResponse(status=429)
+
+        result = SourceDriver(self.source, self.config).run(schema_name, respond)
+
+        assert result.raised is not None
+        assert result.paths[-1] == limited_path
+        raised = str(result.raised)
+        assert error_message_matches(raised, self.source.get_retryable_errors())
+        assert not error_message_matches(raised, self.source.get_non_retryable_errors())
+        exhausted = [
+            message
+            for key, message in self.source.get_retry_exhausted_errors().items()
+            if error_message_matches(raised, [key])
+        ]
+        assert exhausted and "rate limiting" in exhausted[0]
+
 
 class TestCalComEndpointPermissions:
     def setup_method(self) -> None:
@@ -74,12 +109,16 @@ class TestCalComEndpointPermissions:
         assert [request.path for request in network.requests_log] == ["/v2/me"]
 
     def test_org_tables_are_flagged_for_a_non_admin_member(self) -> None:
+        endpoints = [*self.endpoints, "organization_attributes", "organization_attribute_options"]
         with scripted_network(
             [ScriptedResponse(json={"data": {"organizationId": 77}}), ScriptedResponse(status=403)]
         ) as network:
-            permissions = self.source.get_endpoint_permissions(self.config, 1, self.endpoints)
+            permissions = self.source.get_endpoint_permissions(self.config, 1, endpoints)
 
         assert permissions["bookings"] is None
+        # Any organization member can read the attributes.
+        assert permissions["organization_attributes"] is None
+        assert permissions["organization_attribute_options"] is None
         assert "organization member without admin access" in (permissions["organization_users"] or "")
         assert permissions["routing_form_responses"] == permissions["organization_users"]
         assert [request.path for request in network.requests_log] == ["/v2/me", "/v2/organizations/77/memberships"]

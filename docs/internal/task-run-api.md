@@ -105,8 +105,12 @@ Without an authenticated GitHub token, the agent can still read public repositor
 Task runs accept `gpt-6.1-sol` with the `codex` runtime adapter and `low`, `medium`, `high`, `xhigh`, or `max` reasoning effort.
 The bundled Codex 0.165.0 runtime supports this model with ChatGPT subscription billing.
 The task model catalog supplies the web and Desktop pickers with the model name, reasoning levels, and public price comparison.
-The gateway must list the model for the task's product before the picker offers it.
-Adding the model does not change the default model or the capability slider.
+The backend takes those facts, and the runtime adapter, from the AI gateway listing instead.
+Each product names the model families it allows, such as `gpt-sol` or `claude-opus`, in `products/tasks/backend/logic/services/gateway_model_pin.py`.
+A model the gateway lists in one of those families can run, and its gateway token can call it.
+A model the gateway does not list cannot run on a product that names families.
+Backend pickers offer the two newest versions of each family. Older versions leave those pickers, and a run's gateway token can still call them.
+A new version does not change the default model or the capability slider.
 
 ## Event delivery
 
@@ -167,9 +171,9 @@ It is `null` for a caller who cannot read the latest run's analytics context.
 
 A done task refuses new runs, cloud resumes, and follow-up messages with `409`.
 `POST /api/projects/{team_id}/tasks/{task_id}/close/` moves an idle task to done.
-A task can become done only while its profile is set to `enforce` in the `tasks-task-done` feature flag payload.
-Every profile is off until the payload names it.
-With `enforce`, a task on one of these profiles becomes done when a run completes: `review_hog`, `conversations.support_reply`, `signals.scout_suggestions`, `signals.scout`, `signals.scout_full_network`, `signals.first_report_scout` or `signals.first_report_scout_full_network`.
+A task becomes done when every pull request it opened is merged or closed.
+A task on one of these profiles also becomes done when a run completes: `review_hog`, `conversations.support_reply`, `signals.scout_suggestions`, `signals.scout`, `signals.scout_full_network`, `signals.first_report_scout` or `signals.first_report_scout_full_network`.
+A task with no profile never becomes done.
 
 A task with a cloud run in progress refuses another run or a cloud resume with `409`.
 A run that is being canceled does not count.

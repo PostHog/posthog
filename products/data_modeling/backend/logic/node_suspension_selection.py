@@ -1,11 +1,13 @@
 import datetime as dt
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from uuid import UUID
 
 from posthog.dataclasses import frozen
 
 from products.data_modeling.backend.logic.node_suspension import suspension_state
+from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from products.data_modeling.backend.models.node import Node
+from products.endpoints.backend.facade.api import saved_query_ids_with_endpoint_version
 
 
 @frozen
@@ -64,3 +66,19 @@ def matching_suspension_markers(
         for engine, entry in suspension_state(node).items():
             if isinstance(entry, dict) and selection.matches(engine, entry):
                 yield Marker(node=node, engine=engine, at=entry.get("at") or "", reason=entry.get("reason") or "")
+
+
+def orphaned_endpoint_saved_query_ids(saved_query_ids: Iterable[UUID]) -> set[UUID]:
+    """Endpoint saved queries that no endpoint version points at.
+
+    Their query is rebuilt from the version on every run, so resuming one only starts a run that cannot succeed.
+    """
+    endpoint_ids = set(
+        # nosemgrep: idor-lookup-without-team -- ids come from Node rows staff already selected across teams
+        DataWarehouseSavedQuery.objects.filter(
+            id__in=list(saved_query_ids), origin=DataWarehouseSavedQuery.Origin.ENDPOINT
+        ).values_list("id", flat=True)
+    )
+    if not endpoint_ids:
+        return set()
+    return endpoint_ids - saved_query_ids_with_endpoint_version(endpoint_ids)

@@ -4,7 +4,7 @@ import posthog from 'posthog-js'
 
 import { teamLogic } from 'scenes/teamLogic'
 
-import { aeoPromptsCitations } from 'products/web_analytics/frontend/generated/api'
+import { aeoPromptsCheckRetrieve, aeoPromptsCitations } from 'products/web_analytics/frontend/generated/api'
 import type {
     AEOPromptCitationApi,
     BrandedSegmentEnumApi,
@@ -51,6 +51,7 @@ export interface contentAutopilotCitationsModalLogicValues {
     citations: CitationsPage | null
     citationsFailed: boolean
     citationsLoading: boolean
+    fullAnswers: Record<string, string>
     hasMoreCitations: boolean
     isOwnPage: boolean
     lookup: CitationsLookup | null
@@ -66,6 +67,9 @@ export interface contentAutopilotCitationsModalLogicActions {
     } // contentAutopilotPromptDetailLogic
     closeCitations: () => {
         value: true
+    }
+    expandCitation: (citation: AEOPromptCitationApi) => {
+        citation: AEOPromptCitationApi
     }
     loadCitations: () => {
         value: true
@@ -87,6 +91,16 @@ export interface contentAutopilotCitationsModalLogicActions {
         payload?: {
             value: true
         }
+    }
+    loadFullAnswer: (citation: AEOPromptCitationApi) => {
+        citation: AEOPromptCitationApi
+    }
+    loadFullAnswerSuccess: (
+        checkId: string,
+        answerText: string
+    ) => {
+        answerText: string
+        checkId: string
     }
     loadMoreCitations: () => {
         value: true
@@ -149,6 +163,9 @@ export const contentAutopilotCitationsModalLogic = kea<contentAutopilotCitations
         loadCitations: true,
         loadMoreCitations: true,
         openCitationPrompt: (promptId: string) => ({ promptId }),
+        expandCitation: (citation: AEOPromptCitationApi) => ({ citation }),
+        loadFullAnswer: (citation: AEOPromptCitationApi) => ({ citation }),
+        loadFullAnswerSuccess: (checkId: string, answerText: string) => ({ checkId, answerText }),
     }),
     reducers({
         lookup: [
@@ -172,6 +189,15 @@ export const contentAutopilotCitationsModalLogic = kea<contentAutopilotCitations
             openCitations: () => null,
             closeCitations: () => null,
         },
+        // The whole answer of each expanded row, by check id: a row only carries the start of it.
+        fullAnswers: [
+            {} as Record<string, string>,
+            {
+                openCitations: () => ({}),
+                closeCitations: () => ({}),
+                loadFullAnswerSuccess: (state, { checkId, answerText }) => ({ ...state, [checkId]: answerText }),
+            },
+        ],
     }),
     loaders(({ values }) => {
         const fetchPage = async (offset: number): Promise<PaginatedAEOPromptCitationListApi | null> => {
@@ -187,7 +213,6 @@ export const contentAutopilotCitationsModalLogic = kea<contentAutopilotCitations
                 ...(lookup.engine != null ? { engine: lookup.engine } : {}),
                 ...(lookup.topic != null ? { topic: lookup.topic } : {}),
                 ...(lookup.brandId ? { brand: lookup.brandId } : {}),
-                include_answer_text: true,
                 limit: CITATIONS_PAGE_SIZE,
                 offset,
             })
@@ -227,7 +252,38 @@ export const contentAutopilotCitationsModalLogic = kea<contentAutopilotCitations
                     !!citations?.results.some((citation) => citation.target_urls.includes(lookup.value))),
         ],
     }),
-    listeners(({ actions }) => ({
+    listeners(({ actions, values, cache }) => ({
+        expandCitation: ({ citation }) => {
+            cache.pendingAnswers ??= new Set<string>()
+            if (
+                citation.answer_truncated &&
+                !(citation.id in values.fullAnswers) &&
+                !cache.pendingAnswers.has(citation.id)
+            ) {
+                actions.loadFullAnswer(citation)
+            }
+        },
+        // Each row loads on its own, so expanding a second row never cancels the first. An answer that comes
+        // back after the modal closed or moved to another lookup is dropped.
+        loadFullAnswer: async ({ citation }) => {
+            const lookup = values.lookup
+            cache.pendingAnswers ??= new Set<string>()
+            cache.pendingAnswers.add(citation.id)
+            try {
+                const check = await aeoPromptsCheckRetrieve(
+                    String(values.currentTeamIdStrict),
+                    citation.prompt_id,
+                    citation.id
+                )
+                if (values.lookup === lookup) {
+                    actions.loadFullAnswerSuccess(citation.id, check.answer_text ?? '')
+                }
+            } catch {
+                // The row keeps its snippet, and expanding it again retries.
+            } finally {
+                cache.pendingAnswers.delete(citation.id)
+            }
+        },
         openCitations: ({ lookup, source }) => {
             // pinned: analytics event name, renaming it breaks dashboards
             posthog.capture('web analytics content autopilot citations opened', { kind: lookup.kind, source })

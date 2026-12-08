@@ -8,6 +8,7 @@ from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.organization_offboarding_types import OffboardingResource
 
 from products.alerts.backend.facade import organization_offboarding as alerts
+from products.mcp_store.backend.facade import api as mcp_store
 from products.subscriptions.backend.facade import organization_offboarding as subscriptions
 
 
@@ -94,8 +95,12 @@ class OrganizationOffboarding:
             )
         return list(resources.values())
 
+    def mcp_connections(self) -> list[OffboardingResource]:
+        return mcp_store.list_member_offboarding_resources(self.organization_id, self.user_id)
+
     def resources(self) -> list[OffboardingResource]:
         resources = [resource for kind in PUBLIC_RESOURCE_KINDS for resource in self._public_resources(kind)]
         resources.extend(alerts.list_member_offboarding_resources(self.organization_id, self.user_id))
         resources.extend(subscriptions.list_member_offboarding_resources(self.organization_id, self.user_id))
+        resources.extend(self.mcp_connections())
         return sorted(resources, key=lambda resource: (resource.name, resource.id))

@@ -684,6 +684,7 @@ FLAG_MUTATION_TOOLS = frozenset(
         "feature-flags-bulk-delete-create",
         "feature-flags-bulk-update-tags-create",
         "feature-flags-copy-flags-create",
+        "feature-flag-delete-in-projects",
         "scheduled-changes-create",
         "scheduled-changes-update",
         "scheduled-changes-delete",

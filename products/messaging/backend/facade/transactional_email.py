@@ -13,7 +13,6 @@ from products.messaging.backend.facade.contracts import (
     DeliveryUnavailable,
     EmailAttachment,
     EmailBatchSent,
-    EmailCategory,
     EmailDeliveryStatus,
     EmailNotQueued,
     EmailSendStatus,
@@ -33,7 +32,6 @@ from products.messaging.backend.facade.contracts import (
     TransactionalEmailError,
     UploadQuotaExceeded,
 )
-from products.messaging.backend.services.message_templates import TRANSACTIONAL_EMAIL_API_FLAG
 from products.messaging.backend.services.transactional_email import (
     PIPELINE_ADDRESS_PATTERN,
     SENDER_ADDRESS_MAX_LENGTH,
@@ -54,6 +52,7 @@ from products.messaging.backend.services.transactional_email import (
     send_transactional_email,
     sender_address_error,
     sync_transactional_workflow,
+    transactional_email_django_overhead,
     transactional_email_stage,
 )
 from products.messaging.backend.services.transactional_email_status import (
@@ -66,7 +65,6 @@ __all__ = [
     "PIPELINE_ADDRESS_PATTERN",
     "SENDER_ADDRESS_MAX_LENGTH",
     "SENDER_ADDRESS_PATTERN",
-    "TRANSACTIONAL_EMAIL_API_FLAG",
     "AttachmentNotUploaded",
     "AttachmentsRefused",
     "AttachmentUploadRequest",
@@ -80,7 +78,6 @@ __all__ = [
     "InvalidRecipient",
     "InvalidRequest",
     "EmailAttachment",
-    "EmailCategory",
     "MessageTooLarge",
     "PresentAttachment",
     "UploadQuotaExceeded",
@@ -117,5 +114,6 @@ __all__ = [
     "send_transactional_email",
     "sender_address_error",
     "sync_transactional_workflow",
+    "transactional_email_django_overhead",
     "transactional_email_stage",
 ]

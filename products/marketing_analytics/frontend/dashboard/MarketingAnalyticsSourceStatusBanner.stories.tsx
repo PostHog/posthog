@@ -1,7 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react'
 import { within } from '@testing-library/dom'
 
-import { FEATURE_FLAGS } from 'lib/constants'
 import { MarketingAnalyticsSourceStatusBanner } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/components/MarketingAnalyticsSourceStatusBanner'
 
 import { mswDecorator } from '~/mocks/browser'
@@ -31,7 +30,6 @@ const meta: Meta<typeof MarketingAnalyticsSourceStatusBanner> = {
         </div>
     ),
     parameters: {
-        featureFlags: [FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS],
         testOptions: {
             waitForSelector: '[data-attr="marketing-source-status-settings"][href*="managed-example-openai-source"]',
             snapshotTargetSelector: '#source-status-snapshot',

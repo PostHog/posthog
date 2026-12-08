@@ -211,6 +211,7 @@ const buildCustomPropertyDefinition = (
 ): CustomPropertyDefinitionApi => ({
     id: 'custom-property-1',
     name: 'Health score',
+    key: null,
     display_type: 'number',
     is_canonical: false,
     source: null,

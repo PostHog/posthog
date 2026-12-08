@@ -25,6 +25,7 @@ fn function(bytecode: &JsValue, inputs: &JsValue) -> HogFunction {
         bytecode: bytecode.clone(),
         inputs: inputs.clone(),
         encrypted_inputs: None,
+        filters: JsValue::Null,
     })
 }
 

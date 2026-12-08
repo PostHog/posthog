@@ -148,6 +148,10 @@ So with many metrics or many variants, the chance of _some_ spurious significanc
 
 (Confidence level is configurable — see C6.)
 
+The `secondary_significance` finding of `experiment-health-get` (subcode `within_chance`) covers the common case: the primary metric shows no significant variant, one or more secondary metrics do, and none of them would stay significant at the level divided by the number of comparisons.
+Its evidence has `comparison_count` and `adjusted_confidence_level`, the confidence level divided across those comparisons, which a significant result has to pass to rule out chance.
+When the check ran and passed while a secondary metric is significant and the primary metric shows no significant variant, at least one significant result passed that stricter level.
+
 **Recommend:**
 
 - Define a small set of planned, hypothesis-driven metrics up front.

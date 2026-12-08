@@ -24,6 +24,7 @@ from functools import partial
 from typing import Any
 
 from django.db import connection, transaction
+from django.db.models import Exists, Max, OuterRef
 from django.utils import timezone
 
 from posthog.models.scoping.manager import resolve_effective_team_id
@@ -51,6 +52,9 @@ PROFILE_TTL = timedelta(hours=1)
 # How old a stored surface answer can be and still go into a new row. Twice the TTL keeps
 # answers across back-to-back hourly rows, and drops the answers a daily scout would read.
 SURFACES_COPY_MAX_AGE = 2 * PROFILE_TTL
+
+# A schema bump warms only teams with a profile built inside this window.
+PROFILE_WARM_ACTIVE_WINDOW = timedelta(days=7)
 
 # Keep the last N profiles per team. The table is append-only on cache miss; without
 # pruning a single active team accumulates indefinitely. N=10 keeps some history for
@@ -261,6 +265,23 @@ def _persist_profile(team: Team, payload: dict[str, Any]) -> SignalProjectProfil
     )
     _prune_stale_profiles(team_id=team.id)
     return row
+
+
+def teams_missing_current_profile(*, limit: int) -> list[int]:
+    """Teams with a profile built inside `PROFILE_WARM_ACTIVE_WINDOW` but none on the current schema, newest first."""
+    current = SignalProjectProfile.objects.unscoped().filter(
+        team_id=OuterRef("team_id"), source_version=INVENTORY_SOURCE_VERSION
+    )
+    return list(
+        SignalProjectProfile.objects.unscoped()
+        .filter(computed_at__gte=timezone.now() - PROFILE_WARM_ACTIVE_WINDOW)
+        .exclude(source_version=INVENTORY_SOURCE_VERSION)
+        .filter(~Exists(current))
+        .values("team_id")
+        .annotate(last_computed_at=Max("computed_at"))
+        .order_by("-last_computed_at")
+        .values_list("team_id", flat=True)[:limit]
+    )
 
 
 def _surfaces_evaluated_since(row: SignalProjectProfile, since: datetime) -> bool:

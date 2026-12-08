@@ -3,6 +3,8 @@ import { sceneConfigurations } from 'scenes/scenes'
 import { FileSystemImport } from '~/queries/schema/schema-general'
 
 const descriptions: Record<string, string> = {
+    'AI visibility':
+        'See how AI engines such as ChatGPT and Claude answer the questions your buyers ask. Track whether they name or cite your site, and which competitors they name instead.',
     Home: 'Pick up where you left off with the insights, dashboards, and activity that matter to your project.',
     Activity:
         'Explore the events people send to your project. Inspect their properties to understand exactly what happened.',
@@ -69,6 +71,7 @@ const descriptions: Record<string, string> = {
  * Every other sidebar product must have one — `sidebarProductMeta.test.ts` fails when a new product has neither.
  */
 export const SIDEBAR_PRODUCTS_WITHOUT_DOCS = new Set<string>([
+    'AI visibility',
     'Application observability',
     'Apps',
     'Autoresearch',
@@ -87,6 +90,7 @@ export const SIDEBAR_PRODUCTS_WITHOUT_DOCS = new Set<string>([
 ])
 
 const examples: Record<string, string> = {
+    'AI visibility': 'Check whether AI answers cite your pricing page when buyers compare tools.',
     Home: 'Return to a dashboard you were investigating yesterday.',
     Activity: 'Check which properties arrive with a signup event.',
     'SQL editor': 'Join signup events with billing data to compare activation by plan.',
@@ -161,10 +165,12 @@ const examples: Record<string, string> = {
     Subscriptions: 'Send the weekly activation dashboard to your team every Monday.',
 }
 
-// Pinned pages that have no scene config of their own to carry a docs link.
+// Rows whose docs page differs from their scene's: a pinned page with no scene config of its own,
+// or a tab that shares the scene of a larger product.
 const docsHrefs: Record<string, string> = {
     Activity: 'https://posthog.com/docs/data/events',
     Persons: 'https://posthog.com/docs/data/persons',
+    Scouts: 'https://posthog.com/docs/self-driving/scouts',
 }
 
 export interface SidebarProductMeta {
@@ -185,7 +191,7 @@ export function sidebarProductCopy(name: string): SidebarProductMeta {
     return { description: descriptions[name], example: examples[name], docsHref: docsHrefs[name] }
 }
 
-/** Description and docs link for a sidebar product, both read from the product's scene config. */
+/** Description and docs link for a sidebar product. Copy keyed by the row's path wins over the product's scene config. */
 export function sidebarProductMeta(product: FileSystemImport): SidebarProductMeta {
     // Most tree items name their scene explicitly; the rest are generated with a single-scene list.
     const sceneKey = product.sceneKey ?? (product.sceneKeys?.length === 1 ? product.sceneKeys[0] : undefined)
@@ -198,6 +204,6 @@ export function sidebarProductMeta(product: FileSystemImport): SidebarProductMet
             ? SIDEBAR_GROUP_META.description
             : (descriptions[product.path] ?? sceneConfig?.description),
         example: isGroup ? SIDEBAR_GROUP_META.example : examples[product.path],
-        docsHref: sceneConfig?.docsHref ?? docsHrefs[product.path],
+        docsHref: docsHrefs[product.path] ?? sceneConfig?.docsHref,
     }
 }

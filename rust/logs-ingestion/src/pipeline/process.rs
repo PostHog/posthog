@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use ingestion_framework::{ok, OutputMessage, ProcessingStep};
+use ingestion_framework_node_port::{ok, OutputMessage, ProcessingStep};
 use metrics::{counter, histogram};
 
 use crate::internal_logs::{INTERNAL_LOGS_HEADER, INTERNAL_SOURCE_HEADER};
@@ -22,11 +22,7 @@ use super::errors::{is_dependency_unavailable, kafka_outage_as_dependency};
 use super::resolve::resolve_log_buffer;
 use super::types::{billing_byte_reduction_for_drops, LogsIngestionMessage, UsageStatsByTeam};
 
-pub struct MetricRuleBatchState {
-    pub token: String,
-    pub rules: Vec<CompiledMetricRule>,
-    pub tallies: BatchTallies,
-}
+pub type MetricRuleBatchState = crate::metric_rules::MetricRuleTeamTallies;
 
 /// A `Map` keyed by team, in insertion order.
 pub type MetricTalliesByTeam = Arc<Mutex<Vec<(i64, Arc<Mutex<MetricRuleBatchState>>)>>>;
@@ -262,6 +258,10 @@ async fn process_log_message(
     }
 
     if resolved.pii.pii_replacements > 0 {
+        crate::otel_metrics::record_pii_replacements(
+            context.identity.app_source.as_str(),
+            resolved.pii.pii_replacements,
+        );
         let mut usage = pass.usage.lock().unwrap();
         usage.row(team_id).pii_replacements += resolved.pii.pii_replacements as f64;
     }

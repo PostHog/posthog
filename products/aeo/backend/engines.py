@@ -13,13 +13,12 @@ joined back to the prompt via `aeo_prompt_id` / `aeo_run_id`.
 
 from __future__ import annotations
 
-import re
 import time
 import hashlib
 import threading
 from collections.abc import Callable
 from dataclasses import field
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 from urllib.parse import urlparse
 
 from django.conf import settings
@@ -36,7 +35,7 @@ from posthog.security.llm_prompt_sanitization import (
 )
 
 from products.aeo.backend.brand import names_brand
-from products.aeo.backend.facade.contracts import CheckMode
+from products.aeo.backend.facade.contracts import AEO_DATAFORSEO_ENGINES_FLAG, ANSWER_SNIPPET_CHARS, CheckMode
 
 logger = structlog.get_logger(__name__)
 
@@ -45,13 +44,15 @@ AI_VISIBILITY_AI_PRODUCT = "ai_visibility"
 # Engine ids are stored on every check, so renaming one splits its history in two.
 CLAUDE_WEB_SEARCH = "claude-web-search"
 OPENAI_WEB_SEARCH = "openai-web-search"
-PERPLEXITY_WEB_SEARCH = "perplexity-web-search"
-EXA_ANSWER = "exa-answer"
-CLAUDE_NO_SEARCH = "claude-no-search"
 OPENAI_NO_SEARCH = "openai-no-search"
-
-EXA_TIMEOUT_SECONDS = 60
-EXA_ANSWER_URL = "https://api.exa.ai/answer"
+GEMINI_NO_SEARCH = "gemini-no-search"
+# Answered by DataForSEO from the assistant's consumer app or page (see dataforseo.py).
+CHATGPT_APP = "chatgpt-app"
+GOOGLE_AI_MODE = "google-ai-mode"
+GEMINI_APP = "gemini-app"
+GOOGLE_AI_OVERVIEW = "google-ai-overview"
+# Perplexity's API answer through DataForSEO's LLM Responses, not the perplexity.ai page.
+PERPLEXITY_API = "perplexity-api"
 
 # Anthropic's server-side web search tool. The gateway passes server tool
 # blocks through unchanged on the native /messages path.
@@ -61,7 +62,6 @@ MAX_WEB_SEARCHES_PER_PROMPT = 3
 # answer that the lower cap would cut. A cut Claude answer that has not cited yet fails the check.
 # Target: room for a 40,000-character answer, plus OpenAI's reasoning tokens.
 CLAUDE_MAX_OUTPUT_TOKENS = 12000
-PERPLEXITY_MAX_OUTPUT_TOKENS = 4096
 # Reasoning models spend output budget on reasoning before emitting the annotated
 # answer; too small a cap yields incomplete, citation-less responses that would
 # otherwise read as "not cited".
@@ -91,13 +91,13 @@ class CitationCheck:
     mode: CheckMode = CheckMode.WEB_SEARCH
     # URLs the answer actually cites, in first-mention order.
     cited_urls: list[str] = field(default_factory=list)
-    # URLs the engine retrieved/saw but didn't necessarily cite (Anthropic and Perplexity only).
+    # URLs the engine retrieved/saw but didn't necessarily cite (Anthropic only).
     retrieved_urls: list[str] = field(default_factory=list)
     # Search queries the model issued.
     search_queries: list[str] = field(default_factory=list)
     answer_text: str = ""
-    # Engine-reported cost (Exa, and Perplexity when its response carries usage.cost). Gateway
-    # engines also report cost on their $ai_generation event, which joins on trace_id.
+    # Engine-reported cost. The gateway engines leave it empty and report cost on their $ai_generation event,
+    # which joins on trace_id.
     cost_usd: float | None = None
     billed_searches: int | None = None
     trace_id: str | None = None
@@ -109,7 +109,7 @@ class ParsedAnswer:
     """What one engine's raw response yields once parsed.
 
     Each engine fills only the fields its API exposes: the Responses API has no
-    retrieved-result list, and only Exa reports a per-call cost.
+    retrieved-result list.
     """
 
     answer_text: str = ""
@@ -126,6 +126,15 @@ class CitationEngine(Protocol):
     mode: CheckMode
 
     def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck: ...
+
+
+@runtime_checkable
+class RevocableEngine(Protocol):
+    """An engine a run can turn off part way, when the project's flag or setting closes on it."""
+
+    name: str
+
+    def revoke(self) -> None: ...
 
 
 class _ThreadSessions:
@@ -192,6 +201,7 @@ class _SharedBackoff:
 GATEWAY_BACKOFF = _SharedBackoff()
 
 CREDIT_REFUSAL_DENIAL = "credit_bucket_exhausted"
+ENGINE_TURNED_OFF = "engine_turned_off: the engine was turned off during the run"
 
 
 class AICreditsExhausted(Exception):
@@ -199,12 +209,17 @@ class AICreditsExhausted(Exception):
 
 
 def gateway_request_headers(
-    gateway: AIGatewayConfig, *, trace_id: str, properties: dict[str, str], anthropic: bool = False
+    gateway: AIGatewayConfig,
+    *,
+    trace_id: str,
+    properties: dict[str, str],
+    anthropic: bool = False,
+    privacy_mode: bool = False,
 ) -> dict[str, str]:
-    headers = {
-        "Authorization": f"Bearer {gateway.api_key}",
-        **(ai_gateway_headers(ai_product=AI_VISIBILITY_AI_PRODUCT, trace_id=trace_id, properties=properties) or {}),
-    }
+    labels = ai_gateway_headers(
+        ai_product=AI_VISIBILITY_AI_PRODUCT, trace_id=trace_id, properties=properties, privacy_mode=privacy_mode
+    )
+    headers = {"Authorization": f"Bearer {gateway.api_key}", **(labels or {})}
     if anthropic:
         headers["anthropic-version"] = "2023-06-01"
     return headers
@@ -216,18 +231,27 @@ def raise_for_gateway_status(response: requests.Response) -> None:
     response.raise_for_status()
 
 
+class EngineTurnedOff(Exception):
+    """The run revoked the engine while a request waited to go out."""
+
+
 def gateway_post_json(
     session: requests.Session,
     url: str,
     headers: dict[str, str],
     payload: dict[str, Any],
     timeout: int = GATEWAY_TIMEOUT_SECONDS,
+    *,
+    turned_off: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
     """POST and decode JSON, retrying throttled and transient errors a bounded number of
     times; raises requests.RequestException once the attempts run out or on any other failure,
-    and AICreditsExhausted when the gateway refuses the team for lack of AI credits."""
+    and AICreditsExhausted when the gateway refuses the team for lack of AI credits. `turned_off` is read after every
+    wait, before each request, and raises EngineTurnedOff once it is true."""
     for attempt in range(GATEWAY_MAX_ATTEMPTS):
         GATEWAY_BACKOFF.wait()
+        if turned_off():
+            raise EngineTurnedOff()
         response = session.post(url, headers=headers, json=payload, timeout=timeout)
         if response.status_code in RETRYABLE_STATUS_CODES and attempt < GATEWAY_MAX_ATTEMPTS - 1:
             GATEWAY_BACKOFF.pause(_retry_delay_seconds(response, attempt))
@@ -389,109 +413,6 @@ def anthropic_truncated_error(body: dict[str, Any], cited_urls: list[str]) -> st
     return None
 
 
-def parse_exa_citations(body: dict[str, Any]) -> ParsedAnswer:
-    """Parse an Exa /answer response."""
-    cited = [str(c["url"]) for c in body.get("citations") or [] if isinstance(c, dict) and c.get("url")]
-    cost = body.get("costDollars")
-    answer = body.get("answer")
-    return ParsedAnswer(
-        answer_text=answer if isinstance(answer, str) else "",
-        cited_urls=_dedupe_urls(cited),
-        cost_usd=cost.get("total") if isinstance(cost, dict) else None,
-    )
-
-
-# Numbered markers such as [3], and the source-typed form [web:3] that Perplexity's effort-level
-# prompts use. Both refer to a search_results entry by its id.
-_PERPLEXITY_CITATION_MARKER = re.compile(r"\[(?:web:)?(\d+)\]")
-
-
-def _perplexity_answer_text(body: dict[str, Any]) -> str:
-    parts: list[str] = []
-    for item in body.get("output") or []:
-        if not isinstance(item, dict) or item.get("type") != "message":
-            continue
-        for content in item.get("content") or []:
-            if isinstance(content, dict) and content.get("type") == "output_text":
-                text = content.get("text")
-                parts.append(text if isinstance(text, str) else "")
-    return "".join(parts)
-
-
-def perplexity_response_error(body: Any) -> str | None:
-    """Why a Perplexity Responses body cannot count as an answer, or None when it can.
-
-    The check fails closed: a body that is not completed, reports an error, has no output list,
-    or has no answer text is a failed check and never a zero-citation answer, so the scout can
-    tell "the engine broke" from "the citations disappeared"."""
-    if not isinstance(body, dict):
-        return "unexpected_response: body is not an object"
-    error = body.get("error")
-    if isinstance(error, dict):
-        return f"failed_response: {error.get('message') or error.get('type') or 'unknown'}"
-    status = body.get("status")
-    if status != "completed":
-        details = body.get("incomplete_details")
-        reason = details.get("reason") if isinstance(details, dict) else None
-        return f"{status or 'missing_status'}_response: {reason or 'unknown'}"
-    if not isinstance(body.get("output"), list):
-        return "unexpected_response: no output list"
-    if not _perplexity_answer_text(body).strip():
-        return "empty_response: no answer text"
-    return None
-
-
-def parse_perplexity_citations(body: dict[str, Any]) -> ParsedAnswer:
-    """Parse a completed Perplexity Responses body that ran the web_search tool.
-
-    Retrieved = every search_results entry, in order. Cited = the url_citation annotations when
-    the answer carries any, the same as an OpenAI Responses body. Otherwise cited = the entries the
-    inline [n] markers point at, in first-mention order, and a marker whose id matches no entry is
-    dropped. The markers are removed from the recorded answer text, because the ids mean nothing
-    once the result list is gone.
-    """
-    url_by_id: dict[int, str] = {}
-    retrieved: list[str] = []
-    queries: list[str] = []
-
-    for item in body.get("output") or []:
-        if not isinstance(item, dict) or item.get("type") != "search_results":
-            continue
-        item_queries = item.get("queries")
-        if isinstance(item_queries, list):
-            queries.extend(query for query in item_queries if isinstance(query, str) and query)
-        results = item.get("results")
-        for result in results if isinstance(results, list) else []:
-            if not isinstance(result, dict):
-                continue
-            url = result.get("url")
-            if not isinstance(url, str) or not url:
-                continue
-            retrieved.append(url)
-            result_id = result.get("id")
-            if isinstance(result_id, int) and not isinstance(result_id, bool):
-                url_by_id.setdefault(result_id, url)
-
-    answer = _perplexity_answer_text(body)
-    cited = parse_openai_responses_citations(body).cited_urls or [
-        url_by_id[int(marker)] for marker in _PERPLEXITY_CITATION_MARKER.findall(answer) if int(marker) in url_by_id
-    ]
-
-    usage = body.get("usage")
-    cost = usage.get("cost") if isinstance(usage, dict) else None
-    total_cost = cost.get("total_cost") if isinstance(cost, dict) else None
-
-    return ParsedAnswer(
-        answer_text=_PERPLEXITY_CITATION_MARKER.sub("", answer),
-        cited_urls=_dedupe_urls(cited),
-        retrieved_urls=_dedupe_urls(retrieved),
-        search_queries=queries,
-        cost_usd=float(total_cost)
-        if isinstance(total_cost, int | float) and not isinstance(total_cost, bool)
-        else None,
-    )
-
-
 def is_target_host(host: str, target_domains: list[str]) -> bool:
     """True when the host is one of the target domains or a subdomain of it."""
     host = host.lower()
@@ -580,6 +501,8 @@ def build_check_fields(
         "retrieved_urls": _safe_values(check.retrieved_urls),
         "search_queries": _safe_values(check.search_queries, limit=MAX_QUERIES_PER_CHECK),
         "answer_text": answer_text,
+        "answer_snippet": answer_text[:ANSWER_SNIPPET_CHARS] if answer_text else None,
+        "answer_truncated": len(answer_text or "") > ANSWER_SNIPPET_CHARS,
         "names_brand": None if check.error is not None else names_brand(answer_text, target_domains),
         "target_urls": _safe_values(target_urls),
         "target_best_position": target_position(check.cited_urls, target_domains),
@@ -598,20 +521,37 @@ def _request_error(e: requests.RequestException) -> str:
 
 
 class ClaudeWebSearchEngine:
-    """Claude with Anthropic's native web_search server tool, via the AI gateway.
+    """Claude with Anthropic's native web_search server tool, via the AI gateway."""
 
-    With `search=False` the request carries no tool, so the answer comes from training data alone. That
-    variant is its own engine, `claude-no-search`, so its answers get their own column next to the others."""
+    name = CLAUDE_WEB_SEARCH
+    mode = CheckMode.WEB_SEARCH
+    # Gemini turns it on, so the gateway does not capture its prompts and answers.
+    _privacy_mode = False
 
-    def __init__(self, model: str | None = None, *, search: bool = True) -> None:
-        self.model = model or settings.AEO_ANTHROPIC_MODEL
-        self.mode = CheckMode.WEB_SEARCH if search else CheckMode.NO_SEARCH
-        self.name = CLAUDE_WEB_SEARCH if search else CLAUDE_NO_SEARCH
+    def __init__(self, model: str | None = None) -> None:
+        self.model = model or self._default_model()
         gateway = resolve_ai_gateway_config()
         if gateway is None:
             raise ValueError("AI gateway is not configured (AI_GATEWAY_URL / AI_GATEWAY_API_KEY)")
         self._gateway = gateway
         self._sessions = _gateway_sessions()
+
+    def _default_model(self) -> str:
+        return settings.AEO_ANTHROPIC_MODEL
+
+    def _tools(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "type": ANTHROPIC_WEB_SEARCH_TOOL_TYPE,
+                "name": "web_search",
+                "max_uses": MAX_WEB_SEARCHES_PER_PROMPT,
+                # This tool version runs searches from code execution by default. Claude then reads
+                # the results through encrypted stdout, and the answer text carries no citations.
+                # Direct calls attach web_search_result_location citations, and they keep the tool
+                # eligible for zero data retention.
+                "allowed_callers": ["direct"],
+            }
+        ]
 
     def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
         payload: dict[str, Any] = {
@@ -619,35 +559,82 @@ class ClaudeWebSearchEngine:
             "max_tokens": CLAUDE_MAX_OUTPUT_TOKENS,
             "messages": [{"role": "user", "content": prompt}],
         }
-        if self.mode == CheckMode.WEB_SEARCH:
-            payload["tools"] = [
-                {
-                    "type": ANTHROPIC_WEB_SEARCH_TOOL_TYPE,
-                    "name": "web_search",
-                    "max_uses": MAX_WEB_SEARCHES_PER_PROMPT,
-                    # This tool version runs searches from code execution by default. Claude then reads
-                    # the results through encrypted stdout, and the answer text carries no citations.
-                    # Direct calls attach web_search_result_location citations, and they keep the tool
-                    # eligible for zero data retention.
-                    "allowed_callers": ["direct"],
-                }
-            ]
+        if tools := self._tools():
+            payload["tools"] = tools
         headers = gateway_request_headers(
-            self._gateway, trace_id=trace_id, properties=custom_properties, anthropic=True
+            self._gateway,
+            trace_id=trace_id,
+            properties=custom_properties,
+            anthropic=True,
+            privacy_mode=self._privacy_mode,
         )
         try:
             body = gateway_post_json(
-                self._sessions.get(), self._gateway.url.rstrip("/") + "/messages", headers, payload
+                self._sessions.get(),
+                self._gateway.url.rstrip("/") + "/messages",
+                headers,
+                payload,
+                turned_off=self._turned_off,
             )
+        except EngineTurnedOff:
+            return self._check(trace_id, error=ENGINE_TURNED_OFF)
         except requests.RequestException as e:
             return self._check(trace_id, error=_request_error(e))
         parsed = parse_anthropic_citations(body)
-        if (truncated := anthropic_truncated_error(body, parsed.cited_urls)) is not None:
-            return self._check(trace_id, error=truncated)
+        if (error := self._answer_error(body, parsed)) is not None:
+            return self._check(trace_id, error=error)
         return _answered_check(self, trace_id, parsed)
+
+    def _turned_off(self) -> bool:
+        return False
+
+    def _answer_error(self, body: dict[str, Any], parsed: ParsedAnswer) -> str | None:
+        return anthropic_truncated_error(body, parsed.cited_urls)
 
     def _check(self, trace_id: str, *, error: str) -> CitationCheck:
         return CitationCheck(engine=self.name, model=self.model, mode=self.mode, trace_id=trace_id, error=error)
+
+
+class GeminiNoSearchEngine(ClaudeWebSearchEngine):
+    """Gemini through the gateway's Anthropic-format /messages path, which the gateway translates to Gemini's
+    generateContent. It never searches: Google's search grounding terms forbid storing and analysing the results,
+    so the gateway does not offer the tool."""
+
+    name = GEMINI_NO_SEARCH
+    mode = CheckMode.NO_SEARCH
+    _privacy_mode = True
+
+    def __init__(self, model: str | None = None) -> None:
+        super().__init__(model)
+        self._revoked = threading.Event()
+
+    def revoke(self) -> None:
+        """The project's flag or setting turned the engine off during a run: make no more calls."""
+        self._revoked.set()
+
+    def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
+        if self._revoked.is_set():
+            return self._check(trace_id, error=ENGINE_TURNED_OFF)
+        return super().run(prompt, trace_id=trace_id, custom_properties=custom_properties)
+
+    def _turned_off(self) -> bool:
+        return self._revoked.is_set()
+
+    def _default_model(self) -> str:
+        return settings.AEO_GEMINI_MODEL
+
+    def _tools(self) -> list[dict[str, Any]]:
+        return []
+
+    def _answer_error(self, body: dict[str, Any], parsed: ParsedAnswer) -> str | None:
+        # The request carries no tool, so a reply with search evidence is not a training-data answer and is not
+        # stored as one. A reply cut at the token limit still holds an answer: no citation was ever coming.
+        searches = (body.get("usage") or {}).get("server_tool_use") or {}
+        if parsed.cited_urls or parsed.retrieved_urls or parsed.search_queries or searches.get("web_search_requests"):
+            return "unexpected_search: the reply searched the web, which this engine never asks for"
+        if not parsed.answer_text:
+            return "no_answer: the reply holds no answer text"
+        return None
 
 
 def _post_gateway_responses(
@@ -665,7 +652,8 @@ def _post_gateway_responses(
 class OpenAIWebSearchEngine:
     """An OpenAI model with its web search tool, via the AI gateway's /responses path.
 
-    With `search=False` the request carries no tool, the same as ClaudeWebSearchEngine, and runs as `openai-no-search`."""
+    With `search=False` the request carries no tool, so the answer comes from training data alone. That variant
+    is its own engine, `openai-no-search`, so its answers get their own column next to the others."""
 
     def __init__(self, model: str | None = None, *, search: bool = True) -> None:
         self.model = model or settings.AEO_OPENAI_MODEL
@@ -742,115 +730,58 @@ def _answered_check(engine: CitationEngine, trace_id: str, parsed: ParsedAnswer)
     )
 
 
-class ExaAnswerEngine:
-    """Exa /answer — a cheap search-API proxy for answer-engine citation behavior.
-
-    Its citations are Exa's own, not ChatGPT's or Claude's; useful as a
-    retrievability check and as a comparison baseline against the real models.
-    Called directly at POC volume (tens of calls/day); move behind a
-    posthog/egress incarnation if this graduates to real rollout.
-    """
-
-    name = EXA_ANSWER
-    model = "exa-answer"
-    mode = CheckMode.WEB_SEARCH
-
-    def __init__(self) -> None:
-        self._sessions = _ThreadSessions(trust_env=True)
-
-    def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
-        headers = {"x-api-key": settings.EXA_API_KEY}
-        try:
-            body = gateway_post_json(
-                self._sessions.get(),
-                EXA_ANSWER_URL,
-                headers,
-                {"query": prompt, "text": False},
-                timeout=EXA_TIMEOUT_SECONDS,
-            )
-        except requests.RequestException as e:
-            return CitationCheck(engine=self.name, model=self.model, error=_request_error(e))
-        parsed = parse_exa_citations(body)
-        return CitationCheck(
-            engine=self.name,
-            model=self.model,
-            cited_urls=parsed.cited_urls,
-            answer_text=parsed.answer_text,
-            cost_usd=parsed.cost_usd,
-        )
-
-
-# A request has no default instructions, and Perplexity adds inline markers only when the prompt
-# asks for them. Without markers or annotations no result can count as cited.
-PERPLEXITY_CITATION_INSTRUCTIONS = (
-    "Answer the question using the web search results. After each sentence that uses a result, "
-    "cite it inline with its number in square brackets, like [1] or [1][2]. Cite only results you used, "
-    "and do not add a separate references section."
-)
-
-
-class PerplexityWebSearchEngine:
-    """A Perplexity Sonar model with its web_search tool, via the AI gateway's /responses path."""
-
-    name = PERPLEXITY_WEB_SEARCH
-    mode = CheckMode.WEB_SEARCH
-
-    def __init__(self, model: str | None = None) -> None:
-        self.model = model or settings.AEO_PERPLEXITY_MODEL
-        gateway = resolve_ai_gateway_config()
-        if gateway is None:
-            raise ValueError("AI gateway is not configured (AI_GATEWAY_URL / AI_GATEWAY_API_KEY)")
-        self._gateway = gateway
-        self._sessions = _gateway_sessions()
-
-    def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
-        payload = {
-            "model": self.model,
-            "input": prompt,
-            "instructions": PERPLEXITY_CITATION_INSTRUCTIONS,
-            "tools": [{"type": "web_search", "search_type": "fast"}],
-            # One research step is what Perplexity's own fast effort level uses with web_search.
-            # Each extra step can run another billed search.
-            "max_steps": 1,
-            "max_output_tokens": PERPLEXITY_MAX_OUTPUT_TOKENS,
-        }
-        try:
-            body = _post_gateway_responses(
-                self._gateway, self._sessions, payload, trace_id=trace_id, custom_properties=custom_properties
-            )
-        except requests.RequestException as e:
-            return CitationCheck(engine=self.name, model=self.model, trace_id=trace_id, error=_request_error(e))
-        if (error := perplexity_response_error(body)) is not None:
-            return CitationCheck(engine=self.name, model=self.model, trace_id=trace_id, error=error)
-        parsed = parse_perplexity_citations(body)
-        return CitationCheck(
-            engine=self.name,
-            model=self.model,
-            trace_id=trace_id,
-            cited_urls=parsed.cited_urls,
-            retrieved_urls=parsed.retrieved_urls,
-            search_queries=parsed.search_queries,
-            answer_text=parsed.answer_text,
-            cost_usd=parsed.cost_usd,
-        )
-
-
 @frozen
 class EngineSpec:
-    """An engine a project can run. `default_enabled` applies until someone changes the project's setting."""
+    """An engine a project can run. `default_enabled` applies until someone changes the project's setting.
+
+    `feature_flag` limits an engine to the projects the flag lets in: for any other project it is not listed and
+    never runs."""
 
     engine: str
     mode: CheckMode
     default_enabled: bool
     build: Callable[[], CitationEngine]
     is_configured: Callable[[], bool]
+    feature_flag: str | None = None
+    # Shown wherever the engine is turned on or its answers are read, the UI and the API alike.
+    notice: str | None = None
 
 
 def _gateway_configured() -> bool:
     return resolve_ai_gateway_config() is not None
 
 
-# Display order. The no-search variants cost a gateway call each, so they start off.
+def dataforseo_configured() -> bool:
+    return bool(settings.DATAFORSEO_LOGIN and settings.DATAFORSEO_PASSWORD)
+
+
+DATAFORSEO_NOTICE = (
+    "This engine sends the full text of each checked prompt to a third-party data provider, which answers it. "
+    "Don't include personal data in prompts."
+)
+
+
+def _dataforseo_spec(engine: str) -> EngineSpec:
+    """Each provider engine starts off, and only the projects its feature flag lets in can see it."""
+
+    def build() -> CitationEngine:
+        from products.aeo.backend.dataforseo import build_engine  # noqa: PLC0415 -- it builds on this module
+
+        return build_engine(engine)
+
+    return EngineSpec(
+        engine=engine,
+        mode=CheckMode.WEB_SEARCH,
+        default_enabled=False,
+        build=build,
+        is_configured=dataforseo_configured,
+        feature_flag=AEO_DATAFORSEO_ENGINES_FLAG,
+        notice=DATAFORSEO_NOTICE,
+    )
+
+
+# Display order. OpenAI no-search starts off, and settings no longer offers it: a project runs it only while
+# its saved setting turns it on.
 ENGINE_SPECS: tuple[EngineSpec, ...] = (
     EngineSpec(
         engine=CLAUDE_WEB_SEARCH,
@@ -867,37 +798,38 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
         is_configured=_gateway_configured,
     ),
     EngineSpec(
-        engine=PERPLEXITY_WEB_SEARCH,
-        mode=CheckMode.WEB_SEARCH,
-        default_enabled=True,
-        build=PerplexityWebSearchEngine,
-        is_configured=lambda: settings.AEO_PERPLEXITY_ENABLED and _gateway_configured(),
-    ),
-    EngineSpec(
-        engine=EXA_ANSWER,
-        mode=CheckMode.WEB_SEARCH,
-        default_enabled=True,
-        build=ExaAnswerEngine,
-        is_configured=lambda: bool(settings.EXA_API_KEY),
-    ),
-    EngineSpec(
-        engine=CLAUDE_NO_SEARCH,
-        mode=CheckMode.NO_SEARCH,
-        default_enabled=False,
-        build=lambda: ClaudeWebSearchEngine(search=False),
-        is_configured=_gateway_configured,
-    ),
-    EngineSpec(
         engine=OPENAI_NO_SEARCH,
         mode=CheckMode.NO_SEARCH,
         default_enabled=False,
         build=lambda: OpenAIWebSearchEngine(search=False),
         is_configured=_gateway_configured,
     ),
+    EngineSpec(
+        engine=GEMINI_NO_SEARCH,
+        mode=CheckMode.NO_SEARCH,
+        default_enabled=False,
+        build=GeminiNoSearchEngine,
+        is_configured=_gateway_configured,
+        feature_flag=AEO_DATAFORSEO_ENGINES_FLAG,
+    ),
+    _dataforseo_spec(CHATGPT_APP),
+    _dataforseo_spec(GOOGLE_AI_MODE),
+    _dataforseo_spec(GEMINI_APP),
+    _dataforseo_spec(GOOGLE_AI_OVERVIEW),
+    _dataforseo_spec(PERPLEXITY_API),
 )
 ENGINE_SPECS_BY_ID: dict[str, EngineSpec] = {spec.engine: spec for spec in ENGINE_SPECS}
 
 
+def engine_notice(engine: str) -> str | None:
+    spec = ENGINE_SPECS_BY_ID.get(engine)
+    return spec.notice if spec else None
+
+
 def available_engines() -> list[CitationEngine]:
     """The engines a project with default settings runs, among the ones this deployment can run."""
-    return [spec.build() for spec in ENGINE_SPECS if spec.default_enabled and spec.is_configured()]
+    return [
+        spec.build()
+        for spec in ENGINE_SPECS
+        if spec.default_enabled and spec.is_configured() and spec.feature_flag is None
+    ]

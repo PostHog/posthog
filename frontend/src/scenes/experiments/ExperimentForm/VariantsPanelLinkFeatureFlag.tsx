@@ -10,8 +10,9 @@ import { urls } from 'scenes/urls'
 
 import type { FeatureFlagRulesV2ExperimentRule, FeatureFlagType } from '~/types'
 
+import { getFlagExperimentRule, getFlagVariants } from 'products/experiments/frontend/utils'
+
 import { ExperimentRuleSelect } from '../ExperimentRuleSelect'
-import { getFlagExperimentRule, getFlagVariants } from '../utils'
 
 interface VariantsPanelLinkFeatureFlagProps {
     linkedFeatureFlag: FeatureFlagType | null

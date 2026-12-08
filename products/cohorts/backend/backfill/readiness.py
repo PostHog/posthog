@@ -26,6 +26,7 @@ from products.cohorts.backend.models.leaf_shape import (
     extract_leaf_shape_hash,
     extract_person_leaf_shape_hash,
 )
+from products.cohorts.backend.parity.eligibility import structural_exclusion
 
 logger = structlog.get_logger(__name__)
 
@@ -107,7 +108,8 @@ def stamp_events_readiness(run: CohortBackfillRun, cohort_id: int) -> bool:
     a way no other run repairs (see ``_maintain_filter_shape_hashes``).
     A person-property edit mid-backfill shifts the full hash without touching events readiness, so
     keying on the full hash would wrongly supersede a still-valid events backfill.
-    A separate, locked definition check refuses a run that predates a required composition repair.
+    A separate, locked definition check refuses a run that predates a required composition repair, and a
+    cohort whose current definition the processor excludes.
     """
     return _stamp_readiness(run, cohort_id, _EVENTS)
 
@@ -143,17 +145,18 @@ def _stamp_readiness(run: CohortBackfillRun, cohort_id: int, spec: _ReadinessSpe
     cohort = (
         Cohort.objects.select_for_update(of=("self",)).only("filters").filter(id=cohort_id, team_id=run.team_id).first()
     )
-    composition_stale = False
+    definition_stale = False
     if cohort is not None:
         try:
             current_shape = FilterShapeHashes.from_filters(cohort.filters)
             pinned_shape = FilterShapeHashes.from_filters(participation.pinned_filters)
-            composition_stale = run.backfill_kind in current_shape.composition_repair_kinds(
-                pinned_shape, cohort.filters
+            # The edit that made the definition excluded supersedes this run only after it commits.
+            definition_stale = structural_exclusion(cohort.filters) is not None or (
+                run.backfill_kind in current_shape.composition_repair_kinds(pinned_shape, cohort.filters)
             )
         except Exception:
             # An unreadable definition cannot prove readiness and must not trap the finalizer in retries.
-            composition_stale = True
+            definition_stale = True
             logger.exception(
                 "cohort_backfill_readiness_definition_invalid",
                 run_id=str(run.id),
@@ -173,7 +176,7 @@ def _stamp_readiness(run: CohortBackfillRun, cohort_id: int, spec: _ReadinessSpe
         "realtime_enabled_at__lte": run.created_at,
     }
 
-    updated = not composition_stale and Cohort.objects.filter(
+    updated = not definition_stale and Cohort.objects.filter(
         **cohort_fence, **{f"{spec.stamp_field}__isnull": True}
     ).update(**{spec.stamp_field: Now()})
     if updated:
@@ -193,7 +196,7 @@ def _stamp_readiness(run: CohortBackfillRun, cohort_id: int, spec: _ReadinessSpe
         .first()
     )
     if (
-        not composition_stale
+        not definition_stale
         and current_readiness is not None
         and current_readiness[0] == pinned
         and current_readiness[1] is not None

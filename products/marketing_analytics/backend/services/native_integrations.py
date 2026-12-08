@@ -107,13 +107,7 @@ OAUTH_KIND_BY_NATIVE: dict[NativeMarketingSource, str] = {
 }
 
 
-NATIVE_SOURCE_FEATURE_FLAGS: dict[str, str] = {
-    "AmazonAds": "marketing-analytics-amazon-ads",
-    "AppleSearchAds": "marketing-analytics-apple-ads",
-    "OpenAIAds": "marketing-analytics-openai-ads",
-    "RoktAds": "marketing-analytics-rokt-ads",
-    "TwitterAds": "marketing-analytics-twitter-ads",
-}
+NATIVE_SOURCE_FEATURE_FLAGS: dict[str, str] = {}
 
 
 def is_native_source_enabled(source_type: str, team: "Team") -> bool:

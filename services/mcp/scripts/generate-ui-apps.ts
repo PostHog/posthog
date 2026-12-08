@@ -124,6 +124,7 @@ function resolveCustomApp(raw: Extract<UiAppConfig, { type: 'custom' }>): Resolv
         app_name: raw.app_name,
         description: raw.description,
         ...(raw.resource_domains ? { resource_domains: raw.resource_domains } : {}),
+        ...(raw.clipboard_write ? { clipboard_write: true } : {}),
         ...(raw.render_ui ? { render_ui: raw.render_ui } : {}),
     }
 }
@@ -346,6 +347,7 @@ interface RegistryEntry {
     name: string
     description: string
     resourceDomains?: string[]
+    clipboardWrite?: boolean
 }
 
 const RENDER_UI_APP_KEY = 'render-ui'
@@ -379,7 +381,7 @@ function generateRegistry(entries: RegistryEntry[], dispatchableKeys: string[]):
     const appEntries = entries
         .map(
             (e) =>
-                `    {\n        name: '${e.name}',\n        uri: ${e.constName},\n        description: '${e.description}',\n        appDir: '${e.appDir}',${e.resourceDomains ? `\n        resourceDomains: ${JSON.stringify(e.resourceDomains)},` : ''}\n    }`
+                `    {\n        name: '${e.name}',\n        uri: ${e.constName},\n        description: '${e.description}',\n        appDir: '${e.appDir}',${e.resourceDomains ? `\n        resourceDomains: ${JSON.stringify(e.resourceDomains)},` : ''}${e.clipboardWrite ? '\n        clipboardWrite: true,' : ''}\n    }`
         )
         .join(',\n')
 
@@ -411,6 +413,7 @@ export const UI_APPS: Array<{
     description: string
     appDir: string
     resourceDomains?: string[]
+    clipboardWrite?: boolean
 }> = [
 ${appEntries},
 ]
@@ -540,6 +543,7 @@ function main(): void {
                     name: appConfig.app_name,
                     description: appConfig.description,
                     resourceDomains: resolved.resource_domains,
+                    clipboardWrite: resolved.clipboard_write,
                 })
             }
         }

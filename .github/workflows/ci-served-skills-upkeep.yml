@@ -41,7 +41,7 @@ jobs:
         steps:
             # The bot-commit share reads the commit log, so this checkout takes the history without
             # file contents, and only the paths the report reads.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   fetch-depth: 0
                   filter: blob:none
@@ -61,7 +61,7 @@ jobs:
               id: before
               run: echo "sha=$(git rev-list -1 --before="$HISTORY_DAYS days ago" HEAD)" >> "$GITHUB_OUTPUT"
 
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ steps.before.outputs.sha }}
                   path: skills-before
@@ -99,7 +99,7 @@ jobs:
         permissions: {}
         steps:
             - name: Post the counts to Slack
-              uses: slackapi/slack-github-action@af78098f536edbc4de71162a307590698245be95 # v3.0.1
+              uses: slackapi/slack-github-action@0d95c9a7becc1e6e297d76df9bc735c44f4cbcbc # v3.0.5
               with:
                   method: chat.postMessage
                   token: ${{ secrets.SLACK_DEVEX_BOT_TOKEN }}

@@ -12,12 +12,12 @@ import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
 import { ElapsedTime } from 'scenes/experiments/MetricsView/new/ElapsedTime'
 import { VariantTimeseriesChart } from 'scenes/experiments/MetricsView/new/VariantTimeseriesChart'
 import { MetricTitle } from 'scenes/experiments/MetricsView/shared/MetricTitle'
-import { ExperimentVariantResult } from 'scenes/experiments/MetricsView/shared/utils'
 import { urls } from 'scenes/urls'
 
 import { ExperimentMetric, isExperimentRatioMetric } from '~/queries/schema/schema-general'
 import type { Experiment } from '~/types'
 
+import { ExperimentVariantResult } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { EXPERIMENT_RECALCULATION_MAX_AGE_DAYS } from 'products/experiments/frontend/constants'
 import { hasEnded, isLaunched } from 'products/experiments/frontend/experimentStatus'
 

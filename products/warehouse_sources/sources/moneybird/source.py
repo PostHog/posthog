@@ -141,7 +141,7 @@ class MoneybirdSource(ResumableSource[MoneybirdSourceConfig, MoneybirdResumeConf
             ),
             docsUrl="https://posthog.com/docs/cdp/sources/moneybird",
             iconPath="/static/warehouse-sources/moneybird/icon.png",
-            releaseStatus=ReleaseStatus.BETA,
+            releaseStatus=ReleaseStatus.GA,
             fields=cast(
                 list[FieldType],
                 [

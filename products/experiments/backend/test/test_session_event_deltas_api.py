@@ -14,8 +14,6 @@ from rest_framework import status
 from posthog.models import Team, User
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.utils import uuid7
-from posthog.session_recordings.models.session_recording import SessionRecording
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.actions.backend.facade.testing import create_action
 from products.event_definitions.backend.models import EventProperty
@@ -27,6 +25,7 @@ from products.experiments.backend.models.team_experiments_config import TeamExpe
 from products.experiments.backend.replay_linkage import ACTIVATION_LIVE_SCAN_MAX_MEMORY_BYTES
 from products.experiments.backend.session_event_deltas import _EnrollmentMinute, _plan_compared_enrollment, _TimeRange
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
+from products.session_replay.backend.facade.testing import create_recording_row, produce_replay_summary
 
 from ee.api.test.base import APILicensedTest
 
@@ -1208,14 +1207,12 @@ class TestExperimentSessionEventDeltas(ClickhouseTestMixin, APILicensedTest):
         allowed = self._session(variants=["test"], events=["pricing_faq"])
         self._session(variants=["control"], events=[])
         # Object-level controls can only target a recording that has a Postgres row.
-        SessionRecording.objects.create(team=self.team, session_id=denied)
+        create_recording_row(team_id=self.team.id, session_id=denied)
         flush_persons_and_events()
 
-        # Only that one recording is denied: the same check guards the experiment itself, and
-        # failing it there would 500 the request rather than test anything.
         with patch(
-            "products.access_control.backend.facade.user_access_control.UserAccessControl.check_access_level_for_object",
-            side_effect=lambda obj, *args, **kwargs: getattr(obj, "session_id", None) != denied,
+            "products.session_replay.backend.facade.api.recording_viewer_access",
+            side_effect=lambda team_id, session_ids, subject: {sid: sid != denied for sid in session_ids},
         ):
             data = self._post_deltas(experiment).json()
 
@@ -1251,12 +1248,12 @@ class TestExperimentSessionEventDeltas(ClickhouseTestMixin, APILicensedTest):
         denied = [self._session(variants=["test"], events=["pricing_faq", "purchase"]) for _ in range(2)]
         # Object-level controls can only target a recording that has a Postgres row.
         for session_id in denied:
-            SessionRecording.objects.create(team=self.team, session_id=session_id)
+            create_recording_row(team_id=self.team.id, session_id=session_id)
         flush_persons_and_events()
 
         with patch(
-            "products.access_control.backend.facade.user_access_control.UserAccessControl.check_access_level_for_object",
-            side_effect=lambda obj, *args, **kwargs: getattr(obj, "session_id", None) not in denied,
+            "products.session_replay.backend.facade.api.recording_viewer_access",
+            side_effect=lambda team_id, session_ids, subject: {sid: sid not in denied for sid in session_ids},
         ):
             data = self._post_deltas(experiment).json()
 
@@ -1276,14 +1273,14 @@ class TestExperimentSessionEventDeltas(ClickhouseTestMixin, APILicensedTest):
         expanded_only = self._session(variants=["test"], events=["faq_expanded"])
         # Object-level controls can only target a recording that has a Postgres row.
         for session_id in shared:
-            SessionRecording.objects.create(team=self.team, session_id=session_id)
+            create_recording_row(team_id=self.team.id, session_id=session_id)
         flush_persons_and_events()
 
         # This viewer may open neither card's shared recordings, which is what leaves the two cards
         # showing different recordings after all.
         with patch(
-            "products.access_control.backend.facade.user_access_control.UserAccessControl.check_access_level_for_object",
-            side_effect=lambda obj, *args, **kwargs: getattr(obj, "session_id", None) not in shared,
+            "products.session_replay.backend.facade.api.recording_viewer_access",
+            side_effect=lambda team_id, session_ids, subject: {sid: sid not in shared for sid in session_ids},
         ):
             data = self._post_deltas(experiment).json()
 
