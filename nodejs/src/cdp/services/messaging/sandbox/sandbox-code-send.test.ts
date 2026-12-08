@@ -31,6 +31,7 @@ import { CdpCyclotronWorkerEmailSandbox } from '../../../consumers/cdp-cyclotron
 import { CdpCyclotronWorkerEmail } from '../../../consumers/cdp-cyclotron-worker-email.consumer'
 import { CdpCyclotronWorkerHogFlow } from '../../../consumers/cdp-cyclotron-worker-hogflow.consumer'
 import { insertIntakeBatch } from '../../../intake/intake-batch'
+import { createClickHouseAuthProvider } from '../../../rerun/clickhouse-auth'
 import { RerunJobQueues, RerunPaginatorService } from '../../../rerun/rerun-paginator.service'
 import {
     CyclotronJobInvocation,
@@ -676,7 +677,7 @@ describe('a transactional email sent from code on the sandbox sender', () => {
         const rerunQueued: CyclotronJobInvocation[] = []
         const services = createCdpCoreServices(hub, createCdpConsumerDeps(hub))
         const paginator = new RerunPaginatorService(
-            clickhouse,
+            { client: clickhouse, auth: createClickHouseAuthProvider(hub) },
             services.hogFunctionManager,
             services.hogFlowManager,
             services.invocationResultsService.invocationResultsRowsService,
