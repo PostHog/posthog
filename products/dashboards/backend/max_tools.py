@@ -523,6 +523,8 @@ class UpsertDashboardTool(MaxTool):
                 insight=insight,
                 defaults={"team_id": dashboard.team_id, "layouts": {}},
             )
+            if not self.user_access_control.check_access_level_for_object(insight, "viewer"):
+                raise PermissionDenied("You don't have permission to view one of these insights.")
             check_can_add_insight_to_dashboard(
                 self._user,
                 dashboard,
@@ -597,6 +599,8 @@ class UpsertDashboardTool(MaxTool):
             existing_tile = short_id_to_tile.get(insight_id)
             becomes_live = existing_tile is None or existing_tile.deleted
             if becomes_live:
+                if not self.user_access_control.check_access_level_for_object(insight, "viewer"):
+                    raise PermissionDenied("You don't have permission to view one of these insights.")
                 check_can_add_insight_to_dashboard(
                     self._user,
                     dashboard,

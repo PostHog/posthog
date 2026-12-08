@@ -2908,6 +2908,9 @@ class DashboardSerializer(DashboardMetadataSerializer):
         # Un-deleting a tile re-exposes its insight on the dashboard's public link.
         insight = existing.insight
         if became_live and insight is not None:
+            # The public link would show an insight the editor can't open themselves.
+            if not _can_view_insight(insight):
+                raise exceptions.PermissionDenied("You don't have permission to view this tile's insight.")
             _lock_insight_query(insight)
             check_can_add_insight_to_dashboard(
                 user,
@@ -3156,6 +3159,23 @@ class DashboardSerializer(DashboardMetadataSerializer):
         if exposure is None:
             return
         _lock_insights_of(DashboardTile.objects_including_soft_deleted.filter(dashboard_id=instance.id, deleted=True))
+        restored_insights = (
+            Insight.objects_including_soft_deleted.filter(
+                dashboard_tiles__dashboard_id=instance.id, dashboard_tiles__deleted=True
+            )
+            .distinct()
+            .values_list("pk", "team_id", "created_by_id")
+        )
+        if not all(
+            authorization.check(
+                resource=Resource(
+                    type=ResourceType.INSIGHT, id=str(pk), project_id=team_id, created_by_id=created_by_id
+                ),
+                action=Action.VIEW,
+            )
+            for pk, team_id, created_by_id in restored_insights
+        ):
+            raise exceptions.PermissionDenied("You don't have permission to view one of this dashboard's insights.")
         queries = [
             query
             for query in Insight.objects_including_soft_deleted.filter(

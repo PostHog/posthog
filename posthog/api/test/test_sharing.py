@@ -2942,6 +2942,25 @@ class TestSaveTimeAccessBlock(APIBaseTest):
         copy = Insight.objects.exclude(id=self.insight.id).get(dashboard_tiles__dashboard=dashboard)
         assert "governed_view" not in json.dumps(copy.query)
 
+    def test_tile_restore_blocked_when_the_editor_cannot_view_the_insight(self):
+        other = User.objects.create_and_join(self.organization, "other@example.com", "password")
+        hidden = Insight.objects.create(team=self.team, created_by=other, query=self.insight.query)
+        AccessControl.objects.create(
+            team=self.team, resource="insight", resource_id=str(hidden.id), access_level="none"
+        )
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        tile = DashboardTile.objects.create(dashboard=dashboard, insight=hidden, deleted=True)
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/",
+            {"tiles": [{"id": tile.id, "deleted": False}]},
+        )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        tile.refresh_from_db()
+        assert tile.deleted
+
     def test_notebook_edit_blocked_when_the_child_environment_sharing_it_denies_the_view(self):
         child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
         DataWarehouseSavedQuery.objects.create(
