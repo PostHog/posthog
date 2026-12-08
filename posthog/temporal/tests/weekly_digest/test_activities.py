@@ -81,9 +81,8 @@ from products.event_definitions.backend.models.event_definition import EventDefi
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.growth.backend.models import ProductPushCampaign
-from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX
-from products.session_replay.backend.facade.testing import produce_replay_summary
-from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
+from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX, PlaylistType
+from products.session_replay.backend.facade.testing import create_playlist_row, produce_replay_summary
 from products.surveys.backend.models import Survey
 from products.warehouse_sources.backend.facade.models import ExternalDataSource
 
@@ -466,7 +465,7 @@ def _run_organization_digest_batch(team_range: TeamIdRange, digest: Digest, comm
         (_run_error_issue_lookup_without_occurrences, lambda team: create_issue(team_id=team.id, name="issue")),
         (
             _run_lookup(generate_filter_lookup),
-            lambda team: SessionRecordingPlaylist.objects.create(team=team, name="Filter", type="filters"),
+            lambda team: create_playlist_row(team_id=team.id, name="Filter", type=PlaylistType.FILTERS),
         ),
         (_run_organization_digest_batch, lambda team: None),
     ],
@@ -489,11 +488,11 @@ def test_batch_activities_run_a_fixed_number_of_queries_per_range(
 
 @pytest.mark.django_db
 def test_generate_filter_lookup_orders_filters_by_cached_recording_count(team, redis_servers, common_input, digest):
-    quiet = SessionRecordingPlaylist.objects.create(team=team, name="Quiet filter", type="filters")
-    busy = SessionRecordingPlaylist.objects.create(team=team, name="Busy filter", type="filters")
-    SessionRecordingPlaylist.objects.create(team=team, name="A collection", type="collection")
-    SessionRecordingPlaylist.objects.create(team=team, name="Deleted filter", type="filters", deleted=True)
-    SessionRecordingPlaylist.objects.create(team=team, name="", derived_name="(Untitled)", type="filters")
+    quiet = create_playlist_row(team_id=team.id, name="Quiet filter", type=PlaylistType.FILTERS)
+    busy = create_playlist_row(team_id=team.id, name="Busy filter", type=PlaylistType.FILTERS)
+    create_playlist_row(team_id=team.id, name="A collection", type=PlaylistType.COLLECTION)
+    create_playlist_row(team_id=team.id, name="Deleted filter", type=PlaylistType.FILTERS, deleted=True)
+    create_playlist_row(team_id=team.id, name="", derived_name="(Untitled)", type=PlaylistType.FILTERS)
     redis_servers.django_cache.set(
         f"{PLAYLIST_COUNT_REDIS_PREFIX}{busy.short_id}",
         json.dumps(

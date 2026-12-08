@@ -14,7 +14,7 @@ import { ActivityClientTag } from './ActivityClientTag'
 import { ActivityLogDescription } from './ActivityLogDescription'
 import { ActivityLogDiff } from './ActivityLogDiff'
 import { AgentAttribution } from './AgentAttribution'
-import { HumanizedActivityLogItem } from './humanizeActivity'
+import { HumanizedActivityLogItem, serviceAccountActorUser } from './humanizeActivity'
 import { useCopyActivityLink } from './useCopyActivityLink'
 
 type ActivityLogTabs = 'details' | 'extended description' | 'diff' | 'raw'
@@ -166,17 +166,21 @@ function RowActor({ logItem }: { logItem: HumanizedActivityLogItem }): JSX.Eleme
     // Tooltip merges the trigger props onto its child element, and ProfilePicture drops props
     // it does not declare, so the trigger must land on the span instead of the avatar.
     return (
-        <Tooltip
-            title={logItem.emailToReveal ? <span className="ph-no-capture">{logItem.emailToReveal}</span> : undefined}
-        >
+        <Tooltip title={logItem.actorHint ? <span className="ph-no-capture">{logItem.actorHint}</span> : undefined}>
             <span className="flex shrink-0 self-start">
                 <ProfilePicture
                     showName={false}
-                    user={{
-                        first_name:
-                            logItem.isSystem || logItem.wasImpersonated || !logItem.email ? logItem.name : undefined,
-                        email: logItem.email ?? undefined,
-                    }}
+                    user={
+                        logItem.isServiceAccount
+                            ? serviceAccountActorUser(logItem)
+                            : {
+                                  first_name:
+                                      logItem.isSystem || logItem.wasImpersonated || !logItem.email
+                                          ? logItem.name
+                                          : undefined,
+                                  email: logItem.email ?? undefined,
+                              }
+                    }
                     type={logItem.isSystem || logItem.wasImpersonated ? 'system' : 'person'}
                     size="lg"
                 />

@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 19 enabled ops
+ * PostHog API - MCP 20 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -6309,6 +6309,56 @@ export const FileSystemMoveCreateBody = () => zod.object({
         .default(fileSystemMoveCreateBodyRejectMergeDefault)
         .describe(
             "Set to true to rename a folder without merging. When another folder already has the new path, the move returns 409 with the code 'folder_exists' and changes nothing. By default, the moved folder merges into the folder at the new path."
+        ),
+})
+
+/**
+ * Rank the project's saved items, such as dashboards, notebooks and canvases, by the people who opened them in the last `days` days. By default, people who came back on two or more days count first. Lists only the items that the caller can open.
+ * @summary List the items people open most often
+ */
+export const FileSystemMostViewedListParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const fileSystemMostViewedListQueryDaysDefault = 30
+export const fileSystemMostViewedListQueryDaysMax = 35
+
+export const fileSystemMostViewedListQueryLimitDefault = 20
+export const fileSystemMostViewedListQueryLimitMax = 50
+
+export const fileSystemMostViewedListQueryOrderByDefault = `repeat_viewers`
+export const fileSystemMostViewedListQueryTypeMax = 150
+
+export const FileSystemMostViewedListQueryParams = () => zod.object({
+    days: zod
+        .number()
+        .min(1)
+        .max(fileSystemMostViewedListQueryDaysMax)
+        .default(fileSystemMostViewedListQueryDaysDefault)
+        .describe('Count the people who opened each item in this many past days, at most 35.'),
+    limit: zod
+        .number()
+        .min(1)
+        .max(fileSystemMostViewedListQueryLimitMax)
+        .default(fileSystemMostViewedListQueryLimitDefault)
+        .describe('Maximum number of items to return.'),
+    order_by: zod
+        .enum(['repeat_viewers', 'viewers'])
+        .default(fileSystemMostViewedListQueryOrderByDefault)
+        .describe(
+            '`repeat_viewers` (default) ranks first the items that people opened on two or more days, which favors the work a team returns to over a report that many people opened once. `viewers` ranks by the number of people who opened the item.\n\n\* `repeat_viewers` - Repeat viewers\n\* `viewers` - Viewers'
+        ),
+    type: zod
+        .string()
+        .min(1)
+        .max(fileSystemMostViewedListQueryTypeMax)
+        .optional()
+        .describe(
+            'Only rank items of this type, such as `dashboard`, `notebook`, `canvas` or `insight`. Omit it to rank items of every type together.'
         ),
 })
 

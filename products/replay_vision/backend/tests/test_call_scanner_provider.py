@@ -9,6 +9,7 @@ import httpx
 from google.genai import types
 from google.genai.errors import APIError, ClientError
 from pydantic import BaseModel
+from structlog.testing import capture_logs
 
 from products.replay_vision.backend.core.scanners.base import (
     STEP_MAX_OUTPUT_TOKENS,
@@ -592,12 +593,14 @@ async def test_failed_non_required_step_is_rolled_back_so_the_next_step_stays_cl
 
 
 @pytest.mark.asyncio
-async def test_required_step_failure_raises_validation_error() -> None:
+async def test_required_step_failure_raises_validation_error_and_logs_no_answer_text() -> None:
     steps = [MissionStep(name="core", instruction="c", response_model=_Core)]
-    client = _FakeClient([_Resp(text="bad"), _Resp(text="still bad")])
-    with pytest.raises(ScannerFailureError, match="Required step 'core'") as caught:
+    client = _FakeClient([_Resp(text="bad"), _Resp(text='{"verdict": ["the user typed 4111"]}')])
+    with capture_logs() as logs, pytest.raises(ScannerFailureError, match="Required step 'core'") as caught:
         await _run(client, steps)
     assert caught.value.kind is FailureKind.VALIDATION_FAILED
+    assert [entry.get("failure") for entry in logs] == ["schema", "schema", "schema"]
+    assert "4111" not in str(logs)
 
 
 @pytest.mark.asyncio

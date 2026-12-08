@@ -532,7 +532,7 @@ def draft_scanner_from_goal(
         goal,
         candidates,
         pages,
-        scanners=team_context._existing_scanners(team, user_access_control),
+        scanners=team_context._existing_scanners(team, user),
         surveys=matches.surveys,
         actions=matches.actions,
         cohorts=matches.cohorts,

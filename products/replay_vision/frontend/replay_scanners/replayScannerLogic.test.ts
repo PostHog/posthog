@@ -124,14 +124,14 @@ describe('replayScannerLogic', () => {
     })
 
     describe('submit intent', () => {
-        it('advance intent routes to /triggers without calling the API', async () => {
+        it('advance intent routes to the next step without calling the API', async () => {
             router.actions.push('/replay-vision/new/configure')
             logic.actions.setScannerValues({
                 name: 'Test scanner',
                 scanner_config: { prompt: 'Q?' },
             })
             await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
-            expect(router.values.location.pathname).toContain('/replay-vision/new/triggers')
+            expect(router.values.location.pathname).toContain('/replay-vision/new/budget')
         })
 
         it('advance does not mark the draft as saved, so the unsaved-changes guard stays armed', async () => {
@@ -148,7 +148,7 @@ describe('replayScannerLogic', () => {
             logic.actions.setScannerValues({ name: 'Test scanner', scanner_config: { prompt: 'Q?' } })
             await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
             expect(createSpy).not.toHaveBeenCalled()
-            expect(router.values.location.pathname).toContain('/replay-vision/new/triggers')
+            expect(router.values.location.pathname).toContain('/replay-vision/new/budget')
         })
 
         it('advances from the step the editor scene reports, even when the URL matches no step', async () => {
@@ -156,7 +156,7 @@ describe('replayScannerLogic', () => {
             scannerEditorSceneLogic.actions.setStep('configure')
             logic.actions.setScannerValues({ name: 'Test scanner', scanner_config: { prompt: 'Q?' } })
             await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
-            expect(router.values.location.pathname).toContain('/replay-vision/new/triggers')
+            expect(router.values.location.pathname).toContain('/replay-vision/new/budget')
         })
 
         it('routes a rejected submit to the step that renders the errored fields', async () => {
@@ -324,18 +324,7 @@ describe('replayScannerLogic', () => {
         })
     })
 
-    describe('submit intent in the recordings-first arm', () => {
-        beforeEach(() => {
-            featureFlagLogic.actions.setFeatureFlags([], {
-                [FEATURE_FLAGS.VISION_SCANNER_WIZARD_RECORDINGS_FIRST]: 'test',
-            })
-        })
-
-        afterEach(() => {
-            // Flags persist across kea resets, so the variant would leak into later tests.
-            featureFlagLogic.actions.setFeatureFlags([], {})
-        })
-
+    describe('submit intent', () => {
         it('moves from the recordings step to the prompt step', async () => {
             router.actions.push('/replay-vision/new/triggers')
             logic.actions.setScannerValues({ name: 'Test scanner', scanner_config: { prompt: 'Q?' } })
@@ -557,14 +546,14 @@ describe('replayScannerLogic', () => {
             router.actions.push(urls.replayVisionScannerDetails('new'))
             scannerEditorSceneLogic.actions.setStep('details')
             await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
-            expect(router.values.location.pathname).toContain(urls.replayVisionScannerConfigure('new'))
+            expect(router.values.location.pathname).toContain(urls.replayVisionScannerTriggers('new'))
         })
 
         it('Enter on an intermediate step advances instead of saving and leaving the wizard', async () => {
             await expectLogic(editLogic, () => editLogic.actions.loadScanner()).toFinishAllListeners()
             router.actions.push(urls.replayVisionScannerDetails('limited-1'))
             await expectLogic(editLogic, () => editLogic.actions.submitScanner()).toFinishAllListeners()
-            expect(router.values.location.pathname).toContain(urls.replayVisionScannerConfigure('limited-1'))
+            expect(router.values.location.pathname).toContain(urls.replayVisionScannerTriggers('limited-1'))
         })
 
         it('strips the form-only toggle from the update payload', async () => {
