@@ -13,15 +13,12 @@ exactly one, and there is always a default (the canonical), so no floor is neede
 from collections.abc import Callable
 
 from django.db import transaction
-from django.db.models import QuerySet
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
-from posthog.models import User
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team.team import Team
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.review_hog.backend.facade.contracts import (
     LastEnabledPerspectiveError,
     ReviewSkill,
@@ -54,6 +51,7 @@ from products.review_hog.backend.reviewer.skill_loader import (
     register_missing_validation_config,
     visible_skill_names,
 )
+from products.skills.backend.facade import readable_skill_names
 from products.skills.backend.models.skills import LLMSkill
 
 
@@ -112,16 +110,10 @@ class ReviewSkillMenu:
         seed_canonicals_tolerantly(self.team_id, self.family.sync_canonicals)
 
     def _visible_names(self) -> set[str]:
-        return visible_skill_names(
+        names = visible_skill_names(
             self.team_id, self.user_id, prefix=self.family.prefix, canonical_names=self.family.canonical_names
         )
-
-    def _readable_live_skills(self) -> QuerySet[LLMSkill]:
-        skills = LLMSkill.objects.filter(team_id=self.team_id, is_latest=True, deleted=False)
-        user_access_control = UserAccessControl(
-            User.objects.get(id=self.user_id), team=Team.objects.get(id=self.team_id)
-        )
-        return user_access_control.filter_queryset_by_access_level(skills, resource="llm_skill")
+        return readable_skill_names(team_id=self.team_id, user_id=self.user_id, names=names)
 
     def _check_name(self, skill_name: str) -> None:
         if not skill_name.startswith(self.family.prefix):
@@ -137,7 +129,9 @@ class ReviewSkillMenu:
             .filter(user_id=self.user_id, skill_name__startswith=self.family.prefix)
             .values_list("skill_name", "enabled")
         )
-        skills = self._readable_live_skills().filter(name__in=self._visible_names()).order_by("name")
+        skills = LLMSkill.objects.filter(
+            team_id=self.team_id, name__in=self._visible_names(), is_latest=True, deleted=False
+        ).order_by("name")
         return [
             ReviewSkillChoice(
                 skill_name=skill.name,
@@ -152,7 +146,7 @@ class ReviewSkillMenu:
         """The live skill of this kind with this name, when the user can see it."""
         self._check_name(skill_name)
         self._seed_canonical_skills()
-        skill = self._readable_live_skills().filter(name=skill_name).first()
+        skill = LLMSkill.objects.filter(team_id=self.team_id, name=skill_name, is_latest=True, deleted=False).first()
         # A teammate's custom, or a skill the user is denied, 404s exactly like a missing skill, since
         # a distinct error would leak that the name exists.
         if skill is None or skill_name not in self._visible_names():

@@ -30,6 +30,7 @@ from ..marketplace import git_smart_http as git
 from ..marketplace.adapters import synthesize_team_marketplace_repo
 from ..marketplace.auth import MarketplaceGitBasicAuthentication
 from ..models.skills import LLMSkill
+from .skill_services import readable_live_skills
 
 # git-upload-pack negotiation bodies are tiny (a handful of pkt-lines); cap the read so a
 # client can't make us buffer an arbitrarily large body the handler only substring-checks.
@@ -92,10 +93,7 @@ class LLMSkillMarketplaceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet
     def _synthesize(self) -> git.SynthesizedRepo:
         # AccessControlPermission only checks the resource, so per-skill access is applied here, with
         # the same filter as the list endpoint.
-        readable_skills = self.user_access_control.filter_queryset_by_access_level(
-            LLMSkill.objects.filter(team=self.team), resource="llm_skill"
-        )
-        return synthesize_team_marketplace_repo(self.team, readable_skills)
+        return synthesize_team_marketplace_repo(self.team, readable_live_skills(self.team, self.request.user.id))
 
     @extend_schema(exclude=True)
     @action(methods=["GET"], detail=False, url_path="info/refs")

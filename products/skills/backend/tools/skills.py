@@ -25,6 +25,7 @@ from products.skills.backend.api.skill_services import (
     archive_skill,
     bundled_skill_name_error,
     create_skill,
+    filter_readable_skills,
     get_latest_skills_queryset,
     get_skill_by_name_from_db,
     publish_skill_version,
@@ -323,8 +324,8 @@ class ListLLMSkillsTool(MaxTool):
         return "\n".join(lines), None
 
     def _list_skills(self, search: str | None) -> list[LLMSkill]:
-        queryset = self.user_access_control.filter_queryset_by_access_level(
-            get_latest_skills_queryset(self._team), resource="llm_skill"
+        queryset = filter_readable_skills(
+            get_latest_skills_queryset(self._team), team=self._team, user_id=self._user.id
         )
         if search:
             queryset = queryset.filter(Q(name__icontains=search) | Q(description__icontains=search))

@@ -10,6 +10,10 @@ from django.utils import timezone
 from posthog.dataclasses import frozen
 from posthog.models import Team, User
 
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
+
 from ..activity_logging import log_skill_activity, skill_activity_item_id, skill_change, version_changes
 from ..bundled_skills import bundled_skill_names
 from ..marketplace.packaging import CODEX_METADATA_PATH, SPEC_DESCRIPTION_MAX_LENGTH, compute_plugin_version
@@ -1238,3 +1242,17 @@ def _backfill_digests(model: type[_DigestModel], queryset: QuerySet[_DigestModel
         model.objects.bulk_update(rows, list(model.DIGEST_FIELDS))
         stamped += len(rows)
         cursor = rows[-1].pk
+
+
+def filter_readable_skills(queryset: QuerySet[LLMSkill], *, team: Team, user_id: int) -> QuerySet[LLMSkill]:
+    return filter_queryset(
+        queryset,
+        resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
+        subject=Subject(user_id=user_id),
+    )
+
+
+def readable_live_skills(team: Team, user_id: int) -> QuerySet[LLMSkill]:
+    return filter_readable_skills(
+        LLMSkill.objects.filter(team=team, deleted=False, is_latest=True), team=team, user_id=user_id
+    )

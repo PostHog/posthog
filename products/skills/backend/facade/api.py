@@ -1,7 +1,9 @@
+from collections.abc import Iterable
+
 from posthog.dataclasses import frozen
 from posthog.models import Team
 
-from products.skills.backend.api.skill_services import get_skill_by_name_from_db
+from products.skills.backend.api.skill_services import get_skill_by_name_from_db, readable_live_skills
 
 _MAX_SKILL_PROMPT_BODY_BYTES = 64 * 1024
 
@@ -26,3 +28,9 @@ def get_skill_prompt_for_audit(*, team_id: int, skill_name: str) -> SkillPrompt 
         return None
 
     return SkillPrompt(body=skill.body, version=skill.version)
+
+
+def readable_skill_names(*, team_id: int, user_id: int, names: Iterable[str]) -> set[str]:
+    """The names in `names` of live skills in the team that the user may view."""
+    team = Team.objects.get(pk=team_id)
+    return set(readable_live_skills(team, user_id).filter(name__in=list(names)).values_list("name", flat=True))

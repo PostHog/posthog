@@ -102,7 +102,7 @@ def synthesize_team_marketplace_repo(team: Team, readable_skills: QuerySet[LLMSk
     if cached is not None:
         return cached
 
-    tree = build_team_marketplace_tree(team, LLMSkill.objects.filter(id__in=visible_ids), version=version)
+    tree = build_team_marketplace_tree(team, LLMSkill.objects.filter(team=team, id__in=visible_ids), version=version)
     repo = synthesize_repo(tree, author=_MARKETPLACE_AUTHOR, message=_MARKETPLACE_COMMIT_MESSAGE)
     if len(repo.packfile) <= _MAX_CACHEABLE_PACKFILE_BYTES:
         cache.set(cache_key, repo, timeout=_MARKETPLACE_REPO_CACHE_TTL_SECONDS)
