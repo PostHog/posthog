@@ -327,6 +327,7 @@ DeliveryOutcomeLabel = Literal[
     "already_delivered",
     "busy",
     "no_transport",
+    "unsent",
     "announcement_empty",
     "announcement_superseded",
     "announcement_missing",
@@ -365,6 +366,8 @@ def increment_deliveries(source: str, provider: str, path: str, outcome: Deliver
     destination that answered with an error a retry can get past, such as a 503, and stays out of
     `failed` for the same reason. `ambiguous` is a send
     whose answer was lost after the request went out, recorded as delivered rather than retried.
+    `unsent` is a native transition that no destination sent, because its row copies a HogFunction
+    that the alert's lookup does not list.
     """
     labels: Attributes = {"source": source, "provider": provider, "path": path, "outcome": outcome}
     try:
