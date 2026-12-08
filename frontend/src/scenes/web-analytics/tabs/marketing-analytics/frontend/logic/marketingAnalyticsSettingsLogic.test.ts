@@ -56,6 +56,12 @@ describe('marketing settings project changes', () => {
             field: 'attribution_window_days',
             entry_point: 'direct',
         })
+        await expectLogic(logic, () => logic.actions.updateBrandNames(['Acme'])).toFinishAllListeners()
+        expect(posthog.capture).toHaveBeenCalledWith('marketing analytics settings updated', {
+            field: 'brand_names',
+            entry_point: 'direct',
+        })
+        expect(teamLogic.values.currentTeam?.marketing_analytics_config?.brand_names).toEqual(['Acme'])
         logic.actions.setSetupEntryPoint('dashboard_goal_suggestions')
         await expectLogic(logic, () => logic.actions.removeConversionGoal('purchases')).toFinishAllListeners()
         expect(posthog.capture).toHaveBeenCalledWith('marketing analytics settings updated', {
@@ -117,6 +123,19 @@ describe('marketing settings project changes', () => {
                 .mocked(posthog.capture)
                 .mock.calls.filter(([event]) => event === 'marketing analytics settings updated')
         ).toEqual(updates)
+        logic.unmount()
+    })
+
+    it('rolls brand names back to the server value when a save is rejected', async () => {
+        const logic = marketingAnalyticsSettingsLogic()
+        logic.mount()
+        await expectLogic(logic, () => logic.actions.updateBrandNames(['Acme'])).toFinishAllListeners()
+        useMocks({ patch: { '/api/environments/:team_id': () => [400, { detail: 'Rejected' }] } })
+
+        await expectLogic(logic, () => logic.actions.updateBrandNames(['Other'])).toFinishAllListeners()
+
+        expect(logic.values.marketingAnalyticsConfig?.brand_names).toEqual(['Acme'])
+        expect(logic.values.savedMarketingAnalyticsConfig.brand_names).toEqual(['Acme'])
         logic.unmount()
     })
 

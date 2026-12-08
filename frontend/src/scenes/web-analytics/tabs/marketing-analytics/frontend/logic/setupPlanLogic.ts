@@ -711,8 +711,8 @@ export const setupPlanLogic = kea<setupPlanLogicType>([
                 actions.loadSetupPlan()
                 // apply_setup_ops writes the config server-side, bypassing
                 // `updateCurrentTeam`. Nothing else would know: the manual settings
-                // sections below read `savedMarketingAnalyticsConfig`, which keys off
-                // that action, and utmAuditLogic only reloads on the update*Mappings
+                // sections below read the config from `currentTeam`, which only changes
+                // when the team reloads, and utmAuditLogic only reloads on the update*Mappings
                 // actions. Without these the manual sections show stale data right next
                 // to the suggestion that just changed it.
                 //

@@ -12,6 +12,7 @@ import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 
 import { LegacyOAuthReconnectBanner } from '../LegacyOAuthReconnectBanner'
 import { AttributionSettings } from './AttributionSettings'
+import { BrandNamesSettings } from './BrandNamesSettings'
 import { ConversionGoalsConfiguration } from './ConversionGoalsConfiguration'
 import { ExternalDataSourceConfiguration } from './ExternalDataSourceConfiguration'
 import { MarketingIntegrationAdvancedSettings } from './MarketingIntegrationAdvancedSettings'
@@ -47,6 +48,12 @@ export function MarketingAnalyticsSettings({
             <ConversionGoalsConfiguration />
             <SceneDivider />
             <AttributionSettings />
+            <FlaggedFeature flag="marketing-analytics-recommendations">
+                <>
+                    <SceneDivider />
+                    <BrandNamesSettings />
+                </>
+            </FlaggedFeature>
             <SceneDivider />
             {!hideBaseCurrency && (
                 <>

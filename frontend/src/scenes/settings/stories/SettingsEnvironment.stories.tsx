@@ -145,7 +145,24 @@ export const SettingsEnvironmentMarketingAnalytics: Story = {
     },
 }
 
-export const SettingsEnvironmentMarketingAnalyticsQuill: Story = withTodayRailNav(SettingsEnvironmentMarketingAnalytics)
+export const SettingsEnvironmentMarketingAnalyticsQuill: Story = {
+    ...withTodayRailNav(SettingsEnvironmentMarketingAnalytics),
+    render: ({ sectionId }: StoryProps) => {
+        const { loadCurrentTeamSuccess } = useActions(teamLogic)
+        const [teamOverridden, setTeamOverridden] = useState(false)
+        useEffect(() => {
+            loadCurrentTeamSuccess({
+                ...MOCK_DEFAULT_TEAM,
+                marketing_analytics_config: {
+                    ...MOCK_DEFAULT_TEAM.marketing_analytics_config,
+                    brand_names: ['Acme', 'Acme Labs'],
+                },
+            })
+            setTeamOverridden(true)
+        }, [loadCurrentTeamSuccess])
+        return <>{teamOverridden && <SettingsStoryApp sectionId={sectionId} />}</>
+    },
+}
 
 export const SettingsEnvironmentWebAnalytics: Story = { args: { sectionId: 'environment-web-analytics' } }
 
