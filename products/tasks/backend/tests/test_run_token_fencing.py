@@ -53,6 +53,7 @@ class TestRunTokenFencing(TestCase):
         status: str = TaskRun.Status.COMPLETED,
         environment: str = TaskRun.Environment.CLOUD,
         ended_ago: timedelta = timedelta(minutes=5),
+        last_written_ago: timedelta | None = None,
         token_hashes: tuple[str, ...] = (TOKEN_HASH,),
         revoke_pending: bool = False,
     ) -> TaskRun:
@@ -75,7 +76,7 @@ class TestRunTokenFencing(TestCase):
         )
         ended_at = django_timezone.now() - ended_ago
         TaskRun.objects.filter(id=run.id).update(
-            updated_at=ended_at,
+            updated_at=ended_at if last_written_ago is None else django_timezone.now() - last_written_ago,
             completed_at=ended_at if status not in (TaskRun.Status.QUEUED, TaskRun.Status.IN_PROGRESS) else None,
         )
         return run
@@ -147,6 +148,8 @@ class TestRunTokenFencing(TestCase):
             ("run_that_ended_over_an_hour_ago", {"ended_ago": timedelta(hours=2)}, False),
             ("older_run_whose_revoke_failed_before", {"ended_ago": timedelta(hours=2), "revoke_pending": True}, True),
             ("failed_revoke_older_than_any_token", {"ended_ago": timedelta(hours=25), "revoke_pending": True}, False),
+            ("run_last_written_a_token_lifetime_ago", {"last_written_ago": timedelta(hours=24, minutes=30)}, True),
+            ("run_not_written_since_before_any_token", {"last_written_ago": timedelta(hours=26)}, False),
         ]
     )
     def test_fencing_revokes_only_tokens_of_recently_ended_cloud_runs(

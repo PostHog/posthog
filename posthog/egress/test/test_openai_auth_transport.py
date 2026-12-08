@@ -5,7 +5,7 @@ from django.test import SimpleTestCase
 import requests
 from prometheus_client import REGISTRY
 
-from posthog.egress.openai_auth.transport import OPENAI_OAUTH_TOKEN_URL, openai_auth_request
+from posthog.egress.openai_auth.transport import openai_auth_request
 
 
 def _openai_auth_samples() -> list:
@@ -37,7 +37,7 @@ class TestOpenAIAuthTransport(SimpleTestCase):
         with patch("requests.request", return_value=response) as request:
             openai_auth_request(
                 "POST",
-                OPENAI_OAUTH_TOKEN_URL,
+                "/token",
                 source="test",
                 endpoint="oauth/token",
                 json={"refresh_token": "rt_secret", "grant_type": "refresh_token"},

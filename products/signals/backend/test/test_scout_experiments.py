@@ -223,26 +223,45 @@ class TestPromptVariants(SimpleTestCase):
             for other_style in {report_style, research_style, implementation_style} - {style}:
                 assert other_style not in prompt
 
-    @parameterized.expand([("plain", True), ("outside_rollout", False)])
+    @parameterized.expand(
+        [
+            ("plain", "plain", True),
+            ("posthog_voice", "posthog-voice", True),
+            ("plain_outside_rollout", "plain", False),
+            ("posthog_voice_outside_rollout", "posthog-voice", False),
+        ]
+    )
     def test_report_writing_style_experiment_switches_every_writing_instruction(
-        self, _name: str, exposed: bool
+        self, _name: str, variant: str, exposed: bool
     ) -> None:
         resolution = ScoutExperimentResolution(
             assignments=(
                 ScoutExperimentAssignment(
                     flag_key="scout-report-writing-style",
-                    variant="plain" if exposed else CONTROL_VARIANT,
+                    variant=variant if exposed else CONTROL_VARIANT,
                     exposed=exposed,
                 ),
             )
         )
+        posthog_voice = (
+            "the way a PostHog engineer tells a colleague what they found: direct, friendly, plain words. "
+            "Say what happened and what to do next. No jargon, no hype, no clever phrasing. "
+            "Use sentence case and no em-dashes."
+        )
+        styles = {
+            "plain": (
+                "- **Style:** write the title and summary in plain, direct language.",
+                "Write everything you produce in plain, direct language.",
+            ),
+            "posthog-voice": (
+                f"- **Style:** write the title and summary {posthog_voice}",
+                f"Write everything you produce {posthog_voice}",
+            ),
+        }
+        report_style, task_style = styles[variant]
 
         report, research, implementation = _render_writing_style_prompts(resolution)
 
-        for prompt, plain_style in (
-            (report, "- **Style:** write the title and summary in plain, direct language."),
-            (research, "Write everything you produce in plain, direct language."),
-            (implementation, "Write everything you produce in plain, direct language."),
-        ):
-            assert prompt.endswith(plain_style) == exposed
+        for prompt, style in ((report, report_style), (research, task_style), (implementation, task_style)):
+            assert prompt.endswith(style) == exposed
             assert ("Simplified Technical English" in prompt) == (not exposed)
