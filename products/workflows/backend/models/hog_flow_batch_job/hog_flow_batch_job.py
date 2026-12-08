@@ -62,6 +62,13 @@ class HogFlowBatchJob(RootTeamMixin, UUIDTModel):
     audience_error = models.TextField(null=True, blank=True)
     # The audience cap dispatch sent the resolver, which locks a raising rate limit while the run may still send.
     max_audience_size = models.IntegerField(null=True, blank=True)
+    # Set on an A/B broadcast send: its mode, metric, deadline and the experiment that judges it.
+    ab_test = models.JSONField(null=True, blank=True)
+    # When the resolver reported the pilot enqueued, when every pilot run settled, and the decision for the held
+    # members. Each is written once.
+    ab_test_pilot_enqueued_at = models.DateTimeField(null=True, blank=True)
+    ab_test_pilot_ended_at = models.DateTimeField(null=True, blank=True)
+    ab_test_decision = models.JSONField(null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey("posthog.User", on_delete=models.DO_NOTHING, null=True, blank=True, related_name="+")
@@ -136,6 +143,7 @@ def dispatch_batch_job(
                     if snapshot_audience
                     else None
                 ),
+                ab_test=({"mode": job.ab_test["mode"], "flag_key": job.ab_test["flag_key"]} if job.ab_test else None),
             )
         except Exception as e:
             # Commit the recorded cap anyway: a call that failed after sending may still have queued the resolver.
@@ -166,7 +174,10 @@ def dispatch_new_batch_job(instance: HogFlowBatchJob) -> None:
     if wait_for_cohort:
         HogFlowBatchJob.objects.filter(pk=instance.pk).update(status=HogFlowBatchJobState.WAITING)
         instance.status = HogFlowBatchJobState.WAITING
-    snapshot_audience = realtime_cohort is None and batch_job_audience_type(instance) != "accounts"
+    # An A/B test ranks its arms over a fixed audience, so the resolver copies a realtime cohort into the snapshot.
+    snapshot_audience = (realtime_cohort is None or instance.ab_test is not None) and batch_job_audience_type(
+        instance
+    ) != "accounts"
     try:
         dispatch_batch_job(
             instance, realtime_cohort, wait_for_cohort=wait_for_cohort, snapshot_audience=snapshot_audience

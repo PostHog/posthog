@@ -18,6 +18,7 @@ from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob, HogFlowBatchJobAudienceMember
 from products.workflows.backend.services import batch_audience
 from products.workflows.backend.services.batch_audience_snapshot import (
+    SnapshotMembers,
     get_audience_snapshot_page,
     request_audience_snapshot,
     resolve_audience_snapshot,
@@ -334,6 +335,54 @@ class TestBatchAudienceSnapshot(TestCase):
                 cursor = page.ids[-1]
 
         assert collected == PERSON_IDS
+
+    def _arms(self, job: HogFlowBatchJob, arms: list[str]) -> dict[str, str]:
+        page = get_audience_snapshot_page(team_id=self.team.pk, batch_job_id=str(job.id), cursor=None, arms=arms)
+        return dict(zip(page.ids, page.arms or []))
+
+    @parameterized.expand(
+        [
+            # The cap applies before the ranking, so the 21st person is never sent.
+            ("pilot", 20, {"control": 2, "test": 2, "held": 16}),
+            ("split", 20, {"control": 10, "test": 10}),
+        ]
+    )
+    def test_ranks_an_ab_test_audience_into_arms_after_the_cap(self, _dispatch, mode, cap, expected):
+        person_ids = [f"0197{index:04d}-0000-0000-0000-000000000000" for index in range(21)]
+        job = self._job(
+            audience_status=HogFlowBatchJobAudienceStatus.RESOLVING,
+            ab_test={"mode": mode, "flag_key": "broadcast-ab-1"},
+        )
+
+        with patch(QUERY, return_value=person_ids):
+            resolve_audience_snapshot(
+                team_id=self.team.pk, batch_job_id=str(job.id), dedupe_key=None, max_audience_size=cap
+            )
+
+        sent = {**self._arms(job, ["control", "test"]), **self._arms(job, ["held"])}
+        assert {arm: list(sent.values()).count(arm) for arm in expected} == expected
+        assert len(sent) == cap
+
+    def test_stores_copied_members_in_chunks_and_ranks_them_once_done(self, _dispatch):
+        job = self._job(ab_test={"mode": "split", "flag_key": "broadcast-ab-1"})
+
+        first = request_audience_snapshot(
+            team_id=self.team.pk,
+            batch_job_id=str(job.id),
+            dedupe_key=None,
+            max_audience_size=100,
+            members=SnapshotMembers(person_ids=PERSON_IDS[:4], offset=0, done=False),
+        )
+        done = request_audience_snapshot(
+            team_id=self.team.pk,
+            batch_job_id=str(job.id),
+            dedupe_key=None,
+            max_audience_size=100,
+            members=SnapshotMembers(person_ids=PERSON_IDS[4:], offset=4, done=True),
+        )
+
+        assert (first.status, done.status, done.audience_size) == ("resolving", "ready", 7)
+        assert sorted(self._arms(job, ["control", "test"]).values()) == ["control"] * 4 + ["test"] * 3
 
     def test_ending_the_run_drops_its_stored_audience(self, _dispatch):
         job = self._job(audience_status=HogFlowBatchJobAudienceStatus.RESOLVING)

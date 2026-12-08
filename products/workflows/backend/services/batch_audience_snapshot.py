@@ -1,5 +1,6 @@
 """Resolve a batch run's person audience once, store it, and page the stored result for the resolver."""
 
+import hashlib
 from dataclasses import field
 from itertools import batched
 from uuid import UUID
@@ -56,6 +57,15 @@ class AudienceSnapshotStatus:
     skipped_test_account_filters: list[str] = field(default_factory=list)
 
 
+@frozen
+class SnapshotMembers:
+    """A chunk of an audience the resolver read itself, from `offset` in its list."""
+
+    person_ids: list[str]
+    offset: int
+    done: bool
+
+
 def _snapshot_status(job: HogFlowBatchJob) -> AudienceSnapshotStatus:
     if job.audience_status is None:
         raise ValueError(f"Batch run {job.id} has no audience snapshot")
@@ -73,7 +83,12 @@ def _snapshot_status(job: HogFlowBatchJob) -> AudienceSnapshotStatus:
 
 
 def request_audience_snapshot(
-    *, team_id: int, batch_job_id: str, dedupe_key: str | None, max_audience_size: int
+    *,
+    team_id: int,
+    batch_job_id: str,
+    dedupe_key: str | None,
+    max_audience_size: int,
+    members: SnapshotMembers | None = None,
 ) -> AudienceSnapshotStatus:
     """Start resolving the run's audience, once. Later calls report where the resolution got to."""
     try:
@@ -81,6 +96,10 @@ def request_audience_snapshot(
     except (HogFlowBatchJob.DoesNotExist, DjangoValidationError, ValueError):
         # DjangoValidationError fires when the id is not a parseable UUID.
         raise WorkflowBatchJobNotFound()
+    if members is not None and job.audience_status != HogFlowBatchJobAudienceStatus.READY:
+        _store_copied_members(job, members, max_audience_size)
+        job.refresh_from_db()
+        return _snapshot_status(job)
     if job.audience_status is not None:
         return _snapshot_status(job)
     # The resolver can ask again after a crash mid-request. Only the call that claims the row enqueues the task.
@@ -158,7 +177,12 @@ def resolve_audience_snapshot(
             team_id=team_id, batch_job_id=str(job.id), reason=audience_failure_reason(error)
         )
         return
-    _publish_audience(job, person_ids, skipped_test_account_filter_keys(job.team, batch_job_audience_filters(job)))
+    _publish_audience(
+        job,
+        person_ids,
+        skipped_test_account_filter_keys(job.team, batch_job_audience_filters(job)),
+        max_audience_size,
+    )
 
 
 def record_audience_snapshot_failure(*, team_id: int, batch_job_id: str, reason: str) -> None:
@@ -172,7 +196,60 @@ def record_audience_snapshot_failure(*, team_id: int, batch_job_id: str, reason:
     )
 
 
-def _publish_audience(job: HogFlowBatchJob, person_ids: list[str], skipped_test_account_filters: list[str]) -> None:
+def _store_copied_members(job: HogFlowBatchJob, members: SnapshotMembers, max_audience_size: int) -> None:
+    with transaction.atomic():
+        HogFlowBatchJob.objects.select_for_update().filter(pk=job.pk).values_list("pk", flat=True).first()
+        if members.offset == 0:
+            delete_audience_snapshot(team_id=job.team_id, batch_job_id=str(job.id))
+        HogFlowBatchJobAudienceMember.objects.for_team(job.team_id).bulk_create(
+            [
+                HogFlowBatchJobAudienceMember(batch_job_id=job.id, team_id=job.team_id, person_id=UUID(person_id))
+                for person_id in members.person_ids
+            ],
+            ignore_conflicts=True,
+        )
+        if not members.done:
+            HogFlowBatchJob.objects.filter(pk=job.pk).update(
+                audience_status=HogFlowBatchJobAudienceStatus.RESOLVING, updated_at=timezone.now()
+            )
+            return
+        size = _rank_ab_test_arms(job, max_audience_size)
+        HogFlowBatchJob.objects.filter(pk=job.pk).update(
+            audience_status=HogFlowBatchJobAudienceStatus.READY,
+            audience_size=size,
+            audience_error=None,
+            updated_at=timezone.now(),
+        )
+
+
+def _rank_ab_test_arms(job: HogFlowBatchJob, max_audience_size: int) -> int:
+    """Give each member of an A/B test send its arm, by a hash of the run and the person. Members past the cap get
+    none, so the resolver never pages them. Returns the number of members the run sends to."""
+    members = HogFlowBatchJobAudienceMember.objects.for_team(job.team_id).filter(batch_job_id=job.id)
+    person_ids = [str(person_id) for person_id in members.values_list("person_id", flat=True)]
+    if not job.ab_test:
+        return len(person_ids)
+    ranked = sorted(
+        person_ids, key=lambda person_id: (hashlib.sha256(f"{job.id}:{person_id}".encode()).hexdigest(), person_id)
+    )[:max_audience_size]
+    if job.ab_test.get("mode") == "pilot":
+        pilot_size = len(ranked) // 10
+        arms = {
+            "control": ranked[:pilot_size],
+            "test": ranked[pilot_size : 2 * pilot_size],
+            "held": ranked[2 * pilot_size :],
+        }
+    else:
+        arms = {"control": ranked[0::2], "test": ranked[1::2]}
+    for arm, arm_person_ids in arms.items():
+        for chunk in batched(arm_person_ids, AUDIENCE_SNAPSHOT_WRITE_CHUNK, strict=False):
+            members.filter(person_id__in=[UUID(person_id) for person_id in chunk]).update(ab_test_arm=arm)
+    return len(ranked)
+
+
+def _publish_audience(
+    job: HogFlowBatchJob, person_ids: list[str], skipped_test_account_filters: list[str], max_audience_size: int
+) -> None:
     # A redelivered task can run beside the first, and a run that ends waits here, so its cleanup sees these rows.
     with transaction.atomic():
         still_open = (
@@ -188,7 +265,7 @@ def _publish_audience(job: HogFlowBatchJob, person_ids: list[str], skipped_test_
         _replace_audience_members(job, person_ids)
         HogFlowBatchJob.objects.filter(pk=job.pk).update(
             audience_status=HogFlowBatchJobAudienceStatus.READY,
-            audience_size=len(person_ids),
+            audience_size=_rank_ab_test_arms(job, max_audience_size),
             audience_error=None,
             filters={**job.filters, SKIPPED_TEST_ACCOUNT_FILTERS_KEY: skipped_test_account_filters},
             updated_at=timezone.now(),
@@ -206,16 +283,22 @@ def _replace_audience_members(job: HogFlowBatchJob, person_ids: list[str]) -> No
         )
 
 
-def get_audience_snapshot_page(*, team_id: int, batch_job_id: str, cursor: str | None) -> AudiencePage:
+def get_audience_snapshot_page(
+    *, team_id: int, batch_job_id: str, cursor: str | None, arms: list[str] | None = None
+) -> AudiencePage:
     """One page of the stored audience, in person id order, so the resolver pages it like the live query."""
     page_size = person_audience_page_size()
     members = HogFlowBatchJobAudienceMember.objects.for_team(team_id).filter(batch_job_id=UUID(batch_job_id))
     if cursor:
         members = members.filter(person_id__gt=UUID(cursor))
-    ids = [
-        str(person_id) for person_id in members.order_by("person_id").values_list("person_id", flat=True)[:page_size]
-    ]
-    return AudiencePage(ids=ids, has_more=len(ids) == page_size)
+    if arms is not None:
+        members = members.filter(ab_test_arm__in=arms)
+    rows = list(members.order_by("person_id").values_list("person_id", "ab_test_arm")[:page_size])
+    return AudiencePage(
+        ids=[str(person_id) for person_id, _ in rows],
+        has_more=len(rows) == page_size,
+        arms=[arm for _, arm in rows] if arms is not None else None,
+    )
 
 
 def delete_audience_snapshot(*, team_id: int, batch_job_id: str) -> None:

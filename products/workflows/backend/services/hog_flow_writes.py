@@ -89,7 +89,8 @@ def create_workflow(
         if "actions" in data:
             data["encrypted_inputs"] = strip_secrets_from_content(data, template_cache={})
         instance = HogFlow(team_id=team_id, created_by_id=user_id, **data)
-        if instance.status == HogFlow.State.ACTIVE:
+        # A broadcast starts an experiment per send instead.
+        if instance.status == HogFlow.State.ACTIVE and instance.origin_product != HogFlow.OriginProduct.BROADCASTS:
             instance.actions = launch_ab_tests(
                 team_id=team_id,
                 user_id=user_id,
@@ -215,6 +216,7 @@ def _save_live(
         setattr(instance, attr, value)
     if instance.status == HogFlow.State.ACTIVE:
         require_sandbox_runtime(instance.actions)
+    if instance.status == HogFlow.State.ACTIVE and instance.origin_product != HogFlow.OriginProduct.BROADCASTS:
         instance.actions = launch_ab_tests(
             team_id=instance.team_id,
             user_id=user_id,

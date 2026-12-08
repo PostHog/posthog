@@ -25,6 +25,7 @@ from products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job imp
     dispatch_queued_no_resolver,
 )
 from products.workflows.backend.models.hog_flow_schedule import HogFlowSchedule
+from products.workflows.backend.services.ab_tests import start_broadcast_ab_test
 from products.workflows.backend.services.batch_audience_cohorts import realtime_cohort_is_ready, sole_audience_cohort_id
 from products.workflows.backend.utils.batch_trigger_limit import resolve_batch_audience_limit
 
@@ -61,6 +62,18 @@ def create_batch_job(
         hog_flow = HogFlow.objects.select_for_update().get(pk=hog_flow_id, team_id=team_id)
         if broadcast_is_locked(hog_flow):
             raise BroadcastLocked()
+        ab_test = (
+            start_broadcast_ab_test(
+                team_id=team_id,
+                user_id=created_by_id,
+                workflow_id=str(hog_flow_id),
+                workflow_name=hog_flow.name or "Broadcast",
+                actions=hog_flow.actions,
+                batch_job_id=str(batch_job_id),
+            )
+            if hog_flow.origin_product == HogFlow.OriginProduct.BROADCASTS
+            else None
+        )
         job = HogFlowBatchJob(
             id=batch_job_id,
             team_id=team_id,
@@ -68,6 +81,7 @@ def create_batch_job(
             created_by_id=created_by_id,
             variables=variables,
             filters=filters,
+            ab_test=ab_test,
             **({} if status is None else {"status": status}),
         )
         job.dispatch_on_save = False
