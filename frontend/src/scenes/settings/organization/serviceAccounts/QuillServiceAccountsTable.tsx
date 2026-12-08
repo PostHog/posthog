@@ -94,6 +94,9 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
                             </DropdownMenuItem>
                             <DropdownMenuItem
                                 variant={row.original.is_active ? 'destructive' : 'default'}
+                                data-attr={
+                                    row.original.is_active ? 'service-account-disable' : 'service-account-enable'
+                                }
                                 onClick={() =>
                                     confirmAccountStatusChange(props.organizationId, row.original, () => loadAccounts())
                                 }

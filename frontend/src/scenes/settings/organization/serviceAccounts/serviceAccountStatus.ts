@@ -17,7 +17,7 @@ export function confirmAccountStatusChange(
     onSuccess: (updated: ServiceAccountApi) => void
 ): void {
     const disabling = account.is_active
-    const action = disabling ? 'Disable' : 'Enable'
+    const action = accountStatusAction(account)
     LemonDialog.open({
         title: `${action} service account "${account.name}"?`,
         description: disabling

@@ -6,7 +6,7 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import type { ServiceAccountApi } from '~/generated/core/api.schemas'
 import { mswDecorator } from '~/mocks/browser'
 
-import { userEvent } from 'storybook/test'
+import { expect, userEvent } from 'storybook/test'
 
 import { QuillServiceAccountPage } from './QuillServiceAccountPage'
 import { ServiceAccountPage } from './ServiceAccountPage'
@@ -141,11 +141,7 @@ export const ChangeAccountStatus: Story = {
             await userEvent.click(await page.findByRole('switch', { name: 'Service account enabled' }))
             const dialog = await within(document.body).findByRole('dialog')
             await userEvent.click(await within(dialog).findByRole('button', { name: action }))
-            await waitFor(() => {
-                if (dialog.isConnected) {
-                    throw new Error('Waiting for confirmation to close')
-                }
-            })
+            await waitFor(() => expect(dialog).not.toBeInTheDocument())
             await page.findByRole('switch', {
                 name: 'Service account enabled',
                 checked: action === 'Enable',

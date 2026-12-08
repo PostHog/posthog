@@ -101,6 +101,9 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                                         },
                                         {
                                             label: accountStatusAction(account),
+                                            'data-attr': account.is_active
+                                                ? 'service-account-disable'
+                                                : 'service-account-enable',
                                             status: account.is_active ? 'danger' : undefined,
                                             onClick: () =>
                                                 confirmAccountStatusChange(props.organizationId, account, () =>
