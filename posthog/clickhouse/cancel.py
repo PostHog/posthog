@@ -4,6 +4,7 @@ from posthog import settings
 from posthog.api.services.query import logger
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import default_client
+from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.settings import CLICKHOUSE_DATABASE
 
 # The pooled clients run with an effectively unbounded send/receive timeout, so a kill issued through them
@@ -37,6 +38,11 @@ def cancel_query_on_cluster(team_id: int, client_query_id: str | None) -> None:
     query_id_prefix = _query_id_prefix(team_id, client_query_id)
     if query_id_prefix is None:
         return
+    with tags_context(team_id=team_id, product=Product.INTERNAL, feature=Feature.QUERY_CANCELLATION):
+        _kill_query_on_cluster(team_id, client_query_id, query_id_prefix)
+
+
+def _kill_query_on_cluster(team_id: int, client_query_id: str, query_id_prefix: str) -> None:
     initiator_host = None
     clusters = _clusters_that_may_own_the_query()
 
