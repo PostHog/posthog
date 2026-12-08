@@ -49,6 +49,7 @@ export interface FeatureFlagData {
         }
         payloads?: Record<string, unknown> | null
         aggregation_group_type_index?: number | null
+        feature_enrollment?: boolean | null
     }
     is_remote_configuration?: boolean
     has_encrypted_payloads?: boolean
@@ -397,6 +398,13 @@ function ConditionsHeading({ audience }: { audience: string }): ReactElement {
     )
 }
 
+function noConditionsNote(flag: FeatureFlagData): string {
+    if (flag.active && flag.filters?.feature_enrollment) {
+        return 'This flag has no release conditions, so only people who opt in through early access get it.'
+    }
+    return 'This flag has no release conditions, so it matches nobody.'
+}
+
 function ReleaseConditions({ flag }: FeatureFlagViewProps): ReactElement {
     const groups = flag.filters?.groups ?? []
     const isMultivariate = (flag.filters?.multivariate?.variants?.length ?? 0) > 0
@@ -409,7 +417,7 @@ function ReleaseConditions({ flag }: FeatureFlagViewProps): ReactElement {
                     <ConditionsHeading audience={audienceLabel(flagAudiences(flag))} />
                     {groups.length === 0 && (
                         <Text size="sm" variant="muted" className="m-0">
-                            This flag has no release conditions, so it matches nobody.
+                            {noConditionsNote(flag)}
                         </Text>
                     )}
                     {groups.length > 0 && !flag.active && (

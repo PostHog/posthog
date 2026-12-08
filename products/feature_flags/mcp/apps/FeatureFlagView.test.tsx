@@ -166,6 +166,17 @@ describe('FeatureFlagView', () => {
         expect(screen.getByText('This flag has no release conditions, so it matches nobody.')).toBeTruthy()
     })
 
+    it('says only people who opt in get an early access flag with no release conditions', () => {
+        render(<FeatureFlagView flag={{ ...flagWith([]), filters: { groups: [], feature_enrollment: true } }} />)
+
+        expect(
+            screen.getByText(
+                'This flag has no release conditions, so only people who opt in through early access get it.'
+            )
+        ).toBeTruthy()
+        expect(screen.queryByText('This flag has no release conditions, so it matches nobody.')).toBeNull()
+    })
+
     it('shows no conditions section when the response has no filters', () => {
         render(<FeatureFlagView flag={{ ...flagWith([]), filters: undefined }} />)
 
