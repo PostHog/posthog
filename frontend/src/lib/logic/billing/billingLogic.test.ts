@@ -89,6 +89,37 @@ describe('billingLogic', () => {
     let billingAnswer: [number, unknown] | null
     let creditOverviewAnswer: [number, unknown]
 
+    it('restarts an in-flight credit read when the current organization changes', async () => {
+        const organization = organizationLogic.values.currentOrganization!
+        let started!: () => void
+        let finish!: () => void
+        const firstStarted = new Promise<void>((resolve) => (started = resolve))
+        const firstFinished = new Promise<void>((resolve) => (finish = resolve))
+        const currentBalance = { mode: 'legacy', available: '25.00', expires_at: null }
+        useMocks({
+            get: {
+                '/api/organizations/:organization_id/billing/credits/balance/': async ({ params }) => {
+                    if (params.organization_id === organization.id) {
+                        started()
+                        await firstFinished
+                        return { mode: 'legacy', available: '999.00', expires_at: null }
+                    }
+                    return currentBalance
+                },
+            },
+        })
+        billingLogic.mount()
+        billingLogic.actions.loadCreditBalance()
+        await firstStarted
+
+        await expectLogic(billingLogic, () => {
+            organizationLogic.actions.loadCurrentOrganizationSuccess({ ...organization, id: 'another-organization' })
+            finish()
+        })
+            .toFinishAllListeners()
+            .toMatchValues({ creditBalance: currentBalance, creditBalanceLoading: false, creditBalanceError: false })
+    })
+
     beforeEach(() => {
         billingState = billingWithProducts([productWithUsage(0.5)])
         billingAnswer = null

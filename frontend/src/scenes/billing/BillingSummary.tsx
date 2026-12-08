@@ -8,7 +8,7 @@ import { humanFriendlyCurrency } from 'lib/utils/numbers'
 import { StripePortalButton } from './StripePortalButton'
 
 export const BillingSummary = (): JSX.Element => {
-    const { billing } = useValues(billingLogic)
+    const { billing, legacyCreditBalance, legacyCreditExpiry } = useValues(billingLogic)
 
     return (
         <div className="flex flex-wrap gap-6 w-fit">
@@ -62,13 +62,12 @@ export const BillingSummary = (): JSX.Element => {
                                             </div>
                                         </div>
                                     )}
-                                {!billing.ledger_credit_balance && billing.discount_amount_usd && (
+                                {legacyCreditBalance && Number(legacyCreditBalance.available) > 0 && (
                                     <div>
                                         <LemonLabel
                                             info={`The total credits remaining in your account.${
-                                                billing.amount_off_expires_at
-                                                    ? ' Your credits expire on ' +
-                                                      billing.amount_off_expires_at.format('LL')
+                                                legacyCreditExpiry
+                                                    ? ' Your credits expire on ' + legacyCreditExpiry.format('LL')
                                                     : ''
                                             }`}
                                             className="text-secondary"
@@ -76,7 +75,7 @@ export const BillingSummary = (): JSX.Element => {
                                             Available credits
                                         </LemonLabel>
                                         <div className="font-semibold text-2xl text-secondary">
-                                            {humanFriendlyCurrency(billing.discount_amount_usd, 0)}
+                                            {humanFriendlyCurrency(legacyCreditBalance.available, 0)}
                                         </div>
                                     </div>
                                 )}

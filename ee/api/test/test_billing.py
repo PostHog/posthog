@@ -1976,6 +1976,7 @@ def _billing_action_permission_classes() -> dict[str, Sequence[object]]:
 class TestPartnerBillingLockCoverage(SimpleTestCase):
     READ_ONLY_ACTIONS = {
         "list",
+        "credit_balance",
         "period",
         "get_invoices",
         "credits_overview",
@@ -2004,7 +2005,7 @@ class TestPartnerBillingLockCoverage(SimpleTestCase):
 
 
 class TestBillingAccessCoverage(SimpleTestCase):
-    MEMBER_READ_ACTIONS = {"list", "period", "credits_overview", "coupons_overview"}
+    MEMBER_READ_ACTIONS = {"list", "period", "credit_balance", "credits_overview", "coupons_overview"}
     USAGE_SPEND_READ_ACTIONS = {"usage", "usage_team_options", "spend", "usage_export", "spend_export"}
     CHECKS_ACCESS_IN_METHOD_ACTIONS = {"apply_startup_program", "claim_coupon"}
 
@@ -2121,6 +2122,15 @@ class TestBillingUsageRequestSerializer(SimpleTestCase):
 
 
 class TestBillingUpstreamValidationErrors(SimpleTestCase):
+    @parameterized.expand([(401,), (404,), (503,)])
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_credit_balance_does_not_accept_upstream_errors(self, status_code, mock_get):
+        mock_get.return_value = MagicMock(status_code=status_code, text="Unavailable")
+        mock_get.return_value.json.return_value = {"detail": "Unavailable"}
+        with patch.object(BillingManager, "get_auth_headers", return_value={}):
+            with self.assertRaises(BillingServiceResponseError):
+                BillingManager(MagicMock()).credit_balance(MagicMock(spec=Organization))
+
     @parameterized.expand(
         [
             ("start_date", "required", "This field is required."),
@@ -2231,7 +2241,7 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
         self.assertEqual(BillingViewset.scope_object, "billing")
         self.assertEqual(
             BillingViewset.scope_object_read_actions,
-            ["list", "usage", "spend", "usage_export", "spend_export", "usage_team_options"],
+            ["list", "credit_balance", "usage", "spend", "usage_export", "spend_export", "usage_team_options"],
         )
         self.assertEqual(BillingViewset.scope_object_write_actions, [])
 
@@ -2252,6 +2262,13 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
     @parameterized.expand(
         [
             ("list", "get", "/api/billing/", None, "ee.billing.billing_manager.BillingManager.get_billing"),
+            (
+                "credit_balance",
+                "get",
+                "/api/billing/credits/balance/",
+                None,
+                "ee.billing.billing_manager.BillingManager.credit_balance",
+            ),
             (
                 "usage",
                 "get",
@@ -2286,7 +2303,9 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         expected_detail = (
-            BILLING_ACCESS_DENIED_MESSAGE if action_name == "list" else HasBillingUsageSpendReadAccess.message
+            BILLING_ACCESS_DENIED_MESSAGE
+            if action_name in {"list", "credit_balance"}
+            else HasBillingUsageSpendReadAccess.message
         )
         self.assertEqual(response.json()["detail"], expected_detail)
         mock_manager_method.assert_not_called()
@@ -3445,6 +3464,19 @@ class TestBillingPermissionDeniedForMembers(APILicensedTest):
         self.assertIn(
             response.status_code, [status.HTTP_200_OK, status.HTTP_301_MOVED_PERMANENTLY, status.HTTP_302_FOUND]
         )
+
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_credit_balance_is_a_separate_organization_scoped_read(self, mock_request):
+        balance = {"mode": "ledger", "available": "25.50", "pending": "0", "pools": []}
+        mock_request.return_value.status_code = 200
+        mock_request.return_value.json.return_value = balance
+        response = self.client.get(f"/api/organizations/{self.organization.id}/billing/credits/balance/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), balance)
+        call = mock_request.call_args
+        self.assertTrue(call.args[0].endswith("/api/credits/balance"))
+        self.assertEqual(call.kwargs["timeout"], 5)
+        self.assertTrue(call.kwargs["headers"]["Authorization"].startswith("Bearer "))
 
     def test_coupons_overview_still_accessible(self):
         response = self.client.get("/api/billing/coupons/overview")

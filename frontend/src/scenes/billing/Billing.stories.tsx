@@ -12,7 +12,9 @@ import billingJsonWith100PercentDiscount from '~/mocks/fixtures/_billing_with_10
 import billingJsonWithCredits from '~/mocks/fixtures/_billing_with_credits.json'
 import billingJsonWithDiscount from '~/mocks/fixtures/_billing_with_discount.json'
 import preflightJson from '~/mocks/fixtures/_preflight.json'
-import { AvailableFeature, BillingProvider, BillingType, LedgerCreditBalance, StartupProgramLabel } from '~/types'
+import { AvailableFeature, BillingProvider, BillingType, StartupProgramLabel } from '~/types'
+
+import type { LedgerCreditBalanceApi } from 'products/billing/frontend/generated/api.schemas'
 
 import { Billing } from './Billing'
 import { BillingLedgerCredits } from './BillingLedgerCredits'
@@ -265,7 +267,8 @@ const aiCreditProducts = [
     { key: 'replay_vision', name: 'Replay vision' },
 ]
 
-const ledgerCreditBalance: LedgerCreditBalance = {
+const ledgerCreditBalance: LedgerCreditBalanceApi = {
+    mode: 'ledger',
     available: '1450.5',
     pending: '320',
     pools: [
@@ -329,8 +332,8 @@ export const BillingWithLedgerCredits: Story = {
                         current_period_end: dayjs('2027-04-08T22:54:32Z'),
                         interval: 'month',
                     },
-                    ledger_credit_balance: ledgerCreditBalance,
                 },
+                '/api/organizations/:organization_id/billing/credits/balance/': ledgerCreditBalance,
                 '/api/organizations/:organization_id/billing/coupons/overview/': { claimed_coupons: [] },
             },
         })

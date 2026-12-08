@@ -30,6 +30,7 @@ import {
     billingOrganizationTrialsCancelCreate,
 } from 'products/billing/frontend/generated/api'
 
+import type { LegacyCreditBalanceApi } from '../../../../products/billing/frontend/generated/api.schemas'
 import type { FeatureFlagsSet } from '../../lib/logic/featureFlagLogic'
 import { ProductKey } from '../../queries/schema/schema-general'
 import type { OrganizationType } from '../../types'
@@ -111,6 +112,7 @@ export interface billingProductLogicValues {
     currentPlatformAddon: BillingProductV2AddonType | null // billingLogic
     currentPlatformAddonPlan: BillingPlanType | null // billingLogic
     isUnlicensedDebug: boolean // billingLogic
+    legacyCreditBalance: LegacyCreditBalanceApi | null // billingLogic
     platformAddons: BillingProductV2AddonType[] // billingLogic
     productAnalyticsFreePlan: BillingPlanType | null // billingLogic
     productAnalyticsPlanAfterPackageDowngrade: BillingPlanType | null // billingLogic
@@ -452,8 +454,8 @@ export interface billingProductLogicMeta {
             billing: BillingType | null,
             product: BillingProductV2AddonType | BillingProductV2Type
         ) => boolean
-        availableCreditBalance: (billing: BillingType | null) => number
-        creditsAppliedOnInvoice: (billing: BillingType | null) => boolean
+        availableCreditBalance: (legacyCreditBalance: any) => number
+        creditsAppliedOnInvoice: (legacyCreditBalance: any) => boolean
         amountDueBeforeCredits: (
             proratedAmount: number,
             unusedPlatformAddonAmount: number,
@@ -616,6 +618,7 @@ export const billingProductLogic = kea<billingProductLogicType>([
             billingLogic,
             [
                 'billing',
+                'legacyCreditBalance',
                 'isUnlicensedDebug',
                 'scrollToProductKey',
                 'unsubscribeError',
@@ -924,16 +927,12 @@ export const billingProductLogic = kea<billingProductLogicType>([
         // amountDueBeforeCredits (the price of the transaction); the confirmation modals
         // additionally itemize the credit balance and show amountDueToday (what hits the card).
         availableCreditBalance: [
-            (s) => [s.billing],
-            (billing: BillingType | null): number =>
-                billing?.discount_amount_usd ? parseFloat(billing.discount_amount_usd) : 0,
+            (s) => [s.legacyCreditBalance],
+            (balance): number => (balance ? Number(balance.available) : 0),
         ],
         // With ledger credit, product restrictions decide which credit pays for the add-on. The modals
         // show the price before credits, and the invoice applies whatever credit is eligible.
-        creditsAppliedOnInvoice: [
-            (s) => [s.billing],
-            (billing: BillingType | null): boolean => !!billing?.ledger_credit_balance,
-        ],
+        creditsAppliedOnInvoice: [(s) => [s.legacyCreditBalance], (balance): boolean => balance === null],
         amountDueBeforeCredits: [
             (s) => [s.proratedAmount, s.unusedPlatformAddonAmount, s.isSubscribedToAnotherAddon],
             (proratedAmount: number, unusedPlatformAddonAmount: number, isSubscribedToAnotherAddon: boolean): number =>

@@ -8,6 +8,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
+from django.db.models import TextChoices
 from django.http import HttpResponse, StreamingHttpResponse
 from django.shortcuts import redirect
 from django.utils import timezone
@@ -16,7 +17,7 @@ from django.utils.cache import patch_vary_headers
 import requests
 import structlog
 import posthoganalytics
-from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_serializer
+from drf_spectacular.utils import OpenApiResponse, PolymorphicProxySerializer, extend_schema, extend_schema_serializer
 from rest_framework import permissions, serializers, status, viewsets
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.request import Request
@@ -756,6 +757,58 @@ class BillingCreditBracketSerializer(serializers.Serializer):
     discount = serializers.FloatField(help_text="Discount for this bracket, as a fraction from 0 to 1.")
 
 
+class CreditProductSerializer(serializers.Serializer):
+    key = serializers.CharField(help_text="Billing product key.")
+    name = serializers.CharField(help_text="Public product name.")
+
+
+class CreditRestrictionSerializer(serializers.Serializer):
+    class Kind(TextChoices):
+        INCLUDE = "include"
+        EXCLUDE = "exclude"
+
+    kind = serializers.ChoiceField(
+        choices=Kind.choices, help_text="Whether the named products are included or excluded."
+    )
+    products = CreditProductSerializer(many=True, help_text="Exact included or excluded products.")
+
+
+class CreditPoolSerializer(serializers.Serializer):
+    class ExpiryRule(TextChoices):
+        UTC_DAY = "utc_day"
+        STARTUP_PERIOD = "startup_period"
+
+    id = serializers.UUIDField(help_text="Opaque credit pool identifier.")
+    category = serializers.CharField(help_text="Public credit category.")
+    available = serializers.CharField(help_text="Available USD, as a decimal string.")
+    pending = serializers.CharField(help_text="USD being applied to invoices, as a decimal string.")
+    expires_on = serializers.DateField(allow_null=True, help_text="Nominal expiry day in UTC.")
+    expiry_rule = serializers.ChoiceField(
+        choices=ExpiryRule.choices, help_text="How the expiry day applies to this pool."
+    )
+    eligibility_label = serializers.CharField(help_text="Short display label for the exact product restrictions.")
+    restriction = CreditRestrictionSerializer(allow_null=True, help_text="Null means all products.")
+
+
+class LegacyCreditBalanceSerializer(serializers.Serializer):
+    class Mode(TextChoices):
+        LEGACY = "legacy"
+
+    mode = serializers.ChoiceField(choices=Mode.choices, help_text="Credit balance uses the legacy source.")
+    available = serializers.CharField(help_text="Existing credit balance in USD, as a decimal string.")
+    expires_at = serializers.DateTimeField(allow_null=True, help_text="Existing customer-level credit expiry.")
+
+
+class LedgerCreditBalanceSerializer(serializers.Serializer):
+    class Mode(TextChoices):
+        LEDGER = "ledger"
+
+    mode = serializers.ChoiceField(choices=Mode.choices, help_text="Credit balance uses the live ledger.")
+    available = serializers.CharField(help_text="Currently available USD, as a decimal string.")
+    pending = serializers.CharField(help_text="USD being applied to invoices, as a decimal string.")
+    pools = CreditPoolSerializer(many=True, help_text="Pools with available credit or pending invoice applications.")
+
+
 class BillingCreditsOverviewResponseSerializer(serializers.Serializer):
     eligible = serializers.BooleanField(
         required=False, help_text="Whether the organization can buy prepaid credits at a discount."
@@ -885,7 +938,15 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     param_derived_from_user_current_team: Literal["team_id", "project_id"] | None = "team_id"
 
     scope_object = "billing"
-    scope_object_read_actions = ["list", "usage", "spend", "usage_export", "spend_export", "usage_team_options"]
+    scope_object_read_actions = [
+        "list",
+        "credit_balance",
+        "usage",
+        "spend",
+        "usage_export",
+        "spend_export",
+        "usage_team_options",
+    ]
     scope_object_write_actions: list[str] = []
     # OpenAPI skips root-router viewsets that derive their team from the current user.
     # Billing opts in so generated clients and MCP scaffolding include these read actions.
@@ -1210,6 +1271,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     @extend_schema(responses={200: BillingCreditsOverviewResponseSerializer})
     @action(methods=["GET"], detail=False, url_path="credits/overview")
     def credits_overview(self, request: Request, *args: Any, **kwargs: Any) -> HttpResponse:
+        """Purchase eligibility and pricing, not the current credit balance."""
         license = get_cached_instance_license()
         if not license:
             return Response(
@@ -1222,6 +1284,22 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         billing_manager = self.get_billing_manager()
         res = billing_manager.credits_overview(organization)
         return Response(res, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        responses=PolymorphicProxySerializer(
+            component_name="BillingCreditBalance",
+            serializers={"legacy": LegacyCreditBalanceSerializer, "ledger": LedgerCreditBalanceSerializer},
+            resource_type_field_name="mode",
+        ),
+        summary="Get available credit and amounts being applied to invoices",
+    )
+    @action(methods=["GET"], detail=False, url_path="credits/balance")
+    def credit_balance(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        organization = self._get_org_required()
+        if is_token_auth_request(request):
+            if not isinstance(request.user, User) or not user_has_billing_access(request.user, organization):
+                raise PermissionDenied(BILLING_ACCESS_DENIED_MESSAGE)
+        return Response(self.get_billing_manager().credit_balance(organization))
 
     @extend_schema(request=BillingCreditsPurchaseRequestSerializer)
     @action(

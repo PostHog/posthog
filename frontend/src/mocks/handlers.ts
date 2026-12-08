@@ -311,6 +311,11 @@ export const defaultMocks: Mocks = {
             status: 'None',
             eligible: false,
         },
+        '/api/organizations/:organization_id/billing/credits/balance/': {
+            mode: 'legacy',
+            available: '0',
+            expires_at: null,
+        },
 
         '/api/organizations/:organization_id/billing/spend/timeseries/': {
             count: 0,

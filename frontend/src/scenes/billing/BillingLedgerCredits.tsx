@@ -8,22 +8,19 @@ import { cn } from 'lib/utils/css-classes'
 import { humanFriendlyCurrency } from 'lib/utils/numbers'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
 
-import { LedgerCreditBalance, LedgerCreditPool } from '~/types'
+import type { CreditPoolApi, LedgerCreditBalanceApi } from 'products/billing/frontend/generated/api.schemas'
 
 const amountWidth = 'w-30 @lg:w-36'
 
-function ProductScope({ pool }: { pool: LedgerCreditPool }): JSX.Element {
+function ProductScope({ pool }: { pool: CreditPoolApi }): JSX.Element {
     const { eligibility_label: label, restriction } = pool
-    if (!restriction) {
-        return <span>{label ?? 'All products'}</span>
+    if (!restriction || restriction.products.length === 1) {
+        return <span className="break-words">{label}</span>
     }
 
     const excluded = restriction.kind === 'exclude'
     const names = restriction.products.map((product) => product.name).join(', ')
     const detail = `${excluded ? 'All except ' : ''}${names}`
-    if (!label || label === detail) {
-        return <span className="break-words">{label ?? detail}</span>
-    }
 
     return (
         <Tooltip
@@ -47,7 +44,7 @@ function ProductScope({ pool }: { pool: LedgerCreditPool }): JSX.Element {
     )
 }
 
-const columns: LemonTableColumns<LedgerCreditPool> = [
+const columns: LemonTableColumns<CreditPoolApi> = [
     {
         title: 'Credit',
         key: 'credit',
@@ -71,7 +68,7 @@ const columns: LemonTableColumns<LedgerCreditPool> = [
             </div>
         ),
     },
-    ...(['available', 'pending'] as const).map((key): LemonTableColumns<LedgerCreditPool>[number] => ({
+    ...(['available', 'pending'] as const).map((key): LemonTableColumns<CreditPoolApi>[number] => ({
         title: key === 'available' ? 'Available' : 'Being applied',
         key,
         align: 'right',
@@ -131,7 +128,7 @@ function CreditTotal({
     )
 }
 
-export function BillingLedgerCredits({ credits }: { credits: LedgerCreditBalance }): JSX.Element | null {
+export function BillingLedgerCredits({ credits }: { credits: LedgerCreditBalanceApi }): JSX.Element | null {
     const [expanded, setExpanded] = useState(false)
     const detailsId = useId()
 

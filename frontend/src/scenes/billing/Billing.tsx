@@ -30,9 +30,9 @@ import { membersLogic } from '~/models/membersLogic'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { BillingProductV2Type } from '~/types'
 
+import { BillingCreditBalance } from './BillingCreditBalance'
 import { BillingHelpCta } from './BillingHelpCta'
 import { BillingHero } from './BillingHero'
-import { BillingLedgerCredits } from './BillingLedgerCredits'
 import { BillingNoAccess } from './BillingNoAccess'
 import { BillingProduct } from './BillingProduct'
 import { BillingSummary } from './BillingSummary'
@@ -229,7 +229,7 @@ export function Billing(): JSX.Element {
 
             {!showBillingSummary && <StripePortalButton />}
 
-            {billing?.ledger_credit_balance && <BillingLedgerCredits credits={billing.ledger_credit_balance} />}
+            <BillingCreditBalance />
 
             {featureFlags[FEATURE_FLAGS.BILLING_OPTIMIZE_SPEND] && <BillingHelpCta />}
 

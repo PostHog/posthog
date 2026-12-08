@@ -23,6 +23,7 @@ import type {
     BillingAuthorizationStatusResponseApi,
     BillingCouponClaimResponseApi,
     BillingCouponsOverviewResponseApi,
+    BillingCreditBalanceApi,
     BillingCreditsOverviewResponseApi,
     BillingCreditsPurchaseRequestApi,
     BillingDeactivateRequestApi,
@@ -213,10 +214,27 @@ export const billingCouponsOverviewRetrieve = async (
     })
 }
 
+export const getBillingCreditsBalanceRetrieveUrl = () => {
+    return `/api/billing/credits/balance/`
+}
+
+/**
+ * @summary Get available credit and amounts being applied to invoices
+ */
+export const billingCreditsBalanceRetrieve = async (options?: RequestInit): Promise<BillingCreditBalanceApi> => {
+    return apiMutator<BillingCreditBalanceApi>(getBillingCreditsBalanceRetrieveUrl(), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getBillingCreditsOverviewRetrieveUrl = () => {
     return `/api/billing/credits/overview/`
 }
 
+/**
+ * Purchase eligibility and pricing, not the current credit balance.
+ */
 export const billingCreditsOverviewRetrieve = async (
     options?: RequestInit
 ): Promise<BillingCreditsOverviewResponseApi> => {
@@ -901,8 +919,8 @@ export const billingOrganizationCouponsOverviewRetrieve = async (
     )
 }
 
-export const getBillingOrganizationCreditsOverviewRetrieveUrl = (organizationId: string) => {
-    return `/api/organizations/${organizationId}/billing/credits/overview/`
+export const getBillingOrganizationCreditsBalanceRetrieveUrl = (organizationId: string) => {
+    return `/api/organizations/${organizationId}/billing/credits/balance/`
 }
 
 /**
@@ -911,6 +929,24 @@ export const getBillingOrganizationCreditsOverviewRetrieveUrl = (organizationId:
  *
  * It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
  * paths in its own shapes, so this viewset leaves those reads to it.
+ * @summary Get available credit and amounts being applied to invoices
+ */
+export const billingOrganizationCreditsBalanceRetrieve = async (
+    organizationId: string,
+    options?: RequestInit
+): Promise<BillingCreditBalanceApi> => {
+    return apiMutator<BillingCreditBalanceApi>(getBillingOrganizationCreditsBalanceRetrieveUrl(organizationId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getBillingOrganizationCreditsOverviewRetrieveUrl = (organizationId: string) => {
+    return `/api/organizations/${organizationId}/billing/credits/overview/`
+}
+
+/**
+ * Purchase eligibility and pricing, not the current credit balance.
  */
 export const billingOrganizationCreditsOverviewRetrieve = async (
     organizationId: string,

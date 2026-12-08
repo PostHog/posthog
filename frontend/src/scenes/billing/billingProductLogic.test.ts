@@ -18,14 +18,9 @@ import { billingJson } from '~/mocks/fixtures/_billing'
 import { defaultPlatformAddons } from '~/mocks/fixtures/_billing_platform_addons'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
-import {
-    BillingPlan,
-    BillingProductV2AddonType,
-    BillingProductV2Type,
-    BillingType,
-    LedgerCreditBalance,
-    SurveyEventName,
-} from '~/types'
+import { BillingPlan, BillingProductV2AddonType, BillingProductV2Type, BillingType, SurveyEventName } from '~/types'
+
+import type { LedgerCreditBalanceApi } from 'products/billing/frontend/generated/api.schemas'
 
 import { BillingGaugeItemKind, BillingGaugeItemType } from './types'
 
@@ -588,14 +583,13 @@ describe('billingProductLogic — confirm purchase modal', () => {
         // Halfway through a billing period, so the $750 Scale plan prorates to ~$375.
         const seedBillingMidPeriod = async (
             discountAmountUsd?: string,
-            ledgerCreditBalance?: LedgerCreditBalance
+            ledgerCreditBalance?: LedgerCreditBalanceApi
         ): Promise<void> => {
             await seedBilling({
                 customer_id: 'cus_test',
                 subscription_level: 'paid',
                 products: [],
                 discount_amount_usd: discountAmountUsd,
-                ledger_credit_balance: ledgerCreditBalance,
                 // Dayjs values serialize to ISO strings in the mocked JSON response, which
                 // billingLogic's parseBillingResponse turns back into Dayjs — same as the real API.
                 billing_period: {
@@ -604,6 +598,16 @@ describe('billingProductLogic — confirm purchase modal', () => {
                     interval: 'month',
                 },
             })
+            useMocks({
+                get: {
+                    '/api/organizations/:organization_id/billing/credits/balance/': ledgerCreditBalance ?? {
+                        mode: 'legacy',
+                        available: discountAmountUsd ?? '0',
+                        expires_at: null,
+                    },
+                },
+            })
+            await expectLogic(billingLogic, () => billingLogic.actions.loadCreditBalance()).toFinishAllListeners()
         }
 
         it('applies the credit balance against the amount due', async () => {
@@ -637,7 +641,7 @@ describe('billingProductLogic — confirm purchase modal', () => {
         })
 
         it('leaves ledger credit to the invoice, because product restrictions decide what it can pay for', async () => {
-            await seedBillingMidPeriod('1000', { available: '1000', pending: '0', pools: [] })
+            await seedBillingMidPeriod('1000', { mode: 'ledger', available: '1000', pending: '0', pools: [] })
             logic = billingProductLogic({ product: scaleAddon })
             logic.mount()
 

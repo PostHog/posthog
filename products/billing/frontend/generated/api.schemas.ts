@@ -182,6 +182,123 @@ export interface BillingCouponsOverviewResponseApi {
     claimed_coupons: BillingClaimedCouponApi[]
 }
 
+/**
+ * Credit balance uses the legacy source.
+ *
+ * * `legacy` - Legacy
+ */
+export type LegacyCreditBalanceApiMode = (typeof LegacyCreditBalanceApiMode)[keyof typeof LegacyCreditBalanceApiMode]
+
+export const LegacyCreditBalanceApiMode = {
+    Legacy: 'legacy',
+} as const
+
+export interface LegacyCreditBalanceApi {
+    /** Credit balance uses the legacy source.
+     *
+     * * `legacy` - Legacy */
+    mode: LegacyCreditBalanceApiMode
+    /** Existing credit balance in USD, as a decimal string. */
+    available: string
+    /**
+     * Existing customer-level credit expiry.
+     * @nullable
+     */
+    expires_at: string | null
+}
+
+/**
+ * Credit balance uses the live ledger.
+ *
+ * * `ledger` - Ledger
+ */
+export type LedgerCreditBalanceApiMode = (typeof LedgerCreditBalanceApiMode)[keyof typeof LedgerCreditBalanceApiMode]
+
+export const LedgerCreditBalanceApiMode = {
+    Ledger: 'ledger',
+} as const
+
+/**
+ * * `utc_day` - Utc Day
+ * * `startup_period` - Startup Period
+ */
+export type CreditPoolSerializerExpiryRuleEnumApi =
+    (typeof CreditPoolSerializerExpiryRuleEnumApi)[keyof typeof CreditPoolSerializerExpiryRuleEnumApi]
+
+export const CreditPoolSerializerExpiryRuleEnumApi = {
+    UtcDay: 'utc_day',
+    StartupPeriod: 'startup_period',
+} as const
+
+/**
+ * * `include` - Include
+ * * `exclude` - Exclude
+ */
+export type CreditRestrictionSerializerKindEnumApi =
+    (typeof CreditRestrictionSerializerKindEnumApi)[keyof typeof CreditRestrictionSerializerKindEnumApi]
+
+export const CreditRestrictionSerializerKindEnumApi = {
+    Include: 'include',
+    Exclude: 'exclude',
+} as const
+
+export interface CreditProductApi {
+    /** Billing product key. */
+    key: string
+    /** Public product name. */
+    name: string
+}
+
+export interface CreditRestrictionApi {
+    /** Whether the named products are included or excluded.
+     *
+     * * `include` - Include
+     * * `exclude` - Exclude */
+    kind: CreditRestrictionSerializerKindEnumApi
+    /** Exact included or excluded products. */
+    products: CreditProductApi[]
+}
+
+export interface CreditPoolApi {
+    /** Opaque credit pool identifier. */
+    id: string
+    /** Public credit category. */
+    category: string
+    /** Available USD, as a decimal string. */
+    available: string
+    /** USD being applied to invoices, as a decimal string. */
+    pending: string
+    /**
+     * Nominal expiry day in UTC.
+     * @nullable
+     */
+    expires_on: string | null
+    /** How the expiry day applies to this pool.
+     *
+     * * `utc_day` - Utc Day
+     * * `startup_period` - Startup Period */
+    expiry_rule: CreditPoolSerializerExpiryRuleEnumApi
+    /** Short display label for the exact product restrictions. */
+    eligibility_label: string
+    /** Null means all products. */
+    restriction: CreditRestrictionApi | null
+}
+
+export interface LedgerCreditBalanceApi {
+    /** Credit balance uses the live ledger.
+     *
+     * * `ledger` - Ledger */
+    mode: LedgerCreditBalanceApiMode
+    /** Currently available USD, as a decimal string. */
+    available: string
+    /** USD being applied to invoices, as a decimal string. */
+    pending: string
+    /** Pools with available credit or pending invoice applications. */
+    pools: CreditPoolApi[]
+}
+
+export type BillingCreditBalanceApi = LegacyCreditBalanceApi | LedgerCreditBalanceApi
+
 export interface BillingCreditBracketApi {
     /** Smallest annual credit amount in USD that gets this discount. */
     annual_credit_from_inclusive: number
@@ -1538,6 +1655,26 @@ export interface ProjectBillingUsageStatusApi {
     usage_reported_through: string | null
     products: ProjectProductUsageStatusApi[]
 }
+
+/**
+ * * `legacy` - Legacy
+ */
+export type LegacyCreditBalanceSerializerModeEnumApi =
+    (typeof LegacyCreditBalanceSerializerModeEnumApi)[keyof typeof LegacyCreditBalanceSerializerModeEnumApi]
+
+export const LegacyCreditBalanceSerializerModeEnumApi = {
+    Legacy: 'legacy',
+} as const
+
+/**
+ * * `ledger` - Ledger
+ */
+export type LedgerCreditBalanceSerializerModeEnumApi =
+    (typeof LedgerCreditBalanceSerializerModeEnumApi)[keyof typeof LedgerCreditBalanceSerializerModeEnumApi]
+
+export const LedgerCreditBalanceSerializerModeEnumApi = {
+    Ledger: 'ledger',
+} as const
 
 export type BillingListParams = {
     /**

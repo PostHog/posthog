@@ -11,14 +11,14 @@ import { billingLogic } from 'lib/logic/billing/billingLogic'
 import { defaultPlatformAddons } from '~/mocks/fixtures/_billing_platform_addons'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
-import { BillingPlan, BillingProductV2AddonType, LedgerCreditBalance } from '~/types'
+import { BillingPlan, BillingProductV2AddonType } from '~/types'
+
+import type { BillingCreditBalanceApi } from 'products/billing/frontend/generated/api.schemas'
 
 import { billingProductLogic } from './billingProductLogic'
 import { ConfirmPurchaseModal } from './ConfirmPurchaseModal'
 
 const scale = defaultPlatformAddons.find((addon) => addon.type === BillingPlan.Scale) as BillingProductV2AddonType
-
-const ledgerCredits: LedgerCreditBalance = { available: '1000', pending: '0', pools: [] }
 
 describe('ConfirmPurchaseModal', () => {
     beforeEach(() => {
@@ -32,19 +32,19 @@ describe('ConfirmPurchaseModal', () => {
     it.each([
         {
             mode: 'Stripe balance',
-            ledger: undefined,
+            balance: { mode: 'legacy', available: '100', expires_at: null } satisfies BillingCreditBalanceApi,
             total: 'Amount due today',
             appliedBalance: true,
             copy: /will be charged now/,
         },
         {
             mode: 'ledger credit',
-            ledger: ledgerCredits,
+            balance: { mode: 'ledger', available: '1000', pending: '0', pools: [] } satisfies BillingCreditBalanceApi,
             total: 'Total before credits',
             appliedBalance: false,
             copy: /Any credits you can use for Scale are applied on that invoice/,
         },
-    ])('itemizes the charge for $mode', async ({ ledger, total, appliedBalance, copy }) => {
+    ])('itemizes the charge for $mode', async ({ balance, total, appliedBalance, copy }) => {
         useMocks({
             get: {
                 '/api/organizations/:organization_id/billing/': () => [
@@ -54,7 +54,6 @@ describe('ConfirmPurchaseModal', () => {
                         subscription_level: 'paid',
                         products: [],
                         discount_amount_usd: '100',
-                        ledger_credit_balance: ledger,
                         billing_period: {
                             current_period_start: dayjs().subtract(12, 'hour'),
                             current_period_end: dayjs().add(12, 'hour'),
@@ -62,10 +61,12 @@ describe('ConfirmPurchaseModal', () => {
                         },
                     },
                 ],
+                '/api/organizations/:organization_id/billing/credits/balance/': balance,
             },
         })
         billingLogic.mount()
         await expectLogic(billingLogic, () => billingLogic.actions.loadBilling()).toFinishAllListeners()
+        await expectLogic(billingLogic, () => billingLogic.actions.loadCreditBalance()).toFinishAllListeners()
         billingProductLogic({ product: scale }).mount()
         billingProductLogic({ product: scale }).actions.showConfirmPurchaseModal()
 

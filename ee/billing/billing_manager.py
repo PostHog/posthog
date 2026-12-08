@@ -1281,6 +1281,7 @@ class BillingManager:
         return data
 
     def credits_overview(self, organization: Organization):
+        """Overview of buying prepaid credits, separate from the balance already held."""
         res = http_session.get(
             f"{BILLING_SERVICE_URL}/api/credits/overview",
             headers=self.get_auth_headers(organization),
@@ -1288,6 +1289,15 @@ class BillingManager:
 
         handle_billing_service_error(res)
 
+        return res.json()
+
+    def credit_balance(self, organization: Organization) -> dict[str, Any]:
+        res = http_session.get(
+            f"{BILLING_SERVICE_URL}/api/credits/balance",
+            headers=self.get_auth_headers(organization),
+            timeout=5,
+        )
+        handle_billing_service_error(res, valid_codes=(200,))
         return res.json()
 
     def purchase_credits(self, organization: Organization, data: dict[str, Any]):
