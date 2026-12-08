@@ -2472,7 +2472,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
             delete_insights = self.validated_data.get("delete_insights", False)
             if delete_insights and scopes_caller_lacks(self.context["request"], ["insight:write"]):
                 raise exceptions.PermissionDenied("Deleting a dashboard's insights requires the insight:write scope.")
-            self._delete_related_tiles(instance, delete_insights, self._editable_insight_ids)
+            self._delete_related_tiles(instance, delete_insights)
             from posthog.models.team import Team
 
             Team.objects.filter(
@@ -3042,16 +3042,11 @@ class DashboardSerializer(DashboardMetadataSerializer):
         )
         return [id for id, _, _ in insights if str(id) not in denied]
 
-    @staticmethod
-    def _delete_related_tiles(
-        instance: Dashboard,
-        delete_related_insights: bool,
-        editable_insight_ids: Callable[[list[tuple[int, int, int | None]]], list[int]],
-    ) -> None:
+    def _delete_related_tiles(self, instance: Dashboard, delete_related_insights: bool) -> None:
         if delete_related_insights:
             # Count only non-deleted tiles. Note: deleted is nullable, so we exclude deleted=True
             # rather than filtering for deleted=False (which would miss deleted=None)
-            insight_ids_to_delete = editable_insight_ids(
+            insight_ids_to_delete = self._editable_insight_ids(
                 list(
                     instance.tiles.filter(insight__isnull=False)
                     .annotate(
