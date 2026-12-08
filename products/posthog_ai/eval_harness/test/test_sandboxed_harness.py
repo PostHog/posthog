@@ -4,6 +4,7 @@ import os
 import sys
 import time
 import asyncio
+import tempfile
 import subprocess
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -665,6 +666,42 @@ class TestSandboxChanges:
 
         assert updated == artifacts
         read.assert_not_called()
+
+    @parameterized.expand([("on the cloned branch", False), ("on a new branch", True)])
+    def test_the_read_keeps_changes_the_agent_committed(self, _name: str, new_branch: bool) -> None:
+        def git(cwd: Path, *args: str) -> None:
+            subprocess.run(
+                ["git", "-c", "user.email=agent@example.com", "-c", "user.name=agent", *args],
+                cwd=cwd,
+                check=True,
+                capture_output=True,
+            )
+
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root) / "source"
+            source.mkdir()
+            git(source, "init", "-q", "-b", "main")
+            (source / "a.txt").write_text("a\n")
+            git(source, "add", "a.txt")
+            git(source, "commit", "-q", "-m", "start")
+            git(Path(root), "clone", "-q", "--no-checkout", "--single-branch", "--depth", "1", source.as_uri(), "clone")
+            clone = Path(root) / "clone"
+            git(clone, "checkout", "-q", "-f")
+            if new_branch:
+                git(clone, "checkout", "-q", "-b", "agent-branch")
+            (clone / "committed.txt").write_text("committed\n")
+            git(clone, "add", "committed.txt")
+            git(clone, "commit", "-q", "-m", "agent change")
+            (clone / "untracked.txt").write_text("untracked\n")
+
+            with patch.object(runner, "sandbox_repo_path", return_value=str(clone)):
+                command = runner._sandbox_changes_command("posthog/hedgebox")
+            result = subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=True)
+
+        files_changed, git_diff = runner._parse_sandbox_changes(result.stdout)
+        assert files_changed == ["committed.txt", "untracked.txt"]
+        assert "+committed" in git_diff
+        assert "+untracked" in git_diff
 
 
 class TestSliceTurnLogs:

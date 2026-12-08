@@ -395,13 +395,21 @@ def _read_sandbox_changes(run_id: uuid.UUID, team_id: int, repository: str) -> t
     return _parse_sandbox_changes(result.stdout)
 
 
+_SANDBOX_DIFF_BASE = (
+    "base=$(git merge-base HEAD refs/remotes/origin/HEAD 2>/dev/null"
+    " || git merge-base HEAD '@{upstream}' 2>/dev/null"
+    " || git rev-parse HEAD)"
+)
+
+
 def _sandbox_changes_command(repository: str) -> str:
     return (
         f"cd {shlex.quote(sandbox_repo_path(repository))}"
         " && git add --all --intent-to-add"
-        " && git diff --name-only HEAD"
+        f" && {_SANDBOX_DIFF_BASE}"
+        ' && git diff --name-only "$base"'
         f" && echo {_SANDBOX_DIFF_MARKER}"
-        " && git diff HEAD"
+        ' && git diff "$base"'
     )
 
 
