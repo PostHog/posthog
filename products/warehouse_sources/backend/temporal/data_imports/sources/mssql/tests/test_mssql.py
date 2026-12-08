@@ -1179,6 +1179,21 @@ class TestConnectDialsTheValidatedAddress:
         assert redirect[0] not in str(error.value)
         assert error_message_matches(str(error.value), MSSQLSource().get_non_retryable_errors())
 
+    def test_a_redirect_to_a_name_with_a_nul_byte_is_refused_where_the_host_check_is_skipped(self):
+        # The resolver reads this name as 127.0.0.1. On Cloud the host check refuses it, and a
+        # self-hosted install skips that check.
+        with (
+            _direct_connect_on_cloud(["52.1.2.3"]) as mock_connect,
+            patch(f"{_MSSQL_MODULE}.host_lookup_is_skipped", return_value=True),
+        ):
+            mock_connect.side_effect = [MSSQLRedirectError("127.0.0.1\x00.database.windows.net", 11000), MagicMock()]
+            with pytest.raises(pytds.OperationalError) as error:
+                with MSSQLImplementation().connect(_make_config(host=_AZURE_HOST), team_id=999):
+                    pass
+
+        assert mock_connect.call_count == 1
+        assert error_message_matches(str(error.value), MSSQLSource().get_non_retryable_errors())
+
 
 class TestConnectTranslatesTLSClose:
     def test_orderly_tls_close_is_a_retryable_closed_connection(self, mocker):

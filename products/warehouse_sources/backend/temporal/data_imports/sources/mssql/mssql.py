@@ -9,6 +9,7 @@ just holds an instance and validates credentials.
 
 from __future__ import annotations
 
+import re
 import math
 import time
 import uuid
@@ -139,6 +140,11 @@ _AZURE_SQL_DNS_ZONES = (
 # The ports of the node that an Azure SQL gateway sends a login to under the Redirect connection
 # policy: https://learn.microsoft.com/azure/azure-sql/database/connectivity-architecture
 _AZURE_SQL_REDIRECT_PORTS = range(11000, 12000)
+
+# A redirect target must be a plain ASCII DNS name.
+_DNS_NAME = re.compile(
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+)
 
 # The longest a metadata statement waits for a lock before SQL Server ends it with error 1222. The
 # catalog views wait behind a schema modification lock, so an open DDL transaction on the server
@@ -1126,7 +1132,7 @@ def _azure_redirect_addresses(
     zone = _azure_sql_zone(entered_host)
     if tunnelled or zone is None or redirect.port not in _AZURE_SQL_REDIRECT_PORTS:
         return None
-    if _azure_sql_zone(redirect.host) != zone:
+    if not _DNS_NAME.fullmatch(redirect.host) or _azure_sql_zone(redirect.host) != zone:
         return None
     if host_lookup_is_skipped():
         return [redirect.host]
