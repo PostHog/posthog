@@ -704,6 +704,11 @@ tools:
         response:
             exclude:
                 - created_by_id
+                - created_by.id
+                - created_by.distinct_id
+                - created_by.is_email_verified
+                - created_by.hedgehog_config
+                - created_by.role_at_organization
                 - last_modified_by_id
                 - team_id
             informational_wrapper:

@@ -948,7 +948,16 @@ const dashboardsV2BoardsList = (): ToolBase<
         const filtered = {
             ...result,
             results: (result.results ?? []).map((item: any) =>
-                omitResponseFields(item, ['created_by_id', 'last_modified_by_id', 'team_id'])
+                omitResponseFields(item, [
+                    'created_by_id',
+                    'created_by.id',
+                    'created_by.distinct_id',
+                    'created_by.is_email_verified',
+                    'created_by.hedgehog_config',
+                    'created_by.role_at_organization',
+                    'last_modified_by_id',
+                    'team_id',
+                ])
             ),
         } as typeof result
         return withInformationalResponse(
