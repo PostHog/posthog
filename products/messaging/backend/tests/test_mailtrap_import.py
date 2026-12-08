@@ -5,6 +5,8 @@ from uuid import uuid4
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -174,10 +176,14 @@ class TestMailtrapImport(_MailtrapTestCase):
             team=self.team, identifier=identifier, preferences={"$all": "OPTED_IN"}
         )
 
-        run = self._run(["opt_outs"])
+        with CaptureQueriesContext(connection) as queries:
+            run = self._run(["opt_outs"])
 
         # PostHog keeps the newer opt-in, so marketing email still reaches them, which the person has to check.
         progress = run.progress["opt_outs"]
+        # The preferences index is on lower(identifier), and wrapping it in anything else skips the index.
+        lookup = [query["sql"] for query in queries.captured_queries if "\"preferences\" -> '$all'" in query["sql"]]
+        assert lookup and all("TRIM(" not in sql for sql in lookup)
         assert progress["counts"].get("kept_opted_in") == 1 and progress["counts"].get("already_present", 0) == 0
         assert any("opted in" in warning for warning in progress["warnings"])
 

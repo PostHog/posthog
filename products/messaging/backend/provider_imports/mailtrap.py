@@ -15,7 +15,7 @@ from functools import partial
 from typing import Any, Literal
 
 from django.db import transaction
-from django.db.models.functions import Lower, Trim
+from django.db.models.functions import Lower
 from django.utils.dateparse import parse_datetime
 
 from posthog.dataclasses import frozen
@@ -547,7 +547,7 @@ def _opted_in(team_id: int, emails: Iterable[str]) -> set[str]:
     by_normalized = {normalized: email for email in emails if (normalized := normalized_email(email))}
     matched = (
         MessageRecipientPreference.objects.filter(team_id=team_id)
-        .annotate(normalized=Lower(Trim("identifier")))
+        .annotate(normalized=Lower("identifier"))
         .filter(normalized__in=list(by_normalized))
         .filter(**{f"preferences__{ALL_MESSAGE_PREFERENCE_CATEGORY_ID}": PreferenceStatus.OPTED_IN})
         .values_list("normalized", flat=True)
