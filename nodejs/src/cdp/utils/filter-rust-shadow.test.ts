@@ -238,6 +238,28 @@ describe('the Rust filter shadow', () => {
         expect([first.outcomes, second.outcomes]).toEqual([{ 'agree/none': 1 }, { 'agree/none': 1 }])
     })
 
+    it('samples a test event that is not an object by its own globals', async () => {
+        const filterGlobals = convertToHogFunctionFilterGlobal({ ...event(), event: 'not an event' as any })
+
+        const { outcomes } = await shadow({ matched: true }, { filterGlobals })
+
+        expect(outcomes).toEqual({ 'agree/none': 1 })
+    })
+
+    it('counts the filters of an event whose globals fail to read as a platform error', async () => {
+        const filterGlobals = globals()
+        Object.defineProperty(filterGlobals, 'elements_chain_href', {
+            enumerable: true,
+            get: () => {
+                throw new Error('malformed chain')
+            },
+        })
+
+        const { outcomes } = await shadow({ matched: true }, { filterGlobals })
+
+        expect(outcomes).toEqual({ 'rust_error/platform': 1 })
+    })
+
     it('stops running Rust for an event once its filters spent the event budget', async () => {
         jest.spyOn(performance, 'now').mockImplementation(() => clockMs)
         rustCostMs = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS * 0.6

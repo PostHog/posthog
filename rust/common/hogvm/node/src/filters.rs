@@ -31,13 +31,13 @@ pub struct FilterResult {
 
 /// One deadline for all the filters of an event, so one call cannot hold the event loop for the sum of their timeouts.
 #[derive(Clone, Copy)]
-struct EventBudget {
+pub struct EventBudget {
     deadline: Instant,
     ms: f64,
 }
 
 impl EventBudget {
-    fn start(ms: f64) -> Option<Self> {
+    pub fn start(ms: f64) -> Option<Self> {
         let budget = Duration::try_from_secs_f64(ms.max(0.0) / 1000.0).ok()?;
         Some(Self {
             deadline: Instant::now().checked_add(budget)?,
@@ -62,9 +62,8 @@ pub fn run_filters(
     programs: Vec<Result<Program, String>>,
     globals: Value,
     timeout_ms: f64,
-    budget_ms: Option<f64>,
+    budget: Option<EventBudget>,
 ) -> Vec<FilterResult> {
-    let budget = budget_ms.and_then(EventBudget::start);
     let mut globals = Some(globals);
     // One context for the whole event, so the globals are not copied once per program.
     let mut context: Option<ExecutionContext> = None;
@@ -162,7 +161,14 @@ fn drive(
     let mut vm = context.to_vm().map_err(|e| e.to_string())?;
     let mut ops: u64 = 0;
     loop {
-        match vm.step().map_err(|e| e.to_string())? {
+        let step = match vm.step() {
+            Ok(step) => step,
+            Err(error) => {
+                within_deadline(ops)?;
+                return Err(error.to_string());
+            }
+        };
+        match step {
             StepOutcome::Continue => {
                 ops += 1;
                 if ops & DEADLINE_CHECK_MASK == 0 {

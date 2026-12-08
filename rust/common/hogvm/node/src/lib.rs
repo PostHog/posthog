@@ -315,11 +315,25 @@ pub struct ExecuteFiltersOptions {
     pub budget_ms: Option<f64>,
 }
 
+#[cfg(not(feature = "noop"))]
 #[napi]
 pub fn execute_filters(
+    env: Env,
     handles: Vec<u32>,
-    globals: Value,
+    globals: JsUnknown,
     options: Option<ExecuteFiltersOptions>,
+) -> NapiResult<Vec<filters::FilterResult>> {
+    run_registered_filters(handles, options, || {
+        // The same strict conversion as a `Value` argument, run once the event budget started so its cost counts.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe { Value::from_napi_value(env.raw(), globals.raw()) }
+    })
+}
+
+pub fn run_registered_filters(
+    handles: Vec<u32>,
+    options: Option<ExecuteFiltersOptions>,
+    globals: impl FnOnce() -> NapiResult<Value>,
 ) -> NapiResult<Vec<filters::FilterResult>> {
     let (timeout_ms, budget_ms) = match options {
         Some(o) => (o.timeout_ms, o.budget_ms),
@@ -331,9 +345,11 @@ pub fn execute_filters(
             "budgetMs must be a finite number of milliseconds, not {budget_ms}"
         )));
     }
+    let budget = budget_ms.and_then(filters::EventBudget::start);
+    let globals = globals()?;
     catching_panics(|| {
         let programs = handles.into_iter().map(get_registered).collect();
-        filters::run_filters(programs, globals, timeout_ms, budget_ms)
+        filters::run_filters(programs, globals, timeout_ms, budget)
     })
 }
 
@@ -375,7 +391,8 @@ mod tests {
             timeout_ms: Some(timeout_ms),
             budget_ms: None,
         };
-        let results = execute_filters(handles.clone(), globals, Some(options)).expect("no panic");
+        let results = run_registered_filters(handles.clone(), Some(options), || Ok(globals))
+            .expect("no panic");
         handles.into_iter().for_each(release_program);
         results
     }
@@ -392,8 +409,8 @@ mod tests {
         let three = register_program(json!(["_H", 1, 32, "abc", 38]));
         release_program(released);
 
-        let results =
-            execute_filters(vec![three, released, one], json!({}), None).expect("no panic");
+        let results = run_registered_filters(vec![three, released, one], None, || Ok(json!({})))
+            .expect("no panic");
 
         assert_eq!(results[0].result_type.as_deref(), Some("String(3)"));
         assert!(results[1]
@@ -467,8 +484,8 @@ mod tests {
             budget_ms: Some(20.0),
         };
 
-        let results =
-            execute_filters(vec![forever, next], json!({}), Some(options)).expect("no panic");
+        let results = run_registered_filters(vec![forever, next], Some(options), || Ok(json!({})))
+            .expect("no panic");
 
         let errors: Vec<&str> = results
             .iter()
@@ -493,17 +510,43 @@ mod tests {
                 budget_ms: Some(budget_ms),
             };
 
-            assert!(execute_filters(vec![], json!({}), Some(options)).is_err());
+            assert!(run_registered_filters(vec![], Some(options), || Ok(json!({}))).is_err());
         }
     }
 
     #[test]
-    fn a_program_that_finishes_past_its_deadline_is_a_timeout() {
+    fn converting_the_globals_counts_against_the_event_budget() {
         let _guard = registry_guard();
-        let results = run_filters(vec![program(1)], json!({}), 0.0);
+        let one = register_program(program(1));
+        let options = ExecuteFiltersOptions {
+            timeout_ms: None,
+            budget_ms: Some(1.0),
+        };
 
-        let error = results[0].error.as_deref().unwrap();
-        assert!(error.starts_with("Execution timed out"), "{error}");
+        let results = run_registered_filters(vec![one], Some(options), || {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            Ok(json!({}))
+        })
+        .expect("no panic");
+
+        assert_eq!(
+            results[0].error.as_deref(),
+            Some("Event budget of 1 ms spent")
+        );
+        release_program(one);
+    }
+
+    #[test]
+    fn a_program_that_finishes_or_fails_past_its_deadline_is_a_timeout() {
+        let _guard = registry_guard();
+        let equals_on_an_empty_stack = json!(["_H", 1, 11]);
+
+        let results = run_filters(vec![program(1), equals_on_an_empty_stack], json!({}), 0.0);
+
+        for result in results {
+            let error = result.error.as_deref().unwrap();
+            assert!(error.starts_with("Execution timed out"), "{error}");
+        }
     }
 
     #[test]

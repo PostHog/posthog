@@ -1,6 +1,8 @@
 import { DateTime } from 'luxon'
 import { register } from 'prom-client'
 
+import { DEFAULT_TIMEOUT_MS } from '@posthog/hogvm'
+
 import { defaultConfig } from '~/common/config/config'
 import { DependencyUnavailableError } from '~/common/utils/db/error'
 
@@ -137,7 +139,9 @@ describe('Invocation utils', () => {
 
         it('compares all sampled filters of one event in one Rust call', async () => {
             const sampleRate = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE
+            const eventBudgetMs = defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS
             defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = 1
+            defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS = DEFAULT_TIMEOUT_MS
             const functionFilterTotals = async (metricName: string): Promise<Record<string, number>> => {
                 const totals: Record<string, number> = {}
                 for (const value of (await register.getSingleMetric(metricName)?.get())?.values ?? []) {
@@ -171,6 +175,7 @@ describe('Invocation utils', () => {
                 invocations = (await buildHogFunctionInvocations(hogInputsService, fns, pageviewGlobals())).invocations
             } finally {
                 defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_SAMPLE_RATE = sampleRate
+                defaultConfig.CDP_HOG_FILTER_RUST_SHADOW_EVENT_BUDGET_MS = eventBudgetMs
             }
 
             expect(invocations).toHaveLength(0)

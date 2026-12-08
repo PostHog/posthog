@@ -123,8 +123,11 @@ const eventOfGlobals = new WeakMap<HogFunctionFilterGlobals, object>()
 const sampledEvents = new WeakMap<object, boolean>()
 const rustSpentByEvent = new WeakMap<object, number>()
 
-export function linkFilterGlobalsToEvent(filterGlobals: HogFunctionFilterGlobals, event: object): void {
-    eventOfGlobals.set(filterGlobals, event)
+export function linkFilterGlobalsToEvent(filterGlobals: HogFunctionFilterGlobals, event: unknown): void {
+    // A test invocation can carry a primitive event, which cannot key a WeakMap. Its globals stand in for it.
+    if (typeof event === 'object' && event !== null) {
+        eventOfGlobals.set(filterGlobals, event)
+    }
 }
 
 function eventOf(filterGlobals: HogFunctionFilterGlobals): object {
@@ -198,17 +201,15 @@ export class FilterRustShadow {
             return
         }
 
-        let compared: FilterShadowEntry[] = []
+        // A batch larger than the handle cache would evict handles that the same call still uses.
+        const compared = entries.slice(0, MAX_REGISTERED_FILTER_PROGRAMS)
+        this.exclude('batch_cap', entries.length - compared.length)
         let results: RustFilterResult[] | undefined
         try {
             if (!withinDepth(filterGlobals, MAX_GLOBALS_DEPTH)) {
-                this.exclude('too_deep', entries.length)
+                this.exclude('too_deep', compared.length)
                 return
             }
-
-            // A batch larger than the handle cache would evict handles that the same call still uses.
-            compared = entries.slice(0, MAX_REGISTERED_FILTER_PROGRAMS)
-            this.exclude('batch_cap', entries.length - compared.length)
 
             const handleList: number[] = []
             for (const entry of compared) {
