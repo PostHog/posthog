@@ -1832,8 +1832,6 @@ core-internals	products.security.backend.presentation.hub_api.urlpatterns	postho
 core-internals	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.test.test_organization_offboarding	import	1
 core-internals	products.session_replay.backend.models.session_recording_event.SessionRecordingViewed	posthog.admin.test_admin_console	import	1
 core-internals	products.session_replay.backend.queries.recordings_query_runner.RecordingsQueryRunner	posthog.hogql_queries.query_runner	import	1
-core-internals	products.session_replay.backend.temporal.delete_recordings.object_storage.discard_session_id_chunks	posthog.admin.test_recording_deletion_tools	dotted-path	1
-core-internals	products.session_replay.backend.temporal.delete_recordings.object_storage.store_session_id_chunks	posthog.admin.test_recording_deletion_tools	dotted-path	1
 core-internals	products.signals.backend.artefact_schemas.TASK_RUN_TYPE_IMPLEMENTATION	posthog.tasks.test.test_usage_report	import	1
 core-internals	products.signals.backend.contracts.HealthCheckSignalExtra	posthog.temporal.health_checks.tests.test_signal_emitter	import	1
 core-internals	products.signals.backend.models.SignalReport	posthog.api.test.test_user_push_token	import	1
@@ -2903,7 +2901,6 @@ facade-bypass	products.product_analytics.backend.hogql_queries.trends.trends_que
 facade-bypass	products.revenue_analytics.backend.joins.ensure_person_join	products.data_warehouse.backend.logic.data_load.source_templates	import	1
 facade-bypass	products.revenue_analytics.backend.joins.ensure_person_join	products.warehouse_sources.backend.presentation.views.external_data_source.connection_options	reference	1
 facade-bypass	products.revenue_analytics.backend.joins.ensure_person_join	products.warehouse_sources.backend.presentation.views.external_data_source.source_setup	reference	1
-facade-bypass	products.session_replay.backend.max_tools.FilterSessionRecordingsTool	ee.hogai.chat_agent.test.test_mode_manager	dotted-path	1
 facade-bypass	products.signals.backend.artefact_schemas.ArtefactContentValidationError	products.review_hog.backend.models	import	1
 facade-bypass	products.signals.backend.artefact_schemas.ArtefactContentValidationError	products.review_hog.backend.reviewer.persistence	import	1
 facade-bypass	products.signals.backend.artefact_schemas.CodeReview	products.review_hog.backend.tests.test_code_review_artefact	import	1
@@ -6107,8 +6104,6 @@ prod-imports-test	posthog.migrations.0114_fix_team_event_names	?	1
 prod-imports-test	posthog.models.person.util	posthog.test.persons	1
 prod-imports-test	products.cdp.backend.templates.helpers	posthog.test.base	1
 prod-imports-test	products.cohorts.backend.models.cohort	posthog.test.base	1
-prod-imports-test	products.demo.backend.logic.legacy.data_generator	products.session_replay.backend.facade.testing	1
-prod-imports-test	products.experiments.backend.management.commands.generate_experiment_data	products.session_replay.backend.facade.testing	1
 prod-imports-test	products.marketing_analytics.backend.demo.warehouse	products.warehouse_sources.backend.test.utils	1
 prod-imports-test	products.signals.backend.facade.scout_access	?	1
 prod-imports-test	products.signals.backend.management.commands.emit_signals_from_llm	products.signals.eval.llm_gen.client	1
@@ -6287,6 +6282,8 @@ removed:public-surface	dashboards	products.session_replay.backend.logic.recordin
 removed:public-surface	dashboards	products.session_replay.backend.models.session_recording.SessionRecording	1
 removed:public-surface	dashboards	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	1
 removed:public-surface	dashboards	products.session_replay.backend.models.session_recording_playlist_item.SessionRecordingPlaylistItem	1
+removed:public-surface	dashboards	products.session_replay.backend.presentation.rate_limits.ListingBurstRateThrottle	1
+removed:public-surface	dashboards	products.session_replay.backend.presentation.rate_limits.ListingSustainedRateThrottle	1
 removed:public-surface	dashboards	products.session_replay.backend.presentation.views.recordings.ListingBurstRateThrottle	1
 removed:public-surface	dashboards	products.session_replay.backend.presentation.views.recordings.ListingSustainedRateThrottle	1
 removed:public-surface	dashboards	products.session_replay.backend.presentation.views.recordings.RecordingsListingResult	1
@@ -6305,6 +6302,7 @@ removed:public-surface	experiments	products.session_replay.backend.facade.testin
 removed:public-surface	experiments	products.session_replay.backend.models.session_recording.SessionRecording	1
 removed:public-surface	experiments	products.session_replay.backend.queries.session_replay_events.SessionReplayEvents	1
 removed:public-surface	experiments	products.session_replay.backend.queries.session_replay_events.uuidv7_session_lower_bound	1
+removed:public-surface	exports	posthog.temporal.common.client.async_connect	1
 removed:public-surface	exports	products.session_replay.backend.models.session_recording.SessionRecording	1
 removed:public-surface	posthog_ai	products.session_replay.backend.queries.session_recording_list_from_query.SessionRecordingListFromQuery	1
 removed:public-surface	product_analytics	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
@@ -6324,6 +6322,7 @@ removed:public-surface	replay_vision	products.session_replay.backend.queries.ses
 removed:public-surface	replay_vision	products.session_replay.backend.queries.sub_queries.events_subquery.ReplayFiltersEventsSubQuery	1
 removed:public-surface	replay_vision	products.session_replay.backend.queries.sub_queries.group_key_resolver.GROUP_KEY_RESOLUTION_MAX_SECONDS	1
 removed:public-surface	replay_vision	products.session_replay.backend.queries.sub_queries.group_key_resolver.GROUP_KEY_RESOLUTION_QUERY_TYPE	1
+removed:public-surface	replay_vision	products.session_replay.backend.queries.sub_queries.group_key_resolver._query_group_keys	1
 removed:public-surface	replay_vision	products.session_replay.backend.queries.test.listing_recordings.test_utils.create_event	1
 removed:public-surface	replay_vision	products.session_replay.backend.recordings.errors.RecordingApiConfigurationError	1
 removed:public-surface	replay_vision	products.session_replay.backend.recordings.errors.RecordingDeletedError	1
