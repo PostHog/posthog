@@ -404,6 +404,25 @@ describe('unlayerToEmailDocument', () => {
         expect(renderEmailHtml(conversion.document!.doc)).not.toContain('unlayer')
     })
 
+    it.each(['ses:no-track', 'data-ph-no-track', 'clicktracking="off"'])(
+        'keeps a video whose link has %s as the old editor html, since the native block has no click tracking opt-out',
+        (optOut) => {
+            const row = `<div class="u-row-container"><div class="u-row"><table><tbody><tr><td style="overflow-wrap:break-word;word-break:break-word;padding:10px;" align="left"><a href="https://youtu.be/aqz-KE-bpKQ" ${optOut} target="_blank"><img src="https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg" alt="Video" width="480" /></a></td></tr></tbody></table></div></div>`
+            const conversion = unlayerToEmailDocument(
+                design([
+                    content('video', {
+                        containerPadding: '10px',
+                        video: { url: 'https://youtu.be/aqz-KE-bpKQ', type: 'youtube', videoId: 'aqz-KE-bpKQ' },
+                    }),
+                ]),
+                `<body class="u_body">${row}</body>`
+            )
+
+            expect(conversion.keptAsHtml).toEqual(['videos with a link opted out of click tracking'])
+            expect(JSON.stringify(conversion.document?.doc)).toContain(optOut.replace(/"/g, '\\"'))
+        }
+    )
+
     it("links a video where the old editor's own link setting points, over the video's address", () => {
         const values = {
             href: { name: 'web', values: { href: 'https://example.com/watch', target: '_blank' } },

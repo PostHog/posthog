@@ -439,6 +439,7 @@ interface ConvertContext {
 }
 
 interface ExportedCell {
+    html: string
     first: string
     image?: string
     /** Its text is in paragraphs, which keep the browser's margins unless the page resets them. */
@@ -472,6 +473,7 @@ function exportedContentCells(rowHtml: string | undefined, contentCount: number)
     return matches.map((match, index) => {
         const cell = rowHtml.slice(match.index, matches[index + 1]?.index ?? rowHtml.length)
         return {
+            html: cell,
             first: match[1] ?? '',
             image: /<img\b[^>]{0,4000}>/i.exec(withoutOutlookOnly(cell))?.[0],
             paragraphs: /<p\b/i.test(cell),
@@ -847,6 +849,10 @@ function convertContentBlocksWithoutPhone(
         case 'menu':
             return menuBlocks(values, unsupported, rowExported)
         case 'video':
+            if (exportedCell && hasUntrackedLink(exportedCell.html)) {
+                unsupported.add('videos with a link opted out of click tracking')
+                return []
+            }
             return [videoBlock(values)]
         case 'custom':
             if (content.slug === 'unsubscribe_link') {
