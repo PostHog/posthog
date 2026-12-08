@@ -142,6 +142,7 @@ _LAZY = {
     "unsuspend_nodes": "logic.node_suspension",
     "unsuspend_saved_query": "logic.node_suspension",
     "suspended_saved_query_ids_by_team": "logic.node_suspension",
+    "suspended_saved_query_ids": "logic.node_suspension",
     "suspension_reset_at": "logic.node_suspension",
     "suspension_state": "logic.node_suspension",
     "suspension_state_for_saved_query": "logic.node_suspension",

@@ -8,6 +8,7 @@ import hashlib
 import datetime as dt
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from django.db import transaction
 from django.db.models import QuerySet
@@ -185,6 +186,15 @@ _SUSPENSION_ENGINES = {
     MaterializationEngine.CLICKHOUSE: DataModelingJobEngine.CLICKHOUSE,
     MaterializationEngine.TRINO: DataModelingJobEngine.MANAGED_WAREHOUSE,
 }
+
+
+def suspended_saved_query_ids(team_id: int, saved_query_ids: Iterable[UUID]) -> set[UUID]:
+    """Which of the queries have a node suspended on any engine."""
+    return set(
+        suspended_nodes(Node.objects.filter(team_id=team_id, saved_query_id__in=list(saved_query_ids))).values_list(
+            "saved_query_id", flat=True
+        )
+    )
 
 
 def unsuspend_saved_query(

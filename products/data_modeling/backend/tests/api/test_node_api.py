@@ -16,6 +16,7 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from posthog.models import Team
 from posthog.models.activity_logging.activity_log import ActivityLog
 
+from products.access_control.backend.facade.testing import hide_event_property_from_member, set_member_property_access
 from products.data_modeling.backend.facade.enums import MaterializationRunTrigger
 from products.data_modeling.backend.logic.node_frequency import (
     get_declared_pin,
@@ -436,6 +437,25 @@ class TestNodeViewSet(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(self.client.get(detail).json()["suspended"], {})
+
+    @parameterized.expand([("team_rule", status.HTTP_200_OK), ("own_rule", status.HTTP_403_FORBIDDEN)])
+    def test_resume_follows_property_access(self, rule: str, expected_status: int) -> None:
+        set_member_property_access(
+            team=self.team,
+            membership=self.organization_membership,
+            access="restricted" if rule == "team_rule" else "granted",
+        )
+        if rule == "own_rule":
+            hide_event_property_from_member(team=self.team, membership=self.organization_membership, name="member_note")
+        self.saved_query.query = {"query": "SELECT event FROM events", "kind": "HogQLQuery"}
+        self.saved_query.save()
+        self._suspend(self.view_node)
+
+        response = self.client.post(f"/api/environments/{self.team.id}/data_modeling_nodes/{self.view_node.id}/resume/")
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        self.view_node.refresh_from_db()
+        self.assertEqual(suspension_state(self.view_node) == {}, expected_status == status.HTTP_200_OK)
 
     def _view_node(self, name: str, *job_statuses: str) -> Node:
         saved_query = DataWarehouseSavedQuery.objects.create(

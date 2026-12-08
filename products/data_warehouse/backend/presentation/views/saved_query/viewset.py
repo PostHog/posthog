@@ -37,6 +37,7 @@ from posthog.rate_limit import (
     ModelRenameSustainedRateThrottle,
     RunSavedQueryRateThrottle,
 )
+from posthog.rbac.query_access import assert_materializing_keeps_property_rules
 from posthog.temporal.common.client import sync_connect
 
 from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
@@ -55,6 +56,7 @@ from products.data_modeling.backend.facade.api import (
     SavedQueryNotFoundError,
     allowed_saved_query_ids,
     apply_model_rename,
+    assert_user_can_read_saved_query,
     delete_saved_query_by_id,
     disable_saved_query_materialization,
     enable_saved_query_materialization,
@@ -617,7 +619,10 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
 
         body = SavedQueryResumeRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)
-        resumed = unsuspend_saved_query(self.get_object(), engine=body.validated_data.get("engine"))
+        saved_query = self.get_object()
+        # The resumed refresh runs without the user, so it needs the same check as materializing.
+        assert_user_can_read_saved_query(saved_query, cast(User, request.user))
+        resumed = unsuspend_saved_query(saved_query, engine=body.validated_data.get("engine"))
 
         return response.Response({"resumed": bool(resumed)}, status=status.HTTP_200_OK)
 
@@ -700,7 +705,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         Accepts a list of view IDs in the request body: {"view_ids": ["id1", "id2", ...]}
         This endpoint is idempotent - calling it on models that are already running is safe.
         """
-        from products.data_modeling.backend.facade.api import unsuspend_saved_query
+        from products.data_modeling.backend.facade.api import suspended_saved_query_ids, unsuspend_saved_query
 
         serializer = SavedQueryResumeSchedulesRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -713,9 +718,22 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
                 id__in=serializer.validated_data["view_ids"], team_id=self.team_id
             ).exclude(deleted=True)
         )
+        # The read check compiles each query, so only the suspended ones are worth checking.
+        suspended = suspended_saved_query_ids(self.team_id, [saved_query.id for saved_query in candidates])
+        candidates = [saved_query for saved_query in candidates if saved_query.id in suspended]
         self.user_access_control.preload_object_access_controls(cast(list[Model], candidates))
+        user = cast(User, request.user)
+        database: Database | None = None
         for saved_query in candidates:
             if self.user_access_control.check_access_level_for_object(saved_query, "editor"):
+                if database is None:
+                    database = Database.create_for(
+                        team_id=self.team_id, user=user, trigger="saved_query_resume_access_check"
+                    )
+                try:
+                    assert_user_can_read_saved_query(saved_query, user, database=database)
+                except (exceptions.PermissionDenied, exceptions.ValidationError):
+                    continue
                 unsuspend_saved_query(saved_query)
         return response.Response(status=status.HTTP_202_ACCEPTED)
 
@@ -961,6 +979,16 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
             body.is_valid(raise_exception=True)
             old_name = saved_query.name
             new_name, context = self._validated_new_name(saved_query, body.validated_data["name"])
+            # The new name can be one a materialized view reads, and that refresh runs without the user.
+            assert_materializing_keeps_property_rules(self.team_id, cast(User, request.user))
+            try:
+                # That refresh would then publish this view's rows, so the user must be able to read its sources.
+                assert_user_can_read_saved_query(
+                    saved_query, cast(User, request.user), database=context.get("database")
+                )
+            except exceptions.ValidationError:
+                # A view that no longer resolves has no rows to publish.
+                pass
 
             def authorize(plan: ModelRenamePlan) -> None:
                 report.plan = plan
