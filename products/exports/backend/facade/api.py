@@ -6,7 +6,8 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from django.conf import settings
-from django.db.models import Q, QuerySet
+from django.db.models import CharField, Func, Q, QuerySet
+from django.db.models.fields.json import KeyTransform
 from django.http.response import HttpResponseBase
 from django.utils.timezone import now
 
@@ -105,7 +106,15 @@ def _session_recording_exports(team_id: int) -> QuerySet[ExportedAsset]:
     return (
         ExportedAsset.objects.filter(team_id=team_id)
         .filter(export_context__has_key="session_recording_id")
-        .exclude(export_context__session_recording_id__isnull=True)
+        .alias(
+            session_recording_id_type=Func(
+                KeyTransform("session_recording_id", "export_context"),
+                function="jsonb_typeof",
+                output_field=CharField(),
+            )
+        )
+        # Older exports stored numeric ids, and malformed ones stored lists or objects, which can't name a recording.
+        .filter(session_recording_id_type__in=("string", "number"))
         .exclude(export_context__session_recording_id="")
     )
 
