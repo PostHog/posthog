@@ -62777,6 +62777,7 @@
                 },
                 "sessionId": {
                     "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "maxLength": 200,
                     "type": "string"
                 },
                 "tags": {
@@ -62924,6 +62925,7 @@
                 },
                 "sessionId": {
                     "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "maxLength": 200,
                     "type": "string"
                 },
                 "tags": {
@@ -63085,6 +63087,7 @@
                 },
                 "sessionId": {
                     "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "maxLength": 200,
                     "type": "string"
                 },
                 "statusCodes": {
@@ -63345,6 +63348,7 @@
                 },
                 "sessionId": {
                     "description": "Only include spans whose session id attribute, under any of the team's session id keys, matches this value.",
+                    "maxLength": 200,
                     "type": "string"
                 },
                 "spanName": {

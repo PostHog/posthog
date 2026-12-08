@@ -5908,7 +5908,10 @@ export interface TraceSpansQuery extends DataNode<TraceSpansQueryResponse> {
     orderDirection?: 'ASC' | 'DESC'
     filterGroup?: PropertyGroupFilter
     serviceNames?: string[]
-    /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+    /**
+     * Only include spans whose session id attribute, under any of the team's session id keys, matches this value.
+     * @maxLength 200
+     */
     sessionId?: string
     statusCodes?: integer[]
     traceId?: string
@@ -5976,7 +5979,10 @@ export interface TraceSpansAggregationQuery extends DataNode<TraceSpansAggregati
     compareFilter?: CompareFilter
     filterGroup?: PropertyGroupFilter
     serviceNames?: string[]
-    /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+    /**
+     * Only include spans whose session id attribute, under any of the team's session id keys, matches this value.
+     * @maxLength 200
+     */
     sessionId?: string
     /** Also aggregate sessions and people per operation. Off by default: it reads the attribute maps. */
     includeImpact?: boolean
@@ -6052,7 +6058,10 @@ export interface TraceSpansTreeQuery extends DataNode<TraceSpansTreeQueryRespons
     compareFilter?: CompareFilter
     filterGroup?: PropertyGroupFilter
     serviceNames?: string[]
-    /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+    /**
+     * Only include spans whose session id attribute, under any of the team's session id keys, matches this value.
+     * @maxLength 200
+     */
     sessionId?: string
 }
 
@@ -6095,7 +6104,10 @@ export interface TraceSpansAttributeBreakdownQuery extends DataNode<TraceSpansAt
     compareFilter?: CompareFilter
     filterGroup?: PropertyGroupFilter
     serviceNames?: string[]
-    /** Only include spans whose session id attribute, under any of the team's session id keys, matches this value. */
+    /**
+     * Only include spans whose session id attribute, under any of the team's session id keys, matches this value.
+     * @maxLength 200
+     */
     sessionId?: string
     /**
      * Drop filters targeting the breakdown key itself (including `serviceNames` for a `service_name`

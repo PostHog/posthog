@@ -37034,7 +37034,7 @@ class TraceSpansAggregationQuery(BaseModel):
     modifiers: HogQLQueryModifiers | None = Field(default=None, description="Modifiers used when performing the query")
     response: TraceSpansAggregationQueryResponse | None = None
     serviceNames: list[str] | None = None
-    sessionId: str | None = Field(
+    sessionId: constr(max_length=200) | None = Field(
         default=None,
         description=(
             "Only include spans whose session id attribute, under any of the team's"
@@ -37095,7 +37095,7 @@ class TraceSpansAttributeBreakdownQuery(BaseModel):
     )
     response: TraceSpansAttributeBreakdownQueryResponse | None = None
     serviceNames: list[str] | None = None
-    sessionId: str | None = Field(
+    sessionId: constr(max_length=200) | None = Field(
         default=None,
         description=(
             "Only include spans whose session id attribute, under any of the team's"
@@ -37151,7 +37151,7 @@ class TraceSpansQuery(BaseModel):
     response: TraceSpansQueryResponse | None = None
     rootSpans: bool | None = None
     serviceNames: list[str] | None = None
-    sessionId: str | None = Field(
+    sessionId: constr(max_length=200) | None = Field(
         default=None,
         description=(
             "Only include spans whose session id attribute, under any of the team's"
@@ -37188,7 +37188,7 @@ class TraceSpansTreeQuery(BaseModel):
         ),
     )
     serviceNames: list[str] | None = None
-    sessionId: str | None = Field(
+    sessionId: constr(max_length=200) | None = Field(
         default=None,
         description=(
             "Only include spans whose session id attribute, under any of the team's"
