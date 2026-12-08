@@ -13,7 +13,7 @@ from kombu.exceptions import OperationalError
 from rest_framework.exceptions import NotFound, ValidationError
 
 from products.hogs.backend.locks import lock_owner
-from products.hogs.backend.models import ChatTurn, FileRevision, Topic, goal_check_slot
+from products.hogs.backend.models import BoardRun, ChatTurn, ChildWait, FileRevision, Topic, goal_check_slot
 from products.hogs.backend.topic_domain.needs import budget_current, week
 from products.tasks.backend.facade import api as tasks_api
 
@@ -31,8 +31,6 @@ def schedule_topic_reconciliation(team_id: int, topic_id: UUID) -> None:
 
 @shared_task(ignore_result=True)
 def schedule_delegated_task_recovery() -> None:
-    from products.hogs.backend.models import BoardRun, ChatTurn, ChildWait, Topic  # noqa: PLC0415
-
     now = timezone.now()
     due = (
         Topic.objects.unscoped()
@@ -86,6 +84,7 @@ def schedule_delegated_task_recovery() -> None:
     deleted_chats = ChatTurn.objects.unscoped().filter(topic__deleted=True).order_by()
     deleted_tasks = Topic.objects.unscoped().filter(deleted=True, state__task_purge_pending=True).order_by()
     deleted_files = FileRevision.objects.unscoped().filter(topic__deleted=True).order_by()
+    deleted_boards = BoardRun.objects.unscoped().filter(topic__deleted=True).order_by()
     fields = ("team_id", "topic_id")
     topics = pending.values_list(*fields).union(
         waiting.values_list(*fields),
@@ -98,6 +97,7 @@ def schedule_delegated_task_recovery() -> None:
         pending_followups.values_list("team_id", "pk"),
         deleted_chats.values_list(*fields),
         deleted_files.values_list(*fields),
+        deleted_boards.values_list(*fields),
         deleted_tasks.values_list("team_id", "pk"),
     )
     for team_id, topic_id in topics.iterator():
@@ -202,6 +202,7 @@ def purge_deleted_topic(team_id: int, topic_id: UUID) -> None:
         return
     with transaction.atomic():
         topic = Topic.objects.for_team(team_id).select_for_update().get(pk=topic_id, deleted=True)
+        BoardRun.objects.for_team(team_id).filter(topic=topic).delete()
         turns.delete()
         if topic.state.pop("task_purge_pending", None):
             topic.save_internal_state()

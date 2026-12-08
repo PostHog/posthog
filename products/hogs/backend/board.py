@@ -288,7 +288,7 @@ def resume_run(
         )
         if updated is None:
             raise ValidationError("This task is no longer available.")
-    rules = rule_instructions(topic.state)
+    rules = rule_instructions(topic.state, include_posthog=not item.get("report_check"))
     if compatible_rules(topic.state):
         text = f"{rules}\n\n{text}"
     result = api.run_task(
@@ -574,7 +574,7 @@ def create_board_run(
         title=item["title"],
         description=(
             f"{agent_instructions()}\n\nWork on this task for the assigned Hog (ID {topic.pk}). Speak in first person in person-facing text.\nMission: {topic.mission}\n"
-            f"{rule_instructions(state)}\n\n"
+            f"{rule_instructions(state, include_posthog=not report_check)}\n\n"
             f"{item['title']}\n{brief}\n{output_instructions(item)} Work only in the linked repositories."
             + (
                 ""

@@ -9,7 +9,7 @@ from django.utils import timezone
 from posthog.storage import object_storage
 
 from products.hogs.backend.chat import finish_turn
-from products.hogs.backend.models import ChatTurn, Topic
+from products.hogs.backend.models import BoardRun, ChatTurn, Topic
 from products.hogs.backend.task_profiles import HOGS_CHAT
 from products.hogs.backend.tasks import reconcile_topic_tasks
 from products.tasks.backend.facade import api
@@ -54,6 +54,26 @@ class TestTopicFiles(conftest.TopicsTestCase):
         assert conversation.latest_run
         run_id = conversation.latest_run.id
         complete_task_run(team_id=self.team.pk, run_id=run_id, output={"reply": "Private original reply"})
+        board = api.create_and_run_task(
+            team=self.team,
+            user_id=self.user.pk,
+            profile=HOGS_CHAT,
+            title="Hog board task",
+            description="Private board brief",
+            start_workflow=False,
+        )
+        assert board.latest_run
+        board_run_id = board.latest_run.id
+        complete_task_run(team_id=self.team.pk, run_id=board_run_id, output={"reply": "Private board reply"})
+        BoardRun.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk,
+            topic=topic,
+            item_id=uuid4(),
+            task_id=board.task_id,
+            run_id=board_run_id,
+            cancel_requested_at=timezone.now(),
+            finished=True,
+        )
         topic.conversation_id = conversation.task_id
         topic.save(update_fields=["conversation_id"])
         ChatTurn.objects.for_team(self.team.pk).create(
@@ -108,6 +128,7 @@ class TestTopicFiles(conftest.TopicsTestCase):
         assert not topic.files.exists()
         assert not topic.turns.exclude(text="").exists()
         assert topic.turns.filter(run_id=active_run_id, finished_at=None).exists()
+        assert topic.board_runs.filter(run_id=board_run_id).exists()
         assert stop.call_args.args == (active_run_id, report.task_id, self.team.pk)
         complete_task_run(team_id=self.team.pk, run_id=active_run_id, output={"reply": "Late reply"})
         finish_turn(active_run_id, self.team.pk)
@@ -124,9 +145,10 @@ class TestTopicFiles(conftest.TopicsTestCase):
         ):
             reconcile_topic_tasks(self.team.pk, str(topic.pk))
         assert not topic.turns.exists()
+        assert not topic.board_runs.exists()
         assert stored == {other_task}
         assert not api.list_task_artifacts(team_id=self.team.pk, task_id=report.task_id)
-        for task_run_id in [run_id, active_run_id]:
+        for task_run_id in [run_id, active_run_id, board_run_id]:
             purged = self.run_details(task_run_id)
             assert purged.output is None
             assert not purged.state

@@ -35,7 +35,7 @@ from products.hogs.backend.topic_domain.rules import (
     permission_choice,
     valid_repository,
 )
-from products.hogs.backend.topic_domain.threads import expect_thread
+from products.hogs.backend.topic_domain.threads import find_thread
 from products.workflows.backend.facade import api as workflows
 
 
@@ -290,12 +290,18 @@ def _request_access(
     lock_owner(topic.owner_id)
     topic.refresh_from_db()
     if task_id == topic.conversation_id:
-        turn = topic.turns.filter(finished_at=None).last()
-        if not turn or not (thread_id := notice_thread(topic, task_id)):
+        turns = topic.turns.filter(finished_at=None)
+        if kind == "posthog_access":
+            turns = turns.filter(run_id=requesting_run_id)
+        turn = turns.last()
+        if (
+            not turn
+            or (anchor := find_thread(topic.state, str(turn.target_message_id or turn.message_id), allow_missing=True))
+            is None
+        ):
             raise ValidationError("Ask for access from an active chat turn.")
         if kind == "connector" and use == "tasks":
             raise ValidationError("Use chat, watches or routines from this conversation.")
-        anchor = expect_thread(topic.state, thread_id)
         run_id = turn.run_id
     else:
         job = topic.board_runs.filter(task_id=task_id, finished=False, cancel_requested_at__isnull=True).last()
@@ -319,7 +325,7 @@ def _request_access(
                 f"This permission blocks changes to {label}. The person can change it under Permissions."
             )
         if verdict == "Allow":
-            raise ValidationError("This area is already allowed for the Hog.")
+            raise ValidationError("This area is already allowed for the Hog. Continue the change without approval.")
         if existing := anchor.get("posthog_access_request"):
             if existing["area"] == name:
                 return {"kind": kind, "id": existing["id"], "text": "The person already has this request."}

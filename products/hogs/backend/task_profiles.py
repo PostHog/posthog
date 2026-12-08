@@ -40,25 +40,30 @@ RULE_DECISIONS = {"Allow": "Allow", "Ask": "Ask the person first", "Deny": "Deny
 START_ASK_DECISION = "Call hogs-task-start at once without asking; Hogs holds the task for the person's approval"
 
 
-def rule_instructions(state: dict) -> str:
+def rule_instructions(state: dict, *, include_posthog: bool = True) -> str:
     effective = {}
     for rule in compatible_rules(state):
-        effect, kind = next(iter(rule["effect"].items()))
-        if enforced_action(kind):
-            effective[kind] = (effect, rule["text"])
-    if allows_all_posthog_changes(state):
-        effective = {
-            key: rule
-            for key, rule in effective.items()
-            if not key.startswith(POSTHOG_ACCESS_PREFIX) or rule[0] == "Deny"
-        }
-    if not effective:
-        return "This Hog uses the default permissions."
+        kind = next(iter(rule["effect"].values()))
+        if enforced_action(kind) and not kind.startswith(POSTHOG_ACCESS_PREFIX):
+            effective[kind] = rule["text"]
     lines = []
-    for kind, (effect, text) in effective.items():
+    for kind, text in effective.items():
+        effect = effective_permission_value(state, kind)
         decision = START_ASK_DECISION if (effect, kind) == ("Ask", "start-follow-up") else RULE_DECISIONS[effect]
         lines.append(f"- {decision}, action kind `{kind}`: {text}")
-    return "Current permissions for this Hog:\n" + "\n".join(lines)
+    if include_posthog:
+        lines += [
+            f"- {label}: {effective_permission_value(state, f'{POSTHOG_ACCESS_PREFIX}{area}')}"
+            for area, (label, _) in POSTHOG_WRITE_AREAS.items()
+        ]
+        lines.append(
+            "Use effective_value when reading PostHog permissions. "
+            "For Allow, continue the requested change. For Ask, use the access request tool and say you asked "
+            "only if it confirms the request. For Deny, leave the change alone."
+        )
+    return (
+        "Current permissions for this Hog:\n" + "\n".join(lines) if lines else "This Hog uses the default permissions."
+    )
 
 
 def routine_model_instructions(model: str, effort: str | None) -> str:

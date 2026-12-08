@@ -23,7 +23,7 @@ from products.hogs.backend.facade import api as hogs_api
 from products.hogs.backend.models import BoardRun, ChatTurn, Topic
 from products.hogs.backend.presentation.replica_serializers import HogChangesSerializer
 from products.hogs.backend.replication import apply_command
-from products.hogs.backend.task_profiles import HOGS_MCP_SCOPES
+from products.hogs.backend.task_profiles import HOGS_CHAT, HOGS_MCP_SCOPES
 from products.hogs.backend.tasks import reconcile_topic_tasks, schedule_delegated_task_recovery
 from products.mcp_store.backend.facade.contracts import MemberServerStatus
 from products.product_analytics.backend.facade.models import Insight
@@ -169,11 +169,18 @@ class TestTopicChatAndTasks(conftest.TopicsTestCase):
             assert message_permissions() == ["user-reply", "topic-reply"]
             checkpoint(ask("Summarize the feedback"), [], "I cannot use the blocked service.")
             turn = ask("Change the flag.")
-            hogs_api.add_topic_context(
+            assert "Feature flags: Ask" in self.run_details(turn.run_id).state["pending_user_message"]
+            overlapping_turn = ChatTurn.objects.for_team(self.team.pk).create(
+                team_id=self.team.pk, topic_id=topic_id, message_id=uuid4(), run_id=uuid4(), text=""
+            )
+            result = hogs_api.add_topic_context(
                 **{**args, "task_id": turn.topic.conversation_id, "kind": "posthog_access", "text": "feature_flags"},
                 requesting_run_id=turn.run_id,
             )
             card = need("allow")
+            assert card["question"] == "Can I make changes to feature flags?"
+            assert card["version"] == result["id"]
+            overlapping_turn.delete()
             checkpoint(turn, [], "Please allow changes to feature flags.")
             send({"kind": "ResolveNeed", "need_id": card["id"], "option": "allow"})
             resumed = turn.topic.turns.last()
@@ -189,7 +196,10 @@ class TestTopicChatAndTasks(conftest.TopicsTestCase):
             assert {row["value"] for row in changes} == {"Ask"}
             assert {row["effective_value"] for row in changes} == {"Allow"}
             turn = ask("Change another flag.")
-            assert self.run_details(turn.run_id).state["pending_dispatch"]["posthog_mcp_scopes"] == HOGS_MCP_SCOPES
+            state = self.run_details(turn.run_id).state
+            assert state["pending_dispatch"]["posthog_mcp_scopes"] == HOGS_MCP_SCOPES
+            assert "Feature flags: Allow" in state["pending_user_message"]
+            assert "Feature flags: Ask" not in state["pending_user_message"]
             with pytest.raises(ValidationError, match="already allowed"):
                 hogs_api.add_topic_context(
                     **{
@@ -201,6 +211,41 @@ class TestTopicChatAndTasks(conftest.TopicsTestCase):
                     requesting_run_id=turn.run_id,
                 )
             checkpoint(turn, [], "I can change the flag.")
+
+            legacy_id = uuid4()
+            self._send(legacy_id, {"kind": "CreateTopicWithoutSort", "name": "Legacy chat", "mission": ""})
+            legacy = Topic.objects.for_team(self.team.pk).get(pk=legacy_id)
+            conversation = api.create_and_run_task(
+                team=self.team,
+                user_id=self.user.pk,
+                profile=HOGS_CHAT,
+                title=legacy.title,
+                description="Legacy conversation.",
+                start_workflow=False,
+            )
+            assert conversation.latest_run
+            legacy.conversation_id = conversation.task_id
+            legacy.state["chat_profile"] = HOGS_CHAT.key
+            legacy.save(update_fields=["conversation_id", "state"])
+            complete_task_run(team_id=self.team.pk, run_id=conversation.latest_run.id, output={"reply": "Ready."})
+            ChatTurn.objects.for_team(self.team.pk).create(
+                team_id=self.team.pk,
+                topic=legacy,
+                message_id=uuid4(),
+                run_id=conversation.latest_run.id,
+                text="Hello",
+                finished_at=timezone.now(),
+            )
+            self._send(legacy.pk, {"kind": "SetPostHogChanges", "posthog_changes": "allow_all"})
+            self._send(
+                legacy.pk,
+                {"kind": "Chat", "text": "Change a flag.", "message_id": str(uuid4()), "task_id": str(uuid4())},
+            )
+            legacy.refresh_from_db()
+            assert legacy.conversation_id == conversation.task_id
+            state = self.run_details(legacy.turns.latest("id").run_id).state
+            assert "feature_flag:write" in state["pending_dispatch"]["posthog_mcp_scopes"]
+            assert "Feature flags: Allow" in state["pending_user_message"]
 
     @parameterized.expand([(False,), (True,)])
     def test_mission_repository_requires_owner_approval(self, pick_model: bool) -> None:

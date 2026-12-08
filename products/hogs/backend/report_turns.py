@@ -202,7 +202,7 @@ def _start(topic: Topic, thread: dict) -> None:
             "Always finish with the report reply even if the step was refused. Keep the step and tool feedback out of the reply. "
             "A regular summary usually needs no next step. If there is nothing to act on, skip the tool and still write "
             "the takeaway in reply. If there is nothing new, say so briefly. Never invent work.\n\n"
-            f"Mission: {topic.mission}\n{rule_instructions(topic.state)}\n"
+            f"Mission: {topic.mission}\n{rule_instructions(topic.state, include_posthog=False)}\n"
             f"Background facts, if relevant to this report: {dumps(facts, ensure_ascii=False)}\n"
             f"Report data: {dumps(report, ensure_ascii=False)}"
         ),

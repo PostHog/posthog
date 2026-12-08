@@ -296,7 +296,7 @@ def start_turn(
     first_prompt = FIRST_TURN_PROMPT if first_turn else ""
     need_prompt = reply_context(topic.state) if target_message_id is None else ""
     model, adapter, effort = resolve_run_model(topic)
-    rules = rule_instructions(topic.state)
+    rules = rule_instructions(settings_state)
     routine_model = routine_model_instructions(model, effort)
     if first_turn or rotate_chat:
         task_history = f"{recent_chat_history(topic)}\n\n" if rotate_chat and not fresh else ""
@@ -599,7 +599,7 @@ def steer_turn(topic: Topic, owner: User, current: ChatTurn, message_id: UUID, t
             topic.conversation_id,
             topic.team_id,
             content=(
-                f"{rule_instructions(topic.state)}\n\n{TASK_PROSE_PROMPT}"
+                f"{rule_instructions(topic.state, include_posthog=False)}\n\n{TASK_PROSE_PROMPT}"
                 f"{reply_context(topic.state)}"
                 f"{goal_status_context(topic, can_request_lines=status_output)}{text}"
             ),
