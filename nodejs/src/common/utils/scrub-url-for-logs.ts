@@ -39,7 +39,7 @@ const KEY_PREFIXES = new RegExp(
     `(\\b|%[0-9A-Fa-f]{2})(${[...KEY_LENGTHS.keys()]
         .sort((a, b) => b.length - a.length)
         .map(escapeRegExp)
-        .join('|')})([A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*)`,
+        .join('|')})([A-Za-z0-9_-]+(?:\\.\\.?[A-Za-z0-9_-]+)*)`,
     'g'
 )
 // A URL may percent-encode any letter of a parameter name, in either case, so each letter also matches its escapes.
