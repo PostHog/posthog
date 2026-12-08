@@ -474,6 +474,12 @@ class EndpointCrudService:
             bucket_overrides = old_bucket_overrides
         validate_bucket_overrides(bucket_overrides)
         stored_bucket_overrides = target_version.bucket_overrides
+        keeps_the_materialization = (
+            target_version.saved_query_id is not None
+            and not version_was_created
+            and requested_freshness in (None, target_version.data_freshness_seconds)
+            and bucket_overrides in (None, stored_bucket_overrides)
+        )
 
         try:
             self.materialization.enable_materialization(
@@ -481,6 +487,7 @@ class EndpointCrudService:
                 target_version,
                 requested_freshness if requested_freshness is not None else target_version.data_freshness_seconds,
                 bucket_overrides=bucket_overrides,
+                check_source_access=not keeps_the_materialization,
             )
             if (
                 bucket_overrides is not None

@@ -230,13 +230,17 @@ class EndpointMaterializationService:
         version: EndpointVersion,
         data_freshness_seconds: int,
         bucket_overrides: dict[str, str] | None = None,
+        *,
+        check_source_access: bool = True,
     ) -> None:
         """Enable materialization for an endpoint version.
 
         Each version gets its own saved_query named {endpoint_name}_v{version}.
         """
         try:
-            self._enable_materialization_inner(endpoint, version, data_freshness_seconds, bucket_overrides)
+            self._enable_materialization_inner(
+                endpoint, version, data_freshness_seconds, bucket_overrides, check_source_access=check_source_access
+            )
             # The throttle may hold a not-ready snapshot cached before the enable. Drop it so the
             # first completed run is picked up on the next request, not when the entry expires.
             transaction.on_commit(
@@ -287,6 +291,8 @@ class EndpointMaterializationService:
         version: EndpointVersion,
         data_freshness_seconds: int,
         bucket_overrides: dict[str, str] | None = None,
+        *,
+        check_source_access: bool,
     ) -> None:
         can_mat, reason = version.can_materialize()
         if not can_mat:
@@ -302,7 +308,7 @@ class EndpointMaterializationService:
             # immediate first run; a retained enable (e.g. a metadata-only endpoint update
             # re-reconciling materialization) must not restart the workflow.
             newly_materialized = saved_query._state.adding
-            self._configure_saved_query(saved_query, version, bucket_overrides)
+            self._configure_saved_query(saved_query, version, bucket_overrides, check_source_access=check_source_access)
             version.enable_materialization(saved_query, bucket_overrides)
 
             # The DAG node must exist before scheduling: the v2 detection and the freshness-target
@@ -396,6 +402,8 @@ class EndpointMaterializationService:
         saved_query: DataWarehouseSavedQuery,
         version: EndpointVersion,
         bucket_overrides: dict[str, str] | None,
+        *,
+        check_source_access: bool,
     ) -> None:
         """Point the saved query at the version's materializable HogQL."""
         try:
@@ -407,7 +415,8 @@ class EndpointMaterializationService:
             )
         except TableAccessDeniedError as e:
             raise PermissionDenied(str(e)) from e
-        assert_user_can_read_saved_query(saved_query, self.user)
+        if check_source_access:
+            assert_user_can_read_saved_query(saved_query, self.user)
         saved_query.external_tables = saved_query.s3_tables
         saved_query.is_materialized = True
         saved_query.save()
