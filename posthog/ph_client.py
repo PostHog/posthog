@@ -105,7 +105,7 @@ _RESET_QUERY = re.compile(
 # An export's render page and file links take the asset token in the query. The view decodes percent
 # escapes in parameter names, so the whole query goes.
 _EXPORTER_QUERY = re.compile(
-    rf"({_URL_SEPARATOR}exporter(?:{_URL_SEPARATOR}[^/?#\s\"'<>]*?)?)(?:\?|%3F)[^\s\"'<>]*", re.IGNORECASE
+    rf"({_URL_SEPARATOR}exporter(?:{_URL_SEPARATOR}[^/?#%\s\"'<>]*)?)(?:\?|%3F)[^\s\"'<>]*", re.IGNORECASE
 )
 _QUERY_TOKEN = re.compile(rf"((?:\?|&|%3F|%26)token(?:=|%3D)){_URL_VALUE}", re.IGNORECASE)
 # The provisioning login views decode percent escapes in parameter names and values, so the whole query and
