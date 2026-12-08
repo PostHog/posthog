@@ -20,7 +20,7 @@ from .prompts import ERROR_TRACKING_DATA_ORIGIN, ERROR_TRACKING_DATA_TAG, ERROR_
 
 def _single_line(value: object) -> str:
     # An event can carry any JSON type in these fields, so coerce before collapsing.
-    return collapse_to_single_line(str(value))
+    return collapse_to_single_line("" if value is None else str(value))
 
 
 class ErrorTrackingIssueContext:
@@ -130,7 +130,7 @@ class ErrorTrackingIssueContext:
 
         for i, exception in enumerate(exception_list):
             exc_type = _single_line(exception.get("type", "Unknown"))
-            exc_value = _single_line(exception.get("value") or "")
+            exc_value = _single_line(exception.get("value"))
 
             lines.append(f"Exception {i + 1}: {exc_type}")
             if exc_value:
@@ -177,13 +177,15 @@ class ErrorTrackingIssueContext:
 
         issue_name = self._issue_name or issue.name or f"Issue {self._issue_id}"
 
+        # These two messages leave the fence, so they identify the issue by its ID.
+        # The name comes from event content.
         first_event = await self.aget_first_event(issue.first_seen)
         if first_event is None:
-            return f"No events found for issue '{issue_name}'. Cannot provide stack trace data."
+            return f"No events found for the issue with ID '{issue.id}'. Cannot provide stack trace data."
 
         stacktrace = self.format_stacktrace(first_event)
         if not stacktrace:
-            return f"No stack trace available for issue '{issue_name}'."
+            return f"No stack trace available for the issue with ID '{issue.id}'."
 
         formatted = ERROR_TRACKING_ISSUE_CONTEXT_TEMPLATE.format(
             issue_id=self._issue_id,
