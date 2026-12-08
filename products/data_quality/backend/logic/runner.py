@@ -22,14 +22,18 @@ from posthog.schema import HogQLQueryResponse
 
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.database.request_scope import invalidate_shared_databases
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.query import execute_hogql_query, names_a_missing_column
 
+from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.exceptions_capture import capture_exception
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.models.user import User
+
+from products.data_modeling.backend.facade import api as data_modeling_facade
 
 from ..facade.enums import CheckRunStatus, SubjectStatus, SubjectType, SuiteRunTrigger
 from ..models import DataQualityCheck, DataQualitySuiteRun
@@ -327,23 +331,63 @@ def _execute_compiled(
     if not subject_name_resolves_to_its_id(database, subject):
         return _subject_name_taken(subject)
 
+    context = _query_context(team, authorization, database)
+    started_at = datetime.now(UTC)
     try:
-        response = _query(check, subject, compiled, team, authorization, staged, database)
+        response = _query(check, subject, compiled, team, authorization, context)
     except Exception as err:
-        if not reused or database_cache is None or not names_a_missing_column(err):
+        if not names_a_missing_column(err):
             raise
-        database_cache.pop(_cache_key(authorization), None)
+        refreshed = _refresh_stale_view_columns(team, authorization, staged, context, started_at)
+        if not refreshed and not reused:
+            raise
+        if database_cache is not None:
+            database_cache.pop(_cache_key(authorization), None)
         fresh = _database(team, staged, authorization, database_cache)
         if fresh is None or (authorization.bypass and not _reads_only_its_subject(check, subject, team, fresh)):
             raise
         if not subject_name_resolves_to_its_id(fresh, subject):
             return _subject_name_taken(subject)
-        response = _query(check, subject, compiled, team, authorization, staged, fresh)
+        response = _query(check, subject, compiled, team, authorization, _query_context(team, authorization, fresh))
     return _interpret(compiled, check.config, response.results, response.columns or [])
 
 
 def _subject_name_taken(subject: SubjectRef) -> CheckOutcome:
     return CheckOutcome(status=CheckRunStatus.ERRORED, error=SUBJECT_NAME_TAKEN.format(name=subject.name))
+
+
+def _refresh_stale_view_columns(
+    team: Team,
+    authorization: _Authorization,
+    staged: StagedSubjectOverride | None,
+    context: HogQLContext,
+    started_at: datetime,
+) -> bool:
+    view_ids = set(context.referenced_saved_query_ids)
+    if staged is not None or authorization.run_as is None or not view_ids:
+        return False
+    try:
+        refreshed = bool(
+            data_modeling_facade.refresh_view_columns(team, view_ids, authorization.run_as)
+        ) or data_modeling_facade.views_updated_since(team, view_ids, started_at)
+    except ConcurrencyLimitExceeded:
+        return False
+    except Exception as err:
+        capture_exception(err, {"team_id": team.pk})
+        return False
+    if refreshed:
+        invalidate_shared_databases()
+    return refreshed
+
+
+def _query_context(team: Team, authorization: _Authorization, database: Database) -> HogQLContext:
+    return HogQLContext(
+        team_id=team.pk,
+        user=authorization.run_as,
+        database=database,
+        modifiers=create_default_modifiers_for_team(team),
+        bypass_warehouse_access_control=authorization.bypass,
+    )
 
 
 def _query(
@@ -352,8 +396,7 @@ def _query(
     compiled: CompiledCheck,
     team: Team,
     authorization: _Authorization,
-    staged: StagedSubjectOverride | None,
-    database: Database,
+    context: HogQLContext,
 ) -> HogQLQueryResponse:
     with tags_context(
         product=Product.DATA_QUALITY,
@@ -367,22 +410,14 @@ def _query(
         # service-level bypass is only used where there is no actor and the query is constrained to
         # the check's declared subject, so it can't reach a warehouse object the definition doesn't
         # already name.
-        modifiers = create_default_modifiers_for_team(team)
-        context = HogQLContext(
-            team_id=team.pk,
-            user=authorization.run_as,
-            database=database,
-            modifiers=modifiers,
-            bypass_warehouse_access_control=authorization.bypass,
-        )
         return execute_hogql_query(
             query=compiled.query,
             team=team,
             query_type=QUERY_TYPE,
             user=authorization.run_as,
-            modifiers=modifiers,
+            modifiers=context.modifiers,
             bypass_warehouse_access_control=authorization.bypass,
-            refresh_stale_view_columns=staged is None,
+            refresh_stale_view_columns=False,
             context=context,
         )
 

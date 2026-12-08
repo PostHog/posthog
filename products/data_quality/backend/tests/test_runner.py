@@ -11,6 +11,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.printer import prepare_ast_for_printing
 
 from posthog.clickhouse.query_tagging import Feature, Product, QueryTags, get_query_tags
+from posthog.errors import CHQueryErrorUnknownIdentifier
 from posthog.models.team import Team
 from posthog.models.user import User
 
@@ -33,6 +34,8 @@ RUNNER_QUERY = "products.data_quality.backend.logic.runner.execute_hogql_query"
 STAGED_FOLDER = "query_2000000000000"
 SAVED_QUERY_SQL = "products.data_modeling.backend.logic.saved_query_reads.get_saved_query_sql"
 CREATE_NOTIFICATION = "products.data_quality.backend.logic.notifications.create_notification"
+CLICKHOUSE_EXECUTE = "posthog.hogql.query.sync_execute"
+REFRESH_VIEW_COLUMNS = "products.data_modeling.backend.facade.api.refresh_view_columns"
 
 
 class _Response:
@@ -296,7 +299,6 @@ class TestCheckRunner(BaseTest):
         run = DataQualityCheckRun.objects.for_team(self.team.id).get(quality_check=check)
         assert (run.compiled_query, run.audited_staged_refresh) == (expected, audit_staged)
         assert query.call_args.kwargs["user"] == self.user
-        assert query.call_args.kwargs["refresh_stale_view_columns"] is not audit_staged
 
     def test_a_staged_run_still_audits_when_its_replay_query_cannot_be_built(self) -> None:
         self._materialize_view()
@@ -425,8 +427,7 @@ class TestCheckRunner(BaseTest):
         assert query.call_args.kwargs["bypass_warehouse_access_control"] is not runs_as_author
         assert query.call_args.kwargs["user"] == (self.user if runs_as_author else None)
 
-    def test_a_check_on_a_view_shadowed_by_a_same_name_table_errors_without_running(self) -> None:
-        self._materialize_view()
+    def _sync_a_table_named_like_the_view(self) -> None:
         DataWarehouseTable.objects.create(
             team=self.team,
             name="orders",
@@ -434,6 +435,10 @@ class TestCheckRunner(BaseTest):
             url_pattern="s3://bucket/synced_orders",
             columns={"customer_id": "String"},
         )
+
+    def test_a_check_on_a_view_shadowed_by_a_same_name_table_errors_without_running(self) -> None:
+        self._materialize_view()
+        self._sync_a_table_named_like_the_view()
         suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
             team=self.team, trigger=SuiteRunTrigger.SCHEDULED
         )
@@ -447,6 +452,30 @@ class TestCheckRunner(BaseTest):
             SUBJECT_NAME_TAKEN.format(name="orders"),
         )
         query.assert_not_called()
+
+    def test_a_check_whose_name_moves_to_a_new_table_during_a_column_refresh_errors(self) -> None:
+        self._materialize_view()
+        check = self._check()
+        clickhouse_calls: list[str] = []
+
+        def table_synced_while_the_query_runs(sql: str, *_args, **_kwargs):
+            clickhouse_calls.append(sql)
+            if len(clickhouse_calls) == 1:
+                self._sync_a_table_named_like_the_view()
+                raise CHQueryErrorUnknownIdentifier("Unknown identifier", code=47)
+            return [(3, 3)], [("failure_count", "UInt64"), ("observed_value", "Float64")]
+
+        with (
+            patch(CLICKHOUSE_EXECUTE, side_effect=table_synced_while_the_query_runs),
+            patch(REFRESH_VIEW_COLUMNS, return_value={self.view.id}),
+        ):
+            outcome = run_check(check, self.suite_run, self.team)
+
+        assert (outcome.status, outcome.error) == (
+            CheckRunStatus.ERRORED,
+            SUBJECT_NAME_TAKEN.format(name="orders"),
+        )
+        assert len(clickhouse_calls) == 1
 
     @parameterized.expand([("custom_sql", CheckType.CUSTOM_SQL), ("relationships", CheckType.RELATIONSHIPS)])
     def test_a_manual_referencing_check_without_an_initiator_never_reaches_the_warehouse(
