@@ -249,7 +249,7 @@ class ProjectSecretAPIKeySerializer(serializers.ModelSerializer):
         # An update may keep or remove a scope the caller lacks, because only an added scope widens the key.
         existing = set(self.instance.scopes or []) if self.instance is not None else set()
         added = [scope for scope in scopes if scope not in existing]
-        # Staff may rename a key or narrow its scopes while impersonating, but not create or widen one.
+        # Renaming a key or narrowing its scopes issues nothing, so only creating or widening one is gated.
         if self.instance is None or added:
             _enforce_caller_may_issue_key(self.context["request"], added)
         _enforce_caller_may_grant_scopes(self.context["request"], self.context["view"], added)
@@ -373,8 +373,9 @@ class ProjectSecretAPIKeyViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def roll(self, request: Request, *args: Any, **kwargs: Any) -> response.Response:
         instance = self.get_object()
         # Rolling hands back a usable secret, so it needs what granting the scopes needs.
-        _enforce_caller_may_issue_key(request, instance.scopes or [])
-        _enforce_caller_may_grant_scopes(request, self, instance.scopes or [])
+        scopes = instance.scopes or []
+        _enforce_caller_may_issue_key(request, scopes)
+        _enforce_caller_may_grant_scopes(request, self, scopes)
         serializer = cast(ProjectSecretAPIKeySerializer, self.get_serializer(instance))
         serializer.roll(instance)
         return response.Response(serializer.data, status=status.HTTP_200_OK)
