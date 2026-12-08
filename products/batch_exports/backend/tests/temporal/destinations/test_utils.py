@@ -331,8 +331,11 @@ async def test_only_a_refused_binary_result_ends_the_activity_without_a_retry(
     async def insert_activity(error: Exception) -> BatchExportResult:
         raise error
 
-    result = await insert_activity(BinaryResultRefusedError(BINARY_RESULT_ERROR))
-    assert result.error == BatchExportError(type="BinaryResultRefusedError", message=BINARY_RESULT_ERROR)
+    rollback_error = psycopg.errors.InternalError_("the rollback failed")
+    rollback_error.__context__ = BinaryResultRefusedError(BINARY_RESULT_ERROR)
+    for error in (BinaryResultRefusedError(BINARY_RESULT_ERROR), rollback_error):
+        result = await insert_activity(error)
+        assert result.error == BatchExportError(type="BinaryResultRefusedError", message=BINARY_RESULT_ERROR)
 
     with pytest.raises(psycopg.errors.ProtocolViolation):
         await insert_activity(psycopg.errors.ProtocolViolation("query_wait_timeout"))

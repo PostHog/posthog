@@ -10,6 +10,7 @@ import collections.abc
 import orjson
 import pyarrow as pa
 
+from posthog.psycopg_helpers import find_refused_result
 from posthog.temporal.common.logger import get_write_only_logger
 
 from products.batch_exports.backend.models.batch_export import BatchExportRun
@@ -376,6 +377,8 @@ def handle_non_retryable_errors(non_retryable_error_types: typing.Sequence[str])
             try:
                 return await func(*args, **kwargs)
             except Exception as e:
+                # Cleanup after a refusal can fail with its own error, which would make the refusal look retryable.
+                e = find_refused_result(e) or e
                 error_type = type(e).__name__
                 retryable = error_type not in non_retryable_error_types
                 if isinstance(e, (ColumnTypeMappingError, UnsupportedColumnTypeError)):

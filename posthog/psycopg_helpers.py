@@ -194,6 +194,16 @@ def find_refused_result(error: BaseException) -> BinaryResultRefusedError | None
     return None
 
 
+def raise_refused_result(error: BaseException) -> None:
+    """Raise the refused result in the chain of `error`, when there is one.
+
+    Call it before a retry on the same server, which would only get the same refusal again.
+    """
+    refused = find_refused_result(error)
+    if refused is not None:
+        raise refused
+
+
 def _reject_binary_result_formats(result: PGresult | None) -> None:
     if result is None:
         return

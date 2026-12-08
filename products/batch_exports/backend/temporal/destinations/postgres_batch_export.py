@@ -1143,21 +1143,20 @@ async def insert_into_postgres_activity_from_stage(inputs: PostgresInsertInputs)
                         json_columns=(),
                         records_total=inputs.records_total,
                     )
-                except psycopg.errors.UndefinedTable:
-                    # Table was not found in the search path despite guaranteed to exist
-                    # at this point likely points to missing USAGE permissions on the schema.
-                    external_logger.exception(
-                        "The table '%s.%s' could not be found, even after we explicitly created it."
-                        " This likely points to missing privileges on the schema (particularly 'USAGE')."
-                        " Review the required privileges as described in the docs (https://posthog.com/docs/cdp/batch-exports/postgres) and retry.",
-                        inputs.schema,
-                        inputs.table_name,
-                    )
-                    raise
                 except Exception as e:
                     # The merge goes to the same server, and an error from it would replace the refusal.
                     refused = find_refused_result(e)
                     upload_refused = refused is not None
+                    if isinstance(e, psycopg.errors.UndefinedTable) and not upload_refused:
+                        # Table was not found in the search path despite guaranteed to exist
+                        # at this point likely points to missing USAGE permissions on the schema.
+                        external_logger.exception(
+                            "The table '%s.%s' could not be found, even after we explicitly created it."
+                            " This likely points to missing privileges on the schema (particularly 'USAGE')."
+                            " Review the required privileges as described in the docs (https://posthog.com/docs/cdp/batch-exports/postgres) and retry.",
+                            inputs.schema,
+                            inputs.table_name,
+                        )
                     raise refused or e
 
                 finally:

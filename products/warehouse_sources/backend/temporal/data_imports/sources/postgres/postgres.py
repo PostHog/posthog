@@ -36,7 +36,7 @@ from posthog.hogql.database.schema.duckdb_table_functions import is_dangerous_ta
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
-from posthog.psycopg_helpers import UserServerCursor, UserServerServerCursor
+from posthog.psycopg_helpers import UserServerCursor, UserServerServerCursor, raise_refused_result
 
 from products.warehouse_sources.backend.temporal.data_imports.naming_convention import NamingConvention
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import (
@@ -4987,6 +4987,7 @@ def postgres_source(
                     # process with bounded backoff instead of failing the activity and flooding error
                     # tracking. Once a row is out, or the conflict is sustained, propagate so Temporal
                     # retries the whole activity.
+                    raise_refused_result(e)
                     if offset == 0 and initial_read_lock_timeout_retries < _MAX_INITIAL_READ_LOCK_TIMEOUT_RETRIES:
                         initial_read_lock_timeout_retries += 1
                         logger.debug(
@@ -4997,6 +4998,7 @@ def postgres_source(
                         continue
                     raise
                 except _CONNECTION_DROPPED_ERROR_TYPES as e:
+                    raise_refused_result(e)
                     # The server cursor holds a transaction open across the slow
                     # delta-merge between yields; the source can cull the backend
                     # (idle_in_transaction_session_timeout / PgBouncer) and the next

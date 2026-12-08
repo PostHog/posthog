@@ -33,6 +33,7 @@ from posthog.psycopg_helpers import (
     HOST_RESOLUTION_TIMEOUT_ERROR,
     TEMPORARY_HOST_RESOLUTION_ERROR,
     UNEXPECTED_FETCH_RESULT_ERROR,
+    UnexpectedFetchResultError,
     UserServerCursor,
     UserServerServerCursor,
 )
@@ -11362,11 +11363,34 @@ class TestGetRowsInitialReadLockTimeoutRetry:
         assert state["declare_locks_left"] == 0, "the read DECLARE should have hit the lock timeout"
         assert sum(table.num_rows for table in tables) == 3
 
-    def test_reraises_lock_timeout_after_rows_yielded(self):
-        # A lock timeout after a chunk is already out must propagate: an unordered full-table scan
-        # can't resume without duplicating rows, so the in-process retry must not swallow it.
-        with pytest.raises(psycopg.errors.LockNotAvailable, match="canceling statement due to lock timeout"):
-            self._run(declare_locks_left=0, batches=[[(1,), (2,)], psycopg.errors.LockNotAvailable(self._LOCK_TIMEOUT)])
+    @staticmethod
+    def _lock_timeout_over_a_refusal() -> psycopg.errors.LockNotAvailable:
+        lock_timeout = psycopg.errors.LockNotAvailable(TestGetRowsInitialReadLockTimeoutRetry._LOCK_TIMEOUT)
+        lock_timeout.__context__ = UnexpectedFetchResultError(UNEXPECTED_FETCH_RESULT_ERROR)
+        return lock_timeout
+
+    @parameterized.expand(
+        [
+            # An unordered full-table scan can't resume without duplicating rows once a chunk is out.
+            (
+                "after_rows_yielded",
+                lambda: [
+                    [(1,), (2,)],
+                    psycopg.errors.LockNotAvailable(TestGetRowsInitialReadLockTimeoutRetry._LOCK_TIMEOUT),
+                ],
+                psycopg.errors.LockNotAvailable,
+            ),
+            # A retry would read the same refused FETCH again.
+            (
+                "over_a_refused_fetch",
+                lambda: [TestGetRowsInitialReadLockTimeoutRetry._lock_timeout_over_a_refusal()],
+                UnexpectedFetchResultError,
+            ),
+        ]
+    )
+    def test_reraises_lock_timeout_without_an_in_process_retry(self, _name, make_batches, expected_error):
+        with pytest.raises(expected_error):
+            self._run(declare_locks_left=0, batches=make_batches())
 
 
 class TestPartitionIterationConnectRetry:
