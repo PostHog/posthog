@@ -12,6 +12,7 @@ import {
     EmptyTitle,
     Heading,
     Skeleton,
+    Switch,
     Text,
     Tooltip,
     TooltipContent,
@@ -36,6 +37,7 @@ import { QuillServiceAccountKeyActions } from './QuillServiceAccountKeyActions'
 import { ServiceAccountKeyModal } from './ServiceAccountKeyModal'
 import { ServiceAccountLogicProps, serviceAccountLogic } from './serviceAccountLogic'
 import { serviceAccountResourceType } from './serviceAccountResourceType'
+import { confirmAccountStatusChange } from './serviceAccountStatus'
 
 export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element {
     const logic = serviceAccountLogic(props)
@@ -47,8 +49,10 @@ export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.El
         apiKeysLoading,
         keysLoadFailed,
         createKeyDisabledReason,
+        titleVersion,
     } = useValues(logic)
-    const { loadAccount, loadApiKeys, startKeyCreation, startKeyEdit } = useActions(logic)
+    const { loadAccount, loadAccountSuccess, loadApiKeys, renameAccount, startKeyCreation, startKeyEdit } =
+        useActions(logic)
     const { currentOrganization } = useValues(organizationLogic)
     const columns = useMemo<ColumnDef<ServiceAccountAPIKeyApi>[]>(
         () => [
@@ -194,7 +198,12 @@ export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.El
     return (
         <SceneContent className="pb-8">
             <SceneTitleSection
+                key={titleVersion}
                 name={account?.name ?? 'Service account'}
+                onNameChange={renameAccount}
+                canEdit={account !== null}
+                saveOnBlur
+                renameDebounceMs={0}
                 resourceType={serviceAccountResourceType(account)}
                 forceBackTo={{
                     key: 'service-accounts',
@@ -214,14 +223,15 @@ export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.El
                     <Skeleton className="h-16" />
                 ) : (
                     <>
-                        <div className="flex flex-wrap items-center gap-2">
-                            <Badge variant={account.is_active ? 'success' : 'default'}>
-                                {account.is_active ? 'Active' : 'Disabled'}
-                            </Badge>
-                            <Text size="xs" variant="muted" render={<span />}>
-                                Created <TZLabel time={account.created_at} />
-                            </Text>
-                        </div>
+                        <Switch
+                            aria-label="Service account enabled"
+                            checked={account.is_active}
+                            onCheckedChange={() =>
+                                confirmAccountStatusChange(props.organizationId, account, loadAccountSuccess)
+                            }
+                        >
+                            {account.is_active ? 'Enabled' : 'Disabled'}
+                        </Switch>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <Heading render={<h2 className="m-0" />}>API keys</Heading>
                             <Button
