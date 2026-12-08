@@ -6307,6 +6307,7 @@ removed:public-surface	experiments	products.session_replay.backend.queries.sessi
 removed:public-surface	experiments	products.session_replay.backend.queries.session_replay_events.uuidv7_session_lower_bound	1
 removed:public-surface	exports	posthog.temporal.common.client.async_connect	1
 removed:public-surface	exports	products.session_replay.backend.models.session_recording.SessionRecording	1
+removed:public-surface	knowledge_writer	products.signals.backend.models.SignalScoutConfig	1
 removed:public-surface	posthog_ai	products.session_replay.backend.queries.session_recording_list_from_query.SessionRecordingListFromQuery	1
 removed:public-surface	product_analytics	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	product_analytics	products.session_replay.backend.facade.testing.produce_replay_summary	1
