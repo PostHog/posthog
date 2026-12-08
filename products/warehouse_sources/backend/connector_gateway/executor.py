@@ -91,12 +91,12 @@ class ConnectorExecutor(Protocol):
         ...
 
     def destination_run_test_step(
-        self, destination_type: str, config: Mapping[str, object], team_id: int, *, step: int
+        self, destination_type: str, resolved_config: Mapping[str, object], team_id: int, *, step: int
     ) -> DestinationTestStep:
         """Run one step of a batch exports destination test, and return the step with its result.
 
-        `config` is the output of `resolve_destination_test_config`, which the caller runs first
-        because it reads the database.
+        `resolved_config` is the output of `resolve_destination_test_config`, which the caller
+        runs first because it reads the database.
         """
         ...
 
@@ -213,10 +213,10 @@ class LocalExecutor:
         return destination_checks.check_connection(destination_type, config, team_id)
 
     def destination_run_test_step(
-        self, destination_type: str, config: Mapping[str, object], team_id: int, *, step: int
+        self, destination_type: str, resolved_config: Mapping[str, object], team_id: int, *, step: int
     ) -> DestinationTestStep:
         return batch_exports_api.execute_destination_test_step(
-            destination_type=destination_type, config=config, step=step
+            destination_type=destination_type, config=resolved_config, step=step
         )
 
 

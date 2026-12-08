@@ -2,6 +2,7 @@ from enum import StrEnum
 
 from posthog.integrations import IntegrationRecord
 from posthog.models.integration import MotherDuckIntegration, PostgreSQLIntegration
+from posthog.models.integration.postgres import MISSING_CERT_PATH
 
 from products.warehouse_sources.backend.facade.connector_executor import get_executor
 from products.warehouse_sources.backend.facade.models import ExternalDataDestination
@@ -66,7 +67,7 @@ def check_postgres_destination(integration: IntegrationRecord, config: dict[str,
             "user": credentials.user,
             "password": credentials.password,
             "ssl_mode": tls.ssl_mode,
-            "ssl_root_cert": tls.ssl_root_cert,
+            "ssl_root_cert": None if tls.ssl_root_cert == MISSING_CERT_PATH else tls.ssl_root_cert,
             "database": config.get("database") or DEFAULT_DATABASE,
             "schema": config.get("schema") or DEFAULT_SCHEMA,
         },
