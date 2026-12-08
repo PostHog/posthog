@@ -25,7 +25,7 @@ from rest_framework.fields import Field
 from statshog.defaults.django import statsd
 from urllib3 import HTTPConnectionPool, HTTPSConnectionPool, PoolManager
 
-from posthog.schema import QueryTiming
+from posthog.schema import MetricsDashboardVariableSource, QueryTiming
 
 from posthog.api.documentation import extend_schema
 from posthog.constants import LIMIT, OFFSET
@@ -277,6 +277,55 @@ def require_query_read_for_hogql_filters(request: request.Request, properties: l
     missing = scopes_caller_lacks(request, ["query:read"])
     if missing:
         raise InsufficientScope(missing, detail="HogQL and data warehouse property filters also need: query:read.")
+
+
+def _is_query_scoped_type(value: object) -> bool:
+    return isinstance(value, str) and value in QUERY_SCOPED_PROPERTY_TYPES
+
+
+def _has_query_scoped_property(properties: object) -> bool:
+    if isinstance(properties, list):
+        return any(_has_query_scoped_property(item) for item in properties)
+    if isinstance(properties, dict):
+        return _is_query_scoped_type(properties.get("type")) or _has_query_scoped_property(properties.get("values"))
+    return False
+
+
+def _has_query_scoped_breakdown(breakdown_filter: object) -> bool:
+    if not isinstance(breakdown_filter, dict):
+        return False
+    breakdowns = breakdown_filter.get("breakdowns")
+    return _is_query_scoped_type(breakdown_filter.get("breakdown_type")) or (
+        isinstance(breakdowns, list)
+        and any(
+            isinstance(breakdown, dict) and _is_query_scoped_type(breakdown.get("type")) for breakdown in breakdowns
+        )
+    )
+
+
+def _has_sql_metric_variable_definition(metric_variables: object) -> bool:
+    return isinstance(metric_variables, list) and any(
+        isinstance(variable, dict) and variable.get("source") == MetricsDashboardVariableSource.SQL
+        for variable in metric_variables
+    )
+
+
+def require_query_read_for_query_scoped_overrides(request: request.Request, overrides: object) -> None:
+    """Dashboard filter overrides from the request change the query that runs, so overrides that carry
+    HogQL, data warehouse filters or an SQL variable definition need the same scope as running a query."""
+    if not isinstance(overrides, dict):
+        return
+    if not (
+        _has_query_scoped_property(overrides.get("properties"))
+        or _has_query_scoped_breakdown(overrides.get("breakdown_filter"))
+        or _has_sql_metric_variable_definition(overrides.get("metricVariables"))
+    ):
+        return
+    missing = scopes_caller_lacks(request, ["query:read"])
+    if missing:
+        raise InsufficientScope(
+            missing, detail="HogQL, data warehouse and SQL variable filter overrides also need: query:read."
+        )
 
 
 INSIGHT_KINDS = {

@@ -25,8 +25,9 @@ from parameterized import parameterized
 from rest_framework import serializers
 from rest_framework.request import Request
 
-from posthog.exceptions import RequestParsingError, UnspecifiedCompressionFallbackParsingError
-from posthog.models import Organization, Team, User
+from posthog.auth import PersonalAPIKeyAuthentication
+from posthog.exceptions import InsufficientScope, RequestParsingError, UnspecifiedCompressionFallbackParsingError
+from posthog.models import Organization, PersonalAPIKey, Team, User
 from posthog.settings.utils import get_from_env
 
 from products.event_definitions.backend.models import EventDefinition, PropertyDefinition
@@ -1086,6 +1087,25 @@ class TestGetIpAddress(SimpleTestCase):
         assert get_ip_address(request) == expected
 
 
+QUERY_SCOPED_FILTER_OVERRIDES: list[tuple[str, dict[str, Any]]] = [
+    ("hogql_property", {"properties": [{"type": "hogql", "key": "1 = 1"}]}),
+    (
+        "hogql_property_in_group",
+        {"properties": {"type": "AND", "values": [{"type": "AND", "values": [{"type": "hogql", "key": "1 = 1"}]}]}},
+    ),
+    (
+        "data_warehouse_property",
+        {"properties": [{"type": "data_warehouse", "key": "amount", "operator": "exact", "value": "1"}]},
+    ),
+    ("hogql_breakdown", {"breakdown_filter": {"breakdown_type": "hogql", "breakdown": "1"}}),
+    ("hogql_multiple_breakdown", {"breakdown_filter": {"breakdowns": [{"type": "hogql", "property": "1"}]}}),
+    (
+        "sql_metric_variable_definition",
+        {"metricVariables": [{"name": "env", "source": "sql", "query": "SELECT 1", "current": {"values": ["a"]}}]},
+    ),
+]
+
+
 class TestSharingOverrideProtection(SimpleTestCase):
     """Sharing token authenticators must block query param overrides on shared dashboards."""
 
@@ -1138,10 +1158,16 @@ class TestSharingOverrideProtection(SimpleTestCase):
 
         assert result == {"date_from": "-30d", **override}
 
-    def test_filters_override_gets_saved_metric_variable_definitions(self):
+    @parameterized.expand([("session",), ("key_without_query_read",)])
+    def test_filters_override_gets_saved_metric_variable_definitions(self, auth: str) -> None:
         saved = {"name": "env", "source": "sql", "query": "SELECT 1", "current": {"values": ["a"]}}
         compact = [{"name": "env", "current": {"values": ["b"]}}, {"name": "gone", "current": {"values": ["c"]}}]
-        request = self._make_request(None, query_params={"filters_override": json.dumps({"metricVariables": compact})})
+        override = {"metricVariables": compact}
+        request = (
+            self._make_request(None, query_params={"filters_override": json.dumps(override)})
+            if auth == "session"
+            else self._personal_api_key_request(["insight:read"], "filters_override", override)
+        )
         dashboard = type("Dashboard", (), {"filters": {"metricVariables": [saved]}})()
 
         result = filters_override_requested_by_client(request, dashboard)
@@ -1252,6 +1278,52 @@ class TestSharingOverrideProtection(SimpleTestCase):
         result = tile_filters_override_requested_by_client(request, {"breakdown": "country"})
 
         assert result == {"breakdown": "region"}
+
+    def _personal_api_key_request(self, scopes: list[str], param: str, override: dict[str, Any]) -> Request:
+        authenticator = PersonalAPIKeyAuthentication()
+        authenticator.personal_api_key = PersonalAPIKey(scopes=scopes)
+        return self._make_request(authenticator, query_params={param: json.dumps(override)})
+
+    def _apply_override(self, param: str, request: Request) -> dict:
+        if param == "filters_override":
+            return filters_override_requested_by_client(request, None)
+        return tile_filters_override_requested_by_client(request, None)
+
+    @parameterized.expand(
+        [
+            (f"{param}_{name}", param, override)
+            for param in ("filters_override", "tile_filters_override")
+            for name, override in QUERY_SCOPED_FILTER_OVERRIDES
+        ]
+    )
+    def test_query_scoped_filter_override_needs_query_read(self, _name: str, param: str, override: dict) -> None:
+        request = self._personal_api_key_request(["insight:read", "dashboard:read"], param, override)
+
+        with pytest.raises(InsufficientScope):
+            self._apply_override(param, request)
+
+        request = self._personal_api_key_request(["insight:read", "dashboard:read", "query:read"], param, override)
+
+        assert self._apply_override(param, request) == override
+
+    @parameterized.expand(
+        [
+            (f"{param}_{name}", param, override)
+            for param in ("filters_override", "tile_filters_override")
+            for name, override in [
+                ("date", {"date_from": "-7d"}),
+                ("event_property", {"properties": [{"type": "event", "key": "$browser", "value": "Chrome"}]}),
+                ("event_breakdown", {"breakdown_filter": {"breakdown_type": "event", "breakdown": "$browser"}}),
+                ("custom_metric_variable", {"metricVariables": [{"name": "env", "source": "custom"}]}),
+            ]
+        ]
+    )
+    def test_filter_override_without_query_scoped_filters_needs_no_query_read(
+        self, _name: str, param: str, override: dict
+    ) -> None:
+        request = self._personal_api_key_request(["insight:read"], param, override)
+
+        assert self._apply_override(param, request) == override
 
     # The path-based /shared/<token> page load resolves the token from the URL, so no authenticator
     # runs and the successful_authenticator check is blind to it. is_shared must block overrides on

@@ -2102,6 +2102,7 @@ def _with_saved_metric_variables(request_filters: dict, dashboard_filters: dict)
 def filters_override_requested_by_client(
     request: Request, dashboard: Optional["AppliedDashboard"], is_shared: bool = False
 ) -> dict:
+    from posthog.api.utils import require_query_read_for_query_scoped_overrides
     from posthog.auth import SharingAccessTokenAuthentication, SharingPasswordProtectedAuthentication
 
     dashboard_filters = dashboard.filters if dashboard else {}
@@ -2125,6 +2126,7 @@ def filters_override_requested_by_client(
     except Exception:
         raise serializers.ValidationError({"filters_override": "Invalid JSON passed in filters_override parameter"})
 
+    require_query_read_for_query_scoped_overrides(request, request_filters)
     if isinstance(request_filters, dict):
         request_filters = _with_saved_metric_variables(request_filters, dashboard_filters or {})
     validate_filters_override(request_filters)
@@ -2204,6 +2206,7 @@ def variables_override_requested_by_client(
 def tile_filters_override_requested_by_client(
     request: Request, tile_filters: dict | None, is_shared: bool = False
 ) -> dict:
+    from posthog.api.utils import require_query_read_for_query_scoped_overrides
     from posthog.auth import SharingAccessTokenAuthentication, SharingPasswordProtectedAuthentication
 
     tile_filters = tile_filters or {}
@@ -2229,6 +2232,7 @@ def tile_filters_override_requested_by_client(
             {"tile_filters_override": "Invalid JSON passed in tile_filters_override parameter"}
         )
 
+    require_query_read_for_query_scoped_overrides(request, request_filters)
     return {**tile_filters, **request_filters}
 
 

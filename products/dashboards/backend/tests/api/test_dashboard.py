@@ -673,6 +673,27 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         self.assertEqual(response_data["created_by"]["first_name"], self.user.first_name)
         self.assertEqual(response_data["creation_mode"], "default")
 
+    @parameterized.expand(
+        [
+            ("without_query_read", ["dashboard:read", "insight:read"], status.HTTP_403_FORBIDDEN),
+            ("with_query_read", ["dashboard:read", "insight:read", "query:read"], status.HTTP_200_OK),
+        ]
+    )
+    def test_hogql_filters_override_needs_query_read_scope(
+        self, _name: str, scopes: list[str], expected_status: int
+    ) -> None:
+        dashboard = Dashboard.objects.create(team=self.team, name="dashboard", created_by=self.user)
+        key = self.create_personal_api_key_with_scopes(scopes)
+        self.client.logout()
+
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard.pk}/",
+            {"filters_override": json.dumps({"properties": [{"type": "hogql", "key": "1 = 1"}]})},
+            headers={"authorization": f"Bearer {key}"},
+        )
+
+        assert response.status_code == expected_status, response.content
+
     def test_create_basic_dashboard(self):
         # the front end sends an empty description even if not allowed to add one
         _, response_data = self.dashboard_api.create_dashboard({"name": "My new dashboard", "description": ""})

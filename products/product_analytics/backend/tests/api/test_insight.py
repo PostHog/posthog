@@ -3642,6 +3642,38 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         assert invalid_response.status_code == status.HTTP_400_BAD_REQUEST
         assert invalid_response.json()["attr"] == "filters_override"
 
+    @parameterized.expand(
+        [
+            ("filters_override_without_query_read", "filters_override", ["insight:read"], status.HTTP_403_FORBIDDEN),
+            (
+                "filters_override_with_query_read",
+                "filters_override",
+                ["insight:read", "query:read"],
+                status.HTTP_200_OK,
+            ),
+            (
+                "tile_filters_override_without_query_read",
+                "tile_filters_override",
+                ["insight:read"],
+                status.HTTP_403_FORBIDDEN,
+            ),
+        ]
+    )
+    def test_hogql_filter_override_needs_query_read_scope(
+        self, _name: str, param: str, scopes: list[str], expected_status: int
+    ) -> None:
+        insight = Insight.objects.create(team=self.team, query=default_pageview_query())
+        key = self.create_personal_api_key_with_scopes(scopes)
+        self.client.logout()
+
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/insights/{insight.pk}/",
+            {param: json.dumps({"properties": [{"type": "hogql", "key": "1 = 1"}]})},
+            headers={"authorization": f"Bearer {key}"},
+        )
+
+        assert response.status_code == expected_status, response.content
+
     def test_tile_filters_merge_with_dashboard_filters_in_returned_query(self) -> None:
         insight = Insight.objects.create(
             filters={},
