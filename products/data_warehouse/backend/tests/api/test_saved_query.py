@@ -651,14 +651,16 @@ class TestSavedQuery(APIBaseTest):
             {("shop.orders", "paid_orders"), ("paid_orders", "big_orders")},
         )
 
-    def test_a_connection_view_keeps_its_name_when_a_table_of_that_name_appears_on_the_connection(self) -> None:
+    @parameterized.expand([("a_table_the_caller_reads", False), ("a_table_the_caller_is_denied", True)])
+    def test_a_table_that_takes_a_connection_views_name_hides_the_view_for_the_caller_and_the_build(
+        self, _name: str, table_denied: bool
+    ) -> None:
         source = self._direct_postgres_source_with_orders()
+        enabled_flags = {CONNECTION_MODELS_FEATURE_FLAG, "hogql-warehouse-access-control"}
 
-        with patch(
-            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
-        ):
+        with patch("posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key in enabled_flags):
             saved = self._save_view_on_connection(source, "SELECT id FROM orders WHERE id > 1")
-            DataWarehouseTable.objects.create(
+            table = DataWarehouseTable.objects.create(
                 name="paid_orders",
                 format="Parquet",
                 team=self.team,
@@ -666,12 +668,27 @@ class TestSavedQuery(APIBaseTest):
                 url_pattern="",
                 columns={"secret": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}},
             )
-            database = Database.create_for(
+            if table_denied:
+                self.organization.available_product_features = [
+                    {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+                ]
+                self.organization.save()
+                OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
+                    level=OrganizationMembership.Level.MEMBER
+                )
+                AccessControl.objects.create(
+                    team=self.team, resource="warehouse_table", resource_id=str(table.id), access_level="none"
+                )
+            caller_catalog = Database.create_for(team=self.team, user=self.user, connection_id=str(source.pk))
+            build_catalog = Database.create_for(
                 team=self.team, connection_id=str(source.pk), bypass_warehouse_access_control=True
             )
 
         self.assertEqual(saved.status_code, 201, saved.content)
-        self.assertIsInstance(database.get_table("paid_orders"), HogQLSavedQuery)
+        self.assertNotIsInstance(build_catalog.get_table("paid_orders"), HogQLSavedQuery)
+        self.assertEqual(caller_catalog.has_table("paid_orders"), not table_denied)
+        if not table_denied:
+            self.assertNotIsInstance(caller_catalog.get_table("paid_orders"), HogQLSavedQuery)
 
     def test_a_built_connection_view_keeps_its_table_hidden_when_the_flag_is_off(self) -> None:
         source = self._direct_postgres_source_with_orders()

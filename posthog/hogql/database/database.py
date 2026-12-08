@@ -1650,13 +1650,22 @@ class Database(BaseModel):
             logger.warning("hogql_views_shadowed_metric_failed", exc_info=True)
 
     def _add_views(self, node: TableNode):
-        views_override_tables = self._is_direct_query()
-        if not views_override_tables:
-            self._count_views_shadowed_by_tables(node)
-        self.tables.merge_with(node, table_conflict_mode="override" if views_override_tables else "ignore")
+        if self._is_direct_query():
+            node = self._views_not_named_like_denied_tables(node)
+        self._count_views_shadowed_by_tables(node)
+        self.tables.merge_with(node, table_conflict_mode="ignore")
         self._record_table_slot_origins(node, "view")
         for name in sorted(node.resolve_all_table_names()):
             self._view_table_names.append(name)
+
+    def _views_not_named_like_denied_tables(self, node: TableNode) -> TableNode:
+        kept = TableNode()
+        for path, view in self._walk_table_slots(node):
+            if ".".join(path) not in self._denied_tables:
+                kept.add_child(
+                    TableNode.create_nested_for_chain(list(path), cast(Table, view)), table_conflict_mode="ignore"
+                )
+        return kept
 
     def _is_direct_query(self) -> bool:
         return self._connection_id is not None
