@@ -70,10 +70,11 @@ Only then read where the code checks the flag:
 
 Explain the cause in one or two sentences, with the change or the input behind it.
 
-When the flag is off, offer to turn it back on with `feature-flag-enable`. Call `feature-flag-unarchive` first if it was archived.
+When the flag is off, offer to turn it back on with `feature-flag-enable`. When it's archived, include unarchiving in the offer.
 Never offer this for a `disable-` flag, because turning one on hides its feature.
 Before you offer, check who it would reach with `feature-flags-user-blast-radius-create` on each condition. It works while the flag is off, but it ignores the rollout percentage, so multiply `affected` by the condition's percentage.
-Once the user confirms and the flag is on, check the affected person again with the Step 2 tools.
+Change nothing until the user confirms. Then call `feature-flag-unarchive` if the flag is archived, and `feature-flag-enable` after it.
+Once the flag is on, check the affected person again with the Step 2 tools.
 
 When an earlier version's conditions, variants or payloads worked, offer to restore it with `feature-flag-restore-version`. A restore never turns a flag on or unarchives it.
 Read that version with `feature-flag-get-version` first, show the user what would change, and restore only after they confirm.
