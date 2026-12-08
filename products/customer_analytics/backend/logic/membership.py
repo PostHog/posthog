@@ -127,6 +127,7 @@ def _get_live_groups(
             settings=get_membership_query_settings(deadline),
             workload=Workload.OFFLINE,
             team_id=team_id,
+            sanitize_errors=True,
         )
     live_groups = {(row[0], row[1]) for row in groups}
     missing_groups = set(lookup_keys.values()) - live_groups
@@ -170,6 +171,7 @@ def get_membership_existence(
             settings=get_membership_query_settings(deadline),
             workload=Workload.OFFLINE,
             team_id=team_id,
+            sanitize_errors=True,
         )
     person_ids = list({mapping[1][0] for mapping in mappings})
     with timings.measure("read_persons") if timings else nullcontext():
@@ -181,6 +183,7 @@ def get_membership_existence(
                 settings=get_membership_query_settings(deadline),
                 workload=Workload.OFFLINE,
                 team_id=team_id,
+                sanitize_errors=True,
             )
             if person_ids
             else []

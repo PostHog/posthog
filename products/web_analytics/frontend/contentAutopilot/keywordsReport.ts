@@ -6,6 +6,8 @@ import type {
 
 // Matches the backend cap, so the form can say how many keywords are left before a request fails.
 export const MAX_KEYWORDS = 200
+// Matches the backend column. The API skips a longer keyword without an error, so the form stops it first.
+export const KEYWORD_MAX_LENGTH = 100
 // A share over fewer answers than this moves by 20 points or more with each new answer, so the report
 // table shows the count of answers instead of the share.
 export const MIN_RATED_ANSWERS = 5

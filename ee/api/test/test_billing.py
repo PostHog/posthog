@@ -2068,6 +2068,7 @@ class TestBillingUsageRequestSerializer(SimpleTestCase):
         [
             ("usage_types_comma_separated", "usage_types", "event_count_in_period, recording_count_in_period"),
             ("usage_types_json_non_array", "usage_types", '"event_count_in_period"'),
+            ("usage_types_unknown_values", "usage_types", '["events","enhanced_persons_events"]'),
             ("team_ids_comma_separated", "team_ids", "1,2,3"),
             ("team_ids_json_string_values", "team_ids", '["1","2"]'),
             ("breakdowns_comma_separated", "breakdowns", "type,team"),

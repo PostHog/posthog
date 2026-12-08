@@ -164,15 +164,50 @@ class TestPagination:
             {"userID": "u1", "email": "a@example.com", "propertyID": "2"},
         ]
 
-    @parameterized.expand([("rate_plans", "propertyIDs"), ("users", "property_ids")])
+    @parameterized.expand([("rate_plans", "propertyIDs"), ("users", "property_ids"), ("sources", "propertyIDs")])
     def test_property_is_scoped_under_the_param_the_endpoint_accepts(self, endpoint: str, param: str) -> None:
         result = _driver(property_id="12345").run(endpoint, [_response(body={"success": True, "data": {}})])
 
         assert result.raised is None
-        # These two methods spell the property filter their own way; sending `propertyID` instead
+        # These methods spell the property filter their own way; sending `propertyID` instead
         # would leave a group credential reading every property it can see.
         assert result.requests[0].param(param) == "12345"
         assert result.requests[0].param("propertyID") is None
+
+    def test_taxes_and_fees_are_keyed_by_their_own_id_and_include_old_versions(self) -> None:
+        result = _driver().run(
+            "taxes_and_fees",
+            [
+                _response(
+                    [
+                        {"type": "tax", "taxID": "7", "feeID": None, "name": "City tax"},
+                        {"type": "fee", "feeID": "7", "name": "Resort fee"},
+                        {"type": "tax", "taxID": "8", "isDeleted": True, "childId": "9"},
+                    ]
+                )
+            ],
+        )
+
+        assert result.raised is None
+        # A tax and a fee can share an ID, so the key is the type plus whichever ID the row carries.
+        assert [(row["type"], row["taxOrFeeID"]) for row in result.rows] == [("tax", "7"), ("fee", "7"), ("tax", "8")]
+        # Transactions keep the ID of the tax version they were charged under, so the old versions
+        # must be requested or those IDs resolve to nothing.
+        assert result.requests[0].param("includeDeleted") == "true"
+        assert result.requests[0].param("includeExpired") == "true"
+
+    @parameterized.expand(
+        [
+            ("no_id_fields", {"type": "tax", "name": "City tax"}),
+            ("empty_ids", {"type": "fee", "feeID": "", "taxID": None}),
+        ]
+    )
+    def test_tax_or_fee_without_an_id_fails_loud(self, _name: str, row: dict[str, Any]) -> None:
+        result = _driver().run("taxes_and_fees", [_response([row])])
+
+        # A null key would merge every such row into one, so a changed shape must stop the sync.
+        assert isinstance(result.raised, ValueError)
+        assert "taxOrFeeID" in str(result.raised)
 
 
 class TestApiVersion:

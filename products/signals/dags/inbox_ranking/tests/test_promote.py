@@ -1,20 +1,33 @@
+import io
 import json
 import datetime
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
+import pandas as pd
 import dagster
+import pyarrow.parquet as pq
 from botocore.exceptions import EndpointConnectionError
 
 from posthog import settings
 
 from products.signals.backend.ranking.features import REPORT_EMBEDDINGS_FEATURE_SET
 from products.signals.backend.ranking.overrides import RankingOverrides
-from products.signals.backend.ranking.serving_manifest import ServingManifest, serving_manifest_key
+from products.signals.backend.ranking.serving_manifest import (
+    CHALLENGER_ROLE,
+    SERVED_ROLE,
+    ServingManifest,
+    serving_manifest_key,
+)
 from products.signals.dags.inbox_ranking.common import partition_object_key
 from products.signals.dags.inbox_ranking.dataset.dag import PROJECT_VECTORS_TABLE
-from products.signals.dags.inbox_ranking.tests.test_training import _AppObjectStore, _ModelStoreS3, _patch_capture
+from products.signals.dags.inbox_ranking.tests.test_training import (
+    _AppObjectStore,
+    _gate_challenger,
+    _ModelStoreS3,
+    _patch_capture,
+)
 from products.signals.dags.inbox_ranking.training import dag
 from products.signals.dags.inbox_ranking.training.dag import (
     METADATA_FILE,
@@ -24,15 +37,24 @@ from products.signals.dags.inbox_ranking.training.dag import (
     served_object_key,
 )
 from products.signals.dags.inbox_ranking.training.families import PAIR_GRAIN, ModelFamily
+from products.signals.dags.inbox_ranking.training.gate_record import GateVerdict, online_gate_object_key
 from products.signals.dags.inbox_ranking.training.heads import HEADS_BY_NAME
+from products.signals.dags.inbox_ranking.training.online_gate import gate_record
 from products.signals.dags.inbox_ranking.training.promote import PromoteConfig, inbox_ranking_promote
 from products.signals.dags.inbox_ranking.training.telemetry import MODEL_PROMOTED_EVENT
+from products.signals.dags.inbox_ranking.training.unseen import (
+    POOL_NAME,
+    SCORE_COLUMNS,
+    SERVED_SCORES_TABLE,
+    scores_table,
+)
 
 PREFIX = settings.INBOX_RANKING_DATASET_S3_PREFIX
 SERVED_VERSION = "2026-10-16"
 OLDER_VERSION = "2026-10-01"
 # A retired XGBoost family. A rollback can still serve one of its saved versions.
 XGBOOST_MODEL_NAME = "report_embeddings_v2"
+CHALLENGER_MODEL_NAME = "report_embeddings_v3"
 EXPERIMENT_MODEL_NAME = "report_embeddings_experiment"
 PAIR_EXPERIMENT_MODEL_NAME = "report_embeddings_pair_experiment"
 
@@ -99,6 +121,7 @@ def _patch_stores(monkeypatch: pytest.MonkeyPatch, client: _WritableS3, store: _
         "products.signals.dags.inbox_ranking.training.dag.MODEL_FAMILIES",
         (
             ModelFamily(name=XGBOOST_MODEL_NAME, feature_set=REPORT_EMBEDDINGS_FEATURE_SET),
+            ModelFamily(name=CHALLENGER_MODEL_NAME, feature_set=REPORT_EMBEDDINGS_FEATURE_SET),
             ModelFamily(
                 name=EXPERIMENT_MODEL_NAME,
                 feature_set=REPORT_EMBEDDINGS_FEATURE_SET,
@@ -210,14 +233,126 @@ def test_the_daily_publish_auto_promotes_the_newest_passing_version_and_serves_i
         assert events == []
         return
     new_key = f"{XGBOOST_MODEL_NAME}@{newer_version}"
-    assert metadata["auto_promotion"].value == (
-        {"result": f"promoted {new_key}", "interval_days": 1, "source": "flag"}
-        if mode == "flag_interval"
-        else {"result": f"promoted {new_key}", "interval_days": 3, "source": "setting"}
-    )
+    assert metadata["auto_promotion"].value == {
+        "result": f"promoted {new_key}",
+        "recipe_switch": "not switched: no other recipe is promotable",
+        "promotable": [],
+        **(
+            {"interval_days": 1, "source": "flag"}
+            if mode == "flag_interval"
+            else {"interval_days": 3, "source": "setting"}
+        ),
+    }
     assert (pointer["model_key"], pointer["previous_key"], pointer["auto"]) == (new_key, served_key, True)
     assert manifest.served.key == new_key
     [event] = events
+    assert (event["model_key"], event["previous_key"], event["auto"]) == (new_key, served_key, True)
+
+
+def _served_scores(day: str, served_reports: int, challenger_reports: int) -> bytes:
+    rows = [
+        {"report_id": f"r{index}", "model_name": model_name, "model_role": role}
+        for model_name, role, count in (
+            (XGBOOST_MODEL_NAME, SERVED_ROLE, served_reports),
+            (CHALLENGER_MODEL_NAME, CHALLENGER_ROLE, challenger_reports),
+        )
+        for index in range(count)
+    ]
+    frame = pd.DataFrame(rows).assign(
+        team_id=pd.array([10] * len(rows), dtype="Int64"),
+        report_created_at=pd.Timestamp(day, tz="UTC"),
+        snapshot_date=datetime.date.fromisoformat(day),
+        pool=POOL_NAME,
+        model_version=day,
+        feature_schema_version=pd.array([1] * len(rows), dtype="Int64"),
+        head="open",
+        score=0.5,
+        age_hours=1.0,
+        label_at_scoring=False,
+        head_readable=True,
+        classification_threshold=0.5,
+    )[list(SCORE_COLUMNS)]
+    buffer = io.BytesIO()
+    pq.write_table(scores_table(frame), buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    "mode", ["switch", "skip_rate_at_limit", "not_listed", "skip_rate", "gate_unreadable", "gate_malformed"]
+)
+def test_the_daily_publish_switches_to_a_listed_recipe_that_passed_the_online_gate(monkeypatch, mode):
+    served_key, partition_key, previous_day = f"{XGBOOST_MODEL_NAME}@{SERVED_VERSION}", "2026-10-19", "2026-10-18"
+    client, store = _dataset(), _AppObjectStore()
+    served = json.loads(client.objects[served_object_key(PREFIX)])
+    client.objects[served_object_key(PREFIX)] = json.dumps(
+        {**served, "promoted_at": "2026-10-01T05:00:00+00:00"}
+    ).encode()
+    all_heads = tuple(sorted(HEADS_BY_NAME))
+    _add_model(client.objects, previous_day, all_heads)
+    client.objects[model_object_key(PREFIX, XGBOOST_MODEL_NAME, previous_day, PROMOTION_FILE)] = json.dumps(
+        {"would_promote": True, "reason": "candidate at or above", "incumbent_key": served_key}
+    ).encode()
+    _add_model(client.objects, previous_day, all_heads, model_name=CHALLENGER_MODEL_NAME)
+    gate_key = online_gate_object_key(PREFIX, previous_day)
+    client.objects[gate_key] = json.dumps(
+        gate_record(
+            partition_key=previous_day,
+            window_start=datetime.date(2026, 9, 19),
+            served_model_name=XGBOOST_MODEL_NAME,
+            gates=[_gate_challenger(CHALLENGER_MODEL_NAME, GateVerdict.PASS)],
+        )
+    ).encode()
+    if mode == "gate_malformed":
+        client.objects[gate_key] = json.dumps(
+            {"served_model_name": XGBOOST_MODEL_NAME, "challengers": [CHALLENGER_MODEL_NAME]}
+        ).encode()
+    client.objects[partition_object_key(PREFIX, SERVED_SCORES_TABLE, previous_day)] = _served_scores(
+        previous_day,
+        served_reports=100,
+        challenger_reports={"skip_rate": 95, "skip_rate_at_limit": 98}.get(mode, 100),
+    )
+    capture = _patch_stores(monkeypatch, client, store)
+    monkeypatch.setattr(
+        "products.signals.backend.ranking.overrides.posthoganalytics.get_feature_flag_payload",
+        lambda flag, distinct_id: {
+            "interval_days": 1,
+            "promotable": [] if mode == "not_listed" else [CHALLENGER_MODEL_NAME],
+        },
+    )
+    monkeypatch.setattr(
+        "products.signals.dags.inbox_ranking.training.dag.read_ranking_overrides", lambda now: RankingOverrides()
+    )
+    if mode == "gate_unreadable":
+        get_object = client.get_object
+
+        def timing_out_get_object(*, Bucket, Key):
+            if Key == gate_key:
+                raise EndpointConnectionError(endpoint_url="https://s3.example.com")
+            return get_object(Bucket=Bucket, Key=Key)
+
+        monkeypatch.setattr(client, "get_object", timing_out_get_object)
+
+    metadata = _publish_manifest(
+        dagster.build_asset_context(partition_key=partition_key), partition_key, "run-1", auto_promote=True
+    )
+
+    pointer = json.loads(client.objects[served_object_key(PREFIX)])
+    manifest = ServingManifest.model_validate_json(store.objects[serving_manifest_key(PREFIX)])
+    [event] = [call["properties"] for call in capture.calls if call["event"] == MODEL_PROMOTED_EVENT]
+    auto_promotion = cast(dict[str, Any], metadata["auto_promotion"].value)
+    if mode in ("switch", "skip_rate_at_limit"):
+        new_key = f"{CHALLENGER_MODEL_NAME}@{previous_day}"
+        assert auto_promotion["recipe_switch"] == f"switched to {new_key}"
+        assert pointer["recipe_since"] == pointer["promoted_at"]
+        # The recipe it replaced keeps scoring, so the gate goes on comparing the two.
+        assert {entry.model_name: entry.roles for entry in manifest.models}[XGBOOST_MODEL_NAME] == [CHALLENGER_ROLE]
+    else:
+        new_key = f"{XGBOOST_MODEL_NAME}@{previous_day}"
+        assert auto_promotion["recipe_switch"].startswith("not switched: ")
+        assert pointer["recipe_since"] is None
+    assert auto_promotion["result"] == f"promoted {new_key}"
+    assert (pointer["model_key"], pointer["previous_key"], pointer["auto"]) == (new_key, served_key, True)
+    assert manifest.served.key == new_key
     assert (event["model_key"], event["previous_key"], event["auto"]) == (new_key, served_key, True)
 
 

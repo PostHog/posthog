@@ -12,6 +12,7 @@ from products.warehouse_sources.sources.metronome.settings import (
     ENDPOINTS,
     INCREMENTAL_FIELDS,
     MERGE_ONLY,
+    METRONOME_BASE_URL,
     METRONOME_ENDPOINTS,
     usage_history_window,
 )
@@ -64,6 +65,12 @@ class MetronomeSource(ResumableSource[MetronomeSourceConfig, MetronomeResumeConf
         return {
             "401 Client Error: Unauthorized for url": "Metronome rejected the API token. Create a new one under Developer > API tokens and reconnect.",
             "403 Client Error: Forbidden for url": "The Metronome API token can't read this data. Check the token's scopes, or create an unscoped one under Developer > API tokens.",
+            # `POST /v1/usage` 400s partway through one customer's walk (a `next_page` cursor is
+            # always present at that point) when the account holds data the cursor can no longer
+            # resolve, e.g. an archived billable metric. The checkpoint doesn't cover mid-customer
+            # progress, so a retry re-walks the same customer from page one and reaches the same
+            # cursor again, failing identically every time.
+            f"400 Client Error: Bad Request for url: {METRONOME_BASE_URL}/v1/usage?next_page=": "Metronome rejected a usage request partway through paginating this account's data, and retrying replays the same request. Contact support so we can look into it.",
         }
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:

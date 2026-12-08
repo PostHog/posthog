@@ -175,6 +175,8 @@ def test_findings_filter_and_hydration(config: AwsMacieSourceConfig, session: Mo
         ("classification_jobs", "items", {"jobId": "job-1", "createdAt": "2025-01-01T00:00:00Z"}),
         ("members", "members", {"accountId": "111111111111", "updatedAt": "2025-01-01T00:00:00Z"}),
         ("usage_statistics", "records", {"accountId": "111111111111", "freeTrialStartDate": "2025-01-01T00:00:00Z"}),
+        ("managed_data_identifiers", "items", {"id": "CREDIT_CARD_NUMBER", "category": "FINANCIAL_INFORMATION"}),
+        ("automated_discovery_accounts", "items", {"accountId": "111111111111", "status": "ENABLED"}),
     ],
 )
 @pytest.mark.parametrize("terminal_token", [None, ""])
@@ -198,7 +200,11 @@ def test_empty_page_continues_to_terminal_page(
     assert all(result.rows[0][key] for key in result.response.primary_keys or [])
     assert len(result.committed_states) == 2
     assert [state.next_token for state in result.saved_states] == ["page-two", None]
-    if endpoint == "members":
+    if endpoint == "managed_data_identifiers":
+        assert result.requests[1].json() == {"nextToken": "page-two"}
+    elif endpoint == "automated_discovery_accounts":
+        assert result.requests[1].query == {"maxResults": ("25",), "nextToken": ("page-two",)}
+    elif endpoint == "members":
         assert result.requests[1].query == {
             "maxResults": ("25",),
             "nextToken": ("page-two",),
@@ -302,6 +308,88 @@ def test_bucket_fan_out_resumes_from_saved_bucket_page(
     assert result.final_state is not None and result.final_state.completed
 
 
+def test_custom_data_identifiers_fan_out_reads_each_identifier(driver: SourceDriver) -> None:
+    result = driver.run(
+        "custom_data_identifiers",
+        [
+            ScriptedResponse(json={"items": [{"id": "cdi-1"}, {"id": "cdi-2"}], "nextToken": "p2"}),
+            ScriptedResponse(
+                json={
+                    "id": "cdi-1",
+                    "name": "Employee ID",
+                    "regex": "EMP-[0-9]{6}",
+                    "maximumMatchDistance": 50,
+                    "createdAt": "2025-01-01T00:00:00Z",
+                    "deleted": False,
+                }
+            ),
+            NOT_FOUND,
+            ScriptedResponse(json={"items": [{"id": "cdi-3"}]}),
+            ScriptedResponse(json={"id": "cdi-3", "name": "Order ID", "regex": "ORD-[0-9]+"}),
+        ],
+    )
+    assert result.raised is None
+    assert [(row["id"], row["name"], row["regex"]) for row in result.rows] == [
+        ("cdi-1", "Employee ID", "EMP-[0-9]{6}"),
+        ("cdi-3", "Order ID", "ORD-[0-9]+"),
+    ]
+    assert result.rows[0]["created_at"] == dt.datetime(2025, 1, 1, tzinfo=dt.UTC)
+    assert result.rows[0]["maximum_match_distance"] == 50
+    assert "bucket_arn" not in result.rows[0]
+    assert [request.path for request in result.requests] == [
+        "/custom-data-identifiers/list",
+        "/custom-data-identifiers/cdi-1",
+        "/custom-data-identifiers/cdi-2",
+        "/custom-data-identifiers/list",
+        "/custom-data-identifiers/cdi-3",
+    ]
+    assert result.requests[0].json() == {"maxResults": 25}
+    assert result.requests[3].json() == {"maxResults": 25, "nextToken": "p2"}
+    assert result.saved_states[1] == AwsMacieResumeConfig(
+        bucket_arns=("cdi-1", "cdi-2"), bucket_offset=1, bucket_page_token="p2"
+    )
+    assert result.final_state is not None and result.final_state.completed
+
+
+@pytest.mark.parametrize(
+    "scope,expected",
+    [
+        (
+            {
+                "id": "scope1",
+                "name": "automated-sensitive-data-discovery",
+                "s3": {"excludes": {"bucketNames": ["logs"]}},
+            },
+            ["logs"],
+        ),
+        ({"id": "scope1", "name": "automated-sensitive-data-discovery", "s3": {"excludes": {"bucketNames": []}}}, []),
+    ],
+)
+def test_classification_scopes_read_bucket_exclusions(
+    driver: SourceDriver, scope: dict[str, Any], expected: list[str]
+) -> None:
+    result = driver.run(
+        "classification_scopes",
+        [
+            ScriptedResponse(
+                json={"classificationScopes": [{"id": "scope1", "name": "automated-sensitive-data-discovery"}]}
+            ),
+            ScriptedResponse(json=scope),
+        ],
+    )
+    assert result.raised is None
+    assert result.rows == [
+        {
+            "id": "scope1",
+            "name": "automated-sensitive-data-discovery",
+            "excluded_bucket_names": expected,
+            "region": "eu-west-1",
+        }
+    ]
+    assert [request.path for request in result.requests] == ["/classification-scopes", "/classification-scopes/scope1"]
+    assert result.requests[0].query == {}
+
+
 def test_resume_preserves_original_filter(driver: SourceDriver) -> None:
     result = driver.run(
         "findings",
@@ -383,6 +471,7 @@ def test_access_denied_at_create_and_table_selection(
     "schema_name,child,expected",
     [
         ("resource_profile_artifacts", NOT_FOUND, True),
+        ("custom_data_identifiers", NOT_FOUND, True),
         (
             "resource_profiles",
             ScriptedResponse(
@@ -397,10 +486,25 @@ def test_access_denied_at_create_and_table_selection(
 def test_bucket_profile_permission_probe(
     config: AwsMacieSourceConfig, schema_name: str, child: ScriptedResponse, expected: bool
 ) -> None:
-    with scripted_network([ScriptedResponse(json={"buckets": [{"bucketArn": BUCKET_A}]}), child]) as network:
+    parent = (
+        {"items": [{"id": "cdi-1"}]}
+        if schema_name == "custom_data_identifiers"
+        else {"buckets": [{"bucketArn": BUCKET_A}]}
+    )
+    with scripted_network([ScriptedResponse(json=parent), child]) as network:
         valid, _ = validate_credentials(config, CREDENTIALS, schema_name)
     assert valid is expected
-    assert network.requests_log[1].query == {"resourceArn": (BUCKET_A,)}
+    assert network.requests_log[0].json()["maxResults"] == 1
+    if schema_name == "custom_data_identifiers":
+        assert network.requests_log[1].path == "/custom-data-identifiers/cdi-1"
+    else:
+        assert network.requests_log[1].query == {"resourceArn": (BUCKET_A,)}
+
+
+def test_list_permission_probe_omits_page_size_when_unsupported(config: AwsMacieSourceConfig) -> None:
+    with scripted_network([ScriptedResponse(json={})]) as network:
+        assert validate_credentials(config, CREDENTIALS, "managed_data_identifiers") == (True, None)
+    assert network.requests_log[0].json() == {}
 
 
 def test_findings_permission_probe_reads_details(config: AwsMacieSourceConfig) -> None:

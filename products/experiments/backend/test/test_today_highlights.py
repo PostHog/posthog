@@ -14,7 +14,7 @@ from products.experiments.backend.facade.contracts import (
     StoredPrimaryResult,
 )
 from products.experiments.backend.facade.today_highlights import HIGHLIGHT_SOURCES
-from products.today.backend.facade.contracts import HighlightExperimentResult, HighlightFindings
+from products.highlights.backend.facade.contracts import HighlightExperimentResult, HighlightFindings
 from products.today.backend.facade.testing import highlight_context
 
 MONDAY = date(2026, 10, 12)

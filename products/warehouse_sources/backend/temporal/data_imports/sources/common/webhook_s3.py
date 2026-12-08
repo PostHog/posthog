@@ -46,6 +46,11 @@ WEBHOOK_BATCH_BYTE_LIMIT = 64 * 1024 * 1024
 # Informational key on a job's `schema_snapshot`. The job keeps `sync_type: webhook`, because the next
 # run compares it with the schema's sync type to decide whether it may continue this job's cursor.
 WEBHOOK_FALLBACK_SNAPSHOT_KEY = "webhook_fallback"
+# Key on the job that polls once more after the webhook starts to deliver (see `WebhookState.CATCH_UP`). Its value
+# is the `CatchUpReason`. The next run reads the key to stop catching up.
+WEBHOOK_CATCH_UP_SNAPSHOT_KEY = "webhook_catch_up"
+# Key on a catch-up job whose poll stopped before it read every row, so the next run catches up again.
+WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY = "webhook_catch_up_incomplete"
 
 
 class WebhookState(StrEnum):
@@ -53,8 +58,21 @@ class WebhookState(StrEnum):
     ACTIVE = "active"
     # The run polls the API by design: the table is not on webhook sync, or the run seeds or rebuilds it.
     POLL = "poll"
-    # The table is on webhook sync, but the source has no enabled webhook, so nothing delivers rows.
+    # The table is on webhook sync, but no webhook delivers its rows: the source has no enabled webhook,
+    # or the webhook drops every delivery because a required input such as the signing secret is missing.
     NO_WEBHOOK = "no_webhook"
+    # The webhook delivers now, but the last completed run polled: the table used another sync type, no
+    # webhook delivered, or a catch-up poll stopped early. Rows created before the first delivery reach no
+    # webhook, so this run polls once more.
+    CATCH_UP = "catch_up"
+
+
+class CatchUpReason(StrEnum):
+    """Why a run catches up. The catch-up job records it under `WEBHOOK_CATCH_UP_SNAPSHOT_KEY`."""
+
+    SYNC_TYPE_SWITCH = "sync_type_switch"
+    FALLBACK = "fallback"
+    CATCH_UP_INCOMPLETE = "catch_up_incomplete"
 
 
 class WebhookFallback(StrEnum):
@@ -64,7 +82,7 @@ class WebhookFallback(StrEnum):
     INCREMENTAL = "incremental"
 
 
-def _stamp_webhook_fallback(job_id: str, team_id: int, fallback: WebhookFallback) -> None:
+def _stamp_job_snapshot(job_id: str, team_id: int, key: str, value: Any) -> None:
     from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 
     with transaction.atomic():
@@ -76,8 +94,37 @@ def _stamp_webhook_fallback(job_id: str, team_id: int, fallback: WebhookFallback
         )
         if job is None:
             return
-        snapshot = {**dict(job.schema_snapshot or {}), WEBHOOK_FALLBACK_SNAPSHOT_KEY: fallback.value}
+        snapshot = {**dict(job.schema_snapshot or {}), key: value}
         ExternalDataJob.objects.filter(id=job.id, team_id=team_id).update(schema_snapshot=snapshot)
+
+
+def _catch_up_reason(job_id: str, team_id: int, schema_id: str) -> CatchUpReason | None:
+    """Why the last completed run left rows that no webhook delivers, or None when it left none."""
+    from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
+    from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+
+    snapshot = (
+        ExternalDataJob.objects.filter(team_id=team_id, schema_id=schema_id, status=ExternalDataJob.Status.COMPLETED)
+        .exclude(id=job_id)
+        .order_by("-created_at")
+        .values_list("schema_snapshot", flat=True)
+        .first()
+    )
+    if not isinstance(snapshot, dict):
+        return None
+    # Checked before the sync type, because a job created just before the switch can run the catch-up itself.
+    if WEBHOOK_CATCH_UP_SNAPSHOT_KEY in snapshot:
+        return (
+            CatchUpReason.CATCH_UP_INCOMPLETE
+            if snapshot.get(WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY) is True
+            else None
+        )
+    # The table switched to webhook sync after this job polled. The webhook only exists since the switch,
+    # so it never delivers the rows created between this poll and the switch.
+    sync_type = snapshot.get("sync_type")
+    if sync_type is not None and sync_type != ExternalDataSchema.SyncType.WEBHOOK:
+        return CatchUpReason.SYNC_TYPE_SWITCH
+    return CatchUpReason.FALLBACK if WEBHOOK_FALLBACK_SNAPSHOT_KEY in snapshot else None
 
 
 @frozen
@@ -188,7 +235,11 @@ class WebhookSourceManager:
 
     async def webhook_state(self, webhook_only: bool = False) -> WebhookState:
         from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
-        from products.warehouse_sources.backend.webhook_registration import source_has_enabled_webhook
+        from products.warehouse_sources.backend.webhook_registration import (
+            WEBHOOK_ISSUES_WITHOUT_DELIVERIES,
+            source_has_enabled_webhook,
+            webhook_issues,
+        )
 
         schema = await database_sync_to_async_pool(db_read_with_retry)(
             lambda: ExternalDataSchema.objects.get(id=self._inputs.schema_id, team_id=self._inputs.team_id)
@@ -210,34 +261,76 @@ class WebhookSourceManager:
             self._state = WebhookState.POLL
             return self._state
 
-        has_webhook_function = await database_sync_to_async_pool(db_read_with_retry)(
-            lambda: source_has_enabled_webhook(self._inputs.team_id, self._inputs.source_id)
-        )
+        if webhook_only:
+            # A poll can't replace the webhook here, so only a missing webhook changes the state.
+            has_webhook_function = await database_sync_to_async_pool(db_read_with_retry)(
+                lambda: source_has_enabled_webhook(self._inputs.team_id, self._inputs.source_id)
+            )
+            self._state = WebhookState.ACTIVE if has_webhook_function else WebhookState.NO_WEBHOOK
+            return self._state
 
-        self._state = WebhookState.ACTIVE if has_webhook_function else WebhookState.NO_WEBHOOK
+        # An enabled webhook is not enough: when automatic registration fails, the webhook stays
+        # enabled for manual setup, but without its signing secret it drops every delivery.
+        issue = await database_sync_to_async_pool(db_read_with_retry)(
+            lambda: webhook_issues(self._inputs.team_id, [schema])[schema.id]
+        )
+        if issue in WEBHOOK_ISSUES_WITHOUT_DELIVERIES:
+            await self._logger.adebug(f"webhook_enabled=False. webhook_issue={issue}")
+            self._state = WebhookState.NO_WEBHOOK
+            return self._state
+
+        catch_up_reason = await database_sync_to_async_pool(db_read_with_retry)(
+            lambda: _catch_up_reason(self._inputs.job_id, self._inputs.team_id, self._inputs.schema_id)
+        )
+        if catch_up_reason is not None:
+            await self._logger.ainfo(
+                "The webhook delivers now, but the last sync read the source API. "
+                "This sync polls once more to read the rows created before the first delivery.",
+                webhook_catch_up_reason=catch_up_reason.value,
+            )
+            await database_sync_to_async_pool(_stamp_job_snapshot)(
+                self._inputs.job_id, self._inputs.team_id, WEBHOOK_CATCH_UP_SNAPSHOT_KEY, catch_up_reason.value
+            )
+            self._state = WebhookState.CATCH_UP
+            return self._state
+
+        self._state = WebhookState.ACTIVE
         return self._state
 
     @property
     def webhook_missing(self) -> bool:
-        """Whether the last `webhook_state` check found a webhook-sync table with no enabled webhook."""
+        """Whether the last `webhook_state` check found a webhook-sync table that no webhook delivers to."""
         return self._state is WebhookState.NO_WEBHOOK
 
     async def record_webhook_fallback(self, fallback: WebhookFallback) -> None:
-        """Mark this run's job as one that polls the API because the table has no enabled webhook.
+        """Mark this run's job as one that polls the API because no webhook delivers the table's rows.
 
         Call it after `webhook_enabled` returns False and the source starts to poll. It does nothing
-        unless that check found a webhook-sync table with no enabled webhook, so an initial sync or a
-        reset, which poll by design, stay unmarked. Without the mark, the job still reads as a webhook
-        sync, so its rows count as webhook rows.
+        unless that check found a webhook-sync table that no webhook delivers to, so an initial sync,
+        a reset or a catch-up poll stay unmarked. Without the mark, the job still reads as a webhook
+        sync, so its rows count as webhook rows. A marked job also makes the first run after the
+        webhook starts to deliver poll once more (see `WebhookState.CATCH_UP`).
         """
         if not self.webhook_missing:
             return
         await self._logger.awarning(
-            "This table uses webhook sync, but the source has no active webhook, so this sync reads the "
-            "source API instead. Set up the webhook on the source's Webhook tab, or change the sync method.",
+            "This table uses webhook sync, but the source has no working webhook, so this sync reads the "
+            "source API instead. Finish the webhook setup on the source's Webhook tab, or change the sync method.",
             webhook_fallback=fallback.value,
         )
-        await database_sync_to_async_pool(_stamp_webhook_fallback)(self._inputs.job_id, self._inputs.team_id, fallback)
+        await database_sync_to_async_pool(_stamp_job_snapshot)(
+            self._inputs.job_id, self._inputs.team_id, WEBHOOK_FALLBACK_SNAPSHOT_KEY, fallback.value
+        )
+
+    def record_catch_up_incomplete(self) -> None:
+        """Mark this catch-up run as one whose poll stopped before it read every row, so the next run catches up again.
+
+        A poll can stop at its time budget and still complete. It does nothing outside a catch-up run, because a
+        fallback poll already makes the next run poll. The source calls it while it iterates, on a worker thread.
+        """
+        if self._state is not WebhookState.CATCH_UP:
+            return
+        _stamp_job_snapshot(self._inputs.job_id, self._inputs.team_id, WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY, True)
 
     async def schema_is_webhook(self) -> bool:
         from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema

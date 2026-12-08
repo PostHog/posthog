@@ -88,6 +88,7 @@ export function PurePlayer({ noMeta = false, noBorder = false }: PurePlayerProps
         sessionPlayerData,
         isFullScreen,
         explorerMode,
+        resolution,
         isBuffering,
         isCommenting,
         quickEmojiIsOpen,
@@ -290,6 +291,14 @@ export function PurePlayer({ noMeta = false, noBorder = false }: PurePlayerProps
         }
     )
 
+    const lastAspectRatioRef = useRef<{ sessionRecordingId: string; value: string } | null>(null)
+    if (resolution && resolution.width > 0 && resolution.height > 0) {
+        lastAspectRatioRef.current = { sessionRecordingId, value: `${resolution.width} / ${resolution.height}` }
+    } else if (lastAspectRatioRef.current?.sessionRecordingId !== sessionRecordingId) {
+        lastAspectRatioRef.current = null
+    }
+    const aspectRatio = lastAspectRatioRef.current?.value
+
     const { draggable, elementProps } = useNotebookDrag({ href: urls.replaySingle(sessionRecordingId) })
     const showMeta = !(hidePlayerElements || (noMeta && !isFullScreen))
 
@@ -441,6 +450,12 @@ export function PurePlayer({ noMeta = false, noBorder = false }: PurePlayerProps
                                     <div className="relative">{showMeta ? <PlayerMetaBar /> : null}</div>
                                     <div
                                         className="SessionRecordingPlayer__body"
+                                        // eslint-disable-next-line react/forbid-dom-props
+                                        style={
+                                            aspectRatio
+                                                ? ({ '--player-aspect-ratio': aspectRatio } as React.CSSProperties)
+                                                : undefined
+                                        }
                                         draggable={draggable && !isCommenting}
                                         {...elementProps}
                                     >

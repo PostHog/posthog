@@ -1,12 +1,11 @@
 import { useActions } from 'kea'
 
-import { resolveFilterTestAccounts } from 'scenes/experiments/exposureContract'
-
 import type { ExperimentExposureCriteria, ExperimentMetric } from '~/queries/schema/schema-general'
 import { isExperimentMetric } from '~/queries/utils'
 import { ExposureCriteriaModal } from '~/scenes/experiments/ExperimentView/ExposureCriteria'
 import type { Experiment } from '~/types'
 
+import { resolveFilterTestAccounts } from 'products/experiments/frontend/exposureContract'
 import { ExperimentMetricModal } from 'products/experiments/frontend/modals/ExperimentMetricModal/ExperimentMetricModal'
 import {
     METRIC_CONTEXTS,

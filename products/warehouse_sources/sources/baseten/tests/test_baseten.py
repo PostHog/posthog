@@ -374,6 +374,47 @@ class TestFanOut:
         assert result.rows == [{"id": "d1", "model_id": "m1"}, {"id": "d2", "model_id": "m2"}]
 
 
+class TestChainedFanOut:
+    def test_checkpoints_fan_out_through_projects_and_jobs(self) -> None:
+        result = _driver().run(
+            "training_job_checkpoints",
+            [
+                _page({"training_projects": [{"id": "p1"}, {"id": "p2"}]}),
+                _page(
+                    {
+                        "training_jobs": [
+                            {"id": "j1", "training_project_id": "p1"},
+                            # A job missing its id would build a `/jobs/None/` path.
+                            {"training_project_id": "p1"},
+                        ]
+                    }
+                ),
+                _page({"checkpoints": [{"checkpoint_id": "c1", "training_job_id": "j1"}, {"checkpoint_id": "c2"}]}),
+                # A job missing its project id cannot bind the path and is skipped too.
+                _page({"training_jobs": [{"id": "j2", "training_project_id": "p2"}, {"id": "j3"}]}),
+                _page({"code": "NOT_FOUND"}, status=404),  # job deleted mid-sync
+            ],
+            resume_state=BasetenResumeConfig(
+                fanout_state={"completed": ["/v1/training_projects/p1/jobs"], "current": None, "child_state": None}
+            ),
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/v1/training_projects",
+            "/v1/training_projects/p1/jobs",
+            "/v1/training_projects/p1/jobs/j1/checkpoints",
+            "/v1/training_projects/p2/jobs",
+            "/v1/training_projects/p2/jobs/j2/checkpoints",
+        ]
+        assert result.rows == [
+            {"checkpoint_id": "c1", "training_job_id": "j1", "training_project_id": "p1"},
+            {"checkpoint_id": "c2", "training_job_id": "j1", "training_project_id": "p1"},
+        ]
+        # One saved fan-out state cannot track two levels, so the chain neither reads nor writes one.
+        assert result.saved_states == []
+
+
 class TestValidateCredentials:
     def test_network_error_is_false(self) -> None:
         with scripted_network(always(ConnectionError("boom"))) as network:

@@ -4,6 +4,8 @@ import hashlib
 import secrets
 from urllib.parse import urlencode
 
+from unittest.mock import patch
+
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -17,6 +19,7 @@ from posthog.models.utils import generate_random_oauth_refresh_token
 
 from products.access_control.backend.models.access_control import AccessControl
 
+from ee.api.agentic_provisioning.test.base import ConcurrentRedeemAfterRead, UnreachableCache
 from ee.partners.stripe.api.provisioning.test.base import (
     BASE_PATH,
     HMAC_SECRET,
@@ -55,6 +58,28 @@ class TestOAuthToken(StripeProvisioningTestBase):
         res = self._post_token({"grant_type": "authorization_code", "code": "code_once"})
         assert res.status_code == 400
         assert res.json()["error"] == "invalid_grant"
+
+    @parameterized.expand([("oversized", "a" * 129), ("not_url_safe", "abc$def")])
+    def test_malformed_code_is_rejected_without_a_cache_read(self, _name, code):
+        region_proxy = "ee.partners.stripe.api.provisioning.region_proxy"
+        with (
+            patch(f"{region_proxy}.get_instance_region", return_value="US"),
+            patch(f"{region_proxy}.provisioning_cache", UnreachableCache()),
+            patch(f"{region_proxy}.requests.request", side_effect=AssertionError("forwarded to the other region")),
+            patch("ee.partners.stripe.api.provisioning.views.provisioning_cache", UnreachableCache()),
+        ):
+            res = self._post_token({"grant_type": "authorization_code", "code": code})
+        assert res.status_code == 400
+        assert res.json()["error"] == "invalid_grant"
+
+    def test_auth_code_redeemed_by_a_concurrent_request_mints_nothing(self):
+        self._seed_auth_code("code_raced")
+        tokens_before = OAuthAccessToken.objects.count()
+        with patch("ee.partners.stripe.api.provisioning.views.provisioning_cache", ConcurrentRedeemAfterRead()):
+            res = self._post_token({"grant_type": "authorization_code", "code": "code_raced"})
+        assert res.status_code == 400
+        assert res.json()["error"] == "invalid_grant"
+        assert OAuthAccessToken.objects.count() == tokens_before
 
     def test_pkce_code_redeemable_with_verifier_and_no_signature(self):
         verifier = secrets.token_urlsafe(48)

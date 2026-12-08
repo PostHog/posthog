@@ -1,5 +1,6 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
 
+import { IconSidebarClose } from '@posthog/icons'
 import { LemonButton, LemonSkeleton } from '@posthog/lemon-ui'
 
 import { VisionDocsLink } from '../../components/DocsLink'
@@ -14,7 +15,7 @@ import { HighlightPicksStarterStatus } from './HighlightPicksStarterStatus'
 
 const LIST_TOP_COUNT = 5
 
-export function HighlightPicksList(): JSX.Element {
+export function HighlightPicksList({ onCollapse }: { onCollapse?: () => void }): JSX.Element {
     const picksLogic = useMountedLogic(highlightPicksLogic)
     const { picks, picksLoading, picksFailed, activeSessionId } = useValues(picksLogic)
     const { loadPicks, docsOpened } = useActions(picksLogic)
@@ -26,6 +27,17 @@ export function HighlightPicksList(): JSX.Element {
             className="flex h-full w-full min-w-60 flex-col overflow-hidden rounded border bg-bg-light contain-inline-size"
             data-attr="vision-highlight-picks-list"
         >
+            {onCollapse && (
+                <div className="flex shrink-0 items-center justify-end border-b bg-bg-3000">
+                    <LemonButton
+                        icon={<IconSidebarClose className="rotate-180" />}
+                        onClick={onCollapse}
+                        tooltip="Collapse playlist"
+                        size="xsmall"
+                        data-attr="collapse-playlist"
+                    />
+                </div>
+            )}
             <div className="min-h-0 flex-1 overflow-y-auto">
                 {picks === null && !picksFailed ? (
                     <div className="flex flex-col gap-2 p-2" aria-busy>

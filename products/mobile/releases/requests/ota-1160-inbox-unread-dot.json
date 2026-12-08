@@ -1,0 +1,8 @@
+{
+    "schemaVersion": 1,
+    "id": "ota-1160-inbox-unread-dot",
+    "kind": "ota",
+    "runtimeVersion": "1.16.0",
+    "previousRelease": "ota-1160-dashboard-refresh-live-preferences",
+    "notes": "Keep the unread dot on the native Inbox tab at icon scale."
+}

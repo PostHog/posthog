@@ -1,6 +1,7 @@
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_field
 from rest_framework import serializers, status, viewsets
 from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework_dataclasses.serializers import DataclassSerializer
 
@@ -25,6 +26,13 @@ class ReleaseMetadataField(serializers.JSONField):
 class ErrorTrackingReleaseSerializer(DataclassSerializer):
     class Meta:
         dataclass = contracts.ErrorTrackingRelease
+
+
+class ErrorTrackingReleaseListQuerySerializer(serializers.Serializer):
+    project = serializers.CharField(
+        required=False, trim_whitespace=False, help_text="Exact release name (app or service name)."
+    )
+    version = serializers.CharField(required=False, trim_whitespace=False, help_text="Exact release version.")
 
 
 class ErrorTrackingReleaseCreateRequestSerializer(serializers.Serializer):
@@ -73,8 +81,21 @@ class ErrorTrackingReleaseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
             raise ValidationError("Hash id length cannot exceed 128 bytes")
         return hash_id
 
-    def list(self, request, *args, **kwargs) -> Response:
-        return facade_page_response(self, lambda page: error_tracking_api.list_releases(self.team.id, page=page))
+    @extend_schema(
+        parameters=[ErrorTrackingReleaseListQuerySerializer], responses={200: ErrorTrackingReleaseSerializer(many=True)}
+    )
+    def list(self, request: Request, *args: object, **kwargs: object) -> Response:
+        filters = ErrorTrackingReleaseListQuerySerializer(data=request.query_params)
+        filters.is_valid(raise_exception=True)
+        return facade_page_response(
+            self,
+            lambda page: error_tracking_api.list_releases(
+                self.team.id,
+                page=page,
+                project=filters.validated_data.get("project"),
+                version=filters.validated_data.get("version"),
+            ),
+        )
 
     def retrieve(self, request, *args, pk=None, **kwargs) -> Response:
         release = error_tracking_api.get_release(self.team.id, pk)

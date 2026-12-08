@@ -1,0 +1,133 @@
+{
+    "engine": "openai-web-search",
+    "prompt": "What is the best cloud storage for a small design studio?",
+    "body": {
+        "id": "resp_fixture_0001",
+        "object": "response",
+        "created_at": 1790000000,
+        "status": "completed",
+        "model": "gpt-5.4-mini",
+        "output": [
+            { "type": "reasoning", "id": "rs_fixture_0001", "summary": [] },
+            {
+                "type": "web_search_call",
+                "id": "ws_fixture_0001",
+                "status": "completed",
+                "action": {
+                    "type": "search",
+                    "query": "best cloud storage for small design studio",
+                    "sources": [{ "type": "url", "url": "https://storagebench.org/best-cloud-storage" }]
+                }
+            },
+            {
+                "type": "web_search_call",
+                "id": "ws_fixture_0002",
+                "status": "completed",
+                "action": { "type": "open_page", "url": "https://www.nestvault.com/pricing" }
+            },
+            {
+                "type": "web_search_call",
+                "id": "ws_fixture_0003",
+                "status": "completed",
+                "action": { "type": "search", "query": "Hedgebox vs Nestvault for designers" }
+            },
+            { "type": "reasoning", "id": "rs_fixture_0002", "summary": [] },
+            {
+                "type": "message",
+                "id": "msg_fixture_0001",
+                "status": "completed",
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": "For a small design studio, Nestvault is the most common pick because its desktop sync handles large files well. Hedgebox is a close second: it adds client review links and version history on every plan (see hedgebox.net/features). Sparrowsync is cheaper but caps single files at 2 GB.",
+                        "annotations": [
+                            {
+                                "type": "url_citation",
+                                "start_index": 0,
+                                "end_index": 113,
+                                "url": "https://www.nestvault.com/pricing?utm_source=openai",
+                                "title": "Nestvault pricing"
+                            },
+                            {
+                                "type": "url_citation",
+                                "start_index": 114,
+                                "end_index": 230,
+                                "url": "https://hedgebox.net/features/sharing?utm_source=openai",
+                                "title": "Hedgebox sharing features"
+                            },
+                            {
+                                "type": "url_citation",
+                                "start_index": 114,
+                                "end_index": 230,
+                                "url": "https://storagebench.org/best-cloud-storage?ref=list&utm_source=openai",
+                                "title": "The best cloud storage for creative teams"
+                            },
+                            {
+                                "type": "url_citation",
+                                "start_index": 231,
+                                "end_index": 283,
+                                "url": "https://www.nestvault.com/pricing?utm_source=openai",
+                                "title": "Nestvault pricing"
+                            }
+                        ]
+                    }
+                ]
+            }
+        ],
+        "usage": { "input_tokens": 412, "output_tokens": 655, "total_tokens": 1067 }
+    },
+    "expected": {
+        "error": null,
+        "answer_text": "For a small design studio, Nestvault is the most common pick because its desktop sync handles large files well. Hedgebox is a close second: it adds client review links and version history on every plan (see hedgebox.net/features). Sparrowsync is cheaper but caps single files at 2 GB.",
+        "cited_urls": [
+            "https://www.nestvault.com/pricing",
+            "https://hedgebox.net/features/sharing",
+            "https://storagebench.org/best-cloud-storage?ref=list"
+        ],
+        "retrieved_urls": [],
+        "search_queries": ["best cloud storage for small design studio", "Hedgebox vs Nestvault for designers"],
+        "top_cited_domains": ["www.nestvault.com", "hedgebox.net", "storagebench.org"],
+        "cited": true,
+        "target_urls": ["https://hedgebox.net/features/sharing"],
+        "target_best_position": 2,
+        "names_brand": true,
+        "brands": [
+            {
+                "brand": "Nestvault",
+                "mentions": [["Nestvault", "name"]],
+                "cited": true,
+                "retrieved": false,
+                "citation_position": 1,
+                "matched_by": "name"
+            },
+            {
+                "brand": "Hedgebox",
+                "mentions": [
+                    ["Hedgebox", "name"],
+                    ["hedgebox.net", "domain"]
+                ],
+                "cited": true,
+                "retrieved": false,
+                "citation_position": 2,
+                "matched_by": "name"
+            },
+            {
+                "brand": "Sparrowsync",
+                "mentions": [["Sparrowsync", "name"]],
+                "cited": false,
+                "retrieved": false,
+                "citation_position": null,
+                "matched_by": "name"
+            },
+            {
+                "brand": "Storagebench",
+                "mentions": [],
+                "cited": true,
+                "retrieved": false,
+                "citation_position": 3,
+                "matched_by": "citation"
+            }
+        ]
+    }
+}

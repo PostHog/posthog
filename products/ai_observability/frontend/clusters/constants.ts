@@ -1,3 +1,9 @@
+export const CLUSTERED_ITEM_LABELS = {
+    trace: 'traces',
+    generation: 'generations',
+    evaluation: 'evaluations',
+}
+
 // Noise/outlier cluster ID from HDBSCAN
 export const NOISE_CLUSTER_ID = -1
 

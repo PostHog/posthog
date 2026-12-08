@@ -556,58 +556,215 @@ describe('hogFlowOutputMappingLogic', () => {
                 ])
             })
 
-            it('renames a field without moving it off the variable later steps read', async () => {
-                const variables = [{ key: 'score', label: 'score', type: 'number', default: '', description: '1-5' }]
-                selectStep('action-rename', variables)
-                logic.actions.initMappings([{ key: 'score', result_path: 'output.score', spread: true }])
+            const aiTask = (id: string, outputVariable: HogFlowAction['output_variable']): HogFlowAction =>
+                ({
+                    ...makeActionNode(id, outputVariable).data,
+                    config: { template_id: 'template-posthog-create-task', inputs: {} },
+                }) as HogFlowAction
+            const openAiTask = async (
+                rows: HogFlowAction['output_variable'],
+                variables: any[],
+                otherActions: HogFlowAction[] = []
+            ): Promise<void> => {
+                await expectLogic(wfLogic).toFinishAllListeners()
+                wfLogic.actions.setWorkflowInfo({ actions: [aiTask('ai-step', rows), ...otherActions], variables })
+                editorLogic.actions.setSelectedNodeId('ai-step')
+                logic.actions.setSelectedActionId('ai-step')
+            }
+            const savedRows = (): any =>
+                wfLogic.values.workflow.actions.find((a) => a.id === 'ai-step')?.output_variable
+
+            it.each([
+                ['an agent field', 'output.score', { key: 'rating', result_path: 'output.rating', spread: true }, []],
+                // Agent fields other rows read do not tie down a built-in, whose path never changes.
+                [
+                    'a built-in result',
+                    'final_message',
+                    { key: 'rating', result_path: 'final_message', spread: true },
+                    [
+                        { key: 'report', result_path: 'output.score' },
+                        { key: 'score_detail', result_path: 'output.score.detail' },
+                        { key: 'other', result_path: 'output.rating' },
+                    ],
+                ],
+            ])('renames the key of %s together with its variable', async (_case, path, renamed, extraRows) => {
+                await openAiTask(
+                    [
+                        { key: 'score', result_path: path, spread: true },
+                        { key: 'links', result_path: 'pr_urls' },
+                        ...extraRows,
+                    ],
+                    [{ key: 'score', label: 'score', type: 'number', default: '', description: '1-5' }]
+                )
 
                 logic.actions.setAgentField(0, 'rating')
 
-                expect(logic.values.mappings).toEqual([{ key: 'score', result_path: 'output.rating', spread: true }])
-                expect(wfLogic.values.workflow.actions.find((a) => a.id === 'action-rename')?.output_variable).toEqual({
-                    key: 'score',
-                    result_path: 'output.rating',
-                    spread: true,
+                expect(savedRows().find((row: any) => row.key === 'rating')).toEqual(renamed)
+                expect(wfLogic.values.workflow.variables?.find((v) => v.key === 'rating')).toEqual({
+                    key: 'rating',
+                    label: 'rating',
+                    type: 'number',
+                    default: '',
+                    description: '1-5',
                 })
-                expect(wfLogic.values.workflow.variables).toEqual(variables)
+                expect(wfLogic.values.workflow.variables?.some((v) => v.key === 'score')).toBe(false)
             })
 
-            it('renames one of two saved fields that share a variable', async () => {
-                selectStep('action-shared', [{ key: 'score', label: 'score', type: 'number', default: '' }])
-                logic.actions.initMappings([
-                    { key: 'score', result_path: 'output.score' },
-                    { key: 'score', result_path: 'output.rating' },
-                ])
+            it('renames a saved key that holds regex characters', async () => {
+                await openAiTask(
+                    [{ key: 'odd(key', result_path: 'output.odd' }],
+                    [{ key: 'odd(key', label: 'odd(key', type: 'string', default: '' }]
+                )
 
-                logic.actions.setAgentField(1, 'grade')
+                logic.actions.setAgentField(0, 'fine')
 
-                expect(logic.values.mappings[1]).toEqual({ key: 'score', result_path: 'output.grade' })
+                expect(savedRows().find((row: any) => row.key === 'fine')).toEqual({
+                    key: 'fine',
+                    result_path: 'output.fine',
+                })
             })
 
             it.each([
-                ['a name another field already uses', 'summary'],
-                ['an empty name on a saved field', ''],
-                ['a name the task result reserves', 'ci_status'],
-            ])('refuses %s and leaves every variable alone', async (_case, name) => {
-                // Field names differ from their variables, so the check has to compare field names.
-                const variables = [
-                    { key: 'triage_summary', label: 'triage_summary', type: 'string', default: '' },
-                    { key: 'risk_score', label: 'risk_score', type: 'number', default: '' },
+                ['a new key another row already uses', 12, 'summary'],
+                ['a new key named after a variable another step writes', 12, 'owner'],
+                ['a new key the task result reserves', 12, 'ci_status'],
+                ['a rename of a key another row of the step also writes', 7, 'pair_renamed'],
+                ['a rename of a key a later step reads', 9, 'quoted_renamed'],
+                ['a rename of a field a bracket path reads', 10, 'plain_renamed'],
+                ['a rename onto an agent field another row asks for', 3, 'details'],
+                ['an empty name on a saved key', 3, ''],
+                ['a rename onto an existing variable', 3, 'notes'],
+                ['a rename of a key another step also writes', 1, 'rating'],
+                ['a rename of a key another row reads into', 0, 'brief'],
+            ])('refuses %s and leaves the saved step alone', async (_case, index, name) => {
+                const rows = [
+                    { key: 'summary', result_path: 'output.summary' },
+                    { key: 'score', result_path: 'output.score' },
+                    { key: 'detail', result_path: 'output.summary.detail' },
+                    { key: 'plain', result_path: 'output.plain' },
+                    { key: 'report', result_path: 'output.details' },
+                    { key: 'final_message', result_path: 'final_message' },
+                    { key: 'pr_urls', result_path: 'pr_urls' },
+                    { key: 'pair', result_path: 'output.pair_a' },
+                    { key: 'pair', result_path: 'output.pair_b' },
+                    { key: 'quoted', result_path: 'output.quoted' },
+                    { key: 'plain2', result_path: 'output.plain2' },
+                    { key: 'bracket_reader', result_path: 'output["plain2"].x' },
                 ]
-                selectStep('action-collision', variables)
-                const mappings = [
-                    { key: 'triage_summary', result_path: 'output.summary' },
-                    { key: 'risk_score', result_path: 'output.score' },
-                ]
-                logic.actions.initMappings(mappings)
+                const variables = [...rows.map((row) => row.key), 'notes', 'owner'].map((key) => ({
+                    key,
+                    label: key,
+                    type: 'string',
+                    default: '',
+                }))
+                await openAiTask(rows, variables, [
+                    {
+                        ...makeActionNode('other-step', [
+                            { key: 'owner', result_path: 'body.owner' },
+                            { key: 'score', result_path: 'body.score' },
+                        ]).data,
+                        config: { inputs: { body: { value: 'Summary: {{ variables.quoted }}' } } } as any,
+                    } as HogFlowAction,
+                ])
+                logic.actions.addMapping()
 
-                logic.actions.setAgentField(1, name)
+                logic.actions.setAgentField(index, name)
 
-                expect(logic.values.mappings).toEqual(mappings)
-                expect(wfLogic.values.workflow.actions.find((a) => a.id === 'action-collision')?.output_variable).toBe(
-                    undefined
-                )
+                expect(savedRows()).toEqual(rows)
                 expect(wfLogic.values.workflow.variables).toEqual(variables)
+            })
+
+            it('adds the built-in rows next to the whole-result mapping a new step starts with', async () => {
+                await openAiTask({ key: 'task', result_path: null }, [
+                    { key: 'task', label: 'Task', type: 'json', default: '' },
+                ])
+
+                expect(savedRows()).toEqual([
+                    { key: 'task', result_path: null },
+                    { key: 'final_message', result_path: 'final_message' },
+                    { key: 'pr_urls', result_path: 'pr_urls' },
+                ])
+            })
+
+            it('converts final message rows only up to the 20 fields the tasks API accepts', async () => {
+                const requested = Array.from({ length: 19 }, (_, i) => ({
+                    key: `field_${i}`,
+                    result_path: `output.field_${i}`,
+                }))
+                const rows = [
+                    ...requested,
+                    { key: 'first', result_path: 'final_message.first' },
+                    { key: 'second', result_path: 'final_message.second' },
+                    { key: 'final_message', result_path: 'final_message' },
+                    { key: 'pr_urls', result_path: 'pr_urls' },
+                ]
+                await openAiTask(
+                    rows,
+                    rows.map((row) => ({ key: row.key, label: row.key, type: 'string', default: '' }))
+                )
+
+                expect(savedRows().slice(19, 21)).toEqual([
+                    { key: 'first', result_path: 'output.first' },
+                    { key: 'second', result_path: 'final_message.second' },
+                ])
+            })
+
+            it('turns final message rows into key rows and adds the built-in results when an AI task step opens', async () => {
+                const variable = (key: string): Record<string, string> => ({
+                    key,
+                    label: key,
+                    type: 'string',
+                    default: '',
+                })
+                const untouched = [
+                    { key: 'triage_summary', result_path: 'output.summary', spread: true },
+                    { key: 'task_run_id', result_path: 'run_id' },
+                    { key: 'grade', result_path: 'output.grade' },
+                    { key: 'report', result_path: 'output.details' },
+                    { key: 'report_score', result_path: 'output.details.score' },
+                    { key: 'details', result_path: 'final_message.details' },
+                    { key: 'deep', result_path: 'output.meta.score' },
+                    { key: 'first_letter', result_path: 'final_message[0]' },
+                    { key: 'headline', result_path: 'output.head', spread: true },
+                    { key: 'task_final_message', result_path: 'final_message' },
+                ]
+                await openAiTask(
+                    [
+                        { key: 'report_dates', result_path: 'final_message.dates', spread: true },
+                        { key: 'report_dates', result_path: 'final_message.date_range' },
+                        { key: 'period', result_path: 'final_message["period"]' },
+                        { key: 'grade', result_path: 'final_message.grade' },
+                        { key: 'notes', result_path: '["final_message"].notes' },
+                        { key: 'meta', result_path: 'final_message.meta' },
+                        { key: 'orphan', result_path: 'output.nobody.asks' },
+                        { key: 'orphan', result_path: 'final_message.orphan' },
+                        { key: 'tail', result_path: 'final_message.tail' },
+                        { key: 'tail', result_path: 'output.tail.score' },
+                        { key: 'headline', result_path: 'final_message.headline' },
+                        ...untouched,
+                    ],
+                    [
+                        'pr_urls',
+                        'pr_urls_2',
+                        'report_dates',
+                        'period',
+                        'notes',
+                        'meta',
+                        ...untouched.map((row) => row.key),
+                    ].map(variable),
+                    [aiTask('first-task', [{ key: 'pr_urls', result_path: 'pr_urls' }])]
+                )
+
+                expect(savedRows()).toEqual([
+                    { key: 'report_dates', result_path: 'output.report_dates' },
+                    { key: 'period', result_path: 'output.period' },
+                    { key: 'notes', result_path: 'output.notes' },
+                    { key: 'meta', result_path: 'output.meta' },
+                    { key: 'orphan', result_path: 'output.orphan' },
+                    { key: 'tail', result_path: 'output.tail' },
+                    ...untouched,
+                    { key: 'pr_urls_3', result_path: 'pr_urls' },
+                ])
             })
         })
 

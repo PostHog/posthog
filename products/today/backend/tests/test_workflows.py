@@ -19,7 +19,8 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 from posthog.models import Team, User
 from posthog.sync import database_sync_to_async
 
-from products.today.backend.facade.contracts import HighlightContext, HighlightFindings, HighlightSource, PulseSlot
+from products.highlights.backend.facade.contracts import HighlightContext, HighlightFindings, HighlightSource
+from products.today.backend.facade.contracts import PulseSlot
 from products.today.backend.logic import highlights
 from products.today.backend.logic.highlight_types import Context
 from products.today.backend.models import TodayHighlights

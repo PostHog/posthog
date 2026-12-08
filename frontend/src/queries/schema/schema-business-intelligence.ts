@@ -198,6 +198,8 @@ export interface BIConfig {
     sort?: BISort | null
     topN?: BITopN
     totals?: BITotals
+    /** Initial state of row and column groups, including on dashboard tiles. Unset means expanded. */
+    pivotInitialState?: 'expanded' | 'collapsed'
     /** Fill missing date buckets before table calculations. Unset preserves observed points only. */
     missingDates?: 'gap' | 'zero'
 }

@@ -25,19 +25,19 @@ jobs:
     mirror:
         name: Mirror the newest master schema dump
         # Master only: a dispatch from another branch would save caches no master run can read.
-        if: github.repository_owner == 'PostHog' && github.ref == 'refs/heads/master'
+        if: github.repository == 'PostHog/posthog' && github.ref == 'refs/heads/master'
         runs-on: ubuntu-24.04
         timeout-minutes: 10
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: .github/scripts/depot_backend_runs.py
                   sparse-checkout-cone-mode: false
 
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: depot/setup-action@v1.7.1
+            - uses: depot/setup-action@v1.7.2
 
             - name: Find the newest Depot master run with a dump
               id: source
@@ -102,7 +102,7 @@ jobs:
             - name: Save schema to GitHub cache (master key)
               if: steps.source.outputs.run_id != ''
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/save@v5.0.3
+              uses: actions/cache/save@v5.1.0
               with:
                   path: schema.sql.gz
                   key: posthog-schema-master-${{ steps.source.outputs.sha }}
@@ -110,7 +110,7 @@ jobs:
             - name: Save schema to GitHub cache (migration-set key)
               if: steps.source.outputs.run_id != '' && steps.dump.outputs.migration_key != ''
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/save@v5.0.3
+              uses: actions/cache/save@v5.1.0
               with:
                   path: schema.sql.gz
                   key: ${{ steps.dump.outputs.migration_key }}

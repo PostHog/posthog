@@ -23,8 +23,8 @@ const SOURCE_FOLDER: &str = "__source";
 const MAX_DISAMBIGUATION_ROUNDS: usize = 10;
 
 const REFUSED_SYMLINK: &str = "path is a symlink";
-const REFUSED_NOT_A_FILE: &str = "not a regular file";
-const REFUSED_TOO_LARGE: &str = "exceeds the source file size limit";
+pub(crate) const REFUSED_NOT_A_FILE: &str = "not a regular file";
+pub(crate) const REFUSED_TOO_LARGE: &str = "exceeds the source file size limit";
 
 // Short root-level names that Apple's linker writes as placeholder compile unit names for system
 // frameworks. They are not files, and they would drag the project prefix down to `/`.
@@ -394,48 +394,59 @@ fn is_user_source(path: &str) -> bool {
 // O_NOFOLLOW keeps a path swapped for a symlink after the check from being followed. O_NONBLOCK
 // keeps the open of a FIFO without a writer from hanging before the regular-file check refuses it.
 #[cfg(unix)]
-fn open_source(path: &Path) -> io::Result<fs::File> {
+fn open_source(path: &Path, follow_symlinks: bool) -> io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
 
+    let no_follow = if follow_symlinks { 0 } else { libc::O_NOFOLLOW };
     fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(no_follow | libc::O_NONBLOCK)
         .open(path)
 }
 
 // Windows has no flag like O_NOFOLLOW in std, and a symlink there needs elevated rights to
 // create, so the check before the open has to do.
 #[cfg(not(unix))]
-fn open_source(path: &Path) -> io::Result<fs::File> {
+fn open_source(path: &Path, _follow_symlinks: bool) -> io::Result<fs::File> {
     fs::File::open(path)
 }
 
 // A path from DWARF can point anywhere, so symlinks, devices and files over the limit are refused,
 // and the checks run on the opened file, which nothing can swap between the check and the read.
-fn read_source_file(path: &Path) -> Result<Vec<u8>, String> {
-    let failed =
-        |syscall: &'static str| move |error: io::Error| node::message(&error, syscall, path);
-
-    let link = fs::symlink_metadata(path).map_err(failed("lstat"))?;
+pub(crate) fn read_source_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    let link = fs::symlink_metadata(path).map_err(|error| node::message(&error, "lstat", path))?;
     if link.file_type().is_symlink() {
         return Err(REFUSED_SYMLINK.to_string());
     }
-    let file = open_source(path).map_err(failed("open"))?;
+    read_regular_file(path, false, limit)
+}
+
+// A path the user names, such as the mapping of a JVM bundle, can be a symlink, as the paths of
+// `hog error-tracking upload` can. The file it opens must still be a regular file within the limit.
+pub(crate) fn read_named_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    read_regular_file(path, true, limit)
+}
+
+fn read_regular_file(path: &Path, follow_symlinks: bool, limit: u64) -> Result<Vec<u8>, String> {
+    let failed =
+        |syscall: &'static str| move |error: io::Error| node::message(&error, syscall, path);
+
+    let file = open_source(path, follow_symlinks).map_err(failed("open"))?;
     let metadata = file.metadata().map_err(failed("fstat"))?;
     if !metadata.is_file() {
         return Err(REFUSED_NOT_A_FILE.to_string());
     }
-    if metadata.len() > MAX_SOURCE_FILE_BYTES {
+    if metadata.len() > limit {
         return Err(REFUSED_TOO_LARGE.to_string());
     }
 
     // One byte past the limit is read, so a file that grew after the check fails instead of
     // going into the zip cut short.
     let mut data = Vec::with_capacity(metadata.len() as usize);
-    file.take(MAX_SOURCE_FILE_BYTES + 1)
+    file.take(limit + 1)
         .read_to_end(&mut data)
         .map_err(failed("read"))?;
-    if data.len() as u64 > MAX_SOURCE_FILE_BYTES {
+    if data.len() as u64 > limit {
         return Err(REFUSED_TOO_LARGE.to_string());
     }
     Ok(data)
@@ -487,7 +498,7 @@ pub fn collect(paths: &[String]) -> (SourceFiles, Vec<Unreadable>) {
     let mut unreadable = Vec::new();
 
     for (path, relative) in paths.iter().zip(zip_relative_paths(paths)) {
-        match read_source_file(Path::new(path)) {
+        match read_source_file(Path::new(path), MAX_SOURCE_FILE_BYTES) {
             Ok(data) => {
                 let zip_path = format!("{SOURCE_FOLDER}/{relative}");
                 files.insert(path.clone(), zip_path.clone());

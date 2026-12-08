@@ -189,7 +189,7 @@ function InsightBody({ screen, shortId, dashboardRef, onBack, scrollTitle }: Ins
                         />
                     </>
                 }
-                refresh={refresh}
+                statusText={refresh.status.text}
                 range={
                     <ViewRangeControl
                         range={screen.range}

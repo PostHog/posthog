@@ -31,6 +31,8 @@ class HelpScoutEndpointConfig:
     # Help Scout versions its Mailbox API per endpoint: only these endpoints have a v3 route, so
     # a v3 pin moves them and leaves every other endpoint on its v2 route.
     has_v3_route: bool = False
+    # Endpoints Help Scout publishes only on v3, which every API version pin calls on v3.
+    v3_only: bool = False
     # Structural requirement of `FanoutEndpointLike` (see common/rest_source/fanout.py); unused
     # here since threads' fan-out passes `page_size_param=None` (Help Scout has no page-size param).
     page_size: int = 50
@@ -178,6 +180,35 @@ HELP_SCOUT_ENDPOINTS: dict[str, HelpScoutEndpointConfig] = {
             include_from_parent=["id"],
             parent_field_renames={"id": "user_id"},
         ),
+    ),
+    "mailbox_folders": HelpScoutEndpointConfig(
+        name="mailbox_folders",
+        path="/mailboxes/{mailbox_id}/folders",
+        embedded_key="folders",
+        primary_key=["mailbox_id", "id"],
+        # Folders carry only a mutable `updatedAt`.
+        partition_key=None,
+        fanout=DependentEndpointConfig(
+            parent_name="mailboxes",
+            resolve_param="mailbox_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "mailbox_id"},
+        ),
+    ),
+    "customer_properties": HelpScoutEndpointConfig(
+        name="customer_properties",
+        path="/customer-properties",
+        embedded_key="customer-properties",
+        # Property definitions have no numeric id; the slug identifies them.
+        primary_key=["slug"],
+        partition_key=None,
+    ),
+    "system_users": HelpScoutEndpointConfig(
+        name="system_users",
+        path="/system-users",
+        embedded_key="system_users",
+        v3_only=True,
     ),
 }
 

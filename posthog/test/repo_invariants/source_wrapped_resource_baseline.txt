@@ -53,5 +53,4 @@ workday/workday.py::workday_source.items
 world_bank/world_bank.py::_catalog_pages
 world_bank/world_bank.py::_indicator_data_pages
 xsolla/xsolla.py::xsolla_source.read
-zendesk/zendesk.py::zendesk_source.iter_resource
 zendesk_sunshine/zendesk_sunshine.py::_object_records_incremental

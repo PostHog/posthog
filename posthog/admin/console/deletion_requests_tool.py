@@ -80,7 +80,7 @@ class DeletionRequestFilterForm(forms.Form):
         label="Type",
         choices=[("", "Any type"), *((value, _sentence_case(label)) for value, label in RequestType.choices)],
     )
-    team_id = forms.IntegerField(required=False, min_value=1, label="Team ID")
+    team_id = forms.IntegerField(required=False, min_value=1, label="Project ID")
     created_by = forms.ChoiceField(
         required=False,
         label="Created by",
@@ -115,9 +115,9 @@ def _status_counts() -> Stats:
 def _team_cell(team_id: int, team_names: dict[int, str]) -> Cell:
     name = team_names.get(team_id)
     if name is None:
-        return Cell(text=f"Team {team_id}", detail="No longer exists", muted=True)
+        return Cell(text=f"Project {team_id}", detail="No longer exists", muted=True)
     return Cell(
-        text=name, detail=f"Team {team_id}", href=reverse(RECORD_TYPES["team"].url_name, kwargs={"pk": team_id})
+        text=name, detail=f"Project {team_id}", href=reverse(RECORD_TYPES["team"].url_name, kwargs={"pk": team_id})
     )
 
 
@@ -231,7 +231,7 @@ class BulkApproveForm(ApprovalReasonForm):
         field.choices = [
             (
                 pk,
-                f"{request_type_label(obj)}, {team_names.get(obj.team_id, 'deleted team')} ({obj.team_id}), "
+                f"{request_type_label(obj)}, {team_names.get(obj.team_id, 'deleted project')} ({obj.team_id}), "
                 f"{_matching_events(obj)}, by {_creator(obj)}",
             )
             for pk, obj in self.pending.items()
@@ -262,6 +262,12 @@ class BulkApproveForm(ApprovalReasonForm):
                     f"{ExecutionMode(mode).label} does not apply to: "
                     + ", ".join(f"{request_type_label(obj)} {obj.pk}" for obj in unsupported),
                 )
+        if without_count := [obj for obj in selected if obj.count is None]:
+            self.add_error(
+                "requests",
+                "These requests have no count of matching events. Open each one and fetch its stats first: "
+                + ", ".join(str(obj.pk) for obj in without_count),
+            )
         cleaned["selected"] = selected
         return cleaned
 
@@ -270,7 +276,7 @@ def _criteria_summary(obj: DataDeletionRequest) -> str:
     summary = "; ".join(
         f"{criterion.label}: {criterion.value}"
         for criterion in criteria_values(obj)
-        if criterion.label not in ("Type", "Team")
+        if criterion.label not in ("Type", "Project")
     )
     return summary if len(summary) <= CRITERIA_PREVIEW_CHARS else f"{summary[:CRITERIA_PREVIEW_CHARS].rstrip()}…"
 
@@ -278,11 +284,10 @@ def _criteria_summary(obj: DataDeletionRequest) -> str:
 def preview_bulk_approval(request: HttpRequest, form: forms.Form) -> Page:
     selected: list[DataDeletionRequest] = form.cleaned_data["selected"]
     mode = ExecutionMode(form.cleaned_data["execution_mode"])
-    without_stats = sum(1 for obj in selected if obj.stats_calculated_at is None)
     blocks: list[Notice | Table] = [
         Notice(text=f"Approves {pluralize(len(selected), 'request')}. {mode.label}: {EXECUTION_MODE_EFFECTS[mode]}"),
         Table(
-            columns=("Request", "Team", "Matching events", "Created by", "Criteria"),
+            columns=("Request", "Project", "Matching events", "Created by", "Criteria"),
             rows=tuple(
                 Row(
                     cells=(
@@ -301,14 +306,6 @@ def preview_bulk_approval(request: HttpRequest, form: forms.Form) -> Page:
             ),
         ),
     ]
-    if without_stats:
-        blocks.append(
-            Notice(
-                text=f"{pluralize(without_stats, 'request')} {'has' if without_stats == 1 else 'have'} no stats. "
-                "Open a request to fetch them before you approve.",
-                tone=Tone.WARNING,
-            )
-        )
     return Page(blocks=tuple(blocks))
 
 
@@ -340,7 +337,7 @@ class DeletionRequestsTool(ConsoleTool):
     owner = CLICKHOUSE
     group = "Data deletion"
     description = (
-        "Every request to delete data of a team, with its status, and the ClickHouse Team members who approve them."
+        "Every request to delete data of a project, with its status, and the ClickHouse Team members who approve them."
     )
 
     def page(self, request: HttpRequest) -> Page:
@@ -372,7 +369,7 @@ class DeletionRequestsTool(ConsoleTool):
                     submit_label="Filter",
                 ),
                 Table(
-                    columns=("Request", "Team", "Status", "Matching events", "Created", "Action"),
+                    columns=("Request", "Project", "Status", "Matching events", "Created", "Action"),
                     rows=rows,
                     empty_text="No deletion requests match.",
                     numeric_columns=(3,),

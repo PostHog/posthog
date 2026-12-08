@@ -78,7 +78,7 @@ def classify_human_outcome(ai_draft: str, human_reply: str) -> HumanOutcome | No
     return "ignored"
 
 
-def _inserted_draft_text(ai_note: Comment) -> str:
+def inserted_draft_text(ai_note: Comment) -> str:
     context = ai_note.item_context or {}
     if context.get("persist_as") not in {"clarification", "findings"}:
         return ai_note.content or ""
@@ -96,7 +96,7 @@ def _ticket_comments(*, team_id: int, ticket_id: str) -> QuerySet[Comment]:
     )
 
 
-def _ai_drafts(comments: QuerySet[Comment]) -> QuerySet[Comment]:
+def ai_drafts(comments: QuerySet[Comment]) -> QuerySet[Comment]:
     # Only private AI notes are drafts a human can adopt. A public AI reply was auto-sent
     # to the customer, so a later human reply is a follow-up, not adoption of a draft.
     # Other products post agent findings and automated updates as private AI notes too.
@@ -158,7 +158,7 @@ def record_human_outcome(*, team_id: int, ticket_id: str, draft_message_id: str,
         if ticket is None:
             return False
         latest_ai_draft_id = (
-            _ai_drafts(_ticket_comments(team_id=team_id, ticket_id=ticket_id))
+            ai_drafts(_ticket_comments(team_id=team_id, ticket_id=ticket_id))
             .order_by("-created_at", "-id")
             .values_list("id", flat=True)
             .first()
@@ -198,7 +198,7 @@ def maybe_record_human_outcome(*, team_id: int, ticket_id: str, comment_id: str,
         before_this = Q(created_at__lt=this_comment.created_at) | Q(
             created_at=this_comment.created_at, id__lt=this_comment.id
         )
-        ai_note = _ai_drafts(comments).filter(before_this).order_by("-created_at", "-id").first()
+        ai_note = ai_drafts(comments).filter(before_this).order_by("-created_at", "-id").first()
         if ai_note is None or not (ai_note.content or "").strip():
             return
 
@@ -207,7 +207,7 @@ def maybe_record_human_outcome(*, team_id: int, ticket_id: str, comment_id: str,
         if first_after is None or str(first_after.id) != str(comment_id):
             return
 
-        draft_text = _inserted_draft_text(ai_note)
+        draft_text = inserted_draft_text(ai_note)
         if not draft_text.strip():
             # Investigation notes with no suggested question give the human nothing to adopt.
             return

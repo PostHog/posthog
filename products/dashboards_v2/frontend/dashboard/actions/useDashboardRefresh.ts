@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { RefreshController } from '../core/dashboardContext'
 import type { AutoRefreshProps } from './AutoRefreshButton'
@@ -30,17 +30,28 @@ export function startAutoRefresh(intervalMs: number, refresh: () => void): () =>
     }
 }
 
-/** `count` goes up on every refresh, from the button or the timer, so each chart runs its query again. */
+/**
+ * `count` goes up on every refresh, from the button or the timer, so each chart runs its query again. `refreshTile`
+ * refreshes one tile; both draw from one counter, so a later whole-dashboard refresh still reaches that tile.
+ */
 export function useDashboardRefresh(refresh: RefreshController | undefined): {
     count: number
     button: AutoRefreshProps | undefined
+    tileCounts: Record<string, number>
+    refreshTile: (id: string) => void
 } {
+    const counter = useRef(0)
     const [count, setCount] = useState(0)
+    const [tileCounts, setTileCounts] = useState<Record<string, number>>({})
+    const refreshTile = useCallback((id: string): void => {
+        const next = ++counter.current
+        setTileCounts((previous) => ({ ...previous, [id]: next }))
+    }, [])
     const [interval, setInterval] = useState(refresh?.initialInterval ?? null)
     const enabled = !!refresh
     const { intervals, refreshing, onRefresh: hostRefresh } = refresh ?? {}
     const refreshNow = useCallback((): void => {
-        setCount((previous) => previous + 1)
+        setCount(++counter.current)
         hostRefresh?.()
     }, [hostRefresh])
 
@@ -58,5 +69,5 @@ export function useDashboardRefresh(refresh: RefreshController | undefined): {
                 : undefined,
         [enabled, intervals, refreshing, interval, refreshNow]
     )
-    return { count, button }
+    return { count, button, tileCounts, refreshTile }
 }

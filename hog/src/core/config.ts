@@ -13,7 +13,7 @@ export const CONFIG_FILE = 'posthog.json'
 // Where editors fetch the schema from. The file is generated from `PostHogConfig` and checked in.
 export const SCHEMA_URL = 'https://raw.githubusercontent.com/PostHog/posthog/master/hog/posthog.schema.json'
 
-export const ARTIFACT_KINDS = ['js', 'hermes', 'proguard', 'dsym', 'elf'] as const
+export const ARTIFACT_KINDS = ['js', 'hermes', 'proguard', 'dsym', 'elf', 'jvm'] as const
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number]
 
 const Source = z
@@ -25,7 +25,9 @@ const Source = z
         kind: z
             .enum(ARTIFACT_KINDS)
             .optional()
-            .describe('The artifact type. hog detects it from the files when this is not set.'),
+            .describe(
+                'The artifact type. hog detects it from the files when this is not set. Set `jvm` on a folder of Java or Kotlin source files, which hog never detects, so it uploads source code only when asked to.'
+            ),
         ignore: z.array(z.string()).optional().describe('Glob patterns of files to skip, relative to `path`.'),
         mapId: z
             .string()
@@ -33,7 +35,9 @@ const Source = z
             .optional()
             .describe('ProGuard only: the map ID your Android build injected into the app.'),
     })
-    .describe('A place where the build writes artifacts with symbols, such as bundles and their sourcemaps.')
+    .describe(
+        'A place where the build writes artifacts with symbols, such as bundles and their sourcemaps, or a folder of Java or Kotlin source files.'
+    )
 
 const ErrorTracking = z
     .strictObject({

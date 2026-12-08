@@ -3,11 +3,12 @@ import { useActions, useValues } from 'kea'
 import { LemonButton, LemonModal, LemonTable, Link } from '@posthog/lemon-ui'
 
 import { IconOpenInNew } from 'lib/lemon-ui/icons'
-import { experimentRuleError } from 'scenes/experiments/utils'
 import { FeatureFlagFiltersSection } from 'scenes/feature-flags/FeatureFlagFilters'
 import { urls } from 'scenes/urls'
 
 import { FeatureFlagType } from '~/types'
+
+import { experimentRuleError } from 'products/experiments/frontend/utils'
 
 import { selectExistingFeatureFlagModalLogic } from './selectExistingFeatureFlagModalLogic'
 

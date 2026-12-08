@@ -36,7 +36,7 @@ Open-Meteo has no endpoint that lists locations, so enter one location per line 
 40.7128,-74.0060,New York
 ```
 
-The archive tables backfill hourly and daily history from the start date you set, then sync incrementally. The forecast and air quality tables always hold the current rolling window, because their values are revised on every model run.
+The historical weather, historical forecast and previous runs tables backfill history from the start date you set, then sync incrementally. The historical forecast and previous runs tables start no earlier than 2016-01-01. The forecast, ensemble, marine and air quality tables always hold the current rolling window, because their values are revised on every model run.
 
 Free use is licensed CC BY 4.0 and requires attribution to Open-Meteo."""
 
@@ -66,7 +66,7 @@ class OpenMeteoSource(ResumableSource[OpenMeteoSourceConfig, OpenMeteoResumeConf
             category=DataWarehouseSourceCategory.ANALYTICS,
             label="Open-Meteo",
             releaseStatus=ReleaseStatus.GA,
-            keywords=["weather", "forecast", "climate", "air quality"],
+            keywords=["weather", "forecast", "climate", "air quality", "marine", "ensemble"],
             caption=CAPTION,
             iconPath="/static/services/open_meteo.png",
             docsUrl="https://open-meteo.com/en/docs",

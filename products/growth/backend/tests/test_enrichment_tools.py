@@ -1,4 +1,7 @@
-from unittest.mock import MagicMock, patch
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
@@ -196,13 +199,16 @@ class TestRunToolFetchPage(SimpleTestCase):
         assert scrape_mock.call_count == 1
 
 
-class TestPacedFirecrawlCalls(SimpleTestCase):
-    def _limiter(self, *, pace_seconds: float = 0.0, interval_seconds: float = 0.0) -> MagicMock:
-        limiter = MagicMock()
-        limiter.pace_seconds.return_value = pace_seconds
-        limiter.admission_interval_seconds.return_value = interval_seconds
-        return limiter
+@contextmanager
+def _firecrawl_budget(*, pace_seconds: float = 0.0, interval_seconds: float = 0.0) -> Iterator[None]:
+    with (
+        patch(f"{_TOOLS_MODULE}.pace_seconds_firecrawl", return_value=pace_seconds),
+        patch(f"{_TOOLS_MODULE}.admission_interval_firecrawl", return_value=interval_seconds),
+    ):
+        yield
 
+
+class TestPacedFirecrawlCalls(SimpleTestCase):
     @parameterized.expand(
         [
             (
@@ -221,7 +227,7 @@ class TestPacedFirecrawlCalls(SimpleTestCase):
     )
     def test_a_paced_call_waits_for_the_budget_and_retries_a_denial(self, tool, client_function, arguments, success):
         with (
-            patch(f"{_TOOLS_MODULE}.get_outbound_rate_limiter", return_value=self._limiter(pace_seconds=1.5)),
+            _firecrawl_budget(pace_seconds=1.5),
             patch(f"{_TOOLS_MODULE}.time.sleep") as sleep_mock,
             patch(
                 f"{_TOOLS_MODULE}.{client_function}",
@@ -258,7 +264,7 @@ class TestPacedFirecrawlCalls(SimpleTestCase):
     ):
         pacer = FirecrawlPacer()
         with (
-            patch(f"{_TOOLS_MODULE}.get_outbound_rate_limiter", return_value=self._limiter(interval_seconds=4.0)),
+            _firecrawl_budget(interval_seconds=4.0),
             patch(f"{_TOOLS_MODULE}.time.monotonic", return_value=1000.0),
             patch(f"{_TOOLS_MODULE}.time.sleep") as sleep_mock,
             patch(f"{_TOOLS_MODULE}.{client_function}", return_value=success),
@@ -269,9 +275,8 @@ class TestPacedFirecrawlCalls(SimpleTestCase):
         sleep_mock.assert_called_once_with(cost * 4.0 / PACED_BUDGET_FRACTION)
 
     def test_a_wait_past_the_cap_defers_without_sleeping_or_calling_firecrawl(self):
-        limiter = self._limiter(pace_seconds=MAX_PACED_WAIT_SECONDS + 1)
         with (
-            patch(f"{_TOOLS_MODULE}.get_outbound_rate_limiter", return_value=limiter),
+            _firecrawl_budget(pace_seconds=MAX_PACED_WAIT_SECONDS + 1),
             patch(f"{_TOOLS_MODULE}.time.sleep") as sleep_mock,
             patch(f"{_TOOLS_MODULE}.search") as search_mock,
         ):
@@ -283,7 +288,7 @@ class TestPacedFirecrawlCalls(SimpleTestCase):
 
     def test_a_paced_call_stops_retrying_after_the_attempt_cap(self):
         with (
-            patch(f"{_TOOLS_MODULE}.get_outbound_rate_limiter", return_value=self._limiter()),
+            _firecrawl_budget(),
             patch(f"{_TOOLS_MODULE}.time.sleep"),
             patch(f"{_TOOLS_MODULE}.search", side_effect=FirecrawlEgressBudgetExhausted("full")) as search_mock,
         ):

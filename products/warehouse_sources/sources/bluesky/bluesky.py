@@ -1,7 +1,7 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any, Optional
 
-from products.warehouse_sources.sources.bluesky.settings import BASE_URL, POST_FANOUT_ENDPOINTS, PostFanoutEndpoint
+from products.warehouse_sources.sources.bluesky.settings import BASE_URL, FANOUT_ENDPOINTS, FanoutEndpoint
 from products.warehouse_sources.sources.sdk import (
     EndpointResource,
     JSONResponseCursorPaginator,
@@ -10,6 +10,7 @@ from products.warehouse_sources.sources.sdk import (
     RESTClient,
     ResumableSourceManager,
     SinglePagePaginator,
+    create_response_hooks,
     frozen,
     make_tracked_session,
     rest_api_resource,
@@ -20,9 +21,10 @@ from products.warehouse_sources.sources.sdk import (
 class BlueskyResumeConfig:
     # Flat listings resume from the next page cursor.
     cursor: Optional[str] = None
-    # Post fan-out tables resume from a fixed-size position: the cursor of the feed page, the post
-    # on that page to continue from, and that post's next child page. A list of finished posts
-    # would grow with the account's history and be rewritten on every checkpoint.
+    # Fan-out tables resume from a fixed-size position: the cursor of the parent page, the parent
+    # on that page to continue from, and that parent's next child page. A list of finished parents
+    # would grow with the account's history and be rewritten on every checkpoint. List fan-out uses
+    # the same fields, with the lists page in `feed_cursor` and the list's AT-URI in `post_uri`.
     feed_cursor: Optional[str] = None
     post_uri: Optional[str] = None
     child_cursor: Optional[str] = None
@@ -43,6 +45,20 @@ def _feed_params(actor: str) -> dict[str, Any]:
     # matching what most brand/marketing tracking cares about (own content, not
     # every reply the account has made).
     return {"actor": actor, "limit": 100, "filter": "posts_no_replies"}
+
+
+_LISTS_PATH = "/xrpc/app.bsky.graph.getLists"
+_LISTS_DATA_SELECTOR = "lists"
+
+
+def _lists_params(actor: str) -> dict[str, Any]:
+    return {"actor": actor, "limit": 100}
+
+
+_PARENTS: dict[str, tuple[str, str, Callable[[str], dict[str, Any]]]] = {
+    "Posts": (_FEED_PATH, _FEED_DATA_SELECTOR, _feed_params),
+    "Lists": (_LISTS_PATH, _LISTS_DATA_SELECTOR, _lists_params),
+}
 
 
 def get_resource(name: str, actor: str) -> EndpointResource:
@@ -95,17 +111,57 @@ def get_resource(name: str, actor: str) -> EndpointResource:
                 "paginator": _cursor_paginator(),
             },
         },
+        "Lists": {
+            "name": "Lists",
+            "table_name": "lists",
+            "write_disposition": "replace",
+            "table_format": "delta",
+            "endpoint": {
+                "path": _LISTS_PATH,
+                "params": _lists_params(actor),
+                "data_selector": _LISTS_DATA_SELECTOR,
+                "paginator": _cursor_paginator(),
+            },
+        },
     }
     return resources[name]
 
 
-def _fanout_row(endpoint: str, config: PostFanoutEndpoint, post_uri: str, row: dict[str, Any]) -> dict[str, Any]:
-    row[config.parent_uri_column] = post_uri
-    if endpoint == "Likes":
-        # A like row has no id of its own, so the liker's DID keys it within the post.
-        actor = row.get("actor") or {}
-        row["actor_did"] = actor.get("did")
-    return row
+def thread_replies(thread: dict[str, Any]) -> list[dict[str, Any]]:
+    # A stack, not recursion: a reply chain can be up to 1000 levels deep.
+    rows: list[dict[str, Any]] = []
+    root_uri = (thread.get("post") or {}).get("uri")
+    stack = [(reply, root_uri, 1) for reply in reversed(thread.get("replies") or [])]
+    while stack:
+        node, parent_uri, depth = stack.pop()
+        post = node.get("post")
+        # Deleted and blocked replies come back without a post, and without their own replies.
+        if not isinstance(post, dict):
+            continue
+        rows.append({**post, "parent_uri": parent_uri, "depth": depth})
+        stack.extend((reply, post.get("uri"), depth + 1) for reply in reversed(node.get("replies") or []))
+    return rows
+
+
+def _fanout_rows(
+    endpoint: str, config: FanoutEndpoint, parent_uri: str, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    if endpoint == "Replies":
+        rows = [reply for thread in rows for reply in thread_replies(thread)]
+    for row in rows:
+        row[config.parent_uri_column] = parent_uri
+        if endpoint == "Likes":
+            # A like row has no id of its own, so the liker's DID keys it within the post.
+            actor = row.get("actor") or {}
+            row["actor_did"] = actor.get("did")
+    return rows
+
+
+# A post deleted between the feed page and its thread request answers 400 NotFound.
+_SKIP_MISSING_POST_HOOKS: Optional[dict[str, Any]] = create_response_hooks(
+    [{"status_code": 400, "json_field": "error", "json_values": ["NotFound"], "action": "ignore"}],
+    resource_name="Replies",
+)
 
 
 def _cursor_from_state(state: Optional[dict[str, Any]]) -> Optional[str]:
@@ -113,12 +169,14 @@ def _cursor_from_state(state: Optional[dict[str, Any]]) -> Optional[str]:
     return str(cursor) if cursor else None
 
 
-def post_fanout_rows(
+def fanout_rows(
     actor: str,
     endpoint: str,
     resumable_source_manager: ResumableSourceManager[BlueskyResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
-    config = POST_FANOUT_ENDPOINTS[endpoint]
+    config = FANOUT_ENDPOINTS[endpoint]
+    parent_path, parent_data_selector, parent_params = _PARENTS[config.parent]
+    hooks = _SKIP_MISSING_POST_HOOKS if endpoint == "Replies" else None
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     page_cursor = resume.feed_cursor if resume else None
     resume_post = resume.post_uri if resume else None
@@ -137,16 +195,16 @@ def post_fanout_rows(
 
     client = RESTClient(base_url=BASE_URL)
     try:
-        for posts in client.paginate(
-            path=_FEED_PATH,
-            params=_feed_params(actor),
+        for parents in client.paginate(
+            path=parent_path,
+            params=parent_params(actor),
             paginator=_cursor_paginator(),
-            data_selector=_FEED_DATA_SELECTOR,
+            data_selector=parent_data_selector,
             initial_paginator_state={"cursor": page_cursor} if page_cursor else None,
             page_state_hook=remember_feed,
         ):
             next_page_cursor = next_feed.get("cursor")
-            uris = [post["uri"] for post in posts]
+            uris = [parent["uri"] for parent in parents]
             start = uris.index(resume_post) if resume_post in uris else 0
             for index in range(start, len(uris)):
                 uri = uris[index]
@@ -166,9 +224,10 @@ def post_fanout_rows(
                 child_cursor = resume_child_cursor if uri == resume_post else None
                 for rows in client.paginate(
                     path=config.path,
-                    params={"uri": uri, "limit": 100},
+                    params={config.parent_param: uri, **config.params},
                     paginator=_cursor_paginator(),
                     data_selector=config.data_selector,
+                    hooks=hooks,
                     initial_paginator_state={"cursor": child_cursor} if child_cursor else None,
                     page_state_hook=remember_child,
                 ):
@@ -181,10 +240,13 @@ def post_fanout_rows(
                     elif after_post is not None:
                         resumable_source_manager.save_state(after_post)
 
+                    rows = _fanout_rows(endpoint, config, uri, rows)
                     if rows:
-                        yield [_fanout_row(endpoint, config, uri, row) for row in rows]
+                        yield rows
                     else:
                         resumable_source_manager.safe_point()
+                # A thread request that the hooks ignore ends with no page.
+                resumable_source_manager.safe_point()
 
             resume_post = None
             resume_child_cursor = None

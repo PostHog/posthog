@@ -199,9 +199,9 @@ class TestPersistBriefOutput(BaseTest):
         brief = persist_brief_output(brief=self._brief(), out=out, items=[_item()])
         assert brief.status == ProductBrief.Status.READY
 
-    def test_alert_subscription_and_experiment_refs_resolve_to_typed_links(self) -> None:
-        # Subscriptions and experiments resolve to their FKs. An alert can have no insight row, so its
-        # link keeps only the cited id.
+    def test_subscription_and_experiment_refs_resolve_to_typed_links_and_alert_keeps_its_ref(self) -> None:
+        # Subscriptions and experiments resolve to their FKs. An alert link has no FK and keeps only
+        # the cited id.
         alert_id = uuid.uuid4()
         with team_scope(self.team.pk, canonical=True):
             subscription_id = create_subscription(team_id=self.team.id, title="s")
@@ -235,6 +235,6 @@ class TestPersistBriefOutput(BaseTest):
         )
         persist_brief_output(brief=self._brief(), out=out, items=[item])
         links = {link.resource_type: link for link in self._links()}
-        assert (links[ResourceType.ALERT].ref, links[ResourceType.ALERT].alert_id) == (str(alert_id), None)
+        assert links[ResourceType.ALERT].ref == str(alert_id)
         assert links[ResourceType.SUBSCRIPTION].subscription_id == subscription_id
         assert links[ResourceType.EXPERIMENT].experiment_id == experiment_id

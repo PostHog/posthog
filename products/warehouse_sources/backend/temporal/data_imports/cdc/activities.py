@@ -127,6 +127,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.mas
     protected_masked_columns,
     value_masker,
 )
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import (
+    is_source_flag_enabled,
+    is_source_type_paused,
+)
 from products.warehouse_sources.backend.temporal.data_imports.util import NonRetryableException
 from products.warehouse_sources.backend.temporal.data_imports.workflow_activities.create_job_model import (
     _build_schema_snapshot,
@@ -224,6 +228,10 @@ class ValidateCDCPrerequisitesInput:
     schema: str
     slot_name: str | None
     publication_name: str | None
+
+
+# Capture writes each change's own position once every extraction worker drops it from the consolidated table.
+CDC_CHANGE_POSITION_FLAG = "warehouse-cdc-change-position"
 
 
 class CDCExtractActivity:
@@ -560,6 +568,10 @@ class CDCExtractActivity:
             self.log.warning("cdc_setup_transient_app_db_error", exc_info=True)
             raise NonReportableError(str(exc)) from exc
 
+        if self.source is not None and is_source_type_paused(self.source.team_id, self.source.source_type):
+            self.log.info("cdc_extract_skipped_source_type_paused")
+            return
+
         completed = False
         try:
             self._prepare_buffer()
@@ -573,6 +585,11 @@ class CDCExtractActivity:
 
             self._load_pk_columns()
             self._read_changes_loop()
+            # After a failover the reconnected peek can read a promoted standby whose WAL ends below the
+            # pre-read position. A commit that lands there between the peek and the advance would
+            # then sit below the release target and be skipped, so release only what the read decoded.
+            if self.reader.reconnected:
+                self._pre_read_position = None
             # A read that got this far proves the slot is back, so a reset held for it can finish on
             # the next run even if recovery never runs again, and a marker that reports the slot lost is stale.
             for schema in self.cdc_schemas:
@@ -866,6 +883,7 @@ class CDCExtractActivity:
             operation=event.operation,
             table_name=event.table_name,
             position_serialized=event.position_serialized,
+            change_position_serialized=event.change_position_serialized,
             timestamp=event.timestamp,
             columns=filtered,
             column_types=event.column_types,
@@ -916,6 +934,7 @@ class CDCExtractActivity:
             operation="D",
             table_name=event.table_name,
             position_serialized=event.position_serialized,
+            change_position_serialized=event.change_position_serialized,
             timestamp=event.timestamp,
             columns=old_key,
             column_types=event.column_types,
@@ -984,7 +1003,11 @@ class CDCExtractActivity:
         assert self._run_started_at is not None
         assert self.adapter is not None
         event_name_to_schema_name = self._build_event_name_map()
-        self.batcher = ChangeEventBatcher(position_to_seq=self.adapter.position_to_seq)
+        assert self.source is not None
+        self.batcher = ChangeEventBatcher(
+            position_to_seq=self.adapter.position_to_seq,
+            writes_change_positions=is_source_flag_enabled(self.source, CDC_CHANGE_POSITION_FLAG),
+        )
         on_row = self._make_read_heartbeat()
 
         limit = CDC_MAX_CHANGES_PER_READ
@@ -1397,8 +1420,17 @@ class CDCExtractActivity:
         last commit is flushed. Confirming that commit rather than the last event also moves past
         trailing transactions with no row events. A TRUNCATE on its own is one: this run already
         handled it, and reading it again would reset the table a second time.
+
+        A drained read also examined every record up to the pre-read position, so when that sits
+        past the last commit the slot moves there too. Otherwise the WAL that tables outside the
+        publication wrote after the last commit stays pinned, and a source that writes a lot of it
+        reaches the lag safety net although every run succeeds.
         """
         target = self.reader.last_commit_position or self.last_end_lsn
+        if self._backlog_drained and self._pre_read_position is not None:
+            # The slot cannot move backwards, so a mid-run advance past the pre-read position wins.
+            positions = [p for p in (target, self.last_confirmed_lsn, self._pre_read_position) if p is not None]
+            target = max(positions, key=self.adapter.position_to_seq)
         if target is not None and target != self.last_confirmed_lsn:
             self._confirm_position(target)
             self.last_end_lsn = target
@@ -1803,6 +1835,9 @@ def cleanup_orphan_slots_activity() -> None:
         # Decoded before any source is checked, so a sweep its timeout cuts short shows how far it got.
         to_check: list[tuple[ExternalDataSource, CDCSourceAdapter[CDCConfig], CDCConfig]] = []
         for source in sources:
+            if is_source_type_paused(source.team_id, source.source_type):
+                continue
+
             try:
                 adapter = get_cdc_adapter(source)
             except ValueError:
@@ -2059,7 +2094,6 @@ def cleanup_orphan_slots_activity() -> None:
     metrics.get_sweeper_sources_checked_metric().add(sources_checked)
     metrics.get_sweeper_duration_metric().record(time.monotonic() - sweep_started_mono)
     metrics.record_sweep_progress(processed=sources_checked, errored=sources_errored)
-    metrics.record_sweep_completed()
     log.info(
         "cleanup_orphan_slots_completed",
         sources_checked=sources_checked,

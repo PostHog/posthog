@@ -1,10 +1,9 @@
 import { GROUPS_OUTPUT, INGESTION_WARNINGS_OUTPUT } from '~/common/outputs'
-import { PERSONS_OUTPUT, PERSON_DISTINCT_IDS_OUTPUT, PERSON_MERGE_EVENTS_OUTPUT } from '~/common/outputs'
 import { MessageSizeTooLarge } from '~/common/utils/db/error'
 import { BatchWritingGroupStore } from '~/ingestion/common/groups/batch-writing-group-store'
 import { GroupFlushResult } from '~/ingestion/common/groups/group-store.interface'
 import { emitIngestionWarning } from '~/ingestion/common/ingestion-warnings'
-import { FlushResult, PersonsStore } from '~/ingestion/common/persons/persons-store'
+import { PersonsStore } from '~/ingestion/common/persons/persons-store'
 import {
     batchStoreFlushCacheEntriesHistogram,
     batchStoreFlushDirtyEntriesHistogram,
@@ -69,13 +68,7 @@ describe('flush-batch-stores-step', () => {
             releaseBatch: jest.fn(),
         } as any
 
-        mockOutputs = createMockIngestionOutputs<
-            | typeof PERSONS_OUTPUT
-            | typeof PERSON_DISTINCT_IDS_OUTPUT
-            | typeof INGESTION_WARNINGS_OUTPUT
-            | typeof PERSON_MERGE_EVENTS_OUTPUT
-            | typeof GROUPS_OUTPUT
-        >()
+        mockOutputs = createMockIngestionOutputs<typeof INGESTION_WARNINGS_OUTPUT | typeof GROUPS_OUTPUT>()
 
         storesConfig = {
             personsStore: mockPersonsStore,
@@ -100,12 +93,19 @@ describe('flush-batch-stores-step', () => {
             }
         }
 
+        const groupResult = (groupKey: string, values: string[], teamId = 1): GroupFlushResult => ({
+            messages: values.map((value) => ({ output: GROUPS_OUTPUT, value: Buffer.from(value) })),
+            teamId,
+            groupTypeIndex: 0,
+            groupKey,
+        })
+
         beforeEach(() => {
             step = createFlushBatchStoresStep(storesConfig)
         })
 
         it('should flush both stores in parallel', async () => {
-            mockPersonsStore.flush.mockResolvedValue([])
+            mockPersonsStore.flush.mockResolvedValue(undefined)
             mockGroupStore.flush.mockResolvedValue([])
 
             await step(makeInput())
@@ -114,98 +114,8 @@ describe('flush-batch-stores-step', () => {
             expect(mockGroupStore.flush).toHaveBeenCalledTimes(1)
         })
 
-        it('should return ok result with produce promises as side effects', async () => {
-            const personMessages: FlushResult[] = [
-                {
-                    messages: [
-                        {
-                            output: PERSONS_OUTPUT,
-                            value: Buffer.from('value1'),
-                        },
-                    ],
-                    teamId: 1,
-                    distinctId: 'user1',
-                    uuid: 'uuid1',
-                },
-            ]
-
-            mockPersonsStore.flush.mockResolvedValue(personMessages)
-            mockGroupStore.flush.mockResolvedValue([])
-            const produceSpy = jest.spyOn(mockOutputs, 'produce')
-
-            const result = await step(makeInput())
-
-            expect(isOkResult(result)).toBe(true)
-            if (isOkResult(result)) {
-                expect(result.sideEffects).toHaveLength(1)
-            }
-            expect(produceSpy).toHaveBeenCalledWith(PERSONS_OUTPUT, {
-                key: null,
-                value: Buffer.from('value1'),
-                teamId: 1,
-            })
-        })
-
-        it('should handle multiple messages per flush result', async () => {
-            const personMessages: FlushResult[] = [
-                {
-                    messages: [
-                        { output: PERSONS_OUTPUT, value: Buffer.from('value1') },
-                        { output: PERSONS_OUTPUT, value: Buffer.from('value2') },
-                    ],
-                    teamId: 1,
-                    distinctId: 'user1',
-                    uuid: 'uuid1',
-                },
-            ]
-
-            mockPersonsStore.flush.mockResolvedValue(personMessages)
-            mockGroupStore.flush.mockResolvedValue([])
-            const produceSpy = jest.spyOn(mockOutputs, 'produce')
-
-            const result = await step(makeInput())
-
-            expect(produceSpy).toHaveBeenCalledTimes(2)
-            expect(isOkResult(result)).toBe(true)
-            if (isOkResult(result)) {
-                expect(result.sideEffects).toHaveLength(2)
-            }
-        })
-
-        it('should handle multiple flush results with multiple messages each', async () => {
-            const personMessages: FlushResult[] = [
-                {
-                    messages: [
-                        { output: PERSONS_OUTPUT, value: Buffer.from('value1') },
-                        { output: PERSONS_OUTPUT, value: Buffer.from('value2') },
-                    ],
-                    teamId: 1,
-                    distinctId: 'user1',
-                    uuid: 'uuid1',
-                },
-                {
-                    messages: [{ output: PERSON_DISTINCT_IDS_OUTPUT, value: Buffer.from('value3') }],
-                    teamId: 2,
-                    distinctId: 'user2',
-                    uuid: 'uuid2',
-                },
-            ]
-
-            mockPersonsStore.flush.mockResolvedValue(personMessages)
-            mockGroupStore.flush.mockResolvedValue([])
-            const produceSpy = jest.spyOn(mockOutputs, 'produce')
-
-            const result = await step(makeInput())
-
-            expect(produceSpy).toHaveBeenCalledTimes(3)
-            expect(isOkResult(result)).toBe(true)
-            if (isOkResult(result)) {
-                expect(result.sideEffects).toHaveLength(3)
-            }
-        })
-
         it('should return empty side effects when no messages to produce', async () => {
-            mockPersonsStore.flush.mockResolvedValue([])
+            mockPersonsStore.flush.mockResolvedValue(undefined)
             mockGroupStore.flush.mockResolvedValue([])
 
             const result = await step(makeInput())
@@ -217,24 +127,6 @@ describe('flush-batch-stores-step', () => {
         })
 
         it('reports flush lifecycle metrics', async () => {
-            const personMessages: FlushResult[] = [
-                {
-                    messages: [
-                        { output: PERSONS_OUTPUT, value: Buffer.from('value1') },
-                        { output: PERSONS_OUTPUT, value: Buffer.from('value2') },
-                    ],
-                    teamId: 1,
-                    distinctId: 'user1',
-                    uuid: 'uuid1',
-                },
-                {
-                    messages: [{ output: PERSON_DISTINCT_IDS_OUTPUT, value: Buffer.from('value3') }],
-                    teamId: 1,
-                    distinctId: 'user2',
-                    uuid: 'uuid2',
-                },
-            ]
-
             mockPersonsStore.getFlushStats.mockReturnValue({
                 dirtyEntryCount: 2,
                 referencedBatchCount: 2,
@@ -245,8 +137,8 @@ describe('flush-batch-stores-step', () => {
                 referencedBatchCount: 1,
                 cacheEntryCount: 3,
             })
-            mockPersonsStore.flush.mockResolvedValue(personMessages)
-            mockGroupStore.flush.mockResolvedValue([])
+            mockPersonsStore.flush.mockResolvedValue(undefined)
+            mockGroupStore.flush.mockResolvedValue([groupResult('org-1', ['a', 'b']), groupResult('org-2', ['c'])])
 
             await step(makeInput(7))
 
@@ -267,86 +159,31 @@ describe('flush-batch-stores-step', () => {
                 { store: 'group', outcome: 'success' },
                 expect.any(Number)
             )
-            expect(batchStoreFlushResultRecordsHistogram.observe).toHaveBeenCalledWith({ store: 'person' }, 2)
-            expect(batchStoreFlushResultRecordsHistogram.observe).toHaveBeenCalledWith({ store: 'group' }, 0)
-            expect(batchStoreFlushKafkaMessagesHistogram.observe).toHaveBeenCalledWith({ store: 'person' }, 3)
-            expect(batchStoreFlushKafkaMessagesHistogram.observe).toHaveBeenCalledWith({ store: 'group' }, 0)
+            expect(batchStoreFlushResultRecordsHistogram.observe).toHaveBeenCalledWith({ store: 'group' }, 2)
+            expect(batchStoreFlushKafkaMessagesHistogram.observe).toHaveBeenCalledWith({ store: 'group' }, 3)
         })
 
-        it('should handle MessageSizeTooLarge errors gracefully', async () => {
-            const personMessages: FlushResult[] = [
-                {
-                    messages: [{ output: PERSONS_OUTPUT, value: Buffer.from('value1') }],
-                    teamId: 1,
-                    distinctId: 'user1',
-                    uuid: 'uuid1',
-                },
-            ]
-
-            mockPersonsStore.flush.mockResolvedValue(personMessages)
-            mockGroupStore.flush.mockResolvedValue([])
-            jest.spyOn(mockOutputs, 'produce').mockRejectedValue(
-                new MessageSizeTooLarge('test', new Error('too large'))
-            )
-
-            const result = await step(makeInput())
-
-            expect(isOkResult(result)).toBe(true)
-            if (isOkResult(result)) {
-                expect(result.sideEffects).toHaveLength(1)
-                await result.sideEffects[0]
-            }
-
-            expect(emitIngestionWarning).toHaveBeenCalledWith(mockOutputs, 1, {
-                type: 'message_size_too_large',
-                details: {
-                    personId: 'uuid1',
-                    distinctId: 'user1',
-                    step: 'flushBatchStoresStep',
-                },
-                pipelineStep: 'flush',
-            })
-        })
-
-        it('should produce group store flush results as side effects', async () => {
-            const groupResults: GroupFlushResult[] = [
-                {
-                    messages: [{ output: GROUPS_OUTPUT, value: Buffer.from('group1') }],
-                    teamId: 1,
-                    groupTypeIndex: 0,
-                    groupKey: 'org-1',
-                },
-            ]
-
-            mockPersonsStore.flush.mockResolvedValue([])
-            mockGroupStore.flush.mockResolvedValue(groupResults)
+        it('produces every message of every group flush result as a side effect', async () => {
+            mockPersonsStore.flush.mockResolvedValue(undefined)
+            mockGroupStore.flush.mockResolvedValue([
+                groupResult('org-1', ['value1', 'value2']),
+                groupResult('org-2', ['value3'], 2),
+            ])
             const produceSpy = jest.spyOn(mockOutputs, 'produce')
 
             const result = await step(makeInput())
 
-            expect(isOkResult(result)).toBe(true)
-            if (isOkResult(result)) {
-                expect(result.sideEffects).toHaveLength(1)
-            }
-            expect(produceSpy).toHaveBeenCalledWith(GROUPS_OUTPUT, {
-                key: null,
-                value: Buffer.from('group1'),
-                teamId: 1,
-            })
+            expect(isOkResult(result) && result.sideEffects).toHaveLength(3)
+            expect(produceSpy.mock.calls).toEqual([
+                [GROUPS_OUTPUT, { key: null, value: Buffer.from('value1'), teamId: 1 }],
+                [GROUPS_OUTPUT, { key: null, value: Buffer.from('value2'), teamId: 1 }],
+                [GROUPS_OUTPUT, { key: null, value: Buffer.from('value3'), teamId: 2 }],
+            ])
         })
 
         it('should emit a group-specific warning when a group message is too large', async () => {
-            const groupResults: GroupFlushResult[] = [
-                {
-                    messages: [{ output: GROUPS_OUTPUT, value: Buffer.from('group1') }],
-                    teamId: 1,
-                    groupTypeIndex: 0,
-                    groupKey: 'org-1',
-                },
-            ]
-
-            mockPersonsStore.flush.mockResolvedValue([])
-            mockGroupStore.flush.mockResolvedValue(groupResults)
+            mockPersonsStore.flush.mockResolvedValue(undefined)
+            mockGroupStore.flush.mockResolvedValue([groupResult('org-1', ['group1'])])
             jest.spyOn(mockOutputs, 'produce').mockRejectedValue(
                 new MessageSizeTooLarge('test', new Error('too large'))
             )
@@ -370,17 +207,8 @@ describe('flush-batch-stores-step', () => {
         })
 
         it('should propagate other Kafka produce errors', async () => {
-            const personMessages: FlushResult[] = [
-                {
-                    messages: [{ output: PERSONS_OUTPUT, value: Buffer.from('value1') }],
-                    teamId: 1,
-                    distinctId: 'user1',
-                    uuid: 'uuid1',
-                },
-            ]
-
-            mockPersonsStore.flush.mockResolvedValue(personMessages)
-            mockGroupStore.flush.mockResolvedValue([])
+            mockPersonsStore.flush.mockResolvedValue(undefined)
+            mockGroupStore.flush.mockResolvedValue([groupResult('org-1', ['group1'])])
             jest.spyOn(mockOutputs, 'produce').mockRejectedValue(new Error('Kafka connection failed'))
 
             const result = await step(makeInput())
@@ -400,14 +228,14 @@ describe('flush-batch-stores-step', () => {
         })
 
         it('should throw if group store flush fails', async () => {
-            mockPersonsStore.flush.mockResolvedValue([])
+            mockPersonsStore.flush.mockResolvedValue(undefined)
             mockGroupStore.flush.mockRejectedValue(new Error('Database connection failed'))
 
             await expect(step(makeInput())).rejects.toThrow('Database connection failed')
         })
 
         it('calls releaseBatch on both stores with the correct batchId after a successful flush', async () => {
-            mockPersonsStore.flush.mockResolvedValue([])
+            mockPersonsStore.flush.mockResolvedValue(undefined)
             mockGroupStore.flush.mockResolvedValue([])
 
             const input = makeInput()
@@ -428,33 +256,12 @@ describe('flush-batch-stores-step', () => {
             expect(mockGroupStore.releaseBatch).toHaveBeenCalledWith(input.batchId)
         })
 
-        it('should handle null values in messages', async () => {
-            const personMessages: FlushResult[] = [
-                {
-                    messages: [{ output: PERSONS_OUTPUT, value: null }],
-                    teamId: 1,
-                },
-            ]
-
-            mockPersonsStore.flush.mockResolvedValue(personMessages)
-            mockGroupStore.flush.mockResolvedValue([])
-            const produceSpy = jest.spyOn(mockOutputs, 'produce')
-
-            await step(makeInput())
-
-            expect(produceSpy).toHaveBeenCalledWith(PERSONS_OUTPUT, {
-                key: null,
-                value: null,
-                teamId: 1,
-            })
-        })
-
         it('flushes both stores in parallel', async () => {
             const callOrder: string[] = []
 
             mockPersonsStore.flush.mockImplementation(() => {
                 callOrder.push('persons.flush')
-                return Promise.resolve([])
+                return Promise.resolve()
             })
             mockGroupStore.flush.mockImplementation(() => {
                 callOrder.push('group.flush')
@@ -466,34 +273,8 @@ describe('flush-batch-stores-step', () => {
             expect(callOrder.sort()).toEqual(['group.flush', 'persons.flush'])
         })
 
-        it('should produce messages with correct Buffer conversion', async () => {
-            const personMessages: FlushResult[] = [
-                {
-                    messages: [
-                        {
-                            output: PERSONS_OUTPUT,
-                            value: Buffer.from('string-value'),
-                        },
-                    ],
-                    teamId: 1,
-                },
-            ]
-
-            mockPersonsStore.flush.mockResolvedValue(personMessages)
-            mockGroupStore.flush.mockResolvedValue([])
-            const produceSpy = jest.spyOn(mockOutputs, 'produce')
-
-            await step(makeInput())
-
-            expect(produceSpy).toHaveBeenCalledWith(PERSONS_OUTPUT, {
-                key: null,
-                value: Buffer.from('string-value'),
-                teamId: 1,
-            })
-        })
-
         it('should pass through elements and batchContext in the result', async () => {
-            mockPersonsStore.flush.mockResolvedValue([])
+            mockPersonsStore.flush.mockResolvedValue(undefined)
             mockGroupStore.flush.mockResolvedValue([])
 
             const input = makeInput(3)

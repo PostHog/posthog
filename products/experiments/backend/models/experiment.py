@@ -98,15 +98,7 @@ class ExperimentQuerySet[ExperimentT: "Experiment"](RootTeamQuerySet[ExperimentT
         return self.filter(feature_flag_id__in=feature_flag_ids)
 
     def not_deleted(self) -> Self:
-        """The rows that the experiments API still shows, which are the rows whose `deleted` is not true.
-
-        `deleted` is nullable, and `ExperimentService.filter_experiments_queryset` counts a NULL as not deleted, so
-        this excludes true instead of keeping false.
-        """
-        return self.exclude(deleted=True)
-
-    def deleted_is_false(self) -> Self:
-        """The rows whose `deleted` is false. Unlike `not_deleted`, this skips a row whose `deleted` is NULL."""
+        """The rows that the experiments API still shows, which are the rows whose `deleted` is false."""
         return self.filter(deleted=False)
 
 
@@ -185,7 +177,7 @@ class Experiment(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMixi
     # Whether archiving this experiment also auto-archived its linked feature flag,
     # so unarchiving only undoes an archive the experiment itself performed.
     feature_flag_auto_archived = models.BooleanField(default=False, db_default=False)
-    deleted = models.BooleanField(default=False, null=True)
+    deleted = models.BooleanField(default=False, db_default=False)
     type = models.CharField(max_length=40, choices=ExperimentType, null=True, blank=True, default="product")
     variants = models.JSONField(default=dict, null=True, blank=True)
 
@@ -505,10 +497,10 @@ def _live_experiments() -> ExperimentQuerySet["Experiment"]:
     """Single source of truth for the `has_experiment` predicate: a flag has a linked
     experiment iff a non-deleted Experiment row references it. The Rust flags service
     (rust/feature-flags/src/flags/feature_flag_list.rs) mirrors this in hand-written SQL,
-    so keep the two in lockstep. That SQL tests `deleted = false`, so this reads
-    `deleted_is_false` and not `not_deleted`.
+    so keep the two in lockstep. That SQL tests `deleted = false`, which is the predicate
+    of `not_deleted`.
     """
-    return Experiment.objects.deleted_is_false()
+    return Experiment.objects.not_deleted()
 
 
 def live_experiments_for_flag(feature_flag_id: int) -> ExperimentQuerySet["Experiment"]:
@@ -780,6 +772,12 @@ class ExperimentMetricsRecalculation(TeamScopedRootMixin, UUIDModel):
     class Trigger(models.TextChoices):
         MANUAL = "manual", "Manual"
         AGENT_MCP = "agent_mcp", "Agent (MCP)"
+        # Set by the view for a request that does not use a web session (personal API key, OAuth), so a
+        # client cannot pick a trigger that skips the manual rate limit.
+        API = "api", "API"
+        # Set by the view in place of API when such a request sends a window-reusing trigger, so a retry from an
+        # API client keeps the latest window and only failed or changed metrics recompute.
+        API_RETRY = "api_retry", "API Retry"
         COLD_RUN = "cold_run", "Cold Run"
         # The frontend refreshes results on page load when they stop more than its staleness threshold before the
         # window end, which is now for a running experiment and the end date for a stopped one. Advances the window to
@@ -815,8 +813,9 @@ class ExperimentMetricsRecalculation(TeamScopedRootMixin, UUIDModel):
     class RequestTrigger(models.TextChoices):
         """The subset of Trigger a client may send on POST. Each value must also exist on Trigger.
 
-        The rest are set server side: agent_mcp by the view from the client header, timeseries_sync and
-        scheduled by their workflows. auto_refresh and the deprecated values have no sender.
+        The rest are set server side: agent_mcp, api and api_retry by the view from the client header and the
+        authenticator, timeseries_sync and scheduled by their workflows. auto_refresh and the deprecated values
+        have no sender.
         """
 
         MANUAL = "manual", "Manual"

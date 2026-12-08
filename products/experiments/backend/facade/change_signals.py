@@ -39,8 +39,7 @@ def _change(experiment: Experiment, *, created: bool, deleted: bool) -> Experime
 # Both receivers use `send`, not `send_robust`, so a receiver error propagates out of `save()` or `delete()`, as an
 # error in a receiver of the model signal does.
 def _notify_experiment_saved(sender: Any, instance: Experiment, created: bool, **kwargs: Any) -> None:
-    # The column is nullable, and NULL reads as not deleted.
-    change = _change(instance, created=created, deleted=bool(instance.deleted))
+    change = _change(instance, created=created, deleted=instance.deleted)
     experiment_changed.send(sender=ExperimentChanged, change=change)
 
 

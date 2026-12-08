@@ -1,3 +1,5 @@
+import gzip
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -9,6 +11,7 @@ from requests import HTTPError
 
 from products.warehouse_sources.sources.sdk.testing import (
     DriveResult,
+    RecordedRequest,
     ScriptedResponse,
     SourceDriver,
     always,
@@ -17,6 +20,7 @@ from products.warehouse_sources.sources.sdk.testing import (
 )
 from products.warehouse_sources.sources.sendgrid._config import SendGridSourceConfig
 from products.warehouse_sources.sources.sendgrid.sendgrid import (
+    SendGridExportError,
     SendGridResumeConfig,
     _to_date_string,
     _to_epoch_seconds,
@@ -587,6 +591,175 @@ class TestActivityPagination:
 
         assert isinstance(result.raised, HTTPError)
         assert "403 Client Error: Forbidden for url: https://api.sendgrid.com/v3/messages" in str(result.raised)
+
+
+_EXPORT_ID = "0f3c2a77-1d2e-4b8a-9c4f-5e6d7a8b9c01"
+_EXPORT_PATH = "/v3/marketing/contacts/exports"
+_FILE_HOST = "https://contacts-export.example.com"
+
+
+def _contacts_csv(*rows: tuple[str, str, str]) -> bytes:
+    lines = ["EMAIL,FIRST_NAME,CONTACT_ID,CREATED_AT,Favourite Colour"]
+    lines += [f"{email},{first_name},{contact_id},2026-01-02T03:04:05Z,blue" for email, first_name, contact_id in rows]
+    return ("\n".join(lines) + "\n").encode()
+
+
+def _contact(email: str, first_name: str | None, contact_id: str) -> dict[str, Any]:
+    return {
+        "email": email,
+        "first_name": first_name,
+        "contact_id": contact_id,
+        "created_at": "2026-01-02T03:04:05Z",
+        "favourite_colour": "blue",
+    }
+
+
+def _export_status(status: str, **fields: Any) -> ScriptedResponse:
+    return ScriptedResponse(json={"id": _EXPORT_ID, "status": status, **fields})
+
+
+def _ready(*urls: str, contact_count: int | None = 3) -> ScriptedResponse:
+    return _export_status("ready", urls=list(urls), contact_count=contact_count)
+
+
+def _export_script(
+    job: ScriptedResponse, files: dict[str, bytes], created_id: str | None = _EXPORT_ID
+) -> Callable[[RecordedRequest], ScriptedResponse]:
+    table: dict[str, list[ScriptedResponse]] = {f"{_EXPORT_PATH}/{_EXPORT_ID}": [job]}
+    if created_id is not None:
+        table[_EXPORT_PATH] = [ScriptedResponse(status=202, json={"id": created_id, "_metadata": {}})]
+    table.update({path: [ScriptedResponse(body=body)] for path, body in files.items()})
+    return route(table)
+
+
+class TestContactsExport:
+    @pytest.mark.parametrize("second_file_has_header", [True, False])
+    def test_exports_polls_and_streams_every_file(self, second_file_has_header: bool) -> None:
+        second_file = _contacts_csv(("c@example.com", "Cy", "c3"))
+        if not second_file_has_header:
+            second_file = second_file.split(b"\n", 1)[1]
+        script = route(
+            {
+                f"{_EXPORT_PATH}/{_EXPORT_ID}": [
+                    _export_status("pending"),
+                    _ready(f"{_FILE_HOST}/2", f"{_FILE_HOST}/1"),
+                ],
+                _EXPORT_PATH: [ScriptedResponse(status=202, json={"id": _EXPORT_ID, "_metadata": {}})],
+                "/1": [
+                    ScriptedResponse(
+                        body=gzip.compress(_contacts_csv(("a@example.com", "Ann", "c1"), ("b@example.com", "", "c2")))
+                    )
+                ],
+                "/2": [ScriptedResponse(body=second_file)],
+            }
+        )
+
+        result = _run("contacts", script)
+
+        assert result.raised is None
+        # Files are read in path order, whether or not the host gzips them or repeats the header,
+        # and empty cells become nulls.
+        assert result.rows == [
+            _contact("a@example.com", "Ann", "c1"),
+            _contact("b@example.com", None, "c2"),
+            _contact("c@example.com", "Cy", "c3"),
+        ]
+        create = result.requests[0]
+        assert (create.method, create.path) == ("POST", _EXPORT_PATH)
+        assert create.json()["file_type"] == "csv"
+        # Without this SendGrid emails the account owner on every sync.
+        assert create.json()["notifications"] == {"email": False}
+        downloads = [request for request in result.requests if request.path in ("/1", "/2")]
+        assert len(downloads) == 2
+        # The file sits on a pre-signed URL, so the API key must not travel to that host.
+        assert all("authorization" not in request.headers for request in downloads)
+        # The job is committed before any row, so a retry reads the same export instead of starting another.
+        assert result.committed_states[0] == SendGridResumeConfig(export_id=_EXPORT_ID)
+        assert result.saved_states[-1] == SendGridResumeConfig(export_id=_EXPORT_ID, export_rows_done=3)
+
+    def test_resume_reads_the_saved_export_and_skips_written_rows(self) -> None:
+        script = _export_script(
+            _ready(f"{_FILE_HOST}/1", contact_count=2),
+            {"/1": _contacts_csv(("a@example.com", "Ann", "c1"), ("b@example.com", "Bo", "c2"))},
+            created_id=None,
+        )
+
+        result = _run("contacts", script, SendGridResumeConfig(export_id=_EXPORT_ID, export_rows_done=1))
+
+        assert result.raised is None
+        assert result.rows == [_contact("b@example.com", "Bo", "c2")]
+        assert all(request.method == "GET" for request in result.requests)
+
+    @pytest.mark.parametrize(
+        ("job", "file_status"),
+        [
+            (ScriptedResponse(status=404, json={"errors": [{"message": "export not found"}]}), None),
+            (_export_status("failure", message="export failed"), None),
+            (_export_status("ready", urls=[f"{_FILE_HOST}/1"], expires_at="2000-01-01T00:00:00Z"), None),
+            (_export_status("ready", urls=[]), None),
+            (_ready(f"{_FILE_HOST}/1"), 403),
+            # The file holds 2 contacts, but SendGrid counts 3.
+            (_ready(f"{_FILE_HOST}/1"), 200),
+        ],
+    )
+    def test_unusable_export_drops_the_saved_state(self, job: ScriptedResponse, file_status: int | None) -> None:
+        files = {}
+        if file_status is not None:
+            body = _contacts_csv(("a@example.com", "Ann", "c1"), ("b@example.com", "Bo", "c2"))
+            files["/1"] = [ScriptedResponse(status=file_status, body=body if file_status == 200 else b"expired")]
+        script = route({f"{_EXPORT_PATH}/{_EXPORT_ID}": [job], **files})
+
+        result = _run("contacts", script, SendGridResumeConfig(export_id=_EXPORT_ID, export_rows_done=1))
+
+        # A resumed attempt appends, so rows of a new export would sit next to rows already loaded
+        # from this one. With the state gone, the next attempt replaces the table.
+        assert isinstance(result.raised, SendGridExportError)
+        assert "next attempt starts a new export" in str(result.raised)
+        assert result.final_state is None
+        # The last batch waits for the count check, so a short export never completes the sync.
+        assert result.rows == []
+        assert all(request.method == "GET" for request in result.requests)
+
+    def test_account_without_contacts_syncs_nothing(self) -> None:
+        script = _export_script(_export_status("ready", urls=[], contact_count=0), {})
+
+        result = _run("contacts", script)
+
+        assert result.raised is None
+        assert result.rows == []
+
+    @pytest.mark.parametrize(
+        ("job", "file_body", "message"),
+        [
+            (_export_status("ready", urls=["http://contacts-export.example.com/1"]), None, "not HTTPS"),
+            (_ready(f"{_FILE_HOST}/1"), b"EMAIL,FIRST_NAME\na@example.com,Ann\n", "no CONTACT_ID column"),
+            (_ready(f"{_FILE_HOST}/1"), b"EMAIL,CONTACT_ID\na@example.com,\n", "without a contact_id"),
+            (_ready(f"{_FILE_HOST}/1"), b"EMAIL,CONTACT_ID\na@example.com,c1,extra\n", "has 3 values"),
+        ],
+    )
+    def test_unreadable_export_fails_loudly(self, job: ScriptedResponse, file_body: bytes | None, message: str) -> None:
+        script = _export_script(job, {"/1": file_body} if file_body is not None else {})
+
+        result = _run("contacts", script)
+
+        assert isinstance(result.raised, SendGridExportError)
+        assert message in str(result.raised)
+        assert result.rows == []
+
+    def test_403_on_export_creation_matches_the_non_retryable_key(self) -> None:
+        result = _run("contacts", [ScriptedResponse(status=403, json={"errors": [{"message": "access forbidden"}]})])
+
+        assert isinstance(result.raised, HTTPError)
+        assert "403 Client Error: Forbidden for url: https://api.sendgrid.com/v3/marketing/contacts/exports" in str(
+            result.raised
+        )
+
+    def test_contacts_probe_lists_exports_instead_of_starting_one(self) -> None:
+        with scripted_network(always(ScriptedResponse(status=403, json={}))) as network:
+            permissions = get_endpoint_permissions("k", ["contacts"])
+
+        assert [(request.method, request.path) for request in network.requests_log] == [("GET", _EXPORT_PATH)]
+        assert permissions["contacts"] is not None
 
 
 class TestGetEndpointPermissions:

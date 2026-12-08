@@ -1,7 +1,9 @@
 import { prettifyScoutSkillName } from '@posthog/agent-contracts/scout-names'
 
+import type { ABTestSplit } from '../../steps/abTestSplitsLogic'
 import { parseDelayExpression, parseDelayOffset } from '../../steps/stepDelayLogic'
 import type { HogFlowAction, HogFlowEdge } from '../../types'
+import { abTestArmLabel } from '../../workflowBranches'
 import {
     ActionOf,
     asRecord,
@@ -52,7 +54,7 @@ export type StepPresentation =
     | { kind: 'ticket-message'; message?: string; isNote: boolean }
     | { kind: 'ticket-update'; status?: string; priority?: string; tags: string[] }
     | { kind: 'person'; properties: [key: string, value: string][] }
-    | { kind: 'branch'; split: 'condition' | 'random'; key?: string; paths: BranchPath[] }
+    | { kind: 'branch'; split: 'condition' | 'random' | 'ab'; key?: string; paths: BranchPath[] }
     | { kind: 'wait'; wait: WaitPresentation }
     | { kind: 'window'; window: TimeWindowPresentation }
     | { kind: 'fields' }
@@ -96,6 +98,42 @@ function conditionalSplit(action: ActionOf<'conditional_branch'>): StepPresentat
             })),
             { name: 'No match', rule: 'Everyone else', edge: { type: 'continue' } },
         ],
+    }
+}
+
+const AB_TEST_VARIANTS = ['control', 'test']
+
+function publishedShareRule(share: number | undefined): string {
+    if (share === undefined) {
+        return 'Split set in the experiment'
+    }
+    return share === 100 ? 'Shipped to everyone' : share === 0 ? 'No new people' : `${share}% of people`
+}
+
+function abTestSplit(action: ActionOf<'ab_test'>, split?: ABTestSplit): StepPresentation {
+    if ('experiment_id' in action.config) {
+        return {
+            kind: 'branch',
+            split: 'ab',
+            paths: AB_TEST_VARIANTS.map((variant, index) => ({
+                name: abTestArmLabel(action, index),
+                rule: publishedShareRule(split?.[variant]),
+                edge: branchEdge(index),
+                share: split?.[variant],
+            })),
+        }
+    }
+    const { arms } = action.config
+    return {
+        kind: 'branch',
+        split: 'ab',
+        paths: arms.map((arm, index) => ({
+            name: abTestArmLabel(action, index),
+            rule:
+                index === 1 && arms[1].holdout ? `${arm.weight}% of people, sent nothing` : `${arm.weight}% of people`,
+            edge: branchEdge(index),
+            share: arm.weight,
+        })),
     }
 }
 
@@ -286,12 +324,14 @@ function functionPresentation(action: HogFlowAction): StepPresentation {
 }
 
 /** What a step does, read once from its config, so its caption, its facts and its preview tell the same story. */
-export function stepPresentation(action: HogFlowAction): StepPresentation {
+export function stepPresentation(action: HogFlowAction, split?: ABTestSplit): StepPresentation {
     switch (action.type) {
         case 'conditional_branch':
             return conditionalSplit(action)
         case 'random_cohort_branch':
             return randomSplit(action)
+        case 'ab_test':
+            return abTestSplit(action, split)
         case 'delay':
             return { kind: 'wait', wait: delayWait(action) }
         case 'wait_until_condition':

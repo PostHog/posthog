@@ -2,6 +2,7 @@ import { Meta, StoryObj } from '@storybook/react'
 import { useActions } from 'kea'
 
 import discussionsJson from 'lib/components/Comments/__mocks__/discussions.json'
+import { linkedSlackThread } from 'lib/components/Comments/__mocks__/linkedSlackThread'
 import { CommentsLogicProps, commentsLogic } from 'lib/components/Comments/commentsLogic'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
@@ -59,5 +60,14 @@ export const NoComments: Story = {
     parameters: {
         testOptions: { snapshotBrowsers: [], waitForSelector: 'text=No comments yet' },
         msw: { mocks: { get: { '/api/projects/:team_id/comments': { next: null, previous: null, results: [] } } } },
+    },
+}
+
+// Linked from Slack, its earlier replies still on their way. The composer offers to link another thread, and the
+// opening comment's menu offers to unlink this one.
+export const LinkedSlackThread: Story = {
+    parameters: {
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DISCUSSIONS_SLACK_SYNC],
+        msw: { mocks: { get: { '/api/projects/:team_id/comments': linkedSlackThread('pending') } } },
     },
 }

@@ -73,6 +73,7 @@ def _evaluation_meta(evaluation: Evaluation) -> EvaluationMeta:
         created_by=(" ".join(filter(None, [creator.first_name, creator.last_name])) or creator.email)
         if creator
         else None,
+        created_at=evaluation.created_at,
         kind=kind,
         scale=scale,
         score_step=score_step,

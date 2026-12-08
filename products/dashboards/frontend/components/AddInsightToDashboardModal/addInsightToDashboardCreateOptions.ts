@@ -67,7 +67,7 @@ export function addInsightToDashboardCreateOptions({
             dataAttr: `create-${type.toLowerCase()}`,
         }))
 
-    if (featureFlags[FEATURE_FLAGS.METRICS] && featureFlags[FEATURE_FLAGS.METRICS_INSIGHT_BUILDER]) {
+    if (featureFlags[FEATURE_FLAGS.METRICS_INSIGHT_BUILDER]) {
         moreCreate.push({
             type: InsightType.METRICS,
             label: QUERY_TYPES_METADATA[NodeKind.MetricsQuery].name,

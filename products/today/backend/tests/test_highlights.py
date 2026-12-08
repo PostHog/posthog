@@ -26,23 +26,21 @@ from posthog.constants import AvailableFeature
 from posthog.models import Team, User
 
 from products.access_control.backend.facade.testing import create_access_control
-from products.today.backend.facade import contracts
-from products.today.backend.facade.contracts import (
+from products.highlights.backend.facade import contracts as highlight_contracts
+from products.highlights.backend.facade.contracts import (
     HighlightCandidate,
     HighlightContext,
     HighlightFindings,
     HighlightSource,
 )
-from products.today.backend.facade.enums import (
+from products.highlights.backend.facade.enums import (
     HighlightInterval,
     HighlightLabel,
     HighlightMetricReason,
-    HighlightPinStatus,
-    HighlightPriority,
-    HighlightsStatus,
     HighlightUnit,
-    PulseSlotStatus,
 )
+from products.today.backend.facade import contracts
+from products.today.backend.facade.enums import HighlightPinStatus, HighlightPriority, HighlightsStatus, PulseSlotStatus
 from products.today.backend.logic import highlight_registry, highlight_types, highlights, pulse_pins
 from products.today.backend.logic.highlight_types import Context
 from products.today.backend.logic.highlights import MAX_ITEMS, rank
@@ -76,8 +74,8 @@ def candidate(
     )
 
 
-def metric(key: str) -> contracts.HighlightMetric:
-    return contracts.HighlightMetric(
+def metric(key: str) -> highlight_contracts.HighlightMetric:
+    return highlight_contracts.HighlightMetric(
         key=key, name=key, value=1.0, unit=HighlightUnit.EVENTS, change_pct=None, series=[1.0]
     )
 
@@ -787,7 +785,7 @@ class TestProgressiveHighlights(BaseTest):
     def test_fallback_numbers_are_chosen_before_the_candidate_limit(
         self, _name: str, own: list[str], key_metric_count: int, expected: list[str]
     ) -> None:
-        def numbers(keys: list[str], reason: HighlightMetricReason) -> tuple[contracts.HighlightMetric, ...]:
+        def numbers(keys: list[str], reason: HighlightMetricReason) -> tuple[highlight_contracts.HighlightMetric, ...]:
             return tuple(replace(metric(key), reason=reason) for key in keys)
 
         sources = (

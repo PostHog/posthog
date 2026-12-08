@@ -21,7 +21,7 @@ PREVIEW_CHARACTERS = 200
 
 class ConvertNotebooksForm(forms.Form):
     team_id = forms.IntegerField(
-        label="Team ID", required=False, min_value=1, help_text="Leave empty to convert notebooks of every team."
+        label="Project ID", required=False, min_value=1, help_text="Leave empty to convert notebooks of every project."
     )
     batch_size = forms.IntegerField(
         initial=DEFAULT_BATCH_SIZE,
@@ -33,7 +33,7 @@ class ConvertNotebooksForm(forms.Form):
 
 
 def _scope(team_id: int | None) -> str:
-    return f"team {team_id}" if team_id is not None else "all teams"
+    return f"project {team_id}" if team_id is not None else "all projects"
 
 
 def _migrate(request: HttpRequest, form: forms.Form, dry_run: bool) -> MarkdownNotebookMigrationResult:
@@ -135,7 +135,7 @@ class NotebookMarkdownMigrationTool(ConsoleTool):
         try:
             stats = api.get_markdown_notebook_migration_stats(team_id)
         except ValueError as error:
-            return Page(blocks=(Notice(text=f"{error}.", link_text="All teams", href=TOOL_URL),))
+            return Page(blocks=(Notice(text=f"{error}.", link_text="All projects", href=TOOL_URL),))
 
         notice = (
             "Converts rich notebooks to the markdown notebook format. Each converted notebook gets a new version, "
@@ -144,7 +144,7 @@ class NotebookMarkdownMigrationTool(ConsoleTool):
         )
         return Page(
             blocks=(
-                Notice(text=notice, link_text="All teams", href=TOOL_URL)
+                Notice(text=notice, link_text="All projects", href=TOOL_URL)
                 if team_id is not None
                 else Notice(text=notice),
                 Table(

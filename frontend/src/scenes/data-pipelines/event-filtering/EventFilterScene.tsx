@@ -41,6 +41,7 @@ export function EventFilterScene(): JSX.Element {
     const { setFilterFormValue, submitFilterForm, updateTreeNode } = useActions(eventFilterLogic)
     const [activeId, setActiveId] = useState<string | null>(null)
     const [showExpression, setShowExpression] = useState(false)
+    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
     const nodeIds = useRef(new NodeIdMap()).current
 
     // Build nid → path index on every render (also assigns IDs to new nodes)

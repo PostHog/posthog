@@ -20,14 +20,16 @@ export function CopyMessageButton({ text, messageRole }: CopyMessageButtonProps)
     const pending = useRef(false)
     const [feedback, setFeedback] = useState<{
         text: string
-        status: 'copying' | 'copied' | 'error'
+        status: 'copying' | 'recopying' | 'copied' | 'error'
     } | null>(null)
     const status = feedback?.text === text ? feedback.status : undefined
+    const isCopying = status === 'copying' || status === 'recopying'
+    const showCheck = status === 'copied' || status === 'recopying'
 
     const copy = async (): Promise<void> => {
         if (pending.current) return
         pending.current = true
-        setFeedback({ text, status: 'copying' })
+        setFeedback({ text, status: showCheck ? 'recopying' : 'copying' })
         const properties = { message_role: messageRole, text_length: text.length, client_surface: 'mobile' }
         track('mobile_chat_message_copy_pressed', properties)
         try {
@@ -48,17 +50,17 @@ export function CopyMessageButton({ text, messageRole }: CopyMessageButtonProps)
         <View style={styles.actions}>
             <Pressable44
                 onPress={() => void copy()}
-                disabled={status === 'copying'}
-                accessibilityLabel={status === 'copied' ? 'Message copied' : 'Copy message text'}
+                disabled={isCopying}
+                accessibilityLabel={showCheck ? 'Message copied' : 'Copy message text'}
                 accessibilityLiveRegion="polite"
-                accessibilityState={{ busy: status === 'copying', disabled: status === 'copying' }}
+                accessibilityState={{ busy: isCopying, disabled: isCopying }}
                 pressedBackground={colors.pressed}
                 style={styles.button}
                 testID="chat-copy-message"
             >
                 {status === 'copying' ? (
                     <ActivityIndicator size="small" color={colors.secondary} />
-                ) : status === 'copied' ? (
+                ) : showCheck ? (
                     <CheckIcon size={iconSizes.small} color={colors.secondary} />
                 ) : (
                     <CopyIcon size={iconSizes.small} color={colors.secondary} />

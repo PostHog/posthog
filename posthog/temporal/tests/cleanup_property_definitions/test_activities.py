@@ -2,6 +2,8 @@
 
 import pytest
 
+from django.db import connection
+
 from asgiref.sync import sync_to_async
 from parameterized import parameterized_class
 
@@ -142,6 +144,44 @@ class TestDeletePropertyDefinitionsFromPostgres:
             ).exists()
 
         assert await verify_other_remains()
+
+    @pytest.mark.asyncio
+    async def test_deletes_the_retained_ee_rows_of_the_deleted_definitions(self):
+        @sync_to_async
+        def create_and_plant() -> tuple[str, str]:
+            deleted = create_property_definition(self.team, f"{self.prefix}_temp_prop", self.property_type)
+            kept = create_property_definition(self.team, f"{self.prefix}_kept_prop", self.property_type)
+            with connection.cursor() as cursor:
+                for definition in (deleted, kept):
+                    cursor.execute(
+                        "INSERT INTO ee_enterprisepropertydefinition (propertydefinition_ptr_id, description, updated_at, verified) "
+                        "VALUES (%s, 'old', now(), false)",
+                        [definition.pk],
+                    )
+            return str(deleted.pk), str(kept.pk)
+
+        deleted_id, kept_id = await create_and_plant()
+
+        await self.activity_environment.run(
+            delete_property_definitions_from_postgres,
+            DeletePostgresPropertyDefinitionsInput(
+                team_id=self.team.id,
+                pattern=f"^{self.prefix}_temp_.*",
+                property_type=self.property_type,
+            ),
+        )
+
+        @sync_to_async
+        def retained_ids() -> set[str]:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT propertydefinition_ptr_id::text FROM ee_enterprisepropertydefinition "
+                    "WHERE propertydefinition_ptr_id = ANY(%s::uuid[])",
+                    [[deleted_id, kept_id]],
+                )
+                return {row[0] for row in cursor.fetchall()}
+
+        assert await retained_ids() == {kept_id}
 
     @pytest.mark.asyncio
     async def test_returns_zero_when_no_matches(self):

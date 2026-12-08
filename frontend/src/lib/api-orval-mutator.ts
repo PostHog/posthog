@@ -26,7 +26,8 @@ export const apiMutator = async <T>(url: string, options: RequestInit & { method
 
     switch (method) {
         case 'GET':
-            return api.get(url, apiOptions)
+            // Generated clients for endpoints that serve files expect a Blob, not parsed JSON.
+            return api.get(url, { ...apiOptions, blobForBinaryResponse: true })
         case 'POST':
             return api.create(url, data, apiOptions)
         case 'PUT':

@@ -1,3 +1,4 @@
+import type { EvaluatedFlags } from '@/lib/posthog/flags'
 import { TOOL_MAP } from '@/tools'
 import { GENERATED_TOOL_MAP } from '@/tools/generated'
 import { mergeToolFactories } from '@/tools/mergeToolFactories'
@@ -12,6 +13,7 @@ export interface CatalogTools {
 
 interface CliToolOptions {
     aiConsentGiven?: boolean | undefined
+    featureFlags?: EvaluatedFlags | undefined
     catalog?: CatalogTools
 }
 
@@ -38,6 +40,7 @@ export function getCliTools(options: CliToolOptions = {}): Tool<ZodObjectAny>[] 
     })
     const names = getToolsForFeatures({
         aiConsentGiven: options.aiConsentGiven,
+        featureFlags: options.featureFlags,
         ...(catalog ? { definitions: catalog.definitions } : {}),
     })
 

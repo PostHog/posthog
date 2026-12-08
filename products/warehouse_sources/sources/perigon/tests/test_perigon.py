@@ -102,6 +102,15 @@ class TestEndpointRequests:
         for name, value in config.extra_params.items():
             assert request.param(name) == value
 
+    @parameterized.expand([("source_groups",), ("watchlists",)])
+    def test_org_collections_send_required_sort_params(self, endpoint: str) -> None:
+        # These list endpoints reject a request without sortBy and sortOrder.
+        result = _driver().run(endpoint, [ScriptedResponse(json={"data": [{"id": 1}]})])
+
+        assert result.raised is None
+        assert result.requests[0].param("sortBy") == "id"
+        assert result.requests[0].param("sortOrder") == "asc"
+
     def test_unpaginated_endpoint_makes_one_request_for_a_large_response(self) -> None:
         # The stats endpoint returns every bucket at once; asking for a second page would
         # load the same buckets again as duplicate rows.

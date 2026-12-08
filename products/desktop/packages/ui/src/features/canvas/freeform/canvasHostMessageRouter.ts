@@ -21,7 +21,7 @@ const MAX_QUEUED_CONNECTOR_REQUESTS = 32;
 const MAX_DATA_REQUEST_BYTES = 64 * 1024;
 // ClickHouse stops a query at 60s. A cold-cache read needs that time plus the
 // API queue and the round trip, or it fails here and then loads from cache on
-// the next open. The artifact runtime's own timer in canvas_builder/build.mjs
+// the next open. The artifact runtime's own timer in canvas_builder/runtime.mjs
 // must stay longer than this.
 const DATA_REQUEST_TIMEOUT_MS = 90_000;
 // A request waits here before its DATA_REQUEST_TIMEOUT_MS starts, so the wait

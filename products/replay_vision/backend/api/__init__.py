@@ -1,4 +1,5 @@
 from products.replay_vision.backend.api.backfills import ReplayScannerBackfillViewSet
+from products.replay_vision.backend.api.breakdown import ReplayScannerBreakdownViewSet
 from products.replay_vision.backend.api.clusters import VisionGroupViewSet, VisionThemeViewSet
 from products.replay_vision.backend.api.observation_requests import ObservationRequestViewSet
 from products.replay_vision.backend.api.observations import ReplayObservationViewSet, SessionReplayObservationViewSet
@@ -16,6 +17,7 @@ __all__ = [
     "ReplayScannerViewSet",
     "ScannerScoutReportViewSet",
     "ScannerScoutViewSet",
+    "ReplayScannerBreakdownViewSet",
     "ReplayScannerVariantsViewSet",
     "SessionReplayObservationViewSet",
     "VisionAlertViewSet",

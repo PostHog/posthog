@@ -173,7 +173,7 @@ USAGE_REPORT_PAGE_BUCKETS = 7
 # A run with no watermark walks all history from DEFAULT_STARTING_AT, and for most organizations
 # the early pages are empty. An empty page cannot overflow, so that walk starts at the `1d` maximum,
 # which cuts its request count about four times. The walk drops to USAGE_REPORT_PAGE_BUCKETS at the
-# first page that the API rejects.
+# first page that the API rejects, and returns to this size when it narrows the group_by.
 USAGE_REPORT_HISTORY_PAGE_BUCKETS = 31
 
 # One day of restated buckets is re-pulled on every incremental run. Anthropic notes usage/cost data

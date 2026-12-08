@@ -39,4 +39,14 @@ describe('BarList', () => {
 
         expect(tooltip.seriesData[0].series.meta).toEqual({ id: 'b' })
     })
+
+    it('hands a clicked bar its own row, skipping excluded rows', async () => {
+        const onRowClick = jest.fn()
+        const { chart } = renderChart(<BarList series={ROWS} theme={THEME} onRowClick={onRowClick} />)
+
+        await waitForChartTooltip(3000, () => fireEvent.mouseMove(chart.element, INSIDE_B))
+        fireEvent.click(chart.element, INSIDE_B)
+
+        expect(onRowClick).toHaveBeenCalledWith(expect.objectContaining({ key: 'b' }))
+    })
 })

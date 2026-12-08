@@ -273,7 +273,7 @@ pub async fn flags_definitions(
     );
     info!(
         method = %method,
-        token = ?params.token.as_deref().map(loggable_token),
+        token_hint = ?params.token.as_deref().map(loggable_token),
         requests_v2,
         sdk_name = user_agent.sdk_name,
         sdk_version = user_agent
