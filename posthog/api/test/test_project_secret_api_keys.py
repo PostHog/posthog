@@ -26,18 +26,17 @@ from posthog.models.utils import (
     generate_random_token_secret,
     hash_key_value,
 )
+from posthog.test.api_keys import reauth_for_key_issue
 from posthog.test.id_jag import id_jag_access_token
 
 from products.access_control.backend.models.access_control import AccessControl
 
 
-def _reauth(client) -> None:
-    session = client.session
-    session[settings.SESSION_LAST_REAUTH_AT_KEY] = session[settings.SESSION_LAST_REAUTH_AT_KEY] + 1
-    session.save()
-
-
 class TestProjectSecretAPIKeysAPIMember(APIBaseTest):
+    def setUp(self):
+        super().setUp()
+        reauth_for_key_issue(self.client)
+
     def test_create_forbidden(self):
         response = self.client.post(
             f"/api/projects/{self.team.id}/project_secret_api_keys",
@@ -147,7 +146,7 @@ class TestProjectSecretAPIKeysAPIMember(APIBaseTest):
             team=self.team, label="Existing key", scopes=["endpoint:read"], secure_value="original"
         )
         key_url = f"{url}{key.id}/"
-        _reauth(self.client)
+        reauth_for_key_issue(self.client)
         update = self.client.patch(key_url, {"scopes": [scope]})
         assert update.status_code == (200 if allowed else 403), update.data
         key.refresh_from_db()
@@ -155,7 +154,7 @@ class TestProjectSecretAPIKeysAPIMember(APIBaseTest):
             assert key.scopes == ["endpoint:read"]
             key.scopes = [scope]
             key.save(update_fields=["scopes"])
-        _reauth(self.client)
+        reauth_for_key_issue(self.client)
         roll = self.client.post(f"{key_url}roll/")
         assert roll.status_code == (200 if allowed else 403), roll.data
         key.refresh_from_db()
@@ -165,6 +164,7 @@ class TestProjectSecretAPIKeysAPIMember(APIBaseTest):
 class TestProjectSecretAPIKeysAPI(APIBaseTest):
     def setUp(self):
         super().setUp()
+        reauth_for_key_issue(self.client)
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
@@ -213,6 +213,22 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         assert list(ProjectSecretAPIKey.objects.filter(team=self.team).values_list("secure_value", flat=True)) == [
             "sha256$existing"
         ]
+
+    def test_fresh_login_still_needs_a_reauth_to_issue_a_key(self):
+        session = self.client.session
+        del session[settings.SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY]
+        session.save()
+        url = f"/api/projects/{self.team.id}/project_secret_api_keys/"
+
+        refused = self.client.post(url, {"label": "first try", "scopes": ["endpoint:read"]})
+        session = self.client.session
+        session[settings.SESSION_LAST_REAUTH_AT_KEY] = session[settings.SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY] + 1
+        session.save()
+        retried = self.client.post(url, {"label": "first try", "scopes": ["endpoint:read"]})
+
+        assert refused.status_code == 403, refused.content
+        assert refused.json()["code"] == "sensitive_action_required_reauth"
+        assert retried.status_code == 201, retried.content
 
     @parameterized.expand(
         [
@@ -324,7 +340,7 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
                 f"/api/projects/{self.team.id}/project_secret_api_keys",
                 {"label": i, "scopes": ["endpoint:read"]},
             )
-            _reauth(self.client)
+            reauth_for_key_issue(self.client)
         response = self.client.post(
             f"/api/projects/{self.team.id}/project_secret_api_keys",
             {"label": "not the one", "scopes": ["endpoint:read"]},
@@ -503,7 +519,7 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
             f"/api/projects/{self.team.id}/project_secret_api_keys/{key.id}",
             {"label": "renamed", "scopes": ["llm_gateway:read", "endpoint:read"]},
         )
-        _reauth(self.client)
+        reauth_for_key_issue(self.client)
         other = self.client.post(
             f"/api/projects/{self.team.id}/project_secret_api_keys",
             {"label": "my key", "scopes": ["endpoint:read"]},
@@ -570,7 +586,7 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         original_secure_value = ProjectSecretAPIKey.objects.get(id=key_id).secure_value
         assert original_secure_value is not None
         assert data["ai_credential"] == ai_credential_value(original_secure_value)
-        _reauth(self.client)
+        reauth_for_key_issue(self.client)
 
         response = self.client.post(f"/api/projects/{self.team.id}/project_secret_api_keys/{key_id}/roll")
         assert response.status_code == 200
@@ -630,7 +646,7 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
             f"/api/projects/{self.team.id}/project_secret_api_keys",
             {"label": "unique-name", "scopes": ["endpoint:read"]},
         )
-        _reauth(self.client)
+        reauth_for_key_issue(self.client)
         response = self.client.post(
             f"/api/projects/{self.team.id}/project_secret_api_keys",
             {"label": "unique-name", "scopes": ["endpoint:read"]},
@@ -708,7 +724,7 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         )
         key_id = response.json()["id"]
         credential_before_roll = response.json()["ai_credential"]
-        _reauth(self.client)
+        reauth_for_key_issue(self.client)
 
         roll_response = self.client.post(f"/api/projects/{self.team.id}/project_secret_api_keys/{key_id}/roll")
 

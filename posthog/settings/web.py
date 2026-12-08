@@ -453,6 +453,9 @@ GROWTH_RESCORE_WEBHOOK_SECRET: str = get_from_env("GROWTH_RESCORE_WEBHOOK_SECRET
 # one source of truth, like SESSION_COOKIE_CREATED_AT_KEY above.
 SESSION_STEP_UP_REQUIRED_KEY = get_from_env("SESSION_STEP_UP_REQUIRED_KEY", "step_up_required")
 SESSION_LAST_REAUTH_AT_KEY = get_from_env("SESSION_LAST_REAUTH_AT_KEY", "last_reauth_at")
+SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY = get_from_env(
+    "SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY", "project_secret_api_key_reauth_requested_at"
+)
 
 # Impossible-travel risk thresholds (see posthog/session/risk.py). Tunable without a code change.
 RISK_DISTANCE_FLOOR_KM = get_from_env("RISK_DISTANCE_FLOOR_KM", 500.0, type_cast=float)

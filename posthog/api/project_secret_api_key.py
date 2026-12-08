@@ -1,3 +1,4 @@
+import time
 from collections.abc import Iterable
 from typing import Any, cast
 
@@ -120,21 +121,22 @@ TOKEN_CANNOT_ISSUE_GATEWAY_KEYS = (
 )
 
 
-SESSION_KEY_ISSUED_AT_REAUTH_KEY = "project_secret_api_key_issued_at_reauth"
-
-
-def _session_reauth_is_unspent(request: Request) -> bool:
-    if not reauth_is_fresh(request.session):
+def _session_reauthed_for_key_issue(request: Request) -> bool:
+    requested_at = request.session.get(settings.SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY)
+    if requested_at is None:
         return False
     last_reauth_at = request.session.get(settings.SESSION_LAST_REAUTH_AT_KEY)
-    return request.session.get(SESSION_KEY_ISSUED_AT_REAUTH_KEY) != last_reauth_at
+    if last_reauth_at is None:
+        return False
+    return last_reauth_at > requested_at and reauth_is_fresh(request.session)
 
 
 def _enforce_caller_may_issue_key(request: Request, scopes: Iterable[str]) -> None:
     if is_impersonated(request):
         raise PermissionDenied(IMPERSONATION_CANNOT_ISSUE_KEYS)
     if isinstance(request.successful_authenticator, SessionAuthentication):
-        if not _session_reauth_is_unspent(request):
+        if not _session_reauthed_for_key_issue(request):
+            request.session[settings.SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY] = time.time()
             raise PermissionDenied(STALE_SESSION_CANNOT_ISSUE_KEYS, code="sensitive_action_required_reauth")
     elif "llm_gateway:read" in scopes:
         raise PermissionDenied(TOKEN_CANNOT_ISSUE_GATEWAY_KEYS)
@@ -142,9 +144,8 @@ def _enforce_caller_may_issue_key(request: Request, scopes: Iterable[str]) -> No
 
 def _spend_session_reauth(request: Request) -> None:
     if isinstance(request.successful_authenticator, SessionAuthentication):
-        last_reauth_at = request.session.get(settings.SESSION_LAST_REAUTH_AT_KEY)
-        assert last_reauth_at is not None
-        request.session[SESSION_KEY_ISSUED_AT_REAUTH_KEY] = last_reauth_at
+        assert _session_reauthed_for_key_issue(request)
+        del request.session[settings.SESSION_KEY_ISSUE_REAUTH_REQUESTED_AT_KEY]
 
 
 def _enforce_caller_may_grant_scopes(request: Request, view: "ProjectSecretAPIKeyViewSet", scopes: list[str]) -> None:

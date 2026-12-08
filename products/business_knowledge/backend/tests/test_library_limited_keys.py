@@ -12,6 +12,7 @@ from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
 from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
+from posthog.test.api_keys import reauth_for_key_issue
 from posthog.test.id_jag import id_jag_access_token
 
 from products.business_knowledge.backend import libraries, logic
@@ -170,6 +171,7 @@ class TestLibraryLimitedKeys(APIBaseTest):
         assert not KnowledgeKeyLibrary.objects.unscoped().filter(key_id=key.pk).exists()
 
     def _create_key(self, library_id: Any, label: str = "Docs agent") -> Any:
+        reauth_for_key_issue(self.client)
         return self.client.post(
             f"{self.base}/keys/", {"label": label, "library_id": library_id and str(library_id)}, format="json"
         )
