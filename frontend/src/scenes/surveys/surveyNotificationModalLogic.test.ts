@@ -18,6 +18,7 @@ import {
     alignGlobalsWithNotificationFilter,
     buildLastSurveyResponseQuery,
     buildTemplateGlobals,
+    buildWebhookBodyTemplate,
     getDefaultSurveyMessage,
     mergeResponseFiltersIntoExistingFilters,
     remapSurveyResponseProperties,
@@ -40,6 +41,17 @@ describe('surveyNotificationModalLogic', () => {
 
 *Responses*
 - What can we improve?: {event.properties['$survey_response_question-1']}`)
+    })
+
+    it.each([
+        ['a brace', 'Rate {product} from 1-5', 'Rate \\{product} from 1-5'],
+        ['a backslash before a brace', 'Folder C:\\{name}', 'Folder C:\\\\\\{name}'],
+    ])('keeps %s in a question label as literal template text', (_name, question, literal) => {
+        const questions = [{ id: 'question-1', question, type: SurveyQuestionType.Open }]
+        const answer = "{event.properties['$survey_response_question-1']}"
+
+        expect(getDefaultSurveyMessage(questions)).toContain(`- ${literal}: ${answer}`)
+        expect(buildWebhookBodyTemplate(questions).responses).toEqual([{ question: literal, answer }])
     })
 
     it('remaps copied survey response properties to the target survey questions by order', () => {

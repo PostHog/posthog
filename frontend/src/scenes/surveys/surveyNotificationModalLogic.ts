@@ -223,7 +223,7 @@ function buildSlackBlocks(message: string, includeButtons: boolean): Record<stri
     ]
 }
 
-function buildWebhookBodyTemplate(questions: SurveyQuestionForNotification[]): Record<string, unknown> {
+export function buildWebhookBodyTemplate(questions: SurveyQuestionForNotification[]): Record<string, unknown> {
     return {
         event: {
             name: SURVEY_EVENT_TOKEN,
