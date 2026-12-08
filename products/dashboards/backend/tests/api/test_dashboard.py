@@ -37,9 +37,11 @@ from posthog.models.group_type_mapping import (
     update_group_type_mapping_fields,
 )
 from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.quick_filter import QuickFilter
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.signals import mute_selected_signals
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.test.db_context_capturing import capture_db_queries
 from posthog.test.insight_queries import browser_filtered_pageview_query, default_pageview_query, insight_query
 from posthog.test.test_utils import create_group_type_mapping_without_created_at
@@ -1410,6 +1412,66 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
 
         log = ActivityLog.objects.get(scope="Dashboard", activity="restored", item_id=str(dashboard_id))
         assert log.detail["name"] == "Activity board"  # type: ignore
+
+    @parameterized.expand([("viewer",), ("none",)])
+    def test_dashboard_delete_and_restore_skip_insights_the_member_cannot_edit(self, insight_access: str) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "Team"})
+        locked_id, _ = self.dashboard_api.create_insight({"name": "Locked", "dashboards": [dashboard_id]})
+        open_id, _ = self.dashboard_api.create_insight({"name": "Open", "dashboards": [dashboard_id]})
+        AccessControl.objects.create(
+            team=self.team, resource="insight", resource_id=str(locked_id), access_level=insight_access
+        )
+        member = self._create_user("member@example.com", level=OrganizationMembership.Level.MEMBER)
+        self.client.force_login(member)
+
+        self.dashboard_api.soft_delete(dashboard_id, "dashboards", {"delete_insights": True})
+
+        assert Insight.objects_including_soft_deleted.get(id=locked_id).deleted is False
+        assert Insight.objects_including_soft_deleted.get(id=open_id).deleted is True
+
+        Insight.objects_including_soft_deleted.filter(id=locked_id).update(deleted=True)
+        self.dashboard_api.update_dashboard(dashboard_id, {"deleted": False})
+
+        assert Insight.objects_including_soft_deleted.get(id=locked_id).deleted is True
+        assert Insight.objects_including_soft_deleted.get(id=open_id).deleted is False
+
+    def test_dashboard_write_key_cannot_cascade_to_insights(self) -> None:
+        dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "For the key"})
+        insight_id, _ = self.dashboard_api.create_insight({"name": "Requests", "dashboards": [dashboard_id]})
+        token = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="dashboards only",
+            user=self.user,
+            secure_value=hash_key_value(token),
+            scopes=["dashboard:write"],
+            scoped_teams=[],
+            scoped_organizations=[],
+        )
+        self.client.logout()
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/dashboards/bulk_delete/",
+            {"ids": [dashboard_id], "delete_insights": True},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        assert Insight.objects_including_soft_deleted.get(id=insight_id).deleted is False
+
+        Dashboard.objects.filter(id=dashboard_id).update(deleted=True)
+        Insight.objects_including_soft_deleted.filter(id=insight_id).update(deleted=True)
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard_id}/",
+            {"deleted": False},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert Insight.objects_including_soft_deleted.get(id=insight_id).deleted is True
 
     def test_delete_does_not_delete_insights_by_default(self):
         dashboard_id, _ = self.dashboard_api.create_dashboard({"filters": {"date_from": "-14d"}})

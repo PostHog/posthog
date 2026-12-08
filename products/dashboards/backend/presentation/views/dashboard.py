@@ -107,7 +107,7 @@ from posthog.models.quick_filter import QuickFilter
 from posthog.models.tag import tagify_filter
 from posthog.models.tagged_item import TaggedItem
 from posthog.models.user import User
-from posthog.permissions import dashboard_v2_enabled
+from posthog.permissions import dashboard_v2_enabled, scopes_caller_lacks
 from posthog.renderers import SafeJSONRenderer, ServerSentEventRenderer
 from posthog.resource_limits import LimitKey, check_count_limit
 from posthog.sync import database_sync_to_async
@@ -2462,14 +2462,17 @@ class DashboardSerializer(DashboardMetadataSerializer):
             self._check_restored_tiles_access(
                 instance, cast(User, self.context["request"].user), self.context["view"].user_access_control
             )
-            self._undo_delete_related_tiles(instance)
+            self._undo_delete_related_tiles(instance, self._editable_insight_ids)
 
         being_deleted = not instance.deleted and validated_data.get("deleted", False)
 
         initial_data = dict(self.initial_data)
 
         if validated_data.get("deleted", False):
-            self._delete_related_tiles(instance, self.validated_data.get("delete_insights", False))
+            delete_insights = self.validated_data.get("delete_insights", False)
+            if delete_insights and scopes_caller_lacks(self.context["request"], ["insight:write"]):
+                raise exceptions.PermissionDenied("Deleting a dashboard's insights requires the insight:write scope.")
+            self._delete_related_tiles(instance, delete_insights, self._editable_insight_ids)
             from posthog.models.team import Team
 
             Team.objects.filter(
@@ -3027,21 +3030,39 @@ class DashboardSerializer(DashboardMetadataSerializer):
 
         return None, False
 
+    def _editable_insight_ids(self, insights: list[tuple[int, int, int | None]]) -> list[int]:
+        """The cascade writes each insight's `deleted` flag, so it needs what the insight endpoint needs:
+        `insight:write` on the token and editor access on each insight. Takes (id, team_id, created_by_id)."""
+        if scopes_caller_lacks(self.context["request"], ["insight:write"]):
+            return []
+        denied = set(
+            self.context["view"].user_access_control.denied_object_ids(
+                "insight", [(str(id), team_id, created_by_id) for id, team_id, created_by_id in insights], "editor"
+            )
+        )
+        return [id for id, _, _ in insights if str(id) not in denied]
+
     @staticmethod
-    def _delete_related_tiles(instance: Dashboard, delete_related_insights: bool) -> None:
+    def _delete_related_tiles(
+        instance: Dashboard,
+        delete_related_insights: bool,
+        editable_insight_ids: Callable[[list[tuple[int, int, int | None]]], list[int]],
+    ) -> None:
         if delete_related_insights:
             # Count only non-deleted tiles. Note: deleted is nullable, so we exclude deleted=True
             # rather than filtering for deleted=False (which would miss deleted=None)
-            insight_ids_to_delete = list(
-                instance.tiles.filter(insight__isnull=False)
-                .annotate(
-                    insight_tile_count=Count(
-                        "insight__dashboard_tiles",
-                        filter=~Q(insight__dashboard_tiles__deleted=True),
+            insight_ids_to_delete = editable_insight_ids(
+                list(
+                    instance.tiles.filter(insight__isnull=False)
+                    .annotate(
+                        insight_tile_count=Count(
+                            "insight__dashboard_tiles",
+                            filter=~Q(insight__dashboard_tiles__deleted=True),
+                        )
                     )
+                    .filter(insight_tile_count=1)
+                    .values_list("insight_id", "insight__team_id", "insight__created_by_id")
                 )
-                .filter(insight_tile_count=1)
-                .values_list("insight_id", flat=True)
             )
 
             if insight_ids_to_delete:
@@ -3084,7 +3105,10 @@ class DashboardSerializer(DashboardMetadataSerializer):
             )
 
     @staticmethod
-    def _undo_delete_related_tiles(instance: Dashboard) -> None:
+    def _undo_delete_related_tiles(
+        instance: Dashboard,
+        editable_insight_ids: Callable[[list[tuple[int, int, int | None]]], list[int]] | None = None,
+    ) -> None:
         DashboardTile.objects_including_soft_deleted.filter(dashboard__id=instance.id).update(deleted=False)
         # The default Insight manager excludes deleted=True, so traversing tile.insight returns None
         # for soft-deleted rows. Query the unfiltered manager directly to find the insights that
@@ -3094,6 +3118,13 @@ class DashboardSerializer(DashboardMetadataSerializer):
                 dashboard_tiles__dashboard_id=instance.id, deleted=True
             ).distinct()
         )
+        if editable_insight_ids is not None:
+            editable = set(
+                editable_insight_ids(
+                    [(insight.id, insight.team_id, insight.created_by_id) for insight in insights_to_undelete]
+                )
+            )
+            insights_to_undelete = [insight for insight in insights_to_undelete if insight.id in editable]
         for insight in insights_to_undelete:
             insight.deleted = False
         if insights_to_undelete:
