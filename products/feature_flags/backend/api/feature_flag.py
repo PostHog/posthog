@@ -181,7 +181,6 @@ from products.feature_flags.backend.facade import (
 )
 from products.feature_flags.backend.facade.config import (
     ConfigFormatError,
-    ConfigV1,
     UnsupportedConfig,
     decode_config,
     detect_config_format,
@@ -3276,10 +3275,10 @@ class FeatureFlagSerializer(
         # The cycle walk checks target formats through _validate_flag_reference as it
         # resolves each edge. Group-only conditions skip that walk, so check them separately.
         has_person_condition = any(c.get("aggregation_group_type_index") is None for c in well_formed_groups)
+        self._reject_added_non_id_flag_references(merged)
         if has_person_condition:
             self._check_flag_circular_dependencies(merged)
         else:
-            self._reject_added_non_id_flag_references(merged)
             self._validate_dependency_formats(merged, traverse=True)
 
         if structurally_valid:
@@ -3789,7 +3788,6 @@ class FeatureFlagSerializer(
                     yield prop
 
     def _reject_added_non_id_flag_references(self, filters: Mapping[str, JsonValue]) -> None:
-        # Group-only filters skip the cycle walk, which is where _validate_flag_reference rejects these references.
         stored_filters = (self.instance.filters if self.instance is not None else None) or {}
         stored_references = {str(reference) for reference in flag_dependency_references(stored_filters) if reference}
         for reference in flag_dependency_references(filters):
@@ -4413,6 +4411,10 @@ class FeatureFlagSerializer(
             raise_if_flag_has_dependents(instance, visible=self._visible_flags)
         if validated_data.get("active") is True and not instance.active:
             filters = validated_data["filters"] if "filters" in validated_data else instance.filters
+            # Edits keep a stored reference that is not a flag ID. The flags service cannot evaluate such a reference.
+            for reference in flag_dependency_references(filters):
+                if parse_flag_reference(reference) is None:
+                    raise _flag_reference_not_an_id_error(reference)
             disabled_dependencies = self._find_disabled_dependencies(filters)
             if disabled_dependencies:
                 raise exceptions.ValidationError(
@@ -4431,11 +4433,6 @@ class FeatureFlagSerializer(
             # cannot read. Under the row lock _apply_v2_update rejects it through config_writes.validate_stored,
             # or, when the request also sends filters, _resolve_v2_document validates the replacement.
             return []
-        if isinstance(config, ConfigV1):
-            # Edits keep a stored reference that is not a flag ID, but the flags service cannot evaluate it.
-            for reference in flag_dependency_references(config.filters):
-                if parse_flag_reference(reference) is None:
-                    raise _flag_reference_not_an_id_error(reference)
         dependency_ids = references(config).flag_ids
         if not dependency_ids:
             return []

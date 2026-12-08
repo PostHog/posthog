@@ -8,7 +8,6 @@ from parameterized import parameterized
 from products.feature_flags.backend.facade.config import ConfigFormatError, decode_config
 from products.feature_flags.backend.facade.references import (
     FlagReferences,
-    InvalidIds,
     flag_dependency_properties,
     referenced_cohort_ids,
     references,
@@ -229,28 +228,11 @@ class TestReferences:
         assert references(config) == FlagReferences(cohort_ids=(5,), flag_ids=(9,))
         with pytest.raises((TypeError, ValueError)):
             references(config, invalid_cohort_ids="raise")
-        with pytest.raises((TypeError, ValueError)):
-            references(config, invalid_flag_ids="raise")
 
-    @parameterized.expand(
-        [
-            ("strict_cohorts", [_cohort(5), _flag("a-flag-key")], "raise", "skip", FlagReferences(cohort_ids=(5,))),
-            ("strict_flags", [_cohort("not-an-id"), _flag("9")], "skip", "raise", FlagReferences(flag_ids=(9,))),
-        ]
-    )
-    def test_a_strict_kind_ignores_invalid_ids_of_the_other_kind(
-        self,
-        _name: str,
-        properties: list[dict[str, Any]],
-        invalid_cohort_ids: InvalidIds,
-        invalid_flag_ids: InvalidIds,
-        expected: FlagReferences,
-    ) -> None:
-        config = decode_config({"groups": [{"properties": properties}]})
+    def test_strict_cohorts_ignore_invalid_flag_ids(self) -> None:
+        config = decode_config({"groups": [{"properties": [_cohort(5), _flag("a-flag-key")]}]})
 
-        result = references(config, invalid_cohort_ids=invalid_cohort_ids, invalid_flag_ids=invalid_flag_ids)
-
-        assert result == expected
+        assert references(config, invalid_cohort_ids="raise") == FlagReferences(cohort_ids=(5,))
 
     @parameterized.expand(
         [

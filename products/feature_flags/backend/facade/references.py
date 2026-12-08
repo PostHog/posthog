@@ -31,7 +31,7 @@ from products.feature_flags.backend.facade.config import (
 )
 from products.feature_flags.backend.types import FlagProperty, PropertyFilterType
 
-# "skip" drops a reference whose id is not an integer; "raise" lets int()'s error out.
+# "skip" drops a cohort reference whose ID is not an integer. "raise" lets the error from int() propagate.
 InvalidIds = Literal["skip", "raise"]
 
 
@@ -41,9 +41,7 @@ class FlagReferences:
     flag_ids: tuple[int, ...] = ()  # first-seen order
 
 
-def references(
-    config: DecodedConfig, *, invalid_cohort_ids: InvalidIds = "skip", invalid_flag_ids: InvalidIds = "skip"
-) -> FlagReferences:
+def references(config: DecodedConfig, *, invalid_cohort_ids: InvalidIds = "skip") -> FlagReferences:
     """The cohorts and flags a decoded config names.
 
     A v1 document whose groups or properties are not lists of objects raises AttributeError or
@@ -59,7 +57,7 @@ def references(
         predicates = [prop for rule in config.rules for prop in rule.reference_predicates]
     return FlagReferences(
         cohort_ids=_ids(predicates, PropertyFilterType.COHORT, "value", invalid_cohort_ids),
-        flag_ids=_ids(predicates, PropertyFilterType.FLAG, "key", invalid_flag_ids),
+        flag_ids=_ids(predicates, PropertyFilterType.FLAG, "key", "skip"),
     )
 
 
