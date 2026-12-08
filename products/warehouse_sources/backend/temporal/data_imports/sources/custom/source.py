@@ -831,6 +831,13 @@ _AUTH_SECRET_FIELDS: dict[str, frozenset[str]] = {
     "http_basic": frozenset({"auth_password"}),
 }
 _OAUTH2_SECRET_FIELDS = frozenset({"auth_oauth2_client_secret", "auth_oauth2_refresh_token"})
+_ALL_AUTH_SECRET_FIELDS = (
+    "auth_token",
+    "auth_api_key",
+    "auth_password",
+    "auth_oauth2_client_secret",
+    "auth_oauth2_refresh_token",
+)
 
 
 def _same_json(a: Any, b: Any) -> bool:
@@ -1337,6 +1344,8 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         source_id: Optional[str] = None,
         owner_user_id: Optional[int] = None,
     ) -> tuple[bool, str | None]:
+        if any(not isinstance(getattr(config, field), str | None) for field in _ALL_AUTH_SECRET_FIELDS):
+            return False, _NON_TEXT_SECRET_MESSAGE
         try:
             manifest = self._assemble_manifest(config)
             # Graph-level fan-out rules apply on every validation path —
@@ -1365,6 +1374,8 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
             _adopt_static_oauth2_secrets(manifest, config, team_id, source_id=source_id, owner_user_id=owner_user_id)
         except CustomOAuth2Integration.DoesNotExist:
             return False, OAUTH2_CREDENTIALS_GONE_MESSAGE
+        except _OAuth2SecretChangeError as exc:
+            return False, str(exc)
 
         # A row-backed OAuth2 source keeps its secrets in the CustomOAuth2Integration row, not in
         # job_inputs — `_assemble_manifest` deliberately skipped the static secrets for it. Mint
@@ -2237,6 +2248,14 @@ def _reusable_unbound_integration(
     return None
 
 
+_OAUTH2_ADD_SECRET_MESSAGE = "To add an OAuth2 client secret, enter the refresh token again too."
+_NON_TEXT_SECRET_MESSAGE = "Enter each credential as text."
+
+
+class _OAuth2SecretChangeError(ValueError):
+    pass
+
+
 def _apply_oauth2_material(
     integration: CustomOAuth2Integration, row_config: dict[str, Any], config: CustomSourceConfig
 ) -> None:
@@ -2260,6 +2279,15 @@ def _apply_oauth2_material(
     if config_changed:
         sensitive.pop("access_token", None)
         sensitive.pop("token_expiry", None)
+    if (
+        config.auth_oauth2_client_secret
+        and not sensitive.get("client_secret")
+        and sensitive.get("refresh_token")
+        and not config.auth_oauth2_refresh_token
+    ):
+        # A client with no stored secret proves itself with the refresh token, so a newly added secret
+        # must come with it, or it would stand in for the refresh token on the next manifest edit.
+        raise _OAuth2SecretChangeError(_OAUTH2_ADD_SECRET_MESSAGE)
     if config.auth_oauth2_client_secret:
         if config.auth_oauth2_client_secret != sensitive.get("client_secret"):
             # A token minted with the old secret must not reach a manifest saved with a different one.

@@ -1046,6 +1046,34 @@ class TestCustomSourceOAuth2SecretAdoption(BaseTest):
 
     @patch(SOURCE_MODULE)
     @patch(f"{AUTH_MODULE}.make_tracked_session")
+    def test_adding_a_client_secret_to_a_public_client_needs_the_refresh_token(
+        self, mock_token_session, mock_probe_session
+    ):
+        # A public client proves itself with the refresh token. A secret added on its own would later
+        # stand in for that refresh token when the manifest moves to a new host.
+        self._mock_mint(mock_token_session, mock_probe_session)
+        config = self._static_config(auth_oauth2_client_secret=None)
+        ok, err = CustomSource().validate_credentials(config, team_id=self.team.pk, owner_user_id=self.user.pk)
+        assert ok, err
+
+        config = self._static_config(
+            auth_oauth2_refresh_token=None, auth_oauth2_integration_id=config.auth_oauth2_integration_id
+        )
+        ok, err = CustomSource().validate_credentials(config, team_id=self.team.pk, owner_user_id=self.user.pk)
+
+        assert (ok, err) == (False, "To add an OAuth2 client secret, enter the refresh token again too.")
+        assert "client_secret" not in CustomOAuth2Integration.objects.for_team(self.team.pk).get().sensitive_config
+
+    def test_non_text_secret_is_rejected(self):
+        ok, err = CustomSource().validate_credentials(
+            self._static_config(auth_oauth2_client_secret=[None]), team_id=self.team.pk, owner_user_id=self.user.pk
+        )
+
+        assert (ok, err) == (False, "Enter each credential as text.")
+        assert not CustomOAuth2Integration.objects.for_team(self.team.pk).exists()
+
+    @patch(SOURCE_MODULE)
+    @patch(f"{AUTH_MODULE}.make_tracked_session")
     def test_different_client_secret_never_reuses_the_cached_token(self, mock_token_session, mock_probe_session):
         # Re-entering a secret is what lets a manifest edit save, so a wrong one must not ride the
         # still-valid token minted with the real one.
